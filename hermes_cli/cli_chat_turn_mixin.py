@@ -611,6 +611,8 @@ class CLIChatTurnMixin:
                 self._pending_one_turn_model_restore = _one_turn_model_restore
             elif _one_turn_model_restore:
                 self._restore_model_runtime_snapshot(_one_turn_model_restore)
+            from hermes_cli.cli_model_switch_mixin import _follow_refused_persistent
+            _follow_refused_persistent(self, turn.result)
             # Credit notices paint cleanly above the prompt here, not behind streamed output.
             self._flush_credit_notices()
             # Safety refusal: take the whole refused turn (user row + any tool rounds + the refusal)
@@ -1061,8 +1063,9 @@ def print_reply_box(cli, response, *, mode=None):
         if _word and mode in ("raw", "strip"):
             from cli import _terminal_width_for_streaming, realign_markdown_tables
             from hermes_cli.cli_modern_layout import wrap_answer_rows
+            from agent.markdown_tables import mark_line_breaks
             _strip = mode == "strip"
-            _text = "\n".join(wrap_answer_rows(response, _terminal_width_for_streaming(), strip=_strip))
+            _text = "\n".join(wrap_answer_rows(mark_line_breaks(response) if _strip else response, _terminal_width_for_streaming(), strip=_strip))
             if _strip:  # the strip path always re-padded tables; keep that
                 _text = realign_markdown_tables(_text, _terminal_width_for_streaming())
             ChatConsole().print(_render_final_assistant_content(_text, mode="raw"),

@@ -991,6 +991,7 @@ class TranscriptRead:
     ``before_cursor`` requires ``latest=True``, matching ``view``, and zero ``offset`` / no ``after_id``.
     ``tool_preview_chars`` optionally slices long generic ``tool`` row bodies inside storage (keeping
     structured card tool results whole) and stamps ``content_truncated`` / ``content_bytes`` / ``content_chars``.
+    ``omit_tool_outputs`` leaves out every ``tool`` row but the card results (``WHOLE_CARD_TOOL_NAMES``) and pages the rest.
     """
 
     view: TranscriptView = TranscriptView.ACTIVE
@@ -1002,6 +1003,7 @@ class TranscriptRead:
     include_lineage: bool = False
     tool_preview_chars: Optional[int] = None
     extra_whole_tool_names: frozenset[str] = frozenset()
+    omit_tool_outputs: bool = False
 
     def __post_init__(self) -> None:
         if self.after_id is not None and (self.latest or self.offset):

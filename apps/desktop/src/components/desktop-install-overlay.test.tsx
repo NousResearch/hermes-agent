@@ -128,9 +128,9 @@ describe('DesktopInstallOverlay first-run setup', () => {
       cancelLogin: vi.fn().mockResolvedValue({ cancelled: true })
     }
     Object.assign(desktop, { remoteOnlyBackend: true, cloud })
-    render(<DesktopInstallOverlay />)
+    const { container } = render(<DesktopInstallOverlay />)
 
-    return { cloud, desktop }
+    return { cloud, container, desktop }
   }
 
   it('opens only the selected Portal agents, in selection order, without a local gateway', async () => {
@@ -276,11 +276,13 @@ describe('DesktopInstallOverlay first-run setup', () => {
   })
 
   it('restores focus on Escape and ends the session only on explicit sign-out', async () => {
-    const { cloud } = lightSetup()
+    const { cloud, container } = lightSetup()
     fireEvent.click(await screen.findByText('Sign in with Nous Portal'))
     const toggle = await screen.findByRole('button', { name: 'Switch account' })
     fireEvent.keyDown(toggle, { key: 'Enter' })
     const item = await screen.findByRole('menuitem', { name: 'Sign in to another account' })
+    expect(container.contains(item)).toBe(false)
+    expect(item.closest('[data-modal-inert]')?.contains(toggle)).toBe(true)
     fireEvent.keyDown(item, { key: 'Escape' })
     await waitFor(() => expect(toggle.ownerDocument.activeElement).toBe(toggle))
     expect(screen.queryByRole('menu')).toBeNull()

@@ -240,6 +240,39 @@ test('timeout kills a hanging child process and resolves cleanly', async () => {
   }
 })
 
+test('an announced dependency rebuild is waited out past the plugin timeout, and named to the caller', async () => {
+  const built = path.join(tmpDir, 'built')
+
+  const rebuilding = await writeFakeScript(
+    'hermes-rebuild',
+    `#!/bin/sh
+echo '{"phase": "dependencies", "wait_seconds": 60}' >&2
+while [ ! -e "${built}" ]; do sleep 0.05; done
+echo '{"state": "nothing-pending", "installed": [], "owed": []}'
+`
+  )
+
+  const phases: string[] = []
+
+  const result = await runDefaultPluginsPreflight(
+    { kind: 'command', command: rebuilding, env: {}, shell: false },
+    {
+      cwd: tmpDir,
+      home: tmpDir,
+      parentEnv: { PATH: process.env.PATH },
+      timeoutSeconds: 1,
+      killGraceMs: 0,
+      onPhase: phase => {
+        phases.push(phase)
+        setTimeout(() => void fs.writeFile(built, ''), 2_000)
+      }
+    }
+  )
+
+  expect(result).toMatchObject({ exitCode: 0, timedOut: false })
+  expect(phases).toEqual(['dependencies'])
+})
+
 test('timeout escalates SIGTERM to SIGKILL when a child ignores SIGTERM', async () => {
   const signals: (string | undefined)[] = []
 
@@ -344,7 +377,7 @@ test('createPreflightGatewayRunner runs preflight once per token and orders hook
 
   await runner.run(backend, 'default', {
     once,
-    onBefore: () => {
+    onPhase: () => {
       order.push('before')
     },
     onAfter: () => {
@@ -353,7 +386,7 @@ test('createPreflightGatewayRunner runs preflight once per token and orders hook
   })
   await runner.run(backend, 'default', {
     once,
-    onBefore: () => {
+    onPhase: () => {
       order.push('before-2')
     },
     onAfter: () => {
@@ -572,7 +605,7 @@ test('createPreflightGatewayRunner aborts cleanly without calling runEnsure when
 
   const runEnsure = vi.fn(async () => ({ code: 0, stdout: '{}', stderr: '' }))
   const runPreflight = vi.fn(runDefaultPluginsPreflight)
-  const onBefore = vi.fn()
+  const onPhase = vi.fn()
   const onAfter = vi.fn()
 
   const runner = createPreflightGatewayRunner({
@@ -588,8 +621,8 @@ test('createPreflightGatewayRunner aborts cleanly without calling runEnsure when
 
   const backend = { kind: 'python', command: process.execPath, env: {}, shell: false }
 
-  await expect(runner.run(backend, 'default', { onBefore, onAfter })).rejects.toThrow('lifecycle stopped')
-  expect(onBefore).not.toHaveBeenCalled()
+  await expect(runner.run(backend, 'default', { onPhase, onAfter })).rejects.toThrow('lifecycle stopped')
+  expect(onPhase).not.toHaveBeenCalled()
   expect(runPreflight).not.toHaveBeenCalled()
   expect(onAfter).not.toHaveBeenCalled()
   expect(runEnsure).not.toHaveBeenCalled()
@@ -621,7 +654,7 @@ test('createPreflightGatewayRunner aborts cleanly without calling runEnsure when
     }
   })
 
-  await expect(midRunner.run(backend, 'default', { onBefore, onAfter })).rejects.toThrow('aborted during preflight')
+  await expect(midRunner.run(backend, 'default', { onPhase, onAfter })).rejects.toThrow('aborted during preflight')
   expect(onAfter).not.toHaveBeenCalled()
   expect(runEnsure).not.toHaveBeenCalled()
 })
@@ -672,6 +705,52 @@ test('pooled local dial preflight budget fits inside renderer dial timeouts and 
   expect(runEnsure).toHaveBeenCalledTimes(1)
 })
 
+test('settleLater runs the preflight alone, after the delay, and a stopped lifecycle cancels it', async () => {
+  vi.useFakeTimers()
+  const lifecycle = new AbortController()
+  const runEnsure = vi.fn(async () => ({ code: 0, stdout: '{}', stderr: '' }))
+
+  const runPreflight = vi.fn(async () => ({
+    skipped: false, exitCode: 0, timedOut: false, aborted: false, elapsedMs: 1, payload: null, error: null, logLine: null
+  }))
+
+  const log = vi.fn()
+
+  const runner = createPreflightGatewayRunner({
+    hermesHome: tmpDir,
+    resolveCwd: () => tmpDir,
+    buildSpawnEnv: env => env,
+    buildParentEnv: () => ({}),
+    runEnsure,
+    log,
+    getSignal: () => lifecycle.signal,
+    runPreflight
+  })
+
+  const backend = { kind: 'python', command: process.execPath, env: {}, shell: false }
+
+  try {
+    runner.settleLater(backend, 'default', 1_000)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(runPreflight).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(runPreflight).toHaveBeenCalledTimes(1)
+
+    // It settled this app run: a later start does not pay it again.
+    await runner.run(backend, 'default')
+    expect(runPreflight).toHaveBeenCalledTimes(1)
+    expect(runEnsure).toHaveBeenCalledTimes(1)
+
+    runner.settleLater(backend, 'default', 1_000)
+    lifecycle.abort(new Error('app is quitting'))
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(runPreflight).toHaveBeenCalledTimes(1)
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('app is quitting'))
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('a settled preflight is not paid again by later starts in the same app run unless a restart rechecks', async () => {
   const order: string[] = []
   const exitCodes: Array<number | null> = [2, 0]
@@ -710,7 +789,7 @@ test('a settled preflight is not paid again by later starts in the same app run 
   const boot = (recheck = false) =>
     runner.run(backend, 'default', {
       recheck,
-      onBefore: () => void order.push('before'),
+      onPhase: () => void order.push('before'),
       onAfter: () => void order.push('after')
     })
 

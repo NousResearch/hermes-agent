@@ -15,8 +15,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import agent.conversation_compression as cc
-from agent.conversation_compression import (
+import agent.compaction.conversation_compression as cc
+from agent.compaction.conversation_compression import (
     CompressionCommitFence,
     context_compression_timed_out,
     mark_context_compression_timed_out,
@@ -347,7 +347,7 @@ class TestRunCompressContextWithProgressTimeout:
             def emit(self, record):
                 records.append(record)
 
-        comp_logger = logging.getLogger("agent.conversation_compression")
+        comp_logger = logging.getLogger("agent.compaction.conversation_compression")
         handler = _Capture(level=logging.WARNING)
         comp_logger.addHandler(handler)
         try:
@@ -537,11 +537,11 @@ class TestCompressContextForwarderOwnsTimeout:
                 fence.finish_commit()
 
         monkeypatch.setattr(
-            "agent.conversation_compression.compress_context",
+            "agent.compaction.conversation_compression.compress_context",
             fake_compress,
         )
         monkeypatch.setattr(
-            "agent.conversation_compression.resolve_context_compression_timeouts",
+            "agent.compaction.conversation_compression.resolve_context_compression_timeouts",
             lambda compression_cfg=None: (0.05, 0.2),
         )
         monkeypatch.setattr(
@@ -604,15 +604,15 @@ class TestCompressContextForwarderOwnsTimeout:
             return messages, "sys"
 
         monkeypatch.setattr(
-            "agent.conversation_compression.compress_context",
+            "agent.compaction.conversation_compression.compress_context",
             streaming_compress,
         )
         monkeypatch.setattr(
-            "agent.conversation_compression.resolve_context_compression_timeouts",
+            "agent.compaction.conversation_compression.resolve_context_compression_timeouts",
             lambda compression_cfg=None: (0.05, 0.15),
         )
         monkeypatch.setattr(
-            "agent.conversation_compression.resolve_compression_fallback_route",
+            "agent.compaction.conversation_compression.resolve_compression_fallback_route",
             lambda: None,
         )
         monkeypatch.setattr(
@@ -671,11 +671,11 @@ class TestCompressContextForwarderOwnsTimeout:
             return messages, "sys"
 
         monkeypatch.setattr(
-            "agent.conversation_compression.compress_context",
+            "agent.compaction.conversation_compression.compress_context",
             fake_compress,
         )
         monkeypatch.setattr(
-            "agent.conversation_compression.resolve_context_compression_timeouts",
+            "agent.compaction.conversation_compression.resolve_context_compression_timeouts",
             lambda compression_cfg=None: (0.05, 0.2),
         )
         monkeypatch.setattr(
@@ -710,12 +710,12 @@ class TestCompressContextForwarderOwnsTimeout:
             return ([{"role": "assistant", "content": "ok"}], "sys")
 
         monkeypatch.setattr(
-            "agent.conversation_compression.compress_context",
+            "agent.compaction.conversation_compression.compress_context",
             fake_compress,
         )
         # If the owned wrapper ran, this would raise — prove we never call it.
         monkeypatch.setattr(
-            "agent.conversation_compression.run_compress_context_with_progress_timeout",
+            "agent.compaction.conversation_compression.run_compress_context_with_progress_timeout",
             lambda **kwargs: (_ for _ in ()).throw(
                 AssertionError("owned wrapper must not run")
             ),

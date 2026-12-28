@@ -13,6 +13,7 @@ import sys
 import tempfile
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
+from functools import wraps
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -109,6 +110,16 @@ def _ask_yes_no(key: tuple, prompt: str, console) -> bool:
     if answers is not None:
         answers[key] = accepted
     return accepted
+
+
+def _one_pm_worker(install: Callable) -> Callable:
+    """*install* sends PM two requests (publish the plugin, then enable it): serve both from one worker."""
+    @wraps(install)
+    def run(*args, **kwargs):
+        from pm.client import one_worker
+        with one_worker():
+            return install(*args, **kwargs)
+    return run
 
 
 def _pc():
@@ -742,6 +753,7 @@ def _not_enabled_notice(target: Path, installed_name: str) -> str:
             f"Run `hermes plugins enable {installed_name}` to activate.[/dim]")
 
 
+@_one_pm_worker
 def cmd_install(
     identifier: str,
     force: bool = False,
@@ -1067,6 +1079,7 @@ def _enable_placed(installed_name: str, deps, step: Callable[[InstallPhase], Non
     return {"enabled": enabled}
 
 
+@_one_pm_worker
 def dashboard_install_plugin(
     identifier: str, *, force: bool, enable: bool, catalog_name: Optional[str] = None,
     ref: Optional[str] = None, assume_deps_consent: Optional[bool] = None,

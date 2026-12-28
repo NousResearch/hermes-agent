@@ -268,6 +268,7 @@ gateway:
     ping:
       completed: "✔ {head} completato — {title}{handoff}"
       review_requested: "👀 {head} pronto per la revisione — {title}{handoff}"
+      missing_files: "⚠️ Non allegato, nessun file di questo tipo nell'area di lavoro dell'attività: {files}"
       changes_default_reason: "il feedback del revisore richiede modifiche"
       reviewer_suffix: " — revisore @{reviewer}"
       implementer_suffix: " → implementatore @{implementer}"
@@ -803,6 +804,7 @@ gateway:
     previous_turn_cleanup: "⚠️ Il tuo messaggio non è stato elaborato (il turno precedente era ancora in fase di pulizia). Invialo di nuovo."
     unexpected_silence: "⚠️ Il modello ha restituito solo un marcatore di silenzio per un messaggio che richiedeva una risposta. Riprova o riformula."
     empty_response_model_label: "Il modello"
+    empty_response_final: "{model} non ha prodotto una risposta finale, nemmeno dopo i tentativi ripetuti. Invia `continue` per riprovare, oppure cambia modello con /model."
     hint_auth: " Il tuo accesso al servizio del modello AI è scaduto o la chiave API è errata. Usa /login qui, oppure esegui `{relogin}` sull'host."
     hint_quota: " Il saldo o la quota del servizio del modello AI sono esauriti. Ricarica sul sito del servizio, oppure usa /model per cambiare modello."
     hint_overloaded: " Il servizio del modello AI è temporaneamente sovraccarico. Attendi un momento, poi usa /retry."
@@ -2469,6 +2471,15 @@ cli:
     bell_context: "chiarimento"
     label: "Chiarimento"
     timed_out_locked_answers: "(chiarimento scaduto dopo {timeout}s — restituite le risposte bloccate)"
+  mcp_sign_in:
+    question: "Continuare a usare l'accesso precedente a {name}?"
+    still_in_use: "L'accesso precedente a {name} è ancora in uso."
+    how_to_sign_out: "Per uscire, esegui `{command}`."
+    signed_out: "Disconnesso da {name}."
+    sign_out_failed: "Impossibile disconnettersi da {name}: {error}"
+    cancelled: "l'accesso è stato annullato"
+    all_still_in_use: "Accesso precedente ancora in uso: {names}."
+    still_saved: "L'accesso precedente a {name} è ancora salvato."
   connect:
     bell_context: "configurazione connessione"
     cannot_restart: "Questa connessione non può essere riavviata. Annulla e chiedi di nuovo all'agente."

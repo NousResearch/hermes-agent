@@ -38,6 +38,7 @@ import {
   openGatewayForAgent,
   openGatewayForProfile
 } from '@/store/gateway'
+import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 import { notifyError } from '@/store/notifications'
 import { notifyRemoteOverrideAuthFailure } from '@/store/profile-remote-override'
 import { dismissProfileSwitchFailure, invalidateProfileSwitch, trackProfileSwitch } from '@/store/profile-switch-state'
@@ -76,17 +77,29 @@ export function defaultAgentDisplayName(name: string, machineName?: null | strin
   return agentDisplayName(name, machineName)
 }
 
+// New agent keeps ASCII ids, so a name like 小助手 becomes `u5c0f-u52a9-u624b` (slugifyProfileName).
+const ESCAPED_ID = /(?:^|-)u[0-9a-f]{2,6}(?:-|$)/
+
+/** The title standing in for an escaped id nobody can read, else ''. Any readable id shows as itself: a
+ *  rename changes the id and leaves the title behind, so a title in front would hide the new name. */
+export function escapedIdTitle(profile: Pick<ProfileInfo, 'bot_title' | 'name'>): string {
+  return ESCAPED_ID.test(profile.name) ? (profile.bot_title ?? '').trim() : ''
+}
+
 // Presentation-only label: the display_name from profile.yaml when set (e.g. a
-// renamed default profile), else the canonical name — with the untouched
+// renamed default profile), else the typed name behind an escaped id (#174558),
+// else the canonical name — with the untouched
 // default profile reading as the machine's real name, or "Hermes" on a
 // generic one (`"This device"`, an address). *machineName* is the label of the
 // gateway serving that profile. Never used for comparison or routing — canonical
 // `name` remains the identity everywhere.
 export function profileLabel(
-  profile: Pick<ProfileInfo, 'display_name' | 'name'>,
+  profile: Pick<ProfileInfo, 'bot_title' | 'display_name' | 'name'>,
   machineName?: null | string
 ): string {
-  return (profile.display_name ?? '').trim() || defaultAgentDisplayName(profile.name, machineName)
+  return (
+    (profile.display_name ?? '').trim() || escapedIdTitle(profile) || defaultAgentDisplayName(profile.name, machineName)
+  )
 }
 
 // The profile the running local backend is actually scoped to (mirrors
@@ -148,9 +161,13 @@ export function setActiveProfile(name: string): void {
 // every in-flight fetch: the response still resolves for its caller, but it
 // no longer writes the shared cache ("guard against the past").
 let profileListEpoch = 0
+let lastProfilesFetchedAt = -Infinity
+let lastProfilesFetchedEpoch = -1
 
 export function invalidateProfileListFetches(): void {
   profileListEpoch += 1
+  lastProfilesFetchedAt = -Infinity
+  lastProfilesFetchedEpoch = -1
   // Detach the single-flight slot too: a caller arriving AFTER a backend
   // switch must start a fresh fetch against the new backend, not ride the
   // previous backend's in-flight retry chain.
@@ -207,9 +224,25 @@ function sameUnfinishedDeletes(prev: UnfinishedProfileDelete[], next: Unfinished
   )
 }
 
-export function refreshProfiles(): Promise<ProfileInfo[]> {
+export interface RefreshProfilesOptions {
+  /** Reuse the cached `$profiles` list when it was fetched in the current epoch
+   *  within this many milliseconds. Omit (or pass `0`) for an authoritative read. */
+  maxAgeMs?: number
+}
+
+export function refreshProfiles(options?: RefreshProfilesOptions): Promise<ProfileInfo[]> {
   if (refreshInFlight) {
     return refreshInFlight
+  }
+
+  const maxAgeMs = options?.maxAgeMs ?? 0
+
+  if (
+    maxAgeMs > 0 &&
+    lastProfilesFetchedEpoch === profileListEpoch &&
+    Date.now() - lastProfilesFetchedAt < maxAgeMs
+  ) {
+    return Promise.resolve($profiles.get())
   }
 
   const flight = (async () => {
@@ -224,6 +257,8 @@ export function refreshProfiles(): Promise<ProfileInfo[]> {
         const unfinished = response?.unfinished_deletes?.length ? response.unfinished_deletes : NO_UNFINISHED_DELETES
 
         if (epoch === profileListEpoch && Array.isArray(response?.profiles)) {
+          lastProfilesFetchedAt = Date.now()
+          lastProfilesFetchedEpoch = epoch
           batch(() => {
             if (source !== null) {
               const byConnection = $profilesByConnection.get()
@@ -519,13 +554,23 @@ function profilePickConnectionId(profile?: string): null | string {
   return null
 }
 
+// The owner a gateway switch in flight is moving to; null while none is.
+let switchingTo: null | { connectionId: null | string; profile: string } = null
+
+/** The profile a new chat nobody picked an owner for belongs to: the one the window is moving to
+ *  while a switch is in flight, else the active one. A clicked chat is painted before its gateway
+ *  switch lands, so the active profile can still be the previous chat's (#170832). */
+export function ambientNewChatProfile(): string {
+  return normalizeProfileKey(switchingTo?.profile ?? $activeGatewayProfile.get())
+}
+
 /**
  * The EXACT owner route the next new chat is created on, or null for the
  * legacy ambient path. An explicit agent route ($newChatRoute) wins; else,
  * whenever a registry source is live, the (connection, profile) pair is
  * derived from the source captured with the profile intent — falling back to
- * the source a profile pick would dial (an uncaptured intent), or to the
- * active source when there is no profile intent at all — so session.create,
+ * the source a profile pick would dial (an uncaptured intent), or, with no
+ * profile intent at all, to the source the window is on or moving to — so session.create,
  * the owner hint, the optimistic row and every later session-scoped RPC name
  * the same registry entry. A legacy profile-only activation yields null.
  */
@@ -545,7 +590,9 @@ export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute
   const connectionId = (
     (intentProfile
       ? ($newChatConnectionId.get() ?? profilePickConnectionId(intentProfile))
-      : activeGatewayConnectionId()) ?? ''
+      : switchingTo
+        ? switchingTo.connectionId
+        : activeGatewayConnectionId()) ?? ''
   ).trim()
 
   if (!connectionId) {
@@ -554,7 +601,7 @@ export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute
 
   return {
     connectionId,
-    profile: normalizeProfileKey(intentProfile || $activeGatewayProfile.get())
+    profile: normalizeProfileKey(intentProfile || ambientNewChatProfile())
   }
 }
 
@@ -868,6 +915,7 @@ export async function ensureGatewayProfile(
     return
   }
 
+  switchingTo = { connectionId: null, profile: target }
   $gatewaySwapTarget.set(target)
   gatewaySwitch = (async () => {
     // A Webapp tab routes on its cached served set, which predates a profile
@@ -930,6 +978,7 @@ export async function ensureGatewayProfile(
     await gatewaySwitch
   } finally {
     gatewaySwitch = null
+    switchingTo = null
     $gatewaySwapTarget.set(null)
   }
 }
@@ -1048,6 +1097,33 @@ function releaseWhenAborted(promise: Promise<void>, signal?: AbortSignal): Promi
   })
 }
 
+/** The gateway activation that put the published agent in front. Every activation moves the epoch
+ *  on as it starts and it never goes back, so any other one (a Retry still dialing, a removed
+ *  connection's fallback) leaves this behind and the next selection takes the full path, which
+ *  supersedes it. */
+let frontActivationEpoch: null | number = null
+
+/** Whether the open foreground socket, the profile pointer and the published descriptor all name
+ *  this agent. Any one of them alone can lag the others (see `ensureGatewayProfile`). */
+function agentIsInFront(connectionId: string, target: string): boolean {
+  const descriptor = $connection.get()
+
+  if (
+    !descriptor ||
+    $gateway.get()?.connectionState !== 'open' ||
+    activeGatewayConnectionId() !== connectionId ||
+    (descriptor.connectionId || (descriptor.mode === 'local' ? 'local' : '')) !== connectionId ||
+    normalizeProfileKey($activeGatewayProfile.get()) !== target
+  ) {
+    return false
+  }
+
+  return (
+    normalizeProfileKey(activeGatewayProfileKey()) === target ||
+    (descriptor.sharedPrimary === true && normalizeProfileKey(descriptor.profile) === target)
+  )
+}
+
 export async function ensureGatewayAgent(
   connectionId: null | string,
   profile: string,
@@ -1066,6 +1142,24 @@ export async function ensureGatewayAgent(
 
   profileSelectionRevision += 1
 
+  // Another chat of the agent already in front: nothing to activate. Re-running the switch asked
+  // main for the same descriptor and republished $connection, which redrew every mounted chat.
+  // A caller with a commit hook still gets its serialized section.
+  if (
+    !gatewaySwitch &&
+    !beforeActivate &&
+    $gatewayActivationEpoch.get() === frontActivationEpoch &&
+    agentIsInFront(connection, target)
+  ) {
+    if (!preserveFailureRetry) {
+      dismissProfileSwitchFailure()
+    }
+
+    setComposerSelectionOwner(connection, target)
+
+    return
+  }
+
   // Serialize against any in-flight profile/agent switch (shared mutex). A
   // loop, not a single await: several waiters wake from the same settled
   // switch, and the first to re-acquire starts a new one the rest must also
@@ -1079,6 +1173,7 @@ export async function ensureGatewayAgent(
   }
 
   suppressFailureDismissOnSwap = preserveFailureRetry === true
+  switchingTo = { connectionId: connection, profile: target }
 
   try {
     $gatewaySwapTarget.set(target)
@@ -1107,6 +1202,9 @@ export async function ensureGatewayAgent(
     const activation = signal
       ? ensureGatewayForAgent(connection, target, { signal })
       : ensureGatewayForAgent(connection, target)
+
+    // Both of its routes move the epoch before their first await, so this is this activation's own.
+    const activationEpoch = $gatewayActivationEpoch.get()
 
     const [descriptor, activated] = await Promise.all([resolveConnectionForAgent(connection, target), activation])
 
@@ -1139,6 +1237,7 @@ export async function ensureGatewayAgent(
       // atom wakes forced model reseeds or a picker can persist a selection.
       setComposerSelectionOwner(connection, target)
       $activeGatewayProfile.set(target)
+      frontActivationEpoch = activationEpoch
     })
   })()
 
@@ -1150,6 +1249,7 @@ export async function ensureGatewayAgent(
     await gatewaySwitch
   } finally {
     gatewaySwitch = null
+    switchingTo = null
     $gatewaySwapTarget.set(null)
   }
 }

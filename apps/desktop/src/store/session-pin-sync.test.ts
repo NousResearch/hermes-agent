@@ -47,6 +47,7 @@ import {
   settleRemotePinWrite,
   watchSessionPins
 } from './session-pin-sync'
+import { keepUnchangedRows } from './session-row-identity'
 
 const row = (id: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
   ({ id, message_count: 1, source: 'cli', started_at: 0, title: id, ...extra }) as SessionInfo
@@ -706,6 +707,31 @@ describe('watchSessionPins remote pull', () => {
 
     expect($pinnedSessionIds.get()).toContain('acked')
     expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('lets a page that reads like the painted row confirm the write', async () => {
+    $sessions.set([row('kept')])
+    $pinnedSessionIds.set(['kept'])
+    await flush()
+    await flush()
+    expect($sessions.get()[0]?.pinned ?? true).toBe(true)
+
+    // The refresh keeps rows that did not change, but this one carries our own mark.
+    $sessions.set([row('kept', { pinned: false })])
+    $pinnedSessionIds.set([])
+    $pinnedSessionIds.set(['kept'])
+    await flush()
+    await flush()
+    const painted = $sessions.get()
+    const page = [row('kept', { pinned: true })]
+    expect(painted[0]).toEqual(expect.objectContaining({ id: 'kept', pinned: true }))
+    expect(keepUnchangedRows(painted, page)[0]).toBe(page[0])
+
+    $sessions.set(keepUnchangedRows(painted, page))
+    await flush()
+    expect($unconfirmedPinWrites.get().has('kept')).toBe(false)
+    // Confirmed: the next equal page keeps the row, so it does not redraw.
+    expect(keepUnchangedRows(page, [row('kept', { pinned: true })])[0]).toBe(page[0])
   })
 
   it('releases the guard once a page confirms the written value', async () => {

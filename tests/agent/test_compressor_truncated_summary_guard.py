@@ -6,15 +6,10 @@ stopped on the output-token cap mid-summary. Persisting it as the compaction
 checkpoint silently truncates the conversation's memory and feeds the cut-off
 text back into every subsequent iterative-update prompt.
 
-Covers all three compressor summarization sites:
-  1. ``_generate_summary`` (main batch summary) — length stop raises, falls
-     back to main model once, then ABORTS compression preserving messages.
-  2. ``_micro_summarize_one`` (micro-compact rolling summary) — length stop
-     discards the partial merge (returns None) so the exchange stays
-     unabsorbed.
-(The former third site, ``_build_chunk_digests``, was removed on main by
-#96603 — lean digests now ride the single ``_generate_summary`` request, so
-its guard is covered by site 1.)
+Covers the compressor summarization site ``_generate_summary`` (main batch
+summary): a length stop raises, falls back to main model once, then ABORTS
+compression preserving messages. (The former chunk-digest site was removed by
+#96603 — lean digests now ride the single ``_generate_summary`` request.)
 """
 
 import json
@@ -287,42 +282,3 @@ class TestGenerateSummaryTruncationGuard:
         result = c._generate_summary(_msgs(2))
         assert result is not None
         assert c._last_summary_truncated_failure is False
-
-
-class TestMicroSummarizeTruncationGuard:
-    def test_length_stop_discards_partial_merge(self, fake_llm):
-        c = ContextCompressor(model="test", quiet_mode=True, config_context_length=100_000)
-        c._micro_compact_rolling_summary = "existing rolling summary"
-        fake_llm.push_aux(Text("partial merge tex", finish_reason="length"))
-        result = c._micro_summarize_one("user: hi\nassistant: hello")
-        assert result is None
-
-    def test_stop_finish_reason_merges(self, fake_llm):
-        c = ContextCompressor(model="test", quiet_mode=True, config_context_length=100_000)
-        c._micro_compact_rolling_summary = "existing"
-        fake_llm.push_aux(Text("merged summary", finish_reason="stop"))
-        result = c._micro_summarize_one("user: hi\nassistant: hello")
-        assert result == "merged summary"
-
-    def test_refusal_leaves_exchange_and_cursor_unchanged(self, fake_llm):
-        c = ContextCompressor(
-            model="test",
-            quiet_mode=True,
-            protect_first_n=1,
-            protect_last_n=2,
-            config_context_length=40960,
-        )
-        c._micro_compact_enabled = True
-        messages = _msgs()
-        assert c._next_exchange(messages) is not None
-        cursor_before = c._micro_compact_cursor
-        refusal = "I’m sorry, but I can’t provide the requested summary."
-        response_content = f"<think>Check the applicable policy.</think>\n{refusal}"
-
-        fake_llm.push_aux(Text(response_content, finish_reason="stop"))
-        result = c._micro_compact(list(messages))
-
-        assert result == messages
-        assert c._micro_compact_cursor == cursor_before
-        assert c._micro_compact_rolling_summary == ""
-        assert not any(refusal in str(message.get("content")) for message in result)

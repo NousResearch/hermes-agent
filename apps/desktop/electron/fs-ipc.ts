@@ -33,7 +33,7 @@ export interface FsIpcDeps {
   expandUserPath: (value: string) => string
   resolveRequestedPathForIpc: (value: string, options: { purpose: string }) => string
   directoryExists: (value: string) => boolean
-  resolveGitBinary: () => string | null
+  resolveGitBinary: () => Promise<string | null>
   /** Ready the Git this build carries, if any; false when there is none to run. */
   unpackGit?: () => Promise<boolean>
 }
@@ -208,7 +208,7 @@ export function registerFsIpc({
     const { installedGit, probePluginRepo } = await import('./desktop-plugin-install')
 
     const probe = async () =>
-      probePluginRepo(await installedGit(resolveGitBinary()), identifier, {
+      probePluginRepo(await installedGit(await resolveGitBinary()), identifier, {
         ref: typeof payload?.ref === 'string' ? payload.ref : undefined
       })
 
@@ -228,11 +228,32 @@ export function registerFsIpc({
     const catalogName = typeof payload?.catalogName === 'string' ? payload.catalogName.trim() : ''
     const { installDesktopPluginFromGit, installedGit } = await import('./desktop-plugin-install')
 
-    return installDesktopPluginFromGit(await installedGit(resolveGitBinary()), identifier, await desktopPluginsRoot(), {
+    return installDesktopPluginFromGit(await installedGit(await resolveGitBinary()), identifier, await desktopPluginsRoot(), {
       force: Boolean(payload?.force),
       sha: typeof payload?.sha === 'string' ? payload.sha : undefined,
       // Recorded on disk as the plugin's catalog entry: only a name the catalog could carry.
       catalogName: PLUGIN_CATALOG_NAME_RE.test(catalogName) ? catalogName : undefined
+    })
+  })
+
+  // Hermes on another machine says which commit of a plugin it has: this app's copy of the page follows it.
+  ipcMain.handle('hermes:plugin:followDesktopHalf', async (_event, payload) => {
+    const [name, source, sha, follower] = [payload?.package, payload?.source, payload?.sha, payload?.follower].map(
+      value => (typeof value === 'string' ? value.trim() : '')
+    )
+
+    if (!name || !source || !sha || !follower) {
+      return { status: 'skipped' }
+    }
+
+    const { installedGit } = await import('./desktop-plugin-install')
+    const { followRemoteHalf } = await import('./desktop-plugin-follow')
+
+    return followRemoteHalf(await installedGit(await resolveGitBinary()), path.join(hermesHome, DESKTOP_PLUGINS_DIR), {
+      package: name,
+      source,
+      sha,
+      follower
     })
   })
 

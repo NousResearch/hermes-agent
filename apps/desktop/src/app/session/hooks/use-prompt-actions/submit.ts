@@ -1,4 +1,4 @@
-import { type PromptSubmitResult, randomUuid } from '@hermes/shared'
+import { gatewayFailureKind, JsonRpcGatewayError, type PromptSubmitResult, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback } from 'react'
 
 import { getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
@@ -50,7 +50,7 @@ import {
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 import { recordSessionSubmitScope } from '@/store/session-live-source'
 import { isSessionOwnerRoute, profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
-import { $sessionStates, $sessionTiles, knownOwnerForSession } from '@/store/session-states'
+import { $sessionStates, $sessionTiles, knownOwnerForSession, noteSessionEvent } from '@/store/session-states'
 import { $failedSendRollsBack } from '@/store/shell-policy'
 import { requestScrollToBottom } from '@/store/thread-scroll'
 import type { SessionInfo } from '@/types/hermes'
@@ -561,15 +561,85 @@ function isPreAdmissionRefusal(error: unknown): boolean {
   return code === 4094 || (code === 4000 && typeof message === 'string' && /submission_id/.test(message))
 }
 
-function noteAcceptedPromptSubmit(receiptSessionId: string): void {
-  noteDesktopChatSession(receiptSessionId)
-  const sentFrom = $sessionTiles.get().find(tile => tile.runtimeId === receiptSessionId)
+// A foreground send can miss its entire event stream. Arm the silence check at
+// admission, unless an event or a newer submission already took over the clock.
+function noteAcceptedPromptSubmit(
+  runtimeId: string,
+  enteredAt: number,
+  result: SubmitReceipt,
+  queueOnly: boolean,
+  legacy: boolean
+) {
+  noteDesktopChatSession(runtimeId)
+  const sentFrom = $sessionTiles.get().find(tile => tile.runtimeId === runtimeId)
   noteSentMessage(sentFrom?.workspaceMode ?? 'sessions')
+
+  if (queueOnly || legacy || !result.admission_id || (result.status !== 'queued' && result.status !== 'started')) {
+    return
+  }
+
+  const pending = $sessionStates.get()[runtimeId]
+
+  if (pending?.submittedTurnAt === enteredAt && pending.awaitingResponse && !pending.turnLive && !pending.sawAssistantPayload) {
+    noteSessionEvent(runtimeId, result.admission_id)
+  }
 }
 
 /** The first large-paste preview among the attachments (titler input only). */
 function firstTitlePreview(attachments: ComposerAttachment[]): string | undefined {
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
+}
+
+/** A dropped reply can leave a running turn off screen. Let the next open attach to it
+ *  before waiting for the retry journal, without claiming success or replaying the send. */
+async function handleSubmitError(error: unknown, journaled: Promise<string>, send: {
+  prepared: PreparedSubmission
+  journalSession: string
+  sessionId: string
+  options: SubmitTextOptions | undefined
+  queueAdmission: boolean
+  targetStoredSessionId: string | null | undefined
+  updateSessionState: SubmitPromptDeps['updateSessionState']
+  dropOptimistic: (id: string) => void
+  releaseBusy: () => void
+  targetIsCurrentView: () => boolean
+}): Promise<false> {
+  const { id, text, displayText, legacyAttempted } = send.prepared
+  const disconnected = !legacyAttempted && !(error instanceof JsonRpcGatewayError) &&
+    gatewayFailureKind(error) === 'disconnected'
+
+  if (disconnected) {
+    trackPendingSubmission(send.journalSession, { id, text, displayText, unconfirmed: true })
+  }
+
+  // The entry an explicit retry adopts must exist before the composer gets its text back.
+  await journaled.catch(err => console.warn('[prepared-submission-write]', err))
+
+  if (!disconnected) {
+    throw error
+  }
+
+  const message = translateNow('promptNotices.legacySendUnconfirmed')
+  send.releaseBusy()
+
+  // A send no composer gets back keeps its bubble: if it never arrived, that is its only copy.
+  if (!send.queueAdmission) {
+    answerRefusedSend(send.options, {
+      rollBack: () => send.dropOptimistic(send.sessionId),
+      card: () =>
+        send.updateSessionState(
+          send.sessionId,
+          state => withFailedSendCard(state, new Error(message), message),
+          send.targetStoredSessionId
+        )
+    })
+  }
+
+  if (send.queueAdmission || send.targetIsCurrentView()) {
+    notify({ kind: 'warning', message })
+  }
+
+  return false
 }
 
 // Mark ambiguous transport failures only at the prompt boundary, never during staging, and flush
@@ -1425,11 +1495,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // No pre-send stale-transcript guard (removed on main, fcfc5c66ede):
         // windows on one backend share the live session and turns are
         // serialized, so a send from a window behind its chat cannot fork it.
-        trackPendingSubmission(targetStoredSessionId ?? liveSessionId, {
-          id: submissionId,
-          text,
-          displayText: options?.displayText
-        })
+        const pending = { id: submissionId, text, displayText: options?.displayText }
+        const journalSession = targetStoredSessionId ?? liveSessionId
+
+        trackPendingSubmission(journalSession, pending)
 
         const imageAttachments = syncedAttachments
           .filter(attachment => (attachment.kind === 'image' || isMediaAttachmentKind(attachment.kind)) && attachment.mime)
@@ -1451,8 +1520,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // to read the window underneath and work in it.
           ...($hudMode.get() && { surface: 'hud' }),
           // A GPT-Live delegation: the text is a voice transcript and the reply
-          // will be spoken by the voice model. Wins over HUD for this turn.
+          // will be spoken by the voice model. Wins over HUD for this turn; `hud_origin` keeps
+          // where it was spoken.
           ...(options?.surface && { surface: options.surface }),
+          ...(options?.surface && $hudMode.get() && { hud_origin: true }),
           ...(options?.surface && options.voiceContext && { voice_context: options.voiceContext }),
           ...(options?.voiceTurn && { voice_turn: true }),
           ...(options?.voiceAside && { voice_aside: options.voiceAside }),
@@ -1485,7 +1556,6 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
 
         const sendPrompt = createPromptSender(requestGateway, options)
-        let submitErr: unknown = null
         let legacyAccepted = false
         // The identity the backend actually accepted: the live runtime id,
         // replaced below when a stale binding was recovered.
@@ -1611,12 +1681,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             }
 
             if ((result?.submission_id ?? result?.admission_id) === submissionId) {
-              trackPendingSubmission(targetStoredSessionId ?? liveSessionId, {
-                id: submissionId,
-                text,
-                displayText: options?.displayText,
-                status: result.status
-              })
+              trackPendingSubmission(journalSession, { ...pending, status: result.status })
 
               // Queued is also the initial receipt for an idle session's first
               // turn. Keep its input and any start event that raced this ACK;
@@ -1689,7 +1754,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           acceptedRuntimeSessionId = receiptSessionId
           acceptedByServer = true
           showAcceptedInterrupt(result, receiptSessionId, targetStoredSessionId, updateSessionState, seedTurn)
-          noteAcceptedPromptSubmit(receiptSessionId)
+          noteAcceptedPromptSubmit(receiptSessionId, enteredAt, result, queueAdmission, legacyAccepted)
         } catch (firstErr) {
           if (firstErr instanceof SessionRecoveryAborted) {
             console.warn('[submit-drift-abort]', firstErr.reason, { phase: 'post-resume-retry' })
@@ -1697,14 +1762,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             return abortForSessionSwitch(sessionId)
           }
 
-          submitErr = firstErr
-        }
-
-        if (submitErr !== null) {
-          // The entry an explicit retry adopts must exist before the failure is reported.
-          await journaled.catch(error => console.warn('[prepared-submission-write]', error))
-
-          throw submitErr
+          return await handleSubmitError(firstErr, journaled, {
+            prepared, journalSession, sessionId, options, queueAdmission, targetStoredSessionId, updateSessionState,
+            dropOptimistic, releaseBusy, targetIsCurrentView
+          })
         }
 
         // The gateway admitted it: a failed journal retirement (ENOSPC/EIO) must not report a

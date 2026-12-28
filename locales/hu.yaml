@@ -271,6 +271,7 @@ gateway:
     ping:
       completed: "✔ {head} kész — {title}{handoff}"
       review_requested: "👀 {head} átnézésre kész — {title}{handoff}"
+      missing_files: "⚠️ Nincs csatolva, nincs ilyen fájl a feladat munkaterületén: {files}"
       changes_default_reason: "az átnéző visszajelzése módosítást kér"
       reviewer_suffix: " — átnéző: @{reviewer}"
       implementer_suffix: " → megvalósító: @{implementer}"
@@ -813,6 +814,7 @@ gateway:
     previous_turn_cleanup: "⚠️ Az üzeneted nem lett feldolgozva (az előző kör lezárása még tartott). Küldd el újra."
     unexpected_silence: "⚠️ A modell csak csendjelzőt adott vissza egy olyan üzenetre, amely választ igényelt. Próbáld újra, vagy fogalmazd át."
     empty_response_model_label: "A modell"
+    empty_response_final: "{model} ezúttal az újrapróbálkozások után sem adott végső választ. Küldj egy `continue` üzenetet az újrapróbáláshoz, vagy válts modellt a /model paranccsal."
     hint_auth: " Az AI-modellszolgáltatásba való bejelentkezésed lejárt, vagy hibás az API-kulcs. Használd itt a /login parancsot, vagy futtasd a `{relogin}` parancsot a gépen."
     hint_quota: " Az AI-modellszolgáltatásnál elfogyott az egyenleged vagy a kereted. Töltsd fel a szolgáltatás weboldalán, vagy válts modellt a /model paranccsal."
     hint_overloaded: " Az AI-modellszolgáltatás átmenetileg túlterhelt. Várj egy kicsit, majd használd a /retry parancsot."
@@ -2486,6 +2488,15 @@ cli:
     bell_context: "pontosítás"
     label: "Pontosítás"
     timed_out_locked_answers: "(a pontosítás {timeout} mp után lejárt — a rögzített válaszok visszaküldve)"
+  mcp_sign_in:
+    question: "Továbbra is a korábbi bejelentkezést használja ehhez: {name}?"
+    still_in_use: "A korábbi bejelentkezés továbbra is használatban van: {name}."
+    how_to_sign_out: "Kijelentkezéshez futtassa: `{command}`."
+    signed_out: "Kijelentkezve innen: {name}."
+    sign_out_failed: "Nem sikerült kijelentkezni innen: {name}: {error}"
+    cancelled: "a bejelentkezés megszakítva"
+    all_still_in_use: "Továbbra is a korábbi bejelentkezést használja: {names}."
+    still_saved: "A korábbi bejelentkezés továbbra is mentve van: {name}."
   connect:
     bell_context: "kapcsolat beállítása"
     cannot_restart: "Ezt a kapcsolatot nem lehet újraindítani. Szakítsd meg, és kérd újra az ügynöktől."

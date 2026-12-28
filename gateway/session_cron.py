@@ -222,10 +222,15 @@ async def operation(authority, name, params, actor=None):
             ref = restore_local_session(authority, ref['session_id'])
         from gateway.session_authority import admission_row
         store = authority_persistence(authority)
-        receipt = await tracked_write(authority, lambda: admission_row(store.admissions.admit(
-            epoch=authority.epoch, principal_id=actor.subject, session_id=ref.session_id, request_id=request_id,
-            payload={'text': params['extra_prompt'] or ''}, gate=authority.gate_refusal())[0]),
-            then=partial(authority._admitted, ref, None), ordered=True, after=partial(authority._schedule_admitted, ref))
+
+        def admit():
+            from gateway.session_queued_controls import read_launch_source
+            read_launch_source(authority, ref.session_id)
+            return admission_row(store.admissions.admit(
+                epoch=authority.epoch, principal_id=actor.subject, session_id=ref.session_id, request_id=request_id,
+                payload={'text': params['extra_prompt'] or ''}, gate=authority.gate_refusal())[0])
+        receipt = await tracked_write(
+            authority, admit, then=partial(authority._admitted, ref, None), ordered=True, after=partial(authority._schedule_admitted, ref))
         return {'session_id': ref.session_id, 'admission_id': receipt.admission_id}
     if set(params) != {'session_id', 'admission_id'} or name not in {'status', 'cancel'}:
         raise AuthorityRefusal('invalid_params')

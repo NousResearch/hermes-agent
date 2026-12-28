@@ -72,7 +72,7 @@ except ImportError:
     TrustState = type("_TrustStateStub", (), {"UNVERIFIED": 0, "VERIFIED": 1})  # type: ignore[misc,assignment]
 
 from gateway.approval_actor import approval_is_list_only, approval_refusal, picker_refusal, refusal_text
-from gateway.config import Platform, PlatformConfig
+from gateway.config import Platform, PlatformConfig, load_gateway_config
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt, transcode_to_ogg_opus,
     SendResult, resolve_proxy_url, proxy_kwargs_for_aiohttp, safe_proxy_url_for_log, ssrf_redirect_guard, describe_proxy_error,
@@ -328,8 +328,30 @@ _STARTUP_GRACE_SECONDS = 5  # ignore messages older than this many seconds befor
 
 _OUTBOUND_MENTION_RE = re.compile(r"(?<![\w/])(@[0-9A-Za-z._=/-]+:[0-9A-Za-z.-]+(?::\d+)?)")
 
-_E2EE_INSTALL_HINT = ("Install with: hermes pm install --extra matrix-e2ee (python-olm builds libolm: needs cmake + a C++ "
-                      "compiler; a venv Hermes does not manage: pip install 'mautrix[encryption]' asyncpg aiosqlite)")
+_E2EE_UNSUPPORTED = "E2EE needs python-olm, which installs on Linux only"
+_E2EE_OFF = "set MATRIX_E2EE_MODE=off (or platforms.matrix.e2ee_mode: 'off' in config.yaml)"
+# Main's install hint keeps the hand-installed-venv escape hatch next to the pm command: python-olm
+# builds libolm from source, so a venv Hermes does not manage can be fixed without pm at all.
+_E2EE_PIP_FALLBACK = ("python-olm builds libolm: needs cmake + a C++ compiler; a venv Hermes does not "
+                       "manage: pip install 'mautrix[encryption]' asyncpg aiosqlite")
+
+
+def _e2ee_installable() -> bool:
+    """Can pm install python-olm (the ``matrix-e2ee`` part) on this host? The gate alone decides, as in
+    pm's own install policy: an olm hand-installed into this environment is gone after the next sync."""
+    from pm import extra_supported
+
+    return extra_supported("matrix-e2ee", importable=lambda _anchor: False)
+
+
+def _e2ee_install_hint(installable: Optional[bool] = None) -> str:
+    """How to fix missing E2EE dependencies on this host: install them where pm can, else turn E2EE off."""
+    if _e2ee_installable() if installable is None else installable:
+        from pm import install_hint
+
+        return f"Install them with `{install_hint('matrix-e2ee')}` ({_E2EE_PIP_FALLBACK}), or {_E2EE_OFF}"
+    return f"{_E2EE_UNSUPPORTED}; {_E2EE_OFF} to run Matrix unencrypted here, or use Proxy Mode"
+
 
 _MATRIX_IMAGE_FILENAME_EXTS = frozenset({
     ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg", ".heic", ".heif", ".avif"})
@@ -561,7 +583,7 @@ def matrix_deps_present() -> bool:
 
 
 def check_matrix_requirements() -> bool:
-    """Credentials + deps answer for setup/status callers (credentials must NOT gate the installer)."""
+    """Credentials + deps + E2EE-mode answer for setup/status callers (credentials must NOT gate the installer)."""
     token = _get_scoped_secret("MATRIX_ACCESS_TOKEN", "").strip()
     password = _get_scoped_secret("MATRIX_PASSWORD", "").strip()
     homeserver = _get_scoped_secret("MATRIX_HOMESERVER", "").strip()
@@ -573,29 +595,36 @@ def check_matrix_requirements() -> bool:
         return False
     if not ensure_matrix_deps():
         return False
+    # The E2EE mode is judged HERE, not in ensure_matrix_deps(): the registry short-circuits
+    # create_adapter() when the installer returns False, so a required mode with python-olm missing
+    # would stop the adapter from ever connecting — the point where [matrix-e2ee] is installed and,
+    # where it can never install, Matrix is parked with the remedy (#139398).
     e2ee_mode = _resolve_e2ee_mode()
     if e2ee_mode == "required" and not _check_e2ee_deps():
         logger.error(
-            "Matrix: E2EE is required but dependencies are missing. %s. Without this, encrypted "
-            "rooms will not work. Set MATRIX_E2EE_MODE=off to disable E2EE.",
-            _E2EE_INSTALL_HINT)
+            "Matrix: E2EE is required but dependencies are missing. %s. Without them, encrypted "
+            "rooms will not work.", _e2ee_install_hint())
         return False
     if e2ee_mode == "optional" and not _check_e2ee_deps():
-        logger.warning("Matrix: E2EE optional but dependencies are missing. %s", _E2EE_INSTALL_HINT)
+        logger.warning("Matrix: E2EE optional but dependencies are missing. %s", _e2ee_install_hint())
     return True
 
 
 def _extra_names(config: Any) -> list[str]:
     """``extra_names_fn``: ``[matrix-e2ee]`` joins ``[matrix]`` only with E2EE on (#139398), resolved
-    from the platform config the adapter connects with, so install and connect agree on the mode."""
-    return ["matrix", "matrix-e2ee"] if _resolve_e2ee_mode(config.extra) != "off" else ["matrix"]
+    from the platform config the adapter connects with, so install and connect agree on the mode.
+    Where pm refuses it, naming it would make every update recommend an install that cannot work."""
+    return ["matrix", "matrix-e2ee"] if _resolve_e2ee_mode(config.extra) != "off" and _e2ee_installable() else ["matrix"]
 
 
 def ensure_matrix_deps() -> bool:
     """ACTIVE deps-only installer (registry ``ensure_deps_fn``); rebinds the type globals. Installs the
     whole ``matrix`` extra when ANY declared package is missing (short-circuiting on ``import mautrix``
     left asyncpg/aiosqlite uninstalled forever, #31116). It sees no platform config, so ``[matrix-e2ee]``
-    installs at connect (``_connect_setup_e2ee``) under the adapter's own E2EE mode.
+    installs at connect (``_connect_setup_e2ee``) under the adapter's own E2EE mode — and it does NOT
+    judge that mode: returning False here makes the registry skip adapter creation entirely, which
+    would leave a required mode with python-olm missing with no adapter to install it or to park
+    with a remedy. ``check_matrix_requirements`` judges the mode for setup/status callers.
     """
     from pm import extras
 
@@ -618,7 +647,7 @@ def ensure_matrix_deps() -> bool:
     if extras.missing("matrix") and not extras.ensure_and_bind("matrix", _import, globals()):
         logger.warning(
             "Matrix: required packages not installed or need a restart. "
-            "Run `hermes pm install`, then restart Hermes."
+            "Run `%s`, then restart Hermes.", extras.install_hint("matrix")
         )
         return False
     return True
@@ -1015,15 +1044,16 @@ class MatrixAdapter(BasePlatformAdapter):
             from pm import extras
             await asyncio.to_thread(extras.ensure_and_bind, "matrix-e2ee", dict, {})
         if not _check_e2ee_deps():
+            hint = _e2ee_install_hint()
             if self._e2ee_mode == "optional":
                 logger.warning(
                     "Matrix: E2EE optional but dependencies are missing. Continuing without "
-                    "encrypted-room support. %s", _E2EE_INSTALL_HINT)
+                    "encrypted-room support. %s", hint)
                 self._encryption = False
             else:
                 logger.error(
                     "Matrix: E2EE is required but dependencies are missing. %s. Refusing to connect — "
-                    "encrypted rooms would silently fail.", _E2EE_INSTALL_HINT)
+                    "encrypted rooms would silently fail.", hint)
                 return await self._abort_connect(api)
         if not self._encryption:
             return True
@@ -1085,14 +1115,15 @@ class MatrixAdapter(BasePlatformAdapter):
         return True
 
     async def _e2ee_setup_failed(self, what: str, exc: Exception, api: Any) -> bool:
-        """Optional mode: log + disable E2EE and return True; required mode: close + return False."""
+        """Optional mode: log + disable E2EE and return True; required mode: close + return False.
+        The E2EE deps already imported here, so the failure is not an install problem: no install hint."""
         if self._e2ee_mode == "optional":
             logger.warning(
                 "Matrix: failed to %s optional E2EE client; continuing without encrypted-room "
-                "support: %s. %s", what, exc, _E2EE_INSTALL_HINT)
+                "support: %s", what, exc)
             self._encryption = False
             return True
-        logger.error("Matrix: failed to %s E2EE client: %s. %s", what, exc, _E2EE_INSTALL_HINT)
+        logger.error("Matrix: failed to %s E2EE client: %s", what, exc)
         return await self._abort_connect(api)
 
     async def _verify_or_bootstrap_cross_signing(self, olm: Any, client: Any) -> None:
@@ -1163,6 +1194,12 @@ class MatrixAdapter(BasePlatformAdapter):
         from mautrix.client.state_store import MemoryStateStore, MemorySyncStore
         if not self._homeserver:
             logger.error("Matrix: homeserver URL not configured")
+            return False
+        if self._e2ee_mode == "required" and not _check_e2ee_deps() and not _e2ee_installable():
+            # Before any request: a failed login is retried forever, and no retry can install python-olm here.
+            message = f"Matrix E2EE is required. {_e2ee_install_hint(False)}."
+            logger.error("Matrix: %s Refusing to connect.", message)
+            self._set_fatal_error("matrix_e2ee_unavailable", message, retryable=False)
             return False
         # Resolved here, inside the profile scope, so multiplexed profiles never share it.
         mkdir_under_hermes_home(self._resolve_store_dir())  # a dead profile home is never recreated
@@ -1758,8 +1795,14 @@ class MatrixAdapter(BasePlatformAdapter):
             events = room_data.get("timeline", {}).get("events", [])
             if any(isinstance(ev, dict) and ev.get("type") == "m.room.encrypted" for ev in events):
                 self._warned_encrypted_drop_rooms.add(room_id)
-                if self._e2ee_mode == "off":
-                    cause = f"{_E2EE_INSTALL_HINT}, then set MATRIX_E2EE_MODE=optional (or required)"
+                if self._e2ee_mode == "off" and _e2ee_installable():
+                    from pm import install_hint
+
+                    cause = (f"Install the E2EE dependencies with `{install_hint('matrix-e2ee')}` "
+                             f"({_E2EE_PIP_FALLBACK}), then set MATRIX_E2EE_MODE=optional (or required)")
+                elif self._e2ee_mode == "off":
+                    # Enabling E2EE here would only park Matrix: python-olm can never install.
+                    cause = f"{_E2EE_UNSUPPORTED}; use Proxy Mode for encrypted rooms"
                 else:
                     cause = (f"E2EE mode is {self._e2ee_mode} but the decryptor was not set up at connect; "
                              "see the earlier Matrix E2EE warning for the cause")
@@ -3059,19 +3102,36 @@ def interactive_setup() -> None:
         if _ask("MATRIX_PASSWORD", "Password", password=True):
             print_success("Matrix credentials saved")
     if token or get_env_value("MATRIX_PASSWORD"):
-        want_e2ee = prompt_yes_no("Enable end-to-end encryption (E2EE)?", False)
-        if want_e2ee:
-            save_env_value("MATRIX_ENCRYPTION", "true")
-            print_success("E2EE enabled")
+        # Setup never turns a saved E2EE mode off: that would send plaintext without an explicit choice.
+        want_e2ee = False
+        if _e2ee_installable():
+            want_e2ee = prompt_yes_no("Enable end-to-end encryption (E2EE)?", False)
+            if want_e2ee:
+                save_env_value("MATRIX_ENCRYPTION", "true")
+                # An off in .env or config.yaml outranks that flag, so ask what the gateway now resolves.
+                saved = load_gateway_config().platforms.get(Platform.MATRIX)
+                if saved is None or _resolve_e2ee_mode(saved.extra) == "off":
+                    save_env_value("MATRIX_E2EE_MODE", "required")
+                print_success("E2EE enabled")
+        else:
+            print_info(f"{_E2EE_UNSUPPORTED}. Matrix runs unencrypted here. If E2EE is already set to required, "
+                       f"Matrix refuses to connect until you {_E2EE_OFF}.")
+        # The extras the sync asks for are the ones whose hint matters: a failed [matrix-e2ee]
+        # install (python-olm builds libolm from source) is not fixed by reinstalling [matrix].
+        wanted = ["matrix", "matrix-e2ee"] if want_e2ee else ["matrix"]
         try:
             from pm import sync_venv
 
             print_info("Preparing Matrix dependencies...")
-            sync_venv(["matrix", "matrix-e2ee"] if want_e2ee else ["matrix"], explicit=True)
+            sync_venv(wanted, explicit=True)
             print_success("Matrix dependencies prepared. Restart Hermes to use them.")
         except Exception as exc:
+            from pm import install_hint
+
             print_warning(f"Matrix dependencies could not be prepared: {exc}")
-            print_info("Run `hermes pm install`, then restart Hermes.")
+            for extra in wanted:
+                print_info(f"Run `{install_hint(extra)}`")
+            print_info("Then restart Hermes.")
         print_info("🔒 Security: Restrict who can use your bot")
         print_info("   Matrix user IDs look like @username:server")
         allowed_users = prompt("Allowed user IDs (comma-separated, leave empty for open access)")

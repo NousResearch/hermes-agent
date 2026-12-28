@@ -87,11 +87,12 @@ class WorkerTitleResult:
 
 @dataclass(frozen=True, slots=True)
 class WorkerActivity:
-    """A ``session.activity`` payload: the epoch-second stamp (``None`` takes the store's clock) and the raw labels the store bounds and normalizes."""
+    """A ``session.activity`` payload: the epoch-second stamp (``None`` takes the store's clock) and the raw labels the store bounds and normalizes. ``turn_started_at`` is the start of the turn that sends it (sent only when set)."""
 
     ts: float | None
     description: str | None
     provenance: str | None
+    turn_started_at: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

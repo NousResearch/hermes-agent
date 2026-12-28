@@ -226,6 +226,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
     # "heredoc" (embedded in the command; no built-in backend, plugins only).
     _stdin_mode: str = "pipe"  # "pipe" | "payload" | "heredoc"
 
+    # False when stdin travels as a JSON string: bytes that are not valid UTF-8 (``str`` carries them as
+    # surrogateescape) may arrive replaced, so the file tools must not send them there.
+    stdin_carries_bytes: bool = True
+
     # True only when commands execute on the SAME host as the Hermes process
     # (LocalEnvironment); controller-host facts then describe the execution target.
     is_local: bool = False
@@ -572,7 +576,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                     drain_stop.set()
                     drain_thread.join(timeout=1)
                     try:
-                        handed = yield_handler(proc, output.render(final=False), output.held_back())
+                        so_far = output.render(final=False)
+                        if output.cut and (hide := getattr(yield_handler, "hide", None)):
+                            so_far = output.cut.sealed(so_far, hide, more_follows=True)
+                        handed = yield_handler(proc, so_far, output.held_back())
                     except Exception:
                         logger.warning("yield-to-background handoff failed; continuing to wait", exc_info=True)
                         handed = None

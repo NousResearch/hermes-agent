@@ -798,6 +798,12 @@ export const zhHant: Translations = {
     logTruncated: "（顯示最後 100 KB — 完整日誌位於 ",
     logAt: "）",
   },
+  mcpSignIn: {
+    kept: (name: string) => `仍在使用先前登入 ${name} 的帳戶。`,
+    keep: "保留",
+    signOut: "登出",
+    signedOut: (name: string) => `已登出 ${name}。`,
+  },
   channelsCatalog: {
     title: "可安裝",
     hint: "來自 Hermes 外掛目錄的訊息平台。安裝後會新增並啟用其外掛，然後開啟設定。",

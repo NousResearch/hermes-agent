@@ -1,10 +1,21 @@
-import { hermesApi } from '@/api/client'
+import { hermesApi, uploadLocalFile } from '@/api/client'
+import { isReadFileErrorResult } from '@/lib/desktop-fs'
 import type { ComposerAttachment } from '@/store/composer'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 
 import { connectionAuthorityKey, type SubmissionDestination } from './submission-destination'
 import { readFileDataUrlForAttach } from './utils'
+
+async function readAttachmentDataUrl(path: string, clip: boolean, label: string): Promise<string> {
+  const dataUrl = clip ? await readFileDataUrlForAttach(path) : await window.hermesDesktop?.readFileDataUrl(path)
+
+  if (!dataUrl || isReadFileErrorResult(dataUrl)) {
+    throw new Error(`Could not read ${label}`)
+  }
+
+  return dataUrl
+}
 
 /**
  * Upload an image attachment over HTTP for a server-owned composer queue.
@@ -41,25 +52,34 @@ export async function uploadServerOwnedImage(
   const profile =
     typeof owner === 'object' && owner ? owner.targetProfile || owner.profile : owner || destination.source.profile || $activeGatewayProfile.get()
 
-  const dataUrl = clip
-    ? await readFileDataUrlForAttach(path)
-    : attachment.previewUrl?.includes(';base64,')
-      ? attachment.previewUrl
-      : await window.hermesDesktop?.readFileDataUrl(path)
+  const route = clip ? '/api/chat/media-upload' : '/api/chat/image-upload'
+  const inHand = !clip && attachment.previewUrl?.includes(';base64,') ? attachment.previewUrl : null
 
-  if (!dataUrl) {
-    throw new Error(`Could not read ${label}`)
+  // Main streams a file on this machine itself; only bytes already here, a browser tab's file and an
+  // older shell take the data-URL path below.
+  let result = inHand
+    ? null
+    : await uploadLocalFile<{ path: string; mime_type: string }>({
+        connectionId,
+        filename: label,
+        filePath: path,
+        path: route,
+        profile
+      })
+
+  if (!result) {
+    const dataUrl = inHand ?? (await readAttachmentDataUrl(path, clip, label))
+
+    assertUnnamedPrimaryUnchanged()
+
+    result = await hermesApi<{ path: string; mime_type: string }>({
+      method: 'POST',
+      path: route,
+      connectionId,
+      profile,
+      body: { data_url: dataUrl, filename: label }
+    })
   }
-
-  assertUnnamedPrimaryUnchanged()
-
-  const result = await hermesApi<{ path: string; mime_type: string }>({
-    method: 'POST',
-    path: clip ? '/api/chat/media-upload' : '/api/chat/image-upload',
-    connectionId,
-    profile,
-    body: { data_url: dataUrl, filename: label }
-  })
 
   return {
     ...attachment,

@@ -118,6 +118,18 @@ def sealed_service_launcher(repo_root: Path) -> Path | None:
     return launcher if launcher is not None and launcher.is_file() else None
 
 
+def service_tool_stores(repo_root: Path, home: Path) -> tuple[Path, ...]:
+    """The PM stores a service definition for *home* takes its tools from, in lookup order.
+
+    A macOS bundle ships its tools inside the app. *home*'s own store may still hold the records of
+    a git install the app replaced, which no app update rewrites, so the app's store comes first.
+    """
+    own = Path(home) / "tools"
+    if sealed_service_launcher(repo_root) is None:
+        return (own,)
+    return (store_root(repo_root, honor_runtime_override=False), own)
+
+
 def publishes_service_launcher(repo_root: Path) -> bool:
     """Whether service definitions run a store launcher this install must publish first."""
     return (sealed_service_launcher(repo_root) is None
@@ -396,6 +408,43 @@ def _install_staged_exe(candidate: Path, target: Path) -> tuple[Path | None, boo
     return target, False
 
 
+def _shuts_out_the_user(exe: Path) -> bool:
+    """Whether the user's normal processes cannot run ``exe`` although its folder lets them in."""
+    from pm.filesystem import denies_standard_user
+
+    return denies_standard_user(exe) and not denies_standard_user(exe.parent)
+
+
+def _publish_exe(candidate: Path, target: Path) -> tuple[Path | None, bool]:
+    """Install ``candidate``, still in its private staging folder, at ``target`` unless a runnable
+    copy is already there; returns as ``_install_staged_exe`` does.
+
+    distlib's exe ZIP records the current time, so byte equality cannot detect an unchanged
+    launcher. Compare its loader + shebang and script; leave an active executable alone when only
+    the ZIP timestamp changed.
+
+    A rename keeps the file's DACL, and the staging folder's is private: from an elevated install
+    it would deny the user's normal processes. So the user gets their access before the move.
+    """
+    from zipfile import BadZipFile, ZipFile
+
+    from pm.filesystem import denies_standard_user, let_user_run
+
+    try:
+        with ZipFile(target) as old, ZipFile(candidate) as new:
+            unchanged = (old.namelist() == new.namelist() == ["__main__.py"]
+                         and target.read_bytes()[:old.infolist()[0].header_offset]
+                         == candidate.read_bytes()[:new.infolist()[0].header_offset]
+                         and old.read("__main__.py") == new.read("__main__.py"))
+    except (OSError, BadZipFile, KeyError):
+        unchanged = False
+    if unchanged and not _shuts_out_the_user(target):
+        return target, False
+    if denies_standard_user(candidate):
+        let_user_run(candidate, target.parent)
+    return _install_staged_exe(candidate, target)
+
+
 def _has_deferred_windows_launcher(root: Path, directory: Path) -> bool:
     """Whether any published ``.exe`` kept a compatible older script due to a sharing lock."""
     from zipfile import BadZipFile, ZipFile
@@ -461,7 +510,6 @@ def mint_launcher(
                 return script
 
         import tempfile
-        from zipfile import BadZipFile, ZipFile
 
         def make(directory: Path) -> list[str]:
             maker = _PathedScriptMaker(None, str(directory), add_launchers=True)
@@ -470,9 +518,6 @@ def mint_launcher(
             maker.clobber = True
             return maker.make(f"{name} = {module}:{func}", {"interpreter_args": ["-I"]})
 
-        # distlib's exe ZIP records the current time, so byte equality cannot
-        # detect an unchanged launcher. Compare its loader + shebang and script;
-        # leave an active executable alone when only the ZIP timestamp changed.
         with tempfile.TemporaryDirectory(prefix=f".{name}-", dir=out_dir) as staging:
             try:
                 candidate = next((Path(p) for p in make(Path(staging))
@@ -480,16 +525,6 @@ def mint_launcher(
             except Exception:
                 candidate = None
             if candidate is not None:
-                target = out_dir / candidate.name
-                try:
-                    with ZipFile(target) as old, ZipFile(candidate) as new:
-                        if (old.namelist() == new.namelist() == ["__main__.py"]
-                                and target.read_bytes()[:old.infolist()[0].header_offset]
-                                == candidate.read_bytes()[:new.infolist()[0].header_offset]
-                                and old.read("__main__.py") == new.read("__main__.py")):
-                            return target
-                except (OSError, BadZipFile, KeyError):
-                    pass
                 # Publish atomically from the staged exe: rename directly when
                 # idle, or retire a mapped executable to a PID-unique .deleteme
                 # aside copy first. When a pre-fix updater holds a sharing lock
@@ -497,7 +532,8 @@ def mint_launcher(
                 # checkout), keep it so the update can finish and stamp, and let
                 # boot_bootstrap refresh it on the next launch once that parent
                 # exits.
-                installed, sharing_violation = _install_staged_exe(candidate, target)
+                target = out_dir / candidate.name
+                installed, sharing_violation = _publish_exe(candidate, target)
                 if installed is not None:
                     return installed
                 if (sharing_violation and site_packages is None
@@ -510,6 +546,7 @@ def mint_launcher(
     # embedded interpreter and script still match; replacing it with a cmd
     # would require unlinking the currently running exe on Windows.
     existing = out_dir / f"{name}.exe"
+    matches = False
     from zipfile import BadZipFile, ZipFile
     try:
         with ZipFile(existing) as archive:
@@ -522,9 +559,16 @@ def mint_launcher(
                 tail = prefix.rstrip(b"\r\n")
                 if (any(tail.endswith(shebang.rstrip(b"\r\n")) for shebang in shebangs)
                         and archive.read("__main__.py") == script.encode("utf-8")):
-                    return existing
+                    matches = True
     except (OSError, BadZipFile, KeyError):
         pass
+    if matches:
+        if _shuts_out_the_user(existing):
+            import shutil
+            import tempfile
+            with suppress(OSError), tempfile.TemporaryDirectory(prefix=f".{name}-", dir=out_dir) as staging:
+                _publish_exe(Path(shutil.copyfile(existing, Path(staging) / existing.name)), existing)
+        return existing
 
     body = _cmd_launcher_body(python_exe, script)
     return _write_atomic(out_dir / f"{name}.cmd", lambda p: p.write_text(body, encoding="utf-8"))

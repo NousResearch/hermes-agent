@@ -96,6 +96,8 @@ def check_api_settings(adapter, settings):
     # blob (e.g. queued by an older build) would otherwise widen the operator's API config.
     if dispatch is None and settings.get('room_execution_policy') is not None:
         raise AuthorityRefusal('permission_denied')
+    if dispatch is None and getattr(adapter, 'room_turns_only', False):
+        raise AuthorityRefusal('runtime_draining')  # no api_server platform is running here
     if dispatch is not None:
         from gateway.hosted_room_peer import HostedMemberDispatch, GatewayRoomCatalog
         from gateway.platforms.api_server_room_grants import _local_room_catalog

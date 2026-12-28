@@ -948,30 +948,30 @@ export function PortalAgentProjects({
   searching,
   sessionsByProject
 }: PortalAgentProjectsProps) {
+  // These stores hold every agent's entry, and each agent's answer writes its own: read only ours.
+  const ownerKey = agentSidebarKey(owner)
   const expanded = useStore($portalProjectExpanded)
-  const projectOrder = useStore($portalProjectOrderByAgent)
-  const allProjects = useStore($portalAgentProjects)
-  const backendSupport = useStore($portalProjectBackendSupport)
-  const importDismissed = useStore($portalProjectImportDismissed)
-  const importing = useStore($portalProjectImporting)
+  const projectOrder = useStoreSelector($portalProjectOrderByAgent, orders => orders[ownerKey])
+  const entry = useStoreSelector($portalAgentProjects, all => agentPortalProjectsFor(all, owner))
+  const backendSupported = useStoreSelector($portalProjectBackendSupport, support =>
+    ownerSupportsProjectMembership(owner, undefined, support)
+  )
+  const importDismissed = useStoreSelector($portalProjectImportDismissed, dismissed => Boolean(dismissed[ownerKey]))
+  const isImporting = useStoreSelector($portalProjectImporting, importing => Boolean(importing[ownerKey]))
   const showsAdvancedChrome = useStore($showsAdvancedChrome)
-  const projectTreeSnapshots = useStore($portalProjectTrees)
-  const ownerProjectTree = Object.values(projectTreeSnapshots[agentSidebarKey(owner)] ?? {}).map(
+  const projectTrees = useStoreSelector($portalProjectTrees, trees => trees[ownerKey])
+  const ownerProjectTree = Object.values(projectTrees ?? {}).map(
     snapshot => snapshot.node
   )
   const copy = usePortalProjectsCopy()
   const resultsView = useResultsViewCollapse(searching)
   const [dragProject, setDragProject] = useState<null | string>(null)
   const [dropTarget, setDropTarget] = useState<null | string>(null)
-  const ownerKey = agentSidebarKey(owner)
-  const ordered = sortPortalProjects(activePortalProjects(projects), projectOrder[ownerKey])
+  const ordered = sortPortalProjects(activePortalProjects(projects), projectOrder)
   const keys = ordered.map(project => project.id)
   const reorderable = keys.length > 1
-  const entry = agentPortalProjectsFor(allProjects, owner)
-  const backendSupported = ownerSupportsProjectMembership(owner, undefined, backendSupport)
   const legacyCandidates = legacyPortalProjectImportCandidates(entry, backendSupported)
-  const showImportBanner = !searching && legacyCandidates.length > 0 && !importDismissed[ownerKey]
-  const isImporting = Boolean(importing[ownerKey])
+  const showImportBanner = !searching && legacyCandidates.length > 0 && !importDismissed
   const worktreeTagsByProject = new Map<string, PortalWorktreeTags>()
 
   for (const project of ordered) {

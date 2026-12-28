@@ -256,6 +256,7 @@ export function SidebarGroupRow({
   className,
   label,
   lead,
+  live,
   toggle,
   totals,
   ...props
@@ -263,6 +264,8 @@ export function SidebarGroupRow({
   actions?: React.ReactNode
   label: React.ReactNode
   lead: React.ReactNode
+  /** Collapsed-state live summary (e.g. a project's running/needs-you count). */
+  live?: React.ReactNode
   toggle?: { ariaLabel: string; onToggle: () => void; open: boolean }
   totals?: SidebarGroupTotals
 }) {
@@ -300,6 +303,7 @@ export function SidebarGroupRow({
       <SidebarRowCluster className="min-w-0 flex-1">
         {lead}
         {label}
+        {live}
         {toggle ? (
           <Tip label={toggle.ariaLabel}>
             <button

@@ -53,10 +53,11 @@ class WakeNotAccepted(RuntimeError):
     adapter path refused it during a drain (None: the adapter did not accept);
     ``permanent`` is set once the refusal is proven final (``refusal_proven_permanent``)."""
 
-    def __init__(self, message: str = "internal wake not accepted by adapter", *, reason: Optional[str] = None):
+    def __init__(self, message: str = "internal wake not accepted by adapter", *, reason: Optional[str] = None,
+                 permanent: bool = False):
         super().__init__(message)
         self.reason = reason
-        self.permanent = False
+        self.permanent = permanent
 
 
 def session_owned_by_profile(config: Any, profile: Optional[str], session_id: Any) -> bool:
@@ -90,6 +91,29 @@ def session_owned_by_profile(config: Any, profile: Optional[str], session_id: An
         logger.debug("wake: session ownership lookup failed for %s/%s: %s", profile, session_id, exc)
         return False
     return row is not None and (row.profile_name or profile) == profile
+
+
+def _local_session_unrestorable(runner: Any, sid: str) -> bool:
+    """Whether *sid* is a dead LOCAL wake destination: not live and holding no creation receipt.
+
+    A local session whose receipt row is absent from its owner's state DB can never be restored
+    (``restore_local_session`` refuses it with ``storage_unavailable`` every time), unlike a
+    live-but-restoring session or a store read that failed transiently."""
+    from gateway.session_authorities import active_authority
+    from gateway.session_persistence import authority_persistence
+    from persistence.core.errors import AuthorityRefusal
+    from persistence.core.identity import SessionId
+    authority = active_authority(runner)
+    if authority is None or sid in authority.sessions:
+        return False
+    try:
+        authority_persistence(authority).bindings.receipt(SessionId(sid))
+    except AuthorityRefusal:
+        return True
+    except Exception as exc:
+        logger.debug("wake: local session receipt lookup failed for %s: %s", sid, exc, exc_info=True)
+        return False
+    return False
 
 
 async def admit_internal_event(adapter: Any, event: Any) -> None:
@@ -145,6 +169,7 @@ async def deliver_wake(adapter: Any, *, text: str, session_id: str = "", source:
     if adapter_supports_push(adapter):
         if source is None:
             raise ValueError("deliver_wake: push-capable adapter requires a SessionSource")
+        from gateway.config import Platform
         from gateway.platforms.event import MessageEvent, MessageType
         runner = getattr(adapter, "gateway_runner", None)
         if runner is not None:
@@ -156,7 +181,12 @@ async def deliver_wake(adapter: Any, *, text: str, session_id: str = "", source:
                                           category | _local_receipt(source, display_text)):
                     return  # committed to the session FIFO: never interrupts the admitted turn
             except AuthorityRefusal as exc:
-                raise WakeNotAccepted(str(exc), reason=exc.reason) from exc
+                raise WakeNotAccepted(str(exc), reason=exc.reason,
+                                      permanent=exc.reason in PERMANENT_REFUSAL_REASONS) from exc
+            if source.platform == Platform.LOCAL and _local_session_unrestorable(runner, str(source.chat_id)):
+                raise WakeNotAccepted(
+                    f"local session {source.chat_id} has no creation receipt; it can never be restored",
+                    reason="not_found", permanent=True)
         synth_event = MessageEvent(text=text, message_type=MessageType.TEXT, source=source, internal=True,
                                    metadata={"notification_category": notification_category})
         synth_event.set_turn_origin("kanban_wake")

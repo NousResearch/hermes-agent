@@ -48,7 +48,7 @@ A watcher is just a script that:
 3. Writes the new watermark back
 4. Prints new items to stdout (or nothing on no-change)
 
-The scripts below handle all three. The agent runs them via the terminal tool — from a cron job, a webhook, or an interactive chat — and reports what's new.
+The scripts below handle all three. The agent runs them via the terminal tool (from a cron job, a webhook, or an interactive chat) and reports what's new.
 
 ## Ready-made scripts
 
@@ -62,10 +62,10 @@ All three live in `$HERMES_HOME/skills/devops/watchers/scripts/` once the skill 
 
 All three:
 
-- First run records a baseline — never replays existing feed
+- First run records a baseline, never replays existing feed
 - Watermark is a bounded ID set (max 500) to cap memory
 - Output format: `## <title>\n<url>\n\n<optional body>` per item
-- Empty stdout on no-new — the caller treats that as silent
+- Empty stdout on no-new: the caller treats that as silent
 - Non-zero exit on fetch errors
 
 ## Usage

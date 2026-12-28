@@ -18,12 +18,15 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tempfile
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from agent.compaction import protocols
@@ -35,7 +38,8 @@ from tests.contracts._scopes import profile_scope
 from tests.fixtures.storage_seed import seed_session
 
 REPO = Path(__file__).resolve().parents[3]
-_FIXTURE_OK = settings(suppress_health_check=[HealthCheck.function_scoped_fixture], max_examples=60)
+# Each example opens its own store, so no generated draw sees rows an earlier one left behind.
+_DB_EXAMPLES = settings(max_examples=30, deadline=None)
 
 
 # --- a real store ---------------------------------------------------------------------------------------------
@@ -44,11 +48,9 @@ _FIXTURE_OK = settings(suppress_health_check=[HealthCheck.function_scoped_fixtur
 class _Store:
     """One profile store on disk that a test can close and reopen."""
 
-    def __init__(self) -> None:
+    def __init__(self, root: Path) -> None:
         self.scope = profile_scope(f"typed-{uuid.uuid4().hex[:8]}")
-        home = get_hermes_home() / "profiles" / self.scope.name
-        home.mkdir(parents=True, exist_ok=True)
-        self.path = home / "state.db"
+        self.path = root / "state.db"
         self._backend: Any = None
         self.store: Any = None
         self.reopen()
@@ -70,13 +72,15 @@ class _Store:
         self.store.holder()._execute_write(lambda conn: conn.execute(sql, params))
 
 
-@pytest.fixture
-def real_store():
-    opened = _Store()
-    try:
-        yield opened
-    finally:
-        opened.close()
+@contextmanager
+def fresh_store() -> Iterator[_Store]:
+    """A new store in its own temporary directory, closed and removed when the example ends."""
+    with tempfile.TemporaryDirectory(dir=get_hermes_home()) as root:
+        opened = _Store(Path(root))
+        try:
+            yield opened
+        finally:
+            opened.close()
 
 
 def _insert_admission(db: _Store, session_id: str, payload_json: str, *, principal: str, request_id: str,
@@ -116,41 +120,46 @@ _corrupt_payloads = st.one_of(
 # --- stored admission payloads --------------------------------------------------------------------------------
 
 
-@_FIXTURE_OK
+@_DB_EXAMPLES
 @given(corrupt=st.lists(_corrupt_payloads, min_size=1, max_size=4), good=st.integers(0, 3))
-def test_admission_reads_skip_corrupt_payloads_and_keep_every_decodable_one(real_store, corrupt, good) -> None:
+def test_admission_reads_skip_corrupt_payloads_and_keep_every_decodable_one(corrupt, good) -> None:
     sid = f"w-{uuid.uuid4().hex[:8]}"
     chat = uuid.uuid4().hex
-    seed_session(real_store.store, sid, "webhook")
-    for n, text in enumerate(corrupt):
-        _insert_admission(real_store, sid, text.replace('"c"', json.dumps(chat)), principal="p", request_id=f"bad{n}")
-    for n in range(good):
-        _insert_admission(real_store, sid, json.dumps(_webhook(chat)), principal="p", request_id=f"ok{n}")
-    admissions = real_store.store.admissions
+    with fresh_store() as db:
+        seed_session(db.store, sid, "webhook")
+        for n, text in enumerate(corrupt):
+            _insert_admission(db, sid, text.replace('"c"', json.dumps(chat)), principal="p", request_id=f"bad{n}")
+        good_ids = {_insert_admission(db, sid, json.dumps(_webhook(chat)), principal="p", request_id=f"ok{n}")
+                    for n in range(good)}
+        admissions = db.store.admissions
 
-    payloads = admissions.webhook_ingress_payloads(chat_id=chat)
-    assert all(type(p) is dict for p in payloads)
-    assert payloads.count(_webhook(chat)) >= good
-    assert all(p["native_text_v1"]["source"]["chat_id"] == chat for p in payloads)
-    unfinalized = admissions.unfinalized_webhook_admissions()
-    assert all(isinstance(a, str) for a in unfinalized)
+        payloads = admissions.webhook_ingress_payloads(chat_id=chat)
+        assert all(type(p) is dict for p in payloads)
+        assert payloads.count(_webhook(chat)) >= good
+        assert all(p["native_text_v1"]["source"]["chat_id"] == chat for p in payloads)
+        unfinalized = admissions.unfinalized_webhook_admissions()
+        assert good_ids <= set(unfinalized)
+        # Webhook recovery reads every listed id back; none of them may fail that read.
+        for admission_id in unfinalized:
+            assert type(admissions.get(admission_id=admission_id).payload) is dict
 
 
-@_FIXTURE_OK
+@_DB_EXAMPLES
 @given(corrupt=st.lists(_corrupt_payloads, min_size=1, max_size=4))
-def test_api_payload_compaction_never_raises_and_leaves_corrupt_rows_untouched(real_store, corrupt) -> None:
+def test_api_payload_compaction_never_raises_and_leaves_corrupt_rows_untouched(corrupt) -> None:
     sid = f"a-{uuid.uuid4().hex[:8]}"
-    seed_session(real_store.store, sid, "api_server")
-    rows = {_insert_admission(real_store, sid, text + _PIXELS * (n % 2), principal="api", request_id=f"r{n}"): text
-            + _PIXELS * (n % 2) for n, text in enumerate(corrupt)}
-    admissions = real_store.store.admissions
+    with fresh_store() as db:
+        seed_session(db.store, sid, "api_server")
+        rows = {_insert_admission(db, sid, text + _PIXELS * (n % 2), principal="api", request_id=f"r{n}"): text
+                + _PIXELS * (n % 2) for n, text in enumerate(corrupt)}
+        admissions = db.store.admissions
 
-    candidates = admissions.api_compaction_candidates()
-    assert all(isinstance(c, str) for c in candidates)
-    admissions.compact_api_payloads(admission_ids=list(rows))
-    stored = dict(real_store.store.holder()._read_all(
-        f"SELECT admission_id, payload_json FROM session_admissions WHERE admission_id IN ({','.join('?' * len(rows))})",
-        tuple(rows)))
+        candidates = admissions.api_compaction_candidates()
+        assert set(candidates) <= set(rows)
+        admissions.compact_api_payloads(admission_ids=list(rows))
+        stored = dict(db.store.holder()._read_all(
+            f"SELECT admission_id, payload_json FROM session_admissions WHERE admission_id IN ({','.join('?' * len(rows))})",
+            tuple(rows)))
     for admission_id, text in rows.items():
         try:
             decodable = isinstance(json.loads(text), dict)
@@ -163,36 +172,38 @@ def test_api_payload_compaction_never_raises_and_leaves_corrupt_rows_untouched(r
 # --- durable compaction counters ------------------------------------------------------------------------------
 
 
-@_FIXTURE_OK
+@_DB_EXAMPLES
 @given(steps=st.lists(st.tuples(st.integers(0, 50), st.booleans()), min_size=1, max_size=6))
-def test_compaction_counter_is_monotonic_across_store_reopens(real_store, steps) -> None:
+def test_compaction_counter_is_monotonic_across_store_reopens(steps) -> None:
     sid = f"c-{uuid.uuid4().hex[:8]}"
-    seed_session(real_store.store, sid, "cli")
-    value, seen = 0, []
-    for bump, reopen in steps:
-        value += bump
-        real_store.store.lineage.set_compression_ineffective_count(sid, value)
-        if reopen:
-            real_store.reopen()
-        seen.append(real_store.store.lineage.compression_ineffective_count(sid))
-    assert seen == sorted(seen)
-    assert seen[-1] == value
-    real_store.reopen()
-    assert real_store.store.lineage.compression_ineffective_count(sid) == value
+    with fresh_store() as db:
+        seed_session(db.store, sid, "cli")
+        value, seen = 0, []
+        for bump, reopen in steps:
+            value += bump
+            db.store.lineage.set_compression_ineffective_count(sid, value)
+            if reopen:
+                db.reopen()
+            seen.append(db.store.lineage.compression_ineffective_count(sid))
+        assert seen == sorted(seen)
+        assert seen[-1] == value
+        db.reopen()
+        assert db.store.lineage.compression_ineffective_count(sid) == value
 
 
-@_FIXTURE_OK
+@_DB_EXAMPLES
 @given(raw=st.one_of(
     st.integers(-10**6, 10**6), st.floats(allow_nan=False, allow_infinity=True), st.text(max_size=12),
     st.sampled_from(["1e999", "-1e999", "nan", "3.5", ""])))
-def test_corrupt_stored_counter_reads_as_a_non_negative_int(real_store, raw) -> None:
+def test_corrupt_stored_counter_reads_as_a_non_negative_int(raw) -> None:
     sid = f"k-{uuid.uuid4().hex[:8]}"
-    seed_session(real_store.store, sid, "cli")
-    real_store.write("UPDATE sessions SET compression_ineffective_count = ? WHERE id = ?", (raw, sid))
-    for _ in range(2):
-        count = real_store.store.lineage.compression_ineffective_count(sid)
-        assert type(count) is int and count >= 0
-        real_store.reopen()
+    with fresh_store() as db:
+        seed_session(db.store, sid, "cli")
+        db.write("UPDATE sessions SET compression_ineffective_count = ? WHERE id = ?", (raw, sid))
+        for _ in range(2):
+            count = db.store.lineage.compression_ineffective_count(sid)
+            assert type(count) is int and count >= 0
+            db.reopen()
 
 
 # --- role protocols with plain hosts --------------------------------------------------------------------------

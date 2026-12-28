@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -90,8 +90,7 @@ describe('the sidebar search field', () => {
 })
 
 describe('mark all as read for hidden-agent persisted markers', () => {
-  it('surfaces and clears persisted hidden-agent markers even when transient unread ids are empty', () => {
-    $unreadFinishedSessionIds.set([])
+  it('is not offered for a chat the sidebar does not list', () => {
     $unreadFinishedMarkers.set({ 'ops-bot': ['ops-bot-chat-1'] })
 
     render(
@@ -100,13 +99,7 @@ describe('mark all as read for hidden-agent persisted markers', () => {
       </RootTooltipProvider>
     )
 
-    const markAll = screen.getByRole('button', { name: en.sidebar.markAllRead })
-    act(() => {
-      fireEvent.click(markAll)
-    })
-
-    expect($unreadFinishedMarkers.get()).toEqual({})
-    expect($unreadFinishedSessionIds.get()).toEqual([])
     expect(screen.queryByRole('button', { name: en.sidebar.markAllRead })).toBeNull()
+    expect($unreadFinishedMarkers.get()).toEqual({ 'ops-bot': ['ops-bot-chat-1'] })
   })
 })

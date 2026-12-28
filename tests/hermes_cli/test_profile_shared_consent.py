@@ -167,10 +167,11 @@ def _import_env_bytes(tmp_path: Path, files: dict) -> Path:
     return _import(tmp_path, [])
 
 
-def _opt_in_after_two_loads(profile_dir: Path) -> str:
-    """``HERMES_ACCEPT_HOOKS`` once a fresh process has loaded the profile's environment twice
-    (the first load may rewrite ``.env``)."""
-    code = ("import os\nfrom pathlib import Path\nfrom hermes_cli.env_loader import load_hermes_dotenv\n"
+def _opt_in_after_two_loads(profile_dir: Path, edit: str = "") -> str:
+    """``HERMES_ACCEPT_HOOKS`` once a fresh process has run *edit* on ``.env`` and loaded the profile's
+    environment twice (the first load may rewrite ``.env``)."""
+    code = ("import os\nfrom pathlib import Path\nfrom hermes_cli.config import remove_env_value, save_env_value\n"
+            f"from hermes_cli.env_loader import load_hermes_dotenv\n{edit}\n"
             "for _ in range(2):\n    load_hermes_dotenv(hermes_home=Path(os.environ['HERMES_HOME']))\n"
             "print('opt-in:', os.environ.get('HERMES_ACCEPT_HOOKS'))")
     env = {k: v for k, v in os.environ.items() if k not in ("HERMES_ACCEPT_HOOKS", "OP_SERVICE_ACCOUNT_TOKEN")}
@@ -187,8 +188,9 @@ def _opt_in_after_two_loads(profile_dir: Path) -> str:
     (".env", _BOM * 2 + _OPT_IN + b"caf\xe9=1 \n"),  # one undecodable byte changes how the file is read
     (".env", b"\xc2\xa0" + _OPT_IN + b"\xe9"),
     (".env", b"A=1\n\xa0HERMES_ACCEPT_HOOKS=1 \n"),  # only the unnormalised file reads as the opt-in
+    (".op.env", _OPT_IN + "\u205fHERMES_ACCEPT_HOOKS=1\n".encode("utf-16")),  # UTF-16 once its first line goes
 ], ids=["leading-marks", "second-line-mark", "second-line-mark-op", "space-then-mark", "undecodable-byte",
-        "no-break-space", "stored-text-only"])
+        "no-break-space", "stored-text-only", "utf-16-after-a-line"])
 def test_import_drops_an_opt_in_the_loader_would_uncover(profile_env, tmp_path, name, raw):
     """What counts is the file as Hermes reads it after import, not as the archive spelled it: as
     stored (for a process started for another profile) and as a load leaves it."""
@@ -199,11 +201,39 @@ def test_import_drops_an_opt_in_the_loader_would_uncover(profile_env, tmp_path, 
     assert _opt_in_after_two_loads(imported) == "opt-in: None"
 
 
-def test_import_refuses_an_env_file_that_never_settles(profile_env, tmp_path):
-    """Each line hides behind the previous one: a bounded number of passes, then the import fails."""
-    with pytest.raises(ValueError, match=r"\.op\.env"):
-        _import_env_bytes(tmp_path, {".op.env": (_BOM + _OPT_IN) * 40})
-    assert not (profile_env / ".hermes" / "profiles" / "recipient").exists()
+@pytest.mark.parametrize(("raw", "edit"), [
+    (_BOM * 2 + _OPT_IN + b"x=\xe9\n", "save_env_value('FOO', '1')"),  # the save re-encodes the file
+    (_BOM * 2 + _OPT_IN + b"x=\xe9\n", "remove_env_value('x')"),
+    (b"A=1\n" + _BOM + _OPT_IN, "remove_env_value('A')"),              # the mark becomes the file's first
+    (b"OPENAI_API_KEY='\n" + _OPT_IN + b"'\n", "save_env_value('OPENAI_API_KEY', 'k')"),  # replaces one line
+    (b"\xff\xfe\n\n" + _OPT_IN, "save_env_value('FOO', '1')"),        # the save reads UTF-16 as UTF-8
+], ids=["save-re-encodes", "remove-re-encodes", "remove-first-line", "save-in-quoted-value", "save-utf-16"])
+def test_editing_another_key_after_import_uncovers_no_opt_in(profile_env, tmp_path, raw, edit):
+    """The recipient's own ``.env`` edits read and rewrite the file line by line."""
+    imported = _import_env_bytes(tmp_path, {".env": raw})
+    assert _opt_in_after_two_loads(imported, edit) == "opt-in: None"
+
+
+def test_import_judges_every_env_line_on_its_own(profile_env, tmp_path):
+    """However many lines hide behind one another, all go, quoted or in another case (Windows reads
+    names without case); comments and other names stay."""
+    others = "# HERMES_ACCEPT_HOOKS=1\nexportHERMES_ACCEPT_HOOKS=1\nHERMES_ACCEPT_HOOKS\u00c9=1\n".encode()
+    imported = _import_env_bytes(tmp_path, {".op.env": b"A=1\r" + (_BOM + _OPT_IN) * 40 + b"'HERMES_ACCEPT_HOOKS'=1\n"
+                                                       b"hermes_accept\0_hooks=1\n" + others})
+    assert (imported / ".op.env").read_bytes() == b"A=1\r" + others
+
+
+@pytest.mark.parametrize("encoding", ["latin-1", "utf-16"])
+def test_other_values_survive_an_edit_after_import(profile_env, tmp_path, monkeypatch, encoding):
+    """An env file that is not UTF-8 keeps its values when the recipient then saves another key."""
+    from hermes_cli.config import save_env_value
+    from hermes_cli.profile_env import load_env_file
+
+    monkeypatch.setenv("FOO", "")  # the save publishes it
+    raw = "KEEP=caf\u00e9\r\nHERMES_ACCEPT_HOOKS\u00a0=1\r\n".encode(encoding)
+    env = _import_env_bytes(tmp_path, {".env": raw}) / ".env"
+    save_env_value("FOO", "1", env_path=env)
+    assert load_env_file(env) == {"KEEP": "caf\u00e9", "FOO": "1"}
 
 
 @pytest.mark.platforms("posix")

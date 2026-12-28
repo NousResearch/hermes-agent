@@ -284,7 +284,9 @@ export function ChoiceSheet({
 
     const tokens = trimmed.split(/\s+/)
 
-    return indexedOptions.filter(entry => tokens.every(token => entry.searchText.includes(token))).map(entry => entry.option)
+    return indexedOptions
+      .filter(entry => tokens.every(token => entry.searchText.includes(token)))
+      .map(entry => entry.option)
   }, [deferredQuery, indexedOptions, options])
 
   const handleSearchKeyDown = useCallback((event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -390,13 +392,7 @@ export function NameColorSheet({
   const { t } = useI18n()
   const colors = useStore($profileColors)
   const storedAvatars = useStore($portalAgentAvatars)
-  const current = resolvePortalAgentAvatar(
-    owner.profile,
-    storedAvatars,
-    colors,
-    undefined,
-    owner.connectionId
-  ).mask.id
+  const current = resolvePortalAgentAvatar(owner.profile, storedAvatars, colors, undefined, owner.connectionId).mask.id
   const [selected, setSelected] = useState(current)
   const [pending, setPending] = useState<null | string>(null)
   const [error, setError] = useState(false)
@@ -484,13 +480,7 @@ export function NameColorSheet({
   )
 }
 
-export function ConversationStyleSheet({
-  onClose,
-  owner
-}: {
-  onClose: () => void
-  owner: AgentRouteOwner
-}) {
+export function ConversationStyleSheet({ onClose, owner }: { onClose: () => void; owner: AgentRouteOwner }) {
   const copy = useAgentOverviewCopy()
   const { config, saveFields, get } = useConfigFieldSave(owner)
   const options = (enumOptionsFor('display.personality', '', config.data ?? {}) ?? []).map(value => ({
@@ -607,11 +597,7 @@ export function ModelSheet({
   if (models.isError) {
     return (
       <SheetFrame description={copy.sheetModelDescription} onClose={onClose} title={copy.aiModel}>
-        <SheetError
-          message={copy.loadFailed}
-          onRetry={() => void models.refetch()}
-          retryLabel={copy.retry}
-        />
+        <SheetError message={copy.loadFailed} onRetry={() => void models.refetch()} retryLabel={copy.retry} />
         <SheetMoreLink href={agentSettingsFullHref(owner, 'model')} label={copy.moreSettings} />
       </SheetFrame>
     )

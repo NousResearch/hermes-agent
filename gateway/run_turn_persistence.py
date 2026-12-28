@@ -394,19 +394,29 @@ class GatewayTurnPersistenceMixin:
             return failed_turn_notice(messages[start:])
         return failed_turn_notice(_current_turn_messages(messages, agent_result.get("history_offset", 0)))
 
-    async def _hmwa_close_failed_turn(self, session_id, notice):
+    async def _hmwa_close_failed_turn(self, session_id, notice, result=None):
         """Append the gateway-owned assistant boundary iff the durable tail is open (a user row, or the
         tool row of a call that ran before the failure).
 
         The tail, not "did the gateway write the user row", is the key: on the primary path the
         agent's turn-start flush already persisted the row (so the platform-id dedupe skips the
         gateway write), and a platform redelivery of an already-closed turn must not stack a
-        second assistant row."""
+        second assistant row.
+
+        A failed *result* leaves its reason on the row, as the core closer does: a turn refused before
+        its agent existed has no other writer, and a reopened chat redraws the error card from it."""
         if await self.async_session_store.transcript_tail_role(session_id) not in OPEN_TURN_TAIL_ROLES:
             return
-        await self.async_session_store.append_to_transcript(session_id, {
+        row = {
             "role": "assistant", "content": notice, "timestamp": time.time(), "display_kind": FAILED_TURN_DISPLAY_KIND,
-        })
+        }
+        if result:
+            from agent.conversation_loop import _failed_turn_display_metadata
+            if failure := _failed_turn_display_metadata(
+                    result, str(result.get("provider") or ""), str(result.get("model") or "")):
+                row["display_metadata"] = failure
+        store = self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        await store.append_to_transcript(session_id, row)
 
     def _hmwa_classify_turn_failure(self, agent_result, history, session_entry):
         """Classify a finished turn for transcript persistence. Returns
@@ -657,9 +667,10 @@ class GatewayTurnPersistenceMixin:
                "display_metadata": turn_ctx.persist_user_display_metadata}
         await self._hmwa_store_unrun_message(
             turn_ctx.session_id, {key: value for key, value in row.items() if value},
-            result["final_response"] if stopped else self._hmwa_failed_turn_notice(result), stopped=stopped)
+            result["final_response"] if stopped else self._hmwa_failed_turn_notice(result), stopped=stopped,
+            result=None if stopped else result)
 
-    async def _hmwa_store_unrun_message(self, sid, row, notice, *, stopped):
+    async def _hmwa_store_unrun_message(self, sid, row, notice, *, stopped, result=None):
         """The user row of a turn no agent ran. A stopped message stays on screen marked with *notice* and out
         of the model's history (a resend would reach it twice); any other is closed by *notice*: left open, it
         would be merged into the next request."""
@@ -672,7 +683,7 @@ class GatewayTurnPersistenceMixin:
         if (stopped and not row.get("display_kind")
                 and await self._hmwa_show_only(sid, metadata["gateway_input_owner"], notice)):
             return  # no closing row: the live reply says the notice
-        await self._hmwa_close_failed_turn(sid, notice)
+        await self._hmwa_close_failed_turn(sid, notice, result)
         if stopped:
             from gateway.session_results import execution_result
             captured = (execution_result.get() or {}).get("result")
@@ -769,7 +780,7 @@ class GatewayTurnPersistenceMixin:
                     await store.append_to_transcript(sid, _user_row, skip_db=agent_persisted)
                 # Close the failed turn: a user-only tail lets alternation repair merge this request
                 # into an unrelated future message and replay stale side effects (#107070).
-                await self._hmwa_close_failed_turn(sid, self._hmwa_failed_turn_notice(agent_result))
+                await self._hmwa_close_failed_turn(sid, self._hmwa_failed_turn_notice(agent_result), agent_result)
             else:
                 # Only the NEW messages: history_offset (what the agent saw), not len(history), which
                 # counts session_meta entries stripped before the agent saw them.

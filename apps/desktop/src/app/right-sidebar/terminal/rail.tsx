@@ -70,7 +70,7 @@ export function TerminalRail() {
         className={cn(
           'flex min-h-0 min-w-0 flex-1 items-center gap-0.5 self-stretch overscroll-contain py-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
           redesigned
-            ? 'max-h-24 flex-wrap content-center overflow-y-auto overflow-x-hidden'
+            ? 'max-h-24 flex-wrap content-start overflow-y-auto overflow-x-hidden'
             : 'flex-col overflow-y-auto overflow-x-hidden'
         )}
         role="tablist"
@@ -101,7 +101,6 @@ export function TerminalRail() {
               !redesigned && 'opacity-0 transition-opacity focus-visible:opacity-100 group-hover/rail:opacity-100'
             )}
             onClick={() => (redesigned ? toggleTerminalPane() : setTerminalTakeover(false))}
-            title={t.rightSidebar.terminalHide}
             type="button"
           >
             {/* A chevron, not ×: this collapses the whole pane with its tabs and
@@ -166,7 +165,6 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
               // ⌘-click closes (the pane-tab gesture); a plain click selects.
               onClick={event => (isMetaClose(event) ? closeTerminal(term.id) : selectTerminal(term.id))}
               role="tab"
-              title={term.title}
               type="button"
             >
               <Codicon
@@ -220,27 +218,26 @@ function TerminalTabClose({ active, horizontal, term }: TerminalTabCloseProps) {
   const closeLabel = `${t.common.close} ${term.title}`
 
   return (
-    <button
-      aria-label={closeLabel}
-      className={cn(
-        'absolute z-10 grid place-items-center rounded text-(--ui-text-secondary) transition-opacity hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring',
-        horizontal
-          ? 'right-1 top-1/2 size-5 -translate-y-1/2'
-          : 'right-0 top-0 size-3.5 translate-x-1/2 -translate-y-1/2 bg-(--ui-canvas)',
-        active || horizontal ? 'opacity-100' : 'opacity-0 group-hover/tab:opacity-100'
-      )}
-      onClick={event => {
-        // Never let the strip's own handlers (select, drag, context menu) read
-        // a close as a tab press.
-        event.preventDefault()
-        event.stopPropagation()
-        closeTerminal(term.id)
-      }}
-      title={closeLabel}
-      type="button"
-    >
-      <Codicon name="close" size={horizontal ? '0.75rem' : '0.625rem'} />
-    </button>
+    <Tip label={closeLabel} placement={horizontal ? 'toolbar' : 'right-rail'}>
+      <button
+        aria-label={closeLabel}
+        className={cn(
+          'absolute z-10 grid place-items-center rounded text-(--ui-text-secondary) transition-opacity hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring',
+          horizontal ? 'right-1 top-1/2 size-5 -translate-y-1/2' : 'right-0.5 top-0.5 size-3.5 bg-(--ui-canvas)',
+          active || horizontal ? 'opacity-100' : 'opacity-0 group-hover/tab:opacity-100'
+        )}
+        onClick={event => {
+          // Never let the strip's own handlers (select, drag, context menu) read
+          // a close as a tab press.
+          event.preventDefault()
+          event.stopPropagation()
+          closeTerminal(term.id)
+        }}
+        type="button"
+      >
+        <Codicon name="close" size={horizontal ? '0.75rem' : '0.625rem'} />
+      </button>
+    </Tip>
   )
 }
 

@@ -401,7 +401,6 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
         ref={publishHost}
       />
       {!compact && <PortalChatsToggle variant="simple" />}
-      <PortalTerminalToggle variant="simple" />
       <PortalSimplePanelToggle />
     </div>
   )
@@ -444,7 +443,6 @@ function PortalSimpleStackedTools({ paneId }: { paneId: string }) {
   return (
     <div className="portal-chat-bar-tools" data-slot="portal-simple-stacked-tools">
       <PortalChatsToggle />
-      <PortalTerminalToggle />
       <PortalSidePanelToggle />
     </div>
   )
@@ -603,7 +601,7 @@ export function PortalSidePanelToggle() {
  *  menu (compact) or a ⌃`/palette chord — remote users who needed a shell on a
  *  machine had no on-screen hint it existed. Reads the tree, so a stacked or
  *  minimized terminal reports its real visibility. */
-export function PortalTerminalToggle({ variant = 'chrome' }: { variant?: 'chrome' | 'simple' }) {
+export function PortalTerminalToggle() {
   const { t } = useI18n()
   const bindings = useStore($bindings)
   const open = useStore($paneVisible('terminal'))
@@ -616,9 +614,7 @@ export function PortalTerminalToggle({ variant = 'chrome' }: { variant?: 'chrome
         aria-expanded={open}
         aria-label={label}
         aria-pressed={open}
-        className={
-          variant === 'simple' ? 'portal-simple-panel-toggle [-webkit-app-region:no-drag]' : 'portal-chrome-button'
-        }
+        className="portal-chrome-button"
         data-slot="portal-terminal-toggle"
         onClick={() => toggleTerminalPane()}
         onPointerDown={event => event.stopPropagation()}

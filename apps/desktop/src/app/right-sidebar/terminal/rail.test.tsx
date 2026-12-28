@@ -74,7 +74,8 @@ describe('TerminalRail', () => {
 
     const tab = screen.getByRole('tab', { name: `1. ${title}` })
 
-    expect(tab.getAttribute('title')).toBe(title)
+    expect(tab.textContent).toContain(title)
+    expect(tab.hasAttribute('title')).toBe(false)
     expect(screen.getByRole('button', { name: 'Close ' + title })).toBeTruthy()
   })
 

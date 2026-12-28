@@ -231,6 +231,22 @@ def test_a_key_bound_before_the_name_order_changed_still_matches_its_route():
     assert _endpoint_snapshot(config, ("model", "api_key"))[1]["resolved"] == ["custom:relay", B_URL]
 
 
+def test_a_key_bound_while_the_name_still_meant_the_builtin_matches_an_entry_on_the_same_host():
+    from gateway.session_policy_credentials import _pre_151775_route
+
+    config = _write(_rows("deepseek", b_url="https://api.deepseek.com/v1"))
+    assert _pre_151775_route({"provider": "deepseek"}, config, lambda name: "") == ("deepseek", "")
+
+
+@ORDERS
+def test_a_card_without_a_model_runs_the_held_entrys_own(prefixed_first):
+    from hermes_cli.kanban_worker_preflight import task_model
+
+    config = _write(_rows("relay", a={"default_model": "only-a"}, b={"default_model": "only-b"}), prefixed_first,
+                    model={"provider": "relay"})
+    assert task_model(SimpleNamespace(model_override=None), config) == ("only-b", False)
+
+
 @ORDERS
 @pytest.mark.parametrize("picked", ["relay", "custom:relay"])
 def test_freezing_a_pick_keeps_the_other_entry(picked, prefixed_first):
@@ -378,6 +394,15 @@ def test_a_prefixed_pool_belongs_to_the_entry_the_prefixed_name_runs_on(prefixed
 
 
 @ORDERS
+def test_display_names_do_not_share_the_prefixed_entrys_pool(prefixed_first):
+    _write([("custom:relay", {"name": "one", "api": A_URL}), ("relay", {"name": "two", "api": B_URL})],
+           prefixed_first)
+    _store({"custom:relay": [_row("manual", "tok-test-added-for-a")]})  # recorded no address
+    assert _resolved("relay") == (B_URL, "no-key-required")
+    assert _resolved("custom:relay") == (A_URL, "tok-test-added-for-a")
+
+
+@ORDERS
 def test_a_key_added_for_a_legacy_entrys_name_goes_where_that_name_runs(prefixed_first):
     """The keyed ``custom:relay`` entry answers ``relay`` at runtime too, so its pool takes the key."""
     from hermes_constants import get_hermes_home
@@ -401,3 +426,50 @@ def test_the_builtin_alias_hint_never_names_the_other_entry(prefixed_first, caps
     _write(_rows("or")[1:])
     _typed_provider("or")
     assert "use custom:or for" in capsys.readouterr().err
+
+
+@ORDERS
+def test_a_typed_model_goes_to_the_only_entry_that_declares_it(prefixed_first):
+    from hermes_cli.config import get_compatible_custom_providers
+    from hermes_cli.model_switch import switch_model
+
+    config = _write(_rows("relay", a={"discover_models": False}, b={"discover_models": False}), prefixed_first)
+    for current, model, url in (("custom:relay", "only-b", B_URL), ("relay", "only-a", A_URL), ("relay", "only-b", B_URL),
+                                ("openai-codex", "only-b", B_URL), ("Relay", "m", B_URL), ("Custom:Relay", "m", A_URL)):
+        result = switch_model(model, current, "m", user_providers=config["providers"],
+                              custom_providers=get_compatible_custom_providers(config))
+        assert result.success, result.error_message
+        assert _resolved(result.target_provider) == (url, KEYS[url]), (current, model)
+
+
+def test_auth_add_prefers_a_keyed_entry_named_like_a_legacy_one():
+    from hermes_constants import get_hermes_home
+    config = _write([("bar", {"name": "relay", "api": A_URL})])
+    config["custom_providers"] = [{"name": "relay", "base_url": B_URL, "api_key": KEYS[B_URL]}]
+    (get_hermes_home() / "config.yaml").write_text(json.dumps(config))
+    _add_key("relay", "tok-test-added")
+    assert _resolved("relay") == (A_URL, "tok-test-added")
+
+
+def test_a_named_entry_alone_does_not_lend_its_key_to_the_vendor_it_is_keyed_like():
+    from tools.tool_backend_helpers import resolve_provider_secret
+
+    _write([("groq", {"name": "Proxy", "api": A_URL, "api_key": KEYS[A_URL]})])
+    assert not resolve_provider_secret("GROQ_API_KEY", "groq")
+    _store({"custom:groq": [_row("manual", "tok-test-leftover")]})
+    assert _resolved("custom:groq") == (A_URL, KEYS[A_URL])
+
+
+@pytest.mark.parametrize("block", [{"models": {"opus": {}}}, {"api": B_URL, "enabled": False}])
+def test_a_block_that_routes_nowhere_does_not_take_a_builtin_alias(block):
+    from hermes_cli.models import parse_model_input
+
+    _write([("custom:claude", {"api": A_URL, "api_key": KEYS[A_URL]}), ("claude", block)])
+    assert parse_model_input("claude:opus", "") == ("anthropic", "opus")
+
+
+def test_a_builtin_alias_keeps_the_binding_of_the_builtin_route():
+    from gateway.session_policy_credentials import _endpoint_snapshot
+
+    config = _write(_rows("xai"), model={"provider": "grok", "default": "m", "api_key": "tok-test-inline"})
+    assert _endpoint_snapshot(config, ("model", "api_key"))[1]["resolved"] == ["xai", ""]

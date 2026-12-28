@@ -5,10 +5,11 @@
 // session (the existing fresh-draft path, same copy as the turn-error card)
 // next to Retry. No lease/takeover touch: this only navigates away from the
 // stranded route; the failed session and its owner are left intact.
-import type { HistorySignIn } from '@/app/session/hooks/use-session-actions/transcript-reauth'
+import type { ChatSignIn } from '@/app/chat/connection-status'
 import { Button } from '@/components/ui/button'
 import { ErrorState } from '@/components/ui/error-state'
 import { useI18n } from '@/i18n'
+import { signedOutTitle } from '@/store/connection-names'
 import { requestFreshSession } from '@/store/profile'
 
 export function ResumeExhaustedOverlay({
@@ -18,7 +19,7 @@ export function ResumeExhaustedOverlay({
 }: {
   onRetryResume: (sessionId: string) => void
   sessionId: string
-  historySignIn?: HistorySignIn
+  historySignIn?: ChatSignIn
 }) {
   const { t } = useI18n()
 
@@ -27,7 +28,7 @@ export function ResumeExhaustedOverlay({
       <ErrorState
         className="max-w-sm"
         description={historySignIn ? t.boot.errors.gatewaySignInRequiredDetail : t.desktop.resumeStrandedBody}
-        title={historySignIn ? t.boot.errors.gatewaySignInRequired : t.desktop.resumeStrandedTitle}
+        title={historySignIn ? signedOutTitle(historySignIn.connectionId) : t.desktop.resumeStrandedTitle}
       >
         <div className="grid justify-items-center gap-1.5">
           <Button onClick={() => requestFreshSession()} size="sm" variant="outline">

@@ -45,6 +45,7 @@ export interface BootTranslations {
     gatewaySignInRequired: string
     gatewaySignInRequiredDetail: string
     signInAgain: string
+    machineSignedOut: (machine: string) => string
     ipcBridgeUnavailable: string
   }
   causes: {

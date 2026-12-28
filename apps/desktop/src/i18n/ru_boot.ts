@@ -33,6 +33,7 @@ export const ruBoot = {
       machineUpdating: machine => `Hermes на ${machine} обновляется`,
       machineUpdatingDetail: 'Чаты снова откроются, когда обновление закончится. Hermes переподключится сам.',
       gatewaySignInRequired: 'Требуется вход в шлюз',
+      machineSignedOut: machine => `Вы вышли из системы на ${machine}`,
       ipcBridgeUnavailable: 'IPC-мост приложения недоступен.'
     },
     causes: {

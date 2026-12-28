@@ -1132,6 +1132,7 @@ export const arSettings = {
     },
     providers: {
       connectAccount: 'ربط حساب',
+      signInCheckFailed: 'تعذّر التحقق من تسجيل الدخول هذا',
       haveApiKey: 'لديك مفتاح API بدلاً من ذلك؟',
       intro: 'سجل الدخول باشتراكك دون نسخ مفتاح API. يشغّل Hermes تسجيل الدخول من المتصفح لك داخل التطبيق.',
       connected: 'متصل',

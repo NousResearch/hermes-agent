@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 
-import type { HistorySignIn } from '@/app/session/hooks/use-session-actions/transcript-reauth'
+import type { ChatSignIn } from '@/app/chat/connection-status'
 import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
@@ -26,7 +26,7 @@ export function ComposerConnectionNotice({
   onRetry,
   reconnecting = false
 }: {
-  historySignIn?: HistorySignIn
+  historySignIn?: ChatSignIn
   machine: null | string
   /** The connection's own line when it has one (a failed resume is not always an
    *  unreachable machine); otherwise the machine-unreachable copy. */

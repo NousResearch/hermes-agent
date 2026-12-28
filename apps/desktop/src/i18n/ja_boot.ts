@@ -35,6 +35,7 @@ export const jaBoot = {
       machineUpdating: machine => `${machine} の Hermes を更新しています`,
       machineUpdatingDetail: '更新が終わるとチャットを再び開けます。Hermes は自動的に再接続します。',
       gatewaySignInRequired: 'ゲートウェイへのサインインが必要です',
+      machineSignedOut: machine => `${machine} からサインアウトしました`,
       ipcBridgeUnavailable: 'デスクトップ IPC ブリッジが利用できません。'
     },
     causes: {

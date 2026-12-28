@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { GatewayReauthRequiredError } from '@hermes/shared'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { DesktopOauthLoginResult } from '@/global'
@@ -68,6 +69,11 @@ it.each([
 ])('does not request reauthentication for %s', message => {
   expect(offer(new Error(message))).toBe(false)
   expect($historySignIn.get()).toBeNull()
+})
+
+it('offers sign-in when the dial itself was refused, before any history read', () => {
+  expect(offer(new GatewayReauthRequiredError('The remote Hermes machine uses OAuth, but you are not signed in.'))).toBe(true)
+  expect($historySignIn.get()?.connectionId).toBe(connectionId)
 })
 
 it('does not turn a token-mode gateway refusal into an OAuth login', () => {

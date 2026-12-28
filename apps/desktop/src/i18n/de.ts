@@ -2446,6 +2446,7 @@ export const deOverrides = {
     },
     providers: {
       connectAccount: 'Ein Konto verbinden',
+      signInCheckFailed: 'Diese Anmeldung konnte nicht geprüft werden',
       haveApiKey: 'Haben Sie stattdessen einen API-Key?',
       intro:
         'Melden Sie sich mit einem Abo an – kein API-Key zum Kopieren. Hermes übernimmt die Browser-Anmeldung für Sie, direkt hier in der App.',

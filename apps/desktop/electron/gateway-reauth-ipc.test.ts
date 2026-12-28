@@ -6,6 +6,7 @@ import { unwrapCloudSignInIpc } from "../../shared/src/cloud-signin-ipc";
 
 import {
   cloudSignInRequiredError,
+  isTranscriptRead,
   withCloudSignInSentinel,
 } from "./cloud-auth-errors";
 import { resolveRemoteOauthTicket } from "./remote-oauth-ticket";
@@ -53,6 +54,21 @@ test("a gateway 401 from the ticket mint reaches the renderer as a re-auth, mess
 
   assert.equal(isGatewayReauthRequired(rejected), true);
   assert.equal((rejected as { message?: string }).message, main.message);
+});
+
+test("on the REST channel only a chat-history read carries the verdict; the rest stay readable Errors", async () => {
+  const api = withCloudSignInSentinel(
+    async (_request: { path: string }) => expired401(),
+    { gatewayReauth: isTranscriptRead },
+  );
+
+  const history = await api({ path: "/api/sessions/s1/messages?limit=500" });
+  assert.equal(history.hermesIpc, "gateway-reauth");
+
+  await assert.rejects(
+    api({ path: "/api/profiles" }),
+    (error) => error instanceof Error && /sign/i.test(error.message),
+  );
 });
 
 test("other failures keep rejecting as ordinary errors", async () => {

@@ -35,6 +35,31 @@ class Emitter(StatusOutputMixin):
     log_prefix = ""
 
 
+def test_quiet_turn_leaves_startup_receipt_for_next_chat(tmp_path, monkeypatch):
+    from agent.status_output import deliver_kept_startup_notices
+    from hermes_cli.left_core_migration import keep_startup_notice
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    receipt = "✓ Plugins updated automatically: example."
+    assert keep_startup_notice(receipt)
+    config = {"display": {"platforms": {"email": {"suppress_warning_notifications": True}}}}
+
+    def turn(platform):
+        agent = Emitter()
+        agent.suppress_status_output = False
+        agent.platform = platform.value
+        agent._notification_platform = platform
+        agent._notification_config = config
+        seen = []
+        agent.notice_callback = lambda notice: seen.append(notice.text)
+        deliver_kept_startup_notices(agent)
+        return seen.count(receipt)
+
+    assert turn(Platform.EMAIL) == 0
+    assert turn(Platform.WHATSAPP) == 1
+    assert turn(Platform.WHATSAPP) == 0
+
+
 @pytest.mark.parametrize("platform", [Platform.SLACK, Platform.TELEGRAM, Platform.LOCAL])
 @pytest.mark.parametrize("configured,enabled", [
     ("", True), ("display: null", True),

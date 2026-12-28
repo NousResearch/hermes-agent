@@ -33,7 +33,7 @@ from agent.error_classifier import (
     _extract_status_code)
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
-from agent.chat_completion_local import _streams_llamacpp, stale_giveup
+from agent.chat_completion_local import _streams_llamacpp, _uses_prompt_progress, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import ProbeReceiptKey, ReceiptKey, StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
@@ -2992,12 +2992,12 @@ class _StreamingCall(StreamingWaitMonitor):
         detail_watch = RunawayStreamWatch()
         runaway = None
 
-        llamacpp = _streams_llamacpp(self.agent)
+        track_progress = _uses_prompt_progress(self.agent)
 
         self._active_stream_attempt_id = stream_attempt_id
         def _open_stream(next_api_kwargs: dict[str, Any]):
             timeout = _httpx.Timeout(connect=conn_cap, read=read_timeout, write=base_timeout, pool=conn_cap)
-            if llamacpp:
+            if track_progress:
                 next_api_kwargs = with_prompt_progress(next_api_kwargs)
             return self._open_chat_stream({**next_api_kwargs, "stream": True, "timeout": timeout})
 
@@ -3029,7 +3029,7 @@ class _StreamingCall(StreamingWaitMonitor):
                     self.agent._abort_request_openai_client(self._attempt_request_client, reason=reason)
 
         for chunk in _iter_provider_stream_chunks(stream, response=lambda: self._attempt_stream_response):
-            is_progress = self._take_chunk(_diag, chunk, llamacpp)
+            is_progress = self._take_chunk(_diag, chunk, track_progress or self.agent.provider == "moa")
             active = self._stream_attempt_is_active(stream_attempt_id)  # hold final receipts first: the next read can fail
             held_usage = self._refresh_held_receipt(stream_attempt_id, chunk, active=active, progress=is_progress)
             if self.agent._interrupt_requested:

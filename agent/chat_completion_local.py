@@ -31,6 +31,22 @@ def _streams_llamacpp(agent) -> bool:
     return is_managed_provider(str(getattr(agent, "provider", "") or ""), str(getattr(agent, "base_url", "") or ""))
 
 
+def _uses_prompt_progress(agent) -> bool:
+    """True when chat streaming should request and parse llama.cpp ``prompt_progress`` chunks:
+    managed/built-in llama-server routes, or an external custom provider opted in via
+    ``providers.<name>.prompt_progress: true`` (#177241)."""
+    if getattr(agent, "api_mode", "") not in ("", "chat_completions"):
+        return False
+    if _streams_llamacpp(agent):
+        return True
+    from agent.local_prompt_progress import custom_provider_prompt_progress
+
+    return custom_provider_prompt_progress(
+        str(getattr(agent, "base_url", "") or ""),
+        str(getattr(agent, "provider", "") or ""),
+    )
+
+
 def stale_giveup() -> int:
     """Consecutive stale attempts after which calls fail at once; 0 turns the breaker off."""
     return env_int("HERMES_STREAM_STALE_GIVEUP", 5)

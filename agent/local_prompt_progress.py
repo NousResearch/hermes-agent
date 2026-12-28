@@ -29,6 +29,19 @@ def with_prompt_progress(kwargs: dict[str, Any]) -> dict[str, Any]:
     return {**kwargs, "extra_body": merged}
 
 
+def custom_provider_prompt_progress(base_url: Optional[str], provider: Optional[str] = None) -> bool:
+    """True when a custom provider entry for *(provider, base_url)* opted into ``prompt_progress``."""
+    url = str(base_url or "").strip()
+    if not url:
+        return False
+    from hermes_cli.config import get_custom_provider_prompt_progress
+
+    try:
+        return bool(get_custom_provider_prompt_progress(url, provider_name=provider))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def prompt_progress(chunk: Any) -> Optional[dict]:
     """The ``prompt_progress`` payload of a progress-only chunk, else None.
 

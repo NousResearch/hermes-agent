@@ -29,6 +29,12 @@ from gateway.config import Platform
 logger = logging.getLogger(__name__)
 
 _TRUTHY = {"1", "true", "yes"}
+# Numerics that refuse the login for good: reconnecting with the same settings cannot succeed.
+_LOGIN_REFUSED = {
+    "463": ("host_denied", "IRC server does not accept connections from this host"),
+    "464": ("auth_rejected", "IRC server rejected the password (check IRC_SERVER_PASSWORD)"),
+    "465": ("banned", "IRC server has banned this client"),
+}
 _EOF = object()  # _standalone_send: server closed the connection
 _MARKDOWN_RULES = (
     (r"\*\*(.+?)\*\*", r"\1"),  # bold
@@ -149,7 +155,8 @@ class IRCAdapter(BasePlatformAdapter):
         self._recv_task: Optional[asyncio.Task] = None
         self._current_nick = self.nickname
         self._registered = False  # IRC registration complete
-        self._registration_event = asyncio.Event()
+        self._registration_event = asyncio.Event()  # registration settled: welcomed, refused or closed
+        self._registration_error: Optional[tuple[str, str, bool]] = None  # (code, message, retryable)
 
     @property
     def name(self) -> str:
@@ -177,6 +184,7 @@ class IRCAdapter(BasePlatformAdapter):
             await self._send_raw(f"PASS {self.server_password}")
         await self._send_raw(f"NICK {self.nickname}")
         await self._send_raw(f"USER {self.nickname} 0 * :Hermes Agent")
+        self._registration_error = None
         self._recv_task = asyncio.create_task(self._receive_loop())
         try:  # wait for registration (001 RPL_WELCOME)
             await asyncio.wait_for(self._registration_event.wait(), timeout=30.0)
@@ -184,6 +192,12 @@ class IRCAdapter(BasePlatformAdapter):
             logger.error("IRC: registration timed out")
             await self.disconnect()
             return self._fail("registration_timeout", "IRC server did not send RPL_WELCOME", retryable=True)
+        if not self._registered:
+            code, message, retryable = self._registration_error or (
+                "registration_closed", "IRC server closed the connection during login", True)
+            logger.error("IRC: %s", message)
+            await self.disconnect()
+            return self._fail(code, message, retryable=retryable)
         if self.nickserv_password:
             await self._send_raw(f"PRIVMSG NickServ :IDENTIFY {self.nickserv_password}")
             await asyncio.sleep(2)  # Give NickServ time to process
@@ -268,6 +282,7 @@ class IRCAdapter(BasePlatformAdapter):
         except Exception as e:
             logger.error("IRC: receive loop error: %s", e)
         finally:
+            self._registration_event.set()  # closed before the welcome: connect() must not sit out its timeout
             if self.is_connected:
                 logger.warning("IRC: connection lost, marking disconnected")
                 self._set_fatal_error("connection_lost", "IRC connection closed unexpectedly", retryable=True)
@@ -284,6 +299,13 @@ class IRCAdapter(BasePlatformAdapter):
             self._registration_event.set()
             if params:
                 self._current_nick = params[0]  # server may confirm our nick
+        elif not self._registered and (command in _LOGIN_REFUSED or command == "ERROR"):
+            # ERROR also covers passing trouble (reconnecting too fast), so it alone stays retryable.
+            code, message = _LOGIN_REFUSED.get(command, ("registration_closed", "IRC server refused the login"))
+            reason = params if command == "ERROR" else params[1:]  # a numeric's first parameter is our nick
+            detail = f"{message}: {reason[-1]}" if reason else message
+            self._registration_error = self._registration_error or (code, detail, command == "ERROR")
+            self._registration_event.set()
         elif command == "433":  # ERR_NICKNAMEINUSE — retry: hermes_, hermes_1, hermes_2...
             if suffix_match := re.search(r"_(\d+)$", self._current_nick):
                 self._current_nick = f"{self.nickname.rstrip('_0123456789')}_{int(suffix_match.group(1)) + 1}"
@@ -498,7 +520,7 @@ async def _sa_register(conn: _StandaloneConn, nick_base: str, server_password: s
             # Build from the stable base, not the mutated nick, so the suffix stays bounded.
             standalone_nick = f"{nick_base}-cron-{nick_attempts}"[:30]
             await conn.raw(f"NICK {standalone_nick}")
-        elif cmd in {"464", "465"}:
+        elif cmd in _LOGIN_REFUSED:
             return _sa_error(f"server rejected client ({cmd})")
         return True if cmd == "001" else None
     if server_password:

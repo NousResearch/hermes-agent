@@ -60,6 +60,50 @@ class TestIRCAdapterLockConflict:
         assert opened == []
 
 
+class TestIRCLoginOutcome:
+    """connect() against a real local server that turns the login down."""
+
+    @staticmethod
+    async def _connect(monkeypatch, *replies):
+        from gateway.config import PlatformConfig
+
+        monkeypatch.setattr(
+            "gateway.status.acquire_scoped_lock", lambda scope, identity, metadata=None: (True, None))
+
+        async def serve(reader, writer):
+            while not (await reader.readline()).startswith(b"USER"):
+                pass
+            for line in replies:
+                writer.write(line.encode() + b"\r\n")
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(serve, "127.0.0.1", 0)
+        adapter = IRCAdapter(PlatformConfig(enabled=True, extra={
+            "server": "127.0.0.1", "port": server.sockets[0].getsockname()[1], "use_tls": False,
+            "nickname": "hermes", "channel": "#x", "server_password": "wrong"}))
+        try:
+            # Well under the adapter's own 30 s registration timeout.
+            assert await asyncio.wait_for(adapter.connect(), timeout=10) is False
+        finally:
+            server.close()
+        return adapter
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("numeric, code", [("463", "host_denied"), ("464", "auth_rejected"), ("465", "banned")])
+    async def test_refused_login_names_the_cause_and_is_not_retried(self, monkeypatch, numeric, code):
+        adapter = await self._connect(
+            monkeypatch, f":srv {numeric} hermes :No entry", "ERROR :Closing Link")
+        assert (adapter.fatal_error_code, adapter.fatal_error_retryable) == (code, False)
+        assert "No entry" in adapter.fatal_error_message
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("replies", [["ERROR :Trying to reconnect too fast."], []])
+    async def test_connection_closed_during_login_is_retried(self, monkeypatch, replies):
+        adapter = await self._connect(monkeypatch, *replies)
+        assert (adapter.fatal_error_code, adapter.fatal_error_retryable) == ("registration_closed", True)
+
+
 class TestIRCAdapterSend:
 
     @pytest.fixture

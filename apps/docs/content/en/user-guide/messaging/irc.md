@@ -72,6 +72,8 @@ hermes gateway start
 
 Check status with `hermes gateway status` — IRC connection state is reported there, including for env-only setups.
 
+If the server refuses the login (wrong server password, host not accepted, or a ban), the status shows that reason and Hermes stops retrying: fix the cause, then restart the gateway. A connection that is only dropped or throttled is retried automatically.
+
 ## Notes
 
 - Long agent replies are automatically split into multiple `PRIVMSG` lines to stay within the IRC line limit (`max_message_length`, default 450 bytes after protocol overhead).

@@ -183,13 +183,16 @@ def collect_acceptance(contract: str, published_pr: str | None,
         statuses = [{**s, "sha": sha} for page in _api(f"repos/{repo}/commits/{sha}/statuses?per_page=100",
                                                        paginate=True, profile_home=profile_home) for s in page]
         outcomes = []
+        workflows: dict | None = None  # read only when a required check has several runs
         for context, app_id in sorted(required, key=str):
             matching = [r for r in runs if r["name"] == context and
                         (app_id in (None, -1) or r["app"]["id"] == app_id)]
             # Status APIs expose an actor, not the originating integration ID.
             observed = [s for s in statuses if s["context"] == context]
             latest = max(observed, key=lambda s: s["id"]) if observed else None
-            selected = _newest_per_app(matching) + ([latest] if latest and app_id in (None, -1) else [])
+            if len(matching) > 1 and workflows is None:
+                workflows = _suite_workflows(repo, sha, profile_home)
+            selected = _newest_per_workflow(matching, workflows or {}) + ([latest] if latest and app_id in (None, -1) else [])
             if not selected:
                 if latest and app_id is not None and app_id != -1:
                     outcomes.append(_record_unverifiable_status(receipt, latest, sha, app_id))
@@ -212,7 +215,9 @@ def collect_acceptance(contract: str, published_pr: str | None,
         if current["head"]["sha"] != sha or current["base"]["ref"] != branch or (current["state"] == "closed" and not current.get("merged")):
             receipt.update(classification="stale", detail="PR head/base changed while collecting evidence; retry.")
             return receipt
-        receipt["classification"] = next((x for x in outcomes if x != "success"), "missing" if not outcomes else "success")
+        first = next((x for x in outcomes if x != "success"), "missing" if not outcomes else "success")
+        # Waiting never clears a real failure, so one is named ahead of a check still pending.
+        receipt["classification"] = "failure" if first == "pending" and "failure" in outcomes else first
         receipt["ok"] = receipt["classification"] == "success"
         return receipt
     except _GateAuthError as exc:
@@ -247,17 +252,34 @@ def _record_unverifiable_status(receipt: dict, status: dict, sha: str, app_id: i
     return classification
 
 
-def _newest_per_app(runs: list) -> list:
-    """Keep each app's newest same-name run (#122688).
+# A failed optional read (one that only refines evidence already in hand).
+_READ_ERRORS = (_GateAuthError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError)
+
+
+def _suite_workflows(repo: str, sha: str, profile_home: str | None) -> dict:
+    """Check suite id -> the (workflow, trigger) that owns it, for this head's Actions runs.
+    A suite absent here (another app's, or the listing failed) has no known workflow."""
+    try:
+        pages = _api(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100",
+                     paginate=True, profile_home=profile_home)
+        return {r["check_suite_id"]: (r["workflow_id"], r["event"]) for page in pages for r in page["workflow_runs"]}
+    except _READ_ERRORS:
+        return {}
+
+
+def _newest_per_workflow(runs: list, workflows: dict) -> list:
+    """Keep the newest same-name run of each workflow and trigger (#122688).
 
     ``filter=latest`` dedupes only within a check suite, so a re-triggered workflow
-    leaves the superseded suite's cancelled run on the same head. Newest is the
-    highest id (creation order, the order concurrency cancels by): a run cancelled
-    while queued gets timestamps later than the replacement that cancelled it.
+    leaves the superseded suite's cancelled run on the same head. Two workflows of one
+    app can publish the same check name, and a manual run does not replace a pull request's,
+    so the app alone never supersedes; a run whose workflow is unknown is always kept.
+    Newest is the highest id (creation order, the order concurrency cancels by): a run
+    cancelled while queued gets timestamps later than the replacement that cancelled it.
     """
     newest: dict = {}
     for run in sorted(runs, key=lambda r: r["id"]):
-        newest[(run.get("app") or {}).get("id")] = run
+        newest[workflows.get((run.get("check_suite") or {}).get("id"), run["id"])] = run
     return list(newest.values())
 
 
@@ -265,11 +287,15 @@ def _suite_cancelled(run: dict, repo: str, profile_home: str | None) -> bool:
     """A gate job (``needs:`` + ``if: always()``) fails when the run it waits on is cancelled.
     Its suite then concludes ``cancelled``: the replacement run has not reported yet, so the
     card waits (``pending``) instead of telling the worker to fix a failure that never ran.
-    Classification only; acceptance still needs a green newest run."""
+    Classification only; acceptance still needs a green newest run. A failed lookup keeps the
+    failure already observed."""
     suite_id = (run.get("check_suite") or {}).get("id")
     if not suite_id:
         return False
-    return _api(f"repos/{repo}/check-suites/{suite_id}", profile_home=profile_home).get("conclusion") == "cancelled"
+    try:
+        return _api(f"repos/{repo}/check-suites/{suite_id}", profile_home=profile_home).get("conclusion") == "cancelled"
+    except _READ_ERRORS:
+        return False
 
 
 def _classify(check: dict, sha: str, outcome: str | None, is_run: bool) -> str:

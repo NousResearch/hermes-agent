@@ -60,9 +60,11 @@ The shared `complete_task` boundary covers worker tools, CLI, review approval an
 dashboard completion. It reads classic branch protection and active ruleset
 required contexts, paginates exact-head check runs and legacy statuses, then
 re-reads the PR head/base. When a required check ran more than once on that head
-(a rerun, or a workflow re-triggered under `cancel-in-progress`), only each app's
-newest run counts, so a cancelled earlier attempt never vetoes its green rerun and
-a queued rerun keeps the card pending. A required gate job that failed only
+(a rerun, or a workflow re-triggered under `cancel-in-progress`), only the newest
+run of the same workflow and trigger counts, so a cancelled earlier attempt never
+vetoes its green rerun and a queued rerun keeps the card pending. Checks with the
+same name from different workflows must all pass, and when `gh` cannot read which
+workflow a run belongs to (Actions read access), every run counts. A required gate job that failed only
 because its run was cancelled (its check suite concluded `cancelled`) also reads
 as pending until the replacement run reports. Optional failed/skipped telemetry does not
 veto accepted required checks. Missing, pending, failed, cancelled, timed-out, stale, skipped or

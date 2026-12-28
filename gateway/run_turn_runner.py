@@ -173,7 +173,7 @@ class _ExecApprovalDeclined(RuntimeError):
     """
 
 
-from gateway.run_turn_progress import GatewayTurnProgressMixin
+from gateway.run_turn_progress import GatewayTurnProgressMixin, local_viewer_turn
 from gateway.session_execution import GatewaySessionAgentMixin, wait_for_mcp_servers
 
 
@@ -704,7 +704,6 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         agent.step_callback = ctx._step_callback_sync if (ctx._hooks_ref.loaded_hooks or self._approval_owner is not None) else None
         agent.stream_delta_callback = stream_delta_cb
         agent.interim_assistant_callback = interim_assistant_cb if want_interim_messages else None
-        from gateway.run_turn_progress import local_viewer_turn
         agent.status_callback, agent.notice_callback = ctx._status_callback_sync, (
             self._local_notice_callback_sync if local_viewer_turn(self) else self._notice_callback_sync)
         agent.reasoning_callback = None  # per turn: a reused agent never keeps an earlier API turn's sink
@@ -967,6 +966,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.approval_actor import request_audience_line
         ctx = self._ctx
         adapter = ctx._status_adapter
+        chat_required = background or not local_viewer_turn(self)
         # Slack's assistant_threads_setStatus disables the compose box, so the user can't type
         # /approve while "is thinking..." shows. Pausing stops _keep_typing re-setting it; resumed
         # in approve/deny.
@@ -1000,7 +1000,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 )
                 if fut is None:
                     raise RuntimeError("send_exec_approval: loop unavailable")
-                outcome = _approval_send_outcome(fut, timeout=15)
+                outcome = _approval_send_outcome(fut, timeout=15, honor_delivery_uncertainty=True)
                 if outcome == "sent":
                     # Delivery receipt (#138133): an acked card was the one silent outcome. The destination is the
                     # REQUESTED one: an adapter's stale-thread fallback may land it elsewhere (logged there). Never the command text.
@@ -1018,7 +1018,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     # registration stays alive so a tap still resolves; re-sending made duplicate
                     # cards + orphaned "/approve: nothing pending".
                     logger.warning(
-                        "Button-based approval send timed out — treating "
+                        "Button-based approval send uncertain — treating "
                         "as possibly-delivered (no re-send; the prompt "
                         "stays armed for a late tap)"
                     )
@@ -1071,7 +1071,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             )
             # A receipt that times out (or a lost ack) is AMBIGUOUS, not a failure: the prompt may be
             # on screen, so it stays armed for a typed /approve, exactly like the card path above.
-            outcome = _approval_send_outcome(fut, timeout=15)
+            outcome = _approval_send_outcome(fut, timeout=15, honor_delivery_uncertainty=True)
             if fut is not None:
                 res = _settled_result(fut, outcome)
                 # Text-lane receipt (#138133): a card failure lands here, and a failed fallback was silent too.
@@ -1082,13 +1082,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 # No card to edit on the text path: the prompt has no buttons to drop and carries
                 # the /approve instructions, so the timeout notice is posted as a new message.
                 register_timeout_notice(self, approval_data, command=cmd, card_message_id=None)
-            if background and outcome not in ("sent", "ambiguous"):
-                # Nobody else can still show a background child's prompt: undelivered fails it closed.
+            if chat_required and outcome not in ("sent", "ambiguous"):
+                # Local viewers can still receive the prompt through the canonical event stream.
                 raise (_ExecApprovalDeclined if outcome == "declined" else RuntimeError)(
                     "Approval notification was not delivered")
         except Exception as e:
             logger.error("Failed to send approval request: %s", e)
-            if background:
+            if chat_required:
                 raise
 
     # ── run_sync phases ─────────────────────────────────────────────────────────────────────
@@ -1751,7 +1751,6 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         self._wire_turn_agent_callbacks(agent, turn_route, reasoning_config, stream_delta_cb, interim_cb, want_interim)
         if turn_abandoned(ctx):  # agent_holder[0] is published: a later close interrupts it instead
             raise TurnAbandoned(ctx.session_key)
-        from gateway.run_turn_progress import local_viewer_turn
         local_sinks = None
         if local_viewer_turn(self) and not ctx.mute_notification_reply:
             # Per turn on the shared cached agent: installed here, restored when the run returns.

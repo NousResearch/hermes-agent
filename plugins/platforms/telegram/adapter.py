@@ -212,7 +212,7 @@ from plugins.platforms.telegram import telegram_flood_window as _flood_window, t
 from plugins.platforms.telegram.telegram_media_fetch import (
     cache_replied_media, fetch_telegram_file, local_root, merged_typed_text, record_typed_text)
 from plugins.platforms.telegram.telegram_ids import normalize_telegram_chat_id, parse_send_target, parse_telegram_message_id
-from plugins.platforms.telegram.telegram_resolved_prompt import edit_keeping_prompt
+from plugins.platforms.telegram.telegram_resolved_prompt import edit_keeping_prompt, send_approval_card
 from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt, tap_matches_prompt
 from plugins.platforms.telegram.dm_topic_callbacks import DmPromptIndex
 from plugins.platforms.telegram.telegram_clarify_multi import handle_multi_token, multi_prompt_extras, resolve_clarify_choice
@@ -3782,7 +3782,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         return await self._send_message_with_thread_fallback(**kwargs)
 
     async def _send_prompt(self, what: str, chat_id: str, metadata: Optional[dict[str, Any]], build, *,
-                           parse_mode: Any = None, thread_id: Any = None, reply_to_mode: Any = None) -> SendResult:
+                           parse_mode: Any = None, thread_id: Any = None, reply_to_mode: Any = None, approval: bool = False) -> SendResult:
         """Shared control-prompt shell: not-connected guard, ``build()`` → ``(text, keyboard, on_sent)`` (or a
         SendResult to return as-is), routed send, state hook, redacted failure log."""
         if not self._bot:
@@ -3792,9 +3792,13 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             if isinstance(built, SendResult):
                 return built
             text, keyboard, on_sent = built
-            msg = await self._send_control_message(
-                chat_id, text, parse_mode=parse_mode if parse_mode is not None else ParseMode.MARKDOWN_V2,
-                reply_markup=keyboard, thread_id=thread_id, metadata=metadata, reply_to_mode=reply_to_mode)
+            async def send():
+                return await self._send_control_message(
+                    chat_id, text, parse_mode=parse_mode if parse_mode is not None else ParseMode.MARKDOWN_V2,
+                    reply_markup=keyboard, thread_id=thread_id, metadata=metadata, reply_to_mode=reply_to_mode)
+            if approval:
+                return await send_approval_card(send, on_sent, keyboard, self._dm_prompt_index, _FLOOD_INLINE_WAIT_CAP_SECS)
+            msg = await send()
             self._dm_prompt_index.remember(keyboard, msg)
             if on_sent is not None:
                 on_sent(msg)
@@ -3859,14 +3863,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         return {choice: ea_t(f"platform.telegram.approval.action_{choice}") for choice in ("once", "session", "always", "deny")}
 
     async def _send_exec_approval_prompt(self, prompt: ExecApprovalPrompt) -> SendResult:
-        """Inline-keyboard approval prompt; buttons call ``resolve_gateway_approval()`` like the
-        text ``/approve`` flow."""
+        """Build the approval buttons once so a flood retry keeps their request IDs."""
         def build():
-            # Short ids in callback_data map back to session_key; restart-unique (prompt_id_counter).
-            counter = getattr(self, "_approval_counter", None)
-            if counter is None:
-                counter = prompt_id_counter()
-                self.__dict__["_approval_counter"] = counter
+            if (counter := getattr(self, "_approval_counter", None)) is None:
+                counter = self.__dict__["_approval_counter"] = prompt_id_counter()
             approval_id = next(counter)
             buttons = [InlineKeyboardButton(label, callback_data=f"ea:{choice}:{approval_id}")
                        for label, choice, _ in prompt.actions]
@@ -3877,7 +3877,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 self._approval_kinds[approval_id] = prompt.kind
             return prompt.text, InlineKeyboardMarkup(self._rows_of_two(buttons)), on_sent
         return await self._send_prompt(
-            "send_exec_approval", prompt.chat_id, prompt.metadata, build, parse_mode=ParseMode.HTML,
+            "send_exec_approval", prompt.chat_id, prompt.metadata, build, approval=True, parse_mode=ParseMode.HTML,
             thread_id=self._metadata_thread_id(prompt.metadata), reply_to_mode=self._reply_to_mode)
 
     async def send_slash_confirm(

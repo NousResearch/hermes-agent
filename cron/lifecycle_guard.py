@@ -613,6 +613,19 @@ def _refuse_unreadable(budget: _LifecycleScanBudget, path: Path, reason: str) ->
 
 # --- shell tokenization -----------------------------------------------------------------------
 
+# `name()`: the parentheses of a function definition hold nothing but blanks.
+_EMPTY_PARENTHESES = re.compile(r"\([ \t]*\)")
+
+
+def _parenthesis_continues_word(text: str, index: int, escaped_at: int) -> bool:
+    """Whether the ``(`` at *index*, which directly follows a word character, belongs to that word:
+    ``$(...)``, ``<(...)``, ``a=(...)`` and patterns such as ``@(a|b)`` do. In a function definition
+    (``name()``) it does not, even when an escaped ``$``, ``<``, ``>`` or ``=`` (last escaped
+    character: *escaped_at*) ends the name."""
+    expansion = text[index - 1] in "$<>=" and escaped_at != index - 1
+    return expansion or not _EMPTY_PARENTHESES.match(text, index)
+
+
 def _mask_shell_comments(text: str) -> str:
     """Blank shell comments while preserving quoted and word-internal hashes.
 
@@ -627,12 +640,13 @@ def _mask_shell_comments(text: str) -> str:
     so text after a redirect-adjacent ``#`` remains visible to the guard.  A ``)``
     that closes a ``(`` opened inside a word (``$(...)``, ``<(...)``, ``a=(...)``)
     does not end that word, so a ``#`` right after it is literal too; the two must
-    pair up within *text*.
+    pair up within *text*. The ``)`` of a function definition (``name()``) ends the word.
     """
     masked = list(text)
     in_single = False
     in_double = False
     escaped = False
+    escaped_at = -1
     comment = False
     word_start = True
     opened_mid_word: list[bool] = []  # one entry per open "("
@@ -652,6 +666,7 @@ def _mask_shell_comments(text: str) -> str:
             continue
         if escaped:
             escaped = False
+            escaped_at = index
             word_start = False
             continue
         if char == "\\":
@@ -675,7 +690,7 @@ def _mask_shell_comments(text: str) -> str:
             comment = True
             continue
         if char == "(":
-            opened_mid_word.append(not word_start)
+            opened_mid_word.append(not word_start and _parenthesis_continues_word(text, index, escaped_at))
         if char == ")" and opened_mid_word:
             word_start = not opened_mid_word.pop()
         elif char in " \t\n" or char in _CONTROL_CHARS:  # the shell's blanks; str.isspace() is wider

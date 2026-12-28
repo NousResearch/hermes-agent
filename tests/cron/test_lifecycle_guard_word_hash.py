@@ -128,6 +128,18 @@ def test_quote_left_in_a_joined_token_does_not_hide_the_other_commands(argument)
     # The ")" closes a subshell, which ends the word: a real comment.
     ("(echo ok)#; sh {script}", False),
     ("(true)#don't\nsh {script} # don't", True),
+    # So does the ")" of a function definition, also when an escaped character ends its name.
+    ("f()#; sh {script}\n{{ :; }}", False),
+    ("f()# ; launchctl submit -l com.example.worker -- /usr/bin/true\n{{ :; }}", False),
+    ("f()#don't\n(:)\nsh {script} # don't", True),
+    ("f( )#don't\n(:)\nsh {script} # don't", True),
+    ("f\\=()#don't\n(:)\nsh {script} # don't", True),
+    ("f\\$()#don't\n(:)\nsh {script} # don't", True),
+    # Empty parentheses inside a word.
+    ("a=()#x; sh {script}", True),
+    ("cat <()#x; sh {script}", True),
+    # An extended glob pattern is part of the word.
+    ("ls @(a)#x; sh {script}", True),
 ])
 def test_hash_after_a_closing_parenthesis(tmp_path, command, blocked):
     from cron.lifecycle_guard import scan_gateway_lifecycle

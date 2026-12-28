@@ -1134,6 +1134,7 @@ describe('useComposerActions pickContextPaths', () => {
       defaultPath: '/workspace',
       directories: false,
       multiple: true,
+      rememberAs: 'attach-file',
       title: 'Add files as context'
     })
     expect(readFileDataUrl).toHaveBeenCalledTimes(1)
@@ -1315,7 +1316,7 @@ describe('useComposerActions pickContextPaths', () => {
 
     expect($composerAttachments.get()).toEqual([])
     const restored = takeSessionDraft('chat-a')
-    expect(selectPaths).toHaveBeenCalledWith(expect.objectContaining({ multiple: true }))
+    expect(selectPaths).toHaveBeenCalledWith(expect.objectContaining({ multiple: true, rememberAs: 'attach-image' }))
     expect(restored.attachments).toEqual([
       expect.objectContaining({
         id: 'image:/client/first.png',

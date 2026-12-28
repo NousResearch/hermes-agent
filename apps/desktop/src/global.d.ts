@@ -2136,6 +2136,8 @@ export interface HermesSelectPathsOptions {
   multiple?: boolean
   /** Backend profile that produced defaultPath; Electron uses it for WSL gating. */
   profile?: string
+  /** Native dialogs with the same name reopen in the folder last picked from; defaultPath applies until then. */
+  rememberAs?: string
   filters?: Array<{ name: string; extensions: string[] }>
 }
 

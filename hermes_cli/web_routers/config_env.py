@@ -1262,13 +1262,15 @@ def _probe_response_rank(resp: Any) -> int:
     return 2
 
 
-async def _probe_openai_compatible_models(base_url: str, headers: Optional[dict]) -> tuple[str, Any]:
+async def _probe_openai_compatible_models(base_url: str, headers: Optional[dict], *,
+                                          connectivity: bool = False) -> tuple[str, Any]:
     """GET ``{base}/models``, then ``{base}/v1/models`` (or the ``/v1``-stripped variant) when the
     first does not return a usable model list. Returns ``(resolved_base_url, response)`` — the base
     that served the model list is what the caller must PERSIST: the runtime appends
     ``/chat/completions`` to the saved URL verbatim, so a bare host root that only "detected" via
     ``/v1/models`` would 404 every chat (#65488). ``response`` is None when no candidate could be
-    reached at all."""
+    reached at all. ``connectivity`` (onboarding, which then asks for a model name) keeps a success from
+    the URL as typed unless the alternate serves a model list, whatever error the alternate answers."""
     base = base_url.rstrip("/")
     alternate = base[:-3].rstrip("/") if base.lower().endswith("/v1") else base + "/v1"
     resolved, resp = base, None
@@ -1282,6 +1284,10 @@ async def _probe_openai_compatible_models(base_url: str, headers: Optional[dict]
             # Keep the most informative response: a real JSON model list or 401/403 from /v1
             # must not be overwritten by a 200 HTML SPA catch-all on the alternate path.
             rank = _probe_response_rank(candidate_resp)
+            if connectivity and candidate == base and candidate_resp.is_success:
+                if rank >= 4:
+                    return candidate, candidate_resp
+                rank = 4
             if resp is None or rank > best_rank:
                 resolved, resp, best_rank = candidate, candidate_resp, rank
             if best_rank == 5:
@@ -1363,7 +1369,7 @@ async def validate_provider_credential(body: EnvVarUpdate, request: Request):
     if key == "OPENAI_BASE_URL":
         api_key = (body.api_key or "").strip()
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
-        resolved, resp = await _probe_openai_compatible_models(value, headers)
+        resolved, resp = await _probe_openai_compatible_models(value, headers, connectivity=True)
         url = resolved + "/models"
         if resp is None:
             return {"ok": False, "reachable": False, "message": f"Could not reach {url}."}

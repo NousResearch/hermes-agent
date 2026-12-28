@@ -49,6 +49,26 @@ def _route(hs) -> tuple[str | None, str | None, str | None]:
     return hs.model, hs.provider, hs.base_url
 
 
+def _defer_checkpoint_hygiene(runner, session_key, model, runtime, history, config) -> bool:
+    """The live turn, not a detached summary, knows the final wire budget."""
+    from types import SimpleNamespace
+    from agent.codex_responses_adapter import has_replayable_native_compaction_checkpoint
+    from agent.compaction.modes.native import apply_live_compaction_settings
+    from gateway.run import _cached_agent_for_hygiene
+
+    compression = config.get("compression", {}) if isinstance(config, dict) else None
+    if not isinstance(compression, dict):
+        return False
+    route = SimpleNamespace(model=model, api_mode=runtime.get("api_mode"), provider=runtime.get("provider"),
+                            base_url=runtime.get("base_url"), request_overrides=runtime.get("request_overrides"),
+                            runtime_capabilities=runtime.get("runtime_capabilities"))
+    apply_live_compaction_settings(route, compression)
+    if not has_replayable_native_compaction_checkpoint(route, history):
+        return False
+    cached = _cached_agent_for_hygiene(runner, session_key)
+    return cached is None or has_replayable_native_compaction_checkpoint(cached, history)
+
+
 def _fits_snapshot(hs, plan, history, event, reserve: int = 0) -> bool:
     """Provisional only: no row clipping, explicit policy, media or pressure near overflow."""
     from agent.model_metadata import estimate_messages_tokens_rough
@@ -908,6 +928,12 @@ class GatewayTurnHygieneMixin:
             )
             if str(_hyg_runtime.get("api_mode") or "").lower() == "codex_app_server":
                 await self._hmwa_hygiene_codex_compaction(hs, plan, history, session_entry, session_key, _hyg_runtime)
+            elif (_hyg_runtime.get("api_mode") == "codex_responses"
+                  and len(history) < hs.hard_msg_limit and plan.msg_count < hs.hard_msg_limit
+                  and await asyncio.to_thread(_defer_checkpoint_hygiene, self, session_key, _hyg_model,
+                                              _hyg_runtime, history, hs.data)):
+                logger.info("Session hygiene: reason=native_checkpoint")
+                return history
             elif _hyg_runtime.get("api_key"):
                 # Pass the FULL transcript (tool results included) as the agent loop does: filtering
                 # to user/assistant starved the compressor (tool results are the bulk of context).

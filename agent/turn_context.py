@@ -17,7 +17,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from agent.compaction.replay import has_checkpoint, mark_replay_source
+from agent.compaction.replay import ReplayBlocked, has_checkpoint, mark_replay_source
 from agent.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
 from agent.request_tool_rows import tool_call_projection
@@ -79,6 +79,8 @@ def _preflight_request_tokens(
         )
         if isinstance(native, int) and not isinstance(native, bool) and native >= 0:
             return native
+    except ReplayBlocked:
+        logger.debug("Checkpoint replay: reason=preflight_projection_blocked")
     except Exception:
         logger.debug(
             "native Responses preflight estimate unavailable; "
@@ -686,6 +688,7 @@ class TurnContext:
     ext_prefetch_cache: str = ""  # external-memory prefetch, reused across iterations
     preflight_compression_blocked: bool = False  # immediate retry proved ineffective
     spoken_reply_note: str = ""  # this turn's spoken-reply note (also merged into plugin_user_context)
+    turn_start_compressed: bool = False
 
 
 def _persist_under_lock(agent: Any, fn, failure_msg: str, pending_cli_message: Any) -> None:
@@ -1782,7 +1785,7 @@ def build_turn_context(
         current_turn_user_idx=current_turn_user_idx, should_review_memory=memory_review_due(agent),
         plugin_user_context=plugin_user_context, plugin_block_message=plugin_block_message,
         ext_prefetch_cache=ext_prefetch_cache, preflight_compression_blocked=compaction.blocked,
-        spoken_reply_note=spoken_reply_note,
+        spoken_reply_note=spoken_reply_note, turn_start_compressed=compaction.compressed,
     )
 
 

@@ -1,0 +1,151 @@
+"""Turn-local checkpoint recovery; no state is stored on messages or the route."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import logging
+
+from agent.compaction import replay
+from agent.compaction.context_accounting import set_usage_anchor
+from agent.compaction.persistence.locks import request_exceeds_model_window
+from session_rules.turns import STEER_DISPLAY_KIND, turn_row_index
+from session_rules.user_provenance import row_provenance_tag
+from session_rules.checkpoints import has_compaction_checkpoint, without_checkpoints
+
+logger = logging.getLogger("agent.conversation_loop")
+
+
+class PlaintextPressure(Exception):
+    """The next attempt needs local preflight rather than a provider retry."""
+
+    def __init__(self, tokens: int):
+        super().__init__(tokens)
+        self.tokens = tokens
+
+
+def original_rows(rows: list[dict]) -> list[dict]:
+    """Discard all checkpoint candidates on the wire copy, not just the newest."""
+    plain = []
+    for row in rows:
+        copy = dict(row)
+        remaining = without_checkpoints(copy.get("codex_reasoning_items"))
+        if remaining is not None:
+            copy["codex_reasoning_items"] = remaining
+        if replay.carrier(row):
+            copy.pop("codex_message_items", None)
+        plain.append(copy)
+    return plain
+
+
+def reference_notice(staged: dict) -> bool:
+    return row_provenance_tag(staged) == "notice" and not replay.resumes_parent(staged)
+
+
+def restore_user_after_reference_handoff(messages: list[dict], staged) -> bool:
+    """Restore only the staged ask, never infer it from the last historical user."""
+    from agent.message_metadata import append_message
+
+    if isinstance(staged, dict):
+        if staged.get("role") != "user" or reference_notice(staged) or replay.carrier(staged):
+            return False
+        if turn_row_index(messages, staged.get("message_uid")) >= 0:
+            return False  # already represented in the closed turn
+        row = dict(staged)
+    else:
+        # Compatibility for callers without a staged turn identity.
+        if messages and messages[-1].get("role") == "user" and messages[-1].get("content") == staged:
+            return False
+        row = {"role": "user", "content": staged}
+    text = row.get("content")
+    if not (isinstance(text, str) and text.strip() or isinstance(text, list) and text):
+        return False
+    append_message(messages, row)
+    return True
+
+
+@dataclass
+class ReplayGuard:
+    # Remember a checkpoint across error recovery, which may remove the last
+    # sidecar before the inner retry loop builds the new route's payload.
+    tracked: bool = False
+    plaintext: bool = False
+    pressure: int = 0
+    attempted: bool = False
+
+    def track(self, agent, history) -> None:
+        if not self.tracked and isinstance(history, list) and getattr(agent, "api_mode", None) != "codex_app_server":
+            self.tracked = replay.has_checkpoint(history)
+
+    def check_source(self, agent, messages) -> None:
+        """A route without replay still needs the same active-turn boundary."""
+        staged = getattr(agent, "_current_turn_staged", None)
+        if not self.tracked or not isinstance(staged, dict):
+            return
+        root = turn_row_index(messages, staged.get("message_uid"))
+        if root < 0:
+            raise replay.ReplayBlocked("missing current turn identity")
+        if reference_notice(staged) and not any(
+            row.get("role") == "tool" or row.get("display_kind") == STEER_DISPLAY_KIND
+            for row in messages[root + 1:]
+        ):
+            raise replay.ReferenceOnly("notice without continuation")
+
+    def check(self, agent, body: dict, reserve: int) -> None:
+        from agent.model_metadata import estimate_request_tokens_rough, estimate_tokens_rough
+
+        if has_compaction_checkpoint(body.get("input")):
+            self.plaintext = False
+            return
+        if not self.plaintext and not self.attempted:
+            self.plaintext = True
+            set_usage_anchor(agent, None)
+            agent._request_pressure_anchored = False
+            compressor = agent.context_compressor
+            if getattr(compressor, "awaiting_real_usage_after_compression", False):
+                from agent.turn_usage import discard_pending_compaction_verdict
+                discard_pending_compaction_verdict(compressor)
+        rows = body.get("input", body.get("messages"))
+        if not isinstance(rows, list) or not rows:
+            raise replay.ReplayBlocked("missing plaintext input")
+        tokens = estimate_request_tokens_rough(rows, tools=body.get("tools"))
+        for key in ("instructions", "system", "toolConfig"):
+            if body.get(key):
+                tokens += estimate_tokens_rough(str(body[key]))
+        total = tokens + max(4096, reserve) + 1024
+        if request_exceeds_model_window(agent, total) is not False:
+            raise PlaintextPressure(total)
+
+
+def handle_blocked_replay(agent, s, exc):
+    """Resolve locally; none of these pre-send decisions is a transport error."""
+    from agent.conversation_loop import (
+        _finalize_from_state, _HANDOFF_SKIP_FINAL_RESPONSE,
+        _partial_turn_result,
+    )
+    from agent.turn_api_request import refund_unsent_api_attempt
+
+    staged = getattr(agent, "_current_turn_staged", None)
+    if isinstance(exc, replay.ReferenceOnly) and (not isinstance(staged, dict) or reference_notice(staged)):
+        refund_unsent_api_attempt(agent, s)
+        logger.info("Checkpoint replay: reason=reference_only")
+        s.final_response = _HANDOFF_SKIP_FINAL_RESPONSE
+        s._turn_exit_reason = "compaction_handoff_not_actionable"
+        return _finalize_from_state(agent, s)
+    if isinstance(exc, PlaintextPressure):
+        logger.info("Checkpoint replay: reason=plaintext_pressure tokens=%d", exc.tokens)
+        if not (s.replay_guard.attempted or s.compression_attempts) and agent.compression_enabled:
+            s.replay_guard.pressure = exc.tokens
+            s._retry.restart_with_rebuilt_messages = True
+            return None
+        message = ("The restored conversation won't fit safely in this model's context. "
+                   "Please use a larger context window or start a new session.")
+    else:
+        logger.info("Checkpoint replay: reason=missing_input")
+        message = "I couldn't safely restore the active request. Please restate it in a new session."
+    # No provider overflow occurred. Marking this compression_exhausted would
+    # authorize the gateway to reset the session and replay the input.
+    refund_unsent_api_attempt(agent, s)
+    agent._persist_session(s.messages, s.conversation_history)
+    return _partial_turn_result(
+        message, s.messages, s.api_call_count, failed=True, failure_reason="context_recovery",
+        failure_retryable=False, turn_exit_reason="context_recovery_blocked",
+    )

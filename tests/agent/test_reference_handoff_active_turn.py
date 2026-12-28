@@ -214,6 +214,20 @@ class TestSkipGuardRestoresRealUser:
         assert messages[-1]["role"] == "user"
         assert messages[-1]["content"] == "new ask after compaction"
 
+    @pytest.mark.parametrize("presentation,resumes,skip", [
+        ("user", False, False), ("notice", False, True), ("notice", True, False),
+    ])
+    def test_restore_preserves_the_staged_identity(self, presentation, resumes, skip):
+        messages = [_standalone_handoff()]
+        staged = {"role": "user", "content": "identical", "message_uid": "fresh",
+                  "display_metadata": {"presentation": presentation, "completion_resumes_parent": resumes}}
+        assert _should_skip_model_call_for_reference_handoff(messages, staged) is skip
+        if skip:
+            assert len(messages) == 1
+        else:
+            assert messages[-1]["message_uid"] == "fresh"
+            assert messages[-1]["display_metadata"] == staged["display_metadata"]
+
     def test_skips_when_no_real_user_to_restore(self):
         messages = [
             {

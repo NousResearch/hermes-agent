@@ -24,8 +24,6 @@ import threading
 from typing import Any, Callable, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
-from agent.compaction import replay
-
 logger = logging.getLogger(__name__)
 # Codex app-server compaction logs under the facade's logger name so log consumers keep one source.
 _codex_logger = logging.getLogger("agent.conversation_compression")
@@ -352,7 +350,7 @@ def prune_pre_checkpoint_items(
     retained_user_token_budget: int = RETAINED_USER_MESSAGE_TOKEN_BUDGET,
     retained_summary_token_budget: int = RETAINED_SUMMARY_TOKEN_BUDGET,
     enable_summary_retention: bool = True, item_sources: Optional[list[Any]] = None,
-    replay_budget: replay.ReplayBudget | None = None, typed_text_only: bool = False,
+    replay_budget: Any = None, typed_text_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Move retained context behind the newest usable checkpoint run.
 
@@ -362,6 +360,7 @@ def prune_pre_checkpoint_items(
     """
     if not isinstance(items, list) or not items:
         return items
+    from agent.compaction import replay
     from session_rules.checkpoints import is_usable_checkpoint
 
     last_cp = max((i for i, item in enumerate(items) if is_usable_checkpoint(item)), default=None)

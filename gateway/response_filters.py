@@ -340,7 +340,10 @@ def _producer_card(event: Any) -> dict:
     text = metadata.get("display_text")
     if (getattr(event, "internal", False) and metadata.get("display_kind") in PRODUCER_NOTICE_DISPLAY_KINDS
             and isinstance(text, str) and text.strip()):
-        return {"display_text": text}
+        card = {"display_text": text}
+        if metadata.get("notification_category") == "diagnostic":
+            card["notification_category"] = "diagnostic"
+        return card
     return {}
 
 
@@ -358,7 +361,20 @@ def _presentation(event: Any) -> dict:
     if declared is None and ((isinstance(origin, str) and origin)
                              or identity_producer(getattr(event, "message_id", None)) in NOTICE_PRODUCERS):
         declared = NOTICE_PRESENTATION
-    return {PRESENTATION_KEY: NOTICE_PRESENTATION if declared == NOTICE_PRESENTATION else USER_PRESENTATION}
+    if declared != NOTICE_PRESENTATION:
+        return {PRESENTATION_KEY: USER_PRESENTATION}
+    result: dict = {PRESENTATION_KEY: NOTICE_PRESENTATION}
+    metadata = getattr(event, "metadata", None) or {}
+    identities = metadata.get("automation_identities")
+    producers = {identity_producer(getattr(event, "message_id", None))}
+    if isinstance(identities, list):
+        producers.update(identity_producer(value) for value in identities)
+    if metadata.get("notification_category") != "diagnostic" and (
+        origin == "delegation_result" or metadata.get("completion_resumes_parent") is True
+        or producers.intersection({"async_delegation", "completion"})
+    ):
+        result["completion_resumes_parent"] = True
+    return result
 
 
 def display_metadata_for_event(event: Any) -> dict:

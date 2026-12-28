@@ -560,7 +560,7 @@ def apply_retry_restarts(
             # api_content stamp below, the loop's injection site, and the flush's persist-override row
             # (#48677) must all target the surviving dict, not a stale position. Exact-content match first
             # so a todo-snapshot user message appended after the tail can't steal the anchor.
-            messages, user_message
+            messages, getattr(agent, "_current_turn_staged", None) or user_message
         ):
             logger.info(
                 "Skipping compressed-restart model call: reference-only "

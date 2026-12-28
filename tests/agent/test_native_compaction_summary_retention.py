@@ -685,3 +685,24 @@ def test_only_current_carrier_can_supply_live_words(tmp_path, monkeypatch, curre
         return
     items = agent._get_transport().preflight_kwargs(agent._build_api_kwargs(messages, tools_for_api=[]))["input"]
     assert sum((_extract_item_text(i) or "").count(words) for i in items) == 1
+
+
+def test_protected_summary_can_borrow_only_unused_replay_room():
+    from agent.compaction.replay import ReplayOverflow
+    from agent.model_metadata import estimate_messages_tokens_rough as price, estimate_tokens_rough
+
+    body = _HISTORY + "中" * 49000 + " END PROTECTED"
+    rows = _history_rows(body)
+    rows.insert(-2, {"role": "user", "content": "中" * 12000})
+    assert 48000 < estimate_tokens_rough(body) < 51000
+    wire = _wire(rows, context_length=272000)
+    assert any(body in (_extract_item_text(i) or "") for i in wire)
+    assert any(_extract_item_text(i) == rows[-3]["content"] for i in wire)
+    assert price(wire[1:-1]) <= 64000
+    for params in ({}, {"context_length": 65536},
+                   {"context_length": 272000, "retained_summary_token_budget": 32000}):
+        with pytest.raises(ReplayOverflow):
+            _wire(rows, **params)
+    rows[-3]["content"] *= 2
+    with pytest.raises(ReplayOverflow):
+        _wire(rows, context_length=272000)

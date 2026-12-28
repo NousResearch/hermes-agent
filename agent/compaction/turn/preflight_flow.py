@@ -1104,7 +1104,7 @@ def run_preflight_compression(
                 # Never reaches the provider on skip or re-run — refund the call/budget
                 # in BOTH cases, else budget leaks and api_call_count over-reports.
                 v.api_call_count = _refund_api_call(agent, v.api_call_count)
-                if _should_skip_model_call_for_reference_handoff(v.messages, user_message):
+                if _should_skip_model_call_for_reference_handoff(v.messages, getattr(agent, "_current_turn_staged", None) or user_message):
                     # Reference-only handoff must not become the active turn after a
                     # completed assistant response.
                     logger.info(
@@ -1291,7 +1291,7 @@ def compress_after_tool_results(
             turn_compaction_guard.note_compaction(
                 agent, elective=True, committed=_compaction_committed(agent, messages, _post_tool_input)
             )
-            if _should_skip_model_call_for_reference_handoff(messages, user_message):
+            if _should_skip_model_call_for_reference_handoff(messages, getattr(agent, "_current_turn_staged", None) or user_message):
                 logger.info(
                     "Skipping post-tool compaction model call: "
                     "reference-only handoff would be the sole "
@@ -1596,6 +1596,7 @@ def run_preflight_gate(
     final_response: Any, failed: Any, _turn_exit_reason: Any, _compression_timeout_exhausted: Any,
     _preflight_compression_blocked: Any, _provider_overflow_recovery_pending: Any,
     _last_preflight_pressure: Any, turn_compaction_guard: Any, current_turn_user_idx: Any = None,
+    replay_guard: Any = None,
 ) -> PreflightGateVerdict:
     """Run the pre-API guard chain in the original order. ``_last_preflight_pressure`` is
     consumed here (set to None) and re-armed only by a compression pass, so a blocked
@@ -1616,6 +1617,13 @@ def run_preflight_gate(
         _last_preflight_pressure=None,
     )
 
+    if replay_guard is not None:
+        replay_guard.track(agent, messages)
+    recovering = replay_guard is not None and replay_guard.pressure > 0
+    if recovering:
+        request_pressure_tokens = replay_guard.pressure
+        replay_guard.pressure = 0
+        replay_guard.attempted = True
     _runtime_context_error = _ollama_context_limit_error(agent, request_pressure_tokens)
     if _runtime_context_error:
         v.final_response = _runtime_context_error
@@ -1660,13 +1668,13 @@ def run_preflight_gate(
             f"{_last_preflight_pressure:,}",
             f"{request_pressure_tokens:,}",
         )
-    return run_preflight_compression(
+    verdict = run_preflight_compression(
         agent, v, compressor=_compressor, request_pressure_tokens=request_pressure_tokens,
         provider_overflow_preflight=_provider_overflow_preflight,
         # An anchored figure is real usage + delta: never deferred. Only a whole-context rough
         # estimate waits for the provider's count.
         defer_preflight=(
-            (lambda _t: False) if getattr(agent, "_request_pressure_anchored", False)
+            (lambda _t: False) if getattr(agent, "_request_pressure_anchored", False) or recovering
             else getattr(_compressor, "should_defer_preflight_to_real_usage", lambda _t: False)
         ),
         moa_prepared_request=_moa_prepared_request, system_message=system_message,
@@ -1674,3 +1682,6 @@ def run_preflight_gate(
         effective_task_id=effective_task_id, turn_compaction_guard=turn_compaction_guard,
         turn_start=current_turn_user_idx if isinstance(current_turn_user_idx, int) else None,
     )
+    if recovering:
+        verdict._preflight_compression_blocked = True
+    return verdict

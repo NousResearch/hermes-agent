@@ -47,6 +47,8 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call, stop_thinking_spinner
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
+from agent.compaction import replay
+from agent.compaction.turn.replay import PlaintextPressure, ReplayGuard, handle_blocked_replay
 from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from agent.turn_failure_copy import failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
@@ -115,6 +117,8 @@ def _midturn_request_pressure_tokens(
         )
         if isinstance(native, int) and not isinstance(native, bool) and native >= 0:
             return native
+    except replay.ReplayBlocked:
+        logger.debug("Checkpoint replay: reason=midturn_projection_blocked")
     except Exception:
         logger.debug(
             "native Responses mid-turn estimate unavailable; using generic transcript estimate",
@@ -170,33 +174,16 @@ def _maybe_inject_run_budget_wrapup(agent: Any, messages: list[dict[str, Any]]) 
     return False
 
 
-def _restore_user_after_reference_handoff(
-    messages: list[dict[str, Any]], user_message: Any
-) -> bool:
-    """Re-append this turn's real user ask when compaction left only a handoff (#80622).
-    Returns True when a restore append happened."""
-    if isinstance(user_message, str):
-        restorable = bool(user_message.strip())
-    else:
-        restorable = isinstance(user_message, list) and bool(user_message)
-    if not restorable:
-        return False
-    last = messages[-1] if messages else None
-    if isinstance(last, dict) and last.get("role") == "user" and last.get("content") == user_message:
-        return False
-    append_message(messages, {"role": "user", "content": user_message})
-    return True
-
-
 def _should_skip_model_call_for_reference_handoff(
     messages: list[dict[str, Any]], user_message: Any
 ) -> bool:
     """Guard post-compaction continues against sole-handoff active turns (#80622)."""
     from agent.compaction.assembly import reference_handoff_would_drive_next_model_call
+    from agent.compaction.turn.replay import restore_user_after_reference_handoff
     # A restored ask is an actionable non-synthetic user row appended after the
     # handoff — by construction the handoff no longer drives.
     return reference_handoff_would_drive_next_model_call(messages) and not (
-        _restore_user_after_reference_handoff(messages, user_message)
+        restore_user_after_reference_handoff(messages, user_message)
     )
 
 
@@ -1491,6 +1478,7 @@ class _LoopState:
     truncated_tool_call_retries: int = 0
     truncated_response_parts: list[tuple[str, bool]] = field(default_factory=list)
     compression_attempts: int = 0
+    replay_guard: ReplayGuard = field(default_factory=ReplayGuard)
     _last_preflight_pressure: Optional[int] = None
     # A provider overflow outweighs the rough-estimate calibration that defers preflight after
     # compaction: stays armed until the rebuilt request is below the threshold.
@@ -1592,6 +1580,8 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
                 return _rc.result
             if _rc.action == "break":
                 return None
+        except (replay.ReplayBlocked, PlaintextPressure) as exc:
+            return handle_blocked_replay(agent, s, exc)
         except (RequestBlocked, SdkMiddlewareError, RequestDeferred) as refusal:
             return handle_refused_api_attempt(agent, s, refusal)
         except InterruptedError:
@@ -1741,6 +1731,8 @@ def _run_conversation_turn(
         max_compression_attempts=getattr(agent, "max_compression_attempts", 3),
         **{f.name: getattr(_ctx, f.name.lstrip("_")) for f in fields(_LoopState) if f.name in _CTX_FIELDS},
     )
+    s.replay_guard.track(agent, conversation_history)
+    s.replay_guard.attempted = getattr(_ctx, "turn_start_compressed", False) is True
     if (early_result := _turn_without_loop(agent, s, _ctx.plugin_block_message)) is not None:
         return early_result
 

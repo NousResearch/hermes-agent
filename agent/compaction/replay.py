@@ -9,11 +9,12 @@ from dataclasses import dataclass
 
 from session_rules import turns
 from session_rules.checkpoints import newest_checkpoint_carrier
+from session_rules.display_kinds import PRODUCER_NOTICE_DISPLAY_KINDS
 from session_rules.user_provenance import row_provenance_tag
 
 
 class ReplayBlocked(ValueError):
-    """Stop before I/O. Never retry with an older handoff or the unpruned payload."""
+    """Stop before I/O. Rebuild from canonical rows and reprice before retrying."""
 
 
 class ReplayOverflow(ReplayBlocked):
@@ -119,6 +120,7 @@ class ReplayBudget:
     summary: int
     users: int
     typed: bool = False
+    borrow: bool = False
 
     @classmethod
     def for_request(cls, params: dict, instructions: str, tools: list | None) -> ReplayBudget:
@@ -131,7 +133,8 @@ class ReplayBudget:
         if schemas:
             fixed += estimate_tokens_rough(json.dumps(schemas, ensure_ascii=False, default=str))
         window = params.get("context_length")
-        if type(window) is not int or window <= 0:
+        known = type(window) is int and window > 0
+        if not known:
             window = 128_000
         output = max([4096] + [v for v in (params.get("max_tokens"), overrides.get("max_output_tokens"))
                                if type(v) is int])
@@ -142,7 +145,9 @@ class ReplayBudget:
                                   params.get("retained_summary_token_budget", RETAINED_SUMMARY_TOKEN_BUDGET)),
                    min(RETAINED_USER_MESSAGE_TOKEN_BUDGET,
                        params.get("retained_user_token_budget", RETAINED_USER_MESSAGE_TOKEN_BUDGET)),
-                   params.get("is_codex_backend") is True)
+                   params.get("is_codex_backend") is True,
+                   known and available >= RETAINED_USER_MESSAGE_TOKEN_BUDGET
+                   and "retained_summary_token_budget" not in params)
 
 
 def request_budget(active: bool, rows: list[dict], params: dict, instructions: str, tools: list | None) -> ReplayBudget | None:
@@ -153,6 +158,13 @@ def request_budget(active: bool, rows: list[dict], params: dict, instructions: s
 
 def has_checkpoint(rows: list[dict]) -> bool:
     return newest_checkpoint_carrier(rows, "codex_reasoning_items") >= 0
+
+
+def resumes_parent(row: dict) -> bool:
+    metadata = row.get("display_metadata") or {}
+    if not isinstance(metadata, dict) or metadata.get("notification_category") == "diagnostic":
+        return False
+    return row.get("display_kind") in PRODUCER_NOTICE_DISPLAY_KINDS or metadata.get("completion_resumes_parent") is True
 
 
 def mark_replay_source(copy: dict, source: dict, index: int, root: int, replay: bool) -> None:
@@ -167,6 +179,8 @@ def mark_replay_source(copy: dict, source: dict, index: int, root: int, replay: 
         copy["_replay_source"] = "live_carrier" if index == root and _live_suffix(source) else "carrier"
     elif index < root or (index > root and source.get("display_kind") != turns.STEER_DISPLAY_KIND):
         copy["_replay_source"] = "history"
+    elif index == root and resumes_parent(source):
+        copy["_replay_source"] = "continuation"
     elif row_provenance_tag(source) == "user":
         copy["_replay_source"] = "current"
     else:
@@ -214,12 +228,12 @@ def _has_action(rows: list[dict], last: int) -> bool:
         if role == "assistant" and _closes_turn(row):
             return False
         if role == "user" and "_replay_source" in row:
-            if row["_replay_source"] == "current":
+            if row["_replay_source"] in ("current", "continuation"):
                 return bool(row.get("content"))
             continue
         if role != "user" or row.get("_turn_continuation"):
             continue
-        if row_provenance_tag(row) == "user":
+        if row_provenance_tag(row) == "user" or resumes_parent(row):
             return bool(row.get("content"))
         if is_user_role_scaffolding(row):
             continue
@@ -306,7 +320,16 @@ def _handoffs(prefix: list, latest: int, budget: ReplayBudget, room: int, *, dir
             # mandatory regions; the latest account owns the narrative budget.
             text = "".join(_shorten(value, 0) if rank else value for rank, value in _regions(item["content"]))
             item = {**item, "content": text}
-        keep[i] = _fit_item(item, row, remaining, room, direct=direct, typed=budget.typed)
+        try:
+            keep[i] = _fit_item(item, row, remaining, room, direct=direct, typed=budget.typed)
+        except ReplayOverflow:
+            if not budget.borrow:
+                raise
+            # Borrow only for indivisible evidence, never to enlarge a log.
+            minimum = "".join(_shorten(value, 0) if rank else value
+                              for rank, value in _regions(item["content"]))
+            keep[i] = _fit_item({**item, "content": minimum}, row, room, room,
+                                direct=direct, typed=budget.typed)
         content = keep[i]["content"]
         remaining -= estimate_tokens_rough(content[0]["text"] if isinstance(content, list) else content)
         room -= price([keep[i]])
@@ -314,9 +337,9 @@ def _handoffs(prefix: list, latest: int, budget: ReplayBudget, room: int, *, dir
 
 
 def _required_start(prefix: list, latest: int, sources: list[dict], last: int) -> int:
-    marked = [i for i, (_, row) in enumerate(prefix) if row.get("_replay_source") == "current"]
+    marked = [i for i, (_, row) in enumerate(prefix) if row.get("_replay_source") in ("current", "continuation")]
     if latest >= 0:
-        return latest + 1
+        return min(latest + 1, marked[0]) if marked else latest + 1
     if marked:
         return marked[0]
     # Without a handoff, keep the current request and its steers together.
@@ -349,6 +372,8 @@ def project(items: list[dict], sources: list[dict], first: int, last: int, budge
     start = _required_start(prefix, latest, sources, last)
     for i in range(start, len(prefix)):
         item, row = prefix[i]
+        if carrier(row):
+            continue  # priced by _handoffs, not twice against the user budget
         cost = price([item])
         if cost > min(room, users):
             raise ReplayOverflow("user turn exceeds replay budget")

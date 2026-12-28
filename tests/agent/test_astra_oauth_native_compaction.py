@@ -213,3 +213,153 @@ def test_installer_and_cli_preserve_the_three_native_modes(tmp_path, monkeypatch
     for value, expected in [("false", False), ("true", True), ("auto", "auto")]:
         config.set_config_value(f"compression.{key}", value)
         assert config.load_config()["compression"][key] == expected
+
+
+def _offline_responses(monkeypatch, *, reject=False):
+    import httpx
+    import json
+
+    requests = []
+
+    def send(client, request, **kwargs):
+        assert request.url.path.endswith("/responses")
+        body = json.loads(request.content)
+        requests.append(body)
+        if reject == "encrypted" and len(requests) == 1:
+            return httpx.Response(400, request=request, json={"error": {
+                "type": "invalid_request_error", "code": "invalid_encrypted_content",
+                "message": "The encrypted content could not be verified."}})
+        if reject and len(requests) == 1:
+            return httpx.Response(400, request=request, json={"error": {
+                "type": "invalid_request_error", "message": "Unknown parameter: 'context_management'"}})
+        output = [{"type": "message", "role": "assistant", "id": "msg_1", "status": "completed",
+                   "content": [{"type": "output_text", "text": "OK", "annotations": []}]}]
+        event = {"type": "response.completed", "sequence_number": 1, "response": {
+            "id": "resp_1", "object": "response", "created_at": 1, "status": "completed",
+            "output": output, "model": body["model"]}}
+        return httpx.Response(200, request=request, headers={"content-type": "text/event-stream"},
+                              content="".join("data: " + json.dumps(e) + "\n\n" for e in [
+                                  {"type": "response.output_text.delta", "delta": "OK", "item_id": "msg_1",
+                                   "output_index": 0, "content_index": 0, "sequence_number": 0},
+                                  {"type": "response.output_item.done", "item": output[0], "output_index": 0,
+                                   "sequence_number": 1}, {**event, "sequence_number": 2}]))
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    return requests
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("kind", [None, "internal_notification", "async_delegation_complete", "process_complete"])
+def test_offline_checkpoint_turn_uses_origin_not_notice_text(tmp_path, monkeypatch, kind, native):
+    from tests.agent.test_native_compaction_summary_retention import _history_rows, _HISTORY
+
+    agent = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch)
+    requests = _offline_responses(monkeypatch)
+    agent.codex_responses_native_compaction = native
+    history = _history_rows(_HISTORY)[:-1]
+    history[-1] = _checkpoint_history(agent.model)[-1]
+    result = agent.run_conversation("CURRENT_EVENT", conversation_history=history, persist_user_display_kind=kind)
+    if kind != "internal_notification":
+        assert not agent.context_compressor.awaiting_real_usage_after_compression
+    if kind == "internal_notification":
+        assert not requests and result["api_calls"] == 0
+        assert "awaiting" in result["final_response"]
+    else:
+        assert result["final_response"] == "OK"
+        assert len(requests) == 1
+        assert (requests[0]["input"][0].get("type") == "compaction") is native
+        assert str(requests[0]["input"]).count("CURRENT_EVENT") == 1
+
+
+@pytest.mark.parametrize("cause", ["overflow", "ambiguous"])
+def test_offline_blocked_projection_reuses_intact_history(tmp_path, monkeypatch, cause):
+    from tests.agent.test_native_compaction_summary_retention import (
+        _HISTORY, _SUMMARY_END_MARKER, _standalone_summary_content,
+    )
+
+    agent = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch)
+    agent.context_compressor.context_length = 272000
+    requests = _offline_responses(monkeypatch)
+    history = _checkpoint_history(agent.model)
+    body = _HISTORY + "中" * 68000 + " IMPORTANT_END"
+    if cause == "ambiguous":
+        body += _SUMMARY_END_MARKER
+    history[1]["content"] = _standalone_summary_content(body)
+    result = agent.run_conversation("NEW_INSTRUCTION", conversation_history=history)
+    assert result["final_response"] == "OK" and len(requests) == 1
+    wire = requests[0]["input"]
+    assert not any(item.get("type") == "compaction" for item in wire)
+    texts = [part.get("text") for item in wire for part in item.get("content", []) if isinstance(part, dict)]
+    assert history[1]["content"] in texts and texts.count("NEW_INSTRUCTION") == 1
+    assert history[-1]["codex_reasoning_items"][0]["encrypted_content"] == "sealed"
+
+
+@pytest.mark.parametrize("cause", ["reject", "encrypted", "foreign", "disabled"])
+def test_offline_plaintext_pressure_rechecks_before_send(tmp_path, monkeypatch, cause):
+    agent = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch)
+    agent.context_compressor.context_length = 32000
+    requests = _offline_responses(monkeypatch, reject=cause if cause in ("reject", "encrypted") else False)
+    history = _checkpoint_history("other" if cause == "foreign" else agent.model)
+    if cause == "disabled":
+        agent.codex_responses_native_compaction = False
+    history[1]["content"] = "discardable " * 16000
+    # A tiny transcript has no compressible middle. Do not send a known oversized retry.
+    result = agent.run_conversation("NEW_INSTRUCTION", conversation_history=history)
+    assert len(requests) == int(cause in ("reject", "encrypted"))
+    assert result["failed"] and result["failure_retryable"] is False
+    assert "NEW_INSTRUCTION" in str(result["messages"])
+    from gateway.run_turn_context_overflow import is_context_overflow_failure_result
+    assert not is_context_overflow_failure_result(result, len(history))  # no gateway reset/retry
+    assert not agent.context_compressor.awaiting_real_usage_after_compression
+
+
+def test_offline_rejected_checkpoint_compresses_once_before_retry(tmp_path, monkeypatch):
+    from agent import context_compressor
+
+    agent = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch)
+    agent.context_compressor.context_length = 64000
+    requests = _offline_responses(monkeypatch, reject=True)
+    summaries = []
+
+    def summarize(**kwargs):
+        summaries.append(kwargs["messages"])
+        msg = SimpleNamespace(content="## Completed Actions\nArchived the earlier review. " * 10)
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason="stop")])
+
+    monkeypatch.setattr(context_compressor, "call_llm", summarize)
+    history = _checkpoint_history(agent.model)
+    history[2:2] = [m for i in range(30) for m in (
+        {"role": "user", "content": f"review {i}"},
+        {"role": "assistant", "content": f"report {i}" + " abc" * 3500},
+    )]
+    result = agent.run_conversation("NOW_ONLY", conversation_history=history)
+    assert result["final_response"] == "OK"
+    assert len(summaries) == 1 and len(requests) == 2
+    assert requests[0]["input"][0]["type"] == "compaction"
+    assert "context_management" not in requests[1]
+    assert str(requests[1]["input"]).count("NOW_ONLY") == 1
+    assert "report 15" not in str(requests[1]["input"])
+
+
+
+@pytest.mark.parametrize("cause", ["reject", "encrypted", "switch"])
+def test_offline_small_plaintext_retry_uses_canonical_handoff(tmp_path, monkeypatch, cause):
+    from tests.agent.test_native_compaction_summary_retention import _HISTORY, _SUMMARY_END_MARKER, _history_rows
+
+    agent = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch)
+    requests = _offline_responses(monkeypatch, reject=cause if cause != "switch" else False)
+    history = _history_rows(_HISTORY + " CANONICAL_HANDOFF")[:-1]
+    history[-1] = _checkpoint_history(agent.model)[-1]
+    history[2]["codex_message_items"] = [{"role": "assistant", "type": "message", "content": [
+        {"type": "output_text", "text": "STALE_HANDOFF " + _SUMMARY_END_MARKER}]}]
+    if cause == "switch":
+        agent.switch_model("gpt-5.6", "openai-codex", api_key="test-key", base_url=_CODEX,
+                           api_mode="codex_responses")
+    result = agent.run_conversation("NEW_INSTRUCTION", conversation_history=history)
+    assert result["final_response"] == "OK"
+    assert len(requests) == (1 if cause == "switch" else 2)
+    wire = requests[-1]["input"]
+    assert not any(item.get("type") == "compaction" for item in wire)
+    assert str(wire).count("NEW_INSTRUCTION") == str(wire).count("CANONICAL_HANDOFF") == 1
+    assert "STALE_HANDOFF" not in str(wire)
+    assert not agent.context_compressor.awaiting_real_usage_after_compression

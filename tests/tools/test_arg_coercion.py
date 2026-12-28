@@ -36,10 +36,15 @@ def test_string_valid_for_a_union_that_allows_string_is_kept(value, types):
     ({"type": ["string", "boolean"], "maxLength": 3}, "false", False),
     ({"type": ["string", "integer"], "enum": ["00123", 7]}, "00123", "00123"),
     ({"type": ["string", "integer"], "pattern": "^[0-9]{5}$"}, "00123", "00123"),
+    ({"type": ["array", "string"]}, '["a", "b"]', ["a", "b"]),
+    ({"type": ["string", "integer", "object"]}, '{"k": 1}', {"k": 1}),
+    ({"type": ["array", "string"]}, "[draft] notes", "[draft] notes"),
+    ({"type": ["object", "string"]}, '["a"]', '["a"]'),
 ], ids=["enum-rejects", "const-rejects", "pattern-rejects", "maxLength-rejects", "enum-accepts",
-        "pattern-accepts"])
+        "pattern-accepts", "json-list", "json-object", "text-in-brackets", "container-not-allowed"])
 def test_string_kept_only_while_the_fragments_string_constraints_accept_it(prop_schema, value, expected):
     """The "string" member keeps a value only when the whole fragment accepts it as a string:
-    a string an enum/const/pattern/length rejects still gets the other union members' repair."""
+    a string an enum/const/pattern/length rejects still gets the other union members' repair, and a
+    JSON-encoded list or object is unpacked when the union allows that container."""
     result = _coerce(prop_schema, value)
     assert (result, type(result)) == (expected, type(expected))

@@ -157,19 +157,27 @@ def may_declare_name(content: str, name: str) -> bool:
     return name in header or "\\" in header or "''" in header or not name or any(c.isspace() for c in name)
 
 
-def _stringify_temporal(obj: Any) -> Any:
+def _stringify_temporal(obj: Any, seen: Optional[dict[int, Any]] = None) -> Any:
     """Coerce YAML-parsed date/time values and mapping keys to ISO strings, recursively.
 
     PyYAML's SafeLoader turns unquoted ``date:``/``updated:`` frontmatter values
     into ``datetime.date``/``datetime.datetime`` objects, which are not JSON
     serializable. Every ``json.dumps`` of skill metadata downstream then raises
     ``TypeError: Object of type date is not JSON serializable``. Coerce them so
-    frontmatter stays JSON-safe. (``datetime`` subclasses ``date``.)
+    frontmatter stays JSON-safe. (``datetime`` subclasses ``date``.) ``seen`` keeps YAML aliases shared:
+    copying each one per use grows exponentially with nested anchors.
     """
+    seen = {} if seen is None else seen
     if isinstance(obj, dict):
-        return {_stringify_temporal(k): _stringify_temporal(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_stringify_temporal(v) for v in obj]
+        if id(obj) not in seen:
+            seen[id(obj)] = out = {}
+            out.update((_stringify_temporal(k), _stringify_temporal(v, seen)) for k, v in obj.items())
+        return seen[id(obj)]
+    if isinstance(obj, list):
+        if id(obj) not in seen:
+            seen[id(obj)] = items = []
+            items.extend(_stringify_temporal(v, seen) for v in obj)
+        return seen[id(obj)]
     if isinstance(obj, (datetime.date, datetime.time)):
         return obj.isoformat()
     return obj

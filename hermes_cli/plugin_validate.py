@@ -29,7 +29,13 @@ from hermes_cli.plugin_validate_desktop import check_desktop_surface
 from hermes_cli.plugin_validate_private_imports import check_private_imports
 from hermes_cli.plugin_validate_locales import check_language_packs
 from hermes_cli.plugin_identity import _same_dir, bundled_plugins_dir, tree_key
-from hermes_cli.plugins_manifest import _CONFIG_SCHEMA_TYPES, MANIFEST_FILES, companion_providers, legacy_config_key
+from hermes_cli.plugins_manifest import (
+    _CONFIG_SCHEMA_TYPES,
+    MANIFEST_FILES,
+    companion_providers,
+    hooks_manifest_key,
+    legacy_config_key,
+)
 from hermes_cli._startup_fast import project_root_str
 
 if TYPE_CHECKING:
@@ -593,9 +599,12 @@ def _check_capabilities(
     else:
         report.add("capability probe", True, "register() ran in isolation")
 
+    hooks_key = hooks_manifest_key(manifest)
+    if hooks_key == "hooks":
+        report.warn("plugin.yaml declares hooks under the legacy `hooks:` key; rename it to provides_hooks")
     for kind, manifest_key in (
         ("tools", "provides_tools"),
-        ("hooks", "provides_hooks"),
+        ("hooks", hooks_key),
         ("middleware", "provides_middleware"),
     ):
         declared = set(_declared_list(manifest, manifest_key))

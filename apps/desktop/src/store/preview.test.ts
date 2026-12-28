@@ -6,9 +6,9 @@ import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/s
 import { createClientSessionState } from '@/lib/chat-runtime'
 import type { SessionInfo } from '@/types/hermes'
 
+import { $browserPages, noteBrowserPage } from './browser-pages'
 import { $rightRailActiveTabId, selectRightRailTab } from './layout'
 import {
-  $browserPages,
   $previewServerRestart,
   $previewServerRestartStatus,
   $previewTabs,
@@ -27,7 +27,6 @@ import {
   dropPreviewTabsForProfile,
   markPreviewTabMissing,
   newBrowserTab,
-  noteBrowserPage,
   openPreview,
   openUrlInNewBrowserTab,
   previewTabId,

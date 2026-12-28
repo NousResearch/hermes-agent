@@ -4,13 +4,12 @@ import { useEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { assistantTextPart, type ChatMessage } from '@/lib/chat-messages'
+import { $browserPages, noteBrowserPage } from '@/store/browser-pages'
 import {
-  $browserPages,
   $previewTabs,
   $previewTarget,
   closeRightRail,
   markBrowserTabPopped,
-  noteBrowserPage,
   openPreview,
   type PreviewTarget,
   setPreviewTabPinned

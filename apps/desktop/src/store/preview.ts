@@ -25,6 +25,7 @@ import {
 import { readJson, writeKey } from '@/lib/storage'
 import { normalize } from '@/lib/text'
 
+import { $browserPages, forgetBrowserPage } from './browser-pages'
 import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
 import { $dirtyPreviewUrls, holdDraftedTabs, prunePreviewDrafts, setPreviewDraft } from './preview-edit'
@@ -743,38 +744,6 @@ export const $previewTarget = computed(
 /** Raw `source` strings of every tab the active session sees, for the composer
  *  rows that toggle a preview open and closed by the target they were handed. */
 export const $previewTabSources = computed($visiblePreviewTabs, tabs => tabs.map(tab => tab.target.source))
-
-export interface BrowserPage {
-  title: string
-  url: string
-}
-
-/**
- * What each Browser tab is SHOWING right now, as opposed to the target it was
- * opened with. Kept out of the target on purpose: the pane builds its guest
- * from `target.url`, so folding navigation back in would tear the webview down
- * and lose the history behind it. Memory-only — a restored tab reports again
- * on its first load.
- */
-export const $browserPages = atom<Record<string, BrowserPage>>({})
-
-export function noteBrowserPage(tabId: string, page: BrowserPage) {
-  const current = $browserPages.get()[tabId]
-
-  if (current?.title === page.title && current.url === page.url) {
-    return
-  }
-
-  $browserPages.set({ ...$browserPages.get(), [tabId]: page })
-}
-
-export function forgetBrowserPage(tabId: string) {
-  const { [tabId]: gone, ...rest } = $browserPages.get()
-
-  if (gone) {
-    $browserPages.set(rest)
-  }
-}
 
 /** Write the page a Browser is showing back onto its persisted tab. The
  *  webview is built from `target.url`, so this is for hand-off (pop-out /

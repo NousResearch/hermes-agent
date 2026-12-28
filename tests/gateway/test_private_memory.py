@@ -4,6 +4,7 @@ The setting is read from a real config.yaml, the owner rule is the real slash-ac
 agent-side checks build a real ``AIAgent`` over a real memory store.
 """
 
+import json
 import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -304,3 +305,25 @@ def test_the_scheduler_hands_the_answer_to_the_jobs_agent(tmp_path, withheld):
             patch("cron.job_args.withholds_saved_memory", return_value=withheld):
         _run_owned_job({"id": "job", "name": "n", "prompt": "hi", "model": "m"}, tmp_path, db)
     assert built.call_args.kwargs["withhold_saved_memory"] is withheld
+
+
+def test_the_memory_tool_comes_back_when_a_chat_is_allowed_it_again(home):
+    """The rebuilt agent restores the session's saved tool list in the same process."""
+    from agent.tool_snapshot import persist_agent_tool_names, restore_agent_tool_prefix
+
+    pins = {}
+    db = SimpleNamespace(update_session_tool_names=lambda sid, pin: pins.update({sid: json.loads(json.dumps(pin))}))
+    agents = [_agent(withhold_saved_memory=withheld) for withheld in (True, True, False)]
+    try:
+        for agent in agents:
+            agent._session_db, agent.session_id = db, "chat"
+        before, unchanged, allowed = agents
+        persist_agent_tool_names(before)
+        sent = json.dumps(before.tools)
+        restore_agent_tool_prefix(unchanged, pins["chat"])
+        assert json.dumps(unchanged.tools) == sent
+        restore_agent_tool_prefix(allowed, pins["chat"])
+        assert "memory" in allowed.valid_tool_names
+    finally:
+        for agent in agents:
+            agent.close()

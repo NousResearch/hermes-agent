@@ -28,7 +28,7 @@ TURNS = {
 def config_on_disk(leg, profile: str | None = None) -> dict:
     home = leg.out_dir.parent / "legs" / leg.name / "home" / ".hermes"
     path = home / "profiles" / profile / "config.yaml" if profile else home / "config.yaml"
-    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
 
 
 def script_turns(leg, turns: dict[str, str]) -> None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 import subprocess
 import time
@@ -487,6 +488,61 @@ def test_file_that_takes_the_place_of_a_conflicted_one_is_not_attached_unjudged(
 
     assert replaced
     assert _FAKE_VALUE not in result.message
+
+
+# Written on one command line, these names outgrow what Windows allows.
+_MANY_NAMES = [f"conflicts/a_file_with_a_typical_name_{number:03}.txt" for number in range(300)]
+
+
+def _conflicts_in_index(repo: Path, names: list[str], body: str) -> None:
+    """Conflicted files without a merge: both sides go straight to the index."""
+    ours, theirs = (_git(repo, "hash-object", "-w", name) for name in ("README.md", "src/main.py"))
+    entries = b""
+    for name in names:
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_text(body, encoding="utf-8")
+        for blob, stage in ((ours, 2), (theirs, 3)):
+            entries += f"100644 {blob} {stage}\t".encode() + os.fsencode(name) + b"\0"
+    subprocess.run(["git", "update-index", "-z", "--index-info"], cwd=repo, check=True, input=entries)
+
+
+def test_hundreds_of_conflicted_files_fit_the_command_line_of_windows(sample_repo: Path, monkeypatch):
+    from agent import context_references
+
+    _conflicts_in_index(sample_repo, _MANY_NAMES, "merged\n")
+    real_run = context_references._run_quiet
+
+    def _limited(cmd, *args, **kwargs):
+        if len(subprocess.list2cmdline(cmd)) > 32_767:
+            raise OSError(errno.E2BIG, "Argument list too long")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(context_references, "_run_quiet", _limited)
+    result = context_references.preprocess_context_references("Inspect @diff", cwd=sample_repo, context_length=1_000_000)
+
+    assert _attached_patch(result) == _git_output(sample_repo, "diff")
+
+
+@pytest.mark.platforms("linux")  # the second name is not valid on Windows or macOS
+def test_conflicted_files_keep_the_order_of_git_across_runs(sample_repo: Path, monkeypatch):
+    from agent import context_references
+
+    _conflicts_in_index(sample_repo, ["한.txt", os.fsdecode(b"caf\xe9.txt"), os.fsdecode(b"\xe9.txt")], "merged\n")
+    monkeypatch.setattr(context_references, "_MAX_PATHSPEC_CHARS", 1)  # one file per run
+    result = context_references.preprocess_context_references("Inspect @diff", cwd=sample_repo, context_length=100_000)
+
+    assert _attached_patch(result) == _git_output(sample_repo, "diff")
+
+
+def test_output_cap_holds_for_the_patches_of_all_conflicted_files_together(sample_repo: Path, monkeypatch):
+    from agent import context_references
+
+    _conflicts_in_index(sample_repo, _MANY_NAMES, "żżżżżżżż\n" * 100)
+    # More than any single run prints, and more than all of them have characters: the cap counts bytes.
+    monkeypatch.setattr(context_references, "_MAX_QUIET_OUTPUT_BYTES", 550_000)
+    result = context_references.preprocess_context_references("Inspect @diff", cwd=sample_repo, context_length=1_000_000)
+
+    assert result.warnings == ["@diff: git command failed"]
 
 
 @pytest.mark.parametrize("line", [":" * 60_000, ":000000" + " 000000" * 12_000], ids=["colons", "octal"])

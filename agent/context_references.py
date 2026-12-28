@@ -13,7 +13,7 @@ import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Awaitable, Callable, Sequence
+from typing import Awaitable, Callable, Iterator, Sequence
 from urllib.parse import unquote, urlsplit
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under, is_project_env_basename
@@ -145,6 +145,7 @@ _LINE_COUNT_MAX_BYTES = 4 * 1024 * 1024
 # killed and the nonzero returncode routes the caller to its fallback path.
 _MAX_QUIET_OUTPUT_BYTES = 4 * 1024 * 1024
 _OUTPUT_CAP_EXCEEDED_RETURNCODE = 137  # 128 + SIGKILL, the code a shell reports for a killed child
+_MAX_PATHSPEC_CHARS = 15_000  # per git run: half of what a Windows command line holds
 _FENCE_LANGUAGES = {
     ".py": "python", ".js": "javascript", ".ts": "typescript", ".tsx": "tsx", ".jsx": "jsx",
     ".json": "json", ".md": "markdown", ".sh": "bash", ".yml": "yaml", ".yaml": "yaml", ".toml": "toml",
@@ -617,7 +618,8 @@ def _allowed_git_patch(output: str, cwd: Path, git: str, env: dict, args: list[s
     # for a conflicted file. A repository without a work tree has no root: its names are judged below *cwd*.
     top = cwd / run("rev-parse", "--show-toplevel").stdout.removesuffix("\n")
     root = cwd if run("config", "--type=bool", "--get", "diff.relative").stdout.strip() == "true" else top
-    conflicted = sorted({record[2] for record in records if output.startswith("::", record.start())})
+    conflicted = sorted({record[2] for record in records if output.startswith("::", record.start())},
+                        key=_git_bytes)  # git's order: they may be split over several runs
     listed = {(root, name) for record in records for name in record.groups() if name}
     for base, name in sorted(listed | {(top, name) for name in conflicted}):
         # The name itself too: the deny-list judges a file replaced by a link as the link's target.
@@ -636,20 +638,44 @@ def _allowed_git_patch(output: str, cwd: Path, git: str, env: dict, args: list[s
     if is_log:
         patch = patch.replace("\0", "\n")  # ``-z`` also ends each commit with a NUL
     # Next to ``--raw`` git leaves out the patch of a conflicted file: ask for those files alone, all judged above.
-    # A pathspec also matches what is below a directory of that name, should one have taken the file's place.
-    if conflicted:
-        below = (re.sub(r"([*?\[\\])", r"\\\1", name) + "/**" for name in conflicted)
-        conflicts = run(*args, "--", *(f":(top,literal){name}" for name in conflicted),
-                        *(f":(top,exclude,glob){pattern}" for pattern in below))
+    conflict_patch = ""
+    for pathspecs in _conflict_pathspecs(conflicted):
+        conflicts = run(*args, "--", *pathspecs)
         if conflicts.returncode != 0:
             raise ValueError(conflicts.stderr.strip() or "git command failed")
-        patch = conflicts.stdout + patch
-    return _printable(patch)
+        conflict_patch += conflicts.stdout
+        if len(_git_bytes(conflict_patch)) > _MAX_QUIET_OUTPUT_BYTES:  # one cap for all runs together
+            raise ValueError("git command failed")
+    return _printable(conflict_patch + patch)
+
+
+def _conflict_pathspecs(names: list[str]) -> Iterator[list[str]]:
+    """Pathspecs that match the files *names* and nothing else, split over as many git runs as they need:
+    Windows limits a command line to 32,767 characters, and a large merge can leave hundreds of conflicts."""
+    batch: list[str] = []
+    size = 0
+    for name in names:
+        # A pathspec also matches what is below a directory of that name, should one have taken the file's place.
+        below = re.sub(r"([*?\[\\])", r"\\\1", name) + "/**"
+        pair = (f":(top,literal){name}", f":(top,exclude,glob){below}")
+        length = sum(len(spec) + 3 for spec in pair)  # a space and two quotes each
+        if batch and size + length > _MAX_PATHSPEC_CHARS:
+            yield batch
+            batch, size = [], 0
+        batch += pair
+        size += length
+    if batch:
+        yield batch
+
+
+def _git_bytes(text: str) -> bytes:
+    """*text* as git printed it, before ``surrogateescape`` decoding."""
+    return text.encode("utf-8", "surrogateescape")
 
 
 def _printable(text: str) -> str:
     """*text* without the surrogates that stand for undecodable bytes."""
-    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    return _git_bytes(text).decode("utf-8", "replace")
 
 
 # Downloads no page extractor can read: model weights, archives, disk images, installers. A web backend

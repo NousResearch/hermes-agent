@@ -6,8 +6,11 @@ import uuid
 
 from acp_adapter.launch_env import LaunchEnvironment, launch_env_prefix
 from gateway.session_context import bound_session_key
-from persistence.authority.vocabulary import ACP_LAUNCH_BINDING
 from persistence.core.errors import AuthorityRefusal
+
+# Spelled again in ``persistence.authority.vocabulary``, not imported from it: a gateway from before an update can
+# load this module beside its older vocabulary.
+ACP_LAUNCH_BINDING = "acp_launch_binding_v1"
 
 
 @dataclass

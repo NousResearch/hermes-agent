@@ -195,6 +195,14 @@ async def test_a_session_that_cannot_hold_the_credentials_runs_without_them(owne
     assert payload == {}
 
 
+def test_the_module_loads_beside_the_vocabulary_from_before_an_update(monkeypatch):
+    """A running gateway loads its queue modules at its first queued turn, maybe after the code on disk changed."""
+    import runpy
+    from gateway import session_acp_launch
+    monkeypatch.delattr('persistence.authority.vocabulary.ACP_LAUNCH_BINDING')
+    assert runpy.run_path(session_acp_launch.__file__)['ACP_LAUNCH_BINDING'] == ACP_LAUNCH_BINDING
+
+
 def test_a_socket_without_credentials_opens_beside_session_controls_from_before_an_update(monkeypatch):
     from tui_gateway import ws
     monkeypatch.setattr('gateway.session_controls.AuthorityConnection',

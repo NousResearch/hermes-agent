@@ -1076,7 +1076,12 @@ class ContextCompressor(
             return False, None
         self._refill_watch.note_over_threshold(tokens, self.threshold_tokens)
         if self._automatic_compression_blocked(ignore_cooldown=ignore_cooldown):
-            return False, self._compression_block_reason(ignore_cooldown=ignore_cooldown) or "blocked"
+            # The reason is read after the verdict; a latch that lapsed in between (a backoff expiring now)
+            # names no reason, and no latch blocks any more. Admit instead of reporting an unrecognised
+            # block, which the verdict owner must treat as fatal.
+            reason = self._compression_block_reason(ignore_cooldown=ignore_cooldown)
+            if reason:
+                return False, reason
         return True, None
 
     def _guard_snapshot(self) -> GuardSnapshot:

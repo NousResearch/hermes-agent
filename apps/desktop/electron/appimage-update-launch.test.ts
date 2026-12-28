@@ -116,14 +116,16 @@ function updatedLaunch(running = 'Hermes.AppImage') {
   const pausedAtChecks: boolean[] = []
   const logged: Array<{ line: string; paused: boolean }> = []
 
-  const launch = () =>
+  const exit = vi.fn()
+
+  const launch = (over: Partial<Parameters<typeof runBundleLaunchGuards>[0]> = {}) =>
     runBundleLaunchGuards({
       app: {
         getPath: () => path.join(root, 'user-data'),
         getVersion: () => '0.25.0',
         isInApplicationsFolder: () => true,
         moveToApplicationsFolder: () => false,
-        exit: vi.fn()
+        exit
       },
       dialog: {
         // A native box: open until the app aborts it, or answered with its default button.
@@ -147,10 +149,11 @@ function updatedLaunch(running = 'Hermes.AppImage') {
 
         return { ok: true, status: 'compatible', targetVersion: '0.25.0', profilesChecked: 1, reason: 'compatible' }
       },
-      log: line => void logged.push({ line, paused: fs.existsSync(marker) })
+      log: line => void logged.push({ line, paused: fs.existsSync(marker) }),
+      ...over
     })
 
-  return { image, store, oldBuild, cliLink, extraction, shown, pausedAtChecks, logged, launch }
+  return { backup: path.join(root, 'Apps', backup), exit, image, store, oldBuild, cliLink, extraction, shown, pausedAtChecks, logged, launch }
 }
 
 describe.skipIf(process.platform !== 'linux')('the first launch after an in-app AppImage update', () => {
@@ -193,6 +196,85 @@ describe.skipIf(process.platform !== 'linux')('the first launch after an in-app 
     expect(result.linuxGuardResult).toMatchObject({ action: 'relaunching', target: path.join(apps, 'Hermes.AppImage') })
     expect(fs.readdirSync(apps).sort()).toEqual(['Hermes-previous-2.AppImage', 'Hermes.AppImage'])
     expect(fs.readFileSync(path.join(apps, 'Hermes-previous-2.AppImage'), 'utf8')).toBe('the 0.24.0 image')
+  })
+
+  it('can still be rolled back when the last check fails, also with an older versioned one installed beside it', async () => {
+    const { backup, exit, image, oldBuild, launch } = updatedLaunch('Side.AppImage')
+    const installed = path.join(path.dirname(image), 'H-0.23.0.AppImage')
+    fs.writeFileSync(installed, 'the 0.23.0 image')
+    installedPayload(oldBuild, '0.23.0', installed)
+
+    const failing = async () => {
+      throw new Error('the unpacked copy cannot run')
+    }
+
+    await launch({ resolveRunnablePayload: failing })
+    expect(exit).toHaveBeenLastCalledWith(4)
+    expect(fs.readFileSync(backup, 'utf8')).toBe('the 0.24.0 image')
+    expect(fs.existsSync(installed)).toBe(true)
+  })
+
+  it('sets an older versioned one beside it aside too once every check has passed', async () => {
+    const { image, oldBuild, launch } = updatedLaunch('Side.AppImage')
+    const apps = path.dirname(image)
+    fs.writeFileSync(path.join(apps, 'H-0.23.0.AppImage'), 'the 0.23.0 image')
+    installedPayload(oldBuild, '0.23.0', path.join(apps, 'H-0.23.0.AppImage'))
+
+    await launch()
+    expect(fs.readdirSync(apps).sort()).toEqual(['H-0.23.0-previous.AppImage', 'Side-previous.AppImage', 'Side.AppImage'])
+
+    windowConnects()
+    expect(fs.readdirSync(apps)).toEqual(['Side.AppImage'])
+  })
+
+  it('leaves a file alone that took the place of the older versioned one while the checks ran', async () => {
+    const { image, oldBuild, launch } = updatedLaunch('Side.AppImage')
+    const installed = path.join(path.dirname(image), 'H-0.23.0.AppImage')
+    fs.writeFileSync(installed, 'the 0.23.0 image')
+    installedPayload(oldBuild, '0.23.0', installed)
+
+    const slowCheck = async () => {
+      fs.rmSync(installed)
+      fs.writeFileSync(installed, 'saved by the user meanwhile')
+
+      return null
+    }
+
+    await launch({ resolveRunnablePayload: slowCheck })
+    windowConnects()
+    expect(fs.readFileSync(installed, 'utf8')).toBe('saved by the user meanwhile')
+    expect(fs.readdirSync(path.dirname(image)).sort()).toEqual(['H-0.23.0.AppImage', 'Side.AppImage'])
+  })
+
+  it('leaves a file alone that took its place while the question about saved chats was still open', async () => {
+    const { image, oldBuild, launch } = updatedLaunch('Side.AppImage')
+    const installed = path.join(path.dirname(image), 'H-0.23.0.AppImage')
+    fs.writeFileSync(installed, 'the 0.23.0 image')
+    installedPayload(oldBuild, '0.23.0', installed)
+
+    const checkStateCompat = async () => {
+      fs.rmSync(installed, { force: true })
+      fs.writeFileSync(installed, 'saved by the user meanwhile')
+
+      return { ok: true, status: 'compatible', targetVersion: '0.25.0', profilesChecked: 1, reason: 'compatible' } as const
+    }
+
+    await launch({ checkStateCompat })
+    windowConnects()
+    expect(fs.readFileSync(installed, 'utf8')).toBe('saved by the user meanwhile')
+  })
+
+  it('leaves a link to an older versioned one alone', async () => {
+    const { image, oldBuild, launch } = updatedLaunch('Side.AppImage')
+    const [apps, elsewhere] = [path.dirname(image), path.join(path.dirname(image), '..', 'older')]
+    fs.writeFileSync(elsewhere, 'the 0.23.0 image')
+    fs.symlinkSync(elsewhere, path.join(apps, 'H-0.23.0.AppImage'))
+    installedPayload(oldBuild, '0.23.0', path.join(apps, 'H-0.23.0.AppImage'))
+
+    await launch()
+    windowConnects()
+    expect(fs.readdirSync(apps).sort()).toEqual(['H-0.23.0.AppImage', 'Side.AppImage'])
+    expect(fs.readFileSync(path.join(apps, 'H-0.23.0.AppImage'), 'utf8')).toBe('the 0.23.0 image')
   })
 
   it('removes the version it replaced once a window has connected', async () => {

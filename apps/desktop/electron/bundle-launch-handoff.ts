@@ -39,10 +39,12 @@ import {
   defaultReplaceAppImageFile,
   detectInstalledLinuxStableBundle,
   guardLinuxAppImageLaunch,
+  isVersionedAppImageFilename,
   type LinuxAppImageGuardDeps,
   type LinuxAppImageGuardResult,
   readChromiumSingletonLockPid,
-  readLinuxProcessInstallStamp
+  readLinuxProcessInstallStamp,
+  swapPreviousAppImage
 } from './linux-appimage-guard'
 import {
   classifyMacBundleLocation,
@@ -56,7 +58,7 @@ import { resolveMacAppBundle } from './mac-bundle-location'
 import { readMacLiveLockOwnerBundle } from './mac-lock-owner'
 import { bundledPayload, type PayloadInfo, runnableBundledPayload } from './payload-backend'
 import { hasClosePreviewFlag } from './preview-guest-escape'
-import { replaceAppImage, startAppImage } from './previous-appimage'
+import { type AppImageSwap, fileId, replaceAppImage, type RunningAppImage, startAppImage } from './previous-appimage'
 import {
   APPIMAGE_IN_APP_UPDATE_ENV,
   APPIMAGE_ROLLBACK_BACKUP_ENV,
@@ -593,10 +595,18 @@ function wrapDialogWithRollbackPause(dialog: Pick<Dialog, 'showMessageBox'>): Pi
 
 function createLinuxGuardOptions(
   deps: SecondaryBundleHandoffDeps,
-  opts: { homeDir: string; userDataDir: string; plan: PayloadCopyPlan | null; isSecondaryHandoff: boolean }
+  opts: {
+    homeDir: string
+    userDataDir: string
+    plan: PayloadCopyPlan | null
+    isSecondaryHandoff: boolean
+    /** Collects versioned AppImages to set aside once every start-up check has passed. */
+    superseded?: SupersededAppImage[]
+  }
 ): LinuxAppImageGuardDeps {
   const { homeDir, userDataDir, plan, isSecondaryHandoff } = opts
   const runningBuildKey = plan?.key ?? (deps.installStamp ? payloadCopyKey(deps.installStamp) : null)
+  let installedId: string | null = null
 
   return {
     dialog: wrapDialogWithRollbackPause(deps.dialog),
@@ -609,13 +619,18 @@ function createLinuxGuardOptions(
     ...(isSecondaryHandoff
       ? { isSecondaryHandoff: true }
       : {
-          detectInstalledBundle: () =>
-            detectInstalledLinuxStableBundle({
+          detectInstalledBundle: async () => {
+            const installed = await detectInstalledLinuxStableBundle({
               homeDir,
               env: process.env,
               runningBuildKey,
               runningAppImage: ownAppImage(process.execPath, process.env)
             })
+
+            installedId = installed?.appImagePath ? fileId(installed.appImagePath) : null
+
+            return installed
+          }
         }),
     stopInstalledApp: existing => stopInstalledLinuxApp(userDataDir, existing, deps.log),
     prepareNewPayload: async prepareOpts => {
@@ -672,11 +687,17 @@ function createLinuxGuardOptions(
       }
     },
     replaceAppImageFile: (running, old) => {
+      // A versioned file is not replaced in place, so this launch goes on, with checks that can still fail.
+      if (opts.superseded && isVersionedAppImageFilename(old)) {
+        opts.superseded.push({ file: old, id: installedId })
+
+        return { activeAppImage: running, replaced: false }
+      }
+
+      // This ends the updater's automatic rollback. The version it replaced comes first: it is the one that ran last.
       adoptUpdaterBackup(userDataDir, runningBuildKey)
 
-      return replaceAppImage({ userDataDir, build: runningBuildKey, running }, old, keep =>
-        defaultReplaceAppImageFile(running, old, keep)
-      )
+      return replaceInstalledAppImage({ userDataDir, build: runningBuildKey, running }, old)
     },
     relaunchTarget: target => relaunchUpdatedAppImage(target, process.env),
     checkStateCompat: buildPayloadStateCompatChecker(deps),
@@ -1007,18 +1028,40 @@ export function adoptUpdaterBackup(
   )
 }
 
-/** The guards let this AppImage start: keep the version it replaced until a window of this one connects. */
-function followAppImageStart(
+/** An installed AppImage to set aside after the start-up checks, and which file that was when it was found. */
+interface SupersededAppImage {
+  file: string
+  id: string | null
+}
+
+function replaceInstalledAppImage(app: RunningAppImage, installed: string): AppImageSwap {
+  return replaceAppImage(app, installed, keep => defaultReplaceAppImageFile(app.running, installed, keep))
+}
+
+/** The guards let this AppImage start: keep the versions it replaced until a window of this one connects. */
+async function followAppImageStart(
   deps: BundleLaunchGuardsDeps,
   userDataDir: string,
-  guard: LinuxAppImageGuardResult | null
-): void {
+  guard: LinuxAppImageGuardResult | null,
+  superseded: SupersededAppImage[]
+): Promise<void> {
   const build = payloadCopyKey(deps.installStamp)
   const moved = guard?.action === 'continue' ? guard.activeAppImage : undefined
   const running = moved ?? ownAppImage(process.execPath, process.env)
   adoptUpdaterBackup(userDataDir, build)
 
   if (running) {
+    const replaceAppImageFile = (file: string, old: string) => replaceInstalledAppImage({ userDataDir, build, running: file }, old)
+
+    for (const { file, id } of superseded) {
+      // The checks can wait for an answer: by now another file can be at that path.
+      if (id && id === fileId(file)) {
+        await swapPreviousAppImage({ ...deps, replaceAppImageFile }, running, file, deps.app.getVersion())
+      } else {
+        deps.log(`[install] left ${file} alone: it cannot be told whether it is still the older version`)
+      }
+    }
+
     ipcMain.once('hermes:gateway:connected', startAppImage({ userDataDir, build, running }, deps.log))
   }
 }
@@ -1055,6 +1098,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
 
   // 2. Linux AppImage direct-download upgrade-in-place / downgrade refusal
   let linuxGuardResult: LinuxAppImageGuardResult | null = null
+  const superseded: SupersededAppImage[] = []
   let suppressCliProvision = false
   const linuxPlan =
     process.platform === 'linux'
@@ -1063,7 +1107,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
 
   if (process.platform === 'linux') {
     linuxGuardResult = await guardLinuxAppImageLaunch(
-      createLinuxGuardOptions(deps, { homeDir, userDataDir, plan: linuxPlan, isSecondaryHandoff: false })
+      createLinuxGuardOptions(deps, { homeDir, userDataDir, plan: linuxPlan, isSecondaryHandoff: false, superseded })
     )
 
     if (linuxGuardResult.action === 'relaunching' || linuxGuardResult.action === 'exit') {
@@ -1241,7 +1285,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
       }
     }
 
-    followAppImageStart(deps, userDataDir, linuxGuardResult)
+    await followAppImageStart(deps, userDataDir, linuxGuardResult, superseded)
     delete process.env[APPIMAGE_IN_APP_UPDATE_ENV]
   }
 

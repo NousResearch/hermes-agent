@@ -35171,7 +35171,7 @@
       },
       "ProfileCanonicalSession": {
         "additionalProperties": false,
-        "description": "The profile's \"Bot Chat\" registry row; ``resolved_id`` is the live compression tip.",
+        "description": "The profile's \"Bot Chat\" registry row; ``resolved_id`` is the live compression tip and\n``earlier_ids`` every other id the chat was stored under (absent on older gateways).",
         "properties": {
           "id": {
             "title": "Id",
@@ -35236,6 +35236,14 @@
             ],
             "default": null,
             "title": "Live Message Count"
+          },
+          "earlier_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Earlier Ids",
+            "type": "array"
           }
         },
         "required": [

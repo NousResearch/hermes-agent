@@ -17,6 +17,11 @@ Invariants that hold by construction:
   cooldowns, structural backoff, rapid refill and unread rows are transient. Only a block that lapses
   on its own clock defers an overflow without limit: ``unread_rows`` (re-armed every turn while the
   session's rows cannot be read) defers at most ``OVERFLOW_DEFERRAL_CAP`` consecutive overflow turns.
+* No verdict starts paid work in order to wait for it: ``prepare_bg`` (send now while a background pass
+  finishes) needs a pass already pending for this transcript (``has_pending_prepared``). Nothing in the
+  snapshot bounds what sending the whole history alongside a fresh pass costs, and on a warm cache it costs
+  more than compacting now, so with none pending an over-threshold request compacts now, a request that
+  jumped over the threshold after tool results included.
 * Overflow recovery bypasses the minimum-new-messages rule; the elective latches (summary cooldown,
   rapid refill) are bypassed where they are read (``CompactionSession.evaluate`` reads an overflow's
   latches past them), so a block reason handed in for an overflow is a fact: the pass was held.

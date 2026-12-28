@@ -1471,7 +1471,8 @@ class AuthorityConnection:
         if set(params) != {"session_id", "execution_generation", "prompt_id", "answer"}:
             raise AuthorityRefusal("invalid_params")
         return await self.authority.respond(self.actor, ref, params["execution_generation"],
-            params["prompt_id"], {"answer": params["answer"]}, kind="clarify")
+            params["prompt_id"], {"answer": params["answer"]}, kind="clarify",
+            **({'acp_launch_env': self._acp_launch_env} if self._acp_launch_env else {}))
 
     async def close(self):
         from gateway.session_llm_oneshot import forget

@@ -138,6 +138,36 @@ async def test_the_daemon_an_editor_starts_is_told_to_leave_the_launch_values_ou
     assert [options.get('exclude_inherited_prefixes') for options in started] == [('BUZZ_',)]
 
 
+def _connection(authority, launch, **identity):
+    from gateway.session_controls import AuthorityConnection
+    return AuthorityConnection(authority, object(), {
+        'user_id': 'uid:1000', 'provider': 'local', 'profile_id': authority.profile_id, 'instance_id': authority.instance_id,
+        'capabilities': CAPABILITIES | {'session:respond'}, 'native_bootstrap': True, **identity}, acp_launch_env=launch)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('native,bound', [(True, True), (False, False)])
+async def test_the_answer_to_a_restored_question_runs_with_the_editors_credentials(owner, tmp_path, native, bound):
+    """The answer becomes the editor's next input; only a private local grant brings credentials."""
+    from tests.gateway.test_prompt_restore_across_restart import _clarify, _restored_admissions
+    start, actor, _executed = owner
+    authority = await start('first')
+    ref = _session(authority, actor, tmp_path)
+    store = authority.persistence
+    store.admissions.admit(epoch=authority.epoch, principal_id=actor.subject, session_id=ref.session_id,
+                           request_id='turn', payload={'text': 'deploy it'})
+    generation = store.admissions.claim(epoch=authority.epoch, session_id=ref.session_id).generation
+    await _clarify(authority, ref, generation, 'q-restart')
+
+    cold = await start('restarted')
+    connection = _connection(cold, _launch('key-a'), native_bootstrap=native)
+    await cold.attach(connection.actor, ref)
+    answer = {'session_id': ref.session_id, 'execution_generation': generation, 'prompt_id': 'q-restart', 'answer': 'staging'}
+    assert (await connection.respond_clarify(ref, answer))['status'] == 'resolved'
+    [admitted] = _restored_admissions(cold, ref)
+    assert (ACP_LAUNCH_BINDING in admitted.payload) is bound
+
+
 @pytest.mark.parametrize('extra,kept', [({}, True), ({'BUZZ_ACP_SYSTEM_PROMPT': 'x' * 17_000}, True),
                                         ({f'BUZZ_ACP_{n}': 'x' * 4_000 for n in range(5)}, False)])
 def test_a_long_harness_setting_never_stops_the_editor_from_starting(monkeypatch, extra, kept):

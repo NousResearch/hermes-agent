@@ -1556,7 +1556,7 @@ class SessionAuthority:
         from gateway.session_prompt_restore import open_clarify
         open_clarify(self, session_id, generation, entry, timeout_s=timeout_s)
 
-    async def respond(self, actor, ref, generation, prompt_id, response, *, kind="approval"):
+    async def respond(self, actor, ref, generation, prompt_id, response, *, kind="approval", acp_launch_env=None):
         capability = {"approval": "session:approve", "clarify": "session:respond"}.get(kind)
         if capability is None:
             raise AuthorityRefusal("invalid_params")
@@ -1577,7 +1577,7 @@ class SessionAuthority:
 
         from gateway.session_prompt_restore import gate_answer  # an answer is taken once, across restarts too
         return await gate_answer(self, actor, ref, generation, prompt_id, response, kind,
-                                 lambda: self.with_running_generation_async(ref.session_id, generation, answer))
+                                 lambda: self.with_running_generation_async(ref.session_id, generation, answer), acp_launch_env=acp_launch_env)
 
     async def _claim_next(self, ref, live):
         # False asks the pump to re-read after a queued head changed during preflight.

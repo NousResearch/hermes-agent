@@ -65,6 +65,14 @@ from session_rules.recovery import DANGLING_NOTICES
 from session_rules.tool_outcomes import is_interrupted_tool_result
 from session_rules.voice_transcripts import without_voice_transcript
 from tools.results import strip_archive_list, tool_may_have_side_effect
+# Re-exported API; in-tree callers import agent.compaction._scaffolding directly (its docstring says why).
+from agent.compaction._scaffolding import (
+    close_todo_snapshot,
+    has_scaffolding_flag,
+    is_user_role_scaffolding,
+    strip_stale_todo_snapshot_from_merge_prefix,
+    without_merged_todo_snapshot,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -530,7 +538,7 @@ class HandoffAndInflightMixin:
         no_progress (#131412). Under ``allow_split_turn`` a start whose span holds tool-call bodies over
         ``soft_ceiling`` (priced like the walk, #84371) falls back to the next later visible row of the reply.
         """
-        from agent.compaction.conversation_compression_reply_anchor import _reply_turn_start_candidates
+        from agent.compaction.transcript_anchors import _reply_turn_start_candidates
         last_asst_idx = self._find_last_assistant_message_idx(messages, head_end)
         if last_asst_idx < 0:
             return cut_idx
@@ -994,7 +1002,7 @@ class HandoffAndInflightMixin:
             # Runtime scaffolding (a task-list snapshot, a nudge): it is the restatement from now on, so a later
             # snapshot refresh strips only its stale block and keeps the frame.
             from agent.compaction.attempt import _append_text_to_content
-            from agent.compaction.conversation_compression_scaffolding import _SYNTHETIC_USER_FLAGS
+            from agent.compaction._scaffolding import _SYNTHETIC_USER_FLAGS
             for flag in _SYNTHETIC_USER_FLAGS:
                 following.pop(flag, None)
             following["content"] = _append_text_to_content(following.get("content"), restated + "\n\n", prepend=True)
@@ -1368,8 +1376,10 @@ def strip_interrupted_tool_tails(agent_history: list[dict[str, Any]]) -> list[di
                 else:
                     logger.debug("Stripping interrupted read-only assistant→tool replay block (indices %d–%d, tool_results=%d)",
                                  i, j - 1, len(tool_results))
-                i = j
-                continue
+            else:
+                cleaned.extend(agent_history[i:j])  # none of these results is interrupted: each was just parsed
+            i = j
+            continue
         if msg.get("role") == "tool" and is_interrupted_tool_result(msg.get("content", "")):
             logger.debug("Stripping orphan interrupted tool result from replay history")
         else:

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from agent.i18n import t
+from gateway import room_link_listener
 from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS, Platform
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_SERVICE_RESTART_EXIT_CODE,
@@ -199,12 +200,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             return 0
 
     def _api_server_hook(self, name: str, *args: Any) -> int:
-        """Call the primary API-server adapter's ``name`` hook, clamped >= 0 (0 when the hook is absent).
-
-        Only the primary API server owns the HTTP listener, so only it is a source of this work.
-        """
-        helper = getattr(getattr(self, "adapters", {}).get(Platform.API_SERVER), name, None)
-        return max(0, int(helper(*args))) if callable(helper) else 0
+        """Sum the ``name`` hook over the adapters owning API work (the api_server platform and the
+        internal RoomLink listener), clamped >= 0 (0 when the hook is absent)."""
+        helpers = [getattr(adapter, name, None) for adapter in room_link_listener.api_adapters(self)]
+        return sum(max(0, int(helper(*args))) for helper in helpers if callable(helper))
 
     def _active_api_run_count(self) -> int:
         """API-server work that is outside ``_running_agents``."""
@@ -1748,7 +1747,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         cancel_completion_batches = getattr(self, "_cancel_process_completion_batch_tasks", None)
         if cancel_completion_batches is not None:
             await cancel_completion_batches()
-        for platform, adapter in list(self.adapters.items()):
+        for platform, adapter in [*self.adapters.items(), *room_link_listener.internal(self)]:
             await self._bounded_adapter_teardown(adapter, platform)
         # Disconnect secondary-profile adapters (multiplex mode).
         _profile_adapters = getattr(self, "_profile_adapters", {})

@@ -3,6 +3,7 @@
 Reuse the private native route envelope and FIFO, retaining nonhuman turn semantics.
 A producer ACK means committed input, not successful inference or outbound delivery.
 """
+import asyncio
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -15,9 +16,10 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway import session_queue_hold
 from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence
+from gateway.session_private_reply import mark_private_result, result_asker
 from persistence.authority.admissions import AdmissionHold, GateRefusal
 from persistence.core.errors import AuthorityRefusal
-from session_rules.automation import admits_identity, automation_descriptor as _descriptor, encode_completion_identity
+from session_rules.automation import automation_descriptor as _descriptor, encode_completion_identity
 
 logger = logging.getLogger(__name__)
 
@@ -57,13 +59,19 @@ def completion_admission(runner, event, *, route=None):
     entry = route_entry(authority, str(route or event.get('session_key') or ''))
     if entry is None:
         return None
-    identity = producer_identity(runner, event)
-    rows = authority_persistence(authority).admissions.list(session_id=_route_owner(authority, entry), pending_only=False)
-    for row in rows:
-        if admits_identity(row.payload, identity):
-            from gateway.session_authority import admission_row
-            return admission_row(row)
-    return None
+    row = authority_persistence(authority).admissions.admitting(
+        session_id=_route_owner(authority, entry), identity=producer_identity(runner, event))
+    if row is None:
+        return None
+    from gateway.session_authority import admission_row
+    return admission_row(row)
+
+
+async def committed_completion(runner, event, **route):
+    """``completion_admission`` on a worker thread: it resolves the route through the store and searches the
+    owner's producer admissions, which on a cold disk takes as long as the disk does. The profile scope is
+    context-local and rides the hop, as for the tick's own lookup (``_process_completed``)."""
+    return await asyncio.to_thread(completion_admission, runner, event, **route)
 
 
 async def deliver_heartbeat(runner, event):
@@ -166,7 +174,8 @@ def _waiting_completion(authority, evt, event):
         return None
     descriptor = _descriptor(tail.payload)
     if (descriptor.get('notification_category', 'result') != event.metadata.get('notification_category', 'result')
-            or descriptor.get('display_kind') != event.metadata.get('display_kind')):
+            or descriptor.get('display_kind') != event.metadata.get('display_kind')
+            or result_asker(tail.payload) != event.metadata.get('private_to', '')):
         return None
     return {**admission_row(tail), '_skip': skip}
 
@@ -290,10 +299,8 @@ def _process_completed(runner, authority, owner, event):
         return False
     identity = encode_completion_identity(completion)
     store = authority_persistence(authority)
-    if store.admissions.match(session_id=owner, request_id=identity):
-        return True
-    rows = store.admissions.list(session_id=owner, pending_only=False)
-    return any(admits_identity(row.payload, identity) for row in rows)
+    return bool(store.admissions.match(session_id=owner, request_id=identity)
+                or store.admissions.admitting(session_id=owner, identity=identity))
 
 
 def _identities(raws):
@@ -431,7 +438,8 @@ def automation_display_metadata(metadata):
 _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
     'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
-    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'presentation'})
+    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'presentation',
+    'private_to'})
 
 
 def admission_display(payload):
@@ -455,16 +463,13 @@ def committed_route_envelope(authority, entry, *, human_only=False, user_id=None
     automation wake's own envelope, so a reused route cannot launder a sender through it;
     ``user_id`` keeps a shared route's wake on the producer's own authenticated sender."""
     # Admissions belong to the logical root; ``entry.session_id`` is only the transcript tip.
-    prior = authority_persistence(authority).admissions.list(session_id=authority.logical_owner(entry.session_id),
-                                                             pending_only=False)
-    for row in reversed(prior):
-        envelope = row.payload.get('native_text_v1')
-        if not envelope or (human_only and 'automation' in envelope):
-            continue
-        if user_id is not None and str((envelope.get('source') or {}).get('user_id') or '') != str(user_id):
-            continue
-        return envelope if 'provenance' in envelope else None
-    return None
+    def lends(payload):
+        envelope = payload['native_text_v1']
+        return bool(envelope) and not (human_only and 'automation' in envelope) and (
+            user_id is None or str((envelope.get('source') or {}).get('user_id') or '') == str(user_id))
+    row = authority_persistence(authority).admissions.latest_admission(
+        session_id=authority.logical_owner(entry.session_id), payload_marker='native_text_v1', accept=lends)
+    return row.payload['native_text_v1'] if row is not None and 'provenance' in row.payload['native_text_v1'] else None
 
 
 _MAX_RESET_ANCESTORS = 64
@@ -558,7 +563,8 @@ def snapshot_automation(authority, adapter, event, identity):
         return snapshot_local_automation(authority, adapter, event, identity, entry)
     from gateway.session_envelope import restore_native
     owner = authority.logical_owner(entry.session_id)
-    envelope = wake_route_envelope(authority, entry, event.metadata.get('requester_user_id'))
+    private_to = event.metadata.get('private_to')
+    envelope = wake_route_envelope(authority, entry, private_to or event.metadata.get('requester_user_id'))
     if envelope is None:
         raise AuthorityRefusal('not_found')
     # Persisted origins deliberately omit relay trust. Borrow only an exact
@@ -586,6 +592,7 @@ def snapshot_automation(authority, adapter, event, identity):
         'timestamp': datetime.fromtimestamp(0, UTC).isoformat(),
         'event': {'message_id': identity}, 'provenance': provenance,
         'automation': {'identity': identity, 'owner': owner}}
+    mark_private_result(envelope, private_to)
     envelope['automation'].update(notification)
     if getattr(event, '_heartbeat_session_id', None):
         envelope['automation']['heartbeat'] = event._heartbeat_session_id

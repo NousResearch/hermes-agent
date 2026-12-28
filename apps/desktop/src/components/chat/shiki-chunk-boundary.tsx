@@ -1,17 +1,11 @@
 import { Component, type ReactNode } from 'react'
 
-// Chromium/Electron: "TypeError: Failed to fetch dynamically imported
-// module: …". Vite also emits "error loading a dynamically imported module",
-// Safari "a module that couldn't be instantiated" — all three are
-// transport/packaging failures (missing chunk in the bundle, asar/asar.unpacked
-// mismatch, install mid-update), never code bugs. Narrow to every spelling so
-// a genuine render throw is never claimed as a chunk failure.
-const CHUNK_LOAD_ERROR =
-  /Failed to fetch dynamically imported module|error loading a dynamically imported module|Dynamically imported module .*couldn't be instantiated/u
+import { isChunkLoadError } from '@/lib/chunk-load-error'
 
-/** A failed lazy-chunk fetch (missing/broken bundle piece), not a code bug. */
-export function isChunkLoadError(error: unknown): boolean {
-  return error instanceof Error && CHUNK_LOAD_ERROR.test(error.message)
+// @pierre/highlights compiles its Wasm lexer during module evaluation. A CPU
+// without SIMD can't load it, but retrying the chunk download won't help.
+function isHighlighterLoadError(error: unknown): boolean {
+  return isChunkLoadError(error) || (typeof WebAssembly !== 'undefined' && error instanceof WebAssembly.CompileError)
 }
 
 interface ShikiChunkBoundaryProps {
@@ -30,8 +24,8 @@ interface ShikiChunkBoundaryProps {
  * reporter's desktop.log, all `Failed to fetch dynamically imported module:
  * …shiki-block-Dcm1B2nM.js`.
  *
- * Same re-throw pattern as MessageRenderBoundary: it swallows ONLY the
- * chunk-load class. Any other render error re-throws and keeps its trip to
+ * Only chunk fetch and lexer compilation failures degrade locally.
+ * Any other render error re-throws and keeps its trip to
  * the message-level boundary, logged to desktop.log with a component stack —
  * exactly as before this boundary existed.
  */
@@ -43,7 +37,7 @@ export class ShikiChunkBoundary extends Component<ShikiChunkBoundaryProps, { err
   }
 
   componentDidCatch(error: unknown) {
-    if (isChunkLoadError(error)) {
+    if (isHighlighterLoadError(error)) {
       // One warn per caught block keeps the failure diagnosable. The
       // degraded render below is the handled outcome, not a crash, so this
       // stays a warn — the reporter's 229-error session log was the problem
@@ -59,9 +53,7 @@ export class ShikiChunkBoundary extends Component<ShikiChunkBoundaryProps, { err
       return this.props.children
     }
 
-    // Only the chunk-load failure is ours to degrade; a real render bug
-    // must still reach `markdown-render`.
-    if (!isChunkLoadError(error)) {
+    if (!isHighlighterLoadError(error)) {
       throw error
     }
 

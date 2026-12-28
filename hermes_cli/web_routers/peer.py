@@ -113,14 +113,14 @@ def _route(method: str, segments: list[str]) -> Optional[tuple[str, str]]:
     return None
 
 
-def _parse(scope) -> Optional[tuple[Optional[str], list[str]]]:
+def _parse(scope, prefix: str = PEER_PREFIX) -> Optional[tuple[Optional[str], list[str]]]:
     """``(profile or None, decoded path segments)`` after the prefix, or None for a path this route
     never carries: an empty, ``.`` or ``..`` segment (however encoded) or a control character."""
     raw = (scope.get("raw_path") or scope.get("path", "").encode("utf-8")).decode("latin-1")
-    index = raw.find(PEER_PREFIX)
+    index = raw.find(prefix)
     if index < 0:
         return None
-    segments = [urllib.parse.unquote(part) for part in raw[index + len(PEER_PREFIX):].split("/")]
+    segments = [urllib.parse.unquote(part) for part in raw[index + len(prefix):].split("/")]
     if any(not s or s in (".", "..") or any(ord(c) < 0x20 or ord(c) == 0x7F for c in s) for s in segments):
         return None
     if len(segments) > 2 and segments[0] == "p":

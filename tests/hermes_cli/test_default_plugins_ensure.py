@@ -582,6 +582,30 @@ def test_settled_start_past_the_catalog_ttl_answers_from_the_stale_cache_and_ref
     assert _parse_single_json_line(capsys.readouterr().out)["state"] == "nothing-pending"
 
 
+def test_the_first_start_after_an_update_never_waits_for_the_catalog_download(tmp_path, monkeypatch, capsys):
+    """A new app version and a days-old or missing catalog copy: a home that got its defaults before starts at
+    once while a background pass downloads the catalog. A default the update itself ships that a start needs
+    is still installed first."""
+    _home, cache_file, _settled, _stale = _settled_on_a_stale_catalog(tmp_path, monkeypatch, capsys)
+    monkeypatch.setattr(default_plugins, "_identity", lambda: "rev-after-the-update")
+    refreshes: list[list[str]] = []
+    monkeypatch.setattr(default_plugins, "_popen_detached", lambda argv: refreshes.append(argv) or SimpleNamespace(pid=0, wait=lambda: 0))
+    days_old = time.time() - 10 * pc.LIVE_CATALOG_MAX_STALE_SECONDS
+    os.utime(cache_file, (days_old, days_old))
+    assert default_plugins.main(["ensure", "--json"]) == 0
+    assert _parse_single_json_line(capsys.readouterr().out)["state"] == "nothing-pending"
+    cache_file.unlink()  # what `hermes update` leaves
+    assert default_plugins.main(["ensure", "--json"]) == 0
+    assert len(refreshes) == 2
+
+    waited: list[str] = []
+    monkeypatch.setattr(pc, "load_catalog", lambda *_a: [_entry("hermes-security"), _entry("memprov")])
+    monkeypatch.setattr(default_plugins, "_launch_ensure_child",
+                        lambda run_id, home: waited.append(run_id) or _FinishedChild(1))
+    default_plugins.main(["ensure", "--json"])
+    assert len(waited) == 1 and len(refreshes) == 2
+
+
 def test_a_gateway_boot_during_a_background_refresh_keeps_the_stale_copy_settled(tmp_path, monkeypatch, capsys):
     """A gateway boot while the refresh holds the installer lock must not unsettle the revision under
     it: the refresh re-marks it when it finishes, and a start meanwhile still answers at once."""

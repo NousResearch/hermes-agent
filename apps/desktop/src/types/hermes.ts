@@ -87,6 +87,8 @@ export interface OAuthProviderStatus {
   account_email?: null | string
   /** External CLI providers: whether a login is actually there (`logged_in` only says the CLI is installed). */
   auth_verified?: boolean
+  /** The gateway could not read this login's state: neither signed in nor signed out. Absent on older gateways. */
+  check_failed?: boolean
   /** Nous only: the tier name the token resolves to, when the backend knows
    *  one. Null for a free-tier identity and for older backends. */
   account_tier?: null | string
@@ -694,7 +696,7 @@ export interface SessionInfo {
    *  entry is a projected continuation tip. Intermediates matter: a persisted
    *  tile or route can hold a middle segment's id from when IT was the tip. */
   _lineage_ids?: null | string[]
-  /** Provenance of this row when it is a projected continuation tip:
+  /** Provenance of this row when it is a continuation (a projected tip, or a segment read by id):
    *  `'compression'` means the conversation was rotated by automatic context
    *  compression and this row continues a sealed earlier segment — it is NOT a
    *  fresh conversation and NOT a user branch (#121148). Surfaced so the
@@ -1064,50 +1066,6 @@ export interface UsageStats {
   /** Window plans only (tui_gateway `_get_usage`): today's allowance (else the binding one), for the status bar. */
   plan_gauge?: { id: string; label: string; resets_at_ms?: null | number; used_bp: number }
   total: number
-}
-
-/** One graph node in the star map (learned skill or memory chunk). */
-export interface StarmapNode {
-  id: string
-  label: string
-  kind: 'memory' | 'skill'
-  memorySource?: 'memory' | 'profile'
-  timestamp?: null | number
-  category: string
-  useCount: number
-  state: string
-  createdBy: null | string
-  pinned: boolean
-}
-
-/** A declared `related_skills` link; both endpoints are guaranteed to be nodes. */
-export interface StarmapEdge {
-  source: string
-  target: string
-}
-
-export interface StarmapCluster {
-  category: string
-  count: number
-}
-
-/** Freeform memory rendered as a card — never a graph node. */
-export interface StarmapMemoryCard {
-  source: 'memory' | 'profile'
-  timestamp?: null | number
-  title: string
-  body: string
-  /** Digest of the card's text, carried in its node id so an edit names this card and not
-   *  whatever now sits at its index. Absent on an imported or pre-fingerprint graph. */
-  fingerprint?: string
-}
-
-export interface StarmapGraph {
-  nodes: StarmapNode[]
-  edges: StarmapEdge[]
-  clusters: StarmapCluster[]
-  memory: StarmapMemoryCard[]
-  stats: Record<string, unknown>
 }
 
 export interface ContextUsageCategory {
@@ -1762,6 +1720,8 @@ export interface ActionStatusResponse {
   receipt?: UpdateReceiptSummary
   /** hermes-update only: true while waiting on in-flight work before pausing. */
   waiting_for_idle?: boolean
+  /** hermes-update only, from Desktop's SSH update gate: a live updater that has not stalled holds the machine's marker. */
+  update_marker_held?: boolean
   /** hermes-update only: true before checkout/package mutation begins. */
   can_cancel?: boolean
   /** hermes-update only: true after Cancel won the pre-commit gate while rollback finishes. */
@@ -1943,8 +1903,8 @@ export interface MemoryStatusResponse {
   pending_count?: number
 }
 
-// Pending memory writes live in their own module; re-exported here so the
-// REST type surface stays one import path.
+// Pending memory writes and the star map graph live in their own modules;
+// re-exported here so the REST type surface stays one import path.
 export type {
   PendingMemoryApproveResponse,
   PendingMemoryDiscardResponse,
@@ -1952,6 +1912,7 @@ export type {
   PendingMemoryOperation,
   PendingMemoryResponse
 } from './pending-memory'
+export type { StarmapCluster, StarmapEdge, StarmapGraph, StarmapMemoryCard, StarmapNode } from './starmap'
 
 /** `GET /api/curator` — background skill-curator status. */
 export interface CuratorStatusResponse {

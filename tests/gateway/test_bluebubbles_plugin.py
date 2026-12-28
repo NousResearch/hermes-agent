@@ -846,3 +846,57 @@ class TestBlueBubblesAttachmentAuthorization:
 
         assert response.status == 200
         assert mark_read.await_count == (1 if verdict is True else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host, survives", [("127.0.0.1", True), ("192.168.1.20", True), ("8.8.8.8", False)])
+async def test_restart_keeps_a_local_webhook_the_server_would_refuse_to_recreate(
+        monkeypatch, caplog, host, survives):
+    """BlueBubbles 1.9.10+ answers 400 to a local callback, so deleting ours on shutdown ended inbound for good."""
+    adapter = _make_adapter(monkeypatch, webhook_host=host)
+    rows = [{"id": 1, "url": adapter._webhook_register_url}]
+
+    def server(request):
+        path = request.url.path
+        if path == "/api/v1/server/info":
+            return httpx.Response(200, json={"data": {}})
+        if request.method == "DELETE":
+            rows.clear()
+        elif request.method == "POST" and path == "/api/v1/webhook":
+            return httpx.Response(400, json={"status": 400})
+        return httpx.Response(200, json={"data": list(rows)})
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr("plugins.platforms.bluebubbles.adapter.httpx.AsyncClient",
+                        lambda **_: real_client(transport=httpx.MockTransport(server)))
+    monkeypatch.setattr("gateway.platforms.shared_ingress.bind_listener", AsyncMock(return_value=None))
+    assert await adapter.connect()
+    await adapter.disconnect()
+    assert bool(rows) is survives
+    if survives:  # a first install has no row to reuse: the log names the setting
+        rows.clear()
+        with caplog.at_level(logging.ERROR):
+            assert await adapter.connect()
+        assert "Allow API webhooks to reach local network addresses" in caplog.text
+        await adapter._close_client()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 400], ids=["accepted", "refused"])
+async def test_moving_to_a_tunnel_replaces_the_kept_local_webhook(monkeypatch, status):
+    """BlueBubbles posts to every row: the kept local one goes once the tunnel is registered, and only then."""
+    adapter = _make_adapter(monkeypatch, webhook_url="https://hermes.example.com/bb")
+    token = adapter._webhook_secret
+    listed = [{"id": 1, "url": f"http://localhost:8645/bluebubbles-webhook?password={token}"},
+              {"id": 2, "url": f"http://localhost:8645/p/work/bluebubbles-webhook?password={token}"},  # another agent
+              {"id": 3, "url": f"http://192.168.1.9:8645/bluebubbles-webhook?password={token}"},  # another machine
+              {"id": 4, "url": "http://[broken"}]
+    deleted = []
+
+    def server(request):
+        if request.method == "DELETE":
+            deleted.append(request.url.path)
+        return httpx.Response(status if request.method == "POST" else 200, json={"status": 200, "data": listed})
+    adapter.client = httpx.AsyncClient(transport=httpx.MockTransport(server))
+    assert await adapter._register_webhook() is (status == 200)
+    await adapter.client.aclose()
+    assert deleted == (["/api/v1/webhook/1"] if status == 200 else [])

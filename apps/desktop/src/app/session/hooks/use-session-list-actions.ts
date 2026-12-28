@@ -51,10 +51,12 @@ import {
   stampMessagingRowsWithListServer
 } from '@/store/session'
 import { sessionIdsOutsideSource } from '@/store/session-live-source'
-import { messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
+import { distinctChatCount, messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
 import { captureSessionTombstoneGenerations } from '@/store/session-removal'
+import { keepUnchangedRows } from '@/store/session-row-identity'
 import { $sessionTiles, $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
 import { recordSessionWindows } from '@/store/session-windows'
+import { isOpenDraftRow } from '@/store/sidebar-draft-rows'
 import {
   ensureSidebarSnapshotForScope,
   finishSidebarSnapshotRefresh,
@@ -378,7 +380,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
       return listAllProfileSessions(MESSAGING_SECTION_LIMIT, 1, 'exclude', 'recent', sessionProfile, {
-        excludeSources: MESSAGING_EXCLUDED_SOURCES
+        excludeSources: MESSAGING_EXCLUDED_SOURCES,
+        perConnection: true
       })
     }
 
@@ -468,7 +471,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         displayProfile === 'all' || normalizeProfileKey(s.profile) === displayProfile
 
       const inPlatform = (s: SessionInfo) => normalizeSessionSource(s.source) === platform && inProfile(s)
-      const loaded = $messagingSessions.get().filter(inPlatform).length
+      const loaded = distinctChatCount($messagingSessions.get().filter(inPlatform))
 
       // Same removal-race guard as the recents refresh: this page was read
       // before an archive could commit and can outlive the tombstone prune.
@@ -487,7 +490,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
         return listAllProfileSessions(loaded + SIDEBAR_SESSIONS_PAGE_SIZE, 1, 'exclude', 'recent', sessionProfile, {
-          source: platform
+          source: platform,
+          perConnection: true
         })
       }
 
@@ -520,7 +524,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       setMessagingSessions(prev => {
         const previousInPlatform = prev.filter(inPlatform)
 
-        return [
+        return keepUnchangedRows(prev, [
           ...prev.filter(s => !inPlatform(s)),
           ...mergeSessionPage(
             previousInPlatform,
@@ -533,10 +537,11 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             }),
             sessionsToKeep(displayProfile)
           )
-        ]
+        ])
       })
 
-      const total = result.total ?? incoming.length
+      const incomingCount = distinctChatCount(incoming)
+      const total = result.total ?? incomingCount
 
       // The all-profiles total spans every profile; each profile's share, stored under the key a
       // concrete scope reads, says whose agent the unloaded chats page into (HADESK-268).
@@ -551,7 +556,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       setMessagingPlatformTotals(prev => ({
         ...prev,
         ...Object.fromEntries(shares),
-        [requestKey]: Math.max(total, incoming.length)
+        [requestKey]: Math.max(total, incomingCount)
       }))
     },
     [profileScope]
@@ -735,16 +740,17 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             // the keep set once the tombstone prune has cleared membership).
             const merged = dropRemovalRaced(
               // Rows saved by an earlier launch outlive the picture they came from when the first list
-              // fails or is superseded. Only a row this launch listed may stay for being pinned or open.
+              // fails or is superseded. Only a row this launch listed may stay for being pinned or open,
+              // or an unsent chat, which no list ever names.
               mergeSessionPage(
-                previous.filter(row => !isSidebarSnapshotRow(row)),
+                prev.filter(row => isOpenDraftRow(row) || (!snapshot.painted && !isSidebarSnapshotRow(row))),
                 incoming,
-                sessionsToKeep(sessionProfile)
+                new Set([...sessionsToKeep(sessionProfile), ...prev.filter(isOpenDraftRow).map(row => row.id)])
               ),
               removalSnapshot
             )
             carriedRecents = carriedRowsFromPrevious(previous, recents.sessions, merged)
-            const next = keepLandedPortalMemberships(merged, membershipEpoch)
+            const next = keepUnchangedRows(previous, keepLandedPortalMemberships(merged, membershipEpoch))
 
             committedRecents = next
 

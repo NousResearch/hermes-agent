@@ -159,6 +159,13 @@ Equally, don't `pytest.skip()` the non-host rows of a `@parametrize` over
 platforms — split it into one marked test per OS, or only the host's row ever
 executes.
 
+## Extend a test before adding one
+
+Look for a test that already covers the behaviour you are fixing. If there is one, extend it: a new
+`parametrize` row, input or assertion. Add 1–2 invariant tests only when none covers it. Either way the
+test fails on the base, for the bug you are fixing. Keep separate behaviours in separate tests, so a
+failure still says what broke.
+
 ## Don't write change-detector tests
 
 A change-detector fails whenever data *expected to change* is updated — model catalogs,

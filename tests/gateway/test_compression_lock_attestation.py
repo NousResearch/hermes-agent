@@ -8,9 +8,7 @@ from unittest.mock import create_autospec
 
 import pytest
 
-from agent.compaction import compression_lock_attestation as attestation
-
-
+from agent.compaction.persistence import locks as attestation
 @pytest.fixture(autouse=True)
 def isolated_attestations(monkeypatch):
     """Attestations made by one test never leak into another."""

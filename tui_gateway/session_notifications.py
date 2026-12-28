@@ -1207,6 +1207,11 @@ def _start_notification_poller(sid: str, session: dict) -> threading.Event:
     return stop
 
 
+def from_hud(surface: str, params: dict) -> bool:
+    """Whether a submit came from the HUD: typed or voice chat (``hud``), or a live-voice request spoken there."""
+    return surface == "hud" or (surface == "voice-live" and params.get("hud_origin") is True)
+
+
 def bind_voice_live_turn(session: dict, voice_context: Any, display_metadata: dict | None) -> dict | None:
     """Bind a live-voice submit's spoken transcript to THIS turn's envelope: its ``display_metadata``,
     which a queued turn keeps, so a later submit or an internal turn never inherits it. The model gets

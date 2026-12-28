@@ -171,19 +171,18 @@ export function inputVisualHeight(value: string, columns: number) {
 }
 
 /**
- * Rows the composer shows and how far they are scrolled. Normally the composer
- * grows with its text; while a paste is expanded for editing (`capped`) it
- * shows half a page that follows the cursor.
+ * Rows the composer shows and how far they are scrolled. The composer grows
+ * with its text up to half a page, then shows a window that follows the
+ * cursor: a long paste stays as text and must not push the chat off screen.
  */
 export function composerViewport(
   value: string,
   selection: null | { cursor: number },
   columns: number,
-  capped: boolean,
   pageSize: number
 ) {
   const height = inputVisualHeight(value, columns)
-  const rows = capped ? Math.min(height, Math.max(3, Math.floor(pageSize / 2))) : height
+  const rows = Math.min(height, Math.max(3, Math.floor(pageSize / 2)))
   const line = selection ? cursorLayout(value, selection.cursor, columns).line : height - 1
 
   return { height, rows, scroll: Math.max(0, Math.min(height - rows, line - rows + 1)) }

@@ -88,10 +88,10 @@
     .pet-egg-shadow,
     .pet-wobble,
     .progress-slide,
-    .kanban-arc,
     .decode-cursor-blink
   ),
 :root[data-renderer-animations-paused] .arc-border::before,
+:root[data-renderer-animations-paused] .kanban-arc::before,
 :root[data-renderer-animations-paused]
   [data-slot='aui_assistant-message-content']
   .aui-md
@@ -4347,7 +4347,8 @@ html[data-hermes-desktop-host='browser'] [data-remote-screen-cursor] {
 /* A paused animation still holds its layer hint; drop it so a parked pane
    keeps no promoted compositor layer for a spinner or arc that cannot move. */
 [data-pane-hidden] .glyph-spinner__strip,
-[data-pane-hidden] .arc-border::before {
+[data-pane-hidden] .arc-border::before,
+[data-pane-hidden] .kanban-arc::before {
   will-change: auto !important;
 }
 

@@ -1,4 +1,4 @@
-"""Hypothesis property tests for the compression context-engine module (zero mocks)."""
+"""Hypothesis property tests for the compression context-engine bindings (zero mocks)."""
 
 from __future__ import annotations
 
@@ -9,13 +9,10 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 import agent.conversation_compression as facade
-from agent.compaction import conversation_compression_context_engine as engine_module
-from agent.compaction.conversation_compression_context_engine import (
-    _notify_context_engine_compression_complete,
-    _queue_context_engine_compression_notification,
-    close_context_engine_session_db,
-    context_engine_persistence,
-    finalize_context_engine_compression_notification,
+from agent.compaction import _engine_bindings as engine_module
+from agent.compaction._engine_bindings import (
+    _notify_context_engine_compression_complete, _queue_context_engine_compression_notification,
+    close_context_engine_session_db, context_engine_persistence, finalize_context_engine_compression_notification,
 )
 from agent.context_engine.host import PENDING_CONTEXT_ENGINE_NOTIFICATION
 
@@ -48,8 +45,7 @@ def test_rotation_writers_are_gone_from_the_facade():
 
 
 def test_read_side_recovery_stays_on_the_facade():
-    from agent.compaction import conversation_compression_recovery as recovery
-
+    from agent.compaction.persistence import recovery
     for name in (
         "recover_rotated_compression_session", "_adopt_live_compression_child", "_adopt_if_parent_rotated",
         "_session_was_rotated_by_compression", "_reopen_orphaned_parent", "_hand_off_session_segment",

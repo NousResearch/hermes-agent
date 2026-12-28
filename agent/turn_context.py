@@ -53,6 +53,15 @@ from agent.turn_surface_tools import bind_turn_tools, request_tools
 logger = logging.getLogger(__name__)
 
 
+def hook_sender_id(agent: Any) -> str:
+    """The messaging user hooks report for ``agent``'s turn, ``""`` for nobody. A delegated child has no gateway
+    identity of its own: it reports the sender it inherited at spawn. ``_sender_unknown``: a gateway wake in a
+    shared chat runs as its last speaker, who did not ask for it."""
+    if _str_attr(agent, "_sender_unknown") is True:
+        return ""
+    return _str_attr(agent, "_user_id") or _str_attr(agent, "_inherited_sender_id")
+
+
 def _str_attr(agent: Any, name: str) -> str:
     """``getattr(agent, name, "") or ""`` — route facts read off partial agents/doubles."""
     return getattr(agent, name, "") or ""
@@ -1129,8 +1138,7 @@ def _collect_pre_llm_call_context(
             model=agent.model,
             platform=platform,
             parent_session_id=getattr(agent, "_parent_session_id", None) or "",
-            # A delegated child has no gateway identity; it reports the sender it inherited at spawn.
-            sender_id=getattr(agent, "_user_id", None) or getattr(agent, "_inherited_sender_id", None) or "",
+            sender_id=hook_sender_id(agent),
         )
         try:
             # Spill oversized per-hook context to disk so a runaway plugin can't inflate every subsequent

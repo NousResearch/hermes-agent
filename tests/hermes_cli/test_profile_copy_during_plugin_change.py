@@ -17,7 +17,7 @@ from hermes_cli.profiles import create_profile, export_profile, get_profile_dir
 
 WORKING_FOLDERS = (".install-k3j9x_q1", ".update-k3j9x_q1", ".notes.remove-k3j9x_q1", ".previous-" + "0a" * 16)
 WORKING_FILE = ".publish-k3j9x_q1"
-LOOKALIKE_FOLDERS = (".remove-background", ".previous-notes")
+LOOKALIKE_FOLDERS = (".remove-background", ".previous-notes", ".publish-markdown")
 LOOKALIKE_FILE = ".publish-user-notes"
 RECORD = '{"notes": {"source": "https://example.invalid/notes.git"}}'
 
@@ -88,8 +88,22 @@ def test_a_folder_deleted_right_after_it_was_listed_is_left_out(tmp_path):
     assert plugin_working_copies(str(tmp_path / "workspace"), listed, tmp_path) == set()
 
 
-@pytest.mark.platforms("posix")  # creating a link needs extra rights on Windows
-def test_a_link_named_like_an_install_folder_is_kept(tmp_path):
+@pytest.mark.platforms("posix")
+def test_a_users_link_named_like_an_install_folder_is_kept(tmp_path):
     (tmp_path / "plugins").mkdir()
     (tmp_path / "plugins" / ".install-userlink").symlink_to(tmp_path, target_is_directory=True)
     assert plugin_working_copies(str(tmp_path / "plugins"), [".install-userlink"], tmp_path) == set()
+
+
+@pytest.mark.platforms("windows")
+def test_a_users_junction_named_like_an_install_folder_is_kept(tmp_path):
+    import _winapi
+
+    (tmp_path / "plugins").mkdir()
+    _winapi.CreateJunction(str(tmp_path), str(tmp_path / "plugins" / ".install-userlink"))
+    assert plugin_working_copies(str(tmp_path / "plugins"), [".install-userlink"], tmp_path) == set()
+
+
+def test_a_users_folder_named_like_a_working_file_is_kept(tmp_path):
+    (tmp_path / ".publish-markdown").mkdir()
+    assert plugin_working_copies(str(tmp_path), [".publish-markdown"], tmp_path) == set()

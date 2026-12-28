@@ -645,6 +645,54 @@ def dashscope_preserve_thinking_extras(model: Optional[str]) -> dict:
     return {}
 
 
+# Thinking controls Alibaba Model Studio documents for its OpenAI-compatible Chat API, by exact model
+# id: the ``reasoning_effort`` values it accepts (it maps them onto the model's own levels; ``()`` = no
+# levels, only the ``enable_thinking`` switch) and whether thinking can be turned off. A model missing
+# here gets neither field.
+# https://help.aliyun.com/en/model-studio/qwen-api-via-openai-chat-completions (enable_thinking, reasoning_effort)
+# https://www.alibabacloud.com/help/en/model-studio/deep-thinking (hybrid and thinking-only models)
+_QWEN_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
+_DASHSCOPE_THINKING: dict[str, tuple[tuple[str, ...], bool]] = {
+    **dict.fromkeys(("qwen4-max", "qwen4-35b-a3b", "qwen3.8-max", "qwen3.8-flash", "qwen3.8-27b",
+                     "qwen3.8-omni-flash", "qwen3.6-flash"), (_QWEN_LEVELS, True)),
+    "qwen3.8-2.4t-a95b": (_QWEN_LEVELS, False),
+    **dict.fromkeys(("qwen3.7-max", "qwen3.7-plus", "qwen3.7-flash", "qwen3.6-plus", "qwen3.6-35b-a3b",
+                     "qwen3.5-plus", "qwen3.5-flash", "qwen-plus", "qwen-flash", "deepseek-v3.2",
+                     "kimi-k2.6", "kimi-k2.5"), ((), True)),
+    **dict.fromkeys(("deepseek-v4.1-flash", "deepseek-v4-pro", "deepseek-v4-flash", "glm-5.2", "glm-5.1", "glm-5"),
+                    (("low", "medium", "high", "xhigh", "max"), True)),
+    "kimi-k3.1-pro": (("low", "medium", "high", "max"), True),
+    "kimi-k3": (("low", "high", "max"), True),
+    **dict.fromkeys(("glm-5.4", "glm-5.3", "glm-5.3-prime"), (("low", "high", "max"), False)),
+    "qwen3.7-max-2026-05-17": ((), False),  # a thinking-only snapshot of a model that can switch it off
+}
+_DASHSCOPE_SNAPSHOT_RE = re.compile(r"-(?:\d{4}(?:-\d{2}-\d{2})?|latest)$")
+
+
+def thinking_turned_off(reasoning_config: Optional[dict]) -> bool:
+    """Thinking is off: ``enabled: False``, or an off word in ``effort`` (surfaces show that as Off)."""
+    return isinstance(reasoning_config, dict) and (
+        reasoning_config.get("enabled") is False
+        or requested_effort(reasoning_config) in {"none", "false", "disabled"})
+
+
+def dashscope_thinking_extras(reasoning_config: Optional[dict], model: Optional[str]) -> tuple[dict, dict]:
+    """``(extra_body, top_level)`` for a DashScope-hosted model: the replay switches plus the user's
+    thinking setting. An unset setting leaves the server default."""
+    extra_body = dashscope_preserve_thinking_extras(model)
+    m = (model or "").strip().lower()
+    known = _DASHSCOPE_THINKING.get(m) or _DASHSCOPE_THINKING.get(_DASHSCOPE_SNAPSHOT_RE.sub("", m))
+    if known is None or not isinstance(reasoning_config, dict):
+        return extra_body, {}
+    levels, can_disable = known
+    if thinking_turned_off(reasoning_config):
+        return ({**extra_body, "enable_thinking": False} if can_disable else extra_body), {}
+    if not levels:
+        return ({**extra_body, "enable_thinking": True} if can_disable else extra_body), {}
+    level = clamp_effort(requested_effort(reasoning_config), levels)
+    return extra_body, {"reasoning_effort": level} if level in levels else {}
+
+
 def ox_alpha_reasoning_extras(reasoning_config: Optional[dict], model: Optional[str]) -> tuple[dict, dict]:
     """Ox Alpha (``x-preview-f-free``) ``reasoning_effort`` translation for the
     opencode-zen profile (low/high/max only; anything else 400s)."""

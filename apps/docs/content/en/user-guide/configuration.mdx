@@ -2312,6 +2312,13 @@ Codex models). The effort pickers and `/reasoning` status show this as
 `ultra (sends max on this route)` so the level you see is the level that is sent.
 :::
 
+:::note[Xiaomi MiMo and Alibaba (Qwen Cloud) models]
+MiMo V2.6 has one thinking switch and no levels: `none` turns thinking off, every other level turns it on.
+On the `alibaba*` providers, `none` turns thinking off, and a level is sent to the models that take one (such as
+`qwen4-max` and the Qwen3.8 family). Models with only a switch (such as `qwen3.7-plus`) think at any level.
+Models that always think (such as `glm-5.3`) ignore `none`. Leave the setting empty to keep the vendor's default.
+:::
+
 You can also change the reasoning effort at runtime with the `/reasoning` command:
 
 ```

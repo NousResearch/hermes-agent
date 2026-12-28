@@ -7,16 +7,18 @@ and ``model.provider: alibaba-cn`` resolves at runtime.
 
 from typing import Any
 
-from agent.reasoning_effort import dashscope_preserve_thinking_extras
+from agent.reasoning_effort import dashscope_thinking_extras
 from providers import register_provider
 from providers.base import ProviderProfile
 
 
 class DashScopeProfile(ProviderProfile):
-    """DashScope compatible-mode: ask the server to keep replayed prior-turn reasoning."""
+    """DashScope compatible-mode: keep replayed prior-turn reasoning and apply the thinking setting."""
 
-    def build_api_kwargs_extras(self, *, model: str | None = None, **context: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-        return dashscope_preserve_thinking_extras(model), {}
+    def build_api_kwargs_extras(
+        self, *, reasoning_config: dict | None = None, model: str | None = None, **context: Any,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        return dashscope_thinking_extras(reasoning_config, model)
 
 
 alibaba = DashScopeProfile(

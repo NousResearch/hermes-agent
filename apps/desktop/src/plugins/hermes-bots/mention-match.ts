@@ -37,6 +37,42 @@ export function findQualifiedMentionBot(
   return fallback
 }
 
+/** Whether `bot` lives on another machine than the chat on `connectionId`. A cached row's
+ *  remoteSource flag is relative to the socket that filled the cache, so ids decide when known. */
+export function isRemoteMention(bot: RosterRow, connectionId: null | string | undefined): boolean {
+  return bot.connectionId && connectionId ? bot.connectionId !== connectionId : Boolean(bot.remoteSource)
+}
+
+/** The names the gateway's own `@` rows use for the chat's agent. */
+export function ownMentionForms(own: RosterRow): string[] {
+  return [...new Set([own.name.toLowerCase(), botHandle(own.name, own).toLowerCase()])]
+}
+
+/** The gateway's `@` rows carry bare names from the chat's machine. When an agent on another machine
+ *  would answer the chat's own agent's name, that name stays with the chat's own agent. */
+export function keepOwnMentionForms(
+  byForm: Map<string, RosterRow | null>,
+  formsByBot: Map<RosterRow, Set<string>>,
+  own: RosterRow | undefined,
+  connectionId: null | string | undefined
+): void {
+  if (!own) {
+    return
+  }
+
+  const here = [...formsByBot].filter(([row]) => !isRemoteMention(row, connectionId))
+
+  const free = ownMentionForms(own).filter(form => {
+    const holder = byForm.get(form)
+
+    return !(holder && !isRemoteMention(holder, connectionId)) && !here.some(([, forms]) => forms.has(form))
+  })
+
+  if (free.some(form => byForm.has(form))) {
+    free.forEach(form => byForm.set(form, own))
+  }
+}
+
 /** The tags a picker may offer, and the tag each row shows. Two rows tagging alike on one
  *  connection (two remote defaults both titled "CoS Bot") cannot share a bare tag — it would
  *  resolve to neither — so the ambiguous ones fall back to their profile handle, and the

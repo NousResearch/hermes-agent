@@ -536,7 +536,8 @@ def browser_vault_unlock(backend_name: str) -> str:
     """Ask the user (via the surface's masked prompt) to unlock an external manager for this session."""
     from agent.vault_backends import enabled_backends
     # health: allow PLC0415 -- the vault store costs ~30 ms at tool discovery; only a vault call needs it
-    from agent.vault_backends.unlock import VaultPromptUnavailable, can_prompt_here, get_unlock_prompt_callback
+    from agent.vault_backends.unlock import (VaultPromptUnavailable, can_prompt_here, get_unlock_prompt_callback,
+                                             locked_by_user)
 
     backend = next((b for b in enabled_backends() if b.name == backend_name and b.needs_unlock), None)
     if backend is None:
@@ -548,13 +549,12 @@ def browser_vault_unlock(backend_name: str) -> str:
                            "error": (f"{backend.display_name} is locked and this session cannot prompt for the "
                                      "master password (headless/cron/API). Unlock it from an interactive Hermes "
                                      "session or the Desktop app first.")})
-    # A manager that authenticates on its own (1Password desktop-app integration) shows its own
-    # approval prompt; asking for a master password on top of that would be a redundant second prompt.
-    try_unlock = getattr(backend, "try_unlock_without_prompt", None)  # duck-typed plugin backends may lack it
+    # 1Password's desktop app shows its own approval, so ask it before asking for a master password. Its
+    # approval outlives a Hermes Lock, so after the user pressed Lock only the user can unlock.
     try:
-        if callable(try_unlock) and try_unlock():
-            return json.dumps({"success": True, "backend": backend.name, "via": "manager_app"})
-    except Exception as exc:  # ManagerApprovalPending or a lock race: report it, never fall back to a prompt
+        if not locked_by_user(backend.name) and backend.try_unlock_without_prompt():
+            return json.dumps({"success": True, "backend": backend.name})
+    except Exception as exc:  # health: allow BLE001 -- the app never answered: report it, a password cannot help
         return json.dumps({"success": False, "error_type": "unlock_failed", "error": str(exc)[:300]})
     prompt = get_unlock_prompt_callback()
     try:

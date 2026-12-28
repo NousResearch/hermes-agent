@@ -106,6 +106,8 @@ class _TokenOps(NamedTuple):
     lock_profile: Callable[[str, Optional[str]], None]
     release: Callable[[str], None]
     lock_everything: Callable[[], None]
+    expire: Callable[[_Key], None]
+    held: Callable[[_Key], bool]
 
 
 def _token_store() -> _TokenOps:
@@ -118,6 +120,7 @@ def _token_store() -> _TokenOps:
     guard = threading.Lock()
     tokens: dict[_Key, _Token] = {}
     generations: dict[_Key, int] = {}
+    user_locks: set[_Key] = set()  # locked by the user; only an unlock lifts it
 
     def forget(key: _Key) -> None:
         tokens.pop(key, None)
@@ -137,6 +140,7 @@ def _token_store() -> _TokenOps:
             if generation is not None and generation != generations.get(key, 0):
                 return False
             tokens[key] = _Token(value, owner)
+            user_locks.discard(key)
             return True
 
     def lock_profile(home: str, backend: Optional[str]) -> None:
@@ -146,6 +150,7 @@ def _token_store() -> _TokenOps:
             keys = {k for k in [*tokens, *generations] if k[0] == home and (backend is None or k[1] == backend)}
             if backend is not None:
                 keys.add((home, backend))
+            user_locks.update(keys)
             for key in keys:
                 forget(key)
 
@@ -159,7 +164,15 @@ def _token_store() -> _TokenOps:
             for key in list(tokens):
                 forget(key)
 
-    return _TokenOps(live, begin, commit, lock_profile, release, lock_everything)
+    def expire(key: _Key) -> None:
+        with guard:
+            forget(key)
+
+    def held(key: _Key) -> bool:
+        with guard:
+            return key in user_locks
+
+    return _TokenOps(live, begin, commit, lock_profile, release, lock_everything, expire, held)
 
 
 _tokens = _token_store()
@@ -182,6 +195,16 @@ def store_session_token(backend: str, token: str, generation: Optional[int] = No
 def lock(backend: Optional[str] = None) -> None:
     """Forget the current profile's session for one backend (or all of them when None)."""
     _tokens.lock_profile(_key("")[0], backend)
+
+
+def expire(backend: str) -> None:
+    """The manager itself rejected the session. Unlike ``lock``, not the user's decision."""
+    _tokens.expire(_key(backend))
+
+
+def locked_by_user(backend: str) -> bool:
+    """The user pressed Lock and has not unlocked since, so the agent must not unlock without asking."""
+    return _tokens.held(_key(backend))
 
 
 def release_session(session_id: str) -> None:

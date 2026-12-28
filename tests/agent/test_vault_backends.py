@@ -326,30 +326,30 @@ def test_onepassword_service_account_refusals_name_the_real_cause(fake_op_servic
         new_backend().resolve_password("op:item-c")
 
 
-# A stand-in `op` for both unlock modes: desktop-app integration exits 0 with empty stdout (the app
-# vouches per request), account-level auth prints a token. Marker files beside the script select a
-# mode; the log records argv, stdin, and the session env the child actually saw.
+# A stand-in `op` replaying what users measured (op 2.32-2.42, macOS/Windows/Linux). Under the desktop app's
+# integration `signin --raw` prints nothing whether or not the app is signed in, and `whoami` fails while reads
+# work. The file "mode" picks the machine; the log records argv, stdin and the session env the child saw.
 _FAKE_OP_SIGNIN = r'''#!/usr/bin/env python3
 import json, os, sys
 here = os.path.dirname(os.path.abspath(__file__))
-argv = sys.argv[1:]
-stdin = sys.stdin.read() if not sys.stdin.isatty() else ""
+mode = open(os.path.join(here, "mode")).read()
+argv, stdin = sys.argv[1:], sys.stdin.read()
+session = {k: v for k, v in os.environ.items() if k.startswith("OP_SESSION")}
 with open(os.path.join(here, "op.log"), "a") as log:
-    log.write(json.dumps({"argv": argv, "stdin": stdin,
-                          "session": {k: v for k, v in os.environ.items() if k.startswith("OP_SESSION")}}) + "\n")
-if argv[:2] == ["signin", "--raw"]:
-    if os.path.exists(os.path.join(here, "bad-signin")):
-        sys.stderr.write("Invalid master password.\n"); sys.exit(1)
-    if os.path.exists(os.path.join(here, "account-auth")):
+    log.write(json.dumps({"argv": argv, "stdin": stdin, "session": session}) + "\n")
+if mode == "app says nothing":
+    sys.exit(0)
+if argv[:1] == ["signin"]:
+    if mode != "no app":
+        sys.exit(0)
+    if stdin.strip() == "correct horse":
         print("SESSION-TOKEN-123"); sys.exit(0)
-    sys.exit(0)  # desktop integration: success, no token, no stderr
+    sys.exit("Invalid master password.")
 if argv[:1] == ["whoami"]:
-    if os.path.exists(os.path.join(here, "not-signed-in")):
-        sys.stderr.write("\x1b[31m[ERROR] 2026/11/01 not signed in\x1b[0m\n"); sys.exit(1)
-    print("jane@example.com"); sys.exit(0)
-if argv[:2] == ["item", "list"]:
+    sys.exit("[ERROR] account is not signed in")
+if mode == "app" or (mode == "no app" and session == {"OP_SESSION": "SESSION-TOKEN-123"}):
     print("[]"); sys.exit(0)
-sys.exit(2)
+sys.exit("[ERROR] You are not currently signed in")
 '''
 
 
@@ -361,68 +361,53 @@ def fake_op_signin(tmp_path, monkeypatch):
     exe.write_text(_FAKE_OP_SIGNIN, encoding="utf-8")
     exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    unlock_mod.lock()
-    no_secrets = lambda name, default="": default
-    with patch("agent.secret_scope.get_secret", side_effect=no_secrets):
-        yield (lambda: OnePasswordLoginBackend({"binary_path": str(exe)})), tmp_path
-    unlock_mod.lock()
+    unlock_mod.lock_all_profiles()
+    backend = OnePasswordLoginBackend({"binary_path": str(exe)})
+    backend._service_token = ""
+    prompts: list[str] = []
+    unlock_mod.set_unlock_prompt_callback(lambda name, display: prompts.append(name) or "correct horse")
+    with patch("agent.vault_backends.enabled_backends", return_value=[backend]):
+        yield backend, tmp_path, prompts
+    unlock_mod.set_unlock_prompt_callback(None)
+    unlock_mod.lock_all_profiles()
 
 
-def _signin_log(tmp_path):
-    return [json.loads(line) for line in (tmp_path / "op.log").read_text(encoding="utf-8-sig").splitlines()]
+@pytest.mark.parametrize(("mode", "unlocked", "asked"), [
+    ("app", True, False),               # the app approves: an SSO account has no password to be asked for
+    ("app locked", False, True),
+    ("app says nothing", False, True),  # exit 0 and no output is never proof
+    ("no app", True, True),
+])
+def test_onepassword_unlocks_only_when_a_real_call_works(fake_op_signin, caplog, mode, unlocked, asked):
+    from tools.browser_vault_tool import browser_vault_unlock
+
+    backend, tmp_path, prompts = fake_op_signin
+    (tmp_path / "mode").write_text(mode, encoding="utf-8")
+    caplog.set_level("DEBUG")
+
+    assert json.loads(browser_vault_unlock("onepassword"))["success"] is unlocked
+    assert (backend.is_unlocked(), bool(prompts)) == (unlocked, asked)
+    if unlocked:
+        assert backend.list_items() == []
+    calls = [json.loads(line) for line in (tmp_path / "op.log").read_text(encoding="utf-8-sig").splitlines()]
+    assert calls[-1]["session"] == ({"OP_SESSION": "SESSION-TOKEN-123"} if mode == "no app" else {})
+    for secret in ("correct horse", "SESSION-TOKEN-123"):
+        assert all(secret not in " ".join(call["argv"]) for call in calls) and secret not in caplog.text
 
 
-def test_onepassword_desktop_app_auth_stores_sentinel_without_session_env(fake_op_signin):
-    """With the desktop app's CLI integration `op signin --raw` exits 0 with empty stdout. Unlock
-    must verify `op whoami` and remember a sentinel; later reads must carry no session env."""
-    new_backend, tmp_path = fake_op_signin
-    from agent.vault_backends.onepassword import _DESKTOP_AUTH
+def test_the_agent_cannot_undo_a_lock_the_user_pressed(fake_op_signin):
+    """1Password keeps its approval for a while, so without this the agent's next fill silently unlocked again."""
+    import tui_gateway.server as srv
+    from tools.browser_vault_tool import browser_vault_unlock
 
-    backend = new_backend()
-    backend.unlock("correct horse")
+    backend, tmp_path, prompts = fake_op_signin
+    (tmp_path / "mode").write_text("app", encoding="utf-8")
+    assert json.loads(browser_vault_unlock("onepassword"))["success"]
+    srv._methods["vault.lock"](1, {"name": "onepassword"})
+
+    unlock_mod.set_unlock_prompt_callback(lambda name, display: prompts.append(name) or "")
+    assert json.loads(browser_vault_unlock("onepassword"))["error_type"] == "unlock_cancelled"
+    assert prompts == ["onepassword"] and not backend.is_unlocked()
+
+    assert srv._methods["vault.unlock"](2, {"name": "onepassword"})["result"]["unlocked"]  # the user's own click
     assert backend.is_unlocked()
-    assert unlock_mod.get_session_token("onepassword") == _DESKTOP_AUTH
-    backend.list_items()
-
-    calls = _signin_log(tmp_path)
-    assert [c["argv"][:1] for c in calls] == [["signin"], ["whoami"], ["item"]]
-    assert calls[0]["argv"][:2] == ["signin", "--raw"] and calls[0]["stdin"].strip() == "correct horse"
-    assert all("correct horse" not in " ".join(c["argv"]) for c in calls), "master password must never be argv"
-    assert calls[0]["session"] == {} and calls[1]["session"] == {}
-    assert calls[2]["session"] == {}, "desktop-delegated requests must carry no OP_SESSION env"
-
-
-def test_onepassword_desktop_app_auth_fails_when_whoami_is_not_signed_in(fake_op_signin):
-    """An empty `op signin --raw` only proves desktop delegation when `op whoami` accepts it."""
-    new_backend, tmp_path = fake_op_signin
-    (tmp_path / "not-signed-in").write_text("", encoding="utf-8")
-
-    with pytest.raises(RuntimeError, match="1Password unlock failed: .*not signed in") as exc:
-        new_backend().unlock("correct horse")
-    assert "\x1b" not in str(exc.value), "op stderr is scrubbed before surfacing"
-    assert not unlock_mod.is_unlocked("onepassword")
-
-
-def test_onepassword_account_auth_still_stores_the_minted_token(fake_op_signin):
-    """Account-level auth (no desktop integration) keeps minting and sending the real token."""
-    new_backend, tmp_path = fake_op_signin
-    (tmp_path / "account-auth").write_text("", encoding="utf-8")
-
-    backend = new_backend()
-    backend.unlock("correct horse")
-    assert unlock_mod.get_session_token("onepassword") == "SESSION-TOKEN-123"
-    backend.list_items()
-
-    calls = _signin_log(tmp_path)
-    assert [c["argv"][:1] for c in calls] == [["signin"], ["item"]]
-    assert calls[-1]["session"] == {"OP_SESSION": "SESSION-TOKEN-123"}
-
-
-def test_onepassword_signin_failure_raises_with_scrubbed_stderr(fake_op_signin):
-    """A non-zero `op signin --raw` still fails unlock with op's own message."""
-    new_backend, tmp_path = fake_op_signin
-    (tmp_path / "bad-signin").write_text("", encoding="utf-8")
-
-    with pytest.raises(RuntimeError, match="1Password unlock failed: Invalid master password"):
-        new_backend().unlock("wrong")
-    assert not unlock_mod.is_unlocked("onepassword")

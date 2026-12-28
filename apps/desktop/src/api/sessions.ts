@@ -1,11 +1,7 @@
 import { isMissingRestEndpoint, isUnroutedRestPath } from '@/lib/gateway-rpc'
 import { maybeBackfillLegacySessionOwners } from '@/lib/legacy-session-owner-backfill'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
-import {
-  pageHonorsLatestOrder,
-  recordTranscriptTail,
-  type TranscriptTailCaptureSink
-} from '@/store/transcript-tail'
+import { pageHonorsLatestOrder, recordTranscriptTail, type TranscriptTailCaptureSink } from '@/store/transcript-tail'
 import type {
   PaginatedSessions,
   ProjectMembershipEdit,
@@ -309,7 +305,10 @@ async function listSidebarSessionsLegacy(req: SidebarSessionsRequest): Promise<S
       excludeSources: req.recentsExclude,
       perConnection: true
     }),
-    listAllProfileSessions(req.cronLimit, 1, 'exclude', 'recent', req.recentsProfile, { source: 'cron', perConnection: true }),
+    listAllProfileSessions(req.cronLimit, 1, 'exclude', 'recent', req.recentsProfile, {
+      source: 'cron',
+      perConnection: true
+    }),
     listAllProfileSessions(req.messagingLimit, 1, 'exclude', 'recent', req.recentsProfile, {
       excludeSources: req.messagingExclude,
       perConnection: true
@@ -815,12 +814,7 @@ interface LatestMessagesPrefetchEntry {
 
 const latestMessagesPrefetch = new Map<string, LatestMessagesPrefetchEntry>()
 
-function latestMessagesPrefetchKey(
-  connectionId: string,
-  profile: string,
-  id: string,
-  passive: boolean
-): string {
+function latestMessagesPrefetchKey(connectionId: string, profile: string, id: string, passive: boolean): string {
   return JSON.stringify([connectionId, profile, id, passive])
 }
 

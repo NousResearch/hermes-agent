@@ -295,12 +295,20 @@ describe('the notifications tray', () => {
 
     const tray = screen.getByRole('dialog', { name: copy.tray.title })
     expect(within(tray).getByText(copy.tray.notifications(2))).toBeTruthy()
-    expect(within(tray).getAllByRole('article').every(card => card.hasAttribute('data-unread'))).toBe(true)
+    expect(
+      within(tray)
+        .getAllByRole('article')
+        .every(card => card.hasAttribute('data-unread'))
+    ).toBe(true)
     const markAll = within(tray).getByRole('button', { name: copy.tray.markAllRead })
     expect(markAll.hasAttribute('disabled')).toBe(false)
 
     fireEvent.click(markAll)
-    expect(within(tray).getAllByRole('article').every(card => !card.hasAttribute('data-unread'))).toBe(true)
+    expect(
+      within(tray)
+        .getAllByRole('article')
+        .every(card => !card.hasAttribute('data-unread'))
+    ).toBe(true)
     expect(within(tray).queryByText(copy.tray.unread)).toBeNull()
     expect(within(tray).getByRole('button', { name: copy.tray.markAllRead }).hasAttribute('disabled')).toBe(true)
 

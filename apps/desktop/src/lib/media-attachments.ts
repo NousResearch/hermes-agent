@@ -12,6 +12,41 @@ export type MediaAttachmentKind = 'audio' | 'video'
 /** Picker filter extensions for the audio/video entry. */
 export const MEDIA_PICKER_EXTENSIONS: readonly string[] = [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS]
 
+// Pathless clips have to be buffered in full. Match /api/chat/media-upload (CHAT_MEDIA_MAX_BYTES).
+const MEDIA_BUFFER_MAX_BYTES = 64 * 1024 * 1024
+
+const CLIP_MIME_EXTENSIONS = new Map([
+  ['audio/aac', 'aac'], ['audio/aiff', 'aiff'], ['audio/amr', 'amr'], ['audio/flac', 'flac'],
+  ['audio/mp4', 'm4a'], ['audio/mpeg', 'mp3'], ['audio/ogg', 'ogg'], ['audio/opus', 'opus'],
+  ['audio/wav', 'wav'], ['audio/webm', 'weba'], ['audio/x-m4a', 'm4a'], ['audio/x-wav', 'wav'],
+  ['video/3gpp', '3gp'], ['video/mp4', 'mp4'], ['video/mpeg', 'mpeg'], ['video/quicktime', 'mov'],
+  ['video/webm', 'webm'], ['video/x-flv', 'flv'], ['video/x-m4v', 'm4v'], ['video/x-matroska', 'mkv'],
+  ['video/x-ms-wmv', 'wmv'], ['video/x-msvideo', 'avi']
+])
+
+/** Both the gateway and Desktop need a real clip extension, even for a nameless clipboard File. */
+export function bufferedClip(file: File): { extension: string; filename: string } {
+  if (!file.size) {
+    throw new Error('The clip is empty.')
+  }
+
+  if (file.size > MEDIA_BUFFER_MAX_BYTES) {
+    throw new Error(`The clip exceeds the ${MEDIA_BUFFER_MAX_BYTES / (1024 * 1024)} MiB attachment limit.`)
+  }
+
+  if (mediaAttachmentKind(file.name)) {
+    return { extension: `.${extensionOf(file.name)}`, filename: file.name }
+  }
+
+  const ext = CLIP_MIME_EXTENSIONS.get(file.type.split(';')[0]!.trim().toLowerCase())
+
+  if (!ext) {
+    throw new Error('Unsupported audio or video type')
+  }
+
+  return { extension: `.${ext}`, filename: `${file.name || 'clip'}.${ext}` }
+}
+
 function extensionOf(path: string): string {
   const name = path.split(/[\\/]/).pop() ?? ''
   const dot = name.lastIndexOf('.')

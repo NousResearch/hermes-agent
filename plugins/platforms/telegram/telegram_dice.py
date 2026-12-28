@@ -7,6 +7,7 @@ and the throw vanished. Same gate/observe path as a contact card: an observed th
 from __future__ import annotations
 
 from gateway.platforms.event import MessageType
+from gateway.platforms.helpers import authorization_ready
 
 
 async def handle_dice_message(adapter, update, context) -> None:
@@ -14,7 +15,7 @@ async def handle_dice_message(adapter, update, context) -> None:
     dice = getattr(msg, "dice", None) if msg else None
     if dice is None:
         return
-    if not adapter._is_user_authorized_from_message(msg):
+    if not (await authorization_ready(adapter) and adapter._is_user_authorized_from_message(msg)):
         adapter._log_blocked_user(msg)
         return
     proceed = adapter._should_process_message(msg)

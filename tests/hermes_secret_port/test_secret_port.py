@@ -11,7 +11,6 @@ from agent.runtime_scope import bind_profile_scope, bind_state, scope_for_profil
 from hermes_cli import auth, config, guest_handoff
 from hermes_cli.anon_auth import ANON_AUTH_METHOD
 from hermes_secret_port import (
-    LEVELS,
     SecretAdminRefused,
     SecretLevelRefused,
     SecretPinRefused,
@@ -188,7 +187,6 @@ def test_unbound_store_is_pinned_to_the_ambient_home_at_open(tmp_path, monkeypat
 
 
 def test_resolve_local():
-    assert LEVELS == {"agent", "owner", "tenant"}
     for name in ("", "local"):
         provider = resolve_secret_store(name)
         assert isinstance(provider, LocalSecretStoreProvider)

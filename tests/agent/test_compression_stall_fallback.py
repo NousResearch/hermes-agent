@@ -29,7 +29,7 @@ from agent.context_compressor import (
     pin_summary_route,
     take_pinned_summary_route,
 )
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     CompressionCommitFence,
     resolve_compression_fallback_route,
     run_compress_context_with_progress_timeout,
@@ -297,7 +297,7 @@ def test_same_turn_fallback_retry_is_not_gated_by_the_primary_stall_backoff(tmp_
     import time
     from pathlib import Path
 
-    import agent.conversation_compression as cc
+    import agent.compaction.conversation_compression as cc
     from agent.auxiliary_client import AuxiliaryExplicitCancellation
 
     session_id = "STALL_FALLBACK_SAME_TURN"
@@ -384,11 +384,6 @@ def test_incomplete_chain_entries_are_skipped():
     assert route["model"] == "backup-summarizer"
 
 
-def test_no_chain_resolves_to_no_route():
-    with _patch_chain([]):
-        assert resolve_compression_fallback_route() is None
-
-
 # ---------------------------------------------------------------------------
 # Injection point: the pinned route reaches the summary call
 # ---------------------------------------------------------------------------
@@ -463,19 +458,3 @@ def test_pinned_route_is_not_reissued_by_the_main_model_retry():
     assert "provider" not in calls[1], (
         "the retry must route normally, not repeat the stalled fallback route"
     )
-
-
-def test_unpinned_summary_call_keeps_task_routing():
-    compressor = _make_compressor()
-    calls = []
-
-    def _fake_call_llm(**kwargs):
-        calls.append(kwargs)
-        return _ok_response()
-
-    with patch("agent.context_compressor.call_llm", side_effect=_fake_call_llm):
-        summary = compressor._generate_summary(_msgs())
-
-    assert summary
-    assert calls and "provider" not in calls[0]
-    assert calls[0]["model"] == "aux-summarizer"

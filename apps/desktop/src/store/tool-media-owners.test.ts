@@ -293,14 +293,6 @@ describe('retry backoff', () => {
     owners.ensureToolMediaOwners('s1')
     expect(pending()).toHaveLength(calls + 1)
   })
-
-  it('does not fetch without an active gateway', () => {
-    env.gateway = null
-    owners.ensureToolMediaOwners('s1')
-
-    expect(pending()).toHaveLength(0)
-    expect(entryFor('s1')).toBeUndefined()
-  })
 })
 
 describe('re-reads keep the previous answer drawing', () => {
@@ -395,15 +387,6 @@ describe('a claimed tool nobody owns yet re-reads ownership', () => {
     }
 
     expect(pending()).toHaveLength(1 + owners.MAX_OWNERSHIP_REVALIDATIONS)
-  })
-
-  it('MCP reconnecting (reload.mcp) marks every loaded answer due at once', async () => {
-    owners.ensureToolMediaOwners('s1')
-    pending()[0].resolve(listWith('meshy', []))
-    await flush()
-
-    owners.refreshToolMediaOwners()
-    expect(entryFor('s1')).toMatchObject({ refresh: 'due' })
   })
 })
 

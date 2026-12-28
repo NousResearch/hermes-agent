@@ -331,13 +331,12 @@ def _persist_wake_enabled(enabled: bool) -> str:
     """Write ``wake_word.enabled``; only for explicit gestures (ear toggle, /wake on|off).
     ``""`` on success, else why the write failed (the caller reports it to the user)."""
     try:
-        from hermes_cli.config_backend import write_config_key
+        from hermes_cli.config_backend import finish_interactive_config_save, write_config_key
         from hermes_constants import get_hermes_home, mkdir_under_hermes_home
         path = get_hermes_home() / "config.yaml"
         mkdir_under_hermes_home(path.parent)
         write_config_key(path, "wake_word.enabled", enabled)
-        with contextlib.suppress(OSError, NotImplementedError):
-            os.chmod(path, 0o600)  # owner-only: config files contain API keys
+        finish_interactive_config_save(path)
         return ""
     except Exception as e:
         logger.warning("wake: failed to persist wake_word.enabled=%s: %s", enabled, e)
@@ -522,6 +521,8 @@ def _(rid, params: dict) -> dict:
         return refused("unheard", unheard=[entry.wire() for entry in e.unheard])
     except Exception as e:
         logger.warning("wake.start(%s): failed to start listener: %s", surface, e)
+        if isinstance(e, ValueError):  # the wake_word config names a model or provider that cannot run
+            return refused("misconfigured", hint=str(e))
         return _err(rid, 5026, str(e))
     with _wake_lock:
         _wake_owner_transport, _wake_owner_surface = transport, surface

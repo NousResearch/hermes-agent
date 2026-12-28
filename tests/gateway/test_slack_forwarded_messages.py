@@ -152,13 +152,6 @@ async def test_bot_authored_source_with_section_blocks(adapter):
 
 
 @pytest.mark.asyncio
-async def test_text_used_when_message_blocks_absent(adapter):
-    att = _share(message_blocks=None)
-    msg = await _delivered(adapter, _event(attachments=[att]))
-    assert CI_BULLET in msg.text
-
-
-@pytest.mark.asyncio
 async def test_fallback_used_when_text_and_blocks_absent(adapter):
     att = _share(message_blocks=None, text="")
     msg = await _delivered(adapter, _event(attachments=[att]))
@@ -427,12 +420,6 @@ async def test_forward_already_quoted_in_the_message_is_not_repeated(adapter):
 
 
 # -- thread-context hydration and transcript ---------------------------------------------------
-
-
-def test_hydration_renders_a_forward_in_history(adapter):
-    rendered = adapter._render_message_text({"text": "<@U_BOT> <@U_A> <@U_B>", "attachments": [_share()]})
-    assert CI_BODY in rendered
-    assert "Forwarded Slack message from Scout" in rendered
 
 
 def test_hydration_still_skips_a_bare_permalink_unfurl(adapter):

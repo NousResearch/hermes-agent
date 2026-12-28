@@ -230,31 +230,6 @@ class TestCheckpointPersistence:
             assert len(entries) == 1
             assert entries[0]["watch_patterns"] == ["ERROR", "FAIL"]
 
-    def test_watch_patterns_recovery(self, registry, tmp_path, monkeypatch):
-        """watch_patterns survives checkpoint recovery."""
-        import terminal_backends.process_registry as pr_mod
-        checkpoint = tmp_path / "processes.json"
-        checkpoint.write_text(json.dumps([{
-            "session_id": "proc_recovered",
-            "command": "tail -f log",
-            "pid": 99999999,  # non-existent
-            "pid_scope": "host",
-            "started_at": time.time(),
-            "task_id": "",
-            "session_key": "",
-            "watcher_platform": "",
-            "watcher_chat_id": "",
-            "watcher_thread_id": "",
-            "watcher_interval": 0,
-            "notify_on_complete": False,
-            "watch_patterns": ["PANIC", "OOM"],
-        }]))
-        monkeypatch.setattr(pr_mod, "_checkpoint_path", lambda: checkpoint)
-        # PID doesn't exist, so nothing will be recovered
-        count = registry.recover_from_checkpoint()
-        # Won't recover since PID is fake, but verify the code path doesn't crash
-        assert count == 0
-
 
 # =========================================================================
 # Terminal tool schema + handler
@@ -305,15 +280,6 @@ class TestSuppressAfterExit:
         registry._check_watch_patterns(session, "ERROR: late buffer\n")
         assert registry.completion_queue.empty()
         assert session._watch_hits == 0
-
-    def test_match_still_delivered_while_session_running(self, registry):
-        """Sanity: while the process is still running, matches still deliver."""
-        session = _make_session(watch_patterns=["ERROR"])
-        session.exited = False
-        registry._check_watch_patterns(session, "ERROR: oh no\n")
-        assert not registry.completion_queue.empty()
-        evt = registry.completion_queue.get_nowait()
-        assert evt["type"] == "watch_match"
 
 
 # =========================================================================

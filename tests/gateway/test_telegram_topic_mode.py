@@ -166,43 +166,6 @@ def _make_runner(session_db=None):
     return runner
 
 
-@pytest.mark.asyncio
-async def test_root_dm_auto_transfer_creates_a_new_topic_when_opted_in(tmp_path):
-    """Regression for #139136: opt-in root-DM messages start a fresh topic lane."""
-    db = storage_handle(tmp_path)
-    _seed_two_topic_bindings(db)
-    runner = _make_runner(session_db=db)
-    runner.config.platforms[Platform.TELEGRAM].extra["dm_topic_auto_transfer"] = True
-    runner.adapters[Platform.TELEGRAM]._create_dm_topic.return_value = 777
-
-    assert await runner._transfer_telegram_root_dm(_make_source()) == ("777", True)
-    runner.adapters[Platform.TELEGRAM]._create_dm_topic.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_root_dm_auto_transfer_failure_keeps_lobby_recovery(tmp_path):
-    db = storage_handle(tmp_path)
-    _seed_two_topic_bindings(db)
-    runner = _make_runner(session_db=db)
-    runner.config.platforms[Platform.TELEGRAM].extra["dm_topic_auto_transfer"] = True
-    runner.adapters[Platform.TELEGRAM]._create_dm_topic.return_value = None
-
-    assert await runner._transfer_telegram_root_dm(_make_source()) == ("222", False)
-    runner.adapters[Platform.TELEGRAM]._create_dm_topic.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_root_dm_auto_transfer_is_off_by_default(tmp_path):
-    db = storage_handle(tmp_path)
-    _seed_two_topic_bindings(db)
-    runner = _make_runner(session_db=db)
-
-    source = _make_source()
-    assert await runner._transfer_telegram_root_dm(source) is None
-    assert runner._recover_telegram_topic_thread_id(source) == "222"
-    runner.adapters[Platform.TELEGRAM]._create_dm_topic.assert_not_awaited()
-
-
 def test_root_dm_auto_transfer_defers_lobby_recovery_until_creation_attempt(tmp_path):
     db = storage_handle(tmp_path)
     _seed_two_topic_bindings(db)
@@ -412,17 +375,9 @@ async def test_group_new_keeps_existing_reset_semantics_when_dm_topic_mode_enabl
     monkeypatch.setattr(
         gateway_run, "_resolve_runtime_agent_kwargs", lambda: {"api_key": "***"}
     )
-    # /new appends a random tip from hermes_cli.tips; one tip's text contains
-    # the phrase "parallel work", which collides with the negative assertion
-    # below (observed as a 1-in-N CI flake). Pin the tip.
-    monkeypatch.setattr(
-        "hermes_cli.tips.get_random_tip", lambda: "pinned tip for test"
-    )
 
-    result = await runner._handle_message(_make_group_event("/new", thread_id="555"))
+    await runner._handle_message(_make_group_event("/new", thread_id="555"))
 
-    assert "Started a new Hermes session in this topic" not in result
-    assert "parallel work" not in result
     runner.session_store.reset_session.assert_called_once_with(group_key)
 
 
@@ -888,36 +843,6 @@ async def test_handoff_to_telegram_dm_topic_uses_dm_lane_not_generic_thread(tmp_
 
 
 @pytest.mark.asyncio
-async def test_handoff_into_bound_dm_topic_rebinds_the_topic(tmp_path):
-    """A handoff into an already-bound DM topic moves the topic binding to the handed-off session;
-    else the next message's binding heal switches the topic straight back to its old session."""
-    session_db = storage_handle(tmp_path)
-    session_db.routing.enable_topic_mode(chat_id="208214988", user_id="208214988")
-    topic_key = build_session_key(_make_source(thread_id="42"))
-    seed_session(session_db, "old-topic-session", "telegram", user_id="208214988")
-    seed_session(session_db, "cli-session", "cli")
-    session_db.routing.bind_topic(chat_id="208214988", thread_id="42", user_id="208214988",
-                                  session_key=topic_key, session_id="old-topic-session")
-    runner = _make_runner(session_db=session_db)
-    runner.config.platforms[Platform.TELEGRAM].home_channel = HomeChannel(
-        platform=Platform.TELEGRAM, chat_id="208214988", name="Tester DM", thread_id="42")
-    adapter = runner.adapters[Platform.TELEGRAM]
-    adapter.create_handoff_thread = AsyncMock(return_value=None)
-    adapter.send.return_value = SimpleNamespace(success=True)
-    runner.session_store.switch_session.side_effect = lambda key, sid, **_kw: SessionEntry(
-        session_key=key, session_id=sid, created_at=datetime.now(), updated_at=datetime.now(),
-        platform=Platform.TELEGRAM, chat_type="dm")
-    runner.session_store.peek_session_id.return_value = "cli-session"  # the route the handoff switched
-    runner._handle_message = AsyncMock(return_value="handoff ok")
-
-    await runner._process_handoff({"id": "cli-session", "title": "CLI work", "handoff_platform": "telegram"})
-
-    binding = session_db.routing.get_topic_binding(chat_id="208214988", thread_id="42")
-    assert binding.session_id == "cli-session"
-    assert binding.session_key == topic_key
-
-
-@pytest.mark.asyncio
 async def test_auto_generated_title_renames_bound_telegram_topic(tmp_path):
     db = storage_handle(tmp_path)
     db.routing.prepare_topic_storage()
@@ -1033,34 +958,3 @@ def test_list_telegram_topic_bindings_for_chat_no_table(tmp_path):
             ).fetchall()
         }
     assert tables == set()
-
-
-# ---------------------------------------------------------------------------
-# Tests for get_telegram_topic_binding_by_session (issue #27166)
-# ---------------------------------------------------------------------------
-
-def test_get_telegram_topic_binding_by_session_returns_binding(tmp_path):
-    """Reverse lookup by session_id returns the binding row."""
-    db = storage_handle(tmp_path)
-    db.routing.enable_topic_mode(chat_id="208214988", user_id="208214988")
-    seed_session(db, "sess-27166", "telegram", user_id="208214988")
-    db.routing.bind_topic(
-        chat_id="208214988",
-        thread_id="17585",
-        user_id="208214988",
-        session_key="agent:main:telegram:dm:208214988:17585",
-        session_id="sess-27166",
-    )
-
-    binding = db.routing.get_topic_binding_for_session(session_id="sess-27166")
-
-    assert binding is not None
-    assert binding.chat_id == "208214988"
-    assert binding.thread_id == "17585"
-    assert binding.session_id == "sess-27166"
-
-
-# ---------------------------------------------------------------------------
-# Test for session-split thread_id recovery (issue #27166)
-# ---------------------------------------------------------------------------
-

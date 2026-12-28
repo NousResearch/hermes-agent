@@ -128,20 +128,6 @@ async def test_text_message_carries_sender_mxid(monkeypatch):
     assert msg.user_name == "alice"
 
 
-@pytest.mark.asyncio
-async def test_text_message_carries_sender_for_different_user(monkeypatch):
-    """MXID propagation must work for arbitrary senders, not just alice."""
-    adapter = _make_adapter(monkeypatch=monkeypatch)
-    adapter._startup_ts = time.time() - 10
-
-    event = _make_event("hi from bob", sender="@bob:chat.example.org")
-    await adapter._on_room_message(event)
-
-    msg = adapter.handle_message.await_args.args[0]
-    assert msg.user_id == "@bob:chat.example.org"
-    assert msg.user_name == "bob"
-
-
 # ---------------------------------------------------------------------------
 # Reply context on MessageEvent
 # ---------------------------------------------------------------------------

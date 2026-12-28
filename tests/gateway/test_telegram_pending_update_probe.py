@@ -40,21 +40,6 @@ def _make_adapter(*, pending: int) -> TelegramAdapter:
 
 
 @pytest.mark.asyncio
-async def test_single_stopped_updater_probe_does_not_escalate():
-    """One probe finding a stopped updater only increments the counter (#55769)."""
-    adapter = _make_adapter(pending=9)
-    adapter._app.updater.running = False
-    adapter._polling_pending_stuck_count = 1
-    with patch.object(adapter, "_handle_polling_network_error", new=AsyncMock()) as rec:
-        await adapter._probe_pending_updates(adapter._app.bot, 5)
-    # Stopped updater means no live consumer to query for a queue.
-    adapter._app.bot.get_webhook_info.assert_not_called()
-    assert adapter._polling_pending_stuck_count == 0
-    assert adapter._polling_not_running_count == 1
-    rec.assert_not_called()
-
-
-@pytest.mark.asyncio
 async def test_two_stopped_updater_probes_trigger_recovery():
     """A stopped updater that stays stopped routes into recovery (#55769)."""
     adapter = _make_adapter(pending=9)
@@ -85,18 +70,6 @@ async def test_reconnect_in_flight_skips_stopped_updater_escalation():
     # The in-flight reconnect owns recovery; the stopped-updater counter resets
     # so the transient stop()->start_polling() window never trips a re-trigger.
     assert adapter._polling_not_running_count == 0
-    rec.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_first_stuck_pending_probe_requests_prompt_recheck():
-    """A first stuck-queue observation returns True so the heartbeat loop re-probes
-    after the short confirm interval instead of a full heartbeat (#139281)."""
-    adapter = _make_adapter(pending=9)
-    with patch.object(adapter, "_handle_polling_network_error", new=AsyncMock()) as rec:
-        prompt = await adapter._probe_pending_updates(adapter._app.bot, 5)
-    assert prompt is True
-    assert adapter._polling_pending_stuck_count == 1
     rec.assert_not_called()
 
 

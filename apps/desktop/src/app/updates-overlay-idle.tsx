@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
 import { SETTINGS_ROUTE } from '@/app/routes'
@@ -23,10 +24,10 @@ import { fetchUpdateNoteItems, updateNotesSource, updateNotesUrl, updateReleaseT
 import { shortVersion } from '@/lib/version-label'
 import type { BackendUpdateWaitState } from '@/store/backend-update-wait'
 import { usePortalShell } from '@/store/shell-variant'
-import { retryBackendUpdatePreflight, setUpdateOverlayOpen } from '@/store/updates'
+import { $updateRunningWork, retryBackendUpdatePreflight, setUpdateOverlayOpen } from '@/store/updates'
 import { sourceUpdateChannel } from '@/store/updates-channel'
 
-import { BackendUpdatePreflightNotice } from './backend-update-wait-panel'
+import { ActiveWorkNotice, BackendUpdatePreflightNotice } from './backend-update-wait-panel'
 import { PortalUpdatePitch } from './updates-portal-views'
 
 function totalItems(groups: readonly CommitGroup[]) {
@@ -139,6 +140,18 @@ function UpdateChangeList({
   )
 }
 
+const THIS_MACHINE = { connectionId: 'local', profile: null }
+
+/** Work on this machine that keeps Hermes closed while Windows waits to install. */
+function RunningWorkNotice() {
+  const { t } = useI18n()
+  const items = useStore($updateRunningWork)
+
+  return items.length > 0 ? (
+    <ActiveWorkNotice body={t.updates.wait.windowsAppBody} items={items} owner={THIS_MACHINE} ownerMode="local" />
+  ) : null
+}
+
 function buildPreflightPitch(
   target: UpdateTarget,
   backendWait: BackendUpdateWaitState,
@@ -148,7 +161,11 @@ function buildPreflightPitch(
   const hasError = Boolean(backendWait.preflightError)
   const installDisabled = target === 'backend' && (backendWait.preflightLoading || hasError)
 
-  if (target !== 'backend' || (!hasError && backendWait.preflightWork.length === 0) || !onForceInstall) {
+  if (target !== 'backend') {
+    return { installDisabled, notice: <RunningWorkNotice /> }
+  }
+
+  if ((!hasError && backendWait.preflightWork.length === 0) || !onForceInstall) {
     return { installDisabled, notice: null }
   }
 

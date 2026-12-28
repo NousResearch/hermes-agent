@@ -64,13 +64,18 @@ def _window_spans(content: str, content_lines: list[str], n: int,
 
 
 def _match_transformed_lines(content: str, pattern: str,
-                             transform: Callable[[list[str]], list[str]]) -> list[Span]:
-    """Match ``pattern`` against ``content`` after applying ``transform`` to each line block."""
+                             transform: Callable[[str], str]) -> list[Span]:
+    """Compare transformed lines until the first mismatch in each overlapping window."""
     content_lines = content.split('\n')
-    pattern_norm = transform(pattern.split('\n'))
-    n = len(pattern_norm)
-    return _window_spans(content, content_lines, n,
-                         lambda i: transform(content_lines[i:i + n]) == pattern_norm)
+    pattern_norm = [transform(line) for line in pattern.split('\n')]
+
+    def accept(i: int) -> bool:
+        for offset, expected in enumerate(pattern_norm):
+            if transform(content_lines[i + offset]) != expected:
+                return False
+        return True
+
+    return _window_spans(content, content_lines, len(pattern_norm), accept)
 
 
 def _strip_boundary(lines: list[str]) -> list[str]:
@@ -256,7 +261,7 @@ def _strategy_exact(content: str, pattern: str) -> list[Span]:
 
 def _strategy_line_trimmed(content: str, pattern: str) -> list[Span]:
     """Strategy 2: strip each line before comparing."""
-    return _match_transformed_lines(content, pattern, lambda ls: [l.strip() for l in ls])
+    return _match_transformed_lines(content, pattern, str.strip)
 
 
 def _strategy_whitespace_normalized(content: str, pattern: str) -> list[Span]:
@@ -296,7 +301,7 @@ def _strategy_whitespace_collapsed(content: str, pattern: str) -> list[Span]:
 
 def _strategy_indentation_flexible(content: str, pattern: str) -> list[Span]:
     """Strategy 4: ignore leading indentation entirely."""
-    return _match_transformed_lines(content, pattern, lambda ls: [l.lstrip() for l in ls])
+    return _match_transformed_lines(content, pattern, str.lstrip)
 
 
 def _strategy_escape_normalized(content: str, pattern: str) -> list[Span]:
@@ -309,7 +314,11 @@ def _strategy_escape_normalized(content: str, pattern: str) -> list[Span]:
 
 def _strategy_trimmed_boundary(content: str, pattern: str) -> list[Span]:
     """Strategy 6: strip whitespace on the first and last lines only."""
-    return _match_transformed_lines(content, pattern, _strip_boundary)
+    content_lines = content.split('\n')
+    expected = _strip_boundary(pattern.split('\n'))
+    n = len(expected)
+    return _window_spans(content, content_lines, n,
+                         lambda i: _strip_boundary(content_lines[i:i + n]) == expected)
 
 
 def _strategy_unicode_normalized(content: str, pattern: str) -> list[Span]:

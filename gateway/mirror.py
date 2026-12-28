@@ -7,6 +7,8 @@ agent knows what was sent.  Standalone: works from CLI, cron and gateway context
 
 import json
 import logging
+import re
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -134,6 +136,72 @@ def _find_in_sessions_index(data: dict, platform: str, chat_id: str, thread_id: 
     elif len(candidates) > 1 and len({u.strip() for u in map(_origin_user_id, candidates) if u.strip()}) > 1:
         return None
     return max(candidates, key=lambda entry: entry.get("updated_at", "")).get("session_id")
+
+
+_TITLE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+_TITLE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_TITLE_INVISIBLE_RE = re.compile(r"[\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufffc\ufff9-\ufffb]")
+
+
+def _clean_delivery_title(title: Optional[str]) -> Optional[str]:
+    if not title:
+        return None
+    cleaned = _TITLE_INVISIBLE_RE.sub("", _TITLE_CONTROL_RE.sub("", _TITLE_SURROGATE_RE.sub("\ufffd", title)))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned or None
+
+
+def _format_delivery_timestamp(ts: float) -> str:
+    from hermes_time import get_timezone, safe_strftime
+
+    dt = datetime.fromtimestamp(ts, tz=get_timezone())
+    hour = dt.hour % 12 or 12
+    return f"{safe_strftime(dt, '%b')} {dt.day}, {hour}:{dt:%M} {'AM' if dt.hour < 12 else 'PM'}"
+
+
+def _fit_delivery_title(base: str, suffix: str, max_len: int) -> str:
+    budget = max_len - len(suffix)
+    if budget <= 0:
+        return suffix[-max_len:].strip()
+    clipped = base[:budget].rstrip()
+    return f"{clipped}{suffix}" if clipped else suffix.strip()[:max_len]
+
+
+def announce_delivery(session_id: str, title: Optional[str] = None, *, now: Optional[float] = None) -> None:
+    """Stamp a mirrored delivery session as fresh unread mail.
+
+    Bumps ``last_activity_at``, clears the ``last_read_at`` watermark across the compression
+    lineage, and derives a unique ``TitleSource.DERIVED`` title when the session is untitled
+    (falling back from ``title`` to ``title · <timestamp>`` to ``title · <timestamp> (<id>)``
+    on ``TitleConflict``). Existing titles and the hidden canonical ``Bot Chat`` are preserved.
+    Raises on store failure by contract; callers wrap it.
+    """
+    sid = session_id.strip() if isinstance(session_id, str) else ""
+    if not sid:
+        return
+    from persistence.conversation.sessions import MAX_TITLE_LENGTH, TitleConflict, TitleSource
+    from persistence_assembly import open_persistence, profile_scope
+
+    ts = float(time.time() if now is None else now)
+    base = _clean_delivery_title(title)
+    with open_persistence(profile_scope()) as store:
+        store.sessions.touch_activity(sid, ts)
+        store.sessions.set_read(sid, False)
+        if not base:
+            return
+        stamp_suffix = f" · {_format_delivery_timestamp(ts)}"
+        id_suffix = sid[-6:]
+        candidates = (
+            _fit_delivery_title(base, "", MAX_TITLE_LENGTH),
+            _fit_delivery_title(base, stamp_suffix, MAX_TITLE_LENGTH),
+            _fit_delivery_title(base, f"{stamp_suffix} ({id_suffix})", MAX_TITLE_LENGTH),
+        )
+        for candidate in candidates:
+            try:
+                store.sessions.set_auto_title(sid, candidate, source=TitleSource.DERIVED)
+                return
+            except TitleConflict:
+                continue
 
 
 def _append_to_sqlite(session_id: str, message: dict) -> None:

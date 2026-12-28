@@ -13,11 +13,15 @@ from __future__ import annotations
 
 import asyncio
 import os
+import stat
 import threading
 import time
+from contextlib import suppress
+from pathlib import Path
 from typing import Optional
 from utils import atomic_json_write, read_json_or_empty
 
+INDEX_FILENAME = "rich_sent_index.json"
 _MAX_ENTRIES = 1000
 _MAX_TEXT_CHARS = 2000
 # ``atomic_json_write`` makes each WRITE atomic, not the load/merge/save triple.
@@ -30,7 +34,35 @@ _LOCK = threading.Lock()
 
 def _store_path() -> str:
     from hermes_constants import get_hermes_home  # honors the active profile override
-    return os.path.join(str(get_hermes_home()), "state", "rich_sent_index.json")
+    return os.path.join(str(get_hermes_home()), "state", INDEX_FILENAME)
+
+
+def index_mode(directory: str | Path) -> int:
+    """Owner-only, because the index holds message text; ``0640`` in a setgid, group-writable *directory*,
+    where several accounts merge into one index (the NixOS module's shared HERMES_HOME). There ``0600``
+    would read as empty to every other account, whose next write would then drop all earlier entries."""
+    shared = stat.S_ISGID | stat.S_IWGRP | stat.S_IXGRP
+    return 0o640 if os.stat(directory).st_mode & shared == shared else 0o600
+
+
+def hand_index_to_gateway_account(path: str) -> None:
+    """When root writes (``docker exec``, a root crontab), give the index to the account that owns the state
+    directory, or HERMES_HOME when root made that directory too (a group-shared one keeps its group, which
+    can read the index): the gateway cannot read a root-owned ``0600`` file and would start over from an
+    empty index. ``atomic_json_write`` keeps this owner."""
+    if getattr(os, "geteuid", lambda: 1)() != 0:
+        return
+    state_dir = os.path.dirname(path)
+    owner = os.stat(state_dir)
+    if owner.st_uid == 0 and index_mode(state_dir) == 0o600:
+        owner = os.stat(os.path.dirname(state_dir))
+    with suppress(OSError):  # no CAP_CHOWN, or the index is a symlink: still record the message
+        fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            if os.fstat(fd).st_nlink == 1:  # never re-own a file that also lives elsewhere
+                os.fchown(fd, owner.st_uid, owner.st_gid)
+        finally:
+            os.close(fd)
 
 
 def _update(chat_id, message_id, fields: dict) -> bool:
@@ -47,8 +79,9 @@ def _update(chat_id, message_id, fields: dict) -> bool:
             if len(data) > _MAX_ENTRIES:  # trim oldest by timestamp
                 for k, _ in sorted(data.items(), key=lambda kv: kv[1].get("ts", 0))[: len(data) - _MAX_ENTRIES]:
                     data.pop(k, None)
-            # Owner-only: the index holds message text; also narrows a file an older release wrote at umask.
-            atomic_json_write(path, data, indent=None, mode=0o600)  # see _LOCK
+            hand_index_to_gateway_account(path)
+            # An explicit mode also narrows a file an older release wrote at umask.
+            atomic_json_write(path, data, indent=None, mode=index_mode(os.path.dirname(path)))  # see _LOCK
         except Exception:
             return False
     return True

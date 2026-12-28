@@ -7,8 +7,7 @@ import { $subagentsBySession, activeSubagentCount, reconcileSubagentSnapshot } f
 import { handleToolEvent } from './tools'
 import type { GatewayEventContext } from './types'
 
-// A fan-out wider than its running window: two children run, the rest wait for
-// a slot. A roster snapshot that lists only admitted children must not make the
+// A fan-out where two children run and the rest have not started. A roster snapshot that lists only admitted children must not make the
 // waiting ones vanish from every count, and a cancellation for a waiting child
 // must settle it even when the renderer no longer holds its row.
 const sid = 'fanout-session'

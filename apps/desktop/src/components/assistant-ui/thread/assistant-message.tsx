@@ -11,7 +11,7 @@ import {
 } from '@assistant-ui/react'
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type FC, type ReactNode, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { type FC, type ReactNode, use, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useInRouterContext, useNavigate } from 'react-router'
 
 import {
@@ -37,10 +37,11 @@ import { MESSAGE_PARTS_COMPONENTS } from '@/components/assistant-ui/thread/messa
 import { ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
 import { answersDeliveredResult, ResponseMessageIds } from '@/components/assistant-ui/thread/response-group'
 import { useResponseHover } from '@/components/assistant-ui/thread/response-hover'
-import { ResponseLoadingIndicator, TurnActivityIndicator } from '@/components/assistant-ui/thread/status'
+import { PendingReplyIndicator, TurnActivityIndicator } from '@/components/assistant-ui/thread/status'
 import { threadMessageIndex } from '@/components/assistant-ui/thread/thread-message-index'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
-import { FoldedMessageMark } from '@/components/assistant-ui/thread/turn-work-fold'
+import { tailReply } from '@/components/assistant-ui/thread/turn-activity'
+import { FoldedMessageMark, noteFolded, TurnWorkFoldContext } from '@/components/assistant-ui/thread/turn-work-fold'
 import { useMessageReactions, useTapbackDoubleClick } from '@/components/assistant-ui/thread/use-message-reactions'
 import { AGENT_MESSAGE_RE } from '@/components/assistant-ui/thread/user-message'
 import { startReplyToMessage } from '@/components/assistant-ui/thread/user-reply-header'
@@ -100,7 +101,7 @@ import { $connectionsRegistry, registryConnectionKind } from '@/store/connection
 import { DESKTOP_BUTTON_ACTIONS, recordAction } from '@/store/desktop-metrics'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { notifyError } from '@/store/notifications'
-import { startManualProviderOAuth } from '@/store/onboarding'
+import { startManualOnboarding, startManualProviderOAuth } from '@/store/onboarding'
 import { useReplyAwaitingContinuation } from '@/store/paused-replies'
 import { $activeGatewayProfile, normalizeProfileKey, requestFreshSession } from '@/store/profile'
 import { sessionCommandApprovalPending } from '@/store/prompts'
@@ -115,7 +116,7 @@ import { isWatchWindow } from '@/store/windows'
 
 // Stable empty identity for the settled-parts selector — a fresh [] per render
 // would re-derive the changed-files card on every message re-render.
-const EMPTY_PARTS: readonly unknown[] = []
+const EMPTY_PARTS: readonly never[] = []
 
 // PERF: hoisted to module scope so the element OBJECT is identical on every
 // render of every assistant message. React bails out of re-rendering a child
@@ -373,6 +374,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
             {/* Todos render in the composer status stack now, not inline. */}
             {MESSAGE_PARTS}
             <StoppedNotice />
+            <RuntimeFooter />
             <AssistantStatusSlot />
             <AssistantPreviewEmbeds />
             <ReplyCronUndo />
@@ -447,6 +449,20 @@ const StoppedNotice: FC = () => {
   )
 }
 
+/** `display.runtime_footer` (model, context, folder) under the reply it belongs to. */
+const RuntimeFooter: FC = () => {
+  const footer = useAuiState(s => s.message.metadata?.custom?.runtimeFooter as string | undefined)
+
+  return footer ? (
+    <div
+      className="px-(--message-text-indent) pt-1 text-xs text-(--ui-text-tertiary)"
+      data-slot="aui_assistant-message-runtime-footer"
+    >
+      {footer}
+    </div>
+  ) : null
+}
+
 /**
  * PERF leaf: the only subscriber to this message's streaming status inside the
  * message content. Previously `messageStatus` / `isPlaceholder` /
@@ -489,7 +505,8 @@ const AssistantStatusSlot: FC = () => {
     }
 
     if (s.message.content.length === 0) {
-      return 'placeholder'
+      // Under a mid-turn notice, the reply above it is still the one being worked on.
+      return tailReply(s.thread.messages) ? 'activity' : 'placeholder'
     }
 
     return s.message.content.every(part => part.type === 'reasoning') ? 'thinking' : 'activity'
@@ -500,7 +517,7 @@ const AssistantStatusSlot: FC = () => {
   }
 
   return slot === 'placeholder' ? (
-    <ResponseLoadingIndicator />
+    <PendingReplyIndicator />
   ) : (
     <TurnActivityIndicator thinking={slot === 'thinking'} />
   )
@@ -528,8 +545,13 @@ const AssistantStatusSlot: FC = () => {
  * of its own, so unlike StreamingMarker this needs no placement care.
  */
 const AssistantPreviewEmbeds: FC = () => {
+  const fold = use(TurnWorkFoldContext)
+
+  // A folded note takes its links' previews with it, in a bubble of its own or in history's one.
   const completedText = useAuiState(s =>
-    s.message.status?.type === 'running' ? '' : messageContentText(s.message.content)
+    s.message.status?.type === 'running'
+      ? ''
+      : messageContentText(s.message.content.filter((_, index) => !noteFolded(fold, s.message.id, index)))
   )
 
   const previewTargets = useMemo(() => {
@@ -573,9 +595,19 @@ const AssistantPreviewEmbeds: FC = () => {
  */
 /** Undo for each job this reply saved without a card, under its text: the tool rows fold away. */
 const ReplyCronUndo: FC = () => {
-  const parts = useAuiState(s => s.message.content)
+  // Keep `EMPTY_PARTS` referentially stable while text streams so replies
+  // without cron tool calls do not re-render `CronUndoOnReply` on every flush.
+  const parts = useAuiState(s =>
+    s.message.content.some(
+      part =>
+        part.type === 'tool-call' &&
+        (part.toolName === 'cronjob' || part.toolName === 'cronjob_manage' || part.toolName === 'tool_call')
+    )
+      ? s.message.content
+      : EMPTY_PARTS
+  )
 
-  return <CronUndoOnReply parts={parts} />
+  return parts.length ? <CronUndoOnReply parts={parts} /> : null
 }
 
 const SettledChangedFiles: FC = () => {
@@ -1238,6 +1270,8 @@ interface ErrorActionContext {
   link: boolean
   ownerConnectionId?: null | string
   ownerProfile: string | null | undefined
+  /** The agent the chat itself names; empty when `ownerProfile` is only the window's current one. */
+  namedProfile?: null | string
   /** The chat's gateway is another machine: no local folder actions. */
   remote: boolean
   surface?: ErrorSurface
@@ -1290,6 +1324,23 @@ const OpenBillingAction: FC<{ className: string; label: string; surface?: ErrorS
   return textButton(className, () => (block ? runBillingRecovery(block) : requestBillingSettings()), label)
 }
 
+/** The agent and machine a chat belongs to, as provider setup takes them. */
+function chatOwnerScope({
+  namedProfile,
+  ownerConnectionId: connectionId,
+  ownerProfile
+}: Pick<ErrorActionContext, 'namedProfile' | 'ownerConnectionId' | 'ownerProfile'>) {
+  const key = normalizeProfileKey(ownerProfile)
+  const profile = key === 'default' ? undefined : key
+
+  if (connectionId !== undefined) {
+    return { connectionId, profile: profile ?? null }
+  }
+
+  // With no machine known, `undefined` means "the agent this window is on", which may not be the default one.
+  return profile ?? (namedProfile ? key : undefined)
+}
+
 // One renderer per action (Error System Overhaul action table → the app's existing handlers).
 const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) => ReactNode> = {
   switch_to_model: ({ className, surface }) => {
@@ -1335,22 +1386,20 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
         to={updateApiKeyRoute(surface)}
       />
     ) : null,
-  sign_in_again: ({ className, copy, ownerConnectionId, ownerProfile, surface }) => {
-    if (!isOAuthReauthSurface(surface)) {
-      return null
-    }
-
-    const key = normalizeProfileKey(ownerProfile)
-    const profile = key === 'default' ? undefined : key
-    const scope =
-      ownerConnectionId !== undefined ? { connectionId: ownerConnectionId, profile: profile ?? null } : profile
-
-    return textButton(
+  set_up_provider: ({ className, copy, ...owner }) =>
+    textButton(
       className,
-      () => startManualProviderOAuth(surface.provider, scope),
-      copy.errorSignInAgain(surface.providerLabel || surface.provider)
-    )
-  },
+      () => startManualOnboarding(null, chatOwnerScope(owner)),
+      copy.errorProviderMissing.action
+    ),
+  sign_in_again: ({ className, copy, surface, ...owner }) =>
+    isOAuthReauthSurface(surface)
+      ? textButton(
+          className,
+          () => startManualProviderOAuth(surface.provider, chatOwnerScope(owner)),
+          copy.errorSignInAgain(surface.providerLabel || surface.provider)
+        )
+      : null,
   sign_in_free_tier: ({ className, copy }) => textButton(className, openFreeTierSignIn, copy.errorSignInFreeTier),
   connect_provider: ({ className, copy, inRouter, ownerProfile }) =>
     inRouter ? (
@@ -1422,7 +1471,7 @@ const ErrorActionControl: FC<{
   variant: 'link' | 'primary'
 }> = ({ action, inRouter, surface, variant }) => {
   const { t } = useI18n()
-  const { connectionId: ownerConnectionId, target } = useComposerScope()
+  const { connectionId: ownerConnectionId, profile: namedProfile, target } = useComposerScope()
   const ownerProfile = useOwnerProfile()
   const remote = useOwnerRemote()
   const link = variant === 'link'
@@ -1436,6 +1485,7 @@ const ErrorActionControl: FC<{
     link,
     ownerConnectionId,
     ownerProfile,
+    namedProfile,
     remote,
     surface,
     target

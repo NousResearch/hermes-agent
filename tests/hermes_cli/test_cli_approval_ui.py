@@ -709,12 +709,13 @@ class TestClearOverlaysForInterrupt:
         assert clarify_q.get_nowait() is None
 
 
-@pytest.mark.parametrize("choices, typed, dismissed", [
-    (["once", "session", "always", "deny"], "actually, what about Friday?", True),  # a suggestion: optional
-    (["once", "session", "always", "deny"], "", False),       # nothing typed: Enter answers as before
-    (["once", "deny"], "actually, what about Friday?", False),  # a job that acts outward: required
+@pytest.mark.parametrize("choices, typed, optional, dismissed", [
+    (["once", "session", "always", "deny"], "actually, what about Friday?", False, True),  # an older gateway's suggestion
+    (["once", "session", "always", "deny"], "", True, False),       # nothing typed: Enter answers as before
+    (["once", "deny"], "actually, what about Friday?", False, False),  # a job that acts outward: required
+    (["once", "deny"], "actually, what about Friday?", True, True),  # an offered job that can: still optional
 ])
-def test_typing_a_message_dismisses_a_job_suggestion_and_sends_it(choices, typed, dismissed):
+def test_typing_a_message_dismisses_a_job_suggestion_and_sends_it(choices, typed, optional, dismissed):
     """Classic CLI: a job suggestion's panel is optional. A typed message dismisses it (nothing saved; a
     digit goes into the message) and Enter then sends the message as usual; a required card keeps Enter =
     answer and its digit keys."""
@@ -723,7 +724,7 @@ def test_typing_a_message_dismisses_a_job_suggestion_and_sends_it(choices, typed
     cli._connection_state = cli._sudo_state = cli._secret_state = None
     answers = queue.Queue()
     cli._approval_state = {"kind": "schedule", "choices": choices, "selected": 0, "response_queue": answers,
-                           "command": "<cronjob_manage>", "description": "Schedule \"Pack\""}
+                           "optional": optional, "command": "<cronjob_manage>", "description": "Schedule \"Pack\""}
     buf = Buffer()
     buf.text, buf.cursor_position = typed, len(typed)
     later = []  # what runs once the key's handler, which sends the message, is done
@@ -734,7 +735,7 @@ def test_typing_a_message_dismisses_a_job_suggestion_and_sends_it(choices, typed
         assert (buf.text.endswith("2") and cli._approval_state is not None) is dismissed
         buf.text = typed
         cli._approval_state = cli._approval_state or {"kind": "schedule", "choices": choices, "selected": 0,
-                                                      "response_queue": answers}
+                                                      "response_queue": answers, "optional": optional}
         while not answers.empty():
             answers.get_nowait()
     handled = cli._tui_enter_overlay(event)

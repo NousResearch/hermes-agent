@@ -171,6 +171,22 @@ def test_lost_input_reply_requires_observation_before_retry(code):
     assert json.loads(_text_response(confirmed))["verdict"]["decision"] == "done"
 
 
+@pytest.mark.parametrize(("code", "reason", "decision"), [
+    ("element_bounds_unavailable", "point_owned_by_another_element", "verify_fresh_state"),  # Linux
+    ("element_not_visible", None, "verify_fresh_state"),  # Windows
+    ("element_bounds_unavailable", "menu_closed", "escalate"),  # no bounds: a pixel click can still work
+])
+def test_refusal_over_a_covered_point_asks_for_a_new_view(code, reason, decision):
+    from tools.computer_use.tool import _step_stops, _text_response
+
+    refused = {"data": "No click was sent.", "isError": True, "structuredContent": {
+        "code": code, "effect": "none", **({"reason": reason} if reason else {})}}
+    payload = json.loads(_text_response(_make_backend(_FakeSession(refused)).click(element=3)))
+    assert payload["code"] == code and payload["message"] == "No click was sent."
+    assert payload["verdict"]["decision"] == decision
+    assert _step_stops(payload)
+
+
 def test_text_response_surfaces_fields_additively():
     from tools.computer_use.backend import ActionResult
     from tools.computer_use.tool import _text_response

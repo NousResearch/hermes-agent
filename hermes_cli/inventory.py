@@ -28,6 +28,7 @@ class ConfigContext:
     custom_providers: list = field(repr=False)
     excluded_providers: Optional[list] = None
     session_route: Optional[SessionUsageRoute] = field(default=None, repr=False)
+    serving_fallback: tuple[str, str] | None = None
 
     def allow_nous_plan(self) -> bool:
         route = self.session_route
@@ -70,6 +71,14 @@ def load_picker_context(*, config: dict | None = None) -> ConfigContext:
     )
 
 
+def _picker_provider(provider, base_url, model, requested, config_provider):
+    if str(provider or "").strip().lower() != "custom":
+        return provider
+    from hermes_cli.runtime_provider import canonical_custom_identity
+    return canonical_custom_identity(
+        base_url=base_url or None, config_provider=config_provider, model=model or None, requested=requested) or provider
+
+
 def session_picker_context(agent, *, policy=None, fallback_model=None, session_requested=False) -> ConfigContext:
     """Build a picker under the caller's profile scope. Only a retained agent proves a live login.
 
@@ -82,11 +91,8 @@ def session_picker_context(agent, *, policy=None, fallback_model=None, session_r
     provider = live_provider or getattr(policy, "provider", None)
     base_url = live_url or getattr(policy, "base_url", None)
     model = getattr(agent, "model", None) or getattr(policy, "model", None) or fallback_model
-    if str(provider or "").strip().lower() == "custom":
-        from hermes_cli.runtime_provider import canonical_custom_identity
-        provider = canonical_custom_identity(
-            base_url=base_url or None, config_provider=ctx.current_provider, model=model or None,
-            requested=getattr(agent, "requested_provider", None)) or provider
+    configured = ctx.current_provider
+    provider = _picker_provider(provider, base_url, model, getattr(agent, "requested_provider", None), configured)
     ctx = ctx.with_overrides(current_provider=provider, current_model=model, current_base_url=base_url)
     if agent is None and not session_requested:
         return ctx
@@ -94,6 +100,16 @@ def session_picker_context(agent, *, policy=None, fallback_model=None, session_r
     route = SessionUsageRoute.capture(
         provider if live_provider else "", live_url, getattr(agent, "api_key", None),
         default_query=client_kwargs.get("default_query") if isinstance(client_kwargs, dict) else True)
+    # A turn-scoped provider fallback served the last request, but the picker should
+    # still check the user's selection. Keep usage bound to the live route above.
+    if live_provider and getattr(agent, "_provider_fallback_active", False) is True:
+        primary = getattr(agent, "_primary_runtime", None)
+        if isinstance(primary, dict) and primary.get("model") and primary.get("provider"):
+            url = primary.get("base_url") or ""
+            picked = _picker_provider(primary["provider"], url, primary["model"],
+                                      primary.get("requested_provider"), configured)
+            return replace(ctx, current_model=primary["model"], current_provider=picked, current_base_url=url,
+                           session_route=route, serving_fallback=(ctx.current_model, ctx.current_provider))
     return replace(ctx, session_route=route)
 
 
@@ -124,8 +140,8 @@ def build_models_payload(
     in process caches (normal picker opens, while a background worker warms cold endpoints).
     ``non_blocking_catalogs``: provider catalogs come from the disk cache only — a degraded provider
     cannot stall the response (GUI picker opens). ``fast_custom_probe`` overrides the
-    custom-endpoint discovery budget ``for_picker`` otherwise implies (1.5s vs 5s) — ``None`` keeps
-    the coupling, ``False`` retains the full 5s budget (#103843)."""
+    custom-endpoint discovery budget ``for_picker`` otherwise implies (1.5s vs 15s) — ``None`` keeps
+    the coupling, ``False`` retains the full budget (#103843)."""
     from hermes_cli.model_switch import list_authenticated_providers
 
     rows = list_authenticated_providers(
@@ -262,7 +278,8 @@ def build_model_options_payload(
     these are human-facing pickers, and hiding a temporarily exhausted pool makes providers vanish
     mid-session even though another model under the same provider may still work (same contract
     as ``/model`` and the aux pickers, #66584 / #66624). Visibility only: ``fast_custom_probe=False``
-    keeps the live probe of the current custom endpoint on its full 5s discovery budget.
+    keeps the live probe of the current custom endpoint on its full discovery budget
+    (CUSTOM_ENDPOINT_PROBE_TIMEOUT).
 
     ``picker_usage=True`` is the open picker's separate usage read for ``fetch_mode: on_demand``
     providers only; it builds no catalog."""
@@ -281,6 +298,9 @@ def build_model_options_payload(
     )
     _apply_limits(payload["providers"])
     _apply_usage(payload["providers"], context=ctx)
+    if ctx.serving_fallback:
+        model, provider = ctx.serving_fallback
+        payload["serving_fallback"] = {"model": model, "provider": provider}
     if not refresh:
         warm_rows = payload["providers"]
         if not ctx.allow_nous_plan():
@@ -675,6 +695,44 @@ def _reasoning_catalog_reader(slug: str):
     return read
 
 
+# Provider-level facts are resolved once per row, never per model: a catalog runs to thousands of models,
+# and normalizing the provider config for each one took the model list past the client's timeout.
+def _effort_entries_reader(config: dict | None):
+    """``read(slug, base_url)`` -> the config entries that declare effort levels on that route; the
+    provider config is normalized once for all rows. An unreadable config declares nothing. None: each
+    model looks its route up itself, as a process still holding the module from before an update must."""
+    try:
+        from agent.reasoning_effort import effort_declaring_entries
+    except ImportError:
+        return lambda slug, base_url: None
+    from hermes_cli.config import get_compatible_custom_providers
+
+    log = logging.getLogger(__name__)
+    try:
+        compatible = get_compatible_custom_providers(config)
+    except Exception:
+        log.debug("provider config lookup failed", exc_info=True)
+        compatible = []
+
+    def read(slug: str, base_url: str | None) -> list[dict] | None:
+        try:
+            return effort_declaring_entries(slug, base_url, config, compatible)
+        except Exception:
+            log.debug("declared efforts lookup failed for %s", slug, exc_info=True)
+            return []
+    return read
+
+
+def _picker_provider_facts(slug: str, config: dict | None):
+    """:func:`agent.models_dev.provider_facts`, or None (each model then looks its provider up itself)."""
+    try:
+        from agent.models_dev import provider_facts
+        return provider_facts(slug, config=config)
+    except Exception:
+        logging.getLogger(__name__).debug("provider facts lookup failed for %s", slug, exc_info=True)
+        return None
+
+
 def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None) -> None:
     """Attach ``{model: {fast, reasoning, ...}}`` per row. ``reasoning`` defaults True when the catalog is
     silent (the dial is a no-op on models that ignore it; hiding it from a capable model is worse). A
@@ -685,11 +743,14 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
         daybreak_offered, extended_context_window, persistent_offered, ultrafast_offered,
     )
     from agent.reasoning_effort import explicit_route_efforts
-    from hermes_cli.models import model_supports_ultrafast, resolve_fast_mode_overrides
+    from hermes_cli.models import model_supports_ultrafast, normalize_provider, resolve_fast_mode_overrides
 
-    def _explicit_efforts(slug: str, model: str, base_url: str | None) -> tuple[str, ...]:
+    effort_entries_for = _effort_entries_reader(metadata_config)
+
+    def _explicit_efforts(slug: str, model: str, base_url: str | None, entries: list[dict] | None) -> tuple[str, ...]:
+        known = {} if entries is None else {"entries": entries}
         try:
-            return explicit_route_efforts(slug, model, base_url, metadata_config)
+            return explicit_route_efforts(slug, model, base_url, metadata_config, **known)
         except Exception:  # the picker must never break on a catalog read
             logging.getLogger(__name__).debug("explicit efforts lookup failed for %s", model, exc_info=True)
             return ()
@@ -713,11 +774,15 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
             continue
         caps: dict[str, dict[str, Any]] = {}
         read_reasoning_catalog = _reasoning_catalog_reader(slug.lower())
+        effort_entries = effort_entries_for(slug, row.get("api_url"))
+        facts = _picker_provider_facts(slug, metadata_config)
+        known_facts = {} if facts is None else {"facts": facts}
+        codex_row = normalize_provider(slug) == "openai-codex"  # the only route with the two switches below
         for model in row.get("models") or []:
             reasoning = True
             if get_model_capabilities is not None and slug:
                 try:
-                    meta = get_model_capabilities(slug, model, config=metadata_config)
+                    meta = get_model_capabilities(slug, model, config=metadata_config, **known_facts)
                     if meta is not None and meta.supports_reasoning is not None:
                         reasoning = meta.supports_reasoning
                 except Exception:
@@ -729,13 +794,13 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
             if fast and model_supports_ultrafast(model) and ultrafast_offered(
                     model, provider=slug, base_url=row.get("api_url")):
                 entry["ultrafast"] = True
-            if not _app_server and daybreak_offered(model, provider=slug, base_url=row.get("api_url")):
+            if codex_row and not _app_server and daybreak_offered(model, provider=slug, base_url=row.get("api_url")):
                 entry["daybreak"] = True
-            if (window := extended_context_window(model, provider=slug, base_url=row.get("api_url"))):
+            if codex_row and (window := extended_context_window(model, provider=slug, base_url=row.get("api_url"))):
                 entry["context_window"] = window  # the Desktop 900K toggle labels this account's real budget
             if reasoning and persistent_offered(model, provider=slug, base_url=row.get("api_url")):
                 entry["persistent_reasoning"] = True
-            if reasoning and (levels := _explicit_efforts(slug, model, row.get("api_url"))):
+            if reasoning and (levels := _explicit_efforts(slug, model, row.get("api_url"), effort_entries)):
                 # The model's own declared levels (#164122): the same answer the entry clamp uses.
                 entry["reasoning_efforts"] = list(levels)
 

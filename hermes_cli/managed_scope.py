@@ -43,12 +43,23 @@ _CACHE_LOCK = threading.Lock()
 # path_key -> (*file_cache_version, parsed)
 _CONFIG_CACHE: dict[str, tuple] = {}
 _ENV_CACHE: dict[str, tuple] = {}
+# path_key -> the newest non-empty mapping config.yaml parsed to; a malformed file never replaces it
+_LAST_GOOD_CONFIG: dict[str, dict] = {}
+_CONFIG_PARSE_LOCK = threading.Lock()  # one read+parse at a time: a slow older read must not be recorded last
 
 
 def _under_pytest() -> bool:
     """True inside the test suite: ignore the system ``/etc/hermes`` so a real managed scope on a
     dev/CI box can't leak policy into the suite. An explicit ``HERMES_MANAGED_DIR`` still wins."""
     return "PYTEST_CURRENT_TEST" in os.environ
+
+
+def configured_managed_dir() -> Optional[Path]:
+    """Where the managed scope is configured to live, present or not; None when it has no location."""
+    override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
+    if override:
+        return Path(override)
+    return None if _under_pytest() else _DEFAULT_MANAGED_DIR
 
 
 def get_managed_dir() -> Optional[Path]:
@@ -59,22 +70,15 @@ def get_managed_dir() -> Optional[Path]:
     (``default_managed_dir``: none on Windows). A missing directory resolves to None — the common
     case, so it must be cheap + side-effect-free.
     """
-    override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
-    if override:
-        p = Path(override)
-    elif _under_pytest() or _DEFAULT_MANAGED_DIR is None:
-        return None
-    else:
-        p = _DEFAULT_MANAGED_DIR
-    return p if p.is_dir() else None
+    p = configured_managed_dir()
+    return p if p is not None and p.is_dir() else None
 
 
 def _raise_if_managed_dir_unreadable() -> None:
     """For strict loads that found no scope: ``Path.is_dir`` also says False when the stat fails,
     which must not read as "no managed scope"."""
-    override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
-    path = Path(override) if override else _DEFAULT_MANAGED_DIR
-    if path is None or (not override and _under_pytest()):
+    path = configured_managed_dir()
+    if path is None:
         return
     try:
         path.stat()
@@ -86,6 +90,7 @@ def invalidate_managed_cache() -> None:
     """Drop cached managed config/env. For tests and post-edit reloads."""
     with _CACHE_LOCK:
         _CONFIG_CACHE.clear()
+        _LAST_GOOD_CONFIG.clear()
         _ENV_CACHE.clear()
 
 
@@ -153,8 +158,23 @@ def load_managed_config(*, strict: bool = False) -> dict:
     return _load_managed_file("config.yaml", _CONFIG_CACHE, _parse_managed_config, strict=strict)
 
 
+def last_good_managed_config() -> dict:
+    """The last managed config.yaml with content this process parsed, {} when there was none. For a
+    caller that must keep honouring what a running Hermes loaded after the file or its directory
+    went away or went bad."""
+    managed_dir = configured_managed_dir()
+    if managed_dir is None:
+        return {}
+    with _CACHE_LOCK:
+        return copy.deepcopy(_LAST_GOOD_CONFIG.get(str(managed_dir / "config.yaml"), {}))
+
+
 def _parse_managed_config(path: Path):
-    doc = fast_safe_load(path.read_text(encoding="utf-8-sig"))
+    with _CONFIG_PARSE_LOCK:
+        doc = fast_safe_load(path.read_text(encoding="utf-8-sig"))
+        if doc and isinstance(doc, dict):
+            with _CACHE_LOCK:
+                _LAST_GOOD_CONFIG[str(path)] = copy.deepcopy(doc)
     return {} if doc is None else doc  # an empty file is an empty layer; `[]` or `false` is malformed
 
 

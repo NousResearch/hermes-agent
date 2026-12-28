@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 from urllib.parse import urlsplit
 
+from agent.image_replay import retain_tool_image
 from hermes_cli import browser_connect
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
@@ -44,8 +45,9 @@ from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_
 from utils import is_truthy_value
 from approval.gate import check_execute_code_guard
 from browser.exec_workspace import UnshowableWorkspaceFile, WorkspaceSnapshot
-from tools.context import clear_current_thread_interrupt
+from tools.context import clear_current_thread_interrupt, hard_stop_pending
 from tools.registry import tool_error
+from tools.results import policy_stop_fields
 
 logger = logging.getLogger(__name__)
 
@@ -74,11 +76,11 @@ _CLOUD_BROWSER_SENTINEL = "_HERMES_BU_CLOUD_BROWSER"
 # Prepended to the model's code for named sessions on SHARED browsers (a /browser connect CDP override): the
 # harness daemon attaches to the first existing page at startup, so two fresh named daemons can land on the
 # SAME tab. Steering each onto a tab it created prevents clobbering. Runs once per daemon (marker keyed by
-# BU_NAME + daemon pid).
+# BU_NAME + daemon identity).
 _OWN_TAB_PREAMBLE = """\
 # hermes: pin this named session to its own tab (once per daemon process)
 def _hermes_ensure_own_tab():
-    import os as _os, tempfile as _tf
+    import hashlib as _hashlib, os as _os, tempfile as _tf
     _name = _os.environ.get("BU_NAME", "default")
     try:
         # Key the marker by the daemon's pid so a daemon restart (which
@@ -86,6 +88,10 @@ def _hermes_ensure_own_tab():
         # while agent-driven tab switches mid-session are left alone.
         from browser_harness import _ipc as _bipc
         _dpid = _bipc.pid_path(_name).read_text().strip() or "0"
+        # New harnesses write JSON. Keep the start fingerprint (PIDs can
+        # be reused) without putting quotes or colons in a Windows path.
+        if not _dpid.isdecimal():
+            _dpid = _hashlib.blake2s(_dpid.encode(), digest_size=16).hexdigest()
     except Exception:
         _dpid = "0"
     _uid = _os.getuid() if hasattr(_os, "getuid") else 0
@@ -352,8 +358,11 @@ def _native_screenshot_result(result: dict[str, Any], path: str) -> Optional[dic
         data_url = _resize_image_for_vision(Path(path), mime_type="image/png",
                                             max_base64_bytes=resolve_embed_target_bytes(),
                                             max_dimension=_EMBED_MAX_DIMENSION, force_jpeg=True)
+        data_url, replay_hint = retain_tool_image(data_url)  # turns rebuilt from the DB re-attach it
         text = json.dumps(result, ensure_ascii=False)
         attached = text + "\n\nThe screenshot from this call is attached — inspect it with your native vision."
+        if replay_hint:
+            attached += f"\n\n{replay_hint}"
         return {"_multimodal": True, "text_summary": text, "meta": {"screenshot_path": path, "native_vision": True},
                 "content": [{"type": "text", "text": attached}, {"type": "image_url", "image_url": {"url": data_url}}]}
     except Exception as e:
@@ -1038,6 +1047,9 @@ def _no_code_error(code: str) -> Optional[str]:
     return None
 
 
+_STOPPED_BEFORE_START = "browser_exec did not run: a stop was requested before it started."
+
+
 def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
                   task_id: Optional[str]) -> tuple[Optional[str], Optional[dict[str, Optional[str]]]]:
     """``(refusal, pins)``: the tool error refusing ``code`` (a blocked URL, an unshowable workspace file, or no
@@ -1063,9 +1075,11 @@ def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
                           "this call would run. Remove or fix that file and retry."), None
     if not guard.get("approved", False):
         return tool_error(guard.get("message") or "browser_exec blocked by approval guard.",
-                          user_summary=guard.get("user_summary")), None
+                          user_summary=guard.get("user_summary"), **policy_stop_fields(guard)), None
     if guard.get("user_approved"):  # a stale interrupt from the approval wait must not kill the approved run
         clear_current_thread_interrupt()
+    if hard_stop_pending():  # an explicit stop is not stale, whatever approved the code
+        return tool_error(_STOPPED_BEFORE_START), None
     # Configured decisions that review nothing (YOLO, mode off, cron/unattended policy, a session grant) stay as
     # they were: no pin.
     reviewed = shown is not None and (guard.get("user_approved") or guard.get("smart_approved"))
@@ -1162,6 +1176,9 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             from agent.periodic_scheduler import schedule
             owning = schedule(lambda: _own_harness_daemon_until_owned(env), _OWN_DURING_CALL_S)
             try:
+                # Browser setup can take seconds, and the CLI never polls the interrupt once started.
+                if hard_stop_pending():
+                    return {"error_result": tool_error(_STOPPED_BEFORE_START)}
                 return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
             except subprocess.TimeoutExpired:
                 return {"error_result": tool_error(

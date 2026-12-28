@@ -13,6 +13,7 @@ from persistence.workers.executions import (
 from persistence.workers.vocabulary import CHILD_SEPARATOR
 
 from ..authority._runtime import _epoch, _execution_rows
+from ..conversation._store.turn_clock import sync_turn_clock
 
 
 DETACHED_RECORD_PREFIX = 'gateway.detached_worker.v1.'
@@ -206,6 +207,7 @@ def _move_execution(conn, admission_id, epoch, old_epoch, status) -> bool:
     moved = sum(conn.execute(
         "UPDATE session_admissions SET status='started',owner_epoch=? WHERE admission_id=? AND status=? AND owner_epoch=?",
         (epoch, member['admission_id'], status, old_epoch)).rowcount for member in members)
+    sync_turn_clock(conn, head['target_session_id'])  # a held turn found alive runs again, on its first clock
     return moved == len(members)
 
 

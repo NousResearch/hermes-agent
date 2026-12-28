@@ -9,6 +9,7 @@ subcommand dispatch.
 
 import json
 import os
+import sys
 import tempfile
 import shutil
 
@@ -74,6 +75,29 @@ def test_memory_gate_off_allows_write(hermes_home):
     assert r["success"] is True
     assert r["entry_count"] == 1
     assert wa.pending_count("memory") == 0
+
+@pytest.mark.parametrize("write", [
+    {"action": "add", "content": "should not be written"},
+    {"operations": [{"action": "add", "content": "should not be written"}]},
+], ids=["single", "batch"])
+def test_memory_write_is_refused_when_the_gate_module_cannot_load(hermes_home, monkeypatch, caplog, write):
+    import approval
+    from hermes_cli.observability import shared_metrics_loop
+    from tools.memory_tool import load_on_disk_store, memory_tool
+
+    store = load_on_disk_store()
+    # Both the package attribute and the sys.modules entry would satisfy the import.
+    monkeypatch.delattr(approval, "write_approval")
+    monkeypatch.setitem(sys.modules, "approval.write_approval", None)
+    recorded = []
+    monkeypatch.setattr(shared_metrics_loop, "record_builtin_memory_call", lambda *a, **kw: recorded.append(kw))
+    result = json.loads(memory_tool(target="user", store=store, **write))
+
+    assert recorded == [{"outcome": "rejected", "failure_class": "gate_refused"}]
+    assert "approval.write_approval could not be loaded" in caplog.text
+    assert result["success"] is False and "Nothing was saved" in result["error"]
+    assert load_on_disk_store().user_entries == []
+
 
 def test_cli_memory_approve_without_live_agent_uses_fresh_store(hermes_home, capsys):
     """#46783: ``/memory approve`` from a context with no live agent (e.g. the

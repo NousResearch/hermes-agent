@@ -250,8 +250,13 @@ def test_encrypted_cache_falls_back_on_network_error(monkeypatch, tmp_path):
     fake_binary = tmp_path / "bws"
     fake_binary.write_text("")
     calls = {"n": 0}
+    real_run = subprocess.run
 
     def fake_run(*a, **kw):
+        argv = a[0] if a else kw.get("args")
+        if not (isinstance(argv, (list, tuple)) and argv and str(argv[0]) == str(fake_binary)):
+            # The patch is process-wide: another thread's subprocess call is not a bws fetch.
+            return real_run(*a, **kw)
         calls["n"] += 1
         if calls["n"] == 1:
             return mock.Mock(

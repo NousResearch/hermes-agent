@@ -683,11 +683,21 @@ async def gateway_ws(ws: WebSocket) -> None:
     await _gateway_ws_in_process(ws)
 
 
+def _socket_handler(owned: bool):
+    """``tui_gateway.ws.handle_ws``; with *owned* (a gateway answers this socket) also what its first request imports."""
+    if owned:
+        from gateway.session_controls import preload_handler_modules
+        preload_handler_modules()
+    from tui_gateway.ws import handle_ws
+    return handle_ws
+
+
 async def _gateway_ws_in_process(ws: WebSocket) -> None:
     """Main's path: the in-process dispatcher (or this process's composed authority) answers the socket."""
     from hermes_cli.mcp_startup import start_deferred_mcp_discovery_now
-    from tui_gateway.ws import handle_ws
 
+    # Off-loop: the first window after a start imports it all, 150-250 ms in which no other chat would move.
+    handle_ws = await asyncio.to_thread(_socket_handler, getattr(ws.app.state, "session_authority", None) is not None)
     # First chat client of a standalone dashboard: fire the discovery armed at boot (no-op
     # otherwise). Off-loop: the first act is a config read + the ~350 ms `mcp` SDK import.
     await asyncio.to_thread(start_deferred_mcp_discovery_now)

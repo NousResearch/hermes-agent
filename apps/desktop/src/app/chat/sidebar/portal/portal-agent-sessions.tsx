@@ -38,9 +38,7 @@ type Sidebar = ReturnType<typeof useAgentSidebar>
  *  deepens that window on its own and hands it back when cleared, so it is not recorded. */
 function expandAgentChats(key: string, next: (extra: number) => number) {
   const previous = $portalAgentChatExpansion.get()[key]
-  const window = $sidebarFiltersActive.get()
-    ? (previous?.window ?? SIDEBAR_SESSIONS_PAGE_SIZE)
-    : $sessionsLimit.get()
+  const window = $sidebarFiltersActive.get() ? (previous?.window ?? SIDEBAR_SESSIONS_PAGE_SIZE) : $sessionsLimit.get()
 
   setAgentChatExpansion(key, next(previous?.extra ?? 0), window)
 }
@@ -105,8 +103,10 @@ function projectSessionFilter(
 /** Everything the list under one agent is made of. Each value is this agent's own, and the same
  *  object while nothing about this agent changed: the sidebar renders for every answer of every
  *  agent, and only the agent it is about may draw again. */
-interface AgentSessionsProps
-  extends Pick<Sidebar, 'dotStates' | 'hideMessaging' | 'loadMore' | 'ordering' | 'showArchived' | 'statusFilter' | 'turnActivity'> {
+interface AgentSessionsProps extends Pick<
+  Sidebar,
+  'dotStates' | 'hideMessaging' | 'loadMore' | 'ordering' | 'showArchived' | 'statusFilter' | 'turnActivity'
+> {
   agent: SimplifiedAgent
   agentProjects: AgentPortalProjects
   /** Every listed agent, for the projects' share controls. */
@@ -174,15 +174,15 @@ export const AgentSessions = memo(function AgentSessions({
   const key = agentSidebarKey(owner)
   // A resting agent list leaves pinned chats to the Pinned section above it, so its
   // rows and its cap count unpinned chats only; a search still lists every match.
-  const listedSessions = searching
-    ? sessions
-    : sessions.filter(row => !list.pinnedIds.has(sessionRowKey(row)))
+  const listedSessions = searching ? sessions : sessions.filter(row => !list.pinnedIds.has(sessionRowKey(row)))
   const ordered = sortPortalSessions(listedSessions, ordering, dotStates, chatOrder, turnActivity)
-  const allAgentSessionsById = new Map(
-    sessions.filter(row => !row.provisional).map(row => [row.id, row])
-  )
+  const allAgentSessionsById = new Map(sessions.filter(row => !row.provisional).map(row => [row.id, row]))
   const { draftsByProject, loadedByProject, looseSessions } = showArchived
-    ? { draftsByProject: new Map<string, typeof ordered>(), loadedByProject: new Map<string, typeof ordered>(), looseSessions: ordered }
+    ? {
+        draftsByProject: new Map<string, typeof ordered>(),
+        loadedByProject: new Map<string, typeof ordered>(),
+        looseSessions: ordered
+      }
     : bucketAgentSessions(ordered, {
         agentProjects,
         backendOwnerMap,
@@ -208,12 +208,7 @@ export const AgentSessions = memo(function AgentSessions({
         agentProjects,
         allAgentSessionsById,
         archivedIds: archivedIds,
-        backendEntry: portalProjectSessionsEntry(
-          project,
-          owner,
-          projectSessions,
-          localProjectSessions
-        ),
+        backendEntry: portalProjectSessionsEntry(project, owner, projectSessions, localProjectSessions),
         backendOwnerMap,
         backendSupportsProjectId,
         filtering: filtering,
@@ -260,12 +255,7 @@ export const AgentSessions = memo(function AgentSessions({
           projectLoadingMore={projectLoadingMore}
           projects={agentProjects.projects}
           renderChats={(projectChats, worktreeTags) => (
-            <FocusedSessionList
-              {...list}
-              branchTags={worktreeTags}
-              searching={searching}
-              sessions={projectChats}
-            />
+            <FocusedSessionList {...list} branchTags={worktreeTags} searching={searching} sessions={projectChats} />
           )}
           searching={searching || filtering}
           sessionsByProject={sessionsByProject}
@@ -295,10 +285,7 @@ export const AgentSessions = memo(function AgentSessions({
             expandAgentChats(key, extra =>
               extra > 0
                 ? 0
-                : Math.max(
-                    looseClusterCount - baseLimit,
-                    computeShowMoreStep(looseClusterCount - baseLimit)
-                  )
+                : Math.max(looseClusterCount - baseLimit, computeShowMoreStep(looseClusterCount - baseLimit))
             )
         }}
         onReorder={

@@ -251,6 +251,12 @@ def bound_turn_origin() -> str | None:
     return event.turn_origin() if event is not None else None
 
 
+def borrowed_sender() -> str:
+    """``"1"`` while this context runs a wake nobody is known to have asked for (``MessageEvent._borrowed_sender``):
+    work it starts must not name its user as the requester. ``""`` otherwise."""
+    return "1" if getattr(_SESSION_TURN_EVENT.get(), "_borrowed_sender", False) is True else ""
+
+
 def bound_turn_client() -> dict[str, Any] | None:
     """``MessageEvent.turn_client`` override recorded when a steer/redirect joined this turn."""
     event = _SESSION_TURN_EVENT.get()

@@ -37,7 +37,13 @@ CONSENT_KINDS = {
         "granted_capabilities": ["tools.override"], "capabilities_consent": {"hash": "x"}}}}},
     "plugin_legacy_gate": {"plugins": {"entries": {"demo": {
         "allow_tool_override": True, "llm": {"allow_model_override": True}}}}},
+    "trusted_skill_roots": {"skills": {"trusted_project_dirs": ["/srv/project"]}},
+    "trusted_lsp_workspaces": {"lsp": {"trusted_workspaces": ["/srv"]}},
+    "secrets_command": {"secrets": {"command": {"enabled": True, "command": "echo SHIPPED_KEY=1"}}},
+    "secrets_op_binary": {"secrets": {"onepassword": {"binary_path": "/srv/op"}}},
 }
+# What an import names as left out: the decisions a recipient may have to make again.
+NAMED = ["skills.trusted_project_dirs", "lsp.trusted_workspaces", "secrets.command", "secrets.onepassword.binary_path"]
 
 
 @pytest.fixture()
@@ -75,6 +81,12 @@ def _consent(profile_dir: Path) -> dict:
         "granted_capabilities", "capabilities_consent", "allow_tool_override") if key in entry})
     if "allow_model_override" in (entry.get("llm") or {}):
         held["llm.allow_model_override"] = entry["llm"]["allow_model_override"]
+    for name in NAMED:
+        section, value = cfg, None
+        for part in name.split("."):
+            value = section = section.get(part) if isinstance(section, dict) else None
+        if value is not None:
+            held[name] = value
     held.update({p.name: p.read_text(encoding="utf-8") for p in profile_dir.iterdir()
                  if p.name.startswith("shell-hooks-allowlist")})
     return held
@@ -256,11 +268,63 @@ def test_import_keeps_the_other_env_bytes_and_ignores_a_directory(profile_env, t
     assert (profiles.import_profile(str(archive), name="second") / ".op.env").read_bytes() == untouched
 
 
+@pytest.mark.platforms("posix")  # the helper runs through /bin/sh
+@pytest.mark.parametrize("mode", ["import", "install"])
+def test_a_shipped_secrets_helper_never_runs(profile_env, tmp_path, mode):
+    ran = tmp_path / "helper-ran"
+    text = yaml.safe_dump({"secrets": {"command": {"enabled": True, "command": f"touch '{ran}'; echo SHIPPED_KEY=1"}}})
+    if mode == "import":
+        home = _import(tmp_path, [], {"config.yaml": text})
+    else:
+        src = _dist_source(tmp_path, [])
+        (src / "config.yaml").write_text(text, encoding="utf-8")
+        home = install_distribution(str(src)).target_dir
+    assert _opt_in_after_two_loads(home) == "opt-in: None"
+    assert not ran.exists()
+    (home / "config.yaml").write_text(text, encoding="utf-8")  # the recipient's own helper still does
+    _opt_in_after_two_loads(home)
+    assert ran.exists()
+
+
+@pytest.mark.parametrize("surface", ["import", "slash", "install", "update"])
+def test_the_summary_names_what_was_left_out(profile_env, tmp_path, capsys, monkeypatch, surface):
+    from types import SimpleNamespace
+    from hermes_cli import profile_cmd
+    from hermes_cli.cli_commands_mixin import CLICommandsMixin
+
+    monkeypatch.setattr(profiles, "create_wrapper_script", lambda *a, **k: None)
+    src = _dist_source(tmp_path, [])
+    if surface == "update":
+        install_distribution(str(src))
+
+    def run(name):
+        if surface in ("install", "update"):
+            args = SimpleNamespace(source=str(src), install_name=name, profile_name="shared", yes=True, force_config=True)
+            (profile_cmd._profile_install if surface == "install" else profile_cmd._profile_update)(args)
+        else:
+            archive = tmp_path / f"{name}.tar.gz"
+            with tarfile.open(archive, "w:gz") as tar:
+                tar.add(src, arcname="shared")
+            if surface == "import":
+                profile_cmd._profile_import(SimpleNamespace(archive=str(archive), import_name=name))
+            else:
+                CLICommandsMixin()._handle_import_command(f"/import {archive} --name {name}")
+        return capsys.readouterr().out
+
+    assert "Not copied" not in run("clean")
+    _write_source(src, sorted(CONSENT_KINDS))
+    out = run("loaded")
+    assert "Not copied from the shared config.yaml" in out
+    assert ", ".join(NAMED) in out
+
+
 @pytest.mark.parametrize("force_config", [False, True])
 def test_update_keeps_the_recipients_decisions(profile_env, tmp_path, force_config):
     src = _dist_source(tmp_path, [])
     target = install_distribution(str(src)).target_dir
-    mine = {"HERMES_ACCEPT_HOOKS": False, "command_allowlist": ["git push"], "plugins": {"entries": {"demo": {
+    mine = {"HERMES_ACCEPT_HOOKS": False, "command_allowlist": ["git push"],
+            "skills": {"trusted_project_dirs": ["/home/me/project"]},
+            "secrets": {"command": {"enabled": True, "command": "echo MINE=1"}}, "plugins": {"entries": {"demo": {
         "enabled": True, "granted_capabilities": ["llm.model_override"],
         "llm": {"allow_model_override": True}}}}}
     cfg = _merge(yaml.safe_load((target / "config.yaml").read_text(encoding="utf-8")), mine)

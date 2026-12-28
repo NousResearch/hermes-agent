@@ -106,8 +106,9 @@ def test_an_import_racing_a_publish_of_its_name_refuses_and_leaves_the_winner_al
     real = profiles_initialization.prepare_imported_tree
 
     def publish_meanwhile(staged):
-        real(staged)
+        left_out = real(staged)
         _publish_winner("racer")
+        return left_out
 
     monkeypatch.setattr(profiles_initialization, "prepare_imported_tree", publish_meanwhile)
     with pytest.raises(FileExistsError, match="already exists"):
@@ -129,8 +130,9 @@ def test_a_losing_import_removes_the_read_only_files_it_extracted(profile_env, m
     real = profiles_initialization.prepare_imported_tree
 
     def publish_meanwhile(staged):
-        real(staged)
+        left_out = real(staged)
         _publish_winner("racer")
+        return left_out
 
     monkeypatch.setattr(profiles_initialization, "prepare_imported_tree", publish_meanwhile)
     with pytest.raises(FileExistsError, match="already exists"):
@@ -167,7 +169,7 @@ def test_an_import_stages_privately_until_its_files_are_tightened(profile_env, m
     def record(staged):
         modes.append(staged.parent.stat().st_mode & 0o777)
         assert staged.parent.parent == profiles.get_profile_dir("private").parent  # beside the target: one rename
-        real(staged)
+        return real(staged)
 
     monkeypatch.setattr(profiles_initialization, "prepare_imported_tree", record)
     import os

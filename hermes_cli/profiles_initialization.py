@@ -83,6 +83,15 @@ def discard_unpublished_vault_key(ref: Optional[dict]) -> None:
 _MISSING = object()
 
 
+#: Settings that decide whose code runs without asking: directories trusted to bring skills or language-server
+#: code, and the programs a secret source starts while the profile's environment loads. A shared config.yaml
+#: loses them like an approval, but its user may miss them, so an import names the ones it left out.
+_TRUST_SETTINGS: tuple[tuple[str, ...], ...] = (
+    ("skills", "trusted_project_dirs"), ("lsp", "trusted_workspaces"),
+    ("secrets", "command"), ("secrets", "onepassword", "binary_path"),
+)
+
+
 def is_consent_store(name: str) -> bool:
     """A profile-root entry holding shell-hook approvals: the allowlist, its ``.lock`` or a copy."""
     from agent.shell_hooks import ALLOWLIST_FILENAME
@@ -91,12 +100,13 @@ def is_consent_store(name: str) -> bool:
 
 def _consent_paths(cfg: dict) -> set[tuple]:
     """Config paths in *cfg* that record a trust decision: hook auto-accept, saved command approvals,
-    and every plugin entry's capability grants (consent record and the legacy ``allow_*`` gates)."""
+    :data:`_TRUST_SETTINGS`, and every plugin entry's capability grants (consent record and the legacy
+    ``allow_*`` gates)."""
     from hermes_cli.plugin_capabilities import CAPABILITY_REGISTRY, CONSENT_KEY, GRANTED_KEY
     grants = [(GRANTED_KEY,), (CONSENT_KEY,), *(s.legacy_path for s in CAPABILITY_REGISTRY.values() if s.legacy_path)]
     entries = _lookup(cfg, ("plugins", "entries"))
     plugin_ids = list(entries) if isinstance(entries, dict) else []
-    return {("hooks_auto_accept",), ("HERMES_ACCEPT_HOOKS",), ("command_allowlist",),
+    return {("hooks_auto_accept",), ("HERMES_ACCEPT_HOOKS",), ("command_allowlist",), *_TRUST_SETTINGS,
             *(("plugins", "entries", pid, *grant) for pid in plugin_ids for grant in grants)}
 
 
@@ -106,6 +116,12 @@ def _lookup(cfg: Any, path: tuple) -> Any:
             return _MISSING
         cfg = cfg[part]
     return cfg
+
+
+def _held(cfg: dict, path: tuple) -> bool:
+    """*path* is set in *cfg* to something that trusts or runs anything (not ``false``, ``""`` or ``[]``)."""
+    value = _lookup(cfg, path)
+    return value is not _MISSING and bool(value)
 
 
 def _put(cfg: dict, path: tuple, value: Any) -> None:
@@ -141,12 +157,11 @@ def _is_redacted_export(path: Path) -> bool:
     if not isinstance(cfg, dict):
         return False
     # This exception copies the original bytes, so it cannot reset saved decisions.
-    for key in _consent_paths(cfg):
-        value = _lookup(cfg, key)
-        if value is not _MISSING and value:
-            raise InvalidConsentConfig(
-                path, "redacted config.yaml contains saved approvals; remove them before sharing"
-            )
+    held = [".".join(map(str, key)) for key in _consent_paths(cfg) if _held(cfg, key)]
+    if held:
+        raise InvalidConsentConfig(
+            path, f"redacted config.yaml contains saved approvals ({', '.join(sorted(held))}); remove them before sharing"
+        )
     return True
 
 
@@ -178,16 +193,19 @@ def _split_plugin_aliases(cfg: dict) -> None:
                 entries[key] = deepcopy(entry)
 
 
-def reset_shared_consent(config_path: Path, recipient: Optional[dict] = None) -> None:
+def reset_shared_consent(config_path: Path, recipient: Optional[dict] = None) -> list[str]:
     """Give a freshly written shared ``config.yaml`` the recipient's trust decisions, never the
     sender's. A shared profile ships hook and plugin definitions, not permission to use them.
     *recipient* is the profile's config before the write (None for a new profile).
+    Returns the names of the sender's :data:`_TRUST_SETTINGS` that were left out.
     Raises ValueError when the file cannot be rewritten."""
     from hermes_cli.config import atomic_config_replace
     cfg = read_consent_config(config_path, allow_redacted=recipient is None)
     if cfg is None:
-        return
+        return []
     recipient = recipient or {}
+    left_out = [".".join(path) for path in _TRUST_SETTINGS
+                if _held(cfg, path) and _lookup(cfg, path) != _lookup(recipient, path)]
     paths = _consent_paths(cfg) | _consent_paths(recipient)
     if any(_lookup(cfg, path) != _lookup(recipient, path) for path in paths):
         try:
@@ -203,25 +221,26 @@ def reset_shared_consent(config_path: Path, recipient: Optional[dict] = None) ->
             raise
         except (OSError, RuntimeError, ValueError) as exc:  # e.g. YAML merge keys the writer cannot keep
             raise ValueError(f"Could not reset approvals in the shared {config_path.name}: {exc}") from exc
+    return left_out
 
 
-def _reset_archive_config(config: Path) -> None:
+def _reset_archive_config(config: Path) -> list[str]:
     from hermes_cli.config_backend import supports_file_tooling
 
     if supports_file_tooling():
-        reset_shared_consent(config)
-        return
+        return reset_shared_consent(config)
     # An explicit filename uses the local writer even with Remote Config. Keep
     # the file in its own directory so relative links still resolve as before.
     try:
         config.lstat()
     except FileNotFoundError:
-        return
+        return []
     fd, local = tempfile.mkstemp(dir=config.parent, prefix=".archive-config-")
     os.close(fd)
     os.replace(config, local)
-    reset_shared_consent(Path(local))
+    left_out = reset_shared_consent(Path(local))
     os.replace(local, config)
+    return left_out
 
 
 def drop_archived_sign_ins(staged: Path) -> None:
@@ -239,8 +258,9 @@ def drop_archived_sign_ins(staged: Path) -> None:
                 child.unlink()
 
 
-def prepare_imported_tree(staged: Path) -> None:
-    """Make an extracted ``hermes profile import`` tree safe to publish; runs on the staging tree."""
+def prepare_imported_tree(staged: Path) -> list[str]:
+    """Make an extracted ``hermes profile import`` tree safe to publish; runs on the staging tree.
+    Returns the settings left out of its config.yaml (:func:`reset_shared_consent`)."""
     from hermes_cli.config_backend import drop_other_access
     from hermes_cli.home_data_layout import HOME_ENV_FILES, PM_RUNTIME_ROOT_DIRS, is_proxy_token_path
     # Remove foreign runtime state before publishing, including file-shaped roots, and a proxy token
@@ -254,7 +274,7 @@ def prepare_imported_tree(staged: Path) -> None:
                 shutil.rmtree(child)
             else:
                 child.unlink()
-    _reset_archive_config(staged / "config.yaml")
+    left_out = _reset_archive_config(staged / "config.yaml")
     # Extraction applied each archive member's mode: drop world access on config.yaml and make
     # .env owner-only, as a clone and `hermes import` do (#59726).
     drop_other_access(staged / "config.yaml")
@@ -270,6 +290,7 @@ def prepare_imported_tree(staged: Path) -> None:
         if env.is_file():
             os.chmod(env, 0o600)
             _drop_env_hook_opt_in(env)
+    return left_out
 
 
 _ENV_CLEAN_PASSES = 16  # a real file settles in two or three

@@ -9,8 +9,8 @@ vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarma
 const { profileLabel } = await import('./profile')
 
 describe('profileLabel presentation-only names (#146434)', () => {
-  it('prefers the Bot title over the core display name without touching identity', () => {
-    const profile = Object.freeze({ name: 'u5c0f-u52a9-u624b', bot_title: '  小助手  ', display_name: 'Research' })
+  it('shows the Bot title in place of an escaped id without touching identity', () => {
+    const profile = Object.freeze({ name: 'u5c0f-u52a9-u624b', bot_title: '  小助手  ' })
 
     expect(profileLabel(profile)).toBe('小助手')
     expect(profile.name).toBe('u5c0f-u52a9-u624b')

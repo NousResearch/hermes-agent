@@ -258,6 +258,23 @@ function forwardableOptions(options: SlashCommandOptions | undefined): SubmitTex
   return rest
 }
 
+/**
+ * Prove a late owner before a slash retry reads its journal entry, or a skill
+ * kickoff journals it, under that owner. A retry that cannot prove its owner
+ * refuses rather than re-running the command in the ambient scope; every other
+ * command keeps its own refusal path (an exec path refuses through its routed
+ * gateway and `/new` explains itself).
+ */
+async function settleLateSlashOwner(resolve: () => Promise<void>, retrying: boolean): Promise<void> {
+  try {
+    await resolve()
+  } catch (err) {
+    if (retrying) {
+      throw err
+    }
+  }
+}
+
 type PreparedSlashMessage = Awaited<ReturnType<ReturnType<typeof createSlashMessage>>>
 
 /** A side RPC's (prompt.btw / prompt.background) params from its prepared message. */
@@ -419,6 +436,13 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       }
 
       const retryOptions: SubmitTextOptions = { ...forwardableOptions(options), retryText: rawCommand }
+
+      // The retry journal entry and the skill kickoff both key on this
+      // destination, so a late owner must land before either is read or built.
+      await settleLateSlashOwner(
+        () => resolveLateOwner('slash.exec', initialRuntimeId),
+        Boolean(options?.submission_id)
+      )
 
       try {
         // An explicit retry of this exact invocation reuses its retained expansion; the same
@@ -945,8 +969,15 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         new: async ({ arg, sessionHint }) => {
           // `/new` typed in a chat starts the next chat with that chat's agent,
           // like the sidebar's New chat on a viewed chat; only an ownerless
-          // composer (a blank draft) falls back to the generic default.
-          await resolveLateOwner('slash.exec', sessionHint ?? initialRuntimeId)
+          // composer (a blank draft) falls back to the generic default. Explain
+          // a refusal instead of silently opening the draft on the default
+          // machine; the rejection still lets the composer recover.
+          try {
+            await resolveLateOwner('slash.exec', sessionHint ?? initialRuntimeId)
+          } catch (err) {
+            notifyError(err, copy.sessionUnavailable)
+            throw err
+          }
           const owner = destination.owner
 
           if (isSessionOwnerRoute(owner) || (typeof owner === 'string' && owner)) {

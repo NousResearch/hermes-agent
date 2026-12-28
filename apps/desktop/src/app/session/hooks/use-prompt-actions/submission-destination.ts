@@ -147,8 +147,11 @@ export function captureSubmissionDestination(
   const connectionAuthority = connectionAuthorityKey()
   const profile = $activeGatewayProfile.get()
 
+  const authorityChanged = () =>
+    connectionAuthority !== connectionAuthorityKey() || profile !== $activeGatewayProfile.get()
+
   const guardedRequest: GatewayRequest = (method, params, timeoutMs) => {
-    if (connectionAuthority !== connectionAuthorityKey() || profile !== $activeGatewayProfile.get()) {
+    if (authorityChanged()) {
       return Promise.reject(new Error('Submission destination changed; retry from the original session'))
     }
 
@@ -163,6 +166,13 @@ export function captureSubmissionDestination(
 
     if (refusal) {
       throw refusal
+    }
+
+    // A profile alone cannot authorize rebinding to the window after a lookup:
+    // if the authority or profile drifted while it was in flight, a side
+    // channel (image upload, host read) would follow the NEW machine. Refuse.
+    if (typeof resolved === 'string' && authorityChanged()) {
+      throw new Error('Submission destination changed; retry from the original session')
     }
 
     return resolved

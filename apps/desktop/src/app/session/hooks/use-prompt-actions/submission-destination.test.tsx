@@ -6,6 +6,7 @@ import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $connectionWires, recordConnectionWire } from '@/store/connection-wire'
 import type * as Gateway from '@/store/gateway'
+import { $notifications } from '@/store/notifications'
 import { $activeGatewayProfile, $profiles } from '@/store/profile'
 import { $connection, $sessions, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 import { deleteRuntimeSessionOwner, recordRuntimeSessionEventScope } from '@/store/session-runtime-owners'
@@ -15,7 +16,7 @@ import { clearAllButStoredJournal, storedJournal } from './prepared-submissions-
 import { useSlashCommand } from './slash'
 import { captureSubmissionDestination } from './submission-destination'
 import { useSubmitPrompt } from './submit'
-import type { GatewayRequest } from './utils'
+import type { GatewayRequest, SubmitTextOptions } from './utils'
 
 const wire = vi.hoisted(() => ({ request: vi.fn(), release: vi.fn(), resolveOwner: vi.fn() }))
 vi.mock('@/store/gateway', async original => ({
@@ -1011,6 +1012,26 @@ describe('an SSH-owned chat never falls back to the local host', () => {
     expect(wire.resolveOwner).toHaveBeenCalledWith('stored-a')
   })
 
+  it('refuses staging if the machine changes while only a profile is being resolved', async () => {
+    const { deps, requestGateway } = setup()
+    Object.assign(window, { hermesDesktop: { connections: { list: vi.fn() } } })
+    wire.resolveOwner.mockImplementationOnce(async () => {
+      $connection.set({ connectionId: 'homelab', mode: 'remote', profile: 'default' } as never)
+
+      return 'default'
+    })
+    const { result } = renderHook(() => useSubmitPrompt(deps))
+
+    await act(async () => {
+      await result.current('look', {
+        attachments: [{ id: 'image', kind: 'image', label: 'a.png', path: '/native/a.png' }]
+      })
+    })
+
+    expect(deps.syncAttachmentsForSubmit).not.toHaveBeenCalled()
+    expect(requestGateway).not.toHaveBeenCalled()
+  })
+
   it('stays fail-closed when a retained submission carries an undefined owner', async () => {
     const ambientRequest = vi.fn(async () => ({ ok: true })) as GatewayRequest
     Object.assign(window, { hermesDesktop: { connections: { list: vi.fn() } } })
@@ -1029,5 +1050,108 @@ describe('an SSH-owned chat never falls back to the local host', () => {
     )
     expect(wire.resolveOwner).toHaveBeenCalledWith('stored-a')
     expect(ambientRequest).not.toHaveBeenCalled()
+  })
+
+  it('journals a runtime-event-only SSH skill kickoff and retries it without re-running the command', async () => {
+    const { deps } = setup()
+    Object.assign(window, { hermesDesktop: { connections: { list: vi.fn() } } })
+    $sessionStates.set({ 'runtime-a': { ...createClientSessionState(), storedSessionId: 'stored-a' } })
+    recordRuntimeSessionEventScope({ connectionId: 'ssh-homelab', profile: 'work', session_id: 'runtime-a' })
+
+    let promptFails = true
+    wire.request.mockImplementation(async (_connection, _profile, method, params) => {
+      if (method === 'slash.exec') {
+        return { type: 'skill', name: 'private-skill', message: 'expanded private skill' }
+      }
+
+      if (method === 'prompt.submit' && promptFails) {
+        throw new Error('connection closed')
+      }
+
+      return { admission_id: params?.submission_id, status: 'started' }
+    })
+
+    try {
+      const submit = renderHook(() => useSubmitPrompt(deps))
+      const slash = renderHook(() =>
+        useSlashCommand({
+          ...deps,
+          appendSessionTextMessage: vi.fn(),
+          branchCurrentSession: async () => true,
+          handleSkinCommand: () => '',
+          handoffSession: async () => ({ ok: true }),
+          openMemoryGraph: vi.fn(),
+          openPickedSession: vi.fn(),
+          refreshSessions: async () => undefined,
+          startFreshSessionDraft: vi.fn(),
+          submitPromptText: (text: string, options?: SubmitTextOptions) => submit.result.current(text, options)
+        })
+      )
+
+      await act(async () => {
+        expect(await slash.result.current('/private-skill')).toBe(false)
+      })
+
+      const journal = storedJournal()
+      const [key] = Object.keys(journal)
+      const entry = Object.values(journal)[0]
+
+      // The kickoff journals the owner the runtime event proved, not local/default.
+      expect(JSON.parse(key)[0]).toBe(JSON.stringify(['ssh-homelab', 'work']))
+      expect(entry.owner).toMatchObject({ connectionId: 'ssh-homelab', profile: 'work' })
+
+      promptFails = false
+      await act(async () => {
+        expect(await slash.result.current('/private-skill', { submission_id: entry.id })).toBe(true)
+      })
+
+      // The retry reused the retained expansion: one exec, both prompts on the SSH route,
+      // and nothing left behind in the journal.
+      expect(wire.request.mock.calls.filter(([, , method]) => method === 'slash.exec')).toHaveLength(1)
+      expect(
+        wire.request.mock.calls
+          .filter(([, , method]) => method === 'prompt.submit')
+          .map(call => call.slice(0, 2))
+      ).toEqual([
+        ['ssh-homelab', 'work'],
+        ['ssh-homelab', 'work']
+      ])
+      expect(storedJournal()).toEqual({})
+    } finally {
+      deleteRuntimeSessionOwner('runtime-a')
+    }
+  })
+
+  it('explains a /new refusal when no profile owns the current chat', async () => {
+    const { deps } = setup()
+    $notifications.set([])
+    Object.assign(window, { hermesDesktop: { connections: { list: vi.fn() } } })
+    $profiles.set([{ name: 'default' }, { name: 'work' }] as never)
+    wire.resolveOwner.mockResolvedValue(undefined)
+    const startFreshSessionDraft = vi.fn()
+
+    const { result } = renderHook(() =>
+      useSlashCommand({
+        ...deps,
+        appendSessionTextMessage: vi.fn(),
+        branchCurrentSession: async () => true,
+        handleSkinCommand: () => '',
+        handoffSession: async () => ({ ok: true }),
+        openMemoryGraph: vi.fn(),
+        openPickedSession: vi.fn(),
+        refreshSessions: async () => undefined,
+        startFreshSessionDraft,
+        submitPromptText: vi.fn(async () => true)
+      })
+    )
+
+    await act(async () => {
+      await expect(result.current('/new')).rejects.toThrow(/owner|unresolved|route/i)
+    })
+
+    expect(startFreshSessionDraft).not.toHaveBeenCalled()
+    expect($notifications.get()).toEqual([
+      expect.objectContaining({ kind: 'error', message: en.desktop.sessionUnavailable })
+    ])
   })
 })

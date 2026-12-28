@@ -242,7 +242,11 @@ def _description_preview(content: str) -> str:
 
 def _skill_create_base() -> Path:
     """Root for new skills: ``skills.create_dir`` when set, else the local skills dir."""
-    return get_skill_create_dir() or _skills_dir()
+    try:
+        return get_skill_create_dir() or _skills_dir()
+    except Exception:
+        logger.debug("skills.create_dir lookup failed", exc_info=True)
+        return _skills_dir()
 
 
 def _resolve_skill_dir(name: str, category: str | None = None) -> Path:

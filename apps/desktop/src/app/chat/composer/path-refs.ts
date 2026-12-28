@@ -13,7 +13,7 @@ import type { KeyboardEvent } from 'react'
 
 import { quoteRefValue, REF_RE, refChipElement, replaceBeforeCaret } from './rich-editor'
 import { textBeforeCaret } from './text-utils'
-import { ascendingContains } from './url-refs'
+import { ascendingContains, markdownCodeRanges } from './url-refs'
 
 // A `/` is required, exactly like URL_RE requires an explicit scheme: `@teknium1`
 // and `@diff` are a handle and a simple ref, not paths, and guessing wrong turns
@@ -32,8 +32,8 @@ export function barePathRef(path: string) {
 }
 
 /** Rewrite bare `@path` tokens as typed `@file:`/`@folder:` directives, leaving
- *  anything already inside a directive alone. Returns `text` unchanged when
- *  there are none. */
+ *  anything already inside a directive or a Markdown code span/block alone.
+ *  Returns `text` unchanged when there are none. */
 export function pathifyRefs(text: string) {
   if (!text.includes('@')) {
     return text
@@ -41,13 +41,14 @@ export function pathifyRefs(text: string) {
 
   REF_RE.lastIndex = 0
 
-  const inDirective = ascendingContains(
-    Array.from(text.matchAll(REF_RE)).map(match => {
+  const inProtected = ascendingContains([
+    ...Array.from(text.matchAll(REF_RE)).map(match => {
       const start = match.index ?? 0
 
       return { end: start + match[0].length, start }
-    })
-  )
+    }),
+    ...markdownCodeRanges(text)
+  ])
 
   let out = ''
   let cursor = 0
@@ -56,7 +57,7 @@ export function pathifyRefs(text: string) {
     const start = match.index ?? 0
     const ref = barePathRef(match[1] || '')
 
-    if (!ref || inDirective(start)) {
+    if (!ref || inProtected(start)) {
       continue
     }
 
@@ -90,6 +91,11 @@ export function chipTypedPathOnSpace(event: KeyboardEvent<HTMLDivElement>, befor
   const ref = match?.[1] ? barePathRef(match[1]) : null
 
   if (!token || !ref) {
+    return false
+  }
+
+  // A path typed inside a code block or span is verbatim payload, not prose.
+  if (ascendingContains(markdownCodeRanges(before))(before.length - token.length)) {
     return false
   }
 

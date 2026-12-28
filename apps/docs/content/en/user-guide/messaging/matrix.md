@@ -406,7 +406,7 @@ With E2EE set to `optional` or `required` (`MATRIX_E2EE_MODE`, or the agent's `p
 
 Any other value selects no backend, so `MATRIX_E2EE_MODE=required` refuses to connect.
 
-:::info Upgrading an existing E2EE bot from libolm
+:::info[Upgrading an existing E2EE bot from libolm]
 The first start on vodozemac migrates `crypto.db` in place: the Olm account (same identity keys and device), Olm sessions and every inbound Megolm session are kept, so existing rooms keep decrypting. Outbound Megolm sessions written by libolm cannot be imported and are rotated: the bot simply shares a fresh room key on its next encrypted message. Before migrating, Hermes copies the store to `crypto.db.libolm-backup-<timestamp>` (mode `0600`; it holds the bot's private keys). If that copy cannot be written, E2EE setup stops and the store is left untouched.
 
 The migration is one-way. To go back to libolm on Linux, stop the gateway, install `matrix-libolm`, set `MATRIX_E2EE_BACKEND=libolm`, and [generate a new access token](#upgrading-from-a-previous-version-with-e2ee). The new token gives the bot a new device, so contacts can reach it again; it cannot read messages from before the switch. Do not just restore the backup under the old token: the homeserver still hands out one-time keys the bot created after the backup, and messages from contacts who get one are lost. Keep the backup only as a last resort, and delete it once the bot works.

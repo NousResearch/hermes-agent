@@ -256,7 +256,7 @@ hermes pm install --extra matrix-e2ee
 
 `MATRIX_E2EE_BACKEND` 用于选择 Olm/Megolm 实现：`auto`（默认，使用 vodozemac；仅当缺少 vodozemac 时才回退到旧的 python-olm/libolm）、`vodozemac`（绝不回退）或 `libolm`（已弃用的后备方案，仅限 Linux，使用 `hermes pm install --extra matrix-libolm` 安装）。
 
-:::info 从 libolm 升级现有的 E2EE 机器人
+:::info[从 libolm 升级现有的 E2EE 机器人]
 首次以 vodozemac 启动时，会就地迁移 `crypto.db`：身份密钥、设备和所有历史消息的解密密钥都会保留。迁移前，Hermes 会把存储复制为 `crypto.db.libolm-backup-<时间戳>`（权限 `0600`，其中包含机器人的私钥）。如果无法写入该副本，E2EE 设置会停止，存储保持不变。
 
 迁移是单向的。要在 Linux 上回到 libolm，请停止网关，安装 `matrix-libolm`，设置 `MATRIX_E2EE_BACKEND=libolm`，并生成新的访问令牌。新令牌会为机器人分配新设备，联系人可以重新与它通信，但它无法读取切换之前的消息。不要只在旧令牌下恢复备份：服务器仍会分发机器人在备份之后创建的一次性密钥，使用这些密钥的联系人发来的消息会丢失。备份仅作为最后手段，确认机器人正常工作后请将其删除。

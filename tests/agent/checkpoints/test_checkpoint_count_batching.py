@@ -5,11 +5,16 @@ every take. In between, the ref holds snapshots past the limit. Nothing a user s
 not a listing, not one file's versions, and not which snapshots the size cap gives up."""
 from __future__ import annotations
 
+import argparse
+import os
+
 import pytest
 
 import agent.checkpoints.manager as checkpoints
+from agent.checkpoints import maintenance
 from agent.checkpoints.file_versions import CheckpointedFile
 from agent.checkpoints.pruning import GC_PENDING_NAME
+from hermes_cli.checkpoints import cmd_prune
 from hermes_constants import get_hermes_home
 
 
@@ -113,3 +118,110 @@ def test_file_versions_come_from_the_same_snapshots_rollback_lists(tmp_path, bas
             assert [v.hash for v in versions] == _versions_in_window(project, listed, f"{name}.txt"), (index, name)
             assert versions, (index, name)
     assert bool(hidden) == (limit >= 5)
+
+
+@pytest.fixture
+def crowded(tmp_path, base):
+    """Two projects sharing a store over a 1 MB cap only because of a snapshot ``busy`` no longer lists.
+    ``quiet`` is within its limit and its ref sorts first, so a plain round takes from it first."""
+    quiet, busy = sorted((tmp_path / name for name in ("a", "b")), key=lambda p: checkpoints._project_hash(str(p)))
+    manager = checkpoints.CheckpointManager(enabled=True, max_snapshots=5, max_total_size_mb=0)
+    for project in (quiet, busy):
+        project.mkdir()
+    (busy / "old.bin").write_bytes(os.urandom(1_300_000))
+    _take(manager, busy, "hidden")
+    (busy / "old.bin").unlink()
+    for index in range(5):
+        _take(manager, busy, f"busy-{index}", small=str(index))
+    for index in range(3):
+        _take(manager, quiet, f"quiet-{index}", small=str(index))
+    assert _kept(busy) == 6 and "hidden" not in _reasons(manager, busy)
+    assert checkpoints._dir_size_bytes(base / "store") > 1024 * 1024  # hidden history counts toward the cap
+    assert not (base / "store" / GC_PENDING_NAME).exists()
+    return manager, quiet, busy
+
+
+def _prune_command():
+    args = argparse.Namespace(retention_days=0, max_size_mb=1, keep_orphans=True, force=True)
+    assert cmd_prune(args) == 0
+
+
+@pytest.mark.parametrize("prune", [maintenance.auto_prune_from_config, _prune_command])
+def test_maintenance_gives_up_hidden_history_before_any_listed_snapshot(base, crowded, prune):
+    """Both callers pass on the configured limit; without it the hidden snapshot counts like any other."""
+    manager, quiet, busy = crowded
+    (base.parent / "config.yaml").write_text(
+        "checkpoints: {enabled: true, max_snapshots: 5, max_total_size_mb: 1, retention_days: 0}\n", encoding="utf-8")
+    listed = _reasons(manager, quiet), _reasons(manager, busy)
+    prune()
+    assert (_reasons(manager, quiet), _reasons(manager, busy)) == listed
+    assert _kept(busy) == 5
+    assert checkpoints._dir_size_bytes(base / "store") <= 1024 * 1024
+
+
+def test_a_failed_headroom_rewrite_drops_nothing_else(base, crowded, monkeypatch):
+    _, quiet, busy = crowded
+    original = checkpoints._run_git
+
+    def refuse_rewrite(args, *rest, **kwargs):
+        return (False, "", "injected") if args[0] == "commit-tree" else original(args, *rest, **kwargs)
+
+    monkeypatch.setattr(maintenance, "_run_git", refuse_rewrite)
+    result = maintenance.prune_checkpoints(retention_days=0, checkpoint_base=base, max_total_size_mb=1, max_snapshots=5)
+    assert result["errors"] == 1
+    assert _kept(quiet) == 3 and _kept(busy) == 6
+
+
+def test_a_take_over_the_cap_gives_up_hidden_history_before_any_listed_snapshot(base, crowded, git_log, caplog):
+    manager, quiet, busy = crowded
+    busy_listed = _reasons(manager, busy)
+    manager.max_total_size_mb = 1
+    _take(manager, quiet, "quiet-3", small="3")
+    assert _reasons(manager, quiet) == [f"quiet-{i}" for i in (3, 2, 1, 0)]
+    assert _reasons(manager, busy) == busy_listed and _kept(busy) == 5
+    assert "dropped the oldest snapshot" not in caplog.text
+    # The objects stay until the prune, so the store still measures over the cap: no second round.
+    assert (base / "store" / GC_PENDING_NAME).exists() and "gc" not in git_log
+    git_log.clear()
+    _take(manager, quiet, "quiet-4", small="4")
+    assert "rewrite" not in git_log and _kept(quiet) == 5
+
+    result = maintenance.prune_checkpoints(retention_days=0, checkpoint_base=base, max_total_size_mb=1, max_snapshots=5)
+    assert result["errors"] == 0 and not (base / "store" / GC_PENDING_NAME).exists()
+    assert checkpoints._dir_size_bytes(base / "store") <= 1024 * 1024
+    assert _reasons(manager, busy) == busy_listed and len(_reasons(manager, quiet)) == 5
+
+
+def test_a_take_over_the_cap_spares_what_a_larger_limit_lists(tmp_path, crowded):
+    """Sessions sharing a store can hold different limits. More history than a batched trim leaves behind
+    was kept under a larger one and may be listed there, so this session's limit is no reason to drop it."""
+    manager, quiet, busy = crowded
+    also_busy, roomy = tmp_path / "also-busy", tmp_path / "roomy"
+    larger = checkpoints.CheckpointManager(enabled=True, max_snapshots=10, max_total_size_mb=0)
+    for project, owner, count in ((also_busy, manager, 6), (roomy, larger, 8)):
+        project.mkdir()
+        for index in range(count):
+            _take(owner, project, f"step-{index}", small=str(index))
+    manager.max_total_size_mb = 1
+    _take(manager, quiet, "quiet-3", small="3")
+    assert [_kept(project) for project in (busy, also_busy, roomy, quiet)] == [5, 5, 8, 4]
+
+
+@pytest.mark.parametrize("cap_mb", [0, 1, 500])
+def test_takes_past_the_limit_stay_batched_whatever_the_size_cap_says(tmp_path, base, git_log, cap_mb):
+    """No cap, a cap the store is over, and a cap with room. Over it, the one size round a reclaimed
+    store allows comes on top of the count trims, and the pending gc holds back every later one."""
+    project = tmp_path / "project"
+    project.mkdir()
+    manager = checkpoints.CheckpointManager(enabled=True, max_snapshots=5, max_total_size_mb=cap_mb)
+    (project / "keep.bin").write_bytes(os.urandom(1_300_000))  # in every snapshot: no drop gets under 1 MB
+    rewriting = 0
+    for index in range(17):
+        git_log.clear()
+        _take(manager, project, f"step-{index}", document=str(index))
+        rewriting += "rewrite" in git_log
+        assert "gc" not in git_log
+        assert _kept(project) <= 6
+    # Twelve takes past the limit, one trim for every two of them.
+    assert rewriting <= 6 + (cap_mb == 1)
+    assert _reasons(manager, project) == [f"step-{i}" for i in range(16, 11, -1)]

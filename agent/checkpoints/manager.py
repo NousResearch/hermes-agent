@@ -964,8 +964,8 @@ class CheckpointManager:
     enabled : bool
         Master switch (from config / CLI flag).
     max_snapshots : int
-        Show at most this many checkpoints per directory. Count pruning batches
-        rewrites with up to 20% extra physical history between trims.
+        Show at most this many checkpoints per directory. The store may hold up to 20% more
+        between count trims (``Pruner.trim``), so every user-facing read applies this limit.
     max_total_size_mb : int
         Hard ceiling on total store size.  Oldest checkpoints per project
         are dropped when the store exceeds this after a commit.
@@ -1922,7 +1922,7 @@ class CheckpointManager:
         pruner = Pruner(_run_git, store, working_dir, _GIT_TIMEOUT, _dir_size_bytes, _REFS_PREFIX)
         try:
             pruner.trim(ref, self.max_snapshots)
-            if pruner.drop_one_round(self.max_total_size_mb * 1024 * 1024):
+            if pruner.drop_one_round(self.max_total_size_mb * 1024 * 1024, self.max_snapshots):
                 logger.warning("Checkpoint store exceeded checkpoints.max_total_size_mb (%d MB): dropped "
                                "the oldest snapshot of every project; the next prune reclaims the space",
                                self.max_total_size_mb)

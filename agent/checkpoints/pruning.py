@@ -104,39 +104,61 @@ class Pruner:
             self._mark_gc_pending()
 
     def trim(self, ref: str, keep_count: int) -> None:
-        """Batch count trims with at most 20% extra history; listings retain their own limit."""
+        """Snapshot-count budget on the checkpoint-take path: rewrites the ref, defers the gc. A trim
+        re-creates every kept commit, so the ref may run up to 20% past the budget between trims;
+        user-facing reads stop at the budget themselves."""
         commits = self._commits(ref)
         keep_count = max(1, keep_count)
-        # Reparenting recreates every retained commit. Headroom amortizes that work
-        # across takes instead of rebuilding the whole chain after every edit.
         if len(commits) > keep_count + keep_count // 5:
             self._rewrite(ref, commits, commits[-keep_count:], gc=False)
 
-    def drop_one_round(self, cap_bytes: int) -> bool:
+    def _drop_headroom(self, refs: list[str], keep_count: int) -> bool:
+        """Give up what batched trims left past the count budget. No listing shows it, so under the size
+        cap it goes before any project loses a snapshot its user can still pick. A ref longer than a trim
+        leaves was kept under another session's larger limit and may be listed there: not headroom."""
+        dropped = False
+        for ref in refs:
+            commits = self._commits(ref)
+            if keep_count < len(commits) <= keep_count + keep_count // 5:
+                self._rewrite(ref, commits, commits[-keep_count:], gc=False)
+                dropped = True
+        return dropped
+
+    def drop_one_round(self, cap_bytes: int, keep_count: int) -> bool:
         """Over the cap on the take path: drop the oldest snapshot of every project once and
         defer the gc. A rewrite's objects stay on disk until that gc, so while one is pending
         the size cannot have moved and another round is judged on a stale number: dropping
         anyway flattened every project to one snapshot within a few takes (#138039). The
-        periodic prune reclaims first and then enforces the cap on the compacted store."""
+        periodic prune reclaims first and then enforces the cap on the compacted store.
+        Giving up count headroom is the round when there is any; returns whether it was this one, the
+        round that costs listed snapshots."""
         if cap_bytes <= 0 or self.gc_pending() or self.dir_size(self.store) <= cap_bytes:
             return False
+        refs = self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines()
+        if self._drop_headroom(refs, keep_count):
+            return False
         changed = False
-        for ref in self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines():
+        for ref in refs:
             commits = self._commits(ref)
             if len(commits) > 1:
                 self._rewrite(ref, commits, commits[1:], gc=False)
                 changed = True
         return changed
 
-    def enforce_size(self, cap_bytes: int) -> bool:
+    def enforce_size(self, cap_bytes: int, keep_count: int = 0) -> bool:
         """Periodic prune: gc per round (the measurement only moves after a repack) until the
-        store fits. Returns whether it did; a failed Git step raises immediately."""
+        store fits. Returns whether it did; a failed Git step raises immediately. ``keep_count`` is
+        the count budget whose headroom goes first; 0 when the caller does not know it."""
         if cap_bytes <= 0 or self.dir_size(self.store) <= cap_bytes:
             return True
         self.reclaim()
         if self.dir_size(self.store) <= cap_bytes:
             return True
         refs = self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines()
+        if self._drop_headroom(refs, keep_count):
+            self.reclaim()
+            if self.dir_size(self.store) <= cap_bytes:
+                return True
         # Keep the existing round-robin policy, remeasure after EACH rewrite.
         # Twenty rounds bound maintenance when many large histories remain.
         for _ in range(20):

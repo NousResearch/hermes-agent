@@ -5,7 +5,11 @@ import { droppedFileInlineRef } from '@/app/chat/composer/inline-refs'
 import { LARGE_PASTE_TITLE_PREVIEW_CHARS, oversizedPasteBytes, pasteSizeLabel } from '@/app/chat/composer/large-paste'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { useI18n } from '@/i18n'
-import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
+import {
+  attachmentPathNeedsUpload,
+  isMacSandboxedContainerPath,
+  isOutsideLocalWorkspace
+} from '@/lib/attachment-upload-policy'
 import { attachmentId, contextPath, pathLabel } from '@/lib/chat-runtime'
 import { readDesktopFileDataUrlLocalFirst, selectDesktopPaths } from '@/lib/desktop-fs'
 import { downscaleDataUrlForPreview } from '@/lib/image-resize'
@@ -457,7 +461,10 @@ function osDropNeedsStaging(candidate: DroppedFile, staging?: OsDropStagingConte
   }
 
   return (
-    Boolean(staging.remote) || attachmentPathNeedsUpload(candidate.path, staging.backendCwd, staging.terminalBackend)
+    Boolean(staging.remote) ||
+    isMacSandboxedContainerPath(candidate.path) ||
+    isOutsideLocalWorkspace(candidate.path, staging.backendCwd) ||
+    attachmentPathNeedsUpload(candidate.path, staging.backendCwd, staging.terminalBackend)
   )
 }
 

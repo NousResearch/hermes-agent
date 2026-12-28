@@ -13,6 +13,7 @@ from pathlib import Path
 
 from gateway.config import Platform
 from gateway.cwd_placeholder import CWD_PLACEHOLDERS
+from hermes_cli.terminal_env import is_ssh_remote_tilde_cwd
 
 logger = logging.getLogger(__name__)
 
@@ -55,8 +56,11 @@ def _inbound_cwd(runner, source):
     if not _sandboxed():
         return _terminal_env("TERMINAL_CWD", os.path.expanduser("~"))
     # A sandbox with no ``terminal.cwd`` starts in a folder of its own, which is no folder on this host.
+    # Nor does ssh's ``~``: it is the remote user's home, which the callers would expand to this one's.
     cwd = _terminal_env("TERMINAL_CWD", ".")
-    return _no_host_folder() if cwd.strip() in CWD_PLACEHOLDERS else cwd
+    if cwd.strip() in CWD_PLACEHOLDERS or is_ssh_remote_tilde_cwd(_terminal_env("TERMINAL_ENV", "local"), cwd.strip()):
+        return _no_host_folder()
+    return cwd
 
 
 def _no_host_folder():

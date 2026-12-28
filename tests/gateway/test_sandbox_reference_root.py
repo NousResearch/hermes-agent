@@ -103,3 +103,18 @@ async def test_the_local_backend_keeps_its_root(host, monkeypatch, backend, cwd)
     if cwd is not None:
         monkeypatch.setenv("TERMINAL_CWD", cwd)
     assert "HOME-FILE" in await _expand("@file:notes.txt")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cwd", ["~", "~/project"])
+async def test_an_ssh_home_folder_is_the_remote_users_home(host, monkeypatch, cwd):
+    """``~`` stays unexpanded for ssh because the remote shell expands it: it names no folder on this host."""
+    from gateway.session_context_refs import _inbound_cwd
+    (host / "project").mkdir()
+    (host / "project" / "notes.txt").write_text("PROJECT-FILE")
+    (host / ".hermes" / "config.yaml").write_text(f"terminal:\n  backend: ssh\n  cwd: {cwd}\n")
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    monkeypatch.setenv("TERMINAL_CWD", cwd)
+    text = await _expand("@file:notes.txt")
+    assert "Attached Context" not in text and "Context Warnings" in text
+    assert not Path(_inbound_cwd(object.__new__(GatewayRunner), CHAT)).expanduser().exists()

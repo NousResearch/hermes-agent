@@ -694,6 +694,8 @@ class PluginHost:
             return self._serve_facade(params)
         if method == "session_event":
             return self._serve_session_event(params)
+        if method == "broadcast_event":
+            return self._serve_broadcast_event(params)
         if method == "dashboard":
             return self._dashboards.handle(params)
         if method == "interrupted":
@@ -816,6 +818,34 @@ class PluginHost:
         with _plugin_home_scope(self._serving_home()):
             return emit_plugin_session_event(str(params.get("plugin_id")), params.get("session_id", ""),
                                              str(params.get("event")), params.get("payload"))
+
+    def _serve_broadcast_event(self, params: dict[str, Any]) -> None:
+        """A hosted plugin's ``broadcast_plugin_event``: fans out over this gateway's live client
+        transports, sent only as the live plugin (or active dashboard ASGI router) whose code ran."""
+        from hermes_cli.plugin_events import broadcast_plugin_event
+        plugin = str(params.get("plugin") or "")
+        plugin_id = params.get("plugin_id")
+        load = params.get("load")
+        ctx = self._contexts.get(plugin)
+        allowed_loaded = (
+            ctx is not None
+            and getattr(ctx, "plugin_id", None) == plugin_id
+            and load == self._loads.get(plugin)
+        )
+        allowed_asgi = (
+            load is None
+            and plugin == plugin_id
+            and self._dashboards.serves(plugin)
+        )
+        if not (allowed_loaded or allowed_asgi):
+            logger.warning(
+                "Plugin host broadcast event %r refused: sender %r (load %r) is not that loaded plugin",
+                plugin_id,
+                plugin,
+                load,
+            )
+            return
+        broadcast_plugin_event(str(plugin_id), str(params.get("event")), params.get("payload"))
 
     def _serve_facade(self, params: dict[str, Any]) -> Any:
         from hermes_cli.plugin_isolation import HOST_REMOTE_FACADES

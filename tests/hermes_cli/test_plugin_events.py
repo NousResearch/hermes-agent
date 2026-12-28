@@ -131,3 +131,212 @@ def test_names_that_cannot_form_a_namespaced_event_are_refused_before_emit(monke
     monkeypatch.setattr(server, "_broadcast_global_event", lambda *_a, **_k: pytest.fail("must not emit"))
     with pytest.raises(exc):
         plugin_events.broadcast_plugin_event(plugin_id, event, payload)  # type: ignore[arg-type]
+
+
+_HOSTED_API = '''
+import os
+from fastapi import APIRouter
+from hermes_cli.plugin_events import broadcast_plugin_event
+
+router = APIRouter()
+
+@router.post("/async-notify")
+async def async_notify():
+    broadcast_plugin_event("hosted-dash", "config.changed", {"mode": "async", "pid": os.getpid()})
+    return {"ok": True, "pid": os.getpid()}
+
+@router.post("/sync-notify")
+def sync_notify():
+    broadcast_plugin_event("hosted-dash", "config.synced", {"mode": "sync", "pid": os.getpid()})
+    return {"ok": True, "pid": os.getpid()}
+
+@router.post("/spoof")
+async def spoof():
+    broadcast_plugin_event("other-plugin", "config.changed", {"spoofed": True})
+    return {"ok": True}
+
+@router.post("/bad-nan")
+async def bad_nan():
+    try:
+        broadcast_plugin_event("hosted-dash", "config.changed", {"x": float("nan")})
+    except ValueError:
+        return {"error": "ValueError"}
+    return {"error": None}
+'''
+
+
+@pytest.mark.platforms("any")  # spawns the plugin host child process
+def test_broadcast_from_hosted_plugin_api_route_reaches_parent_gateway_clients(tmp_path, caplog):
+    """Regression for #169196: ``broadcast_plugin_event`` inside a ``dashboard/plugin_api.py``
+    route running under ``plugins.isolation: host`` must cross the host channel to the parent
+    gateway and fan out over its live transports, while refusing spoofed foreign plugin ids."""
+    import json
+    import logging
+    import os
+    from types import SimpleNamespace
+
+    from hermes_cli.plugin_host import PluginHost
+    from tui_gateway import server
+
+    api_dir = tmp_path / "api"
+    api_dir.mkdir()
+    (api_dir / "plugin_api.py").write_text(_HOSTED_API, encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    host = PluginHost(SimpleNamespace(home_path=home, owner_home=home, _plugins={}))
+    peer = _Peer()
+    server.register_live_transport(peer)
+    try:
+        async_resp = host.asgi_request(
+            "hosted-dash", str(api_dir), "plugin_api.py", "POST", "/async-notify", "", [], b"",
+            authenticated=True,
+        )
+        sync_resp = host.asgi_request(
+            "hosted-dash", str(api_dir), "plugin_api.py", "POST", "/sync-notify", "", [], b"",
+            authenticated=True,
+        )
+        with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+            spoof_resp = host.asgi_request(
+                "hosted-dash", str(api_dir), "plugin_api.py", "POST", "/spoof", "", [], b"",
+                authenticated=True,
+            )
+        nan_resp = host.asgi_request(
+            "hosted-dash", str(api_dir), "plugin_api.py", "POST", "/bad-nan", "", [], b"",
+            authenticated=True,
+        )
+    finally:
+        server.unregister_live_transport(peer)
+        host.shutdown()
+
+    assert async_resp["status"] == 200
+    assert sync_resp["status"] == 200
+    assert spoof_resp["status"] == 200
+    assert nan_resp["status"] == 200
+    async_body = json.loads(async_resp["body"])
+    sync_body = json.loads(sync_resp["body"])
+    assert async_body["pid"] != os.getpid()
+    assert sync_body["pid"] == async_body["pid"]
+    assert json.loads(nan_resp["body"]) == {"error": "ValueError"}
+
+    assert peer.frames == [
+        {
+            "jsonrpc": "2.0",
+            "method": "event",
+            "params": {
+                "type": "plugin.hosted-dash.config.changed",
+                "session_id": "",
+                "payload": {"mode": "async", "pid": async_body["pid"]},
+            },
+        },
+        {
+            "jsonrpc": "2.0",
+            "method": "event",
+            "params": {
+                "type": "plugin.hosted-dash.config.synced",
+                "session_id": "",
+                "payload": {"mode": "sync", "pid": sync_body["pid"]},
+            },
+        },
+    ]
+    assert "other-plugin" in caplog.text
+
+
+_HOSTED_PLUGIN = '''
+import asyncio, os, threading
+from hermes_cli.plugin_events import broadcast_plugin_event
+
+CTX, UNLOADED = [], threading.Event()
+
+def _emit_own(params, *, session_id, **kw):
+    broadcast_plugin_event(CTX[0].plugin_id, "state.updated", {"pid": os.getpid()})
+    return {"pid": os.getpid()}
+
+def _emit_foreign(params, *, session_id, **kw):
+    broadcast_plugin_event("foreign-plugin", "state.updated", {})
+    return True
+
+def _emit_after_unload(params, *, session_id, **kw):
+    ctx = CTX[0]
+    async def wait_and_emit():
+        await asyncio.get_running_loop().run_in_executor(None, UNLOADED.wait)
+        broadcast_plugin_event(ctx.plugin_id, "state.late", {})
+    ctx.spawn_task(wait_and_emit())
+    return True
+
+def register(ctx):
+    CTX.append(ctx)
+    ctx.on_unload(UNLOADED.set)
+    ctx.register_rpc("broadcast.own", _emit_own)
+    ctx.register_rpc("broadcast.foreign", _emit_foreign)
+    ctx.register_rpc("broadcast.late", _emit_after_unload)
+'''
+
+
+@pytest.mark.platforms("any")  # spawns the plugin host child process
+def test_broadcast_from_hosted_plugin_handler_enforces_live_sender_identity(tmp_path, monkeypatch, caplog):
+    """A hosted plugin's ``register(ctx)`` handlers can broadcast under its own id while live,
+    while foreign plugin ids and tasks left behind after unload/reload are refused."""
+    import logging
+    import os
+    import sys
+
+    import hermes_yaml as yaml
+
+    from hermes_cli import plugins as plugins_mod
+    from hermes_cli.plugins import PluginManager
+    from hermes_cli.plugins_dispatch import resolve_plugin_command_result
+    from tests.waiting import wait_until
+    from tui_gateway import server
+
+    home = tmp_path / "home"
+    plugin_dir = home / "plugins" / "hostbcast"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "plugin.yaml").write_text(
+        yaml.safe_dump({"name": "hostbcast", "version": "1.0"}), encoding="utf-8"
+    )
+    (plugin_dir / "__init__.py").write_text(_HOSTED_PLUGIN, encoding="utf-8")
+    (home / "config.yaml").write_text(
+        yaml.safe_dump({"plugins": {"enabled": ["hostbcast"], "isolation": "host"}}),
+        encoding="utf-8",
+    )
+    empty_bundled = tmp_path / "bundled"
+    empty_bundled.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "os-home"))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: empty_bundled)
+
+    manager = PluginManager(str(home))
+    manager.discover_and_load()
+    peer = _Peer()
+    server.register_live_transport(peer)
+    try:
+        assert manager._plugins["hostbcast"].error is None
+        own_handler = manager._plugin_rpc_methods["plugin.hostbcast.broadcast.own"]
+        foreign_handler = manager._plugin_rpc_methods["plugin.hostbcast.broadcast.foreign"]
+        late_handler = manager._plugin_rpc_methods["plugin.hostbcast.broadcast.late"]
+
+        res = resolve_plugin_command_result(own_handler({}, session_id="s1"))
+        assert res["pid"] != os.getpid()
+        with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+            resolve_plugin_command_result(foreign_handler({}, session_id="s1"))
+            resolve_plugin_command_result(late_handler({}, session_id="s1"))
+            manager.discover_and_load(force=True)
+            wait_until(
+                lambda: sum("refused" in r.getMessage() for r in caplog.records) >= 2,
+                what="the unloaded plugin's stale broadcast refused",
+            )
+            own_handler_v2 = manager._plugin_rpc_methods["plugin.hostbcast.broadcast.own"]
+            resolve_plugin_command_result(own_handler_v2({}, session_id="s1"))
+    finally:
+        server.unregister_live_transport(peer)
+        manager.unload()
+        host = getattr(manager, "_plugin_host_instance", None)
+        if host is not None:
+            host.shutdown()
+        for name in [m for m in sys.modules if m.endswith("hostbcast")]:
+            sys.modules.pop(name, None)
+
+    types = [f["params"]["type"] for f in peer.frames]
+    assert types == ["plugin.hostbcast.state.updated", "plugin.hostbcast.state.updated"]
+    assert "plugin.hostbcast.state.late" not in types
+    assert "foreign-plugin" in caplog.text

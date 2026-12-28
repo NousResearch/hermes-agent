@@ -19,7 +19,9 @@ import type {
 
 import {
   createSessionMutationClient,
+  isPinOnlySessionMutationPayload,
   type SessionMutationIdentity,
+  type SessionMutationOptions,
   type SessionMutationSnapshot,
   STALE_PRECONDITION_RETRIES
 } from '../../../shared/src/session-http-mutations'
@@ -454,7 +456,7 @@ export function mutateSessionFenced<T>(
   key: string,
   read: () => Promise<SessionMutationSnapshot>,
   send: (identity: Partial<SessionMutationIdentity>) => Promise<T>,
-  stalePreconditionRetries = 0
+  options: SessionMutationOptions = {}
 ): Promise<T> {
   return runSessionMutation(
     key,
@@ -469,8 +471,7 @@ export function mutateSessionFenced<T>(
         throw error
       }),
     send,
-    false,
-    stalePreconditionRetries
+    options
   ).catch(error => {
     if (!(error instanceof MissingMutationSnapshotRoute)) {
       throw error
@@ -499,7 +500,8 @@ export async function mutateSessionHttp<T>(
   profile?: ProfileScope,
   beforeSend?: (identity: Partial<SessionMutationIdentity>) => void,
   revalidate?: () => Promise<void>,
-  after?: Promise<unknown>
+  after?: Promise<unknown>,
+  options: SessionMutationOptions = {}
 ): Promise<T> {
   // Null is the window's v1 route (its primary, local or remote); defaulting it to
   // the registry's 'local' source would pin a remote primary's edits to this machine.
@@ -543,19 +545,18 @@ export async function mutateSessionHttp<T>(
     await after
   }
 
-  // Pin writes retry a moved fence: the sidebar and the pin-sync bookkeeping cannot
-  // surface a failed toggle to the user (they swallow or repaint it), so a 409 between
-  // the snapshot and the PATCH would silently revert the click and the next list page
-  // would re-adopt the server's stale flag. Re-reading the snapshot per attempt heals
-  // it on local and remote gateways alike. Every other mutation keeps the original
-  // contract: a conflict is shown, not retried behind the user's back.
-  const stalePreconditionRetries = 'pinned' in payload ? STALE_PRECONDITION_RETRIES : 0
+  // A bare `{ pinned }` edit is idempotent, so a stale fence is re-read and retried: pin-sync
+  // repaints the row from the answered write, and a conflict left here would silently revert
+  // the toggle on the next page. Everything else (archive carries `pinned: false` too, rename,
+  // unread, delete) keeps the original contract: show the conflict, never re-fence behind the
+  // user's back.
+  const stalePreconditionRetries = isPinOnlySessionMutationPayload(payload) ? STALE_PRECONDITION_RETRIES : 0
 
   return mutateSessionFenced(
     key,
     () => hermesApi<SessionMutationSnapshot>({ ...scope, path: `${path}/mutation-snapshot${suffix}` }),
     send,
-    stalePreconditionRetries
+    { ...options, stalePreconditionRetries }
   )
 }
 
@@ -568,12 +569,21 @@ export function setSessionArchived(id: string, archived: boolean, profile?: Prof
   )
 }
 
-export function setSessionPinnedRemote(id: string, pinned: boolean, profile?: ProfileScope): Promise<{ ok: boolean }> {
+export function setSessionPinnedRemote(
+  id: string,
+  pinned: boolean,
+  profile?: ProfileScope,
+  options?: SessionMutationOptions
+): Promise<{ ok: boolean }> {
   return mutateSessionHttp(
     id,
     'PATCH',
     { pinned },
-    profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile)
+    profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile),
+    undefined,
+    undefined,
+    undefined,
+    options
   )
 }
 

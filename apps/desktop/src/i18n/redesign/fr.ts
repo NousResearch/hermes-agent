@@ -718,6 +718,8 @@ export const frRedesign: RedesignOverlay = {
       showAllCount: count => `Afficher les ${count} discussions`
     },
     row: {
+      pinFailed: 'Impossible d’épingler la discussion',
+      unpinFailed: 'Impossible de désépingler la discussion',
       ownedByProfile: profile => `Agent : ${profile}`,
       copyIdFailed: 'Impossible de copier l’ID de discussion',
       sessionActions: 'Actions de discussion',

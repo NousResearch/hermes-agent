@@ -3526,6 +3526,8 @@ export const en: Translations = {
     row: {
       pin: 'Pin',
       unpin: 'Unpin',
+      pinFailed: "Couldn't pin session",
+      unpinFailed: "Couldn't unpin session",
       markUnread: 'Mark as unread',
       markRead: 'Mark as read',
       unreadFailed: 'Could not update unread state',

@@ -64,8 +64,9 @@ def stream_showed_final(consumer: Any, final: str) -> bool:
     """The consumer split ``final`` itself over several messages (a transform plugin holds the stream,
     so the consumer delivers the TRANSFORMED reply) and its recorded delivery is exactly ``final``.
     Its ``message_id`` is only the last chunk, so editing that with the whole reply posts it twice
-    (the stale-finalize branch skips split deliveries for the same reason, #78541)."""
-    if not getattr(consumer, "_turn_split_delivery", False):
+    (the stale-finalize branch skips split deliveries for the same reason, #78541). A part whose send
+    timed out leaves the delivery uncertain instead of split; the ledger's marked redelivery owns it."""
+    if not getattr(consumer, "_turn_split_delivery", False) and getattr(consumer, "delivery_uncertain", False) is not True:
         return False
     matcher = getattr(consumer, "delivered_final_matches", None)
     return callable(matcher) and matcher(final) is True

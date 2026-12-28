@@ -322,7 +322,10 @@ it.each(Array.from({ length: 24 }, (_, seed) => seed))('keeps every view to itse
       const board = page.onScreen()
 
       if (!isSaving(title)) {
-        page.boards.get(board)!.set(title, COLUMNS.find(name => name !== page.boards.get(board)!.get(title))!)
+        page.boards.get(board)!.set(
+          title,
+          COLUMNS.find(name => name !== page.boards.get(board)!.get(title))!
+        )
         await act(async () => page.announce(board))
       }
     },
@@ -333,7 +336,15 @@ it.each(Array.from({ length: 24 }, (_, seed) => seed))('keeps every view to itse
     switch: () => page.switchTo(pick(SLUGS))
   }
 
-  const kinds: ReadonlyArray<keyof typeof steps> = ['switch', 'archived', 'connect', 'rebind', 'outside', 'outside', 'drag']
+  const kinds: ReadonlyArray<keyof typeof steps> = [
+    'switch',
+    'archived',
+    'connect',
+    'rebind',
+    'outside',
+    'outside',
+    'drag'
+  ]
 
   /** A change to the board on screen shows at once when that board is quick to read, whatever else is slow. */
   const checkShown = async () => {

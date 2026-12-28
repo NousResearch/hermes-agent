@@ -48,7 +48,11 @@ const Everything = memo(function Everything() {
 })
 
 function Harness({ children, repository }: { children: ReactNode; repository: ExportedMessageRepository }) {
-  runtime = useIncrementalExternalStoreRuntime({ messageRepository: repository, isRunning: true, onNew: async () => {} })
+  runtime = useIncrementalExternalStoreRuntime({
+    messageRepository: repository,
+    isRunning: true,
+    onNew: async () => {}
+  })
 
   const { thread } = runtime
 
@@ -72,11 +76,7 @@ function Harness({ children, repository }: { children: ReactNode; repository: Ex
     })
   }
 
-  return (
-    <AssistantRuntimeProvider runtime={runtime}>
-      {children}
-    </AssistantRuntimeProvider>
-  )
+  return <AssistantRuntimeProvider runtime={runtime}>{children}</AssistantRuntimeProvider>
 }
 
 afterEach(() => {
@@ -86,11 +86,19 @@ afterEach(() => {
 
 it('a streamed delta re-renders the growing message client and none of the 199 settled ones', async () => {
   let messages = Array.from({ length: COUNT }, (_, index) => message(`m-${index}`, `body ${index}`))
-  const view = render(<Harness repository={repositoryOf(messages)}><TailText /></Harness>)
+  const view = render(
+    <Harness repository={repositoryOf(messages)}>
+      <TailText />
+    </Harness>
+  )
 
   for (let delta = 0; delta < 20; delta += 1) {
     messages = [...messages.slice(0, -1), message(TAIL, `body ${delta} grows`)]
-    view.rerender(<Harness repository={repositoryOf(messages)}><TailText /></Harness>)
+    view.rerender(
+      <Harness repository={repositoryOf(messages)}>
+        <TailText />
+      </Harness>
+    )
     // The store re-renders from a queued task, like in the app.
     await waitFor(() => expect(view.container.textContent).toBe(`body ${delta} grows`))
 
@@ -106,17 +114,33 @@ it('a streamed delta re-renders the growing message client and none of the 199 s
 
 it('still delivers an edit to a settled message, an append, and a removal', async () => {
   const first = [message('a', 'one'), message('b', 'two')]
-  const view = render(<Harness repository={repositoryOf(first)}><Everything /></Harness>)
+  const view = render(
+    <Harness repository={repositoryOf(first)}>
+      <Everything />
+    </Harness>
+  )
 
   const painted = (text: string) => waitFor(() => expect(view.container.textContent).toBe(text))
 
-  view.rerender(<Harness repository={repositoryOf([message('a', 'one edited'), first[1]])}><Everything /></Harness>)
+  view.rerender(
+    <Harness repository={repositoryOf([message('a', 'one edited'), first[1]])}>
+      <Everything />
+    </Harness>
+  )
   await painted('one edited|two')
 
-  view.rerender(<Harness repository={repositoryOf([...first, message('c', 'three')])}><Everything /></Harness>)
+  view.rerender(
+    <Harness repository={repositoryOf([...first, message('c', 'three')])}>
+      <Everything />
+    </Harness>
+  )
   await painted('one|two|three')
 
-  view.rerender(<Harness repository={repositoryOf([first[0]])}><Everything /></Harness>)
+  view.rerender(
+    <Harness repository={repositoryOf([first[0]])}>
+      <Everything />
+    </Harness>
+  )
   await painted('one')
 
   // Composer state is another client under the same context.

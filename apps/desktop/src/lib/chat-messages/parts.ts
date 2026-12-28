@@ -448,7 +448,11 @@ function addSpokenBubble(
   speech.pending = Boolean(message.pending)
   speech.stopped = Boolean(message.interrupted && !message.continued)
   const { answer, afterTool, text, toolsOpen } = spokenBubbleText(message, answerOnly)
-  const bubble = { correction, id: message.id, ...(message.timestamp !== undefined && { startedAt: message.timestamp }) }
+  const bubble = {
+    correction,
+    id: message.id,
+    ...(message.timestamp !== undefined && { startedAt: message.timestamp })
+  }
 
   // A tool call: what the turn wrote before it was working notes, not its answer.
   speech.answers = afterTool ? [] : speech.answers

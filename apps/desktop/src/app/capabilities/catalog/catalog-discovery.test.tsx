@@ -5,10 +5,22 @@ import type { CatalogEntry } from './catalog-data'
 import { CatalogDiscovery } from './catalog-discovery'
 
 const entry = (name: string, category: string, source = 'community') =>
-  ({ id: name, name, source, category, categoryLabel: category, tags: [], search: name, stars: 1, imageUrl: null }) as unknown as CatalogEntry
+  ({
+    id: name,
+    name,
+    source,
+    category,
+    categoryLabel: category,
+    tags: [],
+    search: name,
+    stars: 1,
+    imageUrl: null
+  }) as unknown as CatalogEntry
 
 const sections = (container: HTMLElement) =>
-  [...container.querySelectorAll('[data-catalog-section]')].map(node => node.getAttribute('data-catalog-section')).filter(id => id !== 'developer')
+  [...container.querySelectorAll('[data-catalog-section]')]
+    .map(node => node.getAttribute('data-catalog-section'))
+    .filter(id => id !== 'developer')
 
 const renderDiscovery = (entries: CatalogEntry[], byCategory: boolean) =>
   render(
@@ -23,7 +35,12 @@ const renderDiscovery = (entries: CatalogEntry[], byCategory: boolean) =>
   ).container
 
 describe('multi-category discovery', () => {
-  const picked = [entry('m1', 'memory'), entry('t1', 'tools'), entry('o1', 'tools', 'official'), entry('o2', 'memory', 'official')]
+  const picked = [
+    entry('m1', 'memory'),
+    entry('t1', 'tools'),
+    entry('o1', 'tools', 'official'),
+    entry('o2', 'memory', 'official')
+  ]
 
   it('gives every picked category its own shelf, small ones included, with no tier shelves', () => {
     expect(sections(renderDiscovery(picked, true)).sort()).toEqual(['memory', 'tools'])
@@ -36,7 +53,8 @@ describe('multi-category discovery', () => {
 })
 
 describe('featured slider', () => {
-  const curated = (name: string, featured: number) => ({ ...entry(name, 'tools', 'official'), featured, imageUrl: 'x.png' }) as CatalogEntry
+  const curated = (name: string, featured: number) =>
+    ({ ...entry(name, 'tools', 'official'), featured, imageUrl: 'x.png' }) as CatalogEntry
 
   it('shows one hero bare, and several as a slider with a dot per pick', () => {
     const one = renderDiscovery([curated('a', 1), entry('b', 'tools')], false)
@@ -51,10 +69,14 @@ describe('featured slider', () => {
 
 describe('provider shelf paging', () => {
   const team = 'plugin.abc.team'
-  const rows = [entry('t1', 'tools', team), entry('t2', 'tools', team), entry('p1', 'tools')].map((item, index) =>
-    ({ ...item, ...(index < 2 ? { provider: { id: 'team', plugin_id: 'cw', label: 'Team skills', actions: [] } } : {}) })) as CatalogEntry[]
+  const rows = [entry('t1', 'tools', team), entry('t2', 'tools', team), entry('p1', 'tools')].map((item, index) => ({
+    ...item,
+    ...(index < 2 ? { provider: { id: 'team', plugin_id: 'cw', label: 'Team skills', actions: [] } } : {})
+  })) as CatalogEntry[]
 
-  const renderShelf = (more: { sources: string[]; pending: string[]; onMore: (sources: string[]) => void } | undefined) =>
+  const renderShelf = (
+    more: { sources: string[]; pending: string[]; onMore: (sources: string[]) => void } | undefined
+  ) =>
     render(
       <CatalogDiscovery
         card={item => <article key={item.id}>{item.name}</article>}
@@ -68,7 +90,13 @@ describe('provider shelf paging', () => {
 
   it('puts the provider load-more under its own shelf and nowhere else', () => {
     const asked: string[][] = []
-    const container = renderShelf({ sources: [team], pending: [], onMore: sources => { asked.push(sources) } })
+    const container = renderShelf({
+      sources: [team],
+      pending: [],
+      onMore: sources => {
+        asked.push(sources)
+      }
+    })
     const shelf = container.querySelector(`[data-catalog-section="${team}"]`)!
     const button = shelf.querySelector('button.mt-4') as HTMLButtonElement
     expect(button.textContent).toBe('Load more Team skills')
@@ -76,7 +104,9 @@ describe('provider shelf paging', () => {
     button.click()
     // The shelf's button names only its own source.
     expect(asked).toEqual([[team]])
-    expect([...container.querySelectorAll('button')].filter(node => node.textContent === 'Load more Team skills')).toHaveLength(1)
+    expect(
+      [...container.querySelectorAll('button')].filter(node => node.textContent === 'Load more Team skills')
+    ).toHaveLength(1)
   })
 
   it('disables the shelf button while the next page is loading', () => {
@@ -87,7 +117,9 @@ describe('provider shelf paging', () => {
 
   it('shows no load-more on a shelf whose source has no further page', () => {
     const exhausted = renderShelf({ sources: ['plugin.other.team'], pending: [], onMore: () => {} })
-    expect([...exhausted.querySelectorAll('button')].some(node => node.textContent?.startsWith('Load more'))).toBe(false)
+    expect([...exhausted.querySelectorAll('button')].some(node => node.textContent?.startsWith('Load more'))).toBe(
+      false
+    )
     const none = renderShelf(undefined)
     expect([...none.querySelectorAll('button')].some(node => node.textContent?.startsWith('Load more'))).toBe(false)
   })
@@ -103,7 +135,10 @@ describe('provider shelf expansion', () => {
     })) as unknown as CatalogEntry[]
 
   const labels = { [team]: 'Team skills', [other]: 'Other skills' }
-  const view = (entries: CatalogEntry[], more: { sources: string[]; pending: string[]; onMore: (sources: string[]) => void }) => (
+  const view = (
+    entries: CatalogEntry[],
+    more: { sources: string[]; pending: string[]; onMore: (sources: string[]) => void }
+  ) => (
     <CatalogDiscovery
       card={item => <article key={item.id}>{item.name}</article>}
       entries={entries}
@@ -119,7 +154,13 @@ describe('provider shelf expansion', () => {
 
   it('reveals the next page on the shelf whose Load more was used, leaving other shelves capped', () => {
     const asked: string[][] = []
-    const more = { sources: [team, other], pending: [], onMore: (sources: string[]) => { asked.push(sources) } }
+    const more = {
+      sources: [team, other],
+      pending: [],
+      onMore: (sources: string[]) => {
+        asked.push(sources)
+      }
+    }
     const firstPages = [...provided(team, 'Team skills', 20), ...provided(other, 'Other skills', 20)]
     const { container, rerender } = render(view(firstPages, more))
 

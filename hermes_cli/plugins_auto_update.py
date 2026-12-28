@@ -101,8 +101,10 @@ def local_git_work(target: Path, installed_sha: str) -> str:
             return f"its git checkout was moved to commit {head[:8]}"
         # The pin itself is excluded by name: a shallow clone fetches it apart from origin's branches.
         # The glob (not ``refs/stash``) matches nothing, instead of failing, when there is no stash.
-        local = pc._git_or_raise(git, target, "rev-list", "--max-count=1", "--branches", "--glob=refs/stas[h]",
-                                 "--not", head, "--remotes=origin", "--", failure_prefix="", timeout=30)
+        # The reflog holds a commit made on the detached pin that no branch kept once the pin was checked out again.
+        local = pc._git_or_raise(git, target, "rev-list", "--max-count=1", "--branches", "--reflog",
+                                 "--glob=refs/stas[h]", "--not", head, "--remotes=origin", "--",
+                                 failure_prefix="", timeout=30)
     except (pc.PluginOperationError, OSError, subprocess.TimeoutExpired):
         logger.debug("cannot read the git checkout of plugin %s", target.name, exc_info=True)
         return "its git checkout could not be read, so it may hold local commits"

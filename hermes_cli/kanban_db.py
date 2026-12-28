@@ -2592,7 +2592,7 @@ def complete_task(
     conn: sqlite3.Connection, task_id: str, *, result: Optional[str] = None,
     summary: Optional[str] = None, metadata: Optional[dict] = None,
     created_cards: Optional[Iterable[str]] = None, expected_run_id: Optional[int] = None,
-    fire_lifecycle_hook: bool = True, force: bool = False, caller_cwd: Optional[str] = None,
+    fire_lifecycle_hook: bool = True, force: bool = False, caller_cwd: Optional[str] = None, deliver_files: bool = True,
 ) -> bool:
     """``running|ready|blocked|review -> done``; records ``result``.
 
@@ -2681,7 +2681,7 @@ def complete_task(
             event_summary = _REVIEW_APPROVED_NOTE
         _append_event(
             conn, task_id, "completed",
-            _completed_event_payload(result, event_summary, verified_cards, metadata),
+            _completed_event_payload(result, event_summary, verified_cards, metadata, deliver_files),
             run_id=run_id,
         )
     _flag_phantom_prose_refs(conn, task_id, run_id, summary, result, verified_cards)
@@ -2787,7 +2787,7 @@ def _cleaned_artifact_paths(metadata: Any) -> list[str]:
 
 
 def _completed_event_payload(
-    result: Optional[str], event_summary: Optional[str], verified_cards: list[str], metadata: Any,
+    result: Optional[str], event_summary: Optional[str], verified_cards: list[str], metadata: Any, deliver_files: bool,
 ) -> dict:
     """``completed`` event payload: first summary line (400 chars) so gateway
     notifiers / dashboard WS render without a second round-trip; verified
@@ -2804,7 +2804,7 @@ def _completed_event_payload(
     }
     if verified_cards:
         payload["verified_cards"] = verified_cards
-    payload.update(_artifact_event_fields(metadata))
+    payload.update(_artifact_event_fields(metadata, deliver_files))
     return payload
 
 
@@ -2998,7 +2998,7 @@ def edit_task(
     conn: sqlite3.Connection, task_id: str, *, title: Optional[str] = None,
     body: Optional[str] = None, priority: Optional[int] = None,
     result: Optional[str] = None, summary: Optional[str] = None,
-    metadata: Optional[dict] = None, board: Optional[str] = None,
+    metadata: Optional[dict] = None, board: Optional[str] = None, deliver_files: bool = True,
 ) -> bool:
     """Edit task fields, optionally backfilling a completed task's result."""
     changed_fields = [
@@ -3062,7 +3062,7 @@ def edit_task(
                 conn, task_id, "edited",
                 {
                     "fields": ["result", "summary"] + (["metadata"] if metadata is not None else []),
-                    "result_len": len(result) if result else 0,
+                    "result_len": len(result) if result else 0, **_artifact_event_fields(None, deliver_files),
                     "summary": _first_line(handoff_summary, 400) or None,
                 },
                 run_id=run_id,
@@ -3209,7 +3209,7 @@ def request_review(
     conn: sqlite3.Connection, task_id: str, *, summary: Optional[str] = None,
     metadata: Optional[dict] = None, reviewer: Optional[str] = None,
     expected_run_id: Optional[int] = None, force: bool = False, with_reason: bool = False,
-    caller_cwd: Optional[str] = None,
+    caller_cwd: Optional[str] = None, deliver_files: bool = True,
 ):
     """``running``/``ready`` -> ``review``; never touches block recurrence accounting.
 
@@ -3325,7 +3325,7 @@ def request_review(
                 "implementer": implementer,
                 "reviewer": reviewer,
             }
-            payload.update(_artifact_event_fields(metadata))
+            payload.update(_artifact_event_fields(metadata, deliver_files))
             _append_event(conn, task_id, "review_requested", payload, run_id=run_id)
     except Exception:
         if staged_copies:

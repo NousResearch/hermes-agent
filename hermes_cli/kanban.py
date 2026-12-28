@@ -236,9 +236,9 @@ def _is_delegated_child_cli_mutation(args: argparse.Namespace) -> bool:
 
 
 def _host_path_form(args: argparse.Namespace) -> Optional[str]:
-    """The form of a parsed invocation that names a path on the machine running Hermes, runs the
-    dispatcher or stops a worker there, or deletes files for good, under its full spelling; None for
-    every other form. Read from the parsed arguments, so an abbreviated option (``--body-f``) is the
+    """The form of a parsed invocation that names a path on the machine running Hermes, controls
+    the dispatcher or its workers there, or deletes files as maintenance, under its full spelling; None
+    for every other form. Read from the parsed arguments, so an abbreviated option (``--body-f``) is the
     same form."""
     action = getattr(args, "kanban_action", None)
     if action == "boards":
@@ -954,7 +954,8 @@ def _cmd_complete(args: argparse.Namespace) -> int:
             try:
                 done = kb.complete_task(conn, tid, result=args.result, summary=summary, metadata=metadata,
                                         expected_run_id=_worker_run_id_for(tid),
-                                        force=bool(getattr(args, "force", False)), caller_cwd=process_cwd())
+                                        force=bool(getattr(args, "force", False)), caller_cwd=process_cwd(),
+                                        deliver_files=getattr(args, "host_paths", True))
             except kb.LiveClaimError:
                 fail_msg[tid] = (f"cannot complete {tid}: a live worker is running it. Wait for the "
                                  f"worker, `hermes kanban reclaim {tid}` to release it, or re-run with "
@@ -998,6 +999,7 @@ def _cmd_edit(args: argparse.Namespace) -> int:
         ok = kb.edit_task(
             conn, args.task_id, title=title, body=body, priority=priority,
             result=result, summary=summary, metadata=metadata,
+            deliver_files=getattr(args, "host_paths", True),
         )
     return _ok_or_err(
         ok,
@@ -1105,7 +1107,7 @@ def _cmd_request_review(args: argparse.Namespace) -> int:
             ok, reason = kb.request_review(
                 conn, tid, summary=summary, metadata=metadata, reviewer=getattr(args, "reviewer", None),
                 expected_run_id=_worker_run_id_for(tid), force=bool(getattr(args, "force", False)), with_reason=True,
-                caller_cwd=process_cwd())
+                caller_cwd=process_cwd(), deliver_files=getattr(args, "host_paths", True))
         except kb.ArtifactPreservationError as artifact_err:
             ok, reason = False, f"{artifact_err}. Nothing changed; fix the path and retry."
         if not ok:
@@ -1452,8 +1454,9 @@ Read-only commands are safe while an agent is running.\
 def run_slash(rest: str, *, host_paths: bool = True) -> str:
     """Execute a ``/kanban …`` string (``rest`` = everything after ``/kanban``) and return captured
     stdout/stderr. Shared by the interactive CLI and the gateway so formatting is identical.
-    ``host_paths=False`` refuses the forms that name a path on this machine (:func:`_host_path_form`):
-    the gateway passes it for a chat sender its slash policy does not count as an admin."""
+    ``host_paths=False`` refuses the forms that act on this machine (:func:`_host_path_form`) and marks
+    a handoff so the notifier attaches no file it names: the gateway passes it for a chat sender its
+    slash policy does not count as an admin."""
     import io
 
     # Non-posix split (Windows) keeps backslashes as path separators but
@@ -1509,6 +1512,7 @@ def run_slash(rest: str, *, host_paths: bool = True) -> str:
     if not host_paths and (form := _host_path_form(args)):
         return f"⛔ /kanban {form} is admin-only here: it uses files or processes on the machine running Hermes."
 
+    args.host_paths = host_paths
     with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
         try:
             kanban_command(args)

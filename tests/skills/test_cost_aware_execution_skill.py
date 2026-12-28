@@ -1,49 +1,49 @@
-import os
+from pathlib import Path
+import yaml
 
-def get_skill_path():
-    """Locate the cost-aware-execution skill file directory."""
-    base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    return os.path.join(base_dir, "skills", "productivity", "cost-aware-execution", "SKILL.md")
+from agent.skill_commands import (
+    skill_command_collision_note,
+    skill_matches_platform,
+    slugify_skill_name,
+)
 
-def test_skill_markdown_file_exists():
-    """Ensure the cost-aware-execution SKILL.md file exists in the repository layout."""
-    skill_file = get_skill_path()
-    assert os.path.exists(skill_file), f"SKILL.md file not found at {skill_file}"
 
-def test_skill_frontmatter_constraints():
-    """Verify that frontmatter properties comply with Hermes agent specifications."""
-    skill_file = get_skill_path()
-    
-    with open(skill_file, "r", encoding="utf-8") as f:
-        content = f.read()
-        
-    # Check for markdown YAML block isolation bounds
-    assert content.count("---") >= 2, "SKILL.md lacks a properly formatted YAML frontmatter section"
-    
-    frontmatter_block = content.split("---")[1]
-    lines = [line.strip() for line in frontmatter_block.split("\n") if line.strip()]
-    
-    # Store clean key-value lookups
-    frontmatter = {}
-    for line in lines:
-        if ":" in line and not line.startswith("-"):
-            key, val = line.split(":", 1)
-            frontmatter[key.strip()] = val.strip()
+def _load_skill_frontmatter() -> dict:
+    repo_root = Path(__file__).resolve().parents[2]
+    skill_md = repo_root / "skills" / "productivity" / "cost-aware-execution" / "SKILL.md"
+    assert skill_md.exists(), f"SKILL.md not found at {skill_md}"
 
-    # Constraint Check 1: Verify correct name identification
-    assert frontmatter.get("name") == "cost-aware-execution", "Skill name property missing or mismatch"
-    
-    # Constraint Check 2: Verify descriptions do not exceed strict 60 character threshold
+    content = skill_md.read_text(encoding="utf-8")
+    parts = content.split("---", 2)
+    assert len(parts) >= 3, "SKILL.md is missing valid YAML frontmatter"
+
+    frontmatter = yaml.safe_load(parts[1])
+    assert isinstance(frontmatter, dict), "Frontmatter must parse to a dictionary"
+    return frontmatter
+
+
+def test_skill_frontmatter_and_metadata():
+    """Verify SKILL.md frontmatter complies with authoring standards."""
+    frontmatter = _load_skill_frontmatter()
+
+    assert frontmatter.get("name") == "cost-aware-execution"
+
     description = frontmatter.get("description", "")
-    assert description, "Skill description is completely missing"
-    assert len(description) <= 60, f"Description contains {len(description)} characters. Max limit is 60."
+    assert description, "Skill description is missing"
+    assert len(description) <= 60, f"Description is {len(description)} chars (max 60)"
 
-def test_skill_slash_command_activation_path():
-    """Ensure the slash command syntax is properly documented for system parsing registration."""
-    skill_file = get_skill_path()
-    
-    with open(skill_file, "r", encoding="utf-8") as f:
-        content = f.read()
-        
-    # Framework validation: Make sure the normalized command trigger is declared explicitly
-    assert "/cost-aware-execution" in content, "Markdown fails to declare the framework supported /cost-aware-execution command"
+    platforms = frontmatter.get("platforms")
+    assert platforms == ["linux", "macos", "windows"]
+
+    tags = frontmatter.get("metadata", {}).get("hermes", {}).get("tags")
+    assert isinstance(tags, list) and len(tags) > 0
+
+
+def test_skill_command_registration_helpers():
+    """Exercise real Hermes skill command helpers for slug, collision, and platform checks."""
+    frontmatter = _load_skill_frontmatter()
+    name = frontmatter["name"]
+
+    assert slugify_skill_name(name) == "cost-aware-execution"
+    assert skill_command_collision_note(name) is None
+    assert skill_matches_platform(frontmatter) is True

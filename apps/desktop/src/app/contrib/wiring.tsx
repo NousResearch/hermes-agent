@@ -846,7 +846,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     getRouteToken,
     handleSkinCommand,
     openMemoryGraph: openStarmap,
-    openPickedSession: sessionId => openSessionFromPicker(sessionId, navigate),
+    openPickedSession: (id, row) => openSessionFromPicker(id, navigate, 'in-place', row),
     refreshSessions,
     requestGateway,
     resumeStoredSession: resumeSession,
@@ -1339,7 +1339,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           profile={activeGatewayProfile}
           requestGateway={requestGateway}
         />
-        <SessionPickerOverlay onResume={sessionId => openSessionFromPicker(sessionId, navigate)} />
+        <SessionPickerOverlay onResume={(id, row) => openSessionFromPicker(id, navigate, 'in-place', row)} />
         <ModelVisibilityOverlay
           gateway={gateway || undefined}
           onOpenProviders={openProviderSettings}

@@ -75,6 +75,7 @@ import {
   type WakeStatusResponse,
   type WakeStopResponse
 } from '@/store/wake-word'
+import type { SessionInfo } from '@/types/hermes'
 
 import type {
   BrowserManageResponse,
@@ -191,7 +192,7 @@ interface SlashCommandDeps {
   ) => Promise<{ ok: boolean; error?: string }>
   openMemoryGraph: () => void
   /** Puts a saved chat in front, as picking it in the Chats window does. */
-  openPickedSession: (storedSessionId: string) => void
+  openPickedSession: (storedSessionId: string, session?: SessionInfo) => void
   refreshSessions: () => Promise<void>
   requestGateway: GatewayRequest
   selectedStoredSessionIdRef: MutableRefObject<string | null>
@@ -1768,20 +1769,21 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           const focused = $focusedStoredSessionId.get()
 
           // Opening an id nobody has would trade the current chat for a blank one, so look it up first.
-          if (
-            !isSessionIdCandidate(query) ||
-            (await probeStoredSession(query, rememberedOwnerForResume(query))).status === 'gone'
-          ) {
+          const found = isSessionIdCandidate(query)
+            ? await probeStoredSession(query, rememberedOwnerForResume(query))
+            : undefined
+
+          if (!found || found.status === 'gone') {
             notify({ kind: 'error', message: copy.resumeFailed })
           } else if ($focusedStoredSessionId.get() === focused) {
             // The lookup can be slow: a user who moved to another chat meanwhile stays there.
-            openPickedSession(query)
+            openPickedSession(query, found.status === 'found' ? found.session : undefined)
           }
 
           return
         }
 
-        openPickedSession(match.id)
+        openPickedSession(match.id, match)
       }
 
       // The whole dispatcher: resolve the command's desktop surface, then act on

@@ -1,11 +1,21 @@
 import { cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { openSessionFromPicker } from '@/app/open-session'
+import { group } from '@/components/pane-shell/tree/model'
+import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { getSession } from '@/hermes'
 import { en } from '@/i18n/en'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $profiles } from '@/store/profile'
-import { $selectedStoredSessionId, setSessions } from '@/store/session'
+import {
+  $selectedStoredSessionId,
+  $sessionResumeRequest,
+  _resetSessionOwnerHintsForTests,
+  setSessions
+} from '@/store/session'
+import { $sessionTiles, focusedSessionWorkspaceScope, knownOwnerForSession, openSessionTile } from '@/store/session-states'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { actRender, Harness, type HarnessHandle, sessionInfo } from './index-test-utils'
 
@@ -29,6 +39,11 @@ describe('/resume with a name or an id', () => {
     $profiles.set([])
     $selectedStoredSessionId.set(null)
     vi.mocked(getSession).mockReset()
+    $sessionTiles.set([])
+    $layoutTree.set(null)
+    $shellChoice.set(null)
+    $sessionResumeRequest.set(null)
+    _resetSessionOwnerHintsForTests({ storage: true })
   })
 
   // #175892: resuming alone selects the chat and leaves the route on the old one, which then comes back.
@@ -49,7 +64,10 @@ describe('/resume with a name or an id', () => {
 
     await handle!.submitText('/resume loaded sess')
 
-    expect(openPickedSession).toHaveBeenCalledExactlyOnceWith('20260610_120000_abcdef')
+    expect(openPickedSession).toHaveBeenCalledExactlyOnceWith(
+      '20260610_120000_abcdef',
+      expect.objectContaining({ title: 'Loaded session' })
+    )
     expect(resumeStoredSession).not.toHaveBeenCalled()
   })
 
@@ -76,11 +94,14 @@ describe('/resume with a name or an id', () => {
     )
 
     await handle!.submitText('/resume 20260610_130000_123abc')
-    expect(openPickedSession).toHaveBeenLastCalledWith('20260610_130000_123abc')
+    expect(openPickedSession).toHaveBeenLastCalledWith(
+      '20260610_130000_123abc',
+      expect.objectContaining({ profile: 'default' })
+    )
 
     // A lookup that proves nothing still opens: the resume itself reports and retries.
     await handle!.submitText('/resume 20260610_140000_123abc')
-    expect(openPickedSession).toHaveBeenLastCalledWith('20260610_140000_123abc')
+    expect(openPickedSession).toHaveBeenLastCalledWith('20260610_140000_123abc', undefined)
     expect($notifications.get()).toEqual([])
 
     await handle!.submitText('/resume 20260610_150000_123abc')
@@ -111,5 +132,58 @@ describe('/resume with a name or an id', () => {
     await handle!.submitText('/resume 20260610_130000_123abc')
 
     expect(openPickedSession).not.toHaveBeenCalled()
+  })
+
+  // The redesign lists every agent's chats, so the chosen one may not belong to the Bot Chat it was typed in.
+  it.each([
+    ['already open in another tab', 'local', true],
+    ['closed', 'local', false],
+    ['closed, on another machine', 'office', false]
+  ])("opens another agent's chat as that agent from a Bot Chat tab: %s", async (_case, connectionId, open) => {
+    const work = { connectionId: 'local', profile: 'work' }
+    const owner = { connectionId, profile: connectionId === 'local' ? 'default' : 'work' }
+    const navigate = vi.fn()
+    $shellChoice.set(true)
+    setSessions([sessionInfo({ connection_id: connectionId, id: 'saved-alpha', profile: owner.profile, title: 'alpha' })])
+    openSessionTile('bot-chat', 'center', undefined, undefined, {
+      ownerRoute: work,
+      workspaceMode: 'bots',
+      workspaceOwnerKey: 'local::work',
+      workspaceTabTitle: 'Bot Chat'
+    })
+
+    if (open) {
+      openSessionTile('saved-alpha', 'center', undefined, undefined, { ownerRoute: owner, workspaceMode: 'sessions' })
+    }
+
+    $layoutTree.set(
+      group(['workspace', ...(open ? ['session-tile:saved-alpha'] : []), 'session-tile:bot-chat'], {
+        active: 'session-tile:bot-chat',
+        id: 'main'
+      })
+    )
+    expect(focusedSessionWorkspaceScope().ownerRoute).toEqual(work)
+
+    let handle: HarnessHandle | null = null
+    await actRender(
+      <Harness
+        onReady={h => (handle = h)}
+        openPickedSession={(id, session) => openSessionFromPicker(id, navigate, 'in-place', session)}
+        refreshSessions={async () => undefined}
+        requestGateway={vi.fn(async () => ({}) as never)}
+      />
+    )
+
+    await handle!.submitText('/resume alpha', { sessionId: 'bot-chat', storedSessionId: 'bot-chat' })
+
+    expect($notifications.get()).toEqual([])
+    expect(knownOwnerForSession('saved-alpha')).toMatchObject(owner)
+    expect($sessionResumeRequest.get()).toMatchObject({ ownerRoute: owner, sessionId: 'saved-alpha' })
+
+    if (open) {
+      expect($layoutTree.get()).toMatchObject({ active: 'session-tile:saved-alpha' })
+    } else {
+      expect(navigate).toHaveBeenCalledWith(expect.stringContaining('saved-alpha'))
+    }
   })
 })

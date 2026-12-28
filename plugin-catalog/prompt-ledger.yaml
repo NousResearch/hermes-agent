@@ -3,7 +3,7 @@ title: Prompt Ledger
 repo: https://github.com/plausiblehuman/Prompt-Ledger
 sha: 439820a33a3bb876b1677e8acfe20f6915184d8c
 subdir: plugin/prompt-ledger
-description: Keep an opt-in local, searchable record of the prompts you send to Hermes.
+description: "Keep an opt-in local, searchable record of the prompts you send to Hermes. Disclosure — Off by default. When enabled on Linux it keeps local prompt text and session, turn, model and project metadata in unencrypted SQLite even after chats are deleted. Redaction can miss secrets. No uploads. Search skill installed separately."
 maintainer: plausiblehuman
 tier: community
 category: memory
@@ -19,3 +19,4 @@ capabilities:
   provides_hooks: [pre_llm_call]
   provides_middleware: []
   requires_env: []
+readme: false

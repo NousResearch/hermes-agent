@@ -7,6 +7,7 @@ tests/hermes_cli/test_commands_execute.py).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -129,16 +130,22 @@ def _exec_help(ctx: CommandContext) -> CommandReply:
     return CommandReply("\n".join(lines), format="markdown")
 
 
+def _help_words(text: str) -> str:
+    """Letters, digits, ``-`` and ``_`` only. The query is echoed in a reply the gateway scans for
+    attachments, so it must not be able to spell a file path, a ``MEDIA:`` tag or an image link."""
+    return " ".join(re.sub(r"[^\w\s-]", "", text).split())
+
+
 def _help_key(text: str) -> str:
     """Case-folded for matching; ``-`` and ``_`` are one, since Telegram shows ``/my-skill`` as ``/my_skill``."""
-    return text.lower().replace("_", "-")
+    return _help_words(text).lower().replace("_", "-")
 
 
 def _exec_commands(ctx: CommandContext) -> CommandReply:
     """``/help [skills|<text>] [<page>]``: the paginated command + skill listing, whole or only the
     skills / the lines containing the text (``ctx.options["page_size"]``, default 20)."""
     from hermes_cli.commands import gateway_help_lines
-    words = ctx.args.split()
+    words = _help_words(ctx.args).split()
     requested_page = int(words.pop()) if words and words[-1].isdecimal() else 1
     query = " ".join(words)
 

@@ -5,6 +5,7 @@ import re
 import pytest
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig
+from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
 
@@ -99,3 +100,17 @@ async def test_help_filter_shows_a_restricted_user_only_their_commands(monkeypat
     denied = await runner._handle_help_command(_make_event("/help model", Platform.TELEGRAM))
     assert "`/model" not in denied
     assert "`/status" in await runner._handle_help_command(_make_event("/help status", Platform.TELEGRAM))
+
+
+@pytest.mark.asyncio
+async def test_help_text_cannot_make_the_bot_attach_files_or_images(monkeypatch, tmp_path):
+    """Replies are scanned for attachments, so the echoed text must not be able to name one."""
+    monkeypatch.setattr("agent.skill_commands.get_skill_commands", dict)
+    monkeypatch.setattr("tools.skills_tool.find_all_skills", list)
+    secret = tmp_path / "gateway.png"
+    secret.write_bytes(b"x")
+    for text in (f"MEDIA:{secret}", str(secret), "![x](https://example.com/a.png)", '<img src="https://example.com/a.png">'):
+        reply = await _make_runner()._handle_help_command(_make_event(f"/help {text}", Platform.TELEGRAM))
+        media, rest = BasePlatformAdapter.extract_media(reply)
+        images, rest = BasePlatformAdapter.extract_images(rest)
+        assert (media, images, BasePlatformAdapter.extract_local_files(rest)[0]) == ([], [], []), reply

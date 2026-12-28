@@ -294,6 +294,10 @@ async def test_post_turn_watch_drain_off_consumes_without_injecting(monkeypatch,
     assert completion_queue.get_nowait() is async_event
 
 
+class _Pty:
+    """A PTY handle stand-in; the stdin command check keys its per-sink line by weak reference."""
+
+
 def _input_wait_event(monkeypatch, notify: bool):
     """A real input-wait notice from a registry the gateway's delivery check consults."""
     import terminal_backends.process_registry as pr
@@ -304,7 +308,7 @@ def _input_wait_event(monkeypatch, notify: bool):
         id="proc_ask", command="deploy", session_key="agent:main:telegram:dm:123:42", watcher_platform="telegram",
         watcher_chat_id="123", watcher_thread_id="42", notify_on_complete=notify,
         watch_patterns=[] if notify else ["NEVER_MATCHES"])
-    session._pty = object()
+    session._pty = _Pty()
     registry._running[session.id] = session
     session.append_output("Apply? [y/N] ")
     session._last_output_at = 1.0

@@ -271,8 +271,8 @@ _recovery_times: list[float] = []
 
 def _has_configured_mcp_servers() -> bool:
     """Delegate to the shared native and portable MCP startup gate."""
-    from hermes_cli.mcp_startup import _has_configured_mcp_servers as configured
-    return configured()
+    from hermes_cli.mcp_startup import profile_mcp_configured
+    return profile_mcp_configured(logger=logger)
 
 
 def ensure_mcp_discovery_started() -> None:

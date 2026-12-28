@@ -251,3 +251,19 @@ async def test_slow_sibling_finishing_preserves_readded_profiles_wait_and_shutdo
     finally:
         sibling.set()
         await batch
+
+
+def test_boot_warns_for_missing_config_without_skipping_discovery(profile_homes, monkeypatch, caplog):
+    from gateway.run_mcp_startup import _discover
+
+    seen = []
+    monkeypatch.setattr(mcp_startup, "_missing_config_warned", set())
+    monkeypatch.setattr(mcp_startup, "_discover_mcp_tools_without_interactive_oauth",
+                        lambda: seen.append(get_hermes_home()))
+    for name, home in profile_homes[:2]:
+        _discover(name, home)
+        _discover(name, home)
+    assert seen == [home for _, home in profile_homes[:2] for _ in range(2)]
+    warnings = [r.message for r in caplog.records if "No mcp_servers" in r.message]
+    assert len(warnings) == 2
+    assert "p0" in warnings[0] and "p1" in warnings[1]

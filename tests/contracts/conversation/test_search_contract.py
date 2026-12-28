@@ -220,6 +220,23 @@ def test_cjk_search_prefers_rows_with_every_word_and_finds_words_that_are_apart(
     assert found("ａｐｉキー") == found("ＡＰＩキー") == [5]
 
 
+def test_cjk_retry_and_rank_treat_punctuation_as_a_boundary_and_need_every_word(backend, scope_a):
+    rows = seed_rows(backend, scope_a, "cjk-marks", [
+        ("user", "明日の天気は晴れです"), ("user", "数据库的迁移 config.yaml"), ("user", "数据库迁移方案已完成"), ("user", "ＡＰＩ数据库的部署"),
+        ("user", "项目的预算"), ("user", "项目？！"),
+    ])
+    found = lambda query, **kwargs: [rows.index(i) for i in ids(backend, scope_a, query, **kwargs)]
+    # CONTRACT: punctuation is never a required word, part of a pair or a ranked word.
+    assert found("明日の天気は？") == [0] and found("「数据库迁移」") == found("数据库迁移！") == [2, 1]
+    assert found("项目 预算 ？ ！", limit=1) == [4]
+    # CONTRACT: every word counts by itself, whatever separates them, and in either full-width case.
+    assert found("数据库迁移方案 预算表") == found("数据库迁移方案、预算表") == []
+    assert found("ａｐｉ数据库部署") == [3]
+    # CONTRACT: a filename is a word like any other; quoted CJK text and quoted phrases stay exact.
+    assert found("数据库迁移 config.yaml") == [1]
+    assert found('"数据库迁移" config.yaml') == found('数据库迁移 "yaml config"') == []
+
+
 # ── search_messages: filters, order and paging ────────────────────────────────
 
 

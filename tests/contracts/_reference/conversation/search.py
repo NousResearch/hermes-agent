@@ -39,6 +39,7 @@ _SPECIAL_RE = re.compile(r"""[+{}():"^@/#&|~\[\]<>,;!?$=\\']""")
 _QUOTED_RE = re.compile(r'"[^"]*"')
 _UNIT_RE = re.compile(r'"[^"]+"|\S+')
 _SNIPPET_TOKENS = 40
+_WIDE_PUNCTUATION_RE = re.compile(r"[^\w\x00-\x7f\u3099\u309a]+")
 _FULLWIDTH_UPPER = {code: code - 0x20 for code in range(0xFF41, 0xFF5B)}
 _FULLWIDTH_LOWER = {code - 0x20: code for code in _FULLWIDTH_UPPER}
 
@@ -661,30 +662,38 @@ def _tool_route(pool: list[_Row], text: str, sort: SearchSort, limit: int, offse
 
 
 def _rank_terms(text: str) -> list[str]:
-    """The distinct non-operator words not preceded by ``NOT`` (the CJK scan's rank terms)."""
-    words = text.split()
+    """The distinct non-operator words not preceded by ``NOT``, without punctuation (the CJK scan's rank terms)."""
+    words = _WIDE_PUNCTUATION_RE.sub(" ", text).split()
     return list(dict.fromkeys(word for before, word in zip(["", *words], words)
                               if word.upper() not in _OPERATORS and before.upper() != "NOT"))
 
 
+def _words_in(row: _Row, words: Sequence[str]) -> int:
+    """How many of *words* a LIKE column of the row holds (full-width letters also in all-upper or all-lower case)."""
+    spellings = ({word, word.translate(_FULLWIDTH_UPPER), word.translate(_FULLWIDTH_LOWER)} for word in words)
+    return sum(any(like_contains(column, term) for term in group for column in row.like_columns()) for group in spellings)
+
+
 def _pieces_retry(pool: list[_Row], text: str, sort: SearchSort, limit: int, offset: int) -> list[tuple[_Row, Optional[str]]]:
-    """Unquoted CJK text without OR / NOT that matched nothing: indexed rows holding all its non-CJK runs and more than half of its
-    pairs of neighbouring CJK characters (the first 16 of each)."""
+    """CJK text without quoted CJK, a quoted phrase, OR or NOT that matched nothing: indexed rows holding all its non-CJK runs and, for
+    each CJK run between spaces and punctuation, more than half of its pairs of neighbouring characters (the first 16 of each in all)."""
     raw = _strip_cjk_wildcards(text)
-    if '"' in raw or {word.upper() for word in raw.split()} & {"OR", "NOT"}:
+    if any(" " in quoted or any(map(_is_cjk, quoted)) for quoted in _QUOTED_RE.findall(text)) or {word.upper() for word in raw.split()} & {"OR", "NOT"}:
         return []
+    raw = _WIDE_PUNCTUATION_RE.sub(" ", raw.replace('"', " "))
     runs = ["".join(chars) for word in _non_operator_tokens(raw) for _, chars in groupby(word, _is_cjk)]
-    pairs = list(dict.fromkeys(run[i : i + 2] for run in runs if _is_cjk(run[0]) for i in range(len(run) - 1)))[:16]
+    pairs = list(dict.fromkeys((run, run[i : i + 2]) for run in runs if _is_cjk(run[0]) for i in range(len(run) - 1)))[:16]
     words = list(dict.fromkeys(run for run in runs if not _is_cjk(run[0])))[:16]
-    if len(pairs) < 2:
+    if not pairs:
         return []
-    held = {row.id: sum(like_contains(row.content, pair) for pair in pairs) for row in pool
-            if row.substring_indexed() and all(like_contains(row.content, word) for word in words)}
-    matched = [row for row in pool if held.get(row.id, 0) > len(pairs) // 2]
+    held = {row.id: [run for run, pair in pairs if like_contains(row.content, pair)] for row in pool
+            if row.substring_indexed() and _words_in(row, words) == len(words)}
+    wanted = [run for run, _ in pairs]
+    matched = [row for row in pool if row.id in held and all(held[row.id].count(run) > wanted.count(run) // 2 for run in wanted)]
     ordered = _scanned(matched, sort)
     if sort is SearchSort.RELEVANCE:
-        ordered.sort(key=lambda r: held[r.id], reverse=True)
-    return [(row, like_snippet(row.content, pairs[0])) for row in _page(ordered, limit, offset)]
+        ordered.sort(key=lambda r: len(held[r.id]), reverse=True)
+    return [(row, like_snippet(row.content, pairs[0][1])) for row in _page(ordered, limit, offset)]
 
 
 def _cjk_route(pool: list[_Row], text: str, unindexed: bool, sort: SearchSort, limit: int, offset: int) -> list[tuple[_Row, Optional[str]]]:
@@ -699,14 +708,9 @@ def _cjk_route(pool: list[_Row], text: str, unindexed: bool, sort: SearchSort, l
         except QuerySyntaxError:
             pass
     terms = tokens or [raw]
-
-    def words_in(row: _Row, words: list[str]) -> int:
-        spellings = ({word, word.translate(_FULLWIDTH_UPPER), word.translate(_FULLWIDTH_LOWER)} for word in words)
-        return sum(any(like_contains(column, term) for term in group for column in row.like_columns()) for group in spellings)
-
     ranked = _rank_terms(raw) if sort is SearchSort.RELEVANCE else []
-    matched = [row for row in pool if words_in(row, terms)]
-    ordered = sorted(matched, key=lambda r: (words_in(r, ranked), r.timestamp, r.id), reverse=True)
+    matched = [row for row in pool if _words_in(row, terms)]
+    ordered = sorted(matched, key=lambda r: (_words_in(r, ranked), r.timestamp, r.id), reverse=True)
     return [(row, like_snippet(row.content, terms[0])) for row in _page(ordered, limit, offset)]
 
 

@@ -1,11 +1,12 @@
 """File names derived from a session id.
 
-A session id is an opaque key: an imported export or an older release may hold one shaped like a path (``../x``, ``/x``, ``a/b``). Every file named after a session takes its name from here, so it stays directly in the folder the caller chose.
+A session id is an opaque key: an imported export or an older release may hold one shaped like a path (``../x``, ``/x``, ``a/b``). Request dumps, rescued transcripts and the Markdown, QMD and trace exports take their names from here, so they stay directly in the folder the caller chose.
 """
 
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from pathlib import Path
 
@@ -22,6 +23,7 @@ def safe_session_filename_component(session_id: str) -> str:
 
 def session_file_stem(session_id: str) -> str:
     """*session_id* itself while it is a single path component on this host (existing file names stay as they
-    are), else its ``safe_session_filename_component``."""
+    are), else its ``safe_session_filename_component``. On Windows ``a:b`` names a stream of a file ``a``."""
     name = f"{session_id}.json"
-    return session_id if Path(name).name == name else safe_session_filename_component(session_id)
+    plain = Path(name).name == name and not (os.name == "nt" and ":" in name)
+    return session_id if plain else safe_session_filename_component(session_id)

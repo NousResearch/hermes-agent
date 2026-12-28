@@ -62,8 +62,9 @@ def emit_session_deleted(store_home, deleted_ids, *, reason, primary=None, sessi
 def remove_session_files(sessions_dir: Optional[Path], session_ids: Sequence[str]) -> None:
     """Remove each id's ``<id>.json``/``.jsonl``, the legacy ``session_<id>.json`` snapshot, and gateway ``request_dump_<id>_*.json``, listing the directory once for the whole batch; OSError is swallowed so a filesystem hiccup never blocks a store operation. Every historical writer name is swept because a deleted session's snapshot can carry plaintext secrets."""
     if sessions_dir is not None:
-        # Request dumps, and the rescue of a path-shaped id, are written under the id's safe component.
-        names = {name for sid in session_ids for name in (sid, safe_session_filename_component(sid))}
+        # Request dumps, and the rescue of a path-shaped id, are written under the id's safe component. That name
+        # drops outer whitespace, so a padded id's would be the bare id's: another session's files.
+        names = set(session_ids) | {safe_session_filename_component(sid) for sid in session_ids if sid == sid.strip()}
         SessionArtifacts(Path(sessions_dir)).remove_for(SessionId(name) for name in names)
 
 

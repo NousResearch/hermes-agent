@@ -204,7 +204,7 @@ def _tree(root):
     return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
 
 
-@pytest.mark.parametrize("sid", ["../outside", "/{root}/outside", "./s1", "agent:main:legacy/session id"])
+@pytest.mark.parametrize("sid", ["../outside", "/{root}/outside", "./s1", "agent:main:legacy/session id", "agent:main:legacy"])
 def test_a_rescued_transcript_of_a_path_shaped_id_stays_in_the_directory(tmp_path, sid):
     sid = sid.replace("/{root}", tmp_path.as_posix())
     sessions_dir = tmp_path / "sessions"

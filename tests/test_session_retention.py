@@ -47,11 +47,22 @@ def test_removal_finds_the_request_dump_of_an_id_with_other_characters(tmp_path)
         session_id="agent:main:team.chat", logs_dir=tmp_path, log_prefix="", verbose_logging=False,
         _mask_api_key_for_logs=lambda _key: "masked", _vprint=lambda _message: None)
     dump = dump_api_request_debug(agent, {"model": "test", "messages": []}, reason="test")
-    assert dump is not None and dump.exists()
+    assert dump is not None and dump.name.startswith("request_dump_agent_main_team_chat_")
     remove_session_files(tmp_path, ["agent:main:team"])
     assert dump.exists()
     remove_session_files(tmp_path, ["agent:main:team.chat"])
     assert not dump.exists()
+
+
+def test_removing_a_padded_id_keeps_the_files_of_the_bare_id(tmp_path):
+    # Both ids can name a stored session; the safe name ignores the padding, so it belongs to the bare one.
+    names = {"s1.jsonl", "session_s1.json", "request_dump_s1_0.json"}
+    for name in names:
+        (tmp_path / name).write_text("{}", encoding="utf-8")
+
+    remove_session_files(tmp_path, ["s1 ", " s1"])
+
+    assert {path.name for path in tmp_path.iterdir() if path.is_file()} == names
 
 
 def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):

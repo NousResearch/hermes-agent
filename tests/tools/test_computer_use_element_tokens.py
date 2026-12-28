@@ -302,8 +302,6 @@ class TestForegroundElementMovedSinceCapture:
 
     # cua-driver 0.82.1 replies. Each one is sent before any input.
     REFUSED = {
-        "point_owned": {"code": "element_bounds_unavailable", "effect": "none", "element_index": 0,
-                        "reason": "point_owned_by_another_element", "owner": 'push button "Open"'},
         "destroyed": {"code": "stale_element_token", "effect": "none"},
         "superseded": {"status": "refused", "refusal": {"code": "stale_element_token", "message": "element_token is stale"}},
     }

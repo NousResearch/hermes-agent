@@ -907,12 +907,14 @@ class PickerRoot:
 
 @dataclass(frozen=True, slots=True)
 class PickerSegment:
-    """A current segment's picker columns: its shaped first-prompt ``preview`` (``""`` when none), branch, pin and ``last_active`` (the listing's recency)."""
+    """A current segment's picker columns: its shaped first-prompt ``preview`` (``""`` when none), branch, pin, ``last_active`` (the listing's recency) and read state (the listing's ``unread``, and its watermark)."""
 
     preview: str
     git_branch: Optional[str]
     pinned: bool
     last_active: Optional[float]
+    unread: bool
+    last_read_at: Optional[float]
 
 
 @dataclass(frozen=True, slots=True)

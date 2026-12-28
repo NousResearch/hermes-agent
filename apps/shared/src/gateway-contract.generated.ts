@@ -6063,6 +6063,8 @@ export interface CanonicalSessionListRow {
   workspace?: string | null
   last_active_at?: number | null
   pinned?: boolean | null
+  unread?: boolean | null
+  last_read_at?: number | null
 }
 export interface CanonicalInterruptParams {
   profile?: string | null

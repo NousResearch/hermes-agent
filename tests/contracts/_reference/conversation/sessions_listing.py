@@ -152,6 +152,10 @@ def _window(rows: list[Any], window: SessionWindow) -> list[Any]:
     return rows[window.offset : window.offset + window.limit]
 
 
+def _unread(last_read_at: Optional[float], last_message: Optional[float]) -> bool:
+    return last_read_at is not None and (last_read_at == 0 or (last_message or 0) > last_read_at)
+
+
 class SessionListingMixin:
     """Listing and read verbs; ``InMemorySessionRepository`` supplies ``_backend``, ``_table``, ``_record``, ``_transcripts``, ``_message_count``, ``_last_active`` and ``_classify``."""
 
@@ -307,7 +311,7 @@ class SessionListingMixin:
         return SessionListEntry(
             session=record,
             preview=self._preview(scope, surfaced["session_id"]) if include_preview else "",
-            unread=record.last_read_at is not None and (record.last_read_at == 0 or (last_message or 0) > record.last_read_at),
+            unread=_unread(record.last_read_at, last_message),
             last_active=last_active,
             lineage_root_id=SessionId(root_id) if root_id else None,
             lineage_ids=tuple(SessionId(sid) for sid in lineage_ids),
@@ -796,9 +800,13 @@ class SessionListingMixin:
         table = self._table(scope)
         roots = {SessionId(sid): PickerRoot(cwd=table[sid]["cwd"], git_repo_root=table[sid]["git_repo_root"])
                  for sid in root_ids if sid in table}
-        segments = {SessionId(sid): PickerSegment(preview=self._preview(scope, sid), git_branch=table[sid]["git_branch"],
-                                                  pinned=bool(table[sid]["pinned"]), last_active=self._last_active(scope, table[sid]))
-                    for sid in segment_ids if sid in table}
+        segments = {}
+        for sid in (sid for sid in segment_ids if sid in table):
+            row = table[sid]
+            last_active, last_message = self._activity_and_message_times(scope, row)
+            segments[SessionId(sid)] = PickerSegment(
+                preview=self._preview(scope, sid), git_branch=row["git_branch"], pinned=bool(row["pinned"]),
+                last_active=last_active, unread=_unread(row["last_read_at"], last_message), last_read_at=row["last_read_at"])
         return PickerFacts(roots=roots, segments=segments,
                            last_replies={SessionId(sid): self._last_reply(scope, sid) for sid in dict.fromkeys(reply_ids)})
 

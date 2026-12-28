@@ -572,6 +572,16 @@ def custom_provider_aliases(display_name: str, provider_key: str = "") -> frozen
     return frozenset(aliases)
 
 
+def custom_provider_match_rank(requested: str, provider_key: Any, display_name: Any = "") -> int:
+    """How directly *requested* names an entry: 0 its config key (a legacy entry has none: its name),
+    1 ``custom:<key>``, 2 any other alias. ``providers.<x>`` and ``providers["custom:<x>"]`` accept each
+    other's names, so a lookup that picks an endpoint, a pool or headers takes the lowest rank (config
+    order only breaks ties): otherwise one entry's endpoint can be paired with the other's key (#148352)."""
+    key = str(provider_key or display_name or "").strip().lower().replace(" ", "-")
+    wanted = str(requested or "").strip().lower().replace(" ", "-")
+    return 2 if not key else 0 if wanted == key else 1 if wanted == f"custom:{key}" else 2
+
+
 def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str, Any]]]) -> Optional[ProviderDef]:
     """Resolve a provider from the user's config.yaml ``custom_providers`` list. A stored bare
     ``"custom"`` (corrupt state from a prior model-switch bug) falls back to the first valid entry

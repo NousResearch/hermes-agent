@@ -11,7 +11,8 @@ import logging
 import os
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider
+from hermes_cli.providers import (custom_provider_aliases, custom_provider_match_rank, custom_provider_slug,
+                                  normalize_provider)
 from agent.custom_entry_pool import (bare_custom_key_owner, bare_custom_withheld, custom_entry_for_endpoint,
                                      entry_declares_credential, entry_scoped_pool)
 from agent.secret_scope import get_secret_str
@@ -277,16 +278,29 @@ def persisted_provider_id(provider: str, providers: Any) -> str:
     ``providers:`` entry persists as that entry's ``custom:<key>`` identity, the name the runtime
     and every picker read back as the same endpoint. Anything else is kept as given."""
     owner = builtin_name_user_entry(provider, providers)
-    return provider if owner is None else custom_provider_slug(owner, owner)
+    return provider if owner is None else selectable_entry_id(owner, owner, providers)
+
+
+def selectable_entry_id(display_name: str, provider_key: str, providers: Any) -> str:
+    """The identity that resolves back to this entry: its ``custom:`` slug, or its bare config key when
+    another endpoint entry is keyed exactly that slug and so owns the name (#148352)."""
+    from hermes_cli.config import is_provider_enabled
+    slug, key = custom_provider_slug(display_name, provider_key), _normalize_custom_provider_name(provider_key)
+    if not key or key == slug or not isinstance(providers, dict):
+        return slug
+    taken = any(isinstance(v, dict) and is_provider_enabled(v) and _entry_url(v)
+                for v in builtin_named_entries(slug, providers).values())
+    return key if taken else slug
 
 
 def _match_new_style_provider(
     requested_norm: str, providers: dict[str, Any], *, resolve_credentials: bool = True,
 ) -> Optional[tuple[dict[str, Any], Any]]:
-    """Scan ``providers:`` (new-style, keyed) for ``requested_norm``; ``(entry, config key)``."""
+    """Scan ``providers:`` (new-style, keyed) for ``requested_norm``; ``(entry, config key)``. The entry
+    keyed exactly that wins over one that only accepts it as an alias, in either file order."""
     from hermes_cli.config import is_provider_enabled
     rp = _rp()
-    for ep_name, entry in providers.items():
+    for ep_name, entry in sorted(providers.items(), key=lambda kv: custom_provider_match_rank(requested_norm, kv[0])):
         # ``providers.<name>.enabled: false`` entries stay in config but are invisible here.
         if not isinstance(entry, dict) or not is_provider_enabled(entry):
             continue
@@ -494,7 +508,7 @@ def _matching_custom_identities(matches: Callable[[dict[str, Any]], bool],
         for ep_name, entry in providers.items():
             if not (isinstance(entry, dict) and is_provider_enabled(entry)):
                 continue
-            slug = custom_provider_slug(str(ep_name), str(ep_name))
+            slug = selectable_entry_id(str(ep_name), str(ep_name), providers)
             if _entry_url(entry):
                 owned.add(slug)
             if matches(entry):
@@ -507,7 +521,7 @@ def _matching_custom_identities(matches: Callable[[dict[str, Any]], bool],
     for entry in custom_providers or []:
         name = entry.get("name") if isinstance(entry, dict) else None
         if isinstance(name, str) and name.strip() and matches(entry):
-            slug = custom_provider_slug(name, str(entry.get("provider_key", "") or ""))
+            slug = selectable_entry_id(name, str(entry.get("provider_key", "") or ""), providers)
             if slug in owned and not entry.get("provider_key"):
                 continue
             found.append(slug)
@@ -583,7 +597,8 @@ def routed_custom_identity(base_url: Optional[str], model: Optional[str],
     if held is None and url:
         decided, keyed = bare_custom_key_owner(base_url, config)
         if decided and keyed:
-            held = custom_provider_slug(str(keyed[1].get("name") or ""), str(keyed[1].get("provider_key") or ""))
+            held = selectable_entry_id(str(keyed[1].get("name") or ""), str(keyed[1].get("provider_key") or ""),
+                                       (_rp().load_config() if config is None else config).get("providers"))
 
     def on_url(entry: dict[str, Any]) -> bool:
         return not url or _route_key(_entry_url(entry)) == url
@@ -660,7 +675,8 @@ def canonical_custom_identity(*, base_url: Optional[str] = None, config_provider
     # The candidate's OWN identity. A base_url reverse lookup returns the first scope on a shared
     # endpoint — naming, and billing, the wrong one (#118285). The endpoint stays a fallback for an
     # entry that carries no identity of its own.
-    identity = custom_provider_slug(str(entry.get("name") or ""), str(entry.get("provider_key") or ""))
+    identity = selectable_entry_id(str(entry.get("name") or ""), str(entry.get("provider_key") or ""),
+                                   rp.load_config().get("providers"))
     if identity:
         return identity
     try:

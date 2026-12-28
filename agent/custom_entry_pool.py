@@ -332,8 +332,10 @@ def _entry_supplies_builtin_route_key(snap: dict[str, Any]) -> bool:
 def named_custom_entry(provider_name: Optional[str], config: Optional[dict] = None) -> Optional[tuple[str, dict[str, Any]]]:
     """``(normalized_name, entry)`` of the configured custom entry ``provider_name`` names, else None."""
     from agent.credential_pool import providers as cp
+    from hermes_cli.providers import custom_provider_match_rank
     aliases = cp._requested_custom_name_aliases(provider_name) if provider_name else set()
-    return next(((n, e) for n, e in cp._iter_custom_providers(config) if aliases & cp._custom_entry_name_aliases(n, e)), None) if aliases else None
+    return min(((n, e) for n, e in cp._iter_custom_providers(config) if aliases & cp._custom_entry_name_aliases(n, e)),
+               key=lambda m: custom_provider_match_rank(provider_name or "", m[1].get("provider_key"), m[0]), default=None) if aliases else None
 
 
 def custom_entry_for_identity(provider: Optional[str], config: Optional[dict] = None) -> Optional[tuple[str, dict[str, Any]]]:
@@ -419,15 +421,15 @@ def custom_header_name(provider: Optional[str], requested_provider: Optional[str
     if not key:
         return "custom"
     from agent.credential_pool import providers as cp
-    from hermes_cli.providers import custom_provider_slug
+    from hermes_cli.runtime_provider_custom import selectable_entry_id
     config, url = cp._load_config_safe() or {}, cp._norm_url(base_url)
     owner = bare_custom_owner(url, config)
     if owner is not None and _entry_holds_credential(owner[1], key, ""):
         return "custom"
     holder = next((e for _n, e in cp._iter_custom_providers(config)
                    if url and cp._norm_url(e.get("base_url")) == url and _entry_holds_credential(e, key, "")), None)
-    return "custom" if holder is None else custom_provider_slug(
-        str(holder.get("name") or ""), str(holder.get("provider_key") or ""))
+    return "custom" if holder is None else selectable_entry_id(
+        str(holder.get("name") or ""), str(holder.get("provider_key") or ""), config.get("providers"))
 
 
 def runtime_header_name(runtime: Optional[dict], base_url: Optional[str], api_key: Any) -> Optional[str]:

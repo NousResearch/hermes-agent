@@ -18,8 +18,8 @@ from agent.credential_pool import (
     AUTH_TYPE_API_KEY, AUTH_TYPE_OAUTH, CUSTOM_POOL_PREFIX, SOURCE_MANUAL,
     SOURCE_MANUAL_DEVICE_CODE, STATUS_DEAD, STATUS_EXHAUSTED, STRATEGY_FILL_FIRST, STRATEGY_ROUND_ROBIN,
     STRATEGY_RANDOM, STRATEGY_LEAST_USED, PooledCredential, _codex_principal_identity,
-    _exhausted_until, _normalize_custom_pool_name, get_pool_strategy, label_from_token, list_custom_pool_providers,
-    load_pool)
+    _exhausted_until, _normalize_custom_pool_name, _pool_keys_for_custom_entry, get_pool_strategy, label_from_token,
+    list_custom_pool_providers, load_pool)
 from agent.credential_pool_admin import CredentialNotSavedError
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth import PROVIDER_REGISTRY
@@ -490,7 +490,8 @@ def auth_add_command(args) -> None:
         raise _unknown_provider_exit(provider)
     if (error := plugin_missing_auth_handler_error(provider, "add")) is not None:
         raise error
-    if configured_provider is not None:
+    if configured_provider is not None and configured_provider["pool_key"] in _pool_keys_for_custom_entry(
+            _normalize_custom_pool_name(configured_provider["name"]), configured_provider):
         _migrate_legacy_custom_pool_key(provider, configured_provider["pool_key"])
 
     is_custom = provider.startswith(CUSTOM_POOL_PREFIX)

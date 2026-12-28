@@ -72,8 +72,21 @@ def _requested_custom_name_aliases(provider_name: str) -> set:
     return aliases
 
 
-def _pool_keys_for_custom_entry(norm_name: str, entry: dict[str, Any]) -> list[str]:
-    """Durable ``providers.<key>`` slug first, then legacy ``custom:<name>``."""
+def _pool_keys_for_custom_entry(
+    norm_name: str, entry: dict[str, Any], config: Optional[dict] = None,
+) -> list[str]:
+    """Durable ``providers.<key>`` slug first, then legacy ``custom:<name>``, unless another entry's
+    config key names that pool more closely (:func:`_custom_pool_owner`): it holds that entry's keys."""
+    from hermes_cli.providers import custom_provider_match_rank
+    keys = _claimed_pool_keys(norm_name, entry)
+    owner = _custom_pool_owner(keys[-1], config) if keys else None
+    if owner is None or custom_provider_match_rank(keys[-1], owner.get("provider_key"), owner["name"]) >= (
+            custom_provider_match_rank(keys[-1], entry.get("provider_key"), norm_name)):
+        return keys
+    return keys[:-1]
+
+
+def _claimed_pool_keys(norm_name: str, entry: dict[str, Any]) -> list[str]:
     keys: list[str] = []
     provider_key = _normalize_custom_pool_name(str(entry.get("provider_key") or ""))
     for key in (provider_key, f"{CUSTOM_POOL_PREFIX}{norm_name}" if norm_name else ""):
@@ -95,7 +108,7 @@ def custom_provider_pool_key_candidates(
     # must not inherit them (R2-M1), nor borrow a sibling's by URL.
     from agent.custom_entry_pool import custom_entry_for_endpoint
     match = custom_entry_for_endpoint(base_url, provider_name, config)
-    return _pool_keys_for_custom_entry(*match) if match else []
+    return _pool_keys_for_custom_entry(*match, config) if match else []
 
 
 def get_custom_provider_pool_key(base_url: Optional[str], provider_name: Optional[str] = None) -> Optional[str]:
@@ -121,10 +134,22 @@ def list_custom_pool_providers() -> list[str]:
 
 def _get_custom_provider_config(pool_key: str) -> Optional[dict[str, Any]]:
     """Return the custom_providers config entry matching a pool key like 'custom:together.ai'."""
+    return _custom_pool_owner(pool_key)
+
+
+def _custom_pool_owner(pool_key: str, config: Optional[dict] = None) -> Optional[dict[str, Any]]:
+    """The entry a ``custom:<x>`` pool belongs to, among those named ``<x>`` and one keyed exactly
+    ``custom:<x>``: the closest by config key. None when no entry is named ``<x>``."""
+    from hermes_cli.providers import custom_provider_match_rank
     if not pool_key.startswith(CUSTOM_POOL_PREFIX):
         return None
     suffix = pool_key[len(CUSTOM_POOL_PREFIX):]
-    return next((entry for norm_name, entry in _iter_custom_providers() if norm_name == suffix), None)
+    claims = [(norm_name == suffix, entry) for norm_name, entry in _iter_custom_providers(config)
+              if pool_key in _claimed_pool_keys(norm_name, entry)]
+    if not any(named for named, _ in claims):
+        return None
+    return min((entry for _, entry in claims),
+               key=lambda e: custom_provider_match_rank(pool_key, e.get("provider_key"), e["name"]))
 
 
 def get_pool_strategy(provider: str) -> str:
@@ -171,10 +196,8 @@ def _legacy_custom_pool_matches(
 ) -> bool:
     """Match a legacy ``custom:<name>`` pool against a named runtime identity."""
     try:
-        for normalized_name, entry in _iter_custom_providers():
-            if f"{CUSTOM_POOL_PREFIX}{normalized_name}" != pool_provider:
-                continue
-            aliases = {normalized_name}
+        if (entry := _custom_pool_owner(pool_provider)) is not None:
+            aliases = set()
             for value in (entry.get("name"), entry.get("provider_key")):
                 alias = _normalize_custom_pool_name(str(value or ""))
                 if alias:

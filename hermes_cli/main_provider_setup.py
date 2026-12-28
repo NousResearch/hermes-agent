@@ -860,7 +860,7 @@ def _run_anthropic_oauth_flow(save_env_value):
 def _named_custom_provider_map(cfg) -> dict[str, dict[str, str]]:
     """Saved custom providers keyed by slug, with raw ``${ENV}`` refs preserved."""
     from hermes_cli.config import get_compatible_custom_providers, read_raw_config
-    from hermes_cli.providers import custom_provider_slug
+    from hermes_cli.runtime_provider_custom import selectable_entry_id
 
     # Raw (un-expanded) templates keyed by identity. ``get_compatible_custom_providers(
     # read_raw_config())`` is deliberately bypassed: its normalize step ``urlparse()``s
@@ -907,7 +907,7 @@ def _named_custom_provider_map(cfg) -> dict[str, dict[str, str]]:
             continue
         provider_key = (entry.get("provider_key") or "").strip()
         model = entry.get("model", "")
-        custom_provider_map[custom_provider_slug(name, provider_key)] = {
+        custom_provider_map[selectable_entry_id(name, provider_key, cfg.get("providers"))] = {
             "name": name,
             "base_url": base_url,
             "api_key": entry.get("api_key", ""),

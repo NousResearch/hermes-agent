@@ -12,7 +12,7 @@ import os
 import urllib.parse
 
 from hermes_cli.cli_output import line_input
-from hermes_cli.providers import custom_provider_slug
+from hermes_cli.runtime_provider_custom import selectable_entry_id
 from hermes_cli.model_setup_flows_common import (
     _HTTP, _ask, _commit_model_config, _load_config_model_section,
     _prune_replaced_custom_model_config_credentials, _radiolist, _say)
@@ -439,7 +439,7 @@ def _model_flow_named_custom(config, provider_info):
     model.pop("key_env", None)
     model.pop("api_key_env", None)
     if provider_key:
-        model["provider"] = custom_provider_slug(name, provider_key)
+        model["provider"] = selectable_entry_id(name, provider_key, cfg.get("providers"))
         model.pop("base_url", None)
         model.pop("api_key", None)
     else:

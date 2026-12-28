@@ -122,9 +122,11 @@ describe('ModelPicker q is filter text on list stages (#157542)', () => {
   it('typing q while entering an API key does not close the picker', async () => {
     // Sibling path: the key stage is not a list stage, so the shared overlay
     // q-handler used to stay active and quit mid-key-entry (#157542).
+    let answerSave = (_reply: unknown) => {}
+
     const h = harness(async (method: string) => {
       if (method === 'model.save_key') {
-        return new Promise(() => {}) // a save that never answers
+        return new Promise(resolve => (answerSave = resolve))
       }
 
       if (method !== 'model.options') {
@@ -170,6 +172,13 @@ describe('ModelPicker q is filter text on list stages (#157542)', () => {
       await flushEsc()
       expect(h.onCancel).not.toHaveBeenCalled()
       expect(h.take()).toContain('Select provider')
+
+      // The save answers after all: the provider is ready, but the picker stays where the user went.
+      answerSave({
+        provider: { authenticated: true, models: ['late/model'], name: 'Nous Portal', slug: 'nous', total_models: 1 }
+      })
+      await flushEsc()
+      expect(h.take()).not.toContain('late/model')
     } finally {
       h.instance.unmount()
     }

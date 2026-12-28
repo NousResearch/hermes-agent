@@ -666,11 +666,7 @@ export function ActiveSessionSwitcher({
 
     if (key.return) {
       if (newSelected) {
-        if (!draftHasText) {
-          return onNew()
-        }
-
-        return
+        return onNew() // a typed prompt already returned above
       }
 
       if (selectedKind === 'live' && items[sel - 1]) {

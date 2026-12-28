@@ -31,6 +31,12 @@ def _sent(provider, model, reasoning_config):
     ("glm-5.3", OFF, (None, None)),  # always thinks: "off" is a request error
     ("qwen3.7-max-2026-05-17", OFF, (None, None)),
     ("qwen3-coder-plus", OFF, (None, None)),  # not a documented thinking model
+    ("qwen-plus-2025-04-28", _level("high"), (True, None)),
+    ("qwen-plus-2025-01-12", _level("high"), (None, None)),  # a snapshot from before the switch, not listed
+    ("MiniMax/MiniMax-M4", _level("low"), (None, "low")),
+    ("MiniMax/MiniMax-M4", OFF, (None, None)),
+    ("ZHIPU/GLM-5.4", _level("xhigh"), (None, "high")),
+    ("ZHIPU/GLM-5.4", OFF, (None, None)),
     ("qwen4-max", None, (None, None)),
 ])
 def test_thinking_setting_follows_the_model(model, reasoning_config, sent):

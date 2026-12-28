@@ -645,28 +645,33 @@ def dashscope_preserve_thinking_extras(model: Optional[str]) -> dict:
     return {}
 
 
-# Thinking controls Alibaba Model Studio documents for its OpenAI-compatible Chat API, by exact model
-# id: the ``reasoning_effort`` values it accepts (it maps them onto the model's own levels; ``()`` = no
-# levels, only the ``enable_thinking`` switch) and whether thinking can be turned off. A model missing
-# here gets neither field.
+# Thinking controls Alibaba Model Studio documents for its OpenAI-compatible Chat API, by the exact
+# (lower-cased) model ids it lists, dated snapshots included: the ``reasoning_effort`` values it accepts (it maps them onto the model's own levels; ``()`` = no
+# levels, only the ``enable_thinking`` switch) and whether thinking can be turned off. A model or
+# snapshot missing here gets neither field.
 # https://help.aliyun.com/en/model-studio/qwen-api-via-openai-chat-completions (enable_thinking, reasoning_effort)
 # https://www.alibabacloud.com/help/en/model-studio/deep-thinking (hybrid and thinking-only models)
 _QWEN_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
 _DASHSCOPE_THINKING: dict[str, tuple[tuple[str, ...], bool]] = {
-    **dict.fromkeys(("qwen4-max", "qwen4-35b-a3b", "qwen3.8-max", "qwen3.8-flash", "qwen3.8-27b",
-                     "qwen3.8-omni-flash", "qwen3.6-flash"), (_QWEN_LEVELS, True)),
+    **dict.fromkeys(("qwen4-max", "qwen4-35b-a3b", "qwen3.8-max", "qwen3.8-max-0902", "qwen3.8-flash",
+                     "qwen3.8-27b", "qwen3.8-omni-flash", "qwen3.6-flash"), (_QWEN_LEVELS, True)),
     "qwen3.8-2.4t-a95b": (_QWEN_LEVELS, False),
-    **dict.fromkeys(("qwen3.7-max", "qwen3.7-plus", "qwen3.7-flash", "qwen3.6-plus", "qwen3.6-35b-a3b",
-                     "qwen3.5-plus", "qwen3.5-flash", "qwen-plus", "qwen-flash", "deepseek-v3.2",
-                     "kimi-k2.6", "kimi-k2.5"), ((), True)),
-    **dict.fromkeys(("deepseek-v4.1-flash", "deepseek-v4-pro", "deepseek-v4-flash", "glm-5.2", "glm-5.1", "glm-5"),
+    **dict.fromkeys(("qwen3.7-max", "qwen3.7-max-2026-05-20", "qwen3.7-max-2026-06-08", "qwen3.7-plus",
+                     "qwen3.7-plus-2026-05-26", "qwen3.7-flash", "qwen3.7-flash-2026-07-15", "qwen3.6-plus",
+                     "qwen3.6-plus-2026-04-02", "qwen3.6-flash-2026-04-16", "qwen3.6-35b-a3b", "qwen3.5-plus",
+                     "qwen3.5-plus-2026-02-15", "qwen3.5-flash", "qwen3.5-flash-2026-02-23", "qwen-plus",
+                     "qwen-plus-latest", "qwen-plus-2025-04-28", "qwen-flash", "qwen-flash-2025-07-28",
+                     "deepseek-v3.2", "glm-5.2-fast-preview", "kimi-k2.6", "kimi-k2.5"), ((), True)),
+    **dict.fromkeys(("deepseek-v4.1-flash", "deepseek-v4-pro", "deepseek-v4-pro-0813", "deepseek-v4-flash",
+                     "deepseek-v4-flash-0731", "glm-5.2", "glm-5.1", "glm-5"),
                     (("low", "medium", "high", "xhigh", "max"), True)),
+    **dict.fromkeys(("minimax/minimax-m4", "minimax/minimax-m3.1-flash"),
+                    (("low", "medium", "high", "xhigh", "max"), False)),
     "kimi-k3.1-pro": (("low", "medium", "high", "max"), True),
     "kimi-k3": (("low", "high", "max"), True),
-    **dict.fromkeys(("glm-5.4", "glm-5.3", "glm-5.3-prime"), (("low", "high", "max"), False)),
-    "qwen3.7-max-2026-05-17": ((), False),  # a thinking-only snapshot of a model that can switch it off
+    **dict.fromkeys(("glm-5.4", "glm-5.3", "glm-5.3-prime", "zhipu/glm-5.4", "zhipu/glm-5.3",
+                     "zhipu/glm-5.3-flash", "zhipu/glm-5.3-flashx"), (("low", "high", "max"), False)),
 }
-_DASHSCOPE_SNAPSHOT_RE = re.compile(r"-(?:\d{4}(?:-\d{2}-\d{2})?|latest)$")
 
 
 def thinking_turned_off(reasoning_config: Optional[dict]) -> bool:
@@ -680,15 +685,14 @@ def dashscope_thinking_extras(reasoning_config: Optional[dict], model: Optional[
     """``(extra_body, top_level)`` for a DashScope-hosted model: the replay switches plus the user's
     thinking setting. An unset setting leaves the server default."""
     extra_body = dashscope_preserve_thinking_extras(model)
-    m = (model or "").strip().lower()
-    known = _DASHSCOPE_THINKING.get(m) or _DASHSCOPE_THINKING.get(_DASHSCOPE_SNAPSHOT_RE.sub("", m))
+    known = _DASHSCOPE_THINKING.get((model or "").strip().lower())
     if known is None or not isinstance(reasoning_config, dict):
         return extra_body, {}
     levels, can_disable = known
     if thinking_turned_off(reasoning_config):
         return ({**extra_body, "enable_thinking": False} if can_disable else extra_body), {}
     if not levels:
-        return ({**extra_body, "enable_thinking": True} if can_disable else extra_body), {}
+        return {**extra_body, "enable_thinking": True}, {}
     level = clamp_effort(requested_effort(reasoning_config), levels)
     return extra_body, {"reasoning_effort": level} if level in levels else {}
 

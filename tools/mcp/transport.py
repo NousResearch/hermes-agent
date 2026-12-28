@@ -1456,7 +1456,9 @@ def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str
         from hermes_cli.config import load_config  # health: allow PLC0415 -- lazy CLI import avoids circular startup import
         from hermes_cli.mcp_config import apply_portable_server_overrides  # health: allow PLC0415 -- lazy CLI import avoids circular startup import
         from hermes_cli.plugins import discover_plugins, get_plugin_manager
-        discover_plugins()
+        from hermes_cli import mcp_startup  # health: allow PLC0415 -- phase timing only
+        with mcp_startup.discovery_phase("plugins"):
+            discover_plugins()  # a profile's first plugin sweep; the slow half of a cold config load
         portable = _render_portable_mcp_servers(get_plugin_manager().get_portable_mcp_servers())
         user_cfg = load_config() if portable else {}
         replaced = {n: c for n, c in portable.items() if n in safe_servers and n not in rejected}

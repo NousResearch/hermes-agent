@@ -27,24 +27,40 @@ logger = logging.getLogger("gateway.run")
 _CONCURRENT_PROFILES = 4
 
 
+def _phase_note(phases: dict[str, float]) -> str:
+    """``" (config 1.81s, connect 0.42s)"`` for the phases that took real time, else ``""``."""
+    detail = mcp_startup.format_discovery_phases(phases)
+    return f" ({detail})" if detail else ""
+
+
 def _discover(name: str, home: Optional[Path]) -> None:
     """Connect one profile's servers inside its own scope (none: a single-profile gateway)."""
     from gateway.run import _profile_runtime_scope
     started = time.monotonic()
+    phases: dict[str, float] = {}
     logger.info("MCP tool discovery starting for profile '%s'", name)
     try:
+        t0 = time.monotonic()
         with _profile_runtime_scope(home) if home is not None else contextlib.nullcontext():
+            phases["scope"] = time.monotonic() - t0
             if home is not None:
                 from gateway.run_catalog_recovery import refresh_recalls_before_load
+                t1 = time.monotonic()
                 refresh_recalls_before_load(home)  # reading the servers loads the profile's plugins
-            mcp_startup._discover_mcp_tools_without_interactive_oauth()
+                phases["recall"] = time.monotonic() - t1
+            with mcp_startup.record_discovery_phases() as inner:
+                try:
+                    mcp_startup._discover_mcp_tools_without_interactive_oauth()
+                finally:
+                    phases.update(inner)
     except (CancelledError, InterruptedError):  # shutdown, or the profile's removal, ended it
-        logger.info("MCP tool discovery stopped for profile '%s'", name)
+        logger.info("MCP tool discovery stopped for profile '%s'%s", name, _phase_note(phases))
     except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- one profile's servers are optional
-        logger.warning("MCP tool discovery failed for profile '%s' after %.2fs", name,
-                       time.monotonic() - started, exc_info=True)
+        logger.warning("MCP tool discovery failed for profile '%s' after %.2fs%s", name,
+                       time.monotonic() - started, _phase_note(phases), exc_info=True)
     else:
-        logger.info("MCP tool discovery finished for profile '%s' in %.2fs", name, time.monotonic() - started)
+        logger.info("MCP tool discovery finished for profile '%s' in %.2fs%s", name,
+                    time.monotonic() - started, _phase_note(phases))
 
 
 async def _run_queued(queued: dict[str, mcp_startup.BootDiscovery]) -> None:

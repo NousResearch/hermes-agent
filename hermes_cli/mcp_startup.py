@@ -9,7 +9,7 @@ import time
 import weakref
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager, nullcontext
-from contextvars import Context, copy_context
+from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterator, Optional, Set
@@ -73,6 +73,51 @@ def set_mcp_server_filter(toolsets: object) -> Optional[list[str]]:
 
 def get_mcp_server_filter() -> Optional[list[str]]:
     return _mcp_server_filter
+
+
+# Phase timings for one discovery pass. The caller that reports the pass's total (gateway boot logs
+# one breakdown per profile) opens a recorder; manager and transport mark the phases inside it.
+# Context-local, so passes running side by side for different profiles never mix. No-op when
+# nobody records (CLI paths).
+_discovery_phase_times: ContextVar[Optional[dict[str, float]]] = ContextVar(
+    "mcp_discovery_phase_times", default=None)
+# Order a breakdown is printed in: outer phases first, then the work inside the config load.
+# ``config`` includes ``plugins`` (the portable-server sweep inside the config load).
+_DISCOVERY_PHASE_ORDER = ("scope", "recall", "config", "plugins", "sdk", "lock", "connect")
+# Phases under this are not worth naming on the summary line (a no-op lock, a cached config).
+_DISCOVERY_PHASE_FLOOR_S = 0.01
+
+
+@contextmanager
+def record_discovery_phases() -> Iterator[dict[str, float]]:
+    """Collect ``discovery_phase`` timings for the discovery pass run inside this context."""
+    times: dict[str, float] = {}
+    token = _discovery_phase_times.set(times)
+    try:
+        yield times
+    finally:
+        _discovery_phase_times.reset(token)
+
+
+@contextmanager
+def discovery_phase(name: str) -> Iterator[None]:
+    """Time one named phase of the discovery pass being recorded here (no-op otherwise)."""
+    times = _discovery_phase_times.get()
+    if times is None:
+        yield
+        return
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        times[name] = times.get(name, 0.0) + time.monotonic() - started
+
+
+def format_discovery_phases(times: Mapping[str, float]) -> str:
+    """``"config 1.81s, plugins 1.69s, connect 0.42s"`` for the phases that took real time."""
+    names = [n for n in _DISCOVERY_PHASE_ORDER if n in times]
+    names += [n for n in times if n not in _DISCOVERY_PHASE_ORDER]
+    return ", ".join(f"{n} {times[n]:.2f}s" for n in names if times[n] >= _DISCOVERY_PHASE_FLOOR_S)
 
 
 def _has_configured_mcp_servers() -> bool:

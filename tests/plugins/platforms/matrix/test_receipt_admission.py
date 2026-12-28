@@ -68,3 +68,21 @@ async def test_only_an_admitted_sender_gets_a_read_receipt(adapter, sender, admi
     adapter._dm_rooms[ROOM] = is_dm
     assert await _receipts(adapter, sender, *contents) == (read if admitted else [])
     adapter.handle_message.assert_awaited_once()  # the gateway still gets the event and decides
+
+
+@pytest.mark.asyncio
+async def test_receipts_keep_arrival_order_while_the_policy_loads(adapter):
+    """The first check waits for a cold profile policy, the next finds it loaded. The fully-read marker
+    must still end on the newest event."""
+    loaded = asyncio.Event()
+    waits = [loaded.wait]
+
+    async def prepare():
+        if waits:
+            await waits.pop()()
+    adapter._authorization_check.prepare = prepare
+    adapter._dm_rooms[ROOM] = True
+    hello = {"msgtype": "m.text", "body": "hello"}
+    assert await _receipts(adapter, FRIEND, hello, hello) == []
+    loaded.set()
+    assert await _receipts(adapter, FRIEND) == ["$e0", "$e1"]

@@ -21,7 +21,7 @@ from run_agent import AIAgent
 def test_fallback_round_trip_scopes_the_live_context_pin():
     from agent.agent_init import set_config_context_length
     from agent.agent_runtime_helpers import restore_primary_runtime
-    from agent.context_pin import agent_context_marker
+    from agent.compaction.context_accounting import agent_context_marker
     from agent.route_binding import bind_route_entry
 
     endpoint = "https://api.openai.com/v1"

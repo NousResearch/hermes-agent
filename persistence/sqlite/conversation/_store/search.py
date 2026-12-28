@@ -7,6 +7,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import groupby
 from typing import Any, Collection, Mapping, Optional, TypedDict
 from persistence.conversation.search import SenderScope
 from persistence.sqlite._state.common import fts_rebuild_admission
@@ -78,11 +79,6 @@ _SEARCH_SELECT_TAIL = "m.timestamp, m.tool_name, s.source, s.model, s.started_at
 _LIKE_SNIPPET_SQL = "substr(m.content, max(1, instr(m.content, ?) - 40), 120) AS snippet"
 
 
-_LIKE_ANY_COLUMN_SQL = (
-    "(m.content LIKE ? ESCAPE '\\' OR m.tool_name LIKE ? ESCAPE '\\' OR m.tool_calls LIKE ? ESCAPE '\\')"
-)
-
-
 _LIKE_COALESCED_COLUMN_SQL = (
     "(COALESCE(m.content, '') LIKE ? ESCAPE '\\' OR "
     "COALESCE(m.tool_name, '') LIKE ? ESCAPE '\\' OR "
@@ -110,6 +106,10 @@ FROM target t JOIN messages m ON m.id IN (
 ORDER BY t.id, m.timestamp, m.id"""
 
 
+# Character pairs (and other words) of an unmatched CJK phrase one retry scan looks for; each is a LIKE per message.
+_MAX_PHRASE_PIECES = 16
+
+
 _CJK_RANGES = (
     (0x4E00, 0x9FFF), (0x3400, 0x4DBF), (0x20000, 0x2A6DF), (0x3000, 0x303F), (0x3040, 0x309F),
     (0x30A0, 0x30FF), (0xAC00, 0xD7AF),
@@ -124,9 +124,21 @@ def _non_operator_tokens(raw_query: str) -> list[str]:
     return [t for t in raw_query.split() if t.upper() not in _FTS_OPERATORS]
 
 
+def _quote_fts_tokens(raw_query: str) -> str:
+    """Quote each non-operator token (neutralising FTS5 special characters), keeping AND/OR/NOT."""
+    return " ".join(
+        tok if tok.upper() in _FTS_OPERATORS else '"' + tok.replace('"', '""') + '"' for tok in raw_query.split()
+    )
+
+
+def _like_params(term: str) -> list[str]:
+    """One ``%term%`` bind per column of ``_LIKE_COALESCED_COLUMN_SQL``."""
+    return [f"%{_escape_like(term)}%"] * 3
+
+
 def _rank_tokens(raw_query: str) -> list[str]:
-    """The non-operator tokens a LIKE rank counts: a ``NOT``-ed token still matches (operators are
-    ignored on the CJK scan) but never lifts a row above the ones that lack it."""
+    """The distinct tokens the any-word CJK scan ranks by: a ``NOT``-ed token still matches (that scan
+    ignores operators) but must not lift a row above the ones that lack it."""
     tokens, negate = [], False
     for tok in raw_query.split():
         if tok.upper() in _FTS_OPERATORS:
@@ -138,31 +150,24 @@ def _rank_tokens(raw_query: str) -> list[str]:
     return tokens
 
 
-def _quote_fts_tokens(raw_query: str) -> str:
-    """Quote each non-operator token (neutralising FTS5 special characters), keeping AND/OR/NOT."""
-    return " ".join(
-        tok if tok.upper() in _FTS_OPERATORS else '"' + tok.replace('"', '""') + '"' for tok in raw_query.split()
-    )
+_FULLWIDTH_UPPER = {cp: cp - 0x20 for cp in range(0xFF41, 0xFF5B)}
+_FULLWIDTH_LOWER = {cp - 0x20: cp for cp in _FULLWIDTH_UPPER}
 
 
-def _like_params(term: str) -> list[str]:
-    """One ``%term%`` bind per column of ``_LIKE_ANY_COLUMN_SQL``."""
-    return [f"%{_escape_like(term)}%"] * 3
+def _like_any_column(term: str) -> tuple[str, list[str]]:
+    """Predicate + binds for *term* in any searched column. LIKE folds the case of ASCII letters only, so a
+    term with full-width letters (``ＡＰＩキー``) is also tried in full-width upper and lower case."""
+    spellings = dict.fromkeys((term, term.translate(_FULLWIDTH_UPPER), term.translate(_FULLWIDTH_LOWER)))
+    return (f"({' OR '.join([_LIKE_COALESCED_COLUMN_SQL] * len(spellings))})",
+            [bind for spelling in spellings for bind in _like_params(spelling)])
 
 
-def _like_token_rank(terms: list[str]) -> tuple[str, list[Any]]:
-    """ORDER BY expression + binds ranking a row by how many distinct ``terms`` it matched.
-
-    The LIKE fallbacks run when the trigram route can't (short CJK tokens are normal
-    Japanese/Chinese words); their OR-joined predicate then matches nearly every recent
-    row for such tokens, so ``m.timestamp DESC`` alone decided the order and the source
-    session never surfaced (#161060). Counting each term's any-column boolean keeps
-    recency only as the tiebreaker. Callers guarantee ``terms`` is non-empty. The rank
-    reads the COALESCEd columns: a raw ``NULL`` tool_name/tool_calls would poison the
-    ``+`` sum (``NULL + 1`` is ``NULL``) and sink matching rows.
-    """
-    return (" + ".join(f"({_LIKE_COALESCED_COLUMN_SQL})" for _ in terms),
-            [p for term in terms for p in _like_params(term)])
+def _phrase_pieces(raw_query: str) -> tuple[list[str], list[str]]:
+    """``(pairs, words)`` of CJK text: every two neighbouring CJK characters, and the runs of other characters."""
+    runs = ["".join(chars) for token in _non_operator_tokens(raw_query) for _, chars in groupby(token, _contains_cjk)]
+    pairs = [run[i:i + 2] for run in runs if _contains_cjk(run) for i in range(len(run) - 1)]
+    words = [run for run in runs if not _contains_cjk(run)]
+    return list(dict.fromkeys(pairs))[:_MAX_PHRASE_PIECES], list(dict.fromkeys(words))[:_MAX_PHRASE_PIECES]
 
 
 def _strip_cjk_wildcards(raw_query: str) -> str:
@@ -662,10 +667,9 @@ def _like_rows(holder: StoreHolder, where: list[str], params: list, *, order_by:
     return [dict(row) for row in holder._read_retrying_ioerr(read)]
 
 
-def _compile_like_boolean_query(query: str) -> tuple[str, list[Any], Optional[str], list[str]]:
+def _compile_like_boolean_query(query: str) -> tuple[str, list[Any], Optional[str]]:
     """Compile the supported FTS boolean subset into LIKE predicates: terms within an OR
-    group are ANDed (FTS5's implicit conjunction) and ``NOT`` negates the next term.
-    The fourth return is the deduped positive (non-negated) term list the caller ranks by."""
+    group are ANDed (FTS5's implicit conjunction) and ``NOT`` negates the next term."""
     groups: list[list[tuple[str, bool]]] = [[]]
     negate_next = False
     for raw_token in _LIKE_TOKEN_RE.findall(query):
@@ -688,7 +692,6 @@ def _compile_like_boolean_query(query: str) -> tuple[str, list[Any], Optional[st
     compiled_groups: list[str] = []
     params: list[Any] = []
     snippet_term: Optional[str] = None
-    positive_terms: list[str] = []
     for group in groups:
         if not group or not any(not negated for _, negated in group):
             continue
@@ -696,31 +699,23 @@ def _compile_like_boolean_query(query: str) -> tuple[str, list[Any], Optional[st
         for term, negated in group:
             clauses.append(f"NOT {_LIKE_COALESCED_COLUMN_SQL}" if negated else _LIKE_COALESCED_COLUMN_SQL)
             params.extend(_like_params(term))
-            if not negated and term not in positive_terms:
-                positive_terms.append(term)
             if snippet_term is None and not negated:
                 snippet_term = term
         compiled_groups.append(f"({' AND '.join(clauses)})")
-    return " OR ".join(compiled_groups), params, snippet_term, positive_terms
+    return " OR ".join(compiled_groups), params, snippet_term
 
 
 def _search_messages_like_fallback(
     holder: StoreHolder, query: str, *, limit: int, offset: int, sort: Optional[str], **filters) -> list[dict[str, Any]]:
-    """Search canonical messages while derived FTS state is stale or rebuilding. Explicit ``newest``/``oldest``
-    keeps timestamp-first ordering (the FTS routes' contract); the default ranks by distinct
-    tokens matched with recency as the tiebreaker, like the CJK LIKE fallback."""
-    predicate, params, snippet_term, positive_terms = _compile_like_boolean_query(query)
+    """Search canonical messages while derived FTS state is stale or rebuilding."""
+    predicate, params, snippet_term = _compile_like_boolean_query(query)
     if not predicate or snippet_term is None:
         return []
     where = [f"({predicate})"]
     _search_filter_clauses(where, params, **filters)
-    if isinstance(sort, str) and sort.strip().lower() in {"newest", "oldest"}:
-        order = "ASC" if sort.strip().lower() == "oldest" else "DESC"
-        return _like_rows(holder, where, [snippet_term, *params, limit, offset],
-                            order_by=f"ORDER BY m.timestamp {order}, m.id {order}", limit_sql="LIMIT ? OFFSET ?")
-    rank_sql, rank_params = _like_token_rank(positive_terms)
-    return _like_rows(holder, where, [snippet_term, *params, *rank_params, limit, offset],
-                            order_by=f"ORDER BY {rank_sql} DESC, m.timestamp DESC, m.id DESC", limit_sql="LIMIT ? OFFSET ?")
+    order = "ASC" if isinstance(sort, str) and sort.strip().lower() == "oldest" else "DESC"
+    return _like_rows(holder, where, [snippet_term, *params, limit, offset],
+                           order_by=f"ORDER BY m.timestamp {order}, m.id {order}", limit_sql="LIMIT ? OFFSET ?")
 
 
 def _refresh_fts_stale_state(holder: StoreHolder) -> None:
@@ -850,9 +845,8 @@ def _search_messages_impl(
 ) -> list[dict[str, Any]]:
     """FTS5 search across session messages (keywords, ``"phrases"``, AND/OR/NOT, ``prefix*``).
     Returns snippet + session metadata + 1-message context per hit; ``fields`` selects a
-    projection. ``sort``: None = BM25 rank on the FTS routes, distinct-tokens-matched on
-    the LIKE fallbacks (recency ties); "newest"/"oldest" = timestamp then rank (the CJK
-    LIKE fallback ignores it). Rewound rows (``active=0, compacted=0``) are excluded
+    projection. ``sort``: None = BM25 rank; "newest"/"oldest" = timestamp then rank (the
+    CJK LIKE fallback ranks by words matched for None, else orders newest first). Rewound rows (``active=0, compacted=0``) are excluded
     by default; compaction-archived rows ARE included; ``include_inactive`` = every row.
     ``after_ts``/``before_ts`` bound ``sessions.started_at`` on every route (FTS5, CJK,
     trigram, LIKE fallback); so does ``session_ids`` (search
@@ -1051,21 +1045,57 @@ def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, rou
     """CJK routing: the unicode61 table splits CJK into single characters (false positives,
     missed phrases). Trigram serves >=3 CJK chars per token unless the query wants rows it
     excludes (role='tool', cron/subagent sources); everything else is a LIKE substring scan
-    with one clause per non-operator token so "广西 OR 桂林 OR 漓江" matches each term,
-    ranked by distinct tokens matched before recency — a short-CJK OR-scan otherwise
-    degenerates to newest-first (#161060)."""
+    with one clause per non-operator token so "广西 OR 桂林 OR 漓江" matches each term.
+    Nearly every recent row holds one of several common two-character words, so the default sort
+    puts rows with more of the words first (#161060)."""
     raw_query = _strip_cjk_wildcards(query).strip('"').strip()
     match_query = _quote_fts_tokens(raw_query)
     if _trigram_route_ok(holder, raw_query) and not wants_unindexed_rows:
         matches = _match_rows(holder, "messages_fts_trigram", match_query, fail_open="Trigram", **route)
         if matches is not None:
-            return matches
+            return matches or _search_cjk_pieces(holder, query, raw_query, route)
     non_op_tokens = _non_operator_tokens(raw_query) or [raw_query]
-    like_params: list = [p for tok in non_op_tokens for p in _like_params(tok)]
-    like_where = [f"({' OR '.join([_LIKE_ANY_COLUMN_SQL] * len(non_op_tokens))})"]
+    clauses, binds = zip(*map(_like_any_column, non_op_tokens))
+    ranked = _rank_tokens(raw_query) if route["order_by_sql"] == _FTS_RANK_ORDER_BY else []
+    order_by, rank_params = "ORDER BY m.timestamp DESC", []
+    if len(ranked) > 1:
+        rank_clauses, rank_binds = zip(*map(_like_any_column, ranked))
+        order_by = f"ORDER BY {' + '.join(rank_clauses)} DESC, m.timestamp DESC, m.id DESC"
+        rank_params = [p for group in rank_binds for p in group]
+    # instr() for the snippet uses the first search token.
+    return _scan_cjk(holder, non_op_tokens[0], [f"({' OR '.join(clauses)})"], [p for group in binds for p in group],
+                     order_by, rank_params, route)
+
+
+def _search_cjk_pieces(holder: StoreHolder, query: str, raw_query: str, route: _SearchRoute) -> list[dict[str, Any]]:
+    """Retry for CJK text that matched nothing as written. Chinese and Japanese put no spaces between words, so
+    ``数据库迁移`` is one token and misses a message saying ``数据库的迁移``. Rows the trigram index covers match when they
+    hold more than half of the text's character pairs, most pairs first, and all of its other words. Quoted text and
+    OR/NOT are exact."""
+    pairs, words = _phrase_pieces(raw_query)
+    if (len(pairs) < 2 or '"' in query or route["compacted_in_session"] is not None
+            or any(tok.upper() in {"OR", "NOT"} for tok in raw_query.split())):
+        return []
+    holds = "(m.content LIKE ? ESCAPE '\\')"
+    held = " + ".join([holds] * len(pairs))
+    pair_binds, word_binds = ([f"%{_escape_like(piece)}%" for piece in pieces] for pieces in (pairs, words))
+    by_rank = route["order_by_sql"] == _FTS_RANK_ORDER_BY
+    direction = "ASC" if route["order_by_sql"] == _FTS_ORDER_BY["oldest"] else "DESC"
+    # The role test comes first: tool rows are the longest text and no candidates.
+    where = ["m.role <> 'tool'", *[holds] * len(words), f"({held}) > {len(pairs) // 2}", fts_trigram_session_sql("s")]
+    return _scan_cjk(
+        holder, pairs[0], where, [*word_binds, *pair_binds],
+        f"ORDER BY {f'{held} DESC, ' if by_rank else ''}m.timestamp {direction}, m.id {direction}",
+        pair_binds if by_rank else [], route)
+
+
+def _scan_cjk(holder: StoreHolder, snippet_term: str, where: list[str], params: list[Any], order_by: str,
+              order_params: list[Any], route: _SearchRoute) -> list[dict[str, Any]]:
+    """One stored-row scan of a CJK route, with the route's filters and page."""
+    params = [*params]  # the filters add their own binds
     _search_filter_clauses(
-        like_where,
-        like_params,
+        where,
+        params,
         include_inactive=route["include_inactive"],
         source_filter=route["source_filter"],
         exclude_sources=route["exclude_sources"],
@@ -1076,13 +1106,8 @@ def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, rou
         compacted_in_session=route["compacted_in_session"],
         sender_scope=route["sender_scope"],
     )
-    # Rank by distinct tokens matched, recency only as the tiebreaker: with short CJK
-    # tokens the OR-scan matches nearly every recent row, so recency alone decided.
-    rank_sql, rank_params = _like_token_rank(_rank_tokens(raw_query) or non_op_tokens)
-    # instr() for the snippet uses the first search token.
-    return _like_rows(holder, like_where,
-                            [non_op_tokens[0], *like_params, *rank_params, route["limit"], route["offset"]],
-                            order_by=f"ORDER BY {rank_sql} DESC, m.timestamp DESC, m.id DESC", limit_sql="LIMIT ? OFFSET ?")
+    return _like_rows(holder, where, [snippet_term, *params, *order_params, route["limit"], route["offset"]],
+                      order_by=order_by, limit_sql="LIMIT ? OFFSET ?")
 
 
 def search_sessions_by_id(

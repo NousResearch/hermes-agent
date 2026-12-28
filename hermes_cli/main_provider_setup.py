@@ -858,7 +858,7 @@ def _run_anthropic_oauth_flow(save_env_value):
 
 
 def _named_custom_provider_map(cfg) -> dict[str, dict[str, str]]:
-    """Saved custom providers keyed by slug, with raw ``${ENV}`` refs preserved."""
+    """Saved custom providers keyed by menu row id, with raw ``${ENV}`` refs preserved."""
     from hermes_cli.config import get_compatible_custom_providers, read_raw_config
     from hermes_cli.runtime_provider_custom import selectable_entry_id
 
@@ -907,7 +907,9 @@ def _named_custom_provider_map(cfg) -> dict[str, dict[str, str]]:
             continue
         provider_key = (entry.get("provider_key") or "").strip()
         model = entry.get("model", "")
-        custom_provider_map[selectable_entry_id(name, provider_key, cfg.get("providers"))] = {
+        row = selectable_entry_id(name, provider_key, cfg.get("providers"))
+        # A bare key can also be a built-in provider's row, so it gets a row id nothing else has.
+        custom_provider_map[row if row.startswith("custom:") else f"custom::{row}"] = {
             "name": name,
             "base_url": base_url,
             "api_key": entry.get("api_key", ""),

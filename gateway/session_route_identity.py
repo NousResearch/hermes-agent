@@ -24,6 +24,20 @@ def _named_entry(name: str, config: dict) -> dict | None:
     return _get_named_custom_provider(name, config=config, resolve_credentials=False)
 
 
+def _entry_identity(entry: dict, config: dict) -> str:
+    from hermes_cli.runtime_provider_custom import selectable_entry_id
+    return selectable_entry_id(str(entry.get('name') or ''), str(entry.get('provider_key') or ''), config.get('providers'))
+
+
+def names_entry(identity: str, config: dict) -> bool:
+    """Whether a :func:`resolved_route` identity is a configured entry's: ``custom:<key>``, or the bare key
+    of an entry whose ``custom:<key>`` spelling is another entry's own key (``selectable_entry_id``)."""
+    if identity.startswith('custom:'):
+        return True
+    entry = None if identity in ('', 'auto', 'custom') else _named_entry(identity, config)
+    return entry is not None and _entry_identity(entry, config) == identity
+
+
 def _canonical(name: str) -> str:
     from hermes_cli.models import normalize_provider
     canonical = normalize_provider(name)
@@ -43,12 +57,13 @@ def configured_entry_key(identity: str, config: dict) -> str:
     on ``providers.work``), and a pick of that built-in is not this endpoint (#140107). A legacy
     ``custom_providers:`` entry has no key, so its normalized display name is its identity and its
     key here (``custom_provider_slug``): ``name: OpenRouter`` there answers ``openrouter``, as
-    Desktop's ``customDefaultSupersedesPick`` does.
+    Desktop's ``customDefaultSupersedesPick`` does. ``''`` too when the bare key is another entry's own name.
     """
     identity = str(identity or '').strip().lower()
     if not identity.startswith('custom:') or not _named_entry(identity, config):
         return ''
-    return identity.split(':', 1)[1].strip()
+    key = identity.split(':', 1)[1].strip()
+    return '' if names_entry(key, config) else key
 
 
 def profile_route_identity(config: dict) -> str:
@@ -70,8 +85,7 @@ def resolved_route(model_cfg: dict, config: dict) -> tuple[str, str]:
     base_url = str(model_cfg.get('base_url') or '').strip()
     entry = _named_entry(name, config)
     if entry:
-        from hermes_cli.providers import custom_provider_slug
-        identity = custom_provider_slug(str(entry.get('name') or ''), str(entry.get('provider_key') or ''))
+        identity = _entry_identity(entry, config)
         base_url = base_url or str(entry.get('base_url') or '').strip()
     else:
         identity = _canonical(name)

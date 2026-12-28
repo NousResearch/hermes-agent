@@ -340,7 +340,9 @@ def _freeze_selected_provider(config, frozen, provider):
     retired, moved = {(section, index)}, {}
     if section == 'providers':
         previous = frozen.get(section) if isinstance(frozen.get(section), dict) else {}
-        stale = {key for key in previous if _provider_key_slug(key) == _provider_key_slug(index)}
+        # ``relay`` and ``custom:relay`` share a slug; while the config holds both they are two providers.
+        stale = {key for key in previous if _provider_key_slug(key) == _provider_key_slug(index)
+                 and (key == index or key not in entries)}
         frozen[section] = {**{k: v for k, v in previous.items() if k not in stale}, index: copied}
         retired |= {(section, key) for key in stale}
     else:

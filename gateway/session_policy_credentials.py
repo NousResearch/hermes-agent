@@ -165,11 +165,22 @@ def _owner_block(config, path):
     return tuple(path[:-1])
 
 
+def _bound_route(model_cfg, config):
+    """``resolved_route`` as a binding digests it: an entry's identity is always its ``custom:<key>``
+    spelling, as stamped before #148352, so a session frozen then keeps its key. The URL beside it tells
+    two entries that share the spelling apart."""
+    from gateway.session_route_identity import _named_entry, names_entry, resolved_route
+    from hermes_cli.providers import custom_provider_slug
+    identity, url = resolved_route(model_cfg, config)
+    # A built-in's alias (``grok``) can resolve to an id that is also an entry's bare name: that is no entry's route.
+    entry = names_entry(identity, config) and _named_entry(str((model_cfg or {}).get('provider') or ''), config)
+    return custom_provider_slug(identity) if entry else identity, url
+
+
 def _resolved(owner, block, config, resolve=None):
     """``(provider_identity, url)`` the route *block* at *owner* is actually sent to (*resolve*: the
-    route resolver, ``resolved_route`` unless a check reconstructs an older build's spelling)."""
-    from gateway.session_route_identity import resolved_route
-    resolve = resolve or resolved_route
+    route resolver, ``_bound_route`` unless a check reconstructs an older build's spelling)."""
+    resolve = resolve or _bound_route
     if owner[0] == 'auxiliary':
         provider = str(block.get('provider') or '').strip().lower()
         if provider in _AUX_FOLLOWS_MAIN and not str(block.get('base_url') or '').strip():
@@ -268,11 +279,11 @@ def _pre_151775_route(model_cfg, config, read_env):
     the one the route resolves to now: a spelling change alone is not a moved endpoint (#154342), a
     built-in host or mirror replaced by another entry URL is.
     """
-    from gateway.session_route_identity import _canonical, resolved_route
+    from gateway.session_route_identity import _canonical, names_entry, resolved_route
     from hermes_cli.runtime_provider_custom import builtin_name_user_entry
     identity, url = resolved_route(model_cfg, config)
     name = str((model_cfg or {}).get('provider') or '').strip().lower()
-    if not identity.startswith('custom:') or builtin_name_user_entry(name, config.get('providers')) is None:
+    if not names_entry(identity, config) or builtin_name_user_entry(name, config.get('providers')) is None:
         return None
     builtin = _canonical(name)
     own = str(model_cfg.get('base_url') or '').strip().rstrip('/')
@@ -292,8 +303,7 @@ def _pre_151775_binding(config, path, read_env):
     def resolve(model_cfg, cfg):
         legacy = _pre_151775_route(model_cfg, cfg, read_env)
         if legacy is None:
-            from gateway.session_route_identity import resolved_route
-            return resolved_route(model_cfg, cfg)
+            return _bound_route(model_cfg, cfg)
         changed.append(legacy)
         return legacy
     payload = _endpoint_snapshot(config, path, resolve)

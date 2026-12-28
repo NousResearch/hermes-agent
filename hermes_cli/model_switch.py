@@ -387,8 +387,8 @@ def resolve_startup_model_route(
     # the model name and the whole prompt goes to its endpoint before it 404s (#73943). The
     # configured ids come from the caller's config, the same source the ``/`` branch below uses.
     from hermes_cli.models import parse_model_input
-    from hermes_cli.providers import custom_provider_slug
-    custom_ids = {custom_provider_slug(str(entry.get("name") or key), str(key))
+    from hermes_cli.runtime_provider_custom import custom_provider_slug, selectable_entry_id
+    custom_ids = {selectable_entry_id(str(entry.get("name") or key), str(key), user_providers)
                   for key, entry in (user_providers or {}).items() if isinstance(entry, dict)}
     custom_ids.update(custom_provider_slug(str(entry.get("name") or ""))
                       for entry in (custom_providers or []) if isinstance(entry, dict) and _clean(entry.get("name")))
@@ -971,7 +971,7 @@ def _configured_provider_matches(
         hit = next((mid for key in ("models", "model", "default_model")
                     for mid in _declared_model_ids(cfg.get(key)) if mid.lower() == target), None)
         if hit:
-            owner = _duplicates_configured_row(slug, cfg, rows) if slug not in rows else None
+            owner = None if (slug, cfg) in candidates else _duplicates_configured_row(slug, cfg, rows)
             matches.setdefault(owner or slug, hit)  # first declaration wins
     return matches
 
@@ -1018,6 +1018,8 @@ def _current_provider_match(st: _Switch, cfg_matches: dict[str, str]) -> Optiona
         return st.current_provider
     current = _clean(st.current_provider).lower()
     providers = st.user_providers if isinstance(st.user_providers, dict) else {}
+    if isinstance(providers.get(current), dict):
+        return current if current in cfg_matches else None  # its own entry: an alias of the key is another one
     return next((slug for slug in cfg_matches if isinstance(providers.get(slug), dict)
                  and current in custom_provider_aliases(str(providers[slug].get("name") or ""), slug)), None)
 

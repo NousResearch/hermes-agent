@@ -468,18 +468,20 @@ def _warn_builtin_name_owned_by_entry(provider_raw: str, providers, issues: list
     """``model.provider`` names a built-in, but a ``providers:`` entry under that key (any case)
     declares its own base_url: the turn runs on the user's endpoint, not the built-in (#151775)."""
     with warn_on_error(""):
-        from hermes_cli.providers import custom_provider_slug
-        from hermes_cli.runtime_provider_custom import builtin_name_user_entry
+        from hermes_cli.runtime_provider_custom import builtin_name_user_entry, selectable_entry_id
         owner = builtin_name_user_entry(provider_raw, providers)
         if owner is None:
             return
-        slug = custom_provider_slug(owner, owner)
+        slug = selectable_entry_id(owner, owner, providers)
+        # The bare name is already the explicit one when another entry is keyed ``custom:<name>``.
+        explicit = f"Run 'hermes config set model.provider {slug}' to say so explicitly, or remove" if (
+            slug.startswith("custom:")) else "Remove"
         url = str(providers[owner].get("base_url") or providers[owner].get("api") or providers[owner].get("url") or "").strip()
         check_warn(f"model.provider '{provider_raw}' runs on your providers.{owner} endpoint, not the built-in",
                    f"({url})")
         issues.append(f"model.provider '{provider_raw}' names a built-in, but providers.{owner} declares its own base_url, "
-                      f"so requests go to {url} (with that entry's credential when it declares one). Run 'hermes config set model.provider "
-                      f"{slug}' to say so explicitly, or remove providers.{owner}.base_url to use the built-in provider.")
+                      f"so requests go to {url} (with that entry's credential when it declares one). {explicit} "
+                      f"providers.{owner}.base_url to use the built-in provider.")
 
 
 def _validate_auxiliary_config(config_path, issues: list) -> None:

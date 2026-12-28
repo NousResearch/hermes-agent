@@ -22,15 +22,15 @@ def _named_custom_provider_catalogs() -> list[tuple[str, str, list[tuple[str, st
 
     Models = the entry's declared models, refreshed from the live ``/models`` listing when a
     credential exists and ``discover_models`` isn't disabled; declared models survive a failed
-    discovery (some endpoints have no ``/models`` route). Slugs use the ``custom:<name>`` shape
-    ``parse_model_input``/``resolve_runtime_provider`` resolve, so choice ids round-trip."""
+    discovery (some endpoints have no ``/models`` route). Slugs use the ``custom:<name>`` shape (the bare
+    key when another entry owns that name) ``parse_model_input``/``resolve_runtime_provider`` resolve, so choice ids round-trip."""
     try:
         from hermes_cli.config import (get_compatible_custom_providers, is_provider_enabled, load_config)
         from hermes_cli.model_switch import _declared_model_ids, _entry_models_discovered, _models_config_is_allowlist
         from hermes_cli.model_switch_providers import _NativePickerModelList, _fetch_picker_live_models
         from hermes_cli.model_switch_providers import _discover_flag
         from hermes_cli.models_local import should_use_ollama_native_catalog
-        from hermes_cli.providers import custom_provider_slug
+        from hermes_cli.runtime_provider_custom import selectable_entry_id
     except ImportError:
         return []
 
@@ -54,7 +54,7 @@ def _named_custom_provider_catalogs() -> list[tuple[str, str, list[tuple[str, st
         provider_key, name, base_url = field("provider_key"), field("name"), field("base_url")
         if provider_key.lower() in disabled_keys or not name or not base_url:
             return None
-        slug = custom_provider_slug(name, provider_key)
+        slug = selectable_entry_id(name, provider_key, raw_providers)
 
         api_key = field("api_key")
         if not api_key:
@@ -288,7 +288,8 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
             inventory_rows.append(row)
             continue
         row_base = str(row.get("api_url") or "").strip().rstrip("/").lower()
-        if slug.removeprefix("custom:") == current_choice_provider and (current_base == row_base or not canonical_current):
+        if current_choice_provider not in named_slugs and slug.removeprefix("custom:") == current_choice_provider and (
+                current_base == row_base or not canonical_current):
             current_choice_provider = f"custom:{current_choice_provider}"
 
     cat = _ModelCatalog(

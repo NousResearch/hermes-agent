@@ -13,7 +13,7 @@ def task_model(task, config) -> tuple[str, bool]:
     endpoint's model, then the provider's catalog default. ``auto`` and a self-hosted (loopback, LAN)
     server stay ``''`` for the turn to resolve, as the gateway does, before any catalog default, and a
     fallback chain answers an empty primary: nothing here probes a credential or a server."""
-    from gateway.session_route_identity import profile_route_identity
+    from gateway.session_route_identity import names_entry, profile_route_identity
     from hermes_cli.anon_auth import trial_model
     from hermes_cli.fallback_config import get_fallback_chain
     from hermes_cli.models import get_default_model_for_provider
@@ -31,7 +31,7 @@ def task_model(task, config) -> tuple[str, bool]:
         return model, False
     identity = profile_route_identity(dict(config, model=held))
     entry = (_get_named_custom_provider(str(held.get('provider') or ''), config=config, resolve_credentials=False)
-             if identity.startswith('custom:') else None) or {}
+             if names_entry(identity, config) else None) or {}
     if not entry and identity not in ('auto', 'custom', 'openrouter'):
         identity = _turn_provider(held, identity)
     if str(entry.get('model') or '').strip():

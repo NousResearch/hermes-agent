@@ -289,14 +289,17 @@ def persisted_provider_id(provider: str, providers: Any) -> str:
 
 def selectable_entry_id(display_name: str, provider_key: str, providers: Any) -> str:
     """The identity that resolves back to this entry: its ``custom:`` slug, or its bare config key when
-    another endpoint entry is keyed exactly that slug and so owns the name (#148352)."""
+    another endpoint entry is keyed exactly that slug and so owns the name (#148352). A disabled or
+    settings-only block has no identity of its own, so it never claims the bare key."""
     from hermes_cli.config import is_provider_enabled
     slug, key = custom_provider_slug(display_name, provider_key), _normalize_custom_provider_name(provider_key)
     if not key or key == slug or not isinstance(providers, dict):
         return slug
-    taken = any(isinstance(v, dict) and is_provider_enabled(v) and _declares_address(v)
-                for v in builtin_named_entries(slug, providers).values())
-    return key if taken else slug
+
+    def runs(name: str) -> bool:
+        return any(isinstance(v, dict) and is_provider_enabled(v) and _declares_address(v)
+                   for v in builtin_named_entries(name, providers).values())
+    return key if runs(slug) and runs(key) else slug
 
 
 def _match_new_style_provider(

@@ -124,8 +124,7 @@ def test_a_saved_or_restored_pick_resolves_to_the_picked_entry(name, prefixed_fi
     for saved, url in ((f"custom:{name}", A_URL), (name, B_URL)):  # the row preselected when the menu reopens
         assert menu[_resolve_active_provider(config, {}, saved, menu)]["base_url"] == url
     monkeypatch.setattr("hermes_cli.model_setup_flows_custom._pick_named_custom_model", lambda *a, **k: "m")
-    for listed, info in menu.items():
-        assert _resolved(listed) == (info["base_url"], KEYS[info["base_url"]])
+    for info in menu.values():
         _model_flow_named_custom({}, {**info, "discover_models": False})
         assert _resolved(load_config()["model"]["provider"]) == (info["base_url"], KEYS[info["base_url"]])
 
@@ -196,3 +195,127 @@ def test_an_entry_without_a_collision_keeps_its_names_and_pools():
             _store({pool_key: [_row("manual", "tok-test-added", base_url=A_URL)]})
             for selector in ("relay", "custom:relay", "custom:custom:relay"):
                 assert _resolved(selector) == (A_URL, "tok-test-added"), (extra, pool_key, selector)
+
+
+@ORDERS
+@pytest.mark.parametrize("held,pick,url", [
+    ("relay", {"provider": "relay", "model": "only-b"}, B_URL),
+    ("custom:relay", {"provider": "relay", "model": "m"}, B_URL),
+    ("relay", {"provider": "custom:relay", "model": "m"}, A_URL),
+    ("relay", {"provider": "custom", "model": "m"}, B_URL),  # both serve it: the profile's own entry
+    ("custom:relay", {"provider": "custom", "model": "m"}, A_URL),
+    ("relay", {"provider": "custom", "model": "unlisted"}, B_URL),
+])
+def test_a_gateway_launch_runs_the_picked_entry(held, pick, url, prefixed_first, tmp_path):
+    from gateway.session_policy import build_policy
+
+    config = _write(_rows("relay"), prefixed_first, model={"provider": held, "default": "x"})
+    policy = build_policy({"source": "cli", "cwd": str(tmp_path), **pick}, config, private_secrets={})
+    assert _resolved(json.loads(policy.config_json)["model"]["provider"]) == (url, KEYS[url])
+
+
+@ORDERS
+def test_a_saved_session_whose_entry_moved_rebinds_to_the_entry_serving_its_url(prefixed_first):
+    from gateway.session_local_migration import _endpoint_owner
+
+    config = _write([*_rows("relay"), ("moved", {"api": "https://moved.example.test/v1", "api_key": "tok-test-moved"})],
+                    prefixed_first)
+    for url in (A_URL, B_URL):
+        assert _resolved(_endpoint_owner({"provider": "moved", "base_url": url}, config)) == (url, KEYS[url])
+
+
+def test_a_key_bound_before_the_name_order_changed_still_matches_its_route():
+    from gateway.session_policy_credentials import _endpoint_snapshot
+
+    config = _write(_rows("relay"), False, model={"provider": "relay", "default": "m", "api_key": "tok-test-inline"})
+    assert _endpoint_snapshot(config, ("model", "api_key"))[1]["resolved"] == ["custom:relay", B_URL]
+
+
+@ORDERS
+@pytest.mark.parametrize("picked", ["relay", "custom:relay"])
+def test_freezing_a_pick_keeps_the_other_entry(picked, prefixed_first):
+    from copy import deepcopy
+    from gateway.session_mutation_model import _freeze_selected_provider
+
+    config = _write(_rows("relay"), prefixed_first)
+    frozen = {"providers": deepcopy(config["providers"])}
+    _freeze_selected_provider(config, frozen, picked)
+    assert {key: entry["api"] for key, entry in frozen["providers"].items()} == {"custom:relay": A_URL, "relay": B_URL}
+
+
+@ORDERS
+@NAMES
+def test_editor_model_choices_name_the_entry_that_lists_them(name, prefixed_first):
+    from acp_adapter.model_catalog import build_model_state
+    from hermes_cli.model_switch import resolve_startup_model_route
+    from hermes_cli.models import parse_model_input
+
+    config = _write(_rows(name, a={"discover_models": False}, b={"discover_models": False}), prefixed_first)
+    for current, url in ((f"custom:{name}", A_URL), (name, B_URL)):
+        state = build_model_state("m", current, "")
+        provider, model = parse_model_input(state.current_model_id, "")
+        assert (_resolved(provider), model) == ((url, KEYS[url]), "m")
+        offered = {(_resolved(provider)[0], model) for provider, model in (
+            parse_model_input(row.model_id, "") for row in state.available_models) if "relay" in _resolved(provider)[0]}
+        assert offered == {(A_URL, "m"), (A_URL, "only-a"), (B_URL, "m"), (B_URL, "only-b")}
+    route = resolve_startup_model_route(f"{name}:only-b", user_providers=config["providers"])
+    assert (_resolved(route.provider)[0], route.model) == (B_URL, "only-b")
+
+
+@ORDERS
+def test_a_main_model_assignment_keeps_the_picked_baseurl_entry(prefixed_first):
+    from hermes_cli.model_assignment import normalize_main_model_assignment
+
+    _write([("custom:relay", {"baseUrl": A_URL, "api_key": KEYS[A_URL]}),
+            ("relay", {"baseUrl": B_URL, "api_key": KEYS[B_URL]})], prefixed_first)
+    for picked, url in (("custom:relay", A_URL), ("relay", B_URL)):
+        assert _resolved(normalize_main_model_assignment(picked, "m")[0]) == (url, KEYS[url])
+
+
+@ORDERS
+def test_doctor_does_not_recommend_the_other_entry(prefixed_first):
+    from hermes_cli.doctor_config import _warn_builtin_name_owned_by_entry
+
+    issues = []
+    _warn_builtin_name_owned_by_entry("anthropic", _write(_rows("anthropic"), prefixed_first)["providers"], issues)
+    assert len(issues) == 1 and B_URL in issues[0] and "custom:anthropic" not in issues[0]
+    _warn_builtin_name_owned_by_entry("anthropic", _write(_rows("anthropic")[1:])["providers"], issues)
+    assert "model.provider custom:anthropic" in issues[1]
+
+
+@ORDERS
+@pytest.mark.parametrize("name", ["relay", "openrouter", "anthropic"])
+def test_a_saved_menu_row_opens_its_own_endpoint(name, prefixed_first, monkeypatch):
+    from hermes_cli import main
+    from hermes_cli.config import load_config
+
+    monkeypatch.setattr("hermes_cli.model_setup_flows_custom._pick_named_custom_model", lambda *a, **k: "m")
+    monkeypatch.setattr(main, "_offer_reasoning_after_pick", lambda *a, **k: None)
+    for url in (A_URL, B_URL):
+        config = _write(_rows(name, a={"discover_models": False}, b={"discover_models": False}), prefixed_first)
+        saved = main._named_custom_provider_map(config)
+        rows, _ = main._build_provider_picker_rows(config, "", {}, saved)
+        assert sorted(row[0] for row in rows if row[0] in saved) == sorted(saved)  # none shares a built-in's id
+        host = url.split("/")[2]
+        monkeypatch.setattr("hermes_cli.main_provider_setup._prompt_provider_choice", lambda labels, **k: next(
+            i for i, label in enumerate(labels) if host in label))
+        monkeypatch.setattr(main, "_prompt_provider_choice", lambda labels, **k: next(
+            i for i, label in enumerate(labels) if host in label))
+        main.select_provider_and_model()
+        assert _resolved(load_config()["model"]["provider"]) == (url, KEYS[url])
+
+
+@ORDERS
+@pytest.mark.parametrize("name,field", [("deepseek", "baseUrl"), ("auto", "api")])
+def test_a_menu_pick_no_saved_name_can_reach_is_refused(name, field, prefixed_first, monkeypatch, capsys):
+    from hermes_cli.config import load_config
+    from hermes_cli.main_provider_setup import _named_custom_provider_map
+    from hermes_cli.model_setup_flows_custom import _model_flow_named_custom
+
+    monkeypatch.setattr("hermes_cli.model_setup_flows_custom._pick_named_custom_model", lambda *a, **k: "m")
+    config = _write([(f"custom:{name}", {"api": A_URL, "api_key": KEYS[A_URL]}),
+                     (name, {field: B_URL, "api_key": KEYS[B_URL]})], prefixed_first)
+    picked = next(i for i in _named_custom_provider_map(config).values() if i["base_url"] == B_URL)
+    _model_flow_named_custom({}, {**picked, "discover_models": False})
+    assert load_config()["model"]["provider"] == "openrouter"
+    assert f"providers.{name} cannot be selected" in capsys.readouterr().out

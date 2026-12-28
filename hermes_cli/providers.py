@@ -595,6 +595,8 @@ def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str,
     requested = (name or "").strip().lower()
     if not requested or not custom_providers or not isinstance(custom_providers, list):
         return None
+    from hermes_cli.runtime_provider_custom import selectable_entry_id
+    keyed = {e["provider_key"]: e for e in custom_providers if isinstance(e, dict) and isinstance(e.get("provider_key"), str)}
     first_valid: Optional[ProviderDef] = None
     # If the stored provider is the bare string "custom" (corrupt state from a prior model-switch bug), fall
     # back to the first custom provider entry so existing configs self-heal. (GH #17478)
@@ -606,7 +608,7 @@ def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str,
         if not display_name or not api_url:
             continue
         provider_key = (entry.get("provider_key") or "").strip()
-        pdef = _user_pdef(custom_provider_slug(display_name, provider_key), display_name, api_url,
+        pdef = _user_pdef(selectable_entry_id(display_name, provider_key, keyed), display_name, api_url,
                           (entry.get("key_env") or "").strip())
         if first_valid is None:
             first_valid = pdef

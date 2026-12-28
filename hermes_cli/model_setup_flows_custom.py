@@ -12,7 +12,7 @@ import os
 import urllib.parse
 
 from hermes_cli.cli_output import line_input
-from hermes_cli.runtime_provider_custom import selectable_entry_id
+from hermes_cli.runtime_provider_custom import _get_named_custom_provider, _route_key, selectable_entry_id
 from hermes_cli.model_setup_flows_common import (
     _HTTP, _ask, _commit_model_config, _load_config_model_section,
     _prune_replaced_custom_model_config_credentials, _radiolist, _say)
@@ -377,6 +377,14 @@ def _model_flow_named_custom(config, provider_info):
     key_env = provider_info.get("key_env", "")
     saved_model = provider_info.get("model", "")
     provider_key = (provider_info.get("provider_key") or "").strip()
+    identity = selectable_entry_id(name, provider_key, load_config().get("providers"))
+    if not identity.startswith("custom:"):
+        # Another entry owns ``custom:<key>``, so the bare key is the only name left: it must mean this entry.
+        named = _get_named_custom_provider(identity, resolve_credentials=False)
+        if named is None or _route_key(named["base_url"]) != _route_key(base_url):
+            print(f"providers.{provider_key} cannot be selected: '{identity}' means another provider and "
+                  f"'custom:{identity}' is another entry's name. Rename the entry in config.yaml. No change.")
+            return
 
     # Resolve key_env through the profile secret scope (fresh .env; never another
     # profile's process env under multiplexing), like the runtime does (#67935).

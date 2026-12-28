@@ -780,17 +780,15 @@ def _configured_custom_provider_ids() -> set[str]:
     ids = {"custom"}
     try:
         from hermes_cli.config import load_config
-        from hermes_cli.providers import custom_provider_slug
+        from hermes_cli.runtime_provider_custom import custom_provider_slug, selectable_entry_id
 
         config = load_config()
-        providers = config.get("providers", {})
+        providers, legacy = config.get("providers", {}), config.get("custom_providers", [])
         if isinstance(providers, dict):
-            ids.update(custom_provider_slug(str(entry.get("name") or key), str(key))
+            ids.update(selectable_entry_id(str(entry.get("name") or key), str(key), providers)
                        for key, entry in providers.items() if isinstance(entry, dict))
-        legacy = config.get("custom_providers", [])
         if isinstance(legacy, list):
-            ids.update(
-                custom_provider_slug(str(entry.get("name") or "")) for entry in legacy if isinstance(entry, dict))
+            ids.update(custom_provider_slug(str(e.get("name") or "")) for e in legacy if isinstance(e, dict))
     except _CONFIG_ERRORS:
         pass
     return ids
@@ -830,16 +828,18 @@ def parse_model_input(
         raw: str, current_provider: str, *, custom_ids: Optional[set[str]] = None) -> tuple[str, str]:
     """Parse ``/model`` input into ``(provider, model)``. The colon is a provider delimiter only when
     the left side is a known provider/alias, so ``anthropic/claude-3.5-sonnet:beta`` stays a model.
-    ``custom_ids`` is the caller's already-loaded set of configured ``custom:<name>`` ids (default:
+    ``custom_ids`` is the caller's already-loaded set of configured entry ids (default:
     read from config) so one decision never consults two config sources."""
     stripped = raw.strip()
     colon = stripped.find(":")
     if colon > 0:
         provider_part = stripped[:colon].strip().lower()
         model_part = stripped[colon + 1:].strip()
+        configured = _configured_custom_provider_ids() if custom_ids is None else custom_ids
+        if model_part and provider_part != "custom" and provider_part in configured:
+            return provider_part, model_part  # a bare key: another entry owns its ``custom:<key>`` name
         if provider_part and model_part and provider_part in _KNOWN_PROVIDER_NAMES:
             if provider_part == "custom":
-                configured = _configured_custom_provider_ids() if custom_ids is None else custom_ids
                 # Longest configured ``custom:<name>`` id that prefixes the input wins.
                 lowered = stripped.lower()
                 for custom_id in sorted(configured - {"custom"}, key=len, reverse=True):

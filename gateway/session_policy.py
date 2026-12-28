@@ -631,7 +631,7 @@ def _with_entry_pick(params, config):
     (the profile's own first), else (no endpoint picked) the profile's own entry. A launch key for an
     entry the model alone chose is refused. Other picks stay as they came.
     """
-    from gateway.session_route_identity import configured_entry_key, profile_route_identity
+    from gateway.session_route_identity import configured_entry_key, names_entry, profile_route_identity
     picked = params.get('provider')
     if not isinstance(picked, str):
         return params
@@ -645,9 +645,9 @@ def _with_entry_pick(params, config):
                 else model.strip().lower() == profile_target(config)[0].lower()
                 or not routed_custom_identity(None, model, config)):
             return params
-        held = identity if identity.startswith('custom:') else None
+        held = identity if names_entry(identity, config) else None
         healed = routed_custom_identity(url, model, config, held=held) or (
-            identity if identity.startswith('custom:') and url is None else None)
+            held if url is None else None)
         if healed and healed != identity and url is None and 'api_key' in params:
             # The model alone chose this entry: a launch key the user gave is never sent to a host they did not name.
             _refuse('api_key', f'{healed} was chosen by model; name it with --provider or --base-url to use a launch key')

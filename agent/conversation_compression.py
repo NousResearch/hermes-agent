@@ -70,15 +70,16 @@ from agent.compaction._scaffolding import (
     _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row, _todo_snapshot_is_only_content,
     close_todo_snapshot, is_user_role_scaffolding, strip_stale_todo_snapshot_from_merge_prefix,
 )
-from agent.compaction.conversation_compression_telemetry import (
+from agent.compaction.ui.telemetry import (
     _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
     _emit_compression_attempt_telemetry, _record_committed_attempt_effect, _snapshot_compression_effect_input,
 )
-from agent.compaction.manual_compression_feedback import CompressionOutcome, compression_aborted_warning
+from agent.compaction.ui.display import CompressionOutcome, compression_aborted_warning
 from agent.memory_delta import drop_superseded_notes
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
+from agent.turn_surface_tools import rebind_turn_tools, request_tools
 from agent.prompt_refresh import refresh_if_seeded
 from agent.system_prompt import RequestState
 from agent.session_activity import ActivityProvenance, compaction_persists_session_activity, normalize_activity_provenance
@@ -755,6 +756,7 @@ def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str, tool_und
     # object (identity matters to provider-side tool-block caching on some backends).
     try:
         _refresh_agent_tool_definitions(agent, tool_undo)
+        rebind_turn_tools(agent)
     except Exception:
         logger.warning(
             "compaction tool-definition refresh failed; keeping the session's existing tool snapshot", exc_info=True
@@ -800,8 +802,6 @@ def _salvage_or_refuse_grown_transcript(
     """Anti-growth guard for a transcript about to be stored (in-place commits before the gateway can inspect).
     Compares like-for-like rough estimates; on growth tries one mechanical salvage pass, else treats the attempt as a
     refused no-op. Returns ``(compressed, tail ids)``, or ``(None, set())`` when refused or not measurable."""
-    if not agent._session_db:
-        return compressed, set()
     try:
         # Strip internal tags before sizing or sending; track IDs because salvage can drop rows.
         tail_tagged_ids = {id(m) for m in compressed if isinstance(m, dict) and m.pop("_compaction_tail", None)}
@@ -812,6 +812,8 @@ def _salvage_or_refuse_grown_transcript(
         _rough_in = estimate_messages_tokens_rough(original_messages)
         _rough_out = estimate_messages_tokens_rough(compressed)
         if _rough_out > _rough_in:
+            if not agent._session_db and _rough_out < agent.context_compressor.threshold_tokens:
+                return compressed, tail_tagged_ids  # nothing is stored, and no chat this small is lost to growth
             # Todo refresh and user-turn anchoring can tip a break-even result after the compressor checks it.
             from agent.context_compressor import salvage_grown_transcript
             _salvaged = salvage_grown_transcript(original_messages, compressed, budget=_rough_in)
@@ -937,7 +939,7 @@ def _finish_compaction_boundary(
     # Diagnostics only, not provider usage: schema-heavy rough estimates can stay
     # above threshold even after the next real request fits.
     _compressed_est = estimate_request_tokens_rough(
-        compressed, system_prompt=new_system_prompt or "", tools=agent.tools or None
+        compressed, system_prompt=new_system_prompt or "", tools=request_tools(agent, agent.tools) or None
     )
     compressor.last_compression_rough_tokens = _compressed_est
     compressor.last_prompt_tokens = -1

@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from agent.compaction import compaction_events
+from agent.compaction.ui import display as compaction_events
 from agent.context_compressor import ContextCompressor
 from agent.turn_overflow import _recover_context_length
 from agent.turn_retry_state import TurnRetryState

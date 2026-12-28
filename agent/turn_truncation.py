@@ -24,6 +24,7 @@ from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import content_policy_copy, provider_label_for, site_copy, stamp_failure
 from agent.route_verdicts import count_failed_route_attempt
 from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
+from agent.turn_surface_tools import request_tool_names
 from agent.usage_pricing import normalize_usage
 from hermes_constants import PARTIAL_STREAM_STUB_ID
 
@@ -166,7 +167,7 @@ def normalize_response_for_agent(agent: Any, response: Any) -> Any:
     if agent.api_mode == "anthropic_messages":
         return agent._get_transport().normalize_response(
             response, strip_tool_prefix=agent._is_anthropic_oauth,
-            tool_names=getattr(agent, "valid_tool_names", None),
+            tool_names=request_tool_names(agent, getattr(agent, "valid_tool_names", None)),
         )
     return agent._get_transport().normalize_response(response)
 

@@ -1376,8 +1376,10 @@ def strip_interrupted_tool_tails(agent_history: list[dict[str, Any]]) -> list[di
                 else:
                     logger.debug("Stripping interrupted read-only assistant→tool replay block (indices %d–%d, tool_results=%d)",
                                  i, j - 1, len(tool_results))
-                i = j
-                continue
+            else:
+                cleaned.extend(agent_history[i:j])  # none of these results is interrupted: each was just parsed
+            i = j
+            continue
         if msg.get("role") == "tool" and is_interrupted_tool_result(msg.get("content", "")):
             logger.debug("Stripping orphan interrupted tool result from replay history")
         else:

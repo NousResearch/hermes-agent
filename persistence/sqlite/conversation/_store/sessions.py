@@ -15,6 +15,7 @@ from persistence.sqlite._holder import ReadHolder, StoreHolder
 from persistence.sqlite._schema_ddl import (
     _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _non_continuation_child_sql, _sql_json_extract,
 )
+from persistence.conversation.messages import CONTENT_REFUSED_DISPLAY_KIND
 from persistence.conversation.search import SenderScope
 from persistence.sqlite.conversation._store.sql_common import (
     sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
@@ -26,6 +27,7 @@ from persistence.sqlite.conversation._store.compression import (
     _CHAIN_CAP, _UNSET_CREATED_SQL, get_compression_chain, get_compression_tip,
 )
 from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE, _delete_unreferenced_system_prompts, _session_row_dict
+from persistence.sqlite.conversation._store.prompt_refs import point_session_at_stored_text
 from persistence.sqlite.conversation._store.messages import _bump_conversation_generation, _display_messages_from_conn, _is_explicit_fork_child_row
 from persistence.sqlite.conversation._store.portability import _compact_session_cols
 from persistence.sqlite.conversation._store.turn_clock import clear_activity, restore_turn_clock, stamp_activity
@@ -117,8 +119,11 @@ def _voice_chat_sql(model_config: str) -> str:
 # The message floor counts the whole compression lineage: a root that rotated before its first
 # message flushed is empty, but the thread it lists as (its tip) is not. Same continuation edge
 # as the list CTE; the recursive walk only runs for compression-ended rows under the floor. A voice-only
-# chat clears the ordinary one-message floor with none (a higher floor still needs its messages).
+# chat clears the ordinary one-message floor with none (a higher floor still needs its messages), and so
+# does one whose only message is shown but kept from the model (refused, or stopped before its turn began).
 _LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (? <= 1 AND {_voice_chat_sql('s.model_config')})
+    OR (? <= 1 AND s.message_count = 0 AND EXISTS (SELECT 1 FROM messages kept WHERE kept.session_id = s.id
+        AND kept.compacted = 1 AND kept.display_kind = '{CONTENT_REFUSED_DISPLAY_KIND}'))
     OR (s.end_reason = 'compression' AND EXISTS (
     WITH RECURSIVE _lin(id) AS (
         SELECT s.id
@@ -168,7 +173,7 @@ def _session_filter_where(
         (f"s.source NOT IN ({_session_ids_placeholders(exclude_sources or ())})", exclude_sources or []),
         (_cwd_prefix_clause(cwd_prefix) if cwd_prefix else ("", [])),
         (_workspace_key_clause(workspace_key) if workspace_key else ("", [])),
-        (_LINEAGE_MESSAGE_FLOOR_SQL, [min_message_count] * 3 if min_message_count > 0 else []),
+        (_LINEAGE_MESSAGE_FLOOR_SQL, [min_message_count] * 4 if min_message_count > 0 else []),
     ):
         if values:
             where.append(clause)
@@ -697,11 +702,7 @@ def update_system_prompt(holder: StoreHolder, session_id: str, system_prompt: Op
 def _update_system_prompt_on_conn(
     holder: StoreHolder, conn: sqlite3.Connection, session_id: str, system_prompt: Optional[str],
 ) -> None:
-    conn.execute(
-        "UPDATE sessions SET system_prompt_hash = ?, system_prompt = NULL WHERE id = ?",
-        (holder._store_system_prompt(conn, system_prompt), session_id),
-    )
-    _delete_unreferenced_system_prompts(conn)
+    point_session_at_stored_text(conn, session_id, "system_prompt_hash", holder._store_system_prompt(conn, system_prompt))
 
 
 def update_session_tool_names(holder: StoreHolder, session_id: str, pin: Any) -> None:
@@ -711,9 +712,7 @@ def update_session_tool_names(holder: StoreHolder, session_id: str, pin: Any) ->
     (legacy rows: an inline JSON name list); ``get_session`` resolves either."""
     payload = json.dumps(pin) if pin is not None else None
     def _do(conn):
-        conn.execute("UPDATE sessions SET tool_names = ? WHERE id = ?",
-                     (holder._store_system_prompt(conn, payload), session_id))
-        _delete_unreferenced_system_prompts(conn)
+        point_session_at_stored_text(conn, session_id, "tool_names", holder._store_system_prompt(conn, payload))
     holder._execute_write(_do)
 
 

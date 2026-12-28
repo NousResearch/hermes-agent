@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { flushSync } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router'
 
 import { closeActiveTab } from '@/app/chat/close-tab'
@@ -24,7 +25,6 @@ import {
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { activateTreeTabSlot, cycleTreeTabInFocusedZone } from '@/components/pane-shell/tree/tab-zone-target'
-import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { onReleaseTypingFocus } from '@/components/ui/keyboard-first'
 import { translateNow } from '@/i18n/runtime'
 import { ESCAPE_PRIORITY, isTopEscapeLayer } from '@/lib/escape-layers'
@@ -48,10 +48,16 @@ import {
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
 import { cachedDeclaredEffortLevels } from '@/lib/model-options'
+import { openForTyping } from '@/lib/open-for-typing'
 import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
 import { $archiveUndoPending } from '@/store/archive-undo'
 import { openWorktreeDialog } from '@/store/coding-status'
-import { $commandPaletteOpen, openCommandPalettePage, toggleCommandPalette } from '@/store/command-palette'
+import {
+  $commandPaletteOpen,
+  closeCommandPalette,
+  openCommandPalettePage,
+  toggleCommandPalette
+} from '@/store/command-palette'
 import { $activeConnectionId } from '@/store/connections'
 import { recordAction, recordDislike } from '@/store/desktop-metrics'
 import {
@@ -80,7 +86,6 @@ import { togglePortalStatusBarOpen } from '@/store/portal-status-bar'
 import { toggleBrowserTab } from '@/store/preview'
 import {
   $activeGatewayProfile,
-  $newChatProfile,
   cycleProfile,
   requestProfileCreate,
   switchProfileToSlot,
@@ -116,7 +121,6 @@ import {
   switcherJustClosed
 } from '@/store/session-switcher'
 import { $portalShell } from '@/store/shell-variant'
-import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
 import { toggleStatusbarVisible } from '@/store/statusbar-prefs'
 import { requestThreadPageScroll } from '@/store/thread-scroll'
 import { openNewWindow } from '@/store/windows'
@@ -145,6 +149,7 @@ import {
   sessionRoute,
   SETTINGS_ROUTE
 } from '../routes'
+import { runNewSessionCommand } from '../session/new-session-command'
 
 import { stepTileReasoning } from './step-tile-reasoning'
 
@@ -197,6 +202,9 @@ export interface KeybindRuntimeDeps {
 type HandlerMap = Record<string, () => unknown>
 
 const SWITCHER_MODIFIER_KEYS = new Set(['Alt', 'Control', 'Meta', 'Shift'])
+/** Actions that open a search box outside the palette. */
+const SEARCH_ACTIONS: ReadonlySet<string> = new Set(['session.focusSearch', 'view.findInPage'])
+
 // A dialog that is open, not one animating closed (Radix flips data-state before its exit).
 const OPEN_DIALOG = '[role="dialog"][data-state="open"],[role="alertdialog"][data-state="open"]'
 
@@ -409,9 +417,11 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // Toggle the composer pill's live model dropdown (pane under the pointer,
     // else active composer); no chat surface on screen → the full dialog.
     'composer.modelPicker': () => {
-      if (!requestModelMenuToggle()) {
-        setModelPickerOpen(true)
-      }
+      openForTyping(() => {
+        if (!requestModelMenuToggle({ now: true })) {
+          setModelPickerOpen(true)
+        }
+      })
     },
     'composer.voice': requestVoiceToggle,
     'composer.dictate': requestComposerDictation,
@@ -441,20 +451,10 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'nav.forward': historyForward,
 
     'session.new': () => {
-      // The redesigned sidebar's New-chat row claims this command and starts the chat in the agent of
-      // the chat being viewed. Its claim answers whether it opened one, so a row that is unmounted, a
-      // picker-only mount, or a row still loading its roster falls through to the plain fresh draft
-      // below — the chord is never swallowed by a sidebar that cannot service it.
-      if (requestSimplifiedNewSession()) {
-        return
-      }
-      // Match the sidebar New Session button. A plain keyboard new chat should
-      // target the current live profile, not a stale per-profile quick-create
-      // selection from a prior action.
-      setWorkspaceScope('sessions')
-      $newChatProfile.set(null)
-      deps.startFreshSession()
-      window.dispatchEvent(new CustomEvent('hermes:new-session-shortcut'))
+      runNewSessionCommand(() => {
+        deps.startFreshSession()
+        window.dispatchEvent(new CustomEvent('hermes:new-session-shortcut'))
+      })
     },
     'session.newTab': () => deps.openNewSessionTab(),
     'session.newWindow': () => void openNewWindow(),
@@ -549,7 +549,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
 
       // Other overlays have their own search surfaces; chats keep the find bar.
       if (!isOverlayView(view)) {
-        openFindBar()
+        openForTyping(openFindBar)
       }
     },
     // ⌘G / ⌘⇧G are handled by the find bar's own capture-phase listener while
@@ -581,6 +581,12 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
 
         if (!handler) {
           return false
+        }
+
+        // Run from a palette row, a search box could not keep focus: the row runs before the
+        // palette closes, and its focus trap takes focus back. Close it first.
+        if (SEARCH_ACTIONS.has(actionId) && $commandPaletteOpen.get()) {
+          flushSync(closeCommandPalette)
         }
 
         handler()

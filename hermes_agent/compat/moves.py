@@ -122,21 +122,21 @@ MOVES: dict[str, str] = {
     "agent.conversation_compression_reply_anchor": "agent.compaction.transcript_anchors",
     "agent.replay_cleanup": "agent.compaction.assembly",
     "agent.context_compressor_handoff_drive": "agent.compaction.assembly",
-    "agent.relay_compaction": "agent.compaction.compaction_events",
-    "agent.agent_init_compression_notice": "agent.compaction.agent_init_compression_notice",
+    "agent.relay_compaction": "agent.compaction.ui.display",
+    "agent.agent_init_compression_notice": "agent.compaction.ui.display",
     "agent.conversation_compression_feasibility": "agent.compaction._feasibility",
     "agent.compression_lock_attestation": "agent.compaction.compression_lock_attestation",
     "agent.compression_marker": "agent.compaction.stubs",
     "agent.native_compaction": "agent.compaction.native_compaction",
     # Same move; the pinned tldr catalog plugin imports this one.
-    "agent.compaction_display": "agent.compaction.compaction_display",
+    "agent.compaction_display": "agent.compaction.ui.display",
     # Same move; processes that outlived an update import these lazily.
-    "agent.compaction_events": "agent.compaction.compaction_events",
+    "agent.compaction_events": "agent.compaction.ui.display",
     "agent.conversation_compression_archive": "agent.compaction.conversation_compression_archive",
     "agent.conversation_compression_scaffolding": "agent.compaction._scaffolding",
     "agent.conversation_compression_store": "agent.compaction.conversation_compression_store",
     "agent.conversation_compression_watermark": "agent.compaction.conversation_compression_watermark",
-    "agent.manual_compression_feedback": "agent.compaction.manual_compression_feedback",
+    "agent.manual_compression_feedback": "agent.compaction.ui.display",
     # Same move; the pinned talaria-webui catalog plugin imports these five names.
     "agent.conversation_compression_manual": "agent.compaction.conversation_compression_manual",
     # Same move; an open process that outlived an update imports these lazily on its next turn.
@@ -181,7 +181,7 @@ MOVES: dict[str, str] = {
     "agent.image_token_cost": "agent.compaction.context_accounting",
     "agent.usage_anchor": "agent.compaction.context_accounting",
     "agent.context_pin": "agent.compaction.context_accounting",
-    "agent.context_breakdown": "agent.compaction.context_breakdown",
+    "agent.context_breakdown": "agent.compaction.ui.display",
     # Regrouped into agent.compaction.turn; canary processes that outlived an update import some of
     # these lazily from code they had already loaded (required_names.py pins the callers).
     "agent.compaction.turn_preflight": "agent.compaction.turn.preflight_flow",
@@ -205,4 +205,20 @@ MOVES: dict[str, str] = {
     # The flat paths v0.21.6..v1.1.1 shipped for the same facade and worker compression APIs.
     "agent.compression_facade": "agent.compaction.turn.runtime_bridge",
     "agent.runtime_session_compression": "agent.compaction.turn.runtime_bridge",
+    # The UI and telemetry modules collapsed into two modules no release or canary had: a process that
+    # outlived the update may hold an earlier owner, so every path above and these point straight at them.
+    # Telemetry's first key decides its lint scope (HX014 through agent/context_compressor*.py; the turn
+    # wall lists agent/context_compressor_telemetry.py so the folded facade telemetry stays scanned).
+    "agent.context_compressor_telemetry": "agent.compaction.ui.telemetry",
+    "agent.conversation_compression_telemetry": "agent.compaction.ui.telemetry",
+    "agent.compaction.context_compressor_telemetry": "agent.compaction.ui.telemetry",
+    "agent.compaction.conversation_compression_telemetry": "agent.compaction.ui.telemetry",
+    "agent.compaction.compaction_events": "agent.compaction.ui.display",
+    "agent.compaction.compaction_display": "agent.compaction.ui.display",
+    "agent.compaction.context_breakdown": "agent.compaction.ui.display",
+    "agent.compaction.manual_compression_feedback": "agent.compaction.ui.display",
+    "agent.compaction.agent_init_compression_notice": "agent.compaction.ui.display",
+    # Folded into compaction_events before this collapse; canary.20261226T064437Z's compaction_events
+    # imports it lazily when it publishes.
+    "agent.compaction.relay_compaction": "agent.compaction.ui.display",
 }

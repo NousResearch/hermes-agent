@@ -65,6 +65,8 @@ class GatewayReadyPayload(Payload):
     session_authority: bool | None = None
     # Accepts ordinary reply formats as well as HUD/live voice on canonical submissions.
     reply_surface: bool | None = None
+    # Accepts ``prompt.submit`` ``hud_origin``; absent on a gateway that would refuse the key.
+    hud_origin: bool | None = None
     # Local owner accepts an explicit first-turn desktop observation request.
     observe_computer: bool | None = None
     #: Content etag of ``skin`` (``change_watcher.skin_etag``): a client that already holds this
@@ -351,6 +353,9 @@ class MessageCompletePayload(Payload):
     #: The session store did not take this turn's reply (``storage_errors.classify_persistence_error``
     #: cause, e.g. ``disk``); ``warning`` says so. A viewer offers no resume for it.
     unsaved: str | None = None
+    #: ``display.runtime_footer`` of this reply. ``text`` ends with it (blank line before it); the reply's
+    #: stored row keeps it as ``display_metadata.runtime_footer``, so a viewer that draws it itself strips it.
+    runtime_footer: str | None = None
 
 
 event("message.complete", MessageCompletePayload, doc="The turn ended: final text, usage and outcome.")

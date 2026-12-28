@@ -5,8 +5,12 @@ from hermes_cli.gateway_client import COMPRESS_RPC_TIMEOUT, GatewayClientError
 
 
 class PreparedMutations:
-    def __init__(self):
+    def __init__(self, timeouts=None):
+        """``timeouts``: operation -> answer budget (seconds) where this surface's default is too short."""
         self.pending = {}
+        # A compression answers after its summary + commit; the default budget would report
+        # a timeout while the owner (which shields the mutation) still commits it.
+        self.timeouts = {'compress': COMPRESS_RPC_TIMEOUT, **(timeouts or {})}
 
     async def apply(self, client, session_id, operation, payload, *, confirm=None):
         """The owner's answer for this prepared mutation (retained across ambiguous replies).
@@ -36,9 +40,7 @@ class PreparedMutations:
         entry = self.pending[key]
         while 'result' not in entry:
             try:
-                # A compression answers after its summary + commit; the default budget would report
-                # a timeout while the owner (which shields the mutation) still commits it.
-                budget = {'_timeout': COMPRESS_RPC_TIMEOUT} if operation == 'compress' else {}
+                budget = {'_timeout': self.timeouts[operation]} if operation in self.timeouts else {}
                 entry['result'] = await client.rpc('session.mutate', **budget, **entry['params'])
             except GatewayClientError as exc:
                 # A disconnect is not a definitive authority refusal. Preserve

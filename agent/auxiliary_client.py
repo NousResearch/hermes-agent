@@ -3817,15 +3817,23 @@ def _plan_fallback_candidate(
 def _quarantine_fallback_candidate(
     task: Optional[str], fb_label: str, fb_provider: str, fb_err: Exception, *,
     base_url: str = "", tag: str = "", reason: Optional[str] = None, model: Optional[str] = None,
+    verdict=None,
 ) -> None:
     """The candidate cannot serve this walk (``reason`` = its ``aux_errors.fallback_label``,
     None = dead token): mark it unhealthy so the ordered re-walk skips it and the caller moves on to
     the next entry. Transient classes get a short hold, payment/quota and dead tokens the long one;
     a model the route lacks or refuses marks only that ``model``, its siblings stay eligible."""
+    quota = getattr(verdict, "error_context", None) or {}
+    model_quota = quota.get("quota_scope") == "model" and bool(model)
+    ttl = fallback_candidate_quarantine_ttl(reason)
+    if model_quota:
+        # A zero allowance does not become available because RetryInfo says when
+        # to try another request. Retain the longer default quarantine.
+        ttl = None if quota.get("quota_zero") else max(ttl or 0, quota.get("retry_after") or 0)
     _mark_provider_unhealthy(
-        fb_provider or fb_label, ttl=fallback_candidate_quarantine_ttl(reason),
+        fb_provider or fb_label, ttl=ttl,
         base_url=base_url, reason=reason or "stale fallback credential",
-        model=model if reason in (aux_errors.MODEL_NOT_FOUND, aux_errors.MODEL_INCOMPATIBLE) else None)
+        model=model if model_quota or reason in (aux_errors.MODEL_NOT_FOUND, aux_errors.MODEL_INCOMPATIBLE) else None)
     why = f"is out of capacity ({reason})" if reason else "has a stale/unrefreshable credential"
     logger.warning("Auxiliary %s%s: fallback candidate %s %s (%s) — skipping to next fallback",
                    task or "call", tag, fb_label, why, fb_err)
@@ -7548,7 +7556,17 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
     )
     if reason is None or not (is_auto or is_capacity_error or explicit_auth_with_task_chain):
         return None
-    if reason == "payment error":
+    quota = failure.verdict.error_context
+    quota_model = failure.verdict.model or route.final_model
+    if quota.get("quota_scope") == "model" and quota_model:
+        sender = _failure_sender(route, failure)
+        _mark_provider_unhealthy(
+            _classification_provider(sender, resolved_provider, route.main_runtime),
+            base_url=str(getattr(sender, "base_url", "") or route.base_info),
+            model=quota_model, reason="model quota",
+            ttl=None if quota.get("quota_zero") else max(60.0, quota.get("retry_after") or 0),
+        )
+    if reason == "payment error" and not failure.verdict.billing_unverified:
         # Mark the concrete backend (not the "auto" label) that sent the failed request unhealthy, so later aux
         # calls skip it instead of paying another doomed RTT: a rebuilt retry may have reached another backend.
         sender = _failure_sender(route, failure)

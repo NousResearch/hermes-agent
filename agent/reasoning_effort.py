@@ -456,9 +456,9 @@ def route_effort(
 # OpenAI "Supported values are: 'low', and 'xhigh'", DashScope "must be one of: 'low', 'high'", vLLM Qwen4
 # "expected one of ('high', 'low', 'off')" (#170660), pydantic "Input should be 'low' or 'high'". The enum
 # phrases count only before a quote or a bracket: bare "must be one of off, low" keeps the route default.
-_LISTED_WORD = r"""[\\'"`]*[\w-]+[\\'"`]*"""
+_LISTED_WORD = r"""[\\'"`]*[\w-]++[\\'"`]*+(?!\s+(?:is|are)\s+not\b)"""  # not "high, max is not supported"
 _REJECTION_LEVEL_LIST_RE = re.compile(
-    r"(?<!not )\b(?:(?:supported|accepted|allowed|valid) (?:values?|levels?|efforts?|options?)(?: are)?"  # never "unsupported"
+    r"(?<!not )(?<!not a )(?<!not one of the )\b(?:(?:supported|accepted|allowed|valid) (?:values?|levels?|efforts?|options?)(?: are)?"  # never "unsupported"
     r"|(?:must be one of|expected one of|input should be)(?=\s*:?\s*[(\[{\\'\"`]))\s*:?\s*[(\[{]?\s*"
     rf"({_LISTED_WORD}(?:(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+){_LISTED_WORD})*)")
 # vLLM's structured form: the error body carries ``"supported": ["none", "low", ...]`` (#165192). Only a
@@ -470,12 +470,18 @@ _REJECTION_SUPPORTED_FIELD_RE = re.compile(r"""\\?['"]supported\\?['"]\s*:\s*\[(
 def rejection_listed_efforts(error_msg: str) -> tuple[str, ...]:
     """Ladder levels a reasoning-level rejection lists as accepted (message order); empty if none."""
     text = (error_msg or "").lower()
-    for match in (*_REJECTION_LEVEL_LIST_RE.finditer(text), *_REJECTION_SUPPORTED_FIELD_RE.finditer(text)):
+    unnamed: tuple[str, ...] = ()
+    end = 0
+    for match in sorted((*_REJECTION_LEVEL_LIST_RE.finditer(text), *_REJECTION_SUPPORTED_FIELD_RE.finditer(text)),
+                        key=re.Match.start):
+        named, end = "reasoning" in text[end:match.start()], match.end()  # one error can list several fields' values
         words = re.findall(r"[\w-]+", match.group(1))  # whole tokens: no "low" from "low-latency"
         words = ["none" if w == "off" else w for w in words]  # Qwen4's template spells the disable "off"
         if levels := tuple(dict.fromkeys(w for w in words if w in EFFORT_LADDER)):
-            return levels
-    return ()
+            if named:
+                return levels
+            unnamed = unnamed or levels
+    return unnamed
 
 
 def clamp_config_to_levels(cfg: Optional[dict], levels: Optional[Sequence[str]]) -> Optional[dict]:

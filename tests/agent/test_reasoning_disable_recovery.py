@@ -142,16 +142,16 @@ def _wire_reasoning_config(agent):
         return _build_api_kwargs_for_mode(agent, [], [])["reasoning_config"]
 
 
-def _recover(agent, message, retry=None, expect_retry=True):
+def _recover(agent, message, retry=None, expect_retry=True, status=400):
     from agent.turn_recovery import recover_after_classification
 
-    err = _FakeApiError(400, message)
+    err = _FakeApiError(status, message)
     classified = classify_api_error(err, provider="custom", model=agent.model)
     assert classified.reason == FailoverReason.reasoning_mandatory
     retry = retry if retry is not None else TurnRetryState()
     with patch("hermes_cli.models_reasoning_caps.refresh_reasoning_caps_async", lambda provider: None):
         retry_now, _ = recover_after_classification(
-            agent, err, classified, retry, status_code=400, error_context={}, messages=[], api_messages=[],
+            agent, err, classified, retry, status_code=status, error_context={}, messages=[], api_messages=[],
         )
     assert retry_now is expect_retry
     return agent
@@ -288,6 +288,10 @@ def test_qwen4_tuple_listing_retries_at_the_nearest_listed_level():
     ("xhigh", "high", "`reasoning_effort` must be one of `low`, `medium`, or `high`"),
     ("medium", "low", "Invalid value for reasoning_effort: medium. Supported values: [low, high]. Got 'medium'"),
     ("max", "high", "body.reasoning_effort: Input should be 'low', 'medium' or 'high'"),
+    # The refused level is no accepted one, and another field's list is not this field's.
+    ("max", "high", "'max' is not a valid value: 'max'. supported levels: low, high"),
+    ("max", "high", "reasoning_effort: valid values are low, medium, high, max is not supported"),
+    ("max", "medium", "verbosity: supported values are: low, medium, high; reasoning_effort: supported levels: low, medium"),
 ])
 def test_vendor_wordings_of_the_accepted_list_pick_the_nearest_lower_level(asked, sent, message):
     from agent.reasoning_effort import clamp_effort, rejection_listed_efforts
@@ -297,10 +301,11 @@ def test_vendor_wordings_of_the_accepted_list_pick_the_nearest_lower_level(asked
 @pytest.mark.parametrize("message", [
     "body.reasoning_effort: Input should be 'low', 'medium' or 'high'",
     "[{'type': 'literal_error', 'loc': ('body', 'reasoning_effort'), 'msg': \"Input should be 'low', 'medium' or 'high'\"}]"])
-def test_pydantic_rejection_without_a_param_field_retries_at_the_nearest_level(message):
+@pytest.mark.parametrize("status", [400, 422])
+def test_pydantic_rejection_without_a_param_field_retries_at_the_nearest_level(message, status):
     agent = _WireAgent({"enabled": True, "effort": "max"})
-    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "max"}  # the request that 400ed
-    _recover(agent, message)
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "max"}  # the request that was refused
+    _recover(agent, message, status=status)
     assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "high"}
 
 

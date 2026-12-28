@@ -1638,6 +1638,8 @@ def _classify_image_tool_422(c: _Ctx) -> Verdict:
         return _V_IMAGE_TOO_LARGE
     if any(p in c.msg for p in _TGI_OVERFLOW_PATTERNS):
         return _V_CONTEXT_OVERFLOW
+    if is_reasoning_level_rejection(c.msg):  # FastAPI's default status for a refused field value
+        return _V_REASONING_MANDATORY
     return _first_match(c.msg, _IMAGE_TOOL_RULES) or _V_FORMAT_ERROR
 
 

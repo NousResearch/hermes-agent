@@ -1927,6 +1927,11 @@ export const $currentCwdExplicit = atom(false)
 
 export const setCurrentCwdExplicit = (next: Updater<boolean>) => updateAtom($currentCwdExplicit, next)
 
+/** `cwd` as `session.create` carries it, with that provenance. An unsent chat's file suggestions
+ *  send the same fields, so both land in one folder. */
+export const createFolderParams = (cwd: string): { cwd?: string; cwd_explicit?: boolean } =>
+  cwd ? { cwd, cwd_explicit: $currentCwdExplicit.get() } : {}
+
 export const workspaceCwdForNewSession = (profile?: string): string => {
   // A bare new chat starts DETACHED — no inherited cwd, so the composer's coding
   // rail (which keys off $currentCwd) shows no branch and the first message runs

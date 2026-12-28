@@ -33,6 +33,7 @@ import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import type { TabActionsMenu, TabActionsMenuProps } from '@/components/pane-shell/tree/renderer/track-model'
 import { $layoutTree, closeTreePane, moveTreePane, setTreeGroupTabStrip } from '@/components/pane-shell/tree/store'
 import {
+  $workspaceOwnerChats,
   $workspaceOwnerLabels,
   workspaceOwnerTitle,
   workspaceSessionRenameable
@@ -1128,7 +1129,8 @@ function tileWorkspaceScope(storedSessionId: string): Parameters<typeof workspac
 function tileCaption(storedSessionId: string): string {
   return workspaceOwnerTitle(
     tileTitle(storedSessionId),
-    $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)
+    $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId),
+    storedSessionId
   )
 }
 
@@ -1145,7 +1147,7 @@ function tileDragPayload(storedSessionId: string): SessionDragPayload {
         draftTitleFor(storedSessionId) ||
         ($portalShell.get() ? runtimeTranslations().sidebar.row.untitledPlaceholder : NEW_SESSION_TITLE)
 
-  return { id: storedSessionId, profile: stored?.profile ?? '', title: workspaceOwnerTitle(title, tile) }
+  return { id: storedSessionId, profile: stored?.profile ?? '', title: workspaceOwnerTitle(title, tile, storedSessionId) }
 }
 
 // ---------------------------------------------------------------------------
@@ -1449,7 +1451,8 @@ export const watchSessionTiles = paneMirror<SessionTile>({
     // presentation rule, so the strip re-registers its tab labels.
     $portalShell,
     $projectTree,
-    $workspaceOwnerLabels
+    $workspaceOwnerLabels,
+    $workspaceOwnerChats
   ],
   key: t => t.storedSessionId,
   prefix: 'session-tile',

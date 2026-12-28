@@ -190,9 +190,15 @@ one slot and measure memory pressure and swap under load. The job requests
   Router mode instead requires a root-owned `models.ini`, for example:
 
 ```ini
-[team-model]
-model = /private/var/db/hermes-metal/models/team.gguf
+[glm-4-7-flash]
+model = /private/var/db/hermes-metal/models/GLM-4.7-Flash-Q4_K_M.gguf
 ```
+
+The example uses an administrator-published GLM-4.7-Flash GGUF. Use **Find
+more models** in Hermes to select and download a variant, or import a GGUF
+you already have. Before publishing, verify the model loads on your Metal
+build and measure the usable context per slot. Apply the same process for
+other architectures; the job generator does not download or certify models.
 
 Use lowercase IDs with digits, hyphens or underscores. List only complete,
 trusted models, with the first shard of each split. Don't override network,
@@ -215,9 +221,11 @@ Each user can export their own `SHARED_METAL_API_KEY` securely in their shell
 and run `python3 scripts/shared_metal.py --discover`. This queries the fixed
 HTTPS endpoint and prints `model_aliases` YAML with a `key_env` reference,
 not the token. Keep the secret available to the chosen Hermes profile. Review
-and merge only missing aliases, then use `/model metal-team-model` (or
-`/model metal-local` in single-model mode). Repeat for new profiles or after
-catalog changes. No background process edits user settings.
+and merge only missing aliases, then use `/model metal-glm-4-7-flash` (or
+`/model metal-local` in single-model mode). To add another model, have the
+administrator update the preset, refresh the service while idle, and verify
+that the new ID appears. Clients can rerun discovery without downloading
+weights again. No background process edits user settings.
 
 ### Comparing two local servers
 

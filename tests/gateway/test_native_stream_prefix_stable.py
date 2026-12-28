@@ -27,6 +27,8 @@ class _GrowOnly(BasePlatformAdapter):
             self.bubbles += [text] * finalize
         if finalize:
             self.frames = []
+            if self.hang:
+                await asyncio.Event().wait()
         return bool(text) or not finalize
 
     async def send(self, chat_id, content, **_):
@@ -34,8 +36,9 @@ class _GrowOnly(BasePlatformAdapter):
         return SendResult(success=True, message_id="1")
 
 
-async def _turn(*segments, final, then=lambda consumer: None):
+async def _turn(*segments, final, then=lambda consumer: None, hang=False):
     adapter = _GrowOnly()
+    adapter.hang = hang
     consumer = GatewayStreamConsumer(
         adapter, "u1", StreamConsumerConfig(edit_interval=0.01, buffer_threshold=1, cursor=" ▉", chat_type="dm"))
     task = asyncio.create_task(consumer.run())
@@ -49,6 +52,9 @@ async def _turn(*segments, final, then=lambda consumer: None):
     await async_wait_until(lambda: bool(adapter.frames) or not any(segments), timeout=10)
     then(consumer)
     consumer.finish(final or None)
+    if hang:
+        await async_wait_until(lambda: bool(adapter.bubbles), timeout=10)
+        task.cancel()
     await asyncio.wait_for(task, 10)
     return adapter, consumer
 
@@ -59,30 +65,33 @@ KEY = "sk-" + "Ab9" * 12
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("segments, final, shown, sends", [
-    ((CODE + "\n",), CODE, CODE, []),
+@pytest.mark.parametrize("segments, final, shown, in_bubble", [
+    ((CODE + "\n",), CODE, CODE, True),
     # Cutting the MEDIA line out must not touch the blank lines of the code above it.
-    ((CODE + "\n\nMEDIA:/tmp/a.pdf",), CODE + "\n\nMEDIA:/tmp/a.pdf", CODE, []),
+    ((CODE + "\n\nMEDIA:/tmp/a.pdf",), CODE + "\n\nMEDIA:/tmp/a.pdf", CODE, True),
     # The gateway's final is only the text after the last tool; the bubble also holds what came before it.
-    (("I will check.", "\n\nIt is 42."), "It is 42.\n\n(checked)", "I will check.\n\nIt is 42.\n\n(checked)", []),
+    (("I will check.", "\n\nIt is 42."), "It is 42.\n\n(checked)", "I will check.\n\nIt is 42.\n\n(checked)", True),
     # Both sides are compared as displayed.
-    (("On it.", "\n\nHere:\n\nMEDIA:/tmp/a.pdf\n\nSee it."), "Here:\n\nMEDIA:/tmp/a.pdf\n\nSee it.", "On it.\n\nHere:\n\nSee it.", []),
-    (("On it.", "\n\n[[audio_as_voice]]\nIt is ready."), "[[audio_as_voice]]\nIt is ready.", "On it.\n\nIt is ready.", []),
-    (("On it.", f"\n\nIt is {KEY} here."), f"It is {KEY} here.", "On it.\n\nIt is sk-Ab9...9Ab9 here.", []),
+    (("On it.", "\n\nHere:\n\nMEDIA:/tmp/a.pdf\n\nSee it."), "Here:\n\nMEDIA:/tmp/a.pdf\n\nSee it.", "On it.\n\nHere:\n\nSee it.", True),
+    (("On it.", "\n\n[[audio_as_voice]]\nIt is ready."), "[[audio_as_voice]]\nIt is ready.", "On it.\n\nIt is ready.", True),
+    (("On it.", f"\n\nIt is {KEY} here."), f"It is {KEY} here.", "On it.\n\nIt is sk-Ab9...9Ab9 here.", True),
     # A correction restarted the answer inside the same segment.
-    (("Please wait for\n\nThis is new.",), "This is new.", "Please wait for\n\nThis is new.", []),
+    (("Please wait for\n\nThis is new.",), "This is new.", "Please wait for\n\nThis is new.", True),
     # Nothing after the last tool: an earlier answer is reused, or the final was never streamed.
-    (("On it.", "\n\nIt is 42.", ""), "It is 42.", "On it.\n\nIt is 42.", []),
-    (("It is 42.\n", ""), "It is 42.", "It is 42.", []),
-    (("On it.", ""), "It is 42.", "On it.\n\nIt is 42.", []),
+    (("On it.", "\n\nIt is 42.", ""), "It is 42.", "On it.\n\nIt is 42.", True),
+    (("It is 42.\n", ""), "It is 42.", "It is 42.", True),
+    (("On it.", ""), "It is 42.", "On it.\n\nIt is 42.", True),
     # Another text, even one that begins like the shown last paragraph or differs only in a space.
-    (("It is cancelled.\n\nOK",), "OK, it is on.", "It is cancelled.\n\nOK", ["OK, it is on."]),
-    ((CODE,), FIXED, CODE, [FIXED]),
+    (("It is cancelled.\n\nOK",), "OK, it is on.", "It is cancelled.\n\nOK", False),
+    ((CODE,), FIXED, CODE, False),
 ])
-async def test_every_frame_extends_the_previous_one_and_the_reply_is_shown_once(segments, final, shown, sends):
-    adapter, consumer = await _turn(*segments, final=final)
-    assert (adapter.bubbles, adapter.sends) == ([shown], sends)
-    assert consumer.grow_only_final_shown(final)
+async def test_every_frame_extends_the_previous_one_and_the_reply_is_shown_once(segments, final, shown, in_bubble):
+    """``in_bubble`` False: the gateway sends the final, so the consumer neither sends it nor calls it delivered,
+    also when closing the bubble outlasts the gateway's wait and is cancelled."""
+    for hang in (False,) if in_bubble else (False, True):
+        adapter, consumer = await _turn(*segments, final=final, hang=hang)
+        assert (adapter.bubbles, adapter.sends) == ([shown], [])
+        assert consumer.grow_only_final_shown(final) is consumer.final_response_sent is in_bubble
 
 
 @pytest.mark.asyncio

@@ -5,6 +5,7 @@ import { getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import { translateNow, type Translations } from '@/i18n'
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
 import { sentAttachmentRefs } from '@/lib/chat-runtime'
+import { writeClipboardText } from '@/lib/clipboard'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { isMediaAttachmentKind } from '@/lib/media-attachments'
 import { setMutableRef } from '@/lib/mutable-ref'
@@ -1474,7 +1475,15 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           releaseBusy()
 
           if (targetIsCurrentView()) {
-            notify({ kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
+            notify({
+              kind: 'error',
+              title: copy.sessionUnavailable,
+              message: copy.createSessionFailed,
+              // The words went back to the draft they were sent from; once that was replaced, no composer shows it.
+              ...(options?.displayKind === 'hidden'
+                ? {}
+                : { action: { label: translateNow('common.copy'), onClick: () => void writeClipboardText(bubbleText) } })
+            })
           }
 
           return false

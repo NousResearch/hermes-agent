@@ -46,9 +46,18 @@ export function dropForeignDraftFolder(): void {
   }
 }
 
-/** The folder main's first send creates its chat in, once a project change made just before the send is done. */
-export async function settledFreshDraftCwd(): Promise<string> {
-  await draftProjectSettled(draftChatKey())
+/** The folder main's first send creates its chat in, once a project change made just before the send is done. Null when
+ *  the draft was replaced or handed to another agent meanwhile: the message was not written for that one. */
+export async function settledFreshDraftCwd(): Promise<null | string> {
+  const draftKey = draftChatKey()
+  const ownerKey = mainDraftOwnerKey()
+
+  await draftProjectSettled(draftKey)
+
+  if (draftChatKey() !== draftKey || mainDraftOwnerKey() !== ownerKey) {
+    return null
+  }
+
   dropForeignDraftFolder()
 
   return resolveFreshDraftCwd()

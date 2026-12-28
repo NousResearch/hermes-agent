@@ -351,6 +351,8 @@ _CONTEXT_OVERFLOW_PATTERNS = (
     "input too long: model context limit", "configured input limit",
     # SiliconFlow code 20015: "length of prompt_tokens (51353) must be less than max_seq_len (32768)".
     "must be less than max_seq_len",
+    # Strata: "prompt (131808 tokens) leaves no room to answer in the context (131072)".
+    "no room to answer",
 )
 
 # Invalid-key rejections some providers return as HTTP 400 instead of 401: xAI's generic
@@ -1622,14 +1624,22 @@ def _classify_400(c: _Ctx) -> Verdict:
     verdict = _first_match(size_text, _400_TAIL_RULES)
     if verdict is not None:
         return verdict
+    return _V_CONTEXT_OVERFLOW if _is_unworded_400_overflow(c, msg, size_text) else _V_FORMAT_ERROR
+
+
+def _is_unworded_400_overflow(c: _Ctx, msg: str, size_text: str) -> bool:
+    """A 400 no wording rule claimed, judged by the request's size."""
+    # A request already at the window overflows whatever the wording, and compression is the only
+    # recovery: an unrecognised phrasing (Strata's "leaves no room to answer in the context") must
+    # not become a non-retryable format_error that every later turn repeats.
+    if c.approx_tokens >= c.context_length > 0:
+        return True
     # Generic 400 + large session → probable overflow (Anthropic can return a
     # bare "Error"); proxy shapes are read so a descriptive rejection isn't "bare".
     body_msg = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
     is_generic = len(body_msg) < 30 or body_msg in {"error", ""}
     response_limit = size_text != msg and (_BYTE_SIZE_OVERFLOW.search(msg) or "larger than" in msg)
-    if is_generic and not response_limit and c.large_session(0.4, 80000, 80):
-        return _V_CONTEXT_OVERFLOW
-    return _V_FORMAT_ERROR
+    return is_generic and not response_limit and c.large_session(0.4, 80000, 80)
 
 
 def _classify_image_tool_422(c: _Ctx) -> Verdict:

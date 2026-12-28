@@ -962,3 +962,108 @@ def test_completed_prefix_before_local(tmp_path, monkeypatch, case):
         # Local compaction keeps the head and tail verbatim. Its summary
         # request must still receive the original middle, not the checkpoint.
         assert "report 10" in local_inputs[0] and "sealed" not in local_inputs[0]
+
+
+@pytest.mark.parametrize("handoff", ["rollback", "lease", "stop"])
+def test_prefix_rollback_loses_generation(tmp_path, monkeypatch, handoff):
+    """A second real owner commits before the old owner can summarize its snapshot."""
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    from contextvars import Context
+    from copy import deepcopy
+
+    import httpx
+    from agent import context_compressor, conversation_compression
+    from agent.compaction.attempt import _working_attempt_is_current
+    from agent.compaction.persistence import store
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    sid, ask = "prefix-race", "FRESH PRIVATE_TAIL NEVER_SEND"
+    scope = profile_scope(home=tmp_path)
+    calls, commits, boundaries, entries = [], [], [], []
+    commit = store.commit_compaction
+
+    def write(*args, **kwargs):
+        commits.append("prefix" if "QA_SEAL" in str(args[3]) else "local")
+        if len(commits) == 1:
+            raise OSError("prefix write unavailable")
+        return commit(*args, **kwargs)
+
+    def respond(body):
+        if not calls:
+            calls.append("overflow")
+            return httpx.Response(400, json={"error": {"type": "invalid_request_error",
+                "code": "context_length_exceeded", "message": "This model maximum context length was exceeded."}})
+        calls.append("compact")
+        return {"model": body["model"], "output": [
+            {"type": "compaction", "id": "cmp_new", "encrypted_content": "QA_SEAL"}]}
+
+    def summarize(**kwargs):
+        calls.append("local")
+        message = SimpleNamespace(content="## Completed Actions\nSUCCESSOR_ONLY reviewed archive. " * 12)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")])
+
+    requests = _offline_responses(monkeypatch, on_request=respond)
+    monkeypatch.setattr(store, "commit_compaction", write)
+    monkeypatch.setattr(context_compressor, "call_llm", summarize)
+    with closing(open_persistence(scope)) as db:
+        seed_session(db, sid, "cli", title="Race fixture")
+        rows = [row for i in range(23) for row in (
+            {"role": "user", "content": str(i)}, {"role": "assistant", "content": "abc " * 850})]
+        seed_messages(db, sid, *rows)
+        agent = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch, persistence=db, session_id=sid)
+        agent.context_compressor.context_length = 128000
+        agent.codex_responses_compact_threshold = None
+        agent.event_callback = lambda name, data: boundaries.append(name)
+        work = agent._compress_context
+        acquire = conversation_compression._acquire_compression_lease
+        restored = []
+
+        def succeed():
+            messages, system, tokens, generation = restored
+            with ThreadPoolExecutor(1) as pool:
+                winner, _ = pool.submit(Context().run, work, deepcopy(messages), system,
+                                        approx_tokens=tokens, trigger="pre_api", bypass_cooldown=True).result()
+            assert not _working_attempt_is_current(agent.context_compressor, generation)
+            assert len(winner) < len(messages) and "SUCCESSOR_ONLY" in str(winner)
+            assert "SUCCESSOR_ONLY" in str(conversation(db, sid))
+
+        def between(messages, system, **kwargs):
+            entries.append(kwargs["trigger"])
+            result = work(messages, system, **kwargs)
+            if not restored and commits == ["prefix"]:
+                assert result[0] is messages
+                restored.extend((messages, system, kwargs["approx_tokens"],
+                                 agent.context_compressor._compression_working_attempt_generation))
+                if handoff != "lease":
+                    succeed()
+                if handoff == "stop":
+                    agent.interrupt(hard_cancel=True)
+            return result
+
+        def at_lease(*args, **kwargs):
+            if handoff == "lease" and restored and kwargs["attempt"].seed["trigger_source"] == "overflow":
+                succeed()
+            return acquire(*args, **kwargs)
+
+        monkeypatch.setattr(agent, "_compress_context", between)
+        monkeypatch.setattr(conversation_compression, "_acquire_compression_lease", at_lease)
+        result = agent.run_conversation(ask, conversation_history=conversation(db, sid))
+        assert entries == ["overflow"] * (2 if handoff == "lease" else 1)
+        assert calls == ["overflow", "compact", "local"] and commits == ["prefix", "local"]
+        assert agent._last_compression_outcome.status == "committed"
+        assert len(requests) == 2 and requests[1]["input"][-1]["type"] == "compaction_trigger"
+        assert ask not in str(requests[1]) and boundaries.count("session:compress") == 1
+        assert "SUCCESSOR_ONLY" not in str(result["messages"]) and "QA_SEAL" not in str(result["messages"])
+        assert _gateway_effects(result, ask) == []
+        assert not result.get("compression_exhausted")
+        if handoff == "stop":
+            assert result["interrupted"]
+        else:
+            assert result["turn_exit_reason"] == "context_recovery_blocked" and not result["failure_retryable"]
+    with closing(open_persistence(scope)) as db:
+        stored = str(conversation(db, sid))
+        assert "SUCCESSOR_ONLY" in stored and "QA_SEAL" not in stored
+        assert stored.count(ask) == stored.count("NEVER_SEND") == 1

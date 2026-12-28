@@ -37,7 +37,7 @@ from agent.compaction.modes.native import _compress_context_via_codex_app_server
 from agent.compaction.modes.native import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
 from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate, record_selection
-from agent.compaction.turn.prefix import PrefixProof, request_local_retry
+from agent.compaction.turn.prefix import PrefixProof, abort_prefix, request_local_retry
 from agent.compaction.persistence.locks import (
     CompressionClock, CompressionCommitFence, _CompressionActivityHeartbeat, _CompressionLease,
     _CompressionLockLeaseRefresher, _prior_timeout_failures, _release_compression_lock, _resolve_lock_api,
@@ -801,10 +801,12 @@ def _salvage_or_refuse_grown_transcript(
         # trade a larger durable transcript for a smaller request.
         proof = getattr(attempt, "prefix_proof", None)
         if isinstance(proof, PrefixProof):
-            if proof.matches(attempt.generation, compressed) and _working_attempt_is_current(
-                    agent.context_compressor, attempt.generation):
+            if not _working_attempt_is_current(agent.context_compressor, attempt.generation):
+                abort_prefix()
+            elif proof.matches(attempt.generation, compressed):
                 return compressed, tail_tagged_ids
-            request_local_retry(attempt.generation)
+            else:
+                request_local_retry(attempt.generation)
             return None, set()
         # Exempt newly attached native checkpoints: plaintext stays locally, while eligible replay shrinks the wire.
         if has_new_native_compaction_checkpoint(original_messages, compressed):
@@ -1019,6 +1021,8 @@ def _candidate_rejected(
     # published working marker, fence poison alone misses a successor that
     # minted its own fence — fall back to the entry-generation check.
     if not _working_attempt_is_current(agent.context_compressor, attempt.generation):
+        if isinstance(getattr(attempt, "prefix_proof", None), PrefixProof):
+            abort_prefix()
         _working_gen = getattr(
             agent.context_compressor, "_compression_working_attempt_generation", None
         )

@@ -39,19 +39,36 @@ def compress_automatic(agent, messages, system, **kwargs):
     """Only a refused prefix commit needs a second, independently fenced local pass."""
     from agent.compaction.attempt import _working_attempt_is_current
 
+    compressor = agent.context_compressor
     receipt = _Rollback()
     handle = _rollback.set(receipt)
     try:
         result = agent._compress_context(messages, system, **kwargs)
     finally:
         _rollback.reset(handle)
-    if (receipt.generation is None or result[0] is not messages or agent._interrupt_requested
-            or prefix_aborted() or not _working_attempt_is_current(agent.context_compressor, receipt.generation)):
+    if receipt.generation is None or agent._interrupt_requested or prefix_aborted():
         return result
-    # This turn already spent its prefix opportunity. The first lease and
-    # commit fence are released, and rollback restored the plaintext input.
+
+    def still_owner():
+        # A new entry claim alone is harmless. Only a new working generation
+        # supersedes the snapshot. Report that separately from a local no-op.
+        if agent.context_compressor is compressor and _working_attempt_is_current(compressor, receipt.generation):
+            return True
+        abort_prefix()
+        return False
+
+    if not still_owner() or result[0] is not messages:
+        return result
+    # A winner can also slip in after this check. Revalidate under the new
+    # lease, before adoption or summary dispatch publishes a working marker.
+    kwargs["snapshot_is_current"] = still_owner
     kwargs["bypass_cooldown"] = True
     return agent._compress_context(messages, system, **kwargs)
+
+
+def abort_prefix() -> None:
+    if (receipt := _explicit_overflow.get()) is not None:
+        receipt.set()
 
 
 def prefix_aborted() -> bool:
@@ -243,8 +260,7 @@ def try_prefix(agent, rows, system, attempt, pressure):
                     or route != destination()):
                 raise AuxiliaryExplicitCancellation()
         except AuxiliaryExplicitCancellation:
-            if (receipt := _explicit_overflow.get()) is not None:
-                receipt.set()
+            abort_prefix()
             raise
 
     agent._prefix_attempt_token = token

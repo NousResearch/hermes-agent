@@ -114,7 +114,7 @@ def test_prefix_only_transport(tmp_path, monkeypatch, supported, repeat):
 def test_growth_exemption_is_scoped_to_verified_selection():
     from copy import deepcopy
     from dataclasses import replace
-    from agent.compaction.turn.prefix import PrefixProof
+    from agent.compaction.turn.prefix import PrefixProof, prefix_aborted, provider_rejection
     from agent.conversation_compression import _salvage_or_refuse_grown_transcript
     from agent.message_metadata import begin_turn_token, current_turn_token, turn_token_scope
 
@@ -135,8 +135,11 @@ def test_growth_exemption_is_scoped_to_verified_selection():
         attempt.prefix_proof = replace(proof, after=200)
         assert accepted(candidate) is None
         attempt.prefix_proof = proof
-        compressor._compression_working_attempt_generation = 18
-        assert accepted(candidate) is None
+        with provider_rejection(SimpleNamespace(code="context_length_exceeded")):
+            compressor._compression_working_attempt_generation = 18
+            assert accepted(candidate) is None
+            assert prefix_aborted()
+        assert not prefix_aborted()  # no cancellation leaking into another rejection
         compressor._compression_working_attempt_generation = 17
         candidate[0]["memo"] = "unverified"
         assert accepted(candidate) is None

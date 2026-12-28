@@ -96,6 +96,10 @@ describe('renderer heap flags', () => {
     ])
     expect(flags('desktop:', '# memory', '  electron_flags:', optOut)).toEqual(['--js-flags=--heap-growing-percent=0'])
     expect(flags('desktop:', '  electron_flags: # memory', optOut)).toEqual(['--js-flags=--heap-growing-percent=0'])
+    // The list ends at the next key, even when a comment sits between them.
+    expect(flags('desktop:', '  electron_flags:', optOut, '  # other list', '  extra_args:', '    - --not-a-flag')).toEqual([
+      '--js-flags=--heap-growing-percent=0'
+    ])
     // A `#` inside quotes or inside a word is part of the value, not a comment.
     expect(flags('desktop:', '  electron_flags:', '    - "--user-agent=a #b"  # ua', '    - --foo=a#b')).toEqual([
       '--user-agent=a #b',

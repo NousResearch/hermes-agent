@@ -71,7 +71,13 @@ export async function applyDraftProject(
     }
   }
 
-  await moveSessionToPortalProjectSynced(owner, storedId, project, { detach: true })
+  // An older gateway files by folder, so it is handed the folder chosen, not the project's own.
+  await moveSessionToPortalProjectSynced(
+    owner,
+    storedId,
+    project && { backend: project.backend, id: project.id, path: folder },
+    { detach: true }
+  )
 }
 
 /** The project a picked folder belongs to, created from the folder's name when no project holds it yet. Null when

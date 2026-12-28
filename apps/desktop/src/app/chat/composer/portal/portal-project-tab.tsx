@@ -29,7 +29,7 @@ import {
   resolvePortalProjectForSession
 } from '@/store/portal-projects'
 import { $portalCarriedSessions, visiblePortalCarriedRows } from '@/store/portal-projects-carried'
-import { portalSessionRowFor, syncPortalAgentProjects } from '@/store/portal-projects-sync'
+import { $landedPortalMemberships, portalSessionRowFor, syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import { pickProjectFolder } from '@/store/projects'
 import { $sessions, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
@@ -110,6 +110,7 @@ function SessionProjectTab({ busy, disabled, storedId }: PortalProjectTabProps &
   const hydrated = useStore($portalProjectSessions)
   const carried = useStore($portalCarriedSessions)
   const optimistic = useStore($portalOptimisticSessionProject)
+  const landed = useStore($landedPortalMemberships)
   const projects = useStore($portalAgentProjects)
 
   const owner = sessionOwner(scope, storedId)
@@ -120,17 +121,22 @@ function SessionProjectTab({ busy, disabled, storedId }: PortalProjectTabProps &
 
   const row = portalSessionRowFor(sessions, hydrated, owner, storedId, { carried: visiblePortalCarriedRows(carried) })
 
+  const filingKey = portalOptimisticKey(owner, storedId)
+  // An unsent tab is usually in no list yet; what it was created or last filed with stands in for its row.
+  const filing = row ?? (Object.hasOwn(landed, filingKey) ? { project_id: landed[filingKey] } : undefined)
+
   const projectId = resolvePortalProjectForSession(
     agentPortalProjectsFor(projects, owner),
-    { ...row, cwd: folder, id: storedId },
+    { ...filing, cwd: folder, id: storedId },
     undefined,
-    { optimistic: optimistic[portalOptimisticKey(owner, storedId)] }
+    { optimistic: optimistic[filingKey] }
   )
 
   return (
     <ProjectMenu
       chat={{ owner, runtimeId, storedId }}
       disabled={busy || disabled}
+      filingUnknown={!filing}
       folder={folder}
       key={chatKey({ owner, storedId })}
       projectId={projectId}
@@ -161,13 +167,15 @@ function sessionOwner(
 interface ProjectMenuProps {
   chat: DraftChat
   disabled: boolean
+  /** Nothing says where this chat is filed (a tab restored unsent), so No project must be written, not skipped. */
+  filingUnknown?: boolean
   folder: string
   projectId: null | string
 }
 
 const chatKey = ({ owner, storedId }: DraftChat) => `${agentSidebarKey(owner)}\0${storedId ?? ''}`
 
-function ProjectMenu({ chat, disabled, folder, projectId }: ProjectMenuProps) {
+function ProjectMenu({ chat, disabled, filingUnknown = false, folder, projectId }: ProjectMenuProps) {
   const copy = useProjectTabCopy()
   const { target } = useComposerScope()
   const agentLabel = useAgentName(chat.owner.profile, chat.owner.connectionId)
@@ -229,7 +237,7 @@ function ProjectMenu({ chat, disabled, folder, projectId }: ProjectMenuProps) {
   const choose = (project: null | PortalProject) => {
     setOpen(false)
 
-    if (project?.id !== current?.id || (project?.path && project.path !== folder)) {
+    if (project?.id !== current?.id || (!project && filingUnknown) || (project?.path && project.path !== folder)) {
       void apply(project)
     }
   }

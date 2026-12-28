@@ -26,3 +26,20 @@ it('rejects text tables and a truncated header', () => {
   expect(() => parseMidiBytes(new TextEncoder().encode('"Paris",1'))).toThrow()
   expect(() => parseMidiBytes(score([]).slice(0, 9))).toThrow()
 })
+
+it('keeps a same-key attack when another track releases it at the same tick', () => {
+  const data = score([96, 144, 60, 90, 96, 128, 60, 0], [0, 144, 60, 90, 96, 128, 60, 0])
+  const extension = [88, 116, 114, 97, 0, 0, 0, 1, 42]
+  const withExtension = Uint8Array.from([...data.slice(0, 14), ...extension, ...data.slice(14)])
+  for (const bytes of [data, withExtension]) {
+    expect(parseMidiBytes(bytes).notes).toMatchObject([
+      { startSec: 0, endSec: 0.5 },
+      { startSec: 0.5, endSec: 1 }
+    ])
+  }
+})
+
+it.each([120, 123])('releases only the stopped channel on CC%d', controller => {
+  const bytes = score([0, 144, 60, 90, 0, 145, 60, 90, 96, 176, controller, 0, 96, 129, 60, 0])
+  expect(parseMidiBytes(bytes).notes.map(note => note.endSec)).toEqual([0.5, 1])
+})

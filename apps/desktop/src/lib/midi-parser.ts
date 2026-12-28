@@ -1,4 +1,4 @@
-import { bytesFromBase64 } from './live-pcm'
+import { MAX_MIDI_PREVIEW_BYTES } from './midi-data'
 
 /** Standard MIDI files store timed events, not samples that <audio> can decode. */
 export interface ParsedMidiNote {
@@ -13,21 +13,17 @@ export interface ParsedMidiFile {
   notes: ParsedMidiNote[]
 }
 
-type MidiEvent = { tick: number } & ({ tempo: number } | { key: number; velocity: number } | { end: true })
-
-export const MAX_MIDI_PREVIEW_BYTES = 16 * 1024 * 1024
+type MidiEvent = { tick: number } & (
+  | { tempo: number }
+  | { key: number; velocity: number }
+  | { stopChannel: number }
+  | { end: true }
+)
 
 function requireMidi(valid: boolean) {
   if (!valid) {
     throw new Error('Invalid or oversized MIDI file')
   }
-}
-
-export function dataUrlToUint8Array(url: string) {
-  const comma = url.indexOf(',')
-  requireMidi(url.startsWith('data:') && comma > 0 && url.slice(0, comma).endsWith(';base64'))
-  requireMidi(url.length - comma - 1 <= 4 * Math.ceil(MAX_MIDI_PREVIEW_BYTES / 3))
-  return bytesFromBase64(url.slice(comma + 1))
 }
 
 export function parseMidiBytes(data: Uint8Array): ParsedMidiFile {
@@ -71,7 +67,10 @@ export function parseMidiBytes(data: Uint8Array): ParsedMidiFile {
   }
 
   function readTrack() {
-    requireMidi(view.getUint32(pos) === 0x4d54726b)
+    // SMF readers skip unknown chunks by their declared length.
+    while (view.getUint32(pos) !== 0x4d54726b) {
+      pos += 8 + view.getUint32(pos + 4)
+    }
     end = pos + 8 + view.getUint32(pos + 4)
     requireMidi(end <= data.length)
     pos += 8
@@ -105,7 +104,9 @@ export function parseMidiBytes(data: Uint8Array): ParsedMidiFile {
       const pitch = byte()
       const velocity = kind === 12 || kind === 13 ? 0 : byte()
       requireMidi(pitch < 128 && velocity < 128)
-      if (kind === 8 || kind === 9) {
+      if (kind === 11 && (pitch === 120 || pitch >= 123)) {
+        events.push({ tick, stopChannel: status & 15 })
+      } else if (kind === 8 || kind === 9) {
         events.push({ tick, key: (status & 15) * 128 + pitch, velocity: kind === 8 ? 0 : velocity })
       }
     }
@@ -118,7 +119,21 @@ export function parseMidiBytes(data: Uint8Array): ParsedMidiFile {
     if (format !== 2 && track + 1 < tracks) {
       continue
     }
-    const active = new Map<number, ParsedMidiNote>()
+    const active = new Map<number, { head: number; notes: ParsedMidiNote[] }>()
+
+    function release(key: number, all = false) {
+      const queue = active.get(key)
+      if (!queue) {
+        return
+      }
+      do {
+        queue.notes[queue.head++].endSec = durationSec
+      } while (all && queue.head < queue.notes.length)
+      if (queue.head === queue.notes.length) {
+        active.delete(key)
+      }
+    }
+
     let previous = 0
     let tempo = 500_000
     for (const event of events.sort((a, b) => a.tick - b.tick)) {
@@ -128,22 +143,26 @@ export function parseMidiBytes(data: Uint8Array): ParsedMidiFile {
       previous = tick
       if ('tempo' in event) {
         tempo = event.tempo
+      } else if ('stopChannel' in event) {
+        const first = event.stopChannel * 128
+        for (let key = first; key < first + 128; key++) {
+          release(key, true)
+        }
       } else if ('key' in event) {
         const { key, velocity } = event
-        const last = active.get(key)
-        if (last) {
-          last.endSec = durationSec
-          active.delete(key)
+        if (!velocity) {
+          release(key)
+          continue
         }
-        if (velocity) {
-          const note = { pitch: key % 128, velocity, startSec: durationSec, endSec: durationSec }
-          active.set(key, note)
-          notes.push(note)
-        }
+        const note = { pitch: key % 128, velocity, startSec: durationSec, endSec: durationSec }
+        const attacks = active.get(key) ?? { head: 0, notes: [] }
+        attacks.notes.push(note)
+        active.set(key, attacks)
+        notes.push(note)
       }
     }
-    for (const note of active.values()) {
-      note.endSec = durationSec
+    for (const key of active.keys()) {
+      release(key, true)
     }
     events.length = 0
   }

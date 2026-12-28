@@ -6,6 +6,7 @@ import { useTranscriptOrigin } from '@/hooks/use-local-file'
 import { useI18n } from '@/i18n'
 import { Pause, Play } from '@/lib/icons'
 import { resolveMediaDisplaySrc } from '@/lib/media'
+import { dataUrlToUint8Array, MAX_MIDI_PREVIEW_BYTES } from '@/lib/midi-data'
 import type { MidiWebAudioPlayer } from '@/lib/midi-player'
 
 export function MidiPlayback({ path }: { path: string }) {
@@ -16,7 +17,7 @@ export function MidiPlayback({ path }: { path: string }) {
   return visible ? (
     <Controls
       key={JSON.stringify([path, connectionId, profile, sessionId])}
-      load={() => resolveMediaDisplaySrc(path, { connectionId, profile }, sessionId || undefined, 'open')}
+      load={() => resolveMediaDisplaySrc(path, { connectionId, profile }, sessionId || undefined, { maxBytes: MAX_MIDI_PREVIEW_BYTES })}
     />
   ) : null
 }
@@ -52,7 +53,7 @@ function Controls({ load }: { load: () => Promise<string> }) {
     setState('loading')
     try {
       if (!player.current) {
-        const [url, { parseMidiBytes, dataUrlToUint8Array }, { MidiWebAudioPlayer }] = await Promise.all([
+        const [url, { parseMidiBytes }, { MidiWebAudioPlayer }] = await Promise.all([
           load(),
           import('@/lib/midi-parser'),
           import('@/lib/midi-player')

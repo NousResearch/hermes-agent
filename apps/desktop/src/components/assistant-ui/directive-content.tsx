@@ -48,7 +48,7 @@ type MentionSegment = Extract<Unstable_DirectiveSegment, { kind: 'mention' }>
  *  recording is the thing itself, whichever ref kind carried it: the composer
  *  sends a picked image as `@image:`, but a file-picker image, a video or an
  *  audio clip arrives as `@file:`, and a chip naming it was a dead end. */
-function mentionDisplay({ id, type }: { id: string; type: string }): 'chip' | 'image' | 'playback' {
+function mentionDisplay({ id, type }: { id: string; type: string }, inline = false): 'chip' | 'image' | 'playback' {
   if (type === 'image') {
     return 'image'
   }
@@ -60,7 +60,7 @@ function mentionDisplay({ id, type }: { id: string; type: string }): 'chip' | 'i
 
   const kind = mediaKind(id)
 
-  return kind === 'image' ? 'image' : kind === 'audio' || kind === 'video' || isMidiFile(id) ? 'playback' : 'chip'
+  return kind === 'image' ? 'image' : kind === 'audio' || kind === 'video' || (!inline && isMidiFile(id)) ? 'playback' : 'chip'
 }
 
 /** Whether an attachment ref renders as a picture or player rather than a chip. A file-only turn
@@ -89,7 +89,7 @@ function useSessionFilePath(path: string): string {
  * Renders text containing Hermes directives (`@file:...`, `@image:...`) as
  * inline chips. Embedded MEDIA images render below as a thumbnail row.
  */
-export function DirectiveContent({ text }: { text: string }) {
+export function DirectiveContent({ inline = false, text }: { inline?: boolean; text: string }) {
   const { cleanedText, images } = useMemo(() => safeEmbeddedImages(text ?? ''), [text])
   const segments = useMemo(() => safeDirectiveSegments(cleanedText), [cleanedText])
 
@@ -99,9 +99,9 @@ export function DirectiveContent({ text }: { text: string }) {
   const mediaSegments = useMemo(
     () =>
       segments.filter(
-        (segment): segment is MentionSegment => segment.kind === 'mention' && mentionDisplay(segment) !== 'chip'
+        (segment): segment is MentionSegment => segment.kind === 'mention' && mentionDisplay(segment, inline) !== 'chip'
       ),
-    [segments]
+    [inline, segments]
   )
 
   return (
@@ -109,7 +109,7 @@ export function DirectiveContent({ text }: { text: string }) {
       {segments.map((segment, index) =>
         segment.kind === 'text' ? (
           <Fragment key={`t-${index}`}>{segment.text}</Fragment>
-        ) : mentionDisplay(segment) !== 'chip' ? null : segment.type === 'session' ? (
+        ) : mentionDisplay(segment, inline) !== 'chip' ? null : segment.type === 'session' ? (
           <SessionRefChip key={`m-${index}-${segment.id}`} label={segment.label} value={segment.id} />
         ) : segment.type === 'skill' ? (
           <SlashChip key={`m-${index}-${segment.id}`} kind="skill" label={segment.label} value={segment.id} />
@@ -122,7 +122,7 @@ export function DirectiveContent({ text }: { text: string }) {
       {(mediaSegments.length > 0 || images.length > 0) && (
         <span className="mt-2 flex flex-wrap gap-2" data-slot="aui_embedded-images">
           {mediaSegments.map((segment, index) =>
-            mentionDisplay(segment) === 'image' ? (
+            mentionDisplay(segment, inline) === 'image' ? (
               <DirectiveImage id={segment.id} key={`img-ref-${index}-${segment.id}`} label={segment.label} />
             ) : (
               <DirectivePlayback id={segment.id} key={`media-ref-${index}-${segment.id}`} />

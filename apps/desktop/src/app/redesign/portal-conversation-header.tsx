@@ -3,6 +3,10 @@ import { useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { hudTargetSessionId } from '@/app/hud/handoff'
+import {
+  LoudestTerminalStatusDot,
+  useLoudestTerminalStatusLabel
+} from '@/app/right-sidebar/terminal/program-status-dot'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { $workspaceIsPage, appViewForPath, isOverlayView, SETTINGS_ROUTE } from '@/app/routes'
 import { CompactNavButton, CompactNavRow } from '@/app/shell/compact-nav'
@@ -404,11 +408,31 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
   )
 }
 
-/** Simple mode's 32px right-sidebar toggle, at the trailing edge of its floating band. */
-function PortalSimplePanelToggle() {
+/** What both side-panel toggles show. While the panel is closed and no terminal is on screen, a
+ *  program waiting in one puts its status dot on the icon and its words in the label. */
+function useSidePanelToggle() {
   const { t } = useI18n()
   const { right } = useSidebarEdges()
-  const label = right.open ? t.titlebar.hideRightSidebar : t.titlebar.showRightSidebar
+  const terminalStatus = useLoudestTerminalStatusLabel()
+  const terminalHidden = !useStore($paneVisible('terminal')) && !right.open
+
+  const label = right.open
+    ? t.titlebar.hideRightSidebar
+    : [t.titlebar.showRightSidebar, terminalHidden && terminalStatus].filter(Boolean).join(' · ')
+
+  const icon = (
+    <span className="relative inline-grid place-items-center">
+      <TitlebarIcon name="layout-sidebar-right" />
+      {terminalHidden && <LoudestTerminalStatusDot className="absolute -right-1 -top-1" />}
+    </span>
+  )
+
+  return { icon, label, right }
+}
+
+/** Simple mode's 32px right-sidebar toggle, at the trailing edge of its floating band. */
+function PortalSimplePanelToggle() {
+  const { icon, label, right } = useSidePanelToggle()
 
   return (
     <Tip label={label} placement="toolbar">
@@ -422,7 +446,7 @@ function PortalSimplePanelToggle() {
         onPointerDown={event => event.stopPropagation()}
         type="button"
       >
-        <TitlebarIcon name="layout-sidebar-right" />
+        {icon}
       </button>
     </Tip>
   )
@@ -569,9 +593,7 @@ export function PortalChatsToggle({ variant = 'chrome' }: { variant?: 'chrome' |
 /** The chat bar's side-panel toggle: the developer tool panel where it has a column, the pane
  *  sheets below wide (the same right edge the band's button drove). */
 export function PortalSidePanelToggle() {
-  const { t } = useI18n()
-  const { right } = useSidebarEdges()
-  const label = right.open ? t.titlebar.hideRightSidebar : t.titlebar.showRightSidebar
+  const { icon, label, right } = useSidePanelToggle()
 
   return (
     <Tip label={label} placement="toolbar">
@@ -587,7 +609,7 @@ export function PortalSidePanelToggle() {
         type="button"
         variant="ghost"
       >
-        <TitlebarIcon name="layout-sidebar-right" />
+        {icon}
       </Button>
     </Tip>
   )
@@ -629,7 +651,11 @@ function PortalViewMenu() {
         <DropdownMenuItem onSelect={() => toggleTerminalPane()}>
           <Codicon name="terminal" />
           <span className="flex-1">{t.sidebar.terminal}</span>
-          {terminalOpen && <Codicon className="text-(--portal-text-brand)" name="check" size="0.8125rem" />}
+          {terminalOpen ? (
+            <Codicon className="text-(--portal-text-brand)" name="check" size="0.8125rem" />
+          ) : (
+            <LoudestTerminalStatusDot />
+          )}
         </DropdownMenuItem>
         {(!compact || hud) && <DropdownMenuSeparator />}
         {!compact && (

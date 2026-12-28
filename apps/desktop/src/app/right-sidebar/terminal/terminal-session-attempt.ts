@@ -5,6 +5,7 @@ import type { HermesTerminalSession } from '@/global'
 import { translateNow } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
 
+import { endTerminalProgramRun } from './program-status'
 import { defaultTerminalGateway, runsElsewhere, terminalGatewayOf } from './terminal-gateway'
 import { $terminals, adoptTerminalGateway, markTerminalPersistent, removeExitedTerminal } from './terminals'
 
@@ -56,8 +57,9 @@ interface SessionAttemptOptions {
   isDisposed: () => boolean
   /** True while restored local history is parsing; its query replies must not reach the shell. */
   isReplayingHistory: () => boolean
-  /** The attempt adopted a live session: seed size, shell name and selection. */
-  onStarted: (session: HermesTerminalSession) => void
+  /** The attempt adopted a live session: seed size, shell name and selection.
+   *  `fresh` is false only when it re-attached to a shell that was already running. */
+  onStarted: (session: HermesTerminalSession, fresh: boolean) => void
   /** Cwd for the next shell; read at each start so a retry follows a `cd`. */
   resolveCwd: () => string
   /** Runs once start metadata says whether the server replays history itself. */
@@ -75,6 +77,8 @@ export interface SessionAttemptController {
   input: (data: string) => void
   /** Whether the current shell is server-owned (replayed and resumed by the server). */
   isPersistent: () => boolean
+  /** Whether output now reaching the terminal is replayed history. */
+  isReplaying: () => boolean
   /** Release the current attempt: unsubscribe, then detach or dispose its shell. */
   release: () => void
   start: () => void
@@ -135,6 +139,7 @@ export function createSessionAttemptController(
 
     // Arm Enter to start (or resume) the next attempt in the same scrollback.
     const armRetry = (message: string) => {
+      endTerminalProgramRun(id)
       setStatus('closed')
       retrySession = startSession
       term.write(`${message}\r\n`)
@@ -142,6 +147,7 @@ export function createSessionAttemptController(
 
     const showUnavailable = (reason: keyof typeof TERMINAL_UNAVAILABLE_KEYS) => {
       restoreHistory()
+      endTerminalProgramRun(id)
       setStatus('closed')
       term.write(`\r\n${translateNow(TERMINAL_UNAVAILABLE_KEYS[reason])}\r\n`)
     }
@@ -162,6 +168,8 @@ export function createSessionAttemptController(
     if (gateway) {
       adoptTerminalGateway(id, gateway)
     }
+
+    const resuming = resumeOnly
 
     void terminalApi
       // Prefer the last observed cwd so retry/relaunch stays in the same directory.
@@ -198,7 +206,7 @@ export function createSessionAttemptController(
         restoreHistory()
         attemptSessionId = session.id
         sessionIdRef.current = session.id
-        onStarted(session)
+        onStarted(session, !resuming)
 
         subscriptions.push(
           terminalApi.onData(session.id, (data, options) => {
@@ -315,8 +323,10 @@ export function createSessionAttemptController(
       })
   }
 
+  const isReplaying = () => replayWrites > 0 || isReplayingHistory()
+
   const input = (data: string) => {
-    if (replayWrites || isReplayingHistory()) {
+    if (isReplaying()) {
       return
     }
 
@@ -339,6 +349,7 @@ export function createSessionAttemptController(
   return {
     input,
     isPersistent: () => persistent,
+    isReplaying,
     release: () => cleanupAttempt?.(),
     start: startSession
   }

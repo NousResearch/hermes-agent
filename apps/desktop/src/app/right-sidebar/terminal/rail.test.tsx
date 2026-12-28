@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { Terminal } from '@xterm/xterm'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import type { DesktopConnectionsRegistry } from '@/global'
@@ -8,6 +9,7 @@ import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
+import { trackTerminalProgramStatus } from './program-status'
 import { TerminalRail } from './rail'
 import { $activeTerminalId, $terminals } from './terminals'
 
@@ -44,6 +46,37 @@ describe('TerminalRail', () => {
     fireEvent.click(screen.getByRole('tab', { name: '1. PowerShell' }))
     expect($activeTerminalId.get()).toBe('term-1')
     expect($terminals.get()).toHaveLength(1)
+  })
+
+  it('paints what the program in the shell reports and clears it at the next prompt', async () => {
+    const term = new Terminal({ allowProposedApi: true })
+    const replies: string[] = []
+
+    const stop = trackTerminalProgramStatus('term-1', term, {
+      isReplaying: () => false,
+      reply: data => replies.push(data)
+    })
+
+    const feed = (data: string) => act(() => new Promise<void>(resolve => term.write(data, resolve)))
+
+    try {
+      const { container } = render(<TerminalRail />)
+      const dot = () => container.querySelector('[data-program-status]')?.getAttribute('data-program-status')
+
+      await feed('\x1b]7501;?\x07')
+      expect(replies).toEqual(['\x1b]7501;?\x1b\\'])
+      expect(dot()).toBeUndefined()
+
+      await feed('\x1b]7501;state=blocked:kind=permission:app=demo\x1b\\')
+      expect(dot()).toBe('blocked')
+      expect(screen.getByRole('tab', { name: '1. PowerShell · demo: Waiting for permission' })).toBeTruthy()
+
+      await feed('\x1b]133;A\x07')
+      expect(dot()).toBeUndefined()
+    } finally {
+      stop()
+      term.dispose()
+    }
   })
 
   it('right-click on + opens the gateway menu and opens a tab on the picked gateway', async () => {

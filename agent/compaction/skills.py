@@ -9,10 +9,11 @@ verbatim user quotes, the session-history recovery footer, the session-log instr
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator, Sequence
 from typing import Any
 
-from agent.compaction.anchors import build_anchor_index
+from agent.compaction.anchors import build_anchor_index, gate_anchor_trailer
 from agent.compaction.attempt import _redact_compaction_text, _tc_get, is_demoted_stub
 from agent.compaction.assembly import (
     _ACTIVE_TASK_MAX_CHARS,
@@ -192,6 +193,31 @@ def _build_recovery_footer(session_id: str, region_len: int, *, searchable: bool
         "role_filter='user,assistant,tool', detail='full') — "
         "do not guess at lost specifics when you can look them up."
     )
+
+
+def _strip_recovery_footer(text: str) -> tuple[str, int | None]:
+    """*text* without its ``## Context Recovery`` section(s) (heading to the next ``## `` heading or the end,
+    the span ``compaction_summary`` reads), and the compacted-message count the last one stated."""
+    count = None
+    while (start := text.find(_LEAN_RECOVERY_HEADING)) >= 0:
+        end = text.find("\n## ", start + len(_LEAN_RECOVERY_HEADING))
+        section = text[start:end if end >= 0 else len(text)]
+        if (match := _RECOVERY_COUNT_RE.search(section)) is not None:
+            count = int(match.group(1))
+        text = text[:start].rstrip("\n") + ("\n" + text[end:] if end >= 0 else "")
+    return text, count
+
+
+_RECOVERY_COUNT_RE = re.compile(r"The (\d+) compacted message\(s\) remain fully preserved")
+
+
+def regate_recovery_text(text: str, session_id: str, searchable: bool) -> str:
+    """Generated recovery text in *text* written for the tools the session has now: the footer is rebuilt
+    (same count, ``session_search`` instruction only when ``searchable``) and the anchor trailer rewritten."""
+    stripped, count = _strip_recovery_footer(text)
+    if count is not None:
+        stripped += _build_recovery_footer(session_id, count, searchable=searchable)
+    return gate_anchor_trailer(stripped, searchable)
 
 
 # Detailed session log comes from the SAME single summary request (one aux LLM

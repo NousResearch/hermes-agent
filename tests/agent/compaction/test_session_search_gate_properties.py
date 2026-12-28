@@ -11,12 +11,16 @@ completions stream. The contract:
 3. An agent's callable tools are its direct tools plus the deferred tools its ``tool_call`` bridge reaches; the
    compressor reads them live, so a toolset change after init is honoured. A stand-in that compacts a live session
    with a reduced toolset (gateway hygiene, manual ``/compress``) reports unknown and keeps the pointers.
+4. Recovery text a compaction reuses follows the tools of NOW, in both directions: a prepared summary written
+   before the toolset changed, an earlier summary the summarizer repeats (or the fallback snapshots), and the
+   stubs an earlier compaction demoted.
 """
 
 from __future__ import annotations
 
 import contextlib
 import json
+import re
 import tempfile
 import threading
 from collections.abc import Iterator
@@ -40,18 +44,29 @@ SUMMARY_REPLY = "## Goal\nKeep fixing the failing build.\n## Progress\nRan the l
 _FOOTER_COUNT = "compacted message(s) remain fully preserved in session history."
 _DEMOTED = "output demoted at compaction"
 _SID = "sess-gate"
+_FAIL = "<summary model fails>"
 
 
 # -- the summary model: a real loopback chat-completions server ------------------------------------------------
 
 
 class _SummaryModel(BaseHTTPRequestHandler):
+    reply = SUMMARY_REPLY  # what the summary model answers; FAIL answers HTTP 400 (the fallback summary path)
+
     def do_POST(self) -> None:
         request = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}")
+        if self.reply is _FAIL and self.path.endswith("/chat/completions"):
+            body = json.dumps({"error": {"message": "summary request rejected", "type": "invalid_request_error"}}).encode()
+            self.send_response(400)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.endswith("/chat/completions") and request.get("stream"):
             base = {"id": "gate", "object": "chat.completion.chunk", "created": 0, "model": "test-model"}
             chunks = [
-                {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": SUMMARY_REPLY},
+                {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": self.reply},
                                       "finish_reason": None}]},
                 {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
                 {**base, "choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20}},
@@ -61,7 +76,7 @@ class _SummaryModel(BaseHTTPRequestHandler):
         elif self.path.endswith("/chat/completions"):
             body = json.dumps({"id": "gate", "object": "chat.completion", "created": 0, "model": "test-model",
                                "choices": [{"index": 0, "finish_reason": "stop",
-                                            "message": {"role": "assistant", "content": SUMMARY_REPLY}}],
+                                            "message": {"role": "assistant", "content": self.reply}}],
                                "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20}}).encode()
             content_type = "application/json"
         else:
@@ -98,14 +113,16 @@ def _example_home() -> Iterator[Path]:
 # -- transcripts ------------------------------------------------------------------------------------------------
 
 
-def _transcript(rounds: int, size: int, pr: int) -> list[Row]:
+def _transcript(rounds: int, size: int, pr: int, said: int = 0) -> list[Row]:
     """A user ask full of exact identifiers (so the anchor index is written) and *rounds* terminal rounds whose
-    outputs are big enough to be demoted once they fall behind the newest kept rounds."""
+    outputs are big enough to be demoted once they fall behind the newest kept rounds. ``said`` pads each
+    assistant turn (text no prune shortens)."""
     rows: list[Row] = [{"role": "system", "content": "sys"},
                        {"role": "user", "content": f"Fix PR #{pr}: /tmp/proj/main.py and /tmp/proj/util.py fail."}]
     for i in range(rounds):
         cid = f"call_{i}"
-        rows.append({"role": "assistant", "content": f"step {i} on /tmp/proj/main.py", "tool_calls": [{
+        note = f"step {i} on /tmp/proj/main.py" + (" reasoning about the failure" * (said // 28))
+        rows.append({"role": "assistant", "content": note, "tool_calls": [{
             "id": cid, "type": "function",
             "function": {"name": "terminal", "arguments": json.dumps({"command": f"make step{i}"})}}]})
         unit = f"step {i} output line\n"
@@ -283,3 +300,138 @@ def test_reader_over_an_owner_without_weak_references(names: Optional[set[str]],
     from agent.context_engine.host import callable_tool_names_reader
 
     assert callable_tool_names_reader(_SlottedOwner(names))() == expected
+
+
+# -- 4. reused recovery text follows the tools the session has now ---------------------------------------------
+
+
+@contextlib.contextmanager
+def _summary_reply(text: str) -> Iterator[None]:
+    before = _SummaryModel.reply
+    _SummaryModel.reply = text
+    try:
+        yield
+    finally:
+        _SummaryModel.reply = before
+
+
+def _footer_counts(text: str) -> list[int]:
+    return [int(n) for n in re.findall(r"The (\d+) compacted message\(s\) remain fully preserved", text)]
+
+
+def _assert_recovery_text(text: str, allowed: bool) -> None:
+    assert ("session_search" in text) == allowed
+    assert ("session_search query anchors" in text) == allowed
+    assert text.count("## Context Recovery") == 1 and len(_footer_counts(text)) == 1
+
+
+@pytest.mark.parametrize(("prepared_with", "consumed_with"), [
+    pytest.param(True, False, id="narrowed-after-prepare"),
+    pytest.param(False, True, id="widened-after-prepare"),
+])
+def test_prepared_summary_follows_the_tools_at_adoption(
+        home: Path, summary_url: str, prepared_with: bool, consumed_with: bool) -> None:
+    """A real ``prepare_ahead`` pass summarizes the window in the background; the session's tools change before
+    the compaction that adopts it."""
+    from agent.compaction.modes.prepared import PreparedCompaction, maybe_prepare
+    from agent.context_engine.host import callable_tool_names_reader
+
+    (home / "config.yaml").write_text(
+        "compression:\n  enabled: true\n  prepare_ahead: true\n  tail_mode: lean\n"
+        "tools:\n  tool_search:\n    enabled: off\n", encoding="utf-8")
+    from run_agent import AIAgent
+
+    agent = AIAgent(api_key="test-key-1234567890", base_url=summary_url, model="test-model", provider="custom",
+                    quiet_mode=True, skip_context_files=True, skip_memory=True, session_id=_SID,
+                    enabled_toolsets=["file", "terminal", *(["session_search"] if prepared_with else [])])
+    agent.save_trajectories = False
+    # The stock compressor on a window small enough to give the pass a multi-turn region, bound as init binds it.
+    c = ContextCompressor(model="test-model", base_url=summary_url, api_key="test-key-1234567890",
+                          provider="custom", quiet_mode=True, config_context_length=100_000,
+                          protect_first_n=1, protect_last_n=2, tail_mode="lean")
+    c.on_session_start(_SID)
+    c.bind_tool_names(callable_tool_names_reader(agent))
+    c.prepared_compaction = PreparedCompaction()
+    agent.context_compressor = c
+    # Durable uids, as a persisted session's rows carry: the window identity survives the pre-compaction prune.
+    rows = [{**row, "message_uid": f"uid-{i}"} for i, row in enumerate(_transcript(40, 2_000, 4242, said=3_000))]
+    c.last_prompt_tokens = c.threshold_tokens  # the next compaction is near: the pass may run
+    thread = maybe_prepare(agent, rows, origin="cli")
+    assert thread is not None
+    thread.join(60)
+    held = c.prepared_compaction._entry
+    assert held is not None and ("session_search(" in held.summary) == prepared_with
+
+    names = set(agent.valid_tool_names)
+    agent.valid_tool_names = names | {"session_search"} if consumed_with else names - {"session_search"}
+    out = c.compress(rows, force=True)
+
+    assert c.prepared_compaction.spliced_attempt_id is not None, "the prepared summary was adopted"
+    summary = _summary_text(out)
+    assert _footer_counts(summary) == _footer_counts(held.summary)  # the prepared region's count, kept
+    _assert_recovery_text(summary, consumed_with)
+    assert ("session_search" in (c._previous_summary or "")) == consumed_with
+
+
+@pytest.mark.parametrize(("first_with", "then_with"), [
+    pytest.param(True, False, id="narrowed"),
+    pytest.param(False, True, id="widened"),
+])
+@pytest.mark.parametrize("path", ["repeated-summary", "fallback"])
+def test_recovery_text_carried_from_an_earlier_compaction_follows_the_tools_now(
+        summary_url: str, first_with: bool, then_with: bool, path: str) -> None:
+    """The second compaction reuses the first one's summary: the summarizer repeats it verbatim (its footer with
+    the first region's count, its anchor trailer), or fails and the fallback snapshots it."""
+    with _example_home():
+        c = ContextCompressor(model="test-model", base_url=summary_url, api_key="test-key-1234567890",
+                              provider="custom", quiet_mode=True, config_context_length=100_000,
+                              protect_first_n=1, protect_last_n=2, tail_mode="lean")
+        c.on_session_start(_SID)
+        c.available_tool_names = frozenset({"terminal", *(["session_search"] if first_with else [])})
+        first = c.compress(_transcript(12, 2_000, 1111), force=True)
+        earlier = c._previous_summary or ""
+        assert ("session_search" in earlier) == first_with and len(_footer_counts(earlier)) == 1
+
+        c.available_tool_names = frozenset({"terminal", *(["session_search"] if then_with else [])})
+        grown = first + _transcript(18, 2_000, 2222)[1:]
+        with _summary_reply(earlier if path == "repeated-summary" else _FAIL):
+            c._clear_compression_failure_cooldown()
+            out = c.compress(grown, force=True)
+
+        summary = _summary_text(out)
+        _assert_recovery_text(summary, then_with)
+        assert _footer_counts(summary) != _footer_counts(earlier)  # this region's count, not the earlier one's
+        if path == "fallback":
+            # The snapshot carries the earlier summary without its footer; the note after it survives.
+            assert "## Previous Summary Snapshot" in summary
+            assert "remains background continuity context" in summary
+
+
+@pytest.mark.parametrize(("first_with", "then_with"), [
+    pytest.param(True, False, id="narrowed"),
+    pytest.param(False, True, id="widened"),
+])
+def test_stubs_an_earlier_compaction_demoted_follow_the_tools_now(
+        summary_url: str, first_with: bool, then_with: bool) -> None:
+    with _example_home() as home:
+        c = ContextCompressor(model="test-model", base_url=summary_url, api_key="test-key-1234567890",
+                              provider="custom", quiet_mode=True, config_context_length=100_000,
+                              protect_first_n=1, protect_last_n=2, tail_mode="lean")
+        c.on_session_start(_SID)
+        c.available_tool_names = frozenset({"terminal", *(["session_search"] if first_with else [])})
+        out = c.compress(_transcript(16, 2_000, 3333), force=True)
+        before = {i: t for i, (r, t) in enumerate(zip(out, _texts(out))) if r.get("role") == "tool" and _DEMOTED in t}
+        assert before and all(("session_search(" in t) == first_with for t in before.values())
+        archived = _archives(home)
+
+        c.available_tool_names = frozenset({"terminal", *(["session_search"] if then_with else [])})
+        tail_start = max(i for i, r in enumerate(out) if is_compaction_summary_message(r)) + 1
+        refreshed = c._demote_stale_tail_tools(out, tail_start)
+
+        after = _texts(refreshed)
+        for i, old in before.items():
+            assert ("session_search(" in after[i]) == then_with
+            # Same recorded size and archive pointer: only the hint changed.
+            assert re.sub(r" Recover with session_search\([^)]*\)", "", after[i]) == re.sub(
+                r" Recover with session_search\([^)]*\)", "", old)
+        assert _archives(home) == archived  # nothing archived again

@@ -49,6 +49,11 @@ def session(tmp_path, monkeypatch):
 
 def _turn(db, agent, cli, surface, n, prompt_tokens):
     """One turn exactly as the classic CLI (staged dict, history[:-1]) or the gateway (transcript reload) runs it."""
+    # These rewind tests need compaction on this turn, not a valid deferral while the previous turn's
+    # prepared summary is still running.
+    pending = agent.context_compressor.prepared_compaction._pending
+    if pending is not None:
+        assert pending.done.wait(20)
     text = f"U{n} please continue with the next step"
     agent.client.chat.completions.create.side_effect = [_reply(f"A{n} " + "lorem ipsum dolor " * 300, prompt_tokens)]
     if surface == "gateway":

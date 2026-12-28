@@ -125,12 +125,21 @@ def build_anchor_index(text: str, *, searchable: bool = True) -> str:
         used += len(line)
     if not sections:
         return ""
-    return (
-        "\n\n" + _LEAN_ANCHOR_HEADING + "\n"
-        + "\n".join(sections)
-        + "\n(Exact identifiers from the compacted region — use these verbatim"
-        + (", and as session_search query anchors to recover their full context.)" if searchable else ".)")
-    )
+    return "\n\n" + _LEAN_ANCHOR_HEADING + "\n" + "\n".join(sections) + _anchor_trailer(searchable)
+
+
+_ANCHOR_TRAILER_LEAD = "\n(Exact identifiers from the compacted region — use these verbatim"
+_ANCHOR_TRAILER_SEARCH = ", and as session_search query anchors to recover their full context.)"
+
+
+def _anchor_trailer(searchable: bool) -> str:
+    return _ANCHOR_TRAILER_LEAD + (_ANCHOR_TRAILER_SEARCH if searchable else ".)")
+
+
+def gate_anchor_trailer(text: str, searchable: bool) -> str:
+    """*text* with every generated anchor-index trailer it carries (an earlier compaction's, echoed by the
+    summarizer or kept in a prepared summary) rewritten for the tools the session has now."""
+    return text.replace(_anchor_trailer(not searchable), _anchor_trailer(searchable))
 
 
 # Re-exports, resolved on first use so importing the index stays light. In-repo callers import these names

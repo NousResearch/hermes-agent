@@ -381,15 +381,35 @@ def is_demoted_stub(content: str) -> bool:
     return len(content) < 1_000 and _DEMOTED_STUB_RE.match(content) is not None or has_archive_pointer(content)
 
 
+def _lean_recovery_hint(session_id: str) -> str:
+    # Search defaults to user/assistant rows, so demoted tool output needs an explicit tool filter.
+    return (f" Recover with session_search(query=..., session_id='{session_id}', role_filter='tool', detail='full')"
+            if session_id else "")
+
+
+_LEAN_RECOVERY_HINT_RE = re.compile(
+    r" Recover with session_search\(query=\.\.\., session_id='[^']*', role_filter='tool', detail='full'\)")
+
+
 def _lean_recovery_stub(tool_name: str, content_len: int, session_id: str) -> str:
     """One-line replacement for a demoted tail tool result."""
-    # Search defaults to user/assistant rows, so demoted tool output needs an explicit tool filter.
-    hint = (f" Recover with session_search(query=..., session_id='{session_id}', role_filter='tool', detail='full')"
-            if session_id else "")
     return (
         f"[{tool_name or 'tool'} output demoted at compaction — {content_len:,} "
-        f"chars preserved in session history.{hint}]"
+        f"chars preserved in session history.{_lean_recovery_hint(session_id)}]"
     )
+
+
+def _regated_demoted_stub(content: str, session_id: str, searchable: bool) -> str:
+    """An earlier compaction's demoted stub with its ``session_search`` hint matching the tools the session has
+    now; its recorded size, archive pointer and reload marker stay as written."""
+    if (match := _DEMOTED_STUB_RE.match(content)) is None or len(content) >= 1_000:
+        return content
+    has_hint = _LEAN_RECOVERY_HINT_RE.search(content) is not None
+    if not searchable and has_hint:
+        return _LEAN_RECOVERY_HINT_RE.sub("", content)
+    if searchable and session_id and not has_hint:
+        return content[:match.end()] + _lean_recovery_hint(session_id) + content[match.end():]
+    return content
 
 
 def demote_stale_tail_tools(
@@ -438,6 +458,15 @@ def demote_stale_tail_tools(
 
         result, _, kept = archive_compaction_drops(messages, result, session_id)
         demoted -= kept
+    # Stubs an earlier compaction demoted keep the hint it wrote; the toolset may have changed since. After the
+    # archive pass, so a refreshed stub is never mistaken for a new demotion and archived.
+    for i in range(tail_start, len(result)):
+        msg = result[i]
+        content = msg.get("content")
+        if msg is messages[i] and msg.get("role") == "tool" and isinstance(content, str):
+            refreshed = _regated_demoted_stub(content, session_id, searchable)
+            if refreshed != content:
+                result[i] = _rewritten(msg, refreshed)
     return result, demoted
 
 
@@ -1103,6 +1132,7 @@ class CompactionWindowMixin:
         _prune_outside_protected_head: Any
         _drop_blank_echoes: Any
         _demote_stale_tail_tools: Any
+        _regate_recovery_text: Any
         _strip_context_summary_handoff_message: Any
         _demote_tool_result_at: Any
 
@@ -1369,4 +1399,8 @@ class CompactionWindowMixin:
         from agent.compaction.modes.prepared import adopt
 
         adopt(self, prepared)
-        return prepared.summary
+        # The pass wrote its recovery text for the tools of its moment (or of the agent that saved it): name
+        # session_search only if this session can call it now.
+        if self._previous_summary:
+            self._previous_summary = self._regate_recovery_text(self._previous_summary)
+        return self._regate_recovery_text(prepared.summary)

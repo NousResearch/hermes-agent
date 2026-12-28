@@ -43,11 +43,14 @@ the owner over the authenticated local control socket, using its one-use
 connection ticket. The client name selects a policy in `acp_adapter/launch_env.py`;
 the owner independently validates the producer and its environment names.
 `buzz-acp` is the first producer: its policy requires `BUZZ_PRIVATE_KEY` and
-`BUZZ_RELAY_URL`, permits `BUZZ_AUTH_TAG`, and excludes Desktop ownership stamps.
+`BUZZ_RELAY_URL`, permits every other `BUZZ_*` name, and excludes Desktop ownership
+stamps and any value over 4,096 characters. Over 16 KB in total, nothing is handed over.
 Unregistered clients cannot use the handoff to supply arbitrary variables.
 
 The owner binds the values in memory to the ACP session and makes them available
-to local terminal subprocesses of turns submitted by that viewer. The durable
+to local terminal subprocesses of turns submitted by that viewer; a sandboxed or remote
+terminal backend, a session another client created and a session run by a managed worker
+get none. The durable
 turn records only a binding identifier. A queued turn whose credentials were
 lost in a gateway restart fails rather than using another identity, and a session
 refuses turns that arrive with different values: start a new session for those.

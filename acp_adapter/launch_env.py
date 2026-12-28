@@ -5,8 +5,11 @@ client cannot nominate arbitrary environment names or register a policy at runti
 """
 from dataclasses import dataclass
 import json
+import logging
 import re
 from typing import TypedDict
+
+logger = logging.getLogger(__name__)
 
 
 class LaunchEnvironment(TypedDict):
@@ -25,6 +28,9 @@ class _Policy:
 
 
 _NAME = re.compile(r"[A-Z][A-Z0-9_]{1,127}")
+# A harness can keep a whole prompt in one variable: that one stays behind, not the credentials beside it.
+_MAX_VALUE_CHARS = 4096
+_MAX_ENV_BYTES = 16 * 1024
 _POLICIES = {
     "buzz-acp": _Policy(
         prefix="BUZZ_",
@@ -40,12 +46,18 @@ def collect_launch_env(client: str | None) -> LaunchEnvironment | None:
     """Read only a registered producer's inherited values, before profile dotenv overrides."""
     if (policy := _POLICIES.get(client)) is None:
         return None
-    from hermes_cli.env_loader import inherited_process_env
+    from hermes_cli.env_loader import environ_before_dotenv_all
 
-    environ = inherited_process_env()
+    environ = environ_before_dotenv_all()
     if not all(environ.get(name) for name in policy.required):
         return None
-    return validate_launch_env({"client": client, "env": {k: v for k, v in environ.items() if policy.allows(k)}})
+    launch = {"client": client, "env": {k: v for k, v in environ.items()
+                                        if policy.allows(k) and len(v) <= _MAX_VALUE_CHARS}}
+    try:
+        return validate_launch_env(launch)
+    except ValueError:
+        logger.warning("%s's launch environment is too large to hand over; its sessions run without it", client)
+        return None
 
 
 def validate_launch_env(value) -> LaunchEnvironment:
@@ -58,7 +70,7 @@ def validate_launch_env(value) -> LaunchEnvironment:
             or any(not isinstance(k, str) or not policy.allows(k)
                    or not isinstance(v, str) or "\0" in v for k, v in env.items())
             or not all(env.get(name) for name in policy.required)
-            or len(json.dumps(env)) > 16 * 1024):
+            or len(json.dumps(env, ensure_ascii=False).encode("utf-8", "replace")) > _MAX_ENV_BYTES):
         raise ValueError("invalid ACP launch environment")
     return {"client": client, "env": dict(env)}
 

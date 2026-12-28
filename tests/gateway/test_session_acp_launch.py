@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from gateway.session_acp_launch import ACP_LAUNCH_BINDING
 from gateway.session_contract import SessionActor, Submission
 from persistence.core.errors import AuthorityRefusal
 
@@ -73,9 +74,8 @@ async def test_a_session_keeps_its_first_launch_credentials_for_the_turns_that_c
     with pytest.raises(AuthorityRefusal, match='admission_conflict'):
         await _submit(authority, actor, ref, 'changed', _launch('key-b'))
     other = _session(authority, actor, tmp_path, source='cli')
-    with pytest.raises(AuthorityRefusal, match='permission_denied'):
-        await _submit(authority, actor, other, 'not-acp', _launch('key-a'))
-    assert len(executed) == 2
+    await _submit(authority, actor, other, 'not-acp', _launch('key-a'))
+    assert executed[2:] == [('not-acp', None)]
     rows = authority.persistence.admissions.list(session_id=ref.session_id, pending_only=False)
     assert 'key-a' not in json.dumps([row.payload for row in rows])
 
@@ -136,3 +136,34 @@ async def test_the_daemon_an_editor_starts_is_told_to_leave_the_launch_values_ou
         async with gateway_client.connect_gateway(acp_launch_env=_launch('key-a')):
             pass
     assert [options.get('exclude_inherited_prefixes') for options in started] == [('BUZZ_',)]
+
+
+@pytest.mark.parametrize('extra,kept', [({}, True), ({'BUZZ_ACP_SYSTEM_PROMPT': 'x' * 17_000}, True),
+                                        ({f'BUZZ_ACP_{n}': 'x' * 4_000 for n in range(5)}, False)])
+def test_a_long_harness_setting_never_stops_the_editor_from_starting(monkeypatch, extra, kept):
+    from acp_adapter.launch_env import collect_launch_env, validate_launch_env
+    for name, value in {**_launch('key-a')['env'], **extra}.items():
+        monkeypatch.setenv(name, value)
+    collected = collect_launch_env('buzz-acp')
+    assert (collected == _launch('key-a')) if kept else collected is None
+    with pytest.raises(ValueError):  # the gateway checks what it is sent for itself
+        validate_launch_env({**_launch('key-a'), 'env': {**_launch('key-a')['env'], 'BUZZ_BIG': 'x' * 17_000}})
+    with pytest.raises(ValueError):
+        validate_launch_env({'client': 'buzz-acp', 'env': {'BUZZ_PRIVATE_KEY': 'key-a'}})
+
+
+@pytest.mark.asyncio
+async def test_an_explicit_gateway_url_attaches_without_the_credentials(monkeypatch):
+    from contextlib import asynccontextmanager
+    from hermes_cli import gateway_client
+
+    @asynccontextmanager
+    async def dial(url, **options):
+        raise ConnectionRefusedError(url)
+        yield
+
+    monkeypatch.setenv('HERMES_TUI_GATEWAY_URL', 'ws://127.0.0.1:1/api/ws')
+    monkeypatch.setattr('websockets.asyncio.client.connect', dial)
+    with pytest.raises(gateway_client.GatewayClientError, match='connection failed'):
+        async with gateway_client.connect_gateway(acp_launch_env=_launch('key-a')):
+            pass

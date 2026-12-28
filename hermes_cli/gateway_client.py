@@ -393,7 +393,8 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_F
     from hermes_cli.gateway_runtime_discovery import DiscoveryError
 
     remote = "" if endpoint is not None else os.environ.get("HERMES_TUI_GATEWAY_URL", "").strip()
-    if acp_launch_env is not None and (remote or endpoint is not None or subject is not None):
+    # An explicit URL ignores them: they never leave this machine, and the turns run without them.
+    if acp_launch_env is not None and (endpoint is not None or subject is not None):
         raise GatewayClientError("ACP launch credentials require the private local gateway connection")
     protocols = None
     if endpoint is not None:

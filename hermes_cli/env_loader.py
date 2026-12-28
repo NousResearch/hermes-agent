@@ -559,12 +559,6 @@ def dotenv_publication_lock() -> threading.RLock:
     return _DOTENV_LOCK
 
 
-def inherited_process_env() -> dict[str, str]:
-    """The process environment with Hermes' dotenv writes removed."""
-    with _DOTENV_LOCK:
-        return _dotenv_lookup_env(None)
-
-
 def dotenv_publication_record() -> dict[str, tuple[str | None, str, int]]:
     """A copy of this process's dotenv publication record (``_DOTENV_PUBLISHED``)."""
     with _DOTENV_LOCK:

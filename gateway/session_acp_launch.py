@@ -21,7 +21,8 @@ _turn: ContextVar[_TerminalTurn | None] = ContextVar("acp_launch_terminal_turn",
 
 
 def bind_admission(authority, ref, actor, launch: LaunchEnvironment | None) -> dict[str, str]:
-    """Only the ACP owner can give its turn the credentials from a private local grant."""
+    """Only the ACP owner can give its turn the credentials from a private local grant. Any other turn on that
+    connection (a chat another client started, a managed worker's session) runs without them."""
     if launch is None:
         return {}
     from gateway.owner_identity import same_owner
@@ -30,10 +31,9 @@ def bind_admission(authority, ref, actor, launch: LaunchEnvironment | None) -> d
 
     live = authority.sessions[ref.session_id]
     policy = policy_for_source(authority.runner, live.source)
-    if policy is None or policy.source != "acp" or not same_owner(live.source.user_id, actor.subject):
-        raise AuthorityRefusal("permission_denied")
-    if policy_if_managed(policy) is not None:
-        raise AuthorityRefusal("unsupported_managed_policy")
+    if (policy is None or policy.source != "acp" or not same_owner(live.source.user_id, actor.subject)
+            or policy_if_managed(policy) is not None):
+        return {}
     if live.acp_launch_binding is None:
         live.acp_launch_binding = (uuid.uuid4().hex, launch)
     binding, held = live.acp_launch_binding

@@ -135,6 +135,15 @@ function renderPage(path = '/cron', { strict = false } = {}) {
 const heading = () => screen.getByRole('heading', { level: 1 })
 const sheet = () => screen.getByRole('dialog')
 
+/** Run now, waited out until the trigger, the list refresh and any toast are through. */
+async function runNowAndSettle() {
+  const refreshes = api.getCronJobs.mock.calls.length
+
+  fireEvent.click(screen.getByRole('button', { name: copy.actions.runNow }))
+  await waitFor(() => expect(api.getCronJobs.mock.calls.length).toBeGreaterThan(refreshes))
+  await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+}
+
 async function openNewRoutine() {
   fireEvent.click(screen.getByRole('button', { name: en.cron.newCron }))
 
@@ -518,6 +527,34 @@ describe('the Routines page', () => {
     expect(screen.getByText(/^The request timed out\./)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: copy.actions.retry }))
     await waitFor(() => expect(api.triggerCronJob).toHaveBeenCalledWith(failing.id, { profile: 'ops' }))
+  })
+
+  it.each([
+    ['says nothing more once Stop already cancelled the run', 'cancelled', false],
+    ['confirms a run that finished', 'completed', true]
+  ])('%s after Run now', async (_name, status, confirmed) => {
+    const outcome = { ...brief, latest_execution: { id: 'e2', status } } as CronJob
+
+    api.triggerCronJob.mockResolvedValue(brief)
+    api.getCronJobs.mockResolvedValue([outcome, failing, paused])
+    selectRoutine({ id: brief.id, profile: 'default' })
+    renderPage()
+    await runNowAndSettle()
+
+    expect(vi.mocked(notify).mock.calls.some(([toast]) => toast.title === en.cron.triggered)).toBe(confirmed)
+  })
+
+  it('confirms a run whose refresh failed, though the attempt before it was stopped', async () => {
+    const stoppedBefore = { ...brief, latest_execution: { id: 'e1', status: 'cancelled' } } as CronJob
+
+    $cronJobs.set([stoppedBefore, failing, paused])
+    api.triggerCronJob.mockResolvedValue(brief)
+    api.getCronJobs.mockRejectedValue(new Error('offline'))
+    selectRoutine({ id: brief.id, profile: 'default' })
+    renderPage()
+    await runNowAndSettle()
+
+    expect(vi.mocked(notify).mock.calls.some(([toast]) => toast.title === en.cron.triggered)).toBe(true)
   })
 
   it('shows what the routine does beside when it runs and where results go', async () => {

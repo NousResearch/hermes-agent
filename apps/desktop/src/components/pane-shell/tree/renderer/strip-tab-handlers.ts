@@ -84,7 +84,16 @@ export function useStripTabHandlers({
     // Tabs ACTIVATE (restoring a collapsed group). Minimize lives on the chevron — overloading the
     // active tab made double-click a minimize/restore/hide lottery. A plain click also collapses
     // any multi-tab selection back to the one tab (Chrome semantics).
-    const onTap = () => activateTab(paneId)
+    const tab = e.currentTarget
+
+    const onTap = () => {
+      activateTab(paneId)
+
+      // Selecting a cut-off tab scrolls it into view; the one already selected has nothing to trigger that.
+      if (paneId === activeId && tab.dataset.clipped) {
+        tab.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      }
+    }
 
     // Claim the press so the STRIP's own pane-drag handler (parent onPointerDown) can't also fire.
     // startPaneDrag does this internally; the session drag (shared with sidebar rows) doesn't, so

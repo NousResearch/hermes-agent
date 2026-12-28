@@ -1331,7 +1331,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   }
 
   /* The icon is the first of TWO children; a tab without one has only its label. */
-  & [data-slot='pane-tab'][data-closeable]:not([data-tree-tab^='preview-tile:']):is(:hover, :focus-visible) > .pane-tab-content > span:first-child:not(:last-child) {
+  & [data-slot='pane-tab'][data-closeable]:not([data-tree-tab^='preview-tile:'], [data-clipped]):is(:hover, :focus-visible) > .pane-tab-content > span:first-child:not(:last-child) {
     opacity: 0;
   }
 
@@ -1385,6 +1385,16 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-closeable]:focus-visible [data-slot='pane-tab-close'] {
   opacity: 1;
   pointer-events: auto;
+}
+
+/* A tab the strip cuts off keeps its close button to itself: the button could be most of what shows,
+   so a click meant to open the tab closed it. The press lands on the tab, which scrolls into view. */
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-clipped] [data-slot='pane-tab-close'] {
+  visibility: hidden;
+}
+
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-clipped] > .pane-tab-content {
+  mask-image: none;
 }
 
 /* Default (Simple) mode quiet in-flow top strip above the chat scroller so the 32px right-sidebar

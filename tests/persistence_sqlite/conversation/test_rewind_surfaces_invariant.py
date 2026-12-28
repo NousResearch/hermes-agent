@@ -220,3 +220,24 @@ def test_rewind_after_two_compactions_preserves_earlier_turn_archived_rows(holde
     if summary_flag:
         active = [m.get("content") for m in get_messages_as_conversation(holder, sid)]
         assert "[CONTEXT COMPACTION] c2 summary of t1" in active
+
+
+def test_rewind_hides_the_archived_steps_when_the_prompt_was_merged_into_the_summary(holder):
+    """#178142 as compaction usually leaves it: the summary row carries the running prompt, not a row of its own."""
+    from persistence.sqlite.conversation._store.messages import archive_and_compact
+    from session_rules.turns import _SUMMARY_END_MARKER, ABSORBED_MESSAGE_UIDS, MESSAGE_UID, SUMMARY_PREFIX
+
+    sid = "prompt-in-summary"
+    create_session(holder, sid, source="cli")
+    for role, content in (("user", "q1"), ("assistant", "a1"), ("user", "q2"), ("assistant", "step 1")):
+        append_message(holder, sid, role, content)
+    *carried, prompt, _step = get_messages_as_conversation(holder, sid)
+    carrier = {"role": "user", "content": f"{SUMMARY_PREFIX}\nearlier work\n\n{_SUMMARY_END_MARKER}\n\nq2",
+               "_compressed_summary": True, ABSORBED_MESSAGE_UIDS: [prompt[MESSAGE_UID]]}
+    archive_and_compact(holder, sid, [*carried, carrier], carried_messages=carried)
+    append_message(holder, sid, "assistant", "a2 final")
+    assert {"q1", "a1", "q2", "step 1", "a2 final"} <= set(_compacted_visible_contents(holder, sid))
+
+    assert rewind_user_turn(holder, sid, -1).live_text == "q2"
+    visible = set(_compacted_visible_contents(holder, sid))
+    assert {"q1", "a1"} <= visible and not {"q2", "step 1", "a2 final"} & visible

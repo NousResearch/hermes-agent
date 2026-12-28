@@ -66,7 +66,11 @@ import {
   graftTranscriptPage,
   rereadPageAfterResumeBarrier
 } from '../../session/hooks/use-session-actions/resume-barrier-reread'
-import { captureSettleWatermark, settledRunning, turnSettledSinceAnyView } from '../../session/hooks/use-session-actions/settled-turns'
+import {
+  captureSettleWatermark,
+  settledRunning,
+  turnSettledSinceAnyView
+} from '../../session/hooks/use-session-actions/settled-turns'
 import {
   busyChangedDuringResume,
   chatMessageArraysEquivalent,
@@ -541,452 +545,472 @@ export function useSessionTileDelegate({
       return requestForSessionProfile<T>(owner, requestGateway, method, params, timeoutMs)
     }
 
-    setSessionTileDelegate(trackDesktopChats({
-      archiveSession: async storedSessionId => {
-        await archiveSession(storedSessionId)
-      },
-      branchSession: async storedSessionId => {
-        await branchStoredSession(storedSessionId)
-      },
-      branchSessionAtMessage: async (storedSessionId, runtimeId, messageId, historyRowId) => {
-        const state = sessionStateByRuntimeIdRef.current.get(runtimeId)
+    setSessionTileDelegate(
+      trackDesktopChats({
+        archiveSession: async storedSessionId => {
+          await archiveSession(storedSessionId)
+        },
+        branchSession: async storedSessionId => {
+          await branchStoredSession(storedSessionId)
+        },
+        branchSessionAtMessage: async (storedSessionId, runtimeId, messageId, historyRowId) => {
+          const state = sessionStateByRuntimeIdRef.current.get(runtimeId)
 
-        // The tile can disappear between render and click. Without its live
-        // state we cannot prove the transcript boundary, so do not manufacture
-        // an empty branch.
-        if (!state) {
-          return false
-        }
-
-        // The tile's own machine: its stored id may also exist elsewhere.
-        return await branchLoadedSession({
-          cwd: state.cwd,
-          historyRowId,
-          messageId,
-          messages: state.messages,
-          owner: sessionTileOwnerRoute(storedSessionId),
-          runtimeId,
-          storedSessionId
-        })
-      },
-      deleteSession: async storedSessionId => {
-        await removeSession(storedSessionId)
-      },
-      executeSlash: async (rawCommand, sessionId, options) => {
-        return await executeSlashCommand(rawCommand, { ...options, sessionId })
-      },
-      // The picker's wire (config.set model), always --session (never the profile default), with a
-      // guarded target asked through the ONE shared confirm flow and awaited: true only once the switch
-      // applied (or is queued for the next turn start), so a caller can safely re-run a turn on it;
-      // false when the user kept the current model. A refused switch throws.
-      switchSessionModel: async (runtimeId, model, provider) => {
-        const storedSessionId = storedSessionIdForRuntime(runtimeId)
-
-        const request = (confirmExpensiveModel: boolean) => {
-          const params = {
-            key: 'model',
-            session_id: runtimeId,
-            value: `${model} --provider ${provider} --session`,
-            ...(confirmExpensiveModel ? { confirm_expensive_model: true } : {})
+          // The tile can disappear between render and click. Without its live
+          // state we cannot prove the transcript boundary, so do not manufacture
+          // an empty branch.
+          if (!state) {
+            return false
           }
 
-          return storedSessionId
-            ? requestForStoredSession<GuardedModelSwitchResult>(storedSessionId, 'config.set', params)
-            : requestGateway<GuardedModelSwitchResult>('config.set', params)
-        }
+          // The tile's own machine: its stored id may also exist elsewhere.
+          return await branchLoadedSession({
+            cwd: state.cwd,
+            historyRowId,
+            messageId,
+            messages: state.messages,
+            owner: sessionTileOwnerRoute(storedSessionId),
+            runtimeId,
+            storedSessionId
+          })
+        },
+        deleteSession: async storedSessionId => {
+          await removeSession(storedSessionId)
+        },
+        executeSlash: async (rawCommand, sessionId, options) => {
+          return await executeSlashCommand(rawCommand, { ...options, sessionId })
+        },
+        // The picker's wire (config.set model), always --session (never the profile default), with a
+        // guarded target asked through the ONE shared confirm flow and awaited: true only once the switch
+        // applied (or is queued for the next turn start), so a caller can safely re-run a turn on it;
+        // false when the user kept the current model. A refused switch throws.
+        switchSessionModel: async (runtimeId, model, provider) => {
+          const storedSessionId = storedSessionIdForRuntime(runtimeId)
 
-        const result = await request(false)
+          const request = (confirmExpensiveModel: boolean) => {
+            const params = {
+              key: 'model',
+              session_id: runtimeId,
+              value: `${model} --provider ${provider} --session`,
+              ...(confirmExpensiveModel ? { confirm_expensive_model: true } : {})
+            }
 
-        if (!result?.confirm_required) {
-          return true
-        }
+            return storedSessionId
+              ? requestForStoredSession<GuardedModelSwitchResult>(storedSessionId, 'config.set', params)
+              : requestGateway<GuardedModelSwitchResult>('config.set', params)
+          }
 
-        return surfaceModelSwitchConfirm({
-          confirmMessage: result.confirm_message,
-          failureMessage: translateNow('desktop.modelSwitchFailed'),
-          model,
-          requestConfirmed: () => request(true)
-        })
-      },
-      // Gateway reconnect (sleep/wake, backend respawn): every stored→runtime
-      // binding recorded pre-reconnect points at a runtime id the respawned
-      // backend no longer knows. Drop the map so resumeTile's warm path can't
-      // re-bind a tile to a dead runtime; live bindings re-record from
-      // post-reconnect events and fresh resumes. A binding whose runtime id IS
-      // the durable id (the canonical gateway's) cannot be re-minted or
-      // recycled into another chat, and the client re-attaches it on its next
-      // request; dropping it made the next send re-resume the open chat, which
-      // blanked its status stack and transcript until the resume answered.
-      invalidateRuntimeBindings: preserveStoredSessionIds => {
-        for (const [storedSessionId, runtimeId] of runtimeIdByStoredSessionIdRef.current) {
-          if (runtimeId !== storedSessionId && !preserveStoredSessionIds?.has(storedSessionId)) {
+          const result = await request(false)
+
+          if (!result?.confirm_required) {
+            return true
+          }
+
+          return surfaceModelSwitchConfirm({
+            confirmMessage: result.confirm_message,
+            failureMessage: translateNow('desktop.modelSwitchFailed'),
+            model,
+            requestConfirmed: () => request(true)
+          })
+        },
+        // Gateway reconnect (sleep/wake, backend respawn): every stored→runtime
+        // binding recorded pre-reconnect points at a runtime id the respawned
+        // backend no longer knows. Drop the map so resumeTile's warm path can't
+        // re-bind a tile to a dead runtime; live bindings re-record from
+        // post-reconnect events and fresh resumes. A binding whose runtime id IS
+        // the durable id (the canonical gateway's) cannot be re-minted or
+        // recycled into another chat, and the client re-attaches it on its next
+        // request; dropping it made the next send re-resume the open chat, which
+        // blanked its status stack and transcript until the resume answered.
+        invalidateRuntimeBindings: preserveStoredSessionIds => {
+          for (const [storedSessionId, runtimeId] of runtimeIdByStoredSessionIdRef.current) {
+            if (runtimeId !== storedSessionId && !preserveStoredSessionIds?.has(storedSessionId)) {
+              runtimeIdByStoredSessionIdRef.current.delete(storedSessionId)
+            }
+          }
+        },
+        dropRuntimeBindings: storedSessionIds => {
+          for (const storedSessionId of storedSessionIds) {
             runtimeIdByStoredSessionIdRef.current.delete(storedSessionId)
           }
-        }
-      },
-      dropRuntimeBindings: storedSessionIds => {
-        for (const storedSessionId of storedSessionIds) {
-          runtimeIdByStoredSessionIdRef.current.delete(storedSessionId)
-        }
-      },
-      // Reconnect reconcile (#93059): retire an orphaned runtime's busy claim
-      // through updateSessionState so the cache, focused view, busyRef and
-      // tile mirrors settle together. A runtime this cache never held reports
-      // false instead of minting an entry; the store downgrades its mirror.
-      retireBusyClaim: runtimeId => {
-        const cached = sessionStateByRuntimeIdRef.current.get(runtimeId)
+        },
+        // Reconnect reconcile (#93059): retire an orphaned runtime's busy claim
+        // through updateSessionState so the cache, focused view, busyRef and
+        // tile mirrors settle together. A runtime this cache never held reports
+        // false instead of minting an entry; the store downgrades its mirror.
+        retireBusyClaim: runtimeId => {
+          const cached = sessionStateByRuntimeIdRef.current.get(runtimeId)
 
-        if (!cached || (!cached.busy && !cached.awaitingResponse)) {
-          return false
-        }
-
-        updateSessionState(runtimeId, state => ({
-          ...state,
-          awaitingResponse: false,
-          busy: false,
-          turnLive: false,
-          turnStartedAt: null
-        }))
-
-        return true
-      },
-      updateHeldSession: (runtimeId, updater, storedId) => {
-        const held = sessionStateByRuntimeIdRef.current.get(runtimeId)
-
-        if (!held) {
-          return false
-        }
-
-        if (storedId && held.storedSessionId && held.storedSessionId !== storedId) {
-          return 'mismatch'
-        }
-
-        updateSessionState(runtimeId, updater)
-
-        return true
-      },
-      interruptSession: async runtimeId => {
-        // Read-only stored-transcript tiles have no live turn to interrupt.
-        if (isReadOnlyRuntimeId(runtimeId)) {
-          return
-        }
-
-        // Same cooldown as the primary chat's Stop (#83855): the gateway may
-        // still be winding down after this interrupt, so a quick edit/resend
-        // on the tile must go interrupt-first even though busy already reads
-        // false. Mark the runtime id (and any recovered id) before the RPC so
-        // the window covers the whole wind-down.
-        markSessionRecentlyInterrupted(runtimeId)
-
-        const storedSessionId = storedSessionIdForRuntime(runtimeId)
-
-        const routedRequest = storedSessionId
-          ? <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) =>
-              requestForStoredSession<T>(storedSessionId, method, params ?? {}, timeoutMs)
-          : requestGateway
-
-        await withSessionNotFoundResume(
-          runtimeId,
-          storedSessionId,
-          liveId => routedRequest('session.interrupt', { session_id: liveId }),
-          {
-            requestGateway: routedRequest,
-            onRecovered: recoveredId => {
-              markSessionRecentlyInterrupted(recoveredId)
-              rebindTileRuntime(runtimeId)(recoveredId)
-            }
+          if (!cached || (!cached.busy && !cached.awaitingResponse)) {
+            return false
           }
-        )
-      },
-      resumeTile: async (storedSessionId, options) => {
-        // A retained tile can still own its runtime after the primary view drops
-        // its reverse lookup. Reconnect invalidates both bindings.
-        const existing = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef, storedSessionId)
 
-        const cached = existing ? sessionStateByRuntimeIdRef.current.get(existing) : undefined
-        const resumeRequestBaselineMessages = cached?.messages ?? []
-        const refreshTranscript = options?.refreshTranscript === true
-        const authoritativeSnapshot = isAuthoritativeTileResume(options?.authoritativeSnapshot, storedSessionId)
-        const isLatestGap = claimGapGeneration(authoritativeSnapshot, storedSessionId)
-        // Warm path: reuse a live binding — but only when it still carries a
-        // transcript (or is mid-turn, where messages legitimately stream in).
-        // A binding whose cached state has no messages is either a released
-        // transcript or a stale pre-reconnect survivor; reusing it painted the
-        // post-sleep/wake tile permanently empty. Fall through to a real
-        // resume instead — it's idempotent for a genuinely live session.
-        //
-        // Explicit reopen (`refreshTranscript`) must still REST-merge: the
-        // warm snapshot is whatever the tile last painted, and cron bot-chat
-        // deliveries that landed while the panel's WS was down never arrive
-        // as realtime events (#96183).
-        if (existing && isWarmTileState(cached, storedSessionId) && !refreshTranscript && !authoritativeSnapshot) {
-          publishSessionState(existing, cached)
+          updateSessionState(runtimeId, state => ({
+            ...state,
+            awaitingResponse: false,
+            busy: false,
+            turnLive: false,
+            turnStartedAt: null
+          }))
 
-          return existing
-        }
+          return true
+        },
+        updateHeldSession: (runtimeId, updater, storedId) => {
+          const held = sessionStateByRuntimeIdRef.current.get(runtimeId)
 
-        // Resolve the owning profile before binding a runtime. A tile can open a
-        // session from any profile, not just the active one; resuming (or
-        // reading messages) without a profile lets the gateway fall back to the
-        // launch-profile DB and fork the conversation into the wrong profile —
-        // the same cross-profile bleed the recovery resumes had (#67603).
-        const owner = await ownerForStoredSession(storedSessionId)
+          if (!held) {
+            return false
+          }
 
-        const restScope = tileRestScope(owner)
+          if (storedId && held.storedSessionId && held.storedSessionId !== storedId) {
+            return 'mismatch'
+          }
 
-        let prefetchError: unknown
+          updateSessionState(runtimeId, updater)
 
-        const prefetchPromise = authoritativeSnapshot
-          ? Promise.resolve(null)
-          : getLatestSessionMessages(storedSessionId, restScope).catch((error: unknown) => {
-              prefetchError = error
+          return true
+        },
+        interruptSession: async runtimeId => {
+          // Read-only stored-transcript tiles have no live turn to interrupt.
+          if (isReadOnlyRuntimeId(runtimeId)) {
+            return
+          }
 
-              return null
-            })
+          // Same cooldown as the primary chat's Stop (#83855): the gateway may
+          // still be winding down after this interrupt, so a quick edit/resend
+          // on the tile must go interrupt-first even though busy already reads
+          // false. Mark the runtime id (and any recovered id) before the RPC so
+          // the window covers the whole wind-down.
+          markSessionRecentlyInterrupted(runtimeId)
 
-        if (!authoritativeSnapshot && existing && isWarmTileState(cached, storedSessionId)) {
-          return refreshWarmTile({
-            cached,
-            existing,
-            prefetchError: () => prefetchError,
-            prefetchPromise,
-            restScope,
-            sessionStateByRuntimeIdRef,
+          const storedSessionId = storedSessionIdForRuntime(runtimeId)
+
+          const routedRequest = storedSessionId
+            ? <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) =>
+                requestForStoredSession<T>(storedSessionId, method, params ?? {}, timeoutMs)
+            : requestGateway
+
+          await withSessionNotFoundResume(
+            runtimeId,
             storedSessionId,
-            updateSessionState
-          })
-        }
-
-        // The pane shows this chat while `session.resume` is still out: its cached tail now, the page when read.
-        showProvisionalTileMessages(storedSessionId, loadTranscriptTail(storedSessionId, restScope))
-        void prefetchPromise.then(page => {
-          const messages = toChatMessages(page?.messages ?? [])
-
-          showProvisionalTileMessages(storedSessionId, messages)
-          saveTranscriptTail(storedSessionId, messages, restScope)
-        })
-
-        const statesAtResumeStart = new Map(sessionStateByRuntimeIdRef.current)
-        // The gateway attaches the tile's viewer before its awaited reads, so a
-        // settle can land while this RPC is in flight. Every caller sharing the
-        // flight compares against the flight's own start watermark, not its
-        // later join time, so a stale `running: true` answer cannot resurrect a
-        // finished chat.
-        let settleWatermark = captureSettleWatermark()
-
-        // #94724 no-owner recovery: dispatching the resume through the same
-        // fail-closed gate as the window's RPC dispatcher keeps an unknown
-        // owner off the ambient socket, and the wrapper opens the stored
-        // transcript read-only instead of dead-ending the tile — the id-only
-        // REST read routes no live session at all.
-        const outcome = await resumeWithStoredTranscriptFallback(
-          storedSessionId,
-          () => {
-            assertSessionOwnerResolved(owner, { method: 'session.resume', sessionId: storedSessionId })
-
-            const resumeFlight = singleFlightSessionResume(
-              storedSessionId,
-              () =>
-                requestForSessionProfile<SessionResumeResult>(owner, requestGateway, 'session.resume', {
-                  session_id: storedSessionId,
-                  cols: 96,
-                  omit_messages: true,
-                  ...(owner ? { profile: typeof owner === 'string' ? owner : owner.profile } : {})
-                }),
-              { fresh: options?.fresh, requiresMessages: authoritativeSnapshot, scope: owner }
-            )
-            settleWatermark = resumeFlight.settleWatermark
-
-            return resumeFlight
-          },
-          async () => {
-            const stored =
-              (await prefetchPromise) ??
-              (await getLatestSessionMessages(storedSessionId, restScope).catch(() => null)) ??
-              (await fetchStoredTranscriptAcrossBackends(storedSessionId))
-
-            if (!stored) {
-              throw new Error('stored transcript unavailable on every reachable backend')
+            liveId => routedRequest('session.interrupt', { session_id: liveId }),
+            {
+              requestGateway: routedRequest,
+              onRecovered: recoveredId => {
+                markSessionRecentlyInterrupted(recoveredId)
+                rebindTileRuntime(runtimeId)(recoveredId)
+              }
             }
-
-            return stored
-          }
-        )
-
-        const prefetch = await prefetchPromise
-
-        if (outcome.mode === 'read-only') {
-          const readOnlyId = readOnlyRuntimeIdFor(storedSessionId)
-
-          updateSessionState(
-            readOnlyId,
-            state => ({
-              ...state,
-              busy: false,
-              awaitingResponse: false,
-              messages: state.messages.length > 0 ? state.messages : toChatMessages(outcome.transcript?.messages ?? [])
-            }),
+          )
+        },
+        resumeTile: async (storedSessionId, options) => {
+          // A retained tile can still own its runtime after the primary view drops
+          // its reverse lookup. Reconnect invalidates both bindings.
+          const existing = boundTileRuntimeId(
+            runtimeIdByStoredSessionIdRef,
+            sessionStateByRuntimeIdRef,
             storedSessionId
           )
 
-          notify({
-            kind: 'info',
-            title: translateNow('desktop.readOnlyTranscriptTitle'),
-            message: translateNow('desktop.readOnlyTranscriptBody')
+          const cached = existing ? sessionStateByRuntimeIdRef.current.get(existing) : undefined
+          const resumeRequestBaselineMessages = cached?.messages ?? []
+          const refreshTranscript = options?.refreshTranscript === true
+          const authoritativeSnapshot = isAuthoritativeTileResume(options?.authoritativeSnapshot, storedSessionId)
+          const isLatestGap = claimGapGeneration(authoritativeSnapshot, storedSessionId)
+          // Warm path: reuse a live binding — but only when it still carries a
+          // transcript (or is mid-turn, where messages legitimately stream in).
+          // A binding whose cached state has no messages is either a released
+          // transcript or a stale pre-reconnect survivor; reusing it painted the
+          // post-sleep/wake tile permanently empty. Fall through to a real
+          // resume instead — it's idempotent for a genuinely live session.
+          //
+          // Explicit reopen (`refreshTranscript`) must still REST-merge: the
+          // warm snapshot is whatever the tile last painted, and cron bot-chat
+          // deliveries that landed while the panel's WS was down never arrive
+          // as realtime events (#96183).
+          if (existing && isWarmTileState(cached, storedSessionId) && !refreshTranscript && !authoritativeSnapshot) {
+            publishSessionState(existing, cached)
+
+            return existing
+          }
+
+          // Resolve the owning profile before binding a runtime. A tile can open a
+          // session from any profile, not just the active one; resuming (or
+          // reading messages) without a profile lets the gateway fall back to the
+          // launch-profile DB and fork the conversation into the wrong profile —
+          // the same cross-profile bleed the recovery resumes had (#67603).
+          const owner = await ownerForStoredSession(storedSessionId)
+
+          const restScope = tileRestScope(owner)
+
+          let prefetchError: unknown
+
+          const prefetchPromise = authoritativeSnapshot
+            ? Promise.resolve(null)
+            : getLatestSessionMessages(storedSessionId, restScope).catch((error: unknown) => {
+                prefetchError = error
+
+                return null
+              })
+
+          if (!authoritativeSnapshot && existing && isWarmTileState(cached, storedSessionId)) {
+            return refreshWarmTile({
+              cached,
+              existing,
+              prefetchError: () => prefetchError,
+              prefetchPromise,
+              restScope,
+              sessionStateByRuntimeIdRef,
+              storedSessionId,
+              updateSessionState
+            })
+          }
+
+          // The pane shows this chat while `session.resume` is still out: its cached tail now, the page when read.
+          showProvisionalTileMessages(storedSessionId, loadTranscriptTail(storedSessionId, restScope))
+          void prefetchPromise.then(page => {
+            const messages = toChatMessages(page?.messages ?? [])
+
+            showProvisionalTileMessages(storedSessionId, messages)
+            saveTranscriptTail(storedSessionId, messages, restScope)
           })
 
-          return readOnlyId
-        }
+          const statesAtResumeStart = new Map(sessionStateByRuntimeIdRef.current)
+          // The gateway attaches the tile's viewer before its awaited reads, so a
+          // settle can land while this RPC is in flight. Every caller sharing the
+          // flight compares against the flight's own start watermark, not its
+          // later join time, so a stale `running: true` answer cannot resurrect a
+          // finished chat.
+          let settleWatermark = captureSettleWatermark()
 
-        const resumed = outcome.resumed
+          // #94724 no-owner recovery: dispatching the resume through the same
+          // fail-closed gate as the window's RPC dispatcher keeps an unknown
+          // owner off the ambient socket, and the wrapper opens the stored
+          // transcript read-only instead of dead-ending the tile — the id-only
+          // REST read routes no live session at all.
+          const outcome = await resumeWithStoredTranscriptFallback(
+            storedSessionId,
+            () => {
+              assertSessionOwnerResolved(owner, { method: 'session.resume', sessionId: storedSessionId })
 
-        const runtimeId = resumed?.session_id
+              const resumeFlight = singleFlightSessionResume(
+                storedSessionId,
+                () =>
+                  requestForSessionProfile<SessionResumeResult>(owner, requestGateway, 'session.resume', {
+                    session_id: storedSessionId,
+                    cols: 96,
+                    omit_messages: true,
+                    ...(owner ? { profile: typeof owner === 'string' ? owner : owner.profile } : {})
+                  }),
+                { fresh: options?.fresh, requiresMessages: authoritativeSnapshot, scope: owner }
+              )
+              settleWatermark = resumeFlight.settleWatermark
 
-        if (!runtimeId) {
-          throw new Error('resume returned no session id')
-        }
+              return resumeFlight
+            },
+            async () => {
+              const stored =
+                (await prefetchPromise) ??
+                (await getLatestSessionMessages(storedSessionId, restScope).catch(() => null)) ??
+                (await fetchStoredTranscriptAcrossBackends(storedSessionId))
 
-        const completed = () => turnSettledSinceAnyView(runtimeId, settleWatermark)
-        const stillOwnsTile = () => {
-          const current = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef, storedSessionId)
+              if (!stored) {
+                throw new Error('stored transcript unavailable on every reachable backend')
+              }
 
-          return isLatestGap() && (!current || current === existing || current === runtimeId)
-        }
-
-        const refreshedTranscript = await refreshedTileTranscript(
-          resumed,
-          prefetch,
-          cached ?? statesAtResumeStart.get(runtimeId),
-          resumeRequestBaselineMessages,
-          storedSessionId,
-          restScope,
-          authoritativeSnapshot,
-          stillOwnsTile
-        )
-        const currentBinding = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef, storedSessionId)
-
-        // Another resume/rebind or newer gap recovery won while this request was in flight.
-        const superseded = supersededTileBinding(isLatestGap, currentBinding, existing, runtimeId)
-
-        if (superseded !== null) {
-          return superseded
-        }
-        // A reconnect clears the binding, not the old pane. Never trade that
-        // pane for an empty new runtime if REST timed out and the resume omitted
-        // history. The pane keeps its prior slice and offers its normal Retry.
-        if (missingTileHistory(options?.requireTranscript, refreshedTranscript?.length, resumed.messages?.length)) {
-          return populatedTileOrThrow(currentBinding, runtimeId, storedSessionId, sessionStateByRuntimeIdRef.current.get(runtimeId))
-        }
-
-        const info = resumed?.info
-
-        // Clear before publishing (an eviction this publish triggers re-marks the chat),
-        // and only when history came back: an empty resume leaves the chat to reload.
-        if (!missingTileHistory(true, refreshedTranscript?.length, resumed.messages?.length)) {
-          clearTranscriptReleased(runtimeId)
-        }
-
-        updateSessionState(
-          runtimeId,
-          state => {
-            const baselineState = cached ?? statesAtResumeStart.get(runtimeId)
-            const baselineMessages = baselineState?.messages ?? resumeRequestBaselineMessages
-            const previousMessages = state.messages.length > 0 ? state.messages : baselineMessages
-            const busyChangedWhileResuming = busyChangedDuringResume(state, baselineState)
-            const running = settledRunning(
-              completed,
-              state.busy,
-              resolveResumedBusy(resumed.running ?? info?.running, busyChangedWhileResuming)
-            )
-            const messages = resolveResumedTileMessages({
-              authoritativeSnapshot,
-              baselineMessages,
-              cachedStreamId: baselineState?.streamId,
-              prefetchedMessages: refreshedTranscript ?? toChatMessages(resumed.messages ?? []),
-              previousMessages,
-              resumedMessages: toChatMessages(resumed.messages ?? []),
-              resumeRequestBaselineMessages,
-              running,
-              stateStreamId: state.streamId
-            })
-            const resumedTurnStartedAt =
-              typeof resumed.turn_started_at === 'number' && resumed.turn_started_at > 0
-                ? resumed.turn_started_at * 1000
-                : null
-
-            return {
-              // The deferred build reports the session's own effort later (#79807).
-              ...markReasoningEffortPending(state),
-              ...tileResumeRuntimeFields(info, state, runtimeId, owner),
-              owner: owner ?? state.owner,
-              awaitingResponse: running && !resumed.inflight?.assistant,
-              busy: running,
-              turnLive: running,
-              turnStartedAt: running ? (resumedTurnStartedAt ?? state.turnStartedAt ?? Date.now()) : null,
-              ...(running ? {} : { streamId: null }),
-              messages: running ? rearmRunningToolTail(messages) : messages
+              return stored
             }
-          },
-          storedSessionId
-        )
-
-        return runtimeId
-      },
-      submitToSession: async (runtimeId, text) => {
-        const storedSessionId = storedSessionIdForRuntime(runtimeId)
-
-        // A cron run's write gate is re-evaluated against its authoritative
-        // row before the send (#88443) — the same gate as the primary chat's
-        // `submit`, so a verdict never latches and a restored tile is gated.
-        if (storedSessionId && !isReadOnlyRuntimeId(runtimeId)) {
-          await refreshCronRunWriteGate(storedSessionId, id =>
-            ownerForStoredSession(id).then(owner => getSession(id, profileScopeForSessionOwner(owner)))
           )
-        }
 
-        // A read-only stored-transcript tile has no live runtime to submit
-        // into (#94724), and a never-closed cron run the scheduler no longer
-        // owns (#88443) stays closed to writes when it is opened as a tile.
-        // Refuse with the explanation instead of minting a misrouted prompt.
-        if (isReadOnlyRuntimeId(runtimeId) || isStoredTranscriptReadOnly(storedSessionId)) {
-          notify({ kind: 'info', message: translateNow('desktop.readOnlyTranscriptSendBlocked') })
+          const prefetch = await prefetchPromise
 
-          return { runtimeSessionId: runtimeId, storedSessionId: null }
-        }
+          if (outcome.mode === 'read-only') {
+            const readOnlyId = readOnlyRuntimeIdFor(storedSessionId)
 
-        const routedRequest = storedSessionId
-          ? <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) =>
-              requestForStoredSession<T>(storedSessionId, method, params ?? {}, timeoutMs)
-          : requestGateway
+            updateSessionState(
+              readOnlyId,
+              state => ({
+                ...state,
+                busy: false,
+                awaitingResponse: false,
+                messages:
+                  state.messages.length > 0 ? state.messages : toChatMessages(outcome.transcript?.messages ?? [])
+              }),
+              storedSessionId
+            )
 
-        let acceptedRuntimeId = runtimeId
+            notify({
+              kind: 'info',
+              title: translateNow('desktop.readOnlyTranscriptTitle'),
+              message: translateNow('desktop.readOnlyTranscriptBody')
+            })
 
-        await withSessionNotFoundResume(
-          runtimeId,
-          storedSessionId,
-          liveId => routedRequest('prompt.submit', { session_id: liveId, text }, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS),
-          {
-            requestGateway: routedRequest,
-            onRecovered: recoveredId => {
-              acceptedRuntimeId = recoveredId
-              rebindTileRuntime(runtimeId)(recoveredId)
-            }
+            return readOnlyId
           }
-        )
 
-        // Counted once taken (noteSentMessage), from the tile that took it.
-        const sentFrom = $sessionTiles.get().find(tile => tile.runtimeId === acceptedRuntimeId)
-        noteSentMessage(sentFrom?.workspaceMode ?? 'sessions')
+          const resumed = outcome.resumed
 
-        return {
-          runtimeSessionId: acceptedRuntimeId,
-          // The durable binding for the accepted runtime — the only proof the
-          // requested stored session is what actually took the prompt.
-          storedSessionId: storedSessionIdForRuntime(acceptedRuntimeId) ?? null
-        }
-      },
-      updateSession: (runtimeId, updater) => updateSessionState(runtimeId, updater)
-    }))
+          const runtimeId = resumed?.session_id
+
+          if (!runtimeId) {
+            throw new Error('resume returned no session id')
+          }
+
+          const completed = () => turnSettledSinceAnyView(runtimeId, settleWatermark)
+          const stillOwnsTile = () => {
+            const current = boundTileRuntimeId(
+              runtimeIdByStoredSessionIdRef,
+              sessionStateByRuntimeIdRef,
+              storedSessionId
+            )
+
+            return isLatestGap() && (!current || current === existing || current === runtimeId)
+          }
+
+          const refreshedTranscript = await refreshedTileTranscript(
+            resumed,
+            prefetch,
+            cached ?? statesAtResumeStart.get(runtimeId),
+            resumeRequestBaselineMessages,
+            storedSessionId,
+            restScope,
+            authoritativeSnapshot,
+            stillOwnsTile
+          )
+          const currentBinding = boundTileRuntimeId(
+            runtimeIdByStoredSessionIdRef,
+            sessionStateByRuntimeIdRef,
+            storedSessionId
+          )
+
+          // Another resume/rebind or newer gap recovery won while this request was in flight.
+          const superseded = supersededTileBinding(isLatestGap, currentBinding, existing, runtimeId)
+
+          if (superseded !== null) {
+            return superseded
+          }
+          // A reconnect clears the binding, not the old pane. Never trade that
+          // pane for an empty new runtime if REST timed out and the resume omitted
+          // history. The pane keeps its prior slice and offers its normal Retry.
+          if (missingTileHistory(options?.requireTranscript, refreshedTranscript?.length, resumed.messages?.length)) {
+            return populatedTileOrThrow(
+              currentBinding,
+              runtimeId,
+              storedSessionId,
+              sessionStateByRuntimeIdRef.current.get(runtimeId)
+            )
+          }
+
+          const info = resumed?.info
+
+          // Clear before publishing (an eviction this publish triggers re-marks the chat),
+          // and only when history came back: an empty resume leaves the chat to reload.
+          if (!missingTileHistory(true, refreshedTranscript?.length, resumed.messages?.length)) {
+            clearTranscriptReleased(runtimeId)
+          }
+
+          updateSessionState(
+            runtimeId,
+            state => {
+              const baselineState = cached ?? statesAtResumeStart.get(runtimeId)
+              const baselineMessages = baselineState?.messages ?? resumeRequestBaselineMessages
+              const previousMessages = state.messages.length > 0 ? state.messages : baselineMessages
+              const busyChangedWhileResuming = busyChangedDuringResume(state, baselineState)
+              const running = settledRunning(
+                completed,
+                state.busy,
+                resolveResumedBusy(resumed.running ?? info?.running, busyChangedWhileResuming)
+              )
+              const messages = resolveResumedTileMessages({
+                authoritativeSnapshot,
+                baselineMessages,
+                cachedStreamId: baselineState?.streamId,
+                prefetchedMessages: refreshedTranscript ?? toChatMessages(resumed.messages ?? []),
+                previousMessages,
+                resumedMessages: toChatMessages(resumed.messages ?? []),
+                resumeRequestBaselineMessages,
+                running,
+                stateStreamId: state.streamId
+              })
+              const resumedTurnStartedAt =
+                typeof resumed.turn_started_at === 'number' && resumed.turn_started_at > 0
+                  ? resumed.turn_started_at * 1000
+                  : null
+
+              return {
+                // The deferred build reports the session's own effort later (#79807).
+                ...markReasoningEffortPending(state),
+                ...tileResumeRuntimeFields(info, state, runtimeId, owner),
+                owner: owner ?? state.owner,
+                awaitingResponse: running && !resumed.inflight?.assistant,
+                busy: running,
+                turnLive: running,
+                turnStartedAt: running ? (resumedTurnStartedAt ?? state.turnStartedAt ?? Date.now()) : null,
+                ...(running ? {} : { streamId: null }),
+                messages: running ? rearmRunningToolTail(messages) : messages
+              }
+            },
+            storedSessionId
+          )
+
+          return runtimeId
+        },
+        submitToSession: async (runtimeId, text) => {
+          const storedSessionId = storedSessionIdForRuntime(runtimeId)
+
+          // A cron run's write gate is re-evaluated against its authoritative
+          // row before the send (#88443) — the same gate as the primary chat's
+          // `submit`, so a verdict never latches and a restored tile is gated.
+          if (storedSessionId && !isReadOnlyRuntimeId(runtimeId)) {
+            await refreshCronRunWriteGate(storedSessionId, id =>
+              ownerForStoredSession(id).then(owner => getSession(id, profileScopeForSessionOwner(owner)))
+            )
+          }
+
+          // A read-only stored-transcript tile has no live runtime to submit
+          // into (#94724), and a never-closed cron run the scheduler no longer
+          // owns (#88443) stays closed to writes when it is opened as a tile.
+          // Refuse with the explanation instead of minting a misrouted prompt.
+          if (isReadOnlyRuntimeId(runtimeId) || isStoredTranscriptReadOnly(storedSessionId)) {
+            notify({ kind: 'info', message: translateNow('desktop.readOnlyTranscriptSendBlocked') })
+
+            return { runtimeSessionId: runtimeId, storedSessionId: null }
+          }
+
+          const routedRequest = storedSessionId
+            ? <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) =>
+                requestForStoredSession<T>(storedSessionId, method, params ?? {}, timeoutMs)
+            : requestGateway
+
+          let acceptedRuntimeId = runtimeId
+
+          await withSessionNotFoundResume(
+            runtimeId,
+            storedSessionId,
+            liveId => routedRequest('prompt.submit', { session_id: liveId, text }, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS),
+            {
+              requestGateway: routedRequest,
+              onRecovered: recoveredId => {
+                acceptedRuntimeId = recoveredId
+                rebindTileRuntime(runtimeId)(recoveredId)
+              }
+            }
+          )
+
+          // Counted once taken (noteSentMessage), from the tile that took it.
+          const sentFrom = $sessionTiles.get().find(tile => tile.runtimeId === acceptedRuntimeId)
+          noteSentMessage(sentFrom?.workspaceMode ?? 'sessions')
+
+          return {
+            runtimeSessionId: acceptedRuntimeId,
+            // The durable binding for the accepted runtime — the only proof the
+            // requested stored session is what actually took the prompt.
+            storedSessionId: storedSessionIdForRuntime(acceptedRuntimeId) ?? null
+          }
+        },
+        updateSession: (runtimeId, updater) => updateSessionState(runtimeId, updater)
+      })
+    )
   }, [
     archiveSession,
     branchLoadedSession,

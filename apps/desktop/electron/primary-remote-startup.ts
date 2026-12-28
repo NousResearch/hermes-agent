@@ -178,9 +178,12 @@ export async function connectPrimaryRemote<State extends object>(
     const [listing, status] = await Promise.all([
       options.readProfiles(remote).catch(error => {
         if (verifyToken && isAuthRejectionError(error)) {
-          throw Object.assign(new Error('The remote Hermes gateway rejected access. Check the session token and permissions.'), {
-            isReauthRequired: true
-          })
+          throw Object.assign(
+            new Error('The remote Hermes gateway rejected access. Check the session token and permissions.'),
+            {
+              isReauthRequired: true
+            }
+          )
         }
 
         return null

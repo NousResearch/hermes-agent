@@ -119,7 +119,8 @@ async def adopt_configured_model(authority, ref, live):
         return
     store = authority_persistence(authority)
     row = await store.aio.sessions.get(ref.session_id)
-    if row.model or bot_chat_row(row):  # a model has served it (a key found in the environment, the trial)
+    # Already served: by a model, or by an endpoint configured without naming one (a branch inherits its prompt).
+    if row.model or row.system_prompt_hash or row.api_call_count or bot_chat_row(row):
         return
     model, _provider = await asyncio.to_thread(configured_default, authority)
     if not model or model == GUEST_MODEL:

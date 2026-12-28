@@ -36,17 +36,19 @@ def _endpoint(*models):
         peer.server_close()
 
 
-def _replay(tmp_path, *, pick=None):
-    """No provider, a failed message, *first* connected, two quick messages (and *pick*), then *second* becomes
+def _replay(tmp_path, *, pick=None, unnamed=False):
+    """No provider (or, *unnamed*, *first* without a model name), a first message, *first* connected, two quick messages (and *pick*), then *second* becomes
     the default and one more message: the models each endpoint was asked for."""
     root, home, user = Path(__file__).resolve().parents[2], tmp_path / "state", tmp_path / "user"
     home.mkdir(mode=0o700)
     user.mkdir()
 
-    def configure(peer=None):
+    def configure(peer=None, named=True):
         # What the setup window writes for a custom endpoint, its key inline.
         route = {"model": {"provider": "custom", "default": peer.models[0], "api_key": f"key-of-{peer.models[0]}",
                            "base_url": f"http://127.0.0.1:{peer.server_port}/v1"}} if peer else {}
+        if not named:
+            del route["model"]["default"]
         (home / "config.yaml").write_text(json.dumps({
             "gateway": {"multiplex_profiles": False}, "auxiliary": {"title_generation": {"enabled": False}},
             **route}), encoding="utf-8")
@@ -68,9 +70,12 @@ def _replay(tmp_path, *, pick=None):
                     return all(done.get(text) == "terminal" for text in texts)
                 await async_wait_until(settled, timeout=40, what=f"{texts} terminal")
 
+            if unnamed:
+                configure(first, named=False)
             sid = (await call("session.create", source="gui", request_id="chat", toolsets=[]))["session_id"]
             await send("before any provider")
-            configure(first)
+            if not unnamed:
+                configure(first)
             await send("connected", "and again")
             if pick:
                 now = await call("session.resume", session_id=sid)
@@ -95,3 +100,8 @@ def test_a_chat_started_with_no_provider_takes_the_connected_one_once_and_keeps_
 def test_a_model_picked_in_that_chat_holds_after_the_default_changes(tmp_path):
     asked, elsewhere = _replay(tmp_path, pick="picked")
     assert (asked[-1], elsewhere) == ("picked", [])
+
+
+def test_a_chat_served_by_an_endpoint_with_no_model_name_stays_there(tmp_path):
+    asked, elsewhere = _replay(tmp_path, unnamed=True)
+    assert (len(asked), elsewhere) == (4, [])

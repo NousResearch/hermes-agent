@@ -110,15 +110,10 @@ _EXCLUDED_DIRS = {
 # a deeper directory of the same name (such as a skill's models/) is user data.
 _EXCLUDED_ROOT_DIRS = LOCAL_RUNTIME_ROOT_DIRS | (PM_RUNTIME_ROOT_DIRS - {"cache"})
 
-# Browser Use CLI profile dir (browser.backend: browser-use): Chromium user-data with Login Data / Cookies;
-# the secret caches and Photon sidecar token. Root-scoped like models/ — a skill's own browser_profiles/ is
-# user data. Backup-only: do not fold into LOCAL_RUNTIME_ROOT_DIRS (clone-all identity contract).
-# /browser connect's Chromium profile is the same kind of live store: Chrome keeps its SQLite files
-# open, so copying one aborts the whole archive ("unable to open database file"). Root-scoped so
-# an unrelated skill's chrome-debug/ is still backed up.
-_EXCLUDED_BACKUP_ROOT_DIRS = frozenset({
-    "browser_profiles", "chrome-debug", "chrome-debug-v2", *SECRET_CACHE_FILES,
-})
+# Browser Use CLI and /browser connect keep live Chromium credentials and locked SQLite DBs.
+# Root-scoped like models/: a skill's same-named folder is user data. Backup-only: do not fold
+# into LOCAL_RUNTIME_ROOT_DIRS (clone-all identity contract).
+_EXCLUDED_BACKUP_ROOT_DIRS = frozenset({"browser_profiles", "chrome-debug", *SECRET_CACHE_FILES})
 
 # ``cache/`` at those same roots mixes regenerable state (model/plugin catalogs, stamps, browser
 # profiles with locked SQLite, tool-output spill) with durable artifacts nothing can rebuild: media

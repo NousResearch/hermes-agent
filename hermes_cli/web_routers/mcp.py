@@ -199,7 +199,7 @@ async def remove_mcp_server(name: str, profile: Optional[str] = None):
     return {"ok": True}
 
 
-@router.post("/api/mcp/servers/{name}/test")
+@router.post("/api/mcp/servers/{name:path}/test")
 async def test_mcp_server(name: str, profile: Optional[str] = None, refresh: bool = False):
     """Return cached tools from a live server when available, else connect, list tools, disconnect."""
     from hermes_cli.mcp_config import _get_mcp_servers, probe_or_live_mcp_server
@@ -222,7 +222,9 @@ async def test_mcp_server(name: str, profile: Optional[str] = None, refresh: boo
     except Exception as exc:
         from hermes_cli.mcp_config import redact_mcp_probe_text
 
-        return {"ok": False, "error": redact_mcp_probe_text(exc), "tools": []}
+        error = redact_mcp_probe_text(exc)
+        _log.warning("MCP server '%s': test connection failed: %s", name, error or type(exc).__name__)
+        return {"ok": False, "error": error, "tools": []}
     if not result["ok"]:
         return {"ok": False, "error": result.get("error", ""), "tools": []}
     payload: dict[str, Any] = {"ok": True, "tools": result["tools"]}

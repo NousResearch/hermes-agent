@@ -1087,7 +1087,6 @@ def probe_mcp_server_tools() -> dict[str, list[tuple]]:
         enabled = {k: v for k, v in (_config._load_mcp_config() or {}).items() if mcp_server_enabled(v)}
     if not enabled:
         return {}
-    _loop._ensure_mcp_loop()
     result: dict[str, list[tuple]] = {}
     probed_servers: list[_conn.MCPServerTask] = []
 
@@ -1105,11 +1104,10 @@ def probe_mcp_server_tools() -> dict[str, list[tuple]]:
         await asyncio.gather(*(s.shutdown() for s in probed_servers), return_exceptions=True)
 
     try:
-        _loop._run_on_mcp_loop(_probe_all, timeout=120)
+        with _loop.borrowed_mcp_loop():
+            _loop._run_on_mcp_loop(_probe_all, timeout=120)
     except Exception as exc:
         logger.debug("MCP probe failed: %s", exc)
-    finally:
-        _lifecycle._stop_mcp_loop_if_idle()
     return result
 
 

@@ -146,7 +146,7 @@ export const deOverrides = {
       reason: {
         finishSignIn: 'Schließen Sie die Anmeldung in Ihrem Browser ab.',
         reconnect: 'Verbinden Sie sich neu, damit diese App weiter funktioniert.',
-        serverError: 'Der Server hat die Verbindung abgelehnt.',
+        serverError: 'Hermes konnte keine Verbindung zu diesem Server herstellen.',
         serverNeedsAuth: 'Melden Sie sich an, damit dieser Server antworten kann.'
       }
     },

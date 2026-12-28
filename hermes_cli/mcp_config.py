@@ -444,9 +444,8 @@ def _probe_single_server(
         rejected.failure_class = "config_rejected"
         raise rejected
 
-    from tools.mcp.runtime import _ensure_mcp_loop, _run_on_mcp_loop
+    from tools.mcp.runtime import _run_on_mcp_loop, borrowed_mcp_loop
     from tools.mcp.manager import _connect_server
-    from tools.mcp.runtime import _stop_mcp_loop_if_idle
     from tools.mcp.models import _parse_boolish
 
     config = _resolve_mcp_server_config(config)
@@ -454,7 +453,6 @@ def _probe_single_server(
         connect_timeout = probe_connect_timeout(config)
     config["connect_timeout"] = connect_timeout
 
-    _ensure_mcp_loop()
     tools_found: list[tuple[str, str]] = []
 
     async def _probe():
@@ -521,14 +519,13 @@ def _probe_single_server(
             await server.shutdown()
 
     try:
-        _run_on_mcp_loop(_probe(), timeout=connect_timeout + PROBE_GRACE_SECONDS)
+        with borrowed_mcp_loop():
+            _run_on_mcp_loop(_probe, timeout=connect_timeout + PROBE_GRACE_SECONDS)
     except BaseException as exc:
         redacted = _redact_probe_exception(exc)
         with contextlib.suppress(Exception):
             redacted.failure_class = probe_failure_class(exc)
         raise redacted from None
-    finally:
-        _stop_mcp_loop_if_idle()
     return tools_found
 
 

@@ -209,9 +209,18 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
     # walk treats the whole compacted transcript as unpersisted and re-INSERTs it — the live set doubles on
     # every compaction (~58K → ~512K tokens in production).
     from agent.compaction.context_compressor import ContextCompressor, _fresh_compaction_message_copy
-    if any(ContextCompressor._has_merged_inflight_replay(message) or request_behind_summary(message) for message in compressed):
+    if any(ContextCompressor._has_merged_inflight_replay(message) for message in compressed):
         # The in-flight request was restated onto the summary carrier (#100818); an anchor would duplicate it.
         return "already_present"
+    # A request behind the new summary (#176268) is the live intent only while nothing newer was said: a newer
+    # user turn or tool-row steer the engine dropped is still restored below.
+    behind = [(_message_text(row).strip(), message_uid_or_none(row))
+              for row in map(request_behind_summary, compressed) if row]
+
+    def carried(text: str, uid: Optional[str] = None) -> bool:
+        # The same turn: equal message_uid when both rows carry one, since the same words said again later are a
+        # new turn; else equal text (a tool-row steer, or a row a third-party engine wrote afresh, has no uid).
+        return any(uid == row_uid if uid and row_uid else text.strip() == row_text for row_text, row_uid in behind)
     # One reversed scan over BOTH kinds: scanning steer then user would let an older
     # consumed steer outrank a newer real user request and replay it.
     # One reversed positional scan: the anchor is whichever intent-bearing row is LAST in the original
@@ -219,12 +228,20 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
     # #100053.
     for message in reversed(original_messages):
         if _is_real_user_message(message):
+            if carried(_message_text(message), message_uid_or_none(message)):
+                return "already_present"
             return _insert_real_user_anchor(compressed, _fresh_compaction_message_copy(message))
+        if behind and request_behind_summary(message):
+            return "already_present"  # the newest intent is an older summary's request; the new one carries it on
         if not isinstance(message, dict) or message.get("role") != "tool":
             continue
         steer_text = _extract_steer_text_from_message(message)
         if steer_text:
+            if carried(steer_text):
+                return "already_present"
             return _insert_real_user_anchor(compressed, {"role": "user", "content": steer_text})
+    if behind:
+        return "already_present"
     return _continuation_marker_outcome(original_messages, compressed)
 
 

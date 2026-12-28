@@ -1,0 +1,51 @@
+name: hermes-remote-windows-hands
+repo: https://github.com/ttc-alwyn/hermes-remote-windows-hands
+sha: c55e77ede0c86aed4e411c7f3fd0e7abd117ee56
+version: "0.3.0"
+title: Hermes Remote Windows Hands
+description: >-
+  One Hermes brain on the server, hands on your Windows machines over plain OpenSSH
+  (e.g. on a tailnet), with no agent, memory or model on the Windows side. Derived from
+  hermes-remote-hands (macOS) — same hands-over-SSH pattern and approval architecture,
+  rebuilt for Windows with a different transport and tool set. Three tools:
+  win_shell runs PowerShell commands (exit code, stdout, stderr); win_file reads, writes
+  and lists UTF-8 text files (5 MB write cap); win_process starts, checks and stops long
+  jobs as Windows Scheduled Tasks (prefixed hermes-). Machines are configured in the
+  plugin's own settings — the easy way with ip + username + key + port (no
+  ~/.ssh/config editing; the host key is auto-trusted on first connect and then strict
+  against changes), or with an ssh_host alias for connections you already manage; any
+  number of machines, addressed by the tools' machine parameter (name, IP, user@ip or
+  SSH alias; optional when one machine is configured). Disclosure — it runs commands,
+  reads and writes files and creates and starts Windows Scheduled Tasks on the machines
+  configured in its settings, using the system ssh client with the key FILE PATHS you
+  configure (it never reads, stores or copies key contents; keys stay on the server).
+  Host keys: directly configured machines are auto-trusted on first contact
+  (ssh StrictHostKeyChecking=accept-new) and then strict against key changes; alias
+  machines follow your SSH config. Every call goes through Hermes's approval gate with
+  its own win_* rule keys, and grants never cross machines; key material, credential
+  stores (AppData, .ssh, NTUSER.DAT, ...) and system folders always prompt; a
+  pre_tool_call hook sends other tools' calls that mention a machine to a single-use
+  human approval; unattended runs fail closed. No third-party network calls or
+  telemetry, and no background daemons — each tool call opens one ssh connection;
+  win_process jobs run as Scheduled Tasks logging to C:\ProgramData\hermes-logs.
+maintainer: ttc-alwyn
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/ttc-alwyn/hermes-remote-windows-hands/tree/c55e77ede0c86aed4e411c7f3fd0e7abd117ee56#readme
+readme: true
+platforms: [linux, windows]
+known_issues:
+  - "Uses private Hermes internals (tools.approval.request_tool_approval and check_all_command_guards) for its approval keys and command guards; it checks them before use and every call fails closed with a clear message if a release renames either. Re-run python3 tests/test_plugin.py from the plugin directory after updating Hermes."
+  - "The tools appear only after at least one machine is fully configured in the plugin settings (name, home, and either ip + username or ssh_host)."
+  - "Each machine must be awake and SSH-reachable — there is no wake-on-LAN, and win_process tasks pause while the machine sleeps."
+  - "On Windows, public keys for admin accounts go into C:\\ProgramData\\ssh\\administrators_authorized_keys (with ACLs limited to SYSTEM + Administrators) or OpenSSH silently ignores them."
+capabilities:
+  provides_tools:
+    - win_shell
+    - win_file
+    - win_process
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

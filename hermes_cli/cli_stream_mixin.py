@@ -514,11 +514,28 @@ class CLIStreamMixin:
         for ln in block.split("\n"):
             self._emit_stream_line(ln)
 
+    def _advance_stream_fence(self, line: str) -> tuple[bool, bool]:
+        """Move the fenced-code state past one streamed line.
+
+        Returns whether the line is a fence delimiter and whether it sits inside a block."""
+        from hermes_cli.cli_render import markdown_fence_step
+        fence = getattr(self, "_stream_fence", None)
+        is_delimiter, self._stream_fence = markdown_fence_step(line, fence)
+        return is_delimiter, fence is not None and not is_delimiter
+
+    def _strip_stream_line(self, line: str, is_delimiter: bool, in_fence: bool) -> str | None:
+        """Strip markdown from one streamed line, None for a fence line (dropped, as in a whole
+        message). Lines inside a fenced code block are emitted as they are."""
+        from cli import _strip_markdown_syntax
+        if is_delimiter:
+            return None
+        return line if in_fence else _strip_markdown_syntax(line)
+
     def _emit_stream_text(self, text: str) -> None:
         """Emit filtered text to the streaming display."""
         from agent.markdown_tables import is_table_divider, looks_like_table_row
         from cli import (
-            HermesCLI, _ACCENT, _RST, _STREAM_PARTIAL_PREVIEW_LEN, _cprint, _strip_markdown_syntax, datetime)
+            HermesCLI, _ACCENT, _RST, _STREAM_PARTIAL_PREVIEW_LEN, _cprint, datetime)
         if not text:
             return
         # Close a still-open reasoning box on the first content token so the answer streams
@@ -569,9 +586,13 @@ class CLIStreamMixin:
             # The preview mirrored this line; drop it before anything prints (printing above the
             # prompt repaints the spinner, so no separate invalidate).
             blanked = self._drop_stream_preview()
+            is_delimiter, in_fence = self._advance_stream_fence(line)
             # Table rows are held and re-padded as a block once it ends (already-printed rows
             # can't be re-aligned), so a table appears in one batch when the block closes.
-            if self._in_stream_table:
+            # Inside a fenced code block nothing is held: table-shaped code stays byte-exact.
+            if in_fence:
+                pass
+            elif self._in_stream_table:
                 if looks_like_table_row(line) or is_table_divider(line):
                     self._stream_table_buf.append(line)
                     continue
@@ -585,7 +606,9 @@ class CLIStreamMixin:
                 continue
             source = line
             if self.final_response_markdown == "strip":
-                line = _strip_markdown_syntax(line)
+                line = self._strip_stream_line(line, is_delimiter, in_fence)
+                if line is None:
+                    continue
             self._emit_stream_line(line, source_row=source)
 
         # Partial lines are emitted ONLY at real newlines, so a completed row is word-wrapped whole
@@ -628,7 +651,7 @@ class CLIStreamMixin:
     def _close_stream_box(self) -> None:
         """``_flush_stream``'s body; the caller holds the stream output lock (``seal_worker``'s owed flush)."""
         from agent.markdown_tables import is_table_divider, looks_like_table_row
-        from cli import _ACCENT, _RST, _cprint, _strip_markdown_syntax
+        from cli import _ACCENT, _RST, _cprint
         # Still inside a "reasoning block" at end-of-stream = false positive (the model
         # mentioned a tag in prose and never closed it): recover the buffer as regular text.
         if getattr(self, "_in_reasoning_block", False) and getattr(self, "_stream_prefilt", ""):
@@ -649,9 +672,13 @@ class CLIStreamMixin:
             self._flush_stream_table_buf()
         if self._stream_buf:
             source = self._stream_buf
-            line = _strip_markdown_syntax(source) if self.final_response_markdown == "strip" else source  # ty: ignore[missing-attribute]
-            self._emit_stream_line(line, source_row=source)
+            is_delimiter, in_fence = self._advance_stream_fence(source)
+            line = (self._strip_stream_line(source, is_delimiter, in_fence)
+                    if self.final_response_markdown == "strip" else source)  # ty: ignore[missing-attribute]
+            if line is not None:
+                self._emit_stream_line(line, source_row=source)
             self._stream_buf = ""
+        self._stream_fence = None
         if self._stream_box_opened and getattr(self, "_stream_box_live", False):
             if getattr(self, "_modern_layout", False):
                 from hermes_cli.cli_modern_layout import closing_separator
@@ -685,6 +712,7 @@ class CLIStreamMixin:
     @worker_output
     def _reset_stream_state(self) -> None:
         """Reset streaming state before each agent invocation."""
+        self._stream_fence = None
         self._stream_buf = ""
         self._stream_started = False
         self._stream_box_opened = False

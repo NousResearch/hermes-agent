@@ -1207,6 +1207,34 @@ test('reviewShipInfo is ready when only a spare gh account is stale', async () =
   assert.deepEqual(await reviewShipInfo(dir, 'gh', 'git'), { ghReady: true, pr: null })
 })
 
+test('reviewCommit refuses leftover conflict markers and commits once they are gone', async () => {
+  const dir = makeRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' })
+  const file = path.join(dir, 'tracked.txt')
+
+  git('config', 'user.email', 't@example.com')
+  git('config', 'user.name', 'Test')
+  git('switch', '-q', '-c', 'theirs')
+  fs.writeFileSync(file, 'theirs\n')
+  git('commit', '-qam', 'theirs')
+  git('switch', '-q', '-c', 'ours', 'HEAD~1')
+  fs.writeFileSync(file, 'ours\n')
+  git('commit', '-qam', 'ours')
+  assert.throws(() => git('merge', 'theirs'))
+
+  const head = git('rev-parse', 'HEAD')
+
+  await assert.rejects(() => reviewCommit(dir, 'merge', false, 'git'), /Unresolved merge conflict in tracked\.txt/)
+  await assert.rejects(() => reviewStage(dir, null, 'git'), /Unresolved merge conflict/)
+  assert.equal(git('rev-parse', 'HEAD'), head)
+  assert.match(git('status', '--porcelain'), /^UU tracked\.txt/m)
+
+  fs.writeFileSync(file, 'both\n')
+  await reviewCommit(dir, 'merge', false, 'git')
+  assert.equal(git('show', 'HEAD:tracked.txt'), 'both\n')
+  assert.equal(git('rev-list', '--parents', '-n', '1', 'HEAD').trim().split(' ').length, 3)
+})
+
 test('gitBin=null degrades reads and refuses mutations without spawning git or gh', async () => {
   const dir = makeRepo()
 

@@ -377,8 +377,38 @@ def file_diff_vs_head(cwd: str, file_path: str) -> str:
     return _all_add_diff(cwd, file_path) if status.strip().startswith("??") else ""
 
 
+_CONFLICT_START, _CONFLICT_END = (re.compile(rb"^" + mark * 7 + rb"(?: |\r?$)", re.MULTILINE) for mark in (b"<", b">"))
+
+
+def _has_conflict_markers(path: Path) -> bool:
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return False
+    return bool(_CONFLICT_START.search(data) and _CONFLICT_END.search(data))
+
+
+def _stage_all(cwd: str) -> None:
+    """``git add -A``, unless a conflicted file still holds its markers.
+
+    ``add -A`` marks every conflicted file as resolved, so a commit right after it would record the
+    ``<<<<<<<`` markers. A conflict the user already edited out still stages and commits.
+    """
+    conflicted = [path for tag, _, path in _walk_entries(_status_z(cwd, run=_git_write)[1]) if tag == "u"]
+    if conflicted:
+        root = Path(_git_line(cwd, ["rev-parse", "--show-toplevel"], run=_git_write))
+        unresolved = [path for path in conflicted if _has_conflict_markers(root / path)]
+        if unresolved:
+            raise RuntimeError(f"Unresolved merge conflict in {', '.join(unresolved)}. "
+                               "Remove the conflict markers, then try again.")
+    _git_ok(cwd, ["add", "-A"])
+
+
 def review_stage(cwd: str, file_path: str | None) -> dict:
-    _git_ok(cwd, ["add", "--", f":(literal){file_path}"] if file_path else ["add", "-A"])
+    if file_path:
+        _git_ok(cwd, ["add", "--", f":(literal){file_path}"])
+    else:
+        _stage_all(cwd)
     return {"ok": True}
 
 
@@ -445,7 +475,7 @@ def review_commit(cwd: str, message: str, push: bool) -> dict:
     """Commit the working tree; stage everything first when nothing is staged."""
     env = _review_commit_env(cwd)
     if not _has_staged(_status_z(cwd, run=_git_write)[1]):
-        _git_ok(cwd, ["add", "-A"])
+        _stage_all(cwd)
     proc = _run(
         ["git", *harden_git_argv(["commit", "-m", message])], cwd, _GIT_TIMEOUT, env
     )

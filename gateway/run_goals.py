@@ -851,6 +851,8 @@ class GatewayGoalsMixin:
         # no other turn completes the tick, and a /loop stop or replace drops the claim and with it the turn.
         claim = getattr(mgr.state, "queued_turn", "") or None
         quiet = bool(getattr(mgr.state, "quiet", False))
+        # The setter too: ``state`` is the scan's snapshot, and a /loop replaced since has its own prompt and route.
+        route = (mgr.state.route or {}) if mgr.state else route
         slash = wakeup.lstrip().startswith("/")
         # #85957: after the parent turn's event.complete the CLIENT owns the next turn on this stateless
         # surface. Persist the completion as a durable delivery row — never self-post it as a new role=user

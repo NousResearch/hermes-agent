@@ -7,6 +7,7 @@ a real bundle on disk; only the turn admission is a stand-in that records what w
 and ``/loop`` rows drive the real Discord adapter and session authority, with a stand-in turn body.
 """
 
+import asyncio
 import time
 from datetime import datetime
 from types import SimpleNamespace
@@ -194,6 +195,7 @@ async def _thread(monkeypatch):
     from hermes_cli.loops import LoopManager
 
     goals._DB_CACHE.clear()
+    await asyncio.to_thread(goals._get_session_db)  # a cold store may drop a loop set on the event loop
     runner, adapter, sent = fifo._owner(monkeypatch, "queue")
     monkeypatch.setenv("DISCORD_ALLOWED_USERS", "42,999")
     await initialize_session_authority(runner, profile_id="default", instance_id="owner")
@@ -217,10 +219,11 @@ async def _thread(monkeypatch):
                                and key not in adapter._active_sessions, what=f"the outcome of {text}")
         return runner.session_store.peek_session_id(key)
 
-    async def tick(sid):
+    async def tick(sid, scanned=None):
         turns.clear()
         sent.clear()
-        await runner._loop_wakeup_fire_one(sid, LoopManager(session_id=sid).state, time.time() + 120, set())
+        state = scanned or LoopManager(session_id=sid).state
+        await runner._loop_wakeup_fire_one(sid, state, time.time() + 120, set())
         await async_wait_until(lambda: turns or sent, what="the tick's outcome")
 
     return SimpleNamespace(say=say, tick=tick, turns=turns, sent=sent, loop=lambda sid: LoopManager(session_id=sid))
@@ -240,6 +243,31 @@ async def test_a_loop_tick_is_judged_by_who_set_the_loop(skills, monkeypatch, op
     else:
         await rig.say(setter, "/loop 1m /admin-skill do it")
     await rig.tick(sid)
+
+    assert any("BODY-OF-admin-skill" in text for text in rig.turns) is loads
+    assert any("/admin-skill is admin-only" in reply for reply in rig.sent) is not loads
+
+
+@pytest.mark.usefixtures("authority_cwd_in_tmp")
+@pytest.mark.parametrize(("before", "after", "loads"), [
+    ("42", MEMBER, False), (None, MEMBER, False), (MEMBER, "42", True), (MEMBER, None, True),
+], ids=["admin-to-member", "cli-to-member", "member-to-admin", "member-to-cli"])
+@pytest.mark.asyncio
+async def test_a_loop_replaced_during_the_scan_is_judged_by_its_new_setter(skills, monkeypatch, before, after, loads):
+    """The watcher reads every due loop, then fires them one by one: a loop may be replaced in between."""
+    rig = await _thread(monkeypatch)
+    sid = await rig.say("42", "hi")
+
+    async def set_loop(setter, prompt):
+        if setter is None:
+            rig.loop(sid).set(prompt, interval_seconds=60)
+        else:
+            await rig.say(setter, f"/loop 1m {prompt}")
+
+    await set_loop(before, "/open-skill do it")
+    scanned = rig.loop(sid).state
+    await set_loop(after, "/admin-skill do it")
+    await rig.tick(sid, scanned)
 
     assert any("BODY-OF-admin-skill" in text for text in rig.turns) is loads
     assert any("/admin-skill is admin-only" in reply for reply in rig.sent) is not loads

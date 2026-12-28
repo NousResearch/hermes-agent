@@ -127,7 +127,7 @@ async def test_idle_loop_tick_runs_as_a_fifo_turn_not_beside_it(monkeypatch):
     owner = runner.session_store.peek_session_id(key)
 
     class Loop:
-        state = SimpleNamespace(ticks_fired=1)
+        state = SimpleNamespace(ticks_fired=1, route={})
 
         def __init__(self, session_id=None):
             pass

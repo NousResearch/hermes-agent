@@ -79,7 +79,7 @@ async def test_loop_wakeup_from_secondary_route_fires_through_its_own_bot(monkey
     fired = []
 
     class _Mgr:
-        state = SimpleNamespace(ticks_fired=1)
+        state = SimpleNamespace(ticks_fired=1, route={})
 
         def __init__(self, session_id=None):
             pass
@@ -130,7 +130,7 @@ async def test_routed_loop_wakeup_answers_through_the_bot_that_received_the_chat
     from gateway.session_identity import restore_identity
 
     class _Mgr:
-        state = SimpleNamespace(ticks_fired=1)
+        state = SimpleNamespace(ticks_fired=1, route={})
 
         def __init__(self, session_id=None):
             pass

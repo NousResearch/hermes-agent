@@ -13,6 +13,7 @@ import {
   $currentReasoningEffort,
   $currentServiceTier,
   $defaultReasoningEffort,
+  getCurrentReasoningEffortSource,
   markComposerSelectionManual,
   setCurrentCwd,
   setCurrentFastMode,
@@ -26,11 +27,18 @@ import { knownVoiceMaxRecordingSeconds } from '@/store/voice-prefs'
 import { deferred } from '../../../test/deferred'
 
 import { useHermesConfig } from './use-hermes-config'
+import { desktopSessionCreateParams } from './use-session-actions/session-create-request'
 
 vi.mock('@/hermes', () => ({
   getHermesConfig: vi.fn(),
   setApiRequestProfile: vi.fn(),
   getHermesConfigDefaults: vi.fn().mockResolvedValue({})
+}))
+
+vi.mock('@/store/profile', async original => ({
+  ...(await original<Record<string, unknown>>()),
+  ensureGatewayAgent: vi.fn(async () => undefined),
+  ensureGatewayProfile: vi.fn(async () => undefined)
 }))
 
 const WORKSPACE_CWD_KEY = 'hermes.desktop.workspace-cwd'
@@ -235,5 +243,37 @@ describe('useHermesConfig refreshHermesConfig', () => {
     expect($currentReasoningEffort.get()).toBe('low')
     expect($currentFastMode.get()).toBe(false)
     expect($currentServiceTier.get()).toBe('normal')
+  })
+
+  it('seeds agent.reasoning_effort as default-sourced so session.create omits reasoning_effort', async () => {
+    mockConfig({ agent: { reasoning_effort: 'xhigh' } })
+    const { result } = renderHook(() => useHermesConfig({ activeSessionIdRef: { current: null } }))
+
+    await act(async () => {
+      await result.current.refreshHermesConfig()
+    })
+
+    expect($defaultReasoningEffort.get()).toBe('xhigh')
+    expect($currentReasoningEffort.get()).toBe('xhigh')
+    expect(getCurrentReasoningEffortSource()).toBe('default')
+
+    const createParams = await desktopSessionCreateParams('')
+    expect(createParams).not.toHaveProperty('reasoning_effort')
+  })
+
+  it('keeps an explicit manual effort pick across a non-forced refresh even when modelSource is default', async () => {
+    setCurrentModelSource('default')
+    setCurrentReasoningEffort('high')
+
+    mockConfig({ agent: { reasoning_effort: 'xhigh' } })
+    const { result } = renderHook(() => useHermesConfig({ activeSessionIdRef: { current: null } }))
+
+    await act(async () => {
+      await result.current.refreshHermesConfig()
+    })
+
+    expect($defaultReasoningEffort.get()).toBe('xhigh')
+    expect($currentReasoningEffort.get()).toBe('high')
+    expect(getCurrentReasoningEffortSource()).toBe('manual')
   })
 })

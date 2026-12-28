@@ -22,6 +22,7 @@ import {
   $connection,
   $currentModel,
   $currentProvider,
+  $currentReasoningEffort,
   clearComposerSelectionOwner,
   getComposerSelectionScope,
   markComposerSelectionManual,
@@ -29,6 +30,8 @@ import {
   setConnection,
   setCurrentModel,
   setCurrentProvider,
+  setCurrentReasoningEffort,
+  setCurrentReasoningEffortTransient,
   setNewChatWorkspaceTarget
 } from '@/store/session'
 import { deferred } from '@/test/deferred'
@@ -223,5 +226,54 @@ describe('startWorkspaceSession multiplexed primary owner activation', () => {
     })
     expect(crossParams).not.toHaveProperty('model')
     expect(crossParams).not.toHaveProperty('provider')
+  })
+
+  it('isolates default and localbot reasoning effort across multiplexed shared-primary switches before and after activation', async () => {
+    const defaultConn = makeSharedConn('local', 'default', 'local')
+    getConnectionFor.mockImplementation(async ({ connectionId, profile }: { connectionId?: string; profile?: string }) =>
+      makeSharedConn(connectionId || 'local', profile || 'default', 'local')
+    )
+    setPrimaryGatewayConnection(defaultConn, 'default')
+    setConnection(defaultConn)
+    setComposerSelectionOwner('local', 'default')
+
+    // Manual medium effort on default must not leak to localbot before or after activation.
+    setCurrentReasoningEffort('medium')
+    const localbotBeforeActivation = await desktopSessionCreateParams('/repos/localbot', {
+      connectionId: 'local',
+      profile: 'localbot'
+    })
+    expect(localbotBeforeActivation).not.toHaveProperty('reasoning_effort')
+
+    await ensureGatewayAgent('local', 'localbot')
+    expect(getComposerSelectionScope()).toBe('.registry.local.localbot')
+    expect($currentReasoningEffort.get()).toBe('')
+    const localbotAfterActivation = await desktopSessionCreateParams('/repos/localbot', {
+      connectionId: 'local',
+      profile: 'localbot'
+    })
+    expect(localbotAfterActivation).not.toHaveProperty('reasoning_effort')
+
+    // Manual xhigh effort on localbot ships for localbot, and does not override default's own effort.
+    setCurrentReasoningEffort('xhigh')
+    await expect(
+      desktopSessionCreateParams('/repos/localbot', { connectionId: 'local', profile: 'localbot' })
+    ).resolves.toMatchObject({ reasoning_effort: 'xhigh' })
+    await expect(
+      desktopSessionCreateParams('/repos/default', { connectionId: 'local', profile: 'default' })
+    ).resolves.toMatchObject({ reasoning_effort: 'medium' })
+
+    // Runtime-synced medium effort on default (without a manual pick on localbot) must not leak either.
+    await ensureGatewayAgent('local', 'localbot')
+    setCurrentReasoningEffort('')
+    await ensureGatewayAgent('local', 'default')
+    setCurrentReasoningEffort('')
+    setCurrentReasoningEffortTransient('medium')
+
+    const localbotAfterRuntimeSync = await desktopSessionCreateParams('/repos/localbot', {
+      connectionId: 'local',
+      profile: 'localbot'
+    })
+    expect(localbotAfterRuntimeSync).not.toHaveProperty('reasoning_effort')
   })
 })

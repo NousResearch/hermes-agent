@@ -31,10 +31,12 @@ import { zhPreviewWeb } from './zh_preview_web'
 import { zhProjects } from './zh_projects'
 import { zhPromptCache } from './zh_prompt_cache'
 import { zhReportExport } from './zh_report_export'
+import { zhReviewContext } from './zh_review_context'
 import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
 import { zhUpdateWait } from './zh_update_wait'
+import { zhVersionHistory } from './zh_version_history'
 
 export const zhOverrides = {
   githubPrLink: {
@@ -4027,6 +4029,7 @@ export const zhOverrides = {
       pinnedTo: title => `已固定到 ${title}`,
       pinnedToOtherChat: '已固定到另一个对话',
       readOnlyScope: '只读视图 — 暂存、还原和提交操作仅适用于“未提交”',
+      ...zhReviewContext,
       commit: '提交',
       commitAndPush: '提交并推送',
       commitPlaceholder: shortcut => `信息（${shortcut} 提交）`,
@@ -4725,7 +4728,8 @@ export const zhOverrides = {
       sentMessage: count => `已将 ${count} 条日志添加到输入框`
     },
     web: zhPreviewWeb,
-    reportExport: zhReportExport
+    reportExport: zhReportExport,
+    versionHistory: zhVersionHistory
   },
 
   interfaceMode: {

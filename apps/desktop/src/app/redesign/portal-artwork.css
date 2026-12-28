@@ -452,6 +452,30 @@
   background-color: transparent;
 }
 
+/* Below 1.5x scale Chromium scrolls a transcript as a layer of its own only when its contents are
+   opaque edge to edge; see-through, every scroll step of a live turn redrew the whole window. Where
+   nothing but the default theme's flat ground is behind it, the transcript paints that ground itself:
+   a plain colour, with the light grain `local` so it travels with the text. Reserved scrollbar gutters
+   are never covered, so they go too, and the column is centred on the stage instead of on what the
+   scrollbar leaves: it stands still when a chat starts or stops overflowing. Another theme may draw
+   behind the conversation (customCSS), so those stay see-through, as do a picture and Glass. */
+@media (max-resolution: 1.49dppx) and (forced-colors: none) {
+  :root[data-shell='portal']:not([data-custom-skin], [data-hermes-glass], [dir='rtl']):is(
+      .dark[data-artwork-dark='none'],
+      :not(.dark)[data-artwork-light='none']
+    )
+    [data-tree-group]
+    [data-chat-surface]:not([data-chat-landing='true'])
+    [data-slot='aui_thread-viewport']:not([data-hud-shell] *) {
+    scrollbar-gutter: auto;
+    background: var(--artwork-stage-noise) local var(--portal-surface-stage);
+
+    > [data-slot='aui_thread-content'] {
+      margin-inline-start: calc((100cqw - var(--portal-conversation-column)) / 2);
+    }
+  }
+}
+
 /* ── Window Glass ─────────────────────────────────────────────────────────────────────────────── */
 
 /* Settings › Appearance › Window Translucency: Glass puts the OS material (macOS vibrancy, the

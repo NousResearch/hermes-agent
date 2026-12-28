@@ -278,6 +278,7 @@ gateway:
         archived: "アーカイブ済み"
       completed: "✔ {head} 完了 — {title}{handoff}"
       review_requested: "👀 {head} レビュー待ち — {title}{handoff}"
+      missing_files: "⚠️ 添付できませんでした。タスクのワークスペースにファイルがありません: {files}"
       changes_default_reason: "レビュアーのフィードバックにより変更が必要です"
       reviewer_suffix: " — レビュアー @{reviewer}"
       implementer_suffix: " → 実装者 @{implementer}"

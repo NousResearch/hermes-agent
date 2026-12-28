@@ -315,6 +315,8 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     interrupted: bool = False
     voice_turn: bool = False
     voice_aside: VoiceAside | None = None
+    # With ``surface: voice-live``: the request was spoken in the HUD. Sent only where ``gateway.ready`` says ``hud_origin``.
+    hud_origin: bool = False
     # Desktop composer presentation, committed per admission (``display_v1``): a hidden widget
     # intent persists ``display_kind=hidden`` (never a user bubble); a large paste's preview is
     # titler input only, never model input.

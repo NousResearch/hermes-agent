@@ -24,6 +24,7 @@ class Agent(StatusOutputMixin):
     suppress_status_output = True
     log_prefix = ""
     provider = "nous"
+    api_key = "sk-test"
     model = "model"
     base_url = "https://example.invalid/v1"
     _fallback_chain = []

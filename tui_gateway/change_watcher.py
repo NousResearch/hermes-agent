@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from .change_notice_log import ChangeNoticeLog
 from .method_ctx import HandlerRegistry, bind_module
+from .transport import post_frame
 
 if TYPE_CHECKING:
     _served_profile_homes: set[Path]
@@ -265,7 +266,7 @@ def _write_skin_frame(peers: list, payload: dict) -> None:
         frame = _event_frame("skin.changed", "", payload)
         for peer in peers:
             with contextlib.suppress(Exception):
-                peer.write(frame)
+                post_frame(peer, frame)
 
 
 def _deliver_skin(home: Path, payload: dict, transports: tuple[dict[str, list], list], launch: Path) -> None:
@@ -496,7 +497,8 @@ def _db_content_sig(db_path: Path, cache: dict, read, *, fallback=lambda mtime: 
     read after a good answer keeps it and leaves the cached stamp stale so the next pass re-reads (answer ->
     fallback -> answer would broadcast twice); otherwise the answer is ``fallback(mtime)``."""
     identity = _db_identity(db_path)
-    mtime = _newest_mtime_ns((db_path, db_path.with_name(f"{db_path.name}-wal")))
+    real = Path(os.path.realpath(db_path)) if os.path.islink(db_path) else db_path  # SQLite keeps the WAL beside it
+    mtime = _newest_mtime_ns((db_path, real.with_name(f"{real.name}-wal")))
     cache_key = str(db_path)
     cached = cache.get(cache_key)
     if cached is not None and cached[0] == (identity, mtime):

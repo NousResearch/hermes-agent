@@ -36,10 +36,12 @@ import { ruPreviewWeb } from './ru_preview_web'
 import { ruProjects } from './ru_projects'
 import { ruPromptCache } from './ru_prompt_cache'
 import { ruReportExport } from './ru_report_export'
+import { ruReviewContext } from './ru_review_context'
 import { ruSharedMetrics } from './ru_shared_metrics'
 import { ruThemePicker } from './ru_theme_picker'
 import { ruUpdateChannel } from './ru_update_channel'
 import { ruUpdateWait } from './ru_update_wait'
+import { ruVersionHistory } from './ru_version_history'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
@@ -4366,6 +4368,7 @@ export const ruOverrides = {
       readOnlyScope: 'Только просмотр — добавление в индекс, отмена изменений и коммиты доступны в разделе «Незакоммиченные»',
       pinnedTo: title => `Закреплено за чатом «${title}»`,
       pinnedToOtherChat: 'Закреплено за другим чатом',
+      ...ruReviewContext,
       commit: 'Коммит',
       commitAndPush: 'Коммит и отправка',
       commitPlaceholder: shortcut => `Сообщение (${shortcut} — коммит)`,
@@ -5039,7 +5042,8 @@ export const ruOverrides = {
       sentMessage: count => `${count} ${RU_NOUN(count, 'запись журнала', 'записи журнала', 'записей журнала')} ${RU_NOUN(count, 'добавлена', 'добавлены', 'добавлено')} в композер`
     },
     web: ruPreviewWeb,
-    reportExport: ruReportExport
+    reportExport: ruReportExport,
+    versionHistory: ruVersionHistory
   },
   interfaceMode: {
     title: 'Режим интерфейса',

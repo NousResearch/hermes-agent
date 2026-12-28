@@ -1,7 +1,7 @@
 """Closed transcript row-kind classifier for ``agent/compaction/``.
 
 Delegates to the existing authoritative predicates in ``session_rules.turns`` and
-``agent.compaction.conversation_compression_scaffolding`` so compaction callers parse each row's
+``agent.compaction._scaffolding`` so compaction callers parse each row's
 semantic kind once into a closed ``RowKind`` enum instead of re-checking role/metadata/content
 combinations ad hoc.
 """
@@ -12,10 +12,7 @@ from enum import StrEnum
 from typing import Any
 
 from agent.agent_runtime_helpers import strip_think_blocks
-from agent.compaction.conversation_compression_scaffolding import (
-    _message_text,
-    is_user_role_scaffolding,
-)
+from agent.compaction._scaffolding import _message_text, is_user_role_scaffolding
 from session_rules import turns as _turns
 
 

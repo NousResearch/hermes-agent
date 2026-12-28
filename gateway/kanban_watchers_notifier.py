@@ -416,6 +416,12 @@ def _fmt_status(ev, n) -> tuple:
     return t("gateway.kanban.ping.status", head=n.head, status=status), None, None
 
 
+def _missing_files(ev: Any) -> str:
+    """One line naming declared files that were not found, or ``""``."""
+    missing = _payload(ev, "missing_artifacts")
+    return "\n" + t("gateway.kanban.ping.missing_files", files=", ".join(missing)[:300]) if missing else ""
+
+
 def _fmt_completed(ev, n) -> tuple:
     # Prefer the run summary from the event payload; fall back to task.result for legacy rows.
     wake_handoff = None
@@ -425,7 +431,8 @@ def _fmt_completed(ev, n) -> tuple:
     elif n.task and n.task.result:
         wake_handoff = _first_line(n.task.result, 160)
     handoff = f"\n{wake_handoff}" if wake_handoff is not None else ""
-    return t("gateway.kanban.ping.completed", head=n.head, title=n.title, handoff=handoff), wake_handoff, None
+    msg = t("gateway.kanban.ping.completed", head=n.head, title=n.title, handoff=handoff)
+    return msg + _missing_files(ev), wake_handoff, None
 
 
 def _fmt_review_requested(ev, n) -> tuple:
@@ -438,7 +445,8 @@ def _fmt_review_requested(ev, n) -> tuple:
         summary = str(summary)
         handoff = f"\n{summary[:200]}"
         wake_handoff = _first_line(summary, 200)
-    return t("gateway.kanban.ping.review_requested", head=n.head, title=n.title, handoff=handoff), wake_handoff, None
+    msg = t("gateway.kanban.ping.review_requested", head=n.head, title=n.title, handoff=handoff)
+    return msg + _missing_files(ev), wake_handoff, None
 
 
 def _fmt_changes_requested(ev, n) -> tuple:

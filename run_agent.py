@@ -91,6 +91,7 @@ def _gateway_origin_json(agent: "AIAgent") -> Optional[str]:
 
 from agent.iteration_budget import IterationBudget
 from hermes_cli.env_loader import load_hermes_dotenv
+import home_retirement
 from hermes_cli.mem_trim import note_agent_building
 from hermes_cli.timeouts import get_provider_default_stale_timeout, get_provider_request_timeout, get_provider_stale_timeout
 
@@ -119,8 +120,9 @@ from agent.turn_explainers import TurnExplainersMixin
 from agent.activity_tracking import ActivityTrackingMixin
 from agent.rate_limit_credits import RateLimitCreditsMixin
 from agent.session_persistence import SessionPersistenceMixin
-from agent.compaction.compression_facade import CompressionFacadeMixin
+from agent.compaction.turn.runtime_bridge import CompressionFacadeMixin
 from agent.turn_facade import TurnFacadeMixin
+from agent.turn_surface_tools import TurnSurfaceToolsMixin
 from agent.vision_message_prep import VisionMessagePrepMixin
 from agent.reasoning_params import ReasoningParamsMixin
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
@@ -188,7 +190,7 @@ def _notify_context_engine_session_end(agent: Any, messages: Optional[list]) -> 
     engine = getattr(agent, "context_compressor", None)
     if engine:
         _quietly(lambda: engine.on_session_end(agent.session_id or "", messages or []))
-        from agent.compaction.session_host import reset_engine_compaction_session
+        from agent.compaction.turn.runtime_bridge import reset_engine_compaction_session
         _quietly(lambda: reset_engine_compaction_session(engine))
 
 
@@ -220,8 +222,11 @@ class AIAgent(
     ClientLifecycleMixin, StreamDeliveryMixin, StatusOutputMixin, ApiRequestHooksMixin, ApiErrorSummaryMixin,
     InterruptControlMixin, TurnExplainersMixin, ActivityTrackingMixin, RateLimitCreditsMixin,
     SessionPersistenceMixin, CompressionFacadeMixin, TurnFacadeMixin, VisionMessagePrepMixin, ReasoningParamsMixin,
+    TurnSurfaceToolsMixin,
 ):
     """AI Agent with tool calling capabilities."""
+
+    _pre_agent_fallback: bool = False
 
     _TOOL_CALL_ARGUMENTS_CORRUPTION_MARKER = (
         "[hermes-agent: tool call arguments were corrupted in this session and "
@@ -287,6 +292,7 @@ class AIAgent(
         """Forwarder — see ``agent.agent_init.init_agent`` (same keyword parameters, minus ``tool_delay``)."""
         init_kwargs = {k: v for k, v in locals().items() if k not in ("self", "tool_delay")}
         note_agent_building()
+        home_retirement.agent_started(self)
         if session_db is None and persistence is not None and not persistence.read_only:
             # A writer's storage interface handle passed alone is the agent's store as well.
             init_kwargs["session_db"] = persistence
@@ -401,7 +407,7 @@ class AIAgent(
             from agent.turn_usage import discard_pending_compaction_verdict
             discard_pending_compaction_verdict(engine)
             # Host-owned too: the engine's CompactionSession latches and any stated-window clamp.
-            from agent.compaction.session_host import reset_engine_compaction_session
+            from agent.compaction.turn.runtime_bridge import reset_engine_compaction_session
             reset_engine_compaction_session(engine)
 
         should_start = bool(old_session_id or previous_messages is not None or carry_over_context or extra_context)
@@ -1011,6 +1017,7 @@ class AIAgent(
         from agent.compaction.prepared_compaction import release_for_agent
         _quietly(release_for_agent, self)
         _quietly(self._release_token_memo, getattr(self, "_session_messages", None))
+        home_retirement.agent_ended(self)
 
     def _release_token_memo(self, messages) -> None:
         # History and prompt pieces can be estimated before a turn is bound. The
@@ -1044,6 +1051,7 @@ class AIAgent(
         from agent.conversation_compression import close_context_engine_session_db
         _quietly(close_context_engine_session_db, self)
         _quietly(self._finalize_owned_session_row)
+        home_retirement.agent_ended(self)
 
     # -- close()/release_clients() phases -------------------------------------------------------------
 

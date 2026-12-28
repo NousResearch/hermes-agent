@@ -278,6 +278,7 @@ gateway:
         archived: "в архиве"
       completed: "✔ {head} выполнена — {title}{handoff}"
       review_requested: "👀 {head} передана на проверку — {title}{handoff}"
+      missing_files: "⚠️ Не прикреплено, такого файла нет в рабочей папке задачи: {files}"
       changes_default_reason: "по итогам проверки требуется доработка"
       reviewer_suffix: " — проверил(а) @{reviewer}"
       implementer_suffix: " → исполнитель @{implementer}"

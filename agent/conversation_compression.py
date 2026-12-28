@@ -41,15 +41,23 @@ from agent.turn_identity_projection import compress_keeping_turn, publish_select
 from agent.compaction.conversation_compression_deadline import (
     CompressionClock, _prior_timeout_failures, request_exceeds_model_window, resolve_context_compression_timeouts,
 )
-from agent.compaction.conversation_compression_attempt import (
-    _COMPRESSOR_ATTEMPT_STATE_FIELDS, _COMPRESSOR_COOLDOWN_STATE_FIELDS, _snapshot_compressor_attempt_state, _COMPRESSOR_ATTEMPT_LOCK, _COMPRESSOR_ATTEMPT_GENERATION, _compressor_attempt_serial_lock, _claim_compressor_attempt, _compressor_attempt_is_current, _mark_compressor_working_attempt, _raise_if_stale_attempt, _caller_attempt_is_current, _working_attempt_is_current, _install_compression_cancelled_check, _clear_compression_cancelled_check_if_owner, _restore_compressor_attempt_state,
+from agent.compaction.attempt import (
+    _COMPRESSOR_COOLDOWN_STATE_FIELDS, _snapshot_compressor_attempt_state, _COMPRESSOR_ATTEMPT_GENERATION,
+    _claim_compressor_attempt, _mark_compressor_working_attempt, _raise_if_stale_attempt, _caller_attempt_is_current,
+    _working_attempt_is_current, _install_compression_cancelled_check, _clear_compression_cancelled_check_if_owner,
+    _restore_compressor_attempt_state,
 )
-from agent.compaction.conversation_compression_feasibility import (
-    _direct_messages_for_pre_compress_memory, _emit_feasibility_notice, _lower_threshold_to_aux_context, _aux_inherits_main_route, _configured_compression_context_length, _configured_custom_providers, check_compression_model_feasibility, replay_compression_warning,
+from agent.compaction._feasibility import (
+    _direct_messages_for_pre_compress_memory, _lower_threshold_to_aux_context, check_compression_model_feasibility,
+    lazy_compression_feasibility_check, replay_compression_warning,
 )
-from agent.compaction.conversation_compression_anchors import (
-    conversation_history_after_compression, _is_real_user_message, _STEER_FALLBACK_OPEN, _STEER_FALLBACK_CLOSE, _steer_markers, _message_contains_busy_steer, _extract_steer_text_from_message, _compressed_has_busy_steer, _replace_message_content, _PRUNED_SKILL_RELOAD_NOTICE_HEADER, _pruned_skill_reload_notice, _merge_anchor_into_user_message, CompressedUserTurnOutcome, _insert_real_user_anchor, _ensure_compressed_has_user_turn, _messages_match_scoped_identity, _stamp_scoped_twins,
+from agent.compaction.transcript_anchors import (
+    conversation_history_after_compression, _is_real_user_message, _compressed_has_busy_steer, _replace_message_content,
+    _PRUNED_SKILL_RELOAD_NOTICE_HEADER, _pruned_skill_reload_notice, _merge_anchor_into_user_message,
+    _insert_real_user_anchor, _ensure_compressed_has_user_turn, _stamp_scoped_twins,
+    _ensure_compressed_keeps_last_assistant_reply,
 )
+from agent.compaction.context_accounting import set_usage_anchor
 from agent.compaction.conversation_compression_fence import CompressionCommitFence
 from agent.compaction.conversation_compression_lease import (
     _CompressionActivityHeartbeat,
@@ -58,11 +66,9 @@ from agent.compaction.conversation_compression_lease import (
     _release_compression_lock,
     _resolve_lock_api,
 )
-from agent.compaction.row_kinds import is_real_user_message as _row_is_real_user_message
-from agent.compaction.conversation_compression_scaffolding import (
-    _SYNTHETIC_USER_FLAGS, _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
-    _todo_snapshot_is_only_content, close_todo_snapshot, is_user_role_scaffolding,
-    strip_stale_todo_snapshot_from_merge_prefix,
+from agent.compaction._scaffolding import (
+    _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row, _todo_snapshot_is_only_content,
+    close_todo_snapshot, is_user_role_scaffolding, strip_stale_todo_snapshot_from_merge_prefix,
 )
 from agent.compaction.conversation_compression_telemetry import (
     _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
@@ -73,10 +79,10 @@ from agent.memory_delta import drop_superseded_notes
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
+from agent.turn_surface_tools import rebind_turn_tools, request_tools
 from agent.prompt_refresh import refresh_if_seeded
 from agent.system_prompt import RequestState
 from agent.session_activity import ActivityProvenance, compaction_persists_session_activity, normalize_activity_provenance
-from agent.compaction.usage_anchor import set_usage_anchor
 from process_identity import holder_namespace_token
 from agent.compaction.conversation_compression_watermark import held_history_predates_commit, held_watermark
 from agent.compaction.conversation_compression_store import (
@@ -210,17 +216,14 @@ def _refresh_agent_tool_definitions(agent, undo: Optional[dict] = None) -> bool:
 
 # Host-side timeout orchestration and context-engine helpers live in sibling modules; re-exported here.
 from agent.compaction.conversation_compression_timeout import (
-    STALL_INTERRUPTED_FAILURE_CLASS, _COMMIT_OVERRUN_WAIT_SLICE_SECONDS,
-    _CANCELLED_WORKER_TEARDOWN_GRACE_SECONDS, _COMPRESS_EXECUTOR_MAX_WORKERS, _join_cancelled_worker,
+    STALL_INTERRUPTED_FAILURE_CLASS, _COMPRESS_EXECUTOR_MAX_WORKERS, _join_cancelled_worker,
     _get_compress_timeout_executor, compression_attempt_stalled, _stall_source_fingerprint,
-    _record_stall_interrupted_backoff, resolve_compression_fallback_route, _stall_retry_routes,
-    _retry_compression_on_fallback_chain, _run_pinned_compression_retry, _await_worker_within_budget,
-    _await_in_flight_commit, _cancel_or_join_worker, _release_cancelled_worker,
-    run_compress_context_with_progress_timeout, _get_context_compression_timeout_state,
-    _set_context_compression_timeout_outcome, reset_context_compression_timeout_outcome,
+    _record_stall_interrupted_backoff, resolve_compression_fallback_route, _retry_compression_on_fallback_chain,
+    _run_pinned_compression_retry, _await_worker_within_budget, _await_in_flight_commit, _cancel_or_join_worker,
+    run_compress_context_with_progress_timeout, reset_context_compression_timeout_outcome,
     mark_context_compression_timed_out, context_compression_timed_out,
 )
-from agent.compaction.conversation_compression_context_engine import (
+from agent.compaction._engine_bindings import (
     context_engine_persistence, context_engine_session_db, close_context_engine_session_db,
     _notify_context_engine_compression_complete, _queue_context_engine_compression_notification,
     finalize_context_engine_compression_notification,
@@ -266,7 +269,6 @@ def _release_compression_admission(_future=None) -> None:
 
 
 from agent.compaction.conversation_compression_checkpoint import _checkpoint_blocked, _checkpoint_incapable
-from agent.compaction.conversation_compression_feasibility import lazy_compression_feasibility_check
 
 
 def _refresh_persisted_compression_guards(compressor: Any, *, include_cooldown: bool = True) -> None:
@@ -754,6 +756,7 @@ def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str, tool_und
     # object (identity matters to provider-side tool-block caching on some backends).
     try:
         _refresh_agent_tool_definitions(agent, tool_undo)
+        rebind_turn_tools(agent)
     except Exception:
         logger.warning(
             "compaction tool-definition refresh failed; keeping the session's existing tool snapshot", exc_info=True
@@ -936,7 +939,7 @@ def _finish_compaction_boundary(
     # Diagnostics only, not provider usage: schema-heavy rough estimates can stay
     # above threshold even after the next real request fits.
     _compressed_est = estimate_request_tokens_rough(
-        compressed, system_prompt=new_system_prompt or "", tools=agent.tools or None
+        compressed, system_prompt=new_system_prompt or "", tools=request_tools(agent, agent.tools) or None
     )
     compressor.last_compression_rough_tokens = _compressed_est
     compressor.last_prompt_tokens = -1
@@ -1585,8 +1588,6 @@ def compress_context(
         # next render drops it from the surface (#118900). It runs FIRST: the
         # todo fold rewrites the trailing user row, and both later passes place themselves around the tail, so the
         # reply has to be back in its chronological slot before they look.
-        from agent.compaction.conversation_compression_reply_anchor import _ensure_compressed_keeps_last_assistant_reply
-
         # `/compress here N` hands only the HEAD in as `messages` and carries the kept tail
         # separately: the head's last assistant is an OLD reply the user explicitly asked to
         # fold, not the just-delivered one (which lives in the verbatim tail), so the guard

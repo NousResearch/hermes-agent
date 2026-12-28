@@ -7,6 +7,8 @@ export const ruGatewayHost: GatewayHostTranslations = {
   webappHostTitle: 'Хост Hermes',
   webappHostDesc:
     'Webapp всегда работает на хосте Hermes, который её обслуживает. Сохранённые подключения ниже — список этого компьютера, общий с приложением Hermes Desktop; другие шлюзы доступны через этот хост.',
+  useTokenInstead: 'Использовать токен сессии',
+  signInInstead: 'Войти без токена',
   webappOauthPaste: {
     title: 'Завершить вход',
     description:

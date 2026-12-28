@@ -51,14 +51,12 @@ import { canonicalMemberName } from './canonical-group-activity'
 import {
   botOnConnection,
   connectionName,
-  groupCreationEngine,
-  groupSeatsPeers,
-  revalidateGroupCreation,
   seatableGroupBots,
   useGroupCapability
 } from './canonical-group-capabilities'
 import type { GroupCreationPlan } from './canonical-group-capabilities'
-import { createGroupAcrossConnections, peerSetupText, usePeerTargets } from './canonical-group-peers'
+import { canCreateGroup, revalidateGroupHost, useGroupHost } from './canonical-group-host'
+import { createGroupAcrossConnections, currentSetupKey, needsSignIn, peerSetupText } from './canonical-group-peers'
 import { refreshGatewayGroupRooms, registerCanonicalGroup } from './canonical-group-registry'
 import type { CanonicalGroupOrigin } from './canonical-group-registry'
 import { canonicalGroupCreateError, canonicalGroupCreateNotice, createCanonicalGroup } from './canonical-groups'
@@ -1495,34 +1493,34 @@ interface CreateGroupChatDialogProps {
 interface GroupPlanNoteProps {
   connectionId: null | string
   plan: GroupCreationPlan
+  /** The machine that runs it (or the window's own, while none can). */
   owner: string
-  selected: RosterRow[]
+  picked: boolean
 }
 
 /** Before creation: where the group chat will run, or exactly what is missing and on which
  *  computer. Every new group chat runs on a gateway; nothing falls back to this Desktop. */
-function GroupPlanNote({ connectionId, plan, owner, selected }: GroupPlanNoteProps) {
+function GroupPlanNote({ connectionId, plan, owner, picked }: GroupPlanNoteProps) {
   const b = useBots()
   const { engine, reason } = plan
   const where = plan.connection || owner
   const local = (plan.connectionId ?? connectionId) === 'local'
 
   // The dialog's status line already says the owner can't run group chats right now.
-  if (engine === 'gateway' || reason === 'owner_unavailable') {return null}
+  if ((engine === 'gateway' && !picked) || reason === 'owner_unavailable') {return null}
 
-  const text = engine === 'gateway-peer' ? b.crossGateway.gatewayPeer(owner, (connectionId ?? '') === 'local')
-    : engine === 'checking' ? b.crossGateway.checkingPeers
-      : engine === 'elsewhere' ? b.crossGateway.selectionElsewhere(connectionName(selected[0]))
-        : groupPlanProblem(reason, where, local, b)
+  const text = engine === 'gateway' ? b.crossGateway.runsOn(owner, local)
+    : engine === 'gateway-peer' ? `${b.crossGateway.runsOn(owner, local)} ${b.crossGateway.textOnlyPeers}`
+      : engine === 'checking' ? b.crossGateway.checkingPeers
+        : groupPlanProblem(plan, where, local, b)
 
   return <p className="text-xs text-(--ui-text-secondary)" data-group-engine={engine} role="note">{text}</p>
 }
 
-function groupPlanProblem(reason: string | undefined, where: string, local: boolean, b: ReturnType<typeof useBots>): string {
+function groupPlanProblem({ reason = '', outdated }: GroupCreationPlan, where: string, local: boolean, b: ReturnType<typeof useBots>): string {
   const place = local ? b.bot.thisDevice : where
 
   const words: Record<string, string> = {
-    unreachable: b.crossGateway.peerCheckFailed(where, local),
     owner_update_required: b.crossGateway.ownerUpdateRequired(place),
     peer_owner_unavailable: b.crossGateway.ownerCannotSeatPeers(place),
     route_unavailable: b.crossGateway.peerRouteMissing,
@@ -1530,7 +1528,13 @@ function groupPlanProblem(reason: string | undefined, where: string, local: bool
     peer_gateway_changed: b.crossGateway.peerGatewayChanged(place)
   }
 
-  return words[reason ?? ''] ?? peerSetupText(reason ?? '', place, b.canonical)
+  if (words[reason]) {return words[reason]}
+
+  if (needsSignIn(reason)) {return b.crossGateway.peerSignInNeeded(place)}
+
+  // Setup advice is for an older Hermes, or for what a current one still needs; else it cannot be reached.
+  return reason !== 'unreachable' && (outdated || currentSetupKey(reason)) ? peerSetupText(reason, place, b.canonical, outdated)
+    : b.crossGateway.peerCheckFailed(where, local)
 }
 
 /** The roster rows the picker does not offer (never an outage placeholder), matching `query`. */
@@ -1659,10 +1663,10 @@ function groupMachineFilter(selectableRoster: readonly RosterRow[], connectionId
 }
 
 /** Discord-style group chat creation: pick 2+ routable bots via checkboxes
- *  (with search), name the group, create. Every group chat is created on and run
- *  by this connection's gateway, which keeps it running with Desktop closed; bots
- *  on other computers are seated through their own gateways. When that is not
- *  possible the dialog says what is missing on which computer and offers Retry. */
+ *  (with search), name the group, create. A gateway runs every group chat, so it
+ *  keeps running with Desktop closed; the dialog picks the machine that reaches
+ *  every picked bot's (canonical-group-host.ts) and says which one it is. When none
+ *  does it says which computer cannot be reached and offers Retry. */
 export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }: CreateGroupChatDialogProps) {
   const { t } = useI18n()
   const b = useBots()
@@ -1706,12 +1710,12 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
   const selectableRoster = seatableGroupBots(roster, { connectionId, mode, seatable })
 
   const selected = selectableRoster.filter(bot => checked[botRosterKey(bot)])
-  const targets = usePeerTargets(selectableRoster, connectionId, open && groupSeatsPeers(capability?.snapshot), peerCheck)
-  const plan = groupCreationEngine(mode, selected, connectionId, capability?.snapshot, targets)
+  const plan = useGroupHost(selected, capability, mode, observedRoute, peerCheck)
   const engine = plan.engine
+  const hostId = plan.host?.connectionId ?? connectionId
 
-  const owner = selectableRoster.find(bot => botOnConnection(bot, connectionId))?.connectionLabel ||
-    (connectionId === 'local' ? b.bot.thisDevice : connectionId || b.bot.thisDevice)
+  const owner = connectionName(roster.find(bot => (bot.connectionId ?? connectionId) === hostId && bot.connectionLabel)) ||
+    (hostId === 'local' ? b.bot.thisDevice : hostId || b.bot.thisDevice)
 
   const { machines, machineName, scope, inScope } = groupMachineFilter(selectableRoster, connectionId, machine, b.bot.thisDevice)
   const candidates = selectableRoster.filter(inScope)
@@ -1723,8 +1727,7 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
     ? selected.map(bot => displayName(bot, botRosterMeta(bot, allMeta))).join(', ')
     : b.group.nameLabel
 
-  const canCreate = selected.length >= 2 && Boolean(name.trim() || selected.length) &&
-    ['gateway', 'gateway-peer'].includes(engine)
+  const canCreate = selected.length >= 2 && canCreateGroup(plan)
 
   const select = (bot: RosterRow, value: boolean) => {
     newDraft()
@@ -1752,30 +1755,30 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
       throw new Error(b.canonical.driverUnavailable)
     }
 
-    const { plan: fresh, targets: freshTargets, sourceCurrent } = await revalidateGroupCreation(
-      route, capability, source, selected, engine, b.canonical.driverUnavailable).catch(error => {
+    const { engine: fresh, host: home, selection, targets, sourceCurrent } = await revalidateGroupHost(
+      route, capability, source, selected, plan, b.canonical.driverUnavailable).catch(error => {
         setPeerCheck(value => value + 1)
         throw error
       })
 
     if (!sourceCurrent()) {throw new Error(b.canonical.driverUnavailable)}
 
-    const members = durableGroupChatMembers(selected)
+    const members = durableGroupChatMembers(selection)
 
     // Keyed on the name as entered, blank included: the Bots' names that fill a blank one change
     // with the roster, so the sent name is chosen once, inside the frozen request.
     const fallback = placeholder.slice(0, 64)
 
-    const created = fresh.engine === 'gateway-peer'
-      ? await createGroupAcrossConnections(route, entered, members, freshTargets, intent.current, typed => typed || fallback)
-      : { ...await createCanonicalGroup(route, entered, members, intent.current,
+    const created = fresh === 'gateway-peer'
+      ? await createGroupAcrossConnections(home, entered, members, targets, intent.current, typed => typed || fallback)
+      : { ...await createCanonicalGroup(home, entered, members, intent.current,
         typed => uniqueGroupChatName(typed || fallback, new Set(liveGroupChatNames()))), unjoined: [] }
 
     // Creation already succeeded; leave it on its owner without adopting a stale result.
     if (!sourceCurrent()) {return}
     intent.current = {}
 
-    const key = registerCanonicalGroup(route, created.room, { created: true })
+    const key = registerCanonicalGroup(home, created.room, { created: true })
     refreshGatewayGroupRooms()
     onClose()
     onCreated?.(key, 'key')
@@ -1815,8 +1818,8 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
           <DialogTitle>{b.group.newTitle}</DialogTitle>
           <DialogDescription>{b.crossGateway.pickBots(GROUP_CHAT_MAX_MEMBERS)} {b.crossGateway.gatewayMembership}</DialogDescription>
         </DialogHeader>
-        {mode === 'unavailable' && <p role="status">{b.canonical.driverUnavailable}</p>}
-        <GroupPlanNote connectionId={connectionId} owner={owner} plan={plan} selected={selected} />
+        {plan.reason === 'owner_unavailable' && <p role="status">{b.canonical.driverUnavailable}</p>}
+        <GroupPlanNote connectionId={hostId} owner={owner} picked={selected.length > 1} plan={plan} />
         {engine === 'unavailable' &&
           <Button onClick={() => setPeerCheck(value => value + 1)} size="sm" variant="ghost">{t.common.retry}</Button>}
         <div className="flex items-center gap-2">

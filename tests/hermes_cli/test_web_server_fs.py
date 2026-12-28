@@ -1306,6 +1306,44 @@ def test_a_staged_text_preview_reads_back_under_a_locked_files_root(client, monk
     assert workspace.asked == []
 
 
+def test_a_locked_files_root_downloads_only_previewed_chat_images_and_keeps_its_write_rules(
+    client, monkeypatch, tmp_path,
+):
+    """Under a locked files root the Webapp saves the chat images it already previews. No other cached
+    media becomes downloadable, by link or by ticket, and saving to a sent copy stays refused."""
+    from gateway.session_ingress_media import native_inputs_root
+    from hermes_cli.home_layout import HomeLayout
+    from hermes_constants import get_hermes_home
+
+    home, managed = get_hermes_home(), tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(managed))
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
+    monkeypatch.setattr(web_server, "_FS_DATA_URL_MAX_BYTES", 32)
+    cache = HomeLayout.for_home(home).image_cache_dir
+    image, clip, big = cache / "photo.png", cache / "clip.mp4", cache / "big.png"
+    sent = native_inputs_root() / ("a" * 64) / "notes.txt"
+    attached = home / "attachments" / "photo.png"
+    for path, data in ((image, b"image"), (clip, b"clip"), (big, b"x" * 33), (sent, b"sent"), (attached, b"copy")):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def download(path):
+        query = {"path": str(path)}
+        minted = client.post("/api/files/ticket", json={"route": "download", **query})
+        return client.get("/api/fs/download", params=query).status_code, minted.status_code
+
+    assert client.get("/api/fs/read-data-url", params={"path": str(image)}).status_code == 200
+    assert download(image) == (200, 200)
+    for path in (clip, big, sent, attached):
+        assert download(path) == (403, 403), path
+
+    for path in (sent, attached):
+        before = path.read_bytes()
+        saved = client.post("/api/fs/write-text", json={"path": str(path), "content": "changed"})
+        assert (saved.status_code, path.read_bytes()) == (403, before), path
+
+
 @pytest.mark.platforms("posix")
 def test_a_link_staged_in_the_uploads_folder_is_not_read_from_the_host(client, monkeypatch, tmp_path):
     """A staged name that links to another host file resolves outside the uploads folder, so an

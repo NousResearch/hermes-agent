@@ -854,6 +854,22 @@ class TestBrowserExec:
         assert result["exit_code"] == 3
         assert "boom" in result["stderr"]
 
+    def test_cloudflare_block_page_is_flagged_in_the_result(self, tmp_path, monkeypatch):
+        """A block page reads like any page; the result must say it is one so the model stops retrying."""
+        cli = _fake_cli(tmp_path, "cat > /dev/null\n"
+                        "echo \"{'title': 'Attention Required! | Cloudflare'}\"\n"
+                        "echo 'Sorry, you have been blocked'\n")
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        result = json.loads(bu_cli.browser_exec("print(page_info())"))
+        assert result["success"] is True
+        assert result["bot_block"]["vendor"] == "cloudflare"
+        assert "browser.use_real_profile" in result["bot_block"]["advice"]
+
+    def test_ordinary_page_carries_no_bot_block(self, tmp_path, monkeypatch):
+        cli = _fake_cli(tmp_path, "cat > /dev/null\necho 'Example Domain'\n")
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        assert "bot_block" not in json.loads(bu_cli.browser_exec("print(1)"))
+
 
 
 

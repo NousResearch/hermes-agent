@@ -35,6 +35,7 @@ from tools import browser_harness_lease as harness_lease
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_endpoint, harness_owner, harness_pid_file,
     namespace_harness_dirs, sidecar_daemon_name)
+from browser.bot_block import bot_block_note
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
 from browser.session import REAL_PROFILE_SUFFIX, keeps_sign_ins, register_real_profile_session
@@ -1219,6 +1220,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if session:
         result["session"] = session
     result.update(_take_real_profile_note(route_key))
+    result.update(bot_block_note(proc.stdout))
     stderr = redact_sensitive_text((proc.stderr or "").strip(), force=True)
     if len(stderr) > _STDERR_CAP_CHARS:
         stderr = stderr[:_STDERR_CAP_CHARS] + "\n… (stderr truncated)"

@@ -171,6 +171,15 @@ browser:
 then shares that one profile directory. Leave it empty for isolated, throwaway
 browsing.
 
+### Bot-protection block pages
+
+Sites behind Cloudflare, DataDome, PerimeterX, Imperva or Akamai often refuse a fresh headless Chromium
+("Sorry, you have been blocked", "Just a moment...", "Press & Hold"). When a `browser_exec` call prints such a
+page, its result carries a `bot_block` field with the vendor and advice, so the agent stops retrying the same
+browser and asks for one the site trusts: your own browser (`browser.use_real_profile`, or `browser.cdp_url` /
+`/browser connect` to a Chrome with remote debugging on) or a cloud browser with stealth. Detection looks only
+at short output with a vendor's block-page wording, so an article that merely quotes one is not flagged.
+
 ### Headed mode (visible browser window)
 
 ```yaml

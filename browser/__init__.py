@@ -6,6 +6,7 @@
 - ``session_cloud``: ``browser.*`` config knobs and cloud browser provider resolution.
 - ``session_sandbox``: the bot's Chromium inside the terminal backend's sandbox.
 - ``session_real_profile``: a snapshot of the user's Chromium profile and the real browser launched on it.
+- ``bot_block``: names the bot-protection block page a ``browser_exec`` call printed, so its result can say so.
 - ``launcher``: launch, track and stop local Chromium processes.
 - ``launcher_holders``: cross-process holders of a shared-profile Chromium.
 - ``lightpanda``: the Lightpanda local engine.

@@ -27,6 +27,7 @@ from typing import Any, Callable, Iterable, Optional
 # Retain the old private import used by the gateway context-isolation test.
 from agent.turn_facade import _FORK_ORIGIN as _TURN_ORIGIN
 from agent.turn_facade import bind_detached_fork_origin
+from gateway.session_acp_launch import keep_launch
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +143,8 @@ class _ForkJob:
     # ``on_tool(name, args)``: the plugin's live-progress callback, fork thread, allowed calls only.
     on_tool: Optional[Callable[[str, Any], None]] = None
     handle: PluginForkHandle = field(init=False)
+    # What the worker thread runs; ``start_session_fork`` binds the turn's launch credentials to it.
+    work: Callable[[_ForkJob], None] = field(default_factory=lambda: _run_job, init=False)
     # Guarded by ``_lock``: the idle-queue slot while deferred; ``launched`` once ``_launch``
     # admitted the job, after which only its worker settles the handle.
     queue_key: Optional[str] = field(default=None, init=False)
@@ -235,6 +238,7 @@ def start_session_fork(
                    _bounded_int(input_budget, 1), task_cfg, _clamped_timeout(timeout), run, own_tools,
                    on_tool if callable(on_tool) else None)
     job.handle = PluginForkHandle(plugin_id, lambda: _cancel_job(job))
+    job.work = capture.context.copy().run(keep_launch, _run_job)  # now: a deferred fork launches after the turn
     parent = capture.parent_ref()
     if parent is not None and capture.context.copy().run(_should_defer, parent, task_cfg):
         _defer(job, parent)
@@ -348,7 +352,7 @@ def _launch(job: _ForkJob) -> None:
     try:
         # Built inside the captured turn context, so the worker binds that profile + secret scope.
         worker = job.capture.context.copy().run(
-            spawn_context_thread, _run_job, name=f"plugin-fork:{job.plugin_id}", args=(job,))
+            spawn_context_thread, job.work, name=f"plugin-fork:{job.plugin_id}", args=(job,))
         worker.start()
     except Exception:
         # No worker will settle this admitted job: unregister it, publish its request exit (so the

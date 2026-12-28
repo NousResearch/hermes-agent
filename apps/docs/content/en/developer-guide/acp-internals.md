@@ -52,7 +52,9 @@ Unregistered clients cannot use the handoff to supply arbitrary variables.
 The owner binds the values in memory to the ACP session and makes them available
 to local terminal subprocesses of turns submitted by that viewer; a sandboxed or remote
 terminal backend, a session another client created and a session run by a managed worker
-get none. The durable
+get none. A background delegate or plugin session fork that such a turn starts keeps
+them until it ends, also after the turn; the turn that delivers its result has none.
+The durable
 turn records only a binding identifier. A queued turn whose credentials were
 lost in a gateway restart fails rather than using another identity, and a session
 refuses turns that arrive with different values: start a new session for those.

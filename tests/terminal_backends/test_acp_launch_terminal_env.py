@@ -1,5 +1,6 @@
 """Where one ACP turn's launch credentials reach: its own terminal children, and nothing after or beside it."""
 from contextvars import copy_context
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -44,6 +45,37 @@ def test_background_commands_get_the_turns_values_and_no_other_turn_does(session
         copy_context().run(_another_route_gets_nothing)
     assert _buzz(ProcessRegistry._spawn_env({})) == {}
     assert left_running.run(active_launch_env) is None  # a worker the turn left behind
+
+
+def test_a_background_delegate_keeps_the_turns_values_until_it_ends(session):
+    from agent.subagents import background
+    from terminal_backends.process_registry import process_registry
+    from tests.waiting import wait_until
+    turn_over, seen = threading.Event(), []
+
+    def delegate():
+        seen.append(_buzz(ProcessRegistry._spawn_env({})))
+        assert turn_over.wait(10)
+        seen.append(_buzz(ProcessRegistry._spawn_env({})))
+        seen.append(copy_context())
+        copy_context().run(_another_route_gets_nothing)
+        return {'status': 'completed', 'summary': 'done'}
+
+    background._reset_for_tests()
+    try:
+        with _bound(session):
+            handle = background.dispatch_async_delegation(
+                goal='g', context=None, toolsets=None, role='leaf', model='m', session_key='route', runner=delegate)
+            assert handle['status'] == 'dispatched'
+        assert _buzz(ProcessRegistry._spawn_env({})) == {}
+        turn_over.set()
+        wait_until(lambda: not process_registry.completion_queue.empty(), timeout=10)
+        assert process_registry.completion_queue.get_nowait()['status'] == 'completed'
+        assert seen[:2] == [LAUNCH['env'], LAUNCH['env']]
+        assert seen[2].run(active_launch_env) is None  # what the delegate left behind
+    finally:
+        turn_over.set()
+        background._reset_for_tests()
 
 
 @pytest.mark.platforms('posix')

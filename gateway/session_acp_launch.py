@@ -62,6 +62,12 @@ def turn_scope(authority, ref, payload):
         if binding is None or binding[0] != expected:
             raise AuthorityRefusal("launch_credentials_unavailable")
         bound = _TerminalTurn(live.route, binding[1])
+    with _scope(bound):
+        yield
+
+
+@contextmanager
+def _scope(bound: _TerminalTurn | None):
     token = _turn.set(bound)
     try:
         yield
@@ -75,6 +81,19 @@ def active_launch_env() -> LaunchEnvironment | None:
     """The current route's credentials, never the daemon's own `os.environ`."""
     bound = _turn.get()
     return bound.launch if bound is not None and bound.route == bound_session_key() else None
+
+
+def keep_launch(work):
+    """*work*, holding this turn's credentials for itself: background work a turn starts runs on after the turn,
+    whose own scope ends for every copied context. They are gone when *work* returns."""
+    if (launch := active_launch_env()) is None:
+        return work
+    route = bound_session_key()
+
+    def run(*args):
+        with _scope(_TerminalTurn(route, launch)):
+            return work(*args)
+    return run
 
 
 def apply_terminal_env(env: dict) -> None:

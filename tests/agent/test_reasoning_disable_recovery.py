@@ -8,6 +8,8 @@ replaying the identical request until ``max_retries``.
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from agent.error_classifier import FailoverReason, classify_api_error
 from agent.turn_retry_state import TurnRetryState
 
@@ -277,6 +279,36 @@ def test_qwen4_tuple_listing_retries_at_the_nearest_listed_level():
     _recover(agent, _QWEN4_TUPLE_400)
     assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "low"}
     assert any("using low (it accepts xhigh, high, low, none)" in n for n in agent.notices)
+
+
+@pytest.mark.parametrize("asked,sent,message", [
+    ("max", "xhigh", "Unsupported value: 'reasoning_effort' does not support 'max' with this model. "
+                     "Supported values are: 'low', 'medium', 'high', and 'xhigh'."),
+    ("xhigh", "high", "\\\\'reasoning_effort\\\\' must be one of: \\\\'low\\\\', \\\\'medium\\\\', \\\\'high\\\\'"),
+    ("xhigh", "high", "`reasoning_effort` must be one of `low`, `medium`, or `high`"),
+    ("medium", "low", "Invalid value for reasoning_effort: medium. Supported values: [low, high]. Got 'medium'"),
+    ("max", "high", "body.reasoning_effort: Input should be 'low', 'medium' or 'high'"),
+])
+def test_vendor_wordings_of_the_accepted_list_pick_the_nearest_lower_level(asked, sent, message):
+    from agent.reasoning_effort import clamp_effort, rejection_listed_efforts
+    assert clamp_effort(asked, rejection_listed_efforts(message)) == sent
+
+
+@pytest.mark.parametrize("message", [
+    "body.reasoning_effort: Input should be 'low', 'medium' or 'high'",
+    "[{'type': 'literal_error', 'loc': ('body', 'reasoning_effort'), 'msg': \"Input should be 'low', 'medium' or 'high'\"}]"])
+def test_pydantic_rejection_without_a_param_field_retries_at_the_nearest_level(message):
+    agent = _WireAgent({"enabled": True, "effort": "max"})
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "max"}  # the request that 400ed
+    _recover(agent, message)
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "high"}
+
+
+def test_refused_or_unrelated_lists_are_not_accepted_levels():
+    from agent.reasoning_effort import rejection_listed_efforts
+    assert rejection_listed_efforts("reasoning_effort: not supported values: 'max', 'xhigh'") == ()
+    assert rejection_listed_efforts("unsupported values: 'max', 'xhigh'") == ()
+    assert rejection_listed_efforts("'tool_choice' must be one of none-such, auto. Got 'high'") == ()
 
 
 def test_refused_floor_retry_on_a_learned_route_is_not_dropped():

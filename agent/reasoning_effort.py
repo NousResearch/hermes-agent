@@ -450,27 +450,32 @@ def route_effort(
                         route_effort_overrides(provider, model, base_url))
 
 
-# The accepted-level list llama-server's chat-template check names ('reasoning_effort "medium" is
-# not supported by the chat template, supported levels: low, high, xhigh', #164122): the levels the
-# template renders distinctly. Closed-set enum wordings ("must be one of") keep the route default.
-_REJECTION_LEVEL_LIST_RE = re.compile(r"\bsupported levels?\s*:\s*([\w ,-]+)")  # never "unsupported levels:"
+# Prose that introduces the accepted levels, then the list itself: bare, quoted, backticked or bracketed
+# words joined by commas, "and" or "or". The list ends where that pattern does, so a level named later in
+# the message ("... Got 'max'") is never read. Seen as: llama-server "supported levels: low, high" (#164122),
+# OpenAI "Supported values are: 'low', and 'xhigh'", DashScope "must be one of: 'low', 'high'", vLLM Qwen4
+# "expected one of ('high', 'low', 'off')" (#170660), pydantic "Input should be 'low' or 'high'". The enum
+# phrases count only before a quote or a bracket: bare "must be one of off, low" keeps the route default.
+_LISTED_WORD = r"""[\\'"`]*[\w-]+[\\'"`]*"""
+_REJECTION_LEVEL_LIST_RE = re.compile(
+    r"(?<!not )\b(?:(?:supported|accepted|allowed|valid) (?:values?|levels?|efforts?|options?)(?: are)?"  # never "unsupported"
+    r"|(?:must be one of|expected one of|input should be)(?=\s*:?\s*[(\[{\\'\"`]))\s*:?\s*[(\[{]?\s*"
+    rf"({_LISTED_WORD}(?:(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+){_LISTED_WORD})*)")
 # vLLM's structured form: the error body carries ``"supported": ["none", "low", ...]`` (#165192). Only a
 # quoted key (escaped when the body is nested in a message string): prose such as "values not
 # supported: ['max']" names the REFUSED levels.
 _REJECTION_SUPPORTED_FIELD_RE = re.compile(r"""\\?['"]supported\\?['"]\s*:\s*\[([^\]]*)\]""")
-# vLLM's Qwen4 reasoning parser lists the accepted levels as a Python tuple, spelling the disable "off"
-# ("unsupported reasoning_effort value: 'medium', expected one of ('xhigh', 'high', 'low', 'off')", #170660).
-_REJECTION_EXPECTED_TUPLE_RE = re.compile(r"expected one of\s*\(([^)]*)\)")
 
 
 def rejection_listed_efforts(error_msg: str) -> tuple[str, ...]:
     """Ladder levels a reasoning-level rejection lists as accepted (message order); empty if none."""
     text = (error_msg or "").lower()
-    match = (_REJECTION_LEVEL_LIST_RE.search(text) or _REJECTION_SUPPORTED_FIELD_RE.search(text)
-             or _REJECTION_EXPECTED_TUPLE_RE.search(text))
-    words = re.findall(r"[\w-]+", match.group(1)) if match else ()  # whole tokens: no "low" from "low-latency"
-    words = ("none" if w == "off" else w for w in words)  # Qwen4's template spells the disable "off"
-    return tuple(dict.fromkeys(w for w in words if w in EFFORT_LADDER))
+    for match in (*_REJECTION_LEVEL_LIST_RE.finditer(text), *_REJECTION_SUPPORTED_FIELD_RE.finditer(text)):
+        words = re.findall(r"[\w-]+", match.group(1))  # whole tokens: no "low" from "low-latency"
+        words = ["none" if w == "off" else w for w in words]  # Qwen4's template spells the disable "off"
+        if levels := tuple(dict.fromkeys(w for w in words if w in EFFORT_LADDER)):
+            return levels
+    return ()
 
 
 def clamp_config_to_levels(cfg: Optional[dict], levels: Optional[Sequence[str]]) -> Optional[dict]:

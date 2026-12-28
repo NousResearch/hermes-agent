@@ -1,13 +1,13 @@
 name: go-whatsapp
 repo: https://github.com/anpicasso/hermes-go-whatsapp
-sha: 44c4e8937365db904b32618208345fcf6dbb0b24
-version: "1.0.1"
+sha: 42ac1d1915969517cee9901b104f4ee0fc2d7d52
+version: "1.1.0"
 requires_hermes: ">=0.23.1"
 title: Go WhatsApp
 description: >-
   WhatsApp tools for GOWA v10 only: registers its native MCP server and adds
   device listing, pairing and removal. Connect an existing server or explicitly
-  install pinned v10.9.0 as an authenticated loopback-only user service on Linux
+  install pinned v10.10.0 as an authenticated loopback-only user service on Linux
   x86_64, macOS x86_64/arm64 or Windows x86_64. Credentials come from the active
   profile. Agents can send messages and change linked-account state; protect
   session databases. Opt-in watches inject direct text and attachment notices
@@ -20,12 +20,13 @@ description: >-
   audio and transcripts. The profile text model may check transcript pairs
   for mutual goodbyes. Incoming calls are off by default; manual or automatic
   answers require a signed webhook and a caller list (explicit wildcard allows
-  all individual callers). No automatic redial.
+  all individual callers). Use a separate route from watches. Hermes delivers
+  masked manual notices to a static target. No automatic redial.
 maintainer: anpicasso
 tier: community
 category: tools
-docs_url: https://github.com/anpicasso/hermes-go-whatsapp/blob/44c4e8937365db904b32618208345fcf6dbb0b24/README.md
-image: https://raw.githubusercontent.com/anpicasso/hermes-go-whatsapp/44c4e8937365db904b32618208345fcf6dbb0b24/docs/banner.png
+docs_url: https://github.com/anpicasso/hermes-go-whatsapp/blob/42ac1d1915969517cee9901b104f4ee0fc2d7d52/README.md
+image: https://raw.githubusercontent.com/anpicasso/hermes-go-whatsapp/42ac1d1915969517cee9901b104f4ee0fc2d7d52/docs/banner.png
 platforms:
   - linux
   - macos
@@ -40,5 +41,6 @@ capabilities:
     - gowa_watch
   provides_hooks:
     - pre_gateway_dispatch
+    - post_gateway_admission
   provides_middleware: []
   requires_env: []

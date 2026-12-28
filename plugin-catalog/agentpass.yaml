@@ -1,6 +1,6 @@
 name: agentpass
 repo: https://github.com/shagghiesuperstar/agentpass-plugin
-sha: c80ddf9d3955902591cdc053770f876d3c38318d
+sha: 2a75e48be8ddc562f87902b74b61ac9e36dc858e
 description: >-
   Score any public site on the Agent Readiness Index (ARI-100) — 120 checks across
   eight weighted domains, 32 live AI-crawler probes, a grade and an L0-L5 level —
@@ -16,7 +16,7 @@ maintainer: shagghiesuperstar
 tier: community
 category: tools
 docs_url: https://github.com/shagghiesuperstar/agentpass-plugin#readme
-version: "1.0.4"
+version: "1.0.5"
 requires_hermes: ">=0.23"
 platforms: []
 capabilities:

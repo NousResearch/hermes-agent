@@ -489,6 +489,7 @@ _V_PAYLOAD_TOO_LARGE = _v(_R.payload_too_large, should_compress=True)
 # fallback chain instead of retrying/backing off like a transient overload.
 _BRIDGE_NON_TRANSIENT_ERROR_CODES = frozenset({
     "extension_disconnected", "prompt_not_submitted", "bridge_error", "execution_failed",
+    "model_unverified",
 })
 _V_BRIDGE_NON_TRANSIENT = _v(_R.server_error, **_ABORT_FALLBACK)
 _V_OVERLOADED, _V_SERVER_ERROR, _V_TIMEOUT, _V_UNKNOWN = map(_v, (_R.overloaded, _R.server_error, _R.timeout, _R.unknown))
@@ -998,8 +999,38 @@ def _by_transport(c: _Ctx) -> Optional[Verdict]:
     return _V_TIMEOUT if transport else None
 
 
+def _is_bridge_waf_403(msg: str) -> bool:
+    """True when a bridge (e.g. aipass-web-bridge) wraps an upstream WAF 403
+    inside a 502 or statusless stream APIError (KAN-483). Retrying the identical
+    payload will always be blocked by the edge WAF — fail fast to the next provider."""
+    if "aipass returned 403" not in msg:
+        return False
+    return (
+        "cloudflare" in msg
+        or "cf-ray" in msg
+        or "403 forbidden" in msg
+        or any(p in msg for p in _UPSTREAM_BLOCKED_PATTERNS)
+    )
+
+
+def _is_bridge_non_transient(c: _Ctx) -> bool:
+    """True when a bridge returns a deterministic non-transient error (e.g. model_unverified
+    on 4xx or statusless SSE APIError) — fail fast to fallback without retrying."""
+    if c.code in _BRIDGE_NON_TRANSIENT_ERROR_CODES:
+        return True
+    return (
+        "model unverified or unavailable" in c.msg
+        or '"code":"model_unverified"' in c.msg
+        or '"code": "model_unverified"' in c.msg
+    )
+
+
 def _by_status(c: _Ctx) -> Optional[Verdict]:
     """HTTP status code with message-aware refinement (unlisted 4xx/5xx → generic)."""
+    if _is_bridge_waf_403(c.msg):
+        return _V_UPSTREAM_BLOCKED
+    if _is_bridge_non_transient(c):
+        return _V_BRIDGE_NON_TRANSIENT
     status = c.status_code
     if status is None:
         return None

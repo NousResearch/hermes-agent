@@ -54,6 +54,37 @@ class PreflightGateVerdict:
     result: Optional[dict[str, Any]] = None
 
 
+def _try_fallback_on_preflight_feasibility_error(
+    agent: Any, v: PreflightGateVerdict, exc: ValueError, system_message: Any,
+) -> Optional[PreflightGateVerdict]:
+    """Advance to the next fallback model when preflight compression feasibility fails
+    (e.g. a sub-64K fallback model) and a pending fallback remains."""
+    has_pending = getattr(agent, "_has_pending_fallback", None)
+    try_activate = getattr(agent, "_try_activate_fallback", None)
+    if not callable(has_pending) or not callable(try_activate) or not has_pending():
+        return None
+    from agent.error_classifier import FailoverReason
+    if not try_activate(reason=FailoverReason.context_overflow):
+        return None
+    logger.warning(
+        "Preflight compression feasibility failed (%s); advancing to fallback %s via %s",
+        exc, getattr(agent, "model", ""), getattr(agent, "provider", ""),
+    )
+    v.api_call_count = _refund_api_call(agent, v.api_call_count)
+    v.compression_attempts = 0
+    v._last_preflight_pressure = None
+    v._preflight_compression_blocked = False
+    v._provider_overflow_recovery_pending = False
+    try:
+        from agent.conversation_loop import _sync_failover_system_message
+        v.active_system_prompt = _sync_failover_system_message(agent, system_message, v.active_system_prompt)
+    except Exception:
+        pass
+    v.action = "continue"
+    v.result = None
+    return v
+
+
 def run_preflight_compression(
     agent: Any, v: PreflightGateVerdict, *, compressor: Any, request_pressure_tokens: int,
     provider_overflow_preflight: bool, defer_preflight: Any, moa_prepared_request: Any,
@@ -92,7 +123,13 @@ def run_preflight_compression(
     )
     if _eligible:
         # Aux clamp must land before the first compaction fires on the main-window threshold (#114707).
-        ensure_compression_feasibility_checked(agent, request_pressure_tokens)
+        try:
+            ensure_compression_feasibility_checked(agent, request_pressure_tokens)
+        except ValueError as _feas_exc:
+            _fb_verdict = _try_fallback_on_preflight_feasibility_error(agent, v, _feas_exc, system_message)
+            if _fb_verdict is not None:
+                return _fb_verdict
+            raise
     if (
         _eligible
         and not _review_fork_first_request_pending(agent)
@@ -144,10 +181,16 @@ def run_preflight_compression(
             agent._emit_status(_pre_api_status)
         v._last_preflight_pressure = request_pressure_tokens
         _pre_api_input = v.messages
-        v.messages, v.active_system_prompt = agent._compress_context(
-            v.messages, system_message, approx_tokens=request_pressure_tokens,
-            task_id=effective_task_id, trigger="pre_api",
-        )
+        try:
+            v.messages, v.active_system_prompt = agent._compress_context(
+                v.messages, system_message, approx_tokens=request_pressure_tokens,
+                task_id=effective_task_id, trigger="pre_api",
+            )
+        except ValueError as _compress_exc:
+            _fb_verdict = _try_fallback_on_preflight_feasibility_error(agent, v, _compress_exc, system_message)
+            if _fb_verdict is not None:
+                return _fb_verdict
+            raise
         if context_compression_timed_out(agent):
             # Progress-aware timeout: never reached the provider — refund the
             # call/budget and stop; an overflow retry would only re-compress.

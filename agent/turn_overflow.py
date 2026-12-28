@@ -160,11 +160,25 @@ class _Recovery(OverflowVerdict):
 
         agent = self.agent
         before = self.messages
-        self.messages, self.active_system_prompt = agent._compress_context(
-            before, self.system_message, approx_tokens=request_tokens,
-            task_id=self.effective_task_id, bypass_cooldown=True, trigger="overflow",
-            overflow_reason=self.overflow_reason,
-        )
+        try:
+            self.messages, self.active_system_prompt = agent._compress_context(
+                before, self.system_message, approx_tokens=request_tokens,
+                task_id=self.effective_task_id, bypass_cooldown=True, trigger="overflow",
+                overflow_reason=self.overflow_reason,
+            )
+        except ValueError as _compress_exc:
+            has_pending = getattr(agent, "_has_pending_fallback", None)
+            try_activate = getattr(agent, "_try_activate_fallback", None)
+            if callable(has_pending) and callable(try_activate) and has_pending() and try_activate(reason=FailoverReason.context_overflow):
+                logger.warning("Overflow compression feasibility failed (%s); advancing to next fallback", _compress_exc)
+                self.compression_attempts = 0
+                try:
+                    from agent.conversation_loop import _sync_failover_system_message
+                    self.active_system_prompt = _sync_failover_system_message(agent, self.system_message, self.active_system_prompt)
+                except Exception:
+                    pass
+                return self.done("break")
+            raise
         if self.messages is before:
             deferred = None
             if compression_skipped_due_to_lock(agent):

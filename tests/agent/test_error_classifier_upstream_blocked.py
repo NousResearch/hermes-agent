@@ -32,3 +32,16 @@ def test_403_waf_block_is_upstream_blocked_not_auth(body):
 ])
 def test_generic_403_and_all_401_keep_auth(body, status, reason):
     assert classify_api_error(_APIError(body, status), provider="openai-api").reason == reason
+
+
+
+@pytest.mark.parametrize("status,body", [
+    (None, "aipass returned 403  [439031 bytes] {server=cloudflare cf-ray=a6d6734089cd14cf-BKK} — <!DOCTYPE html><title>Attention Required! | Cloudflare</title>"),
+    (502, '{"error":{"message":"aipass returned 403  [282 bytes] {server=cloudflare via=1.1 google cf-ray=a6d677ea5f1414cf-BKK} — <!doctype html><title>403</title>403 Forbidden","code":"upstream_error"}}'),
+])
+def test_bridge_wrapped_waf_403_fails_fast(status, body):
+    """KAN-483: aipass-web-bridge wraps upstream WAF 403 in 502 or statusless stream errors."""
+    classified = classify_api_error(_APIError(body, status), provider="aipass-web-bridge")
+    assert classified.reason == FailoverReason.upstream_blocked
+    assert classified.retryable is False
+    assert classified.should_fallback is True

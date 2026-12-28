@@ -1940,6 +1940,49 @@ def _candidate_pool_exhausted(agent, fb_provider: str, fb_model: str) -> bool:
     return until is None or until - time.time() > 600
 
 
+_FALLBACK_CONTEXT_HEADROOM_TOKENS = 2048
+
+
+def _resolve_fallback_candidate_context_length(agent, fb: dict, fb_provider: str, fb_model: str) -> Optional[int]:
+    """Offline context-window lookup for a fallback candidate (zero network I/O)."""
+    raw_ctx = fb.get("context_length")
+    try:
+        if raw_ctx is not None and int(raw_ctx) > 0:
+            return int(raw_ctx)
+    except (TypeError, ValueError):
+        pass
+
+    fb_base_url = str(fb.get("base_url") or "").strip()
+    custom_providers = getattr(agent, "_custom_providers", None)
+    if not fb_base_url and isinstance(custom_providers, list):
+        for cp in custom_providers:
+            if not isinstance(cp, dict):
+                continue
+            cp_name = str(cp.get("name") or cp.get("provider") or "").strip().lower()
+            if cp_name == fb_provider and cp.get("base_url"):
+                fb_base_url = str(cp["base_url"]).strip()
+                break
+
+    if fb_base_url:
+        try:
+            from hermes_cli.config_providers import get_custom_provider_context_length
+            cp_ctx = get_custom_provider_context_length(
+                model=fb_model, base_url=fb_base_url, custom_providers=custom_providers,
+            )
+            if isinstance(cp_ctx, int) and cp_ctx > 0:
+                return cp_ctx
+        except Exception:
+            pass
+        try:
+            from agent.model_metadata import _get_cached_context_length
+            cached_ctx = _get_cached_context_length(fb_model, fb_base_url)
+            if isinstance(cached_ctx, int) and cached_ctx > 0:
+                return cached_ctx
+        except Exception:
+            pass
+    return None
+
+
 def _should_skip_fallback_candidate(agent, fb: dict, fb_key: tuple, fb_provider: str, fb_model: str, unavailable: set) -> bool:
     """True when the entry is already unavailable, malformed, locally unusable, or resolves
     to the backend that just failed (falling back to it would loop the failure)."""
@@ -1973,6 +2016,15 @@ def _should_skip_fallback_candidate(agent, fb: dict, fb_key: tuple, fb_provider:
             "Fallback skip: chain entry %s/%s resolves to the same backend as the current one (%s)",
             fb_provider, fb_model, current_ident.base_url or current_ident.provider)
         return True
+    req_tokens = int(getattr(agent, "_last_request_pressure_tokens", 0) or 0)
+    if req_tokens > 0:
+        fb_ctx = _resolve_fallback_candidate_context_length(agent, fb, fb_provider, fb_model)
+        if fb_ctx is not None and fb_ctx > 0 and (req_tokens + _FALLBACK_CONTEXT_HEADROOM_TOKENS) > fb_ctx:
+            logger.info(
+                "Fallback skip: %s/%s context (%d) too small for current request (~%d + %d headroom)",
+                fb_provider, fb_model, fb_ctx, req_tokens, _FALLBACK_CONTEXT_HEADROOM_TOKENS,
+            )
+            return True
     return False
 
 

@@ -114,3 +114,21 @@ async def test_no_reasoning_block_when_hidden(monkeypatch):
 
     assert adapter.sent == []
     assert returned == "the answer is 42"
+
+
+@pytest.mark.asyncio
+async def test_local_reply_never_carries_the_projected_reasoning_block(monkeypatch):
+    """LOCAL viewers (Desktop/TUI/ACP) read reasoning off their event stream (ACP sends
+    agent_thought_chunk). Projecting the block into the reply makes the final text differ from
+    the streamed answer; the ACP remainder then appends it whole, painting the answer twice."""
+    from gateway.run_turn_persistence import GatewayTurnPersistenceMixin
+
+    monkeypatch.setattr("gateway.run._load_gateway_config",
+                        lambda: {"display": {"show_reasoning": True}})
+    runner = SimpleNamespace(_show_reasoning=True)
+    for name in ("_show_reasoning_for_source", "_hmwa_reasoning_block"):
+        setattr(runner, name, getattr(GatewayTurnPersistenceMixin, name).__get__(runner))
+    source = SessionSource(platform=Platform.LOCAL, chat_id="local-1", chat_type="dm")
+    assert runner._show_reasoning_for_source(source) is False
+    result = {"final_response": "37", "last_reasoning": "thinking about the number"}
+    assert runner._hmwa_reasoning_block(result, "37", source, False) == ""

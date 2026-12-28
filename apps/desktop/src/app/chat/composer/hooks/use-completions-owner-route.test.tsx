@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HermesGateway } from '@/hermes'
 import { queryClient } from '@/lib/query-client'
 import type * as GatewayStore from '@/store/gateway'
+import { $newChatRoute } from '@/store/profile'
 import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 
 import { useAtCompletions } from './use-at-completions'
@@ -77,6 +78,7 @@ afterEach(() => {
   cleanup()
   queryClient.clear()
   _resetSessionOwnerHintsForTests()
+  $newChatRoute.set(null)
   routed.requestGatewayForAgent.mockReset()
 })
 
@@ -109,6 +111,29 @@ describe('composer completions route to the session owner', () => {
     expect(routed.requestGatewayForAgent).toHaveBeenCalledWith('local', 'research', 'complete.slash', {
       session_id: SESSION,
       text: '/res'
+    })
+  })
+
+  it('asks the agent an unsent chat will go to, on its own machine (#171003)', async () => {
+    const gateway = ambientGateway()
+    const api: { search?: Search } = {}
+    $newChatRoute.set({ connectionId: 'studio', profile: 'research' })
+
+    function Probe() {
+      api.search = useAtCompletions({ cwd: '/repo', gateway, sessionId: null }).adapter?.search
+
+      return null
+    }
+
+    render(<Probe />)
+
+    const items = await settle(api, 'no')
+
+    expect(items.map(item => (item.metadata as { rawText?: string }).rawText)).toContain('@file:nonotes.md')
+    expect(gateway.request).not.toHaveBeenCalled()
+    expect(routed.requestGatewayForAgent).toHaveBeenCalledWith('studio', 'research', 'complete.path', {
+      cwd: '/repo',
+      word: '@no'
     })
   })
 

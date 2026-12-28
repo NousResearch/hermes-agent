@@ -1,4 +1,5 @@
 import type { HermesGateway } from '@/hermes'
+import type { FocusedAgentOwner } from '@/store/focused-agent'
 import { ambientRequestFor } from '@/store/session-gone-latch'
 import { sessionOwnerIsKnown } from '@/store/session-owner-resolution'
 import { isSessionOwnerRoute, requestForSessionProfile, type SessionOwnerScope } from '@/store/session-request-router'
@@ -16,9 +17,18 @@ import { knownOwnerForSession } from '@/store/session-states'
  * Completions are advisory: an owner nothing can name yet (a runtime whose
  * row/hint has not landed) rides the ambient socket instead of failing
  * closed — the worst case is the same empty list the user would see anyway.
+ *
+ * An unsent chat has no session: `draft`, the agent its Send goes to, answers instead.
  */
-export function completionOwner(sessionId: null | string | undefined): SessionOwnerScope {
-  const owner = sessionId ? knownOwnerForSession(sessionId) : undefined
+export function completionOwner(
+  sessionId: null | string | undefined,
+  draft?: FocusedAgentOwner | null
+): SessionOwnerScope {
+  if (!sessionId) {
+    return draft?.connectionId ? draft : undefined
+  }
+
+  const owner = knownOwnerForSession(sessionId)
 
   return sessionOwnerIsKnown(owner) ? owner : undefined
 }

@@ -429,7 +429,7 @@ from gateway.platform_registry import registered_trait as _registered_trait
 from gateway.platforms.helpers import (
     append_text as _append_text, consume_detached_handler_exception as _consume_detached_handler_exception, defer_turn_cleanup,
     fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key,
-    typing_refresh_wanted, hash_for_log)
+    typing_refresh_wanted, hash_for_log, InboundMediaTooLarge)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback, turn_run_generation
 from gateway.platforms.base_delivery_ledger import (
     finalize_final_obligation, ledger_attempted, ledger_bracket, record_final_obligation, send_ledgered_final)
@@ -513,11 +513,11 @@ def get_inbound_media_max_bytes() -> int:
 
 def validate_inbound_media_size(
     size: int, *, media_type: str = "media", max_bytes: Optional[int] = None) -> None:
-    """Raise ``ValueError`` if an inbound payload exceeds the cap (``max_bytes`` of ``0`` or below
+    """Raise ``InboundMediaTooLarge`` if an inbound payload exceeds the cap (``max_bytes`` of ``0`` or below
     disables it; pass it explicitly to resolve the limit once across an incremental read)."""
     limit = get_inbound_media_max_bytes() if max_bytes is None else max_bytes
     if limit > 0 and size > limit:
-        raise ValueError(f"Inbound {media_type} payload is too large ({size} bytes > {limit} bytes)")
+        raise InboundMediaTooLarge(media_type, size, limit)
 
 
 async def read_httpx_body_with_limit(response, *, media_type: str, body=None, max_bytes: Optional[int] = None) -> bytes:

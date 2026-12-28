@@ -133,7 +133,7 @@ from gateway.config import Platform, PlatformConfig
 # Register the dynamic enum member at import time so ``Platform.GOOGLE_CHAT``
 # resolves before any adapter instance exists.
 Platform("google_chat")
-from gateway.platforms.helpers import MessageDeduplicator, numbered_clarify_choices, authorization_ready
+from gateway.platforms.helpers import InboundMediaTooLarge, MessageDeduplicator, numbered_clarify_choices, authorization_ready, with_skipped_files
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, SendResult, describe_proxy_error, env_proxy_for_redaction,
     cache_audio_from_bytes_async, cache_document_from_bytes_async, cache_image_from_bytes_async,
@@ -1091,9 +1091,13 @@ class GoogleChatAdapter(BasePlatformAdapter):
         if attachments and await authorization_ready(self) and self._is_sender_authorized(sender_email or sender_name, chat_type, space_name,
                                                       thread_id=session_thread_id) is not True:
             attachments = []
+        skipped: list[str] = []
         for att in attachments:
             try:
                 local_path, mime = await self._download_attachment(att)
+            except InboundMediaTooLarge as exc:
+                skipped.append(exc.skip("Google Chat", att.get("contentName") or ""))
+                continue
             except Exception as exc:
                 logger.error("[GoogleChat] attachment download failed: %s", _exc_text(exc), exc_info=not _proxy_error(exc))
                 continue
@@ -1104,6 +1108,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
             # Prefer the first-seen type for MessageType if no text present.
             if message_type == MessageType.TEXT and not text:
                 message_type = _mime_for_message_type(mime or "")
+        text = with_skipped_files(text, skipped)
         if slash:
             message_type = MessageType.COMMAND
         source = self.build_source(

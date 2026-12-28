@@ -30,7 +30,7 @@ from gateway.platforms.base import (
     BasePlatformAdapter, SendResult,
     cache_document_from_bytes, cache_image_from_bytes,
 )
-from gateway.platforms.helpers import cancel_task, hash_for_log
+from gateway.platforms.helpers import InboundMediaTooLarge, cancel_task, hash_for_log, with_skipped_files
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform, PlatformConfig
 from utils import is_truthy_value
@@ -429,8 +429,10 @@ def _verify_sender_authentication(msg: email_lib.message.Message, from_addr: str
     return False, f"authentication failed ({trusted[:120]})"
 
 
-def _extract_attachments(msg: email_lib.message.Message, skip_attachments: bool = False) -> list[dict[str, Any]]:
-    """Extract attachment metadata and cache files locally (nothing when *skip_attachments*)."""
+def _extract_attachments(msg: email_lib.message.Message, skip_attachments: bool = False,
+                         skipped: Optional[list[str]] = None) -> list[dict[str, Any]]:
+    """Extract attachment metadata and cache files locally (nothing when *skip_attachments*). A file over
+    the inbound cap is left out; *skipped* collects the line that tells the agent about it."""
     attachments = []
     if not msg.is_multipart():
         return attachments
@@ -442,18 +444,19 @@ def _extract_attachments(msg: email_lib.message.Message, skip_attachments: bool 
         filename = _decode_header_value(fn) if (fn := part.get_filename()) else f"attachment.{part.get_content_subtype() or 'bin'}"
         if not (payload := part.get_payload(decode=True)):
             continue
-        if (ext := Path(filename).suffix.lower()) in _IMAGE_EXTS:
-            try:
+        try:
+            if (ext := Path(filename).suffix.lower()) in _IMAGE_EXTS:
                 cached_path, kind = cache_image_from_bytes(payload, ext), "image"
-            except ValueError:
-                logger.debug("Skipping non-image attachment %s (invalid magic bytes)", filename)
-                continue
-        else:
-            try:
+            else:
                 cached_path, kind = cache_document_from_bytes(payload, filename), "document"
-            except ValueError as exc:  # over the inbound cap: drop the attachment, keep the mail
-                logger.warning("[Email] Skipping attachment: %s", exc)
-                continue
+        except InboundMediaTooLarge as exc:  # drop the attachment, keep the mail
+            note = exc.skip("Email", filename)
+            if skipped is not None:
+                skipped.append(note)
+            continue
+        except ValueError as exc:  # e.g. an image name on bytes that are not an image
+            logger.debug("Skipping attachment %s: %s", filename, exc)
+            continue
         attachments.append({"path": cached_path, "filename": filename, "type": kind, "media_type": content_type})
     return attachments
 
@@ -802,8 +805,9 @@ class EmailAdapter(BasePlatformAdapter):
         msg = email_lib.message_from_bytes(raw_email)
         if (metadata := self._message_metadata(uid, msg)) is None:
             return None
-        metadata.update(body=_extract_text_body(msg),
-                        attachments=_extract_attachments(msg, skip_attachments=self._skip_attachments))
+        skipped: list[str] = []
+        attachments = _extract_attachments(msg, skip_attachments=self._skip_attachments, skipped=skipped)
+        metadata.update(body=_extract_text_body(msg), attachments=attachments, skipped=skipped)
         return metadata
 
     @staticmethod
@@ -882,7 +886,7 @@ class EmailAdapter(BasePlatformAdapter):
         self._thread_context[sender_addr] = {"subject": subject, "message_id": msg_data["message_id"]}
         name = msg_data["sender_name"] or sender_addr
         event = MessageEvent(
-            text=text or "(empty email)", message_id=msg_data["message_id"],
+            text=with_skipped_files(text, msg_data.get("skipped") or []) or "(empty email)", message_id=msg_data["message_id"],
             message_type=MessageType.DOCUMENT if "document" in kinds else MessageType.PHOTO if "image" in kinds else MessageType.TEXT,
             source=self.build_source(chat_id=sender_addr, chat_name=name, chat_type="dm", user_id=sender_addr, user_name=name,
                                      message_id=msg_data["message_id"]),

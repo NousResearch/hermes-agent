@@ -10,7 +10,6 @@ import shutil
 import subprocess as sp
 import time
 from argparse import Namespace
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -94,10 +93,6 @@ def world(client, tmp_path, monkeypatch):
     return {"repo": repo, "sha1": sha1, "sha2": sha2, "plugins_dir": plugins_dir, "state": state}
 
 
-def _iso(epoch: int) -> str:
-    return datetime.fromtimestamp(epoch, UTC).isoformat()
-
-
 def _head(path: Path) -> str:
     return sp.run(["git", "rev-parse", "HEAD"], cwd=path, capture_output=True, text=True, check=False).stdout.strip()
 
@@ -147,26 +142,24 @@ def test_a_late_site_build_of_an_older_catalog_never_moves_a_plugin_back(world, 
     assert entry is not None
     target, _m, _name = cat.install_catalog_entry(entry, force=False)
 
-    checkout_changed = 1_700_000_000
-    source = checkout_changed + (-3600 if site_is_behind else 3600)
-    published = {"generated_at": _iso(checkout_changed + 7200), "source_date": _iso(source), "removed": [],
-                 "entries": [{"name": "cat-plugin", "repo": world["repo"].as_uri(), "sha": world["sha1"]}]}
-    monkeypatch.setattr(pc_cat, "fetch_live_catalog", lambda **_: published)
     checkout = tmp_path / "checkout"
     (checkout / "plugin-catalog").mkdir(parents=True)
-    (checkout / "plugin-catalog" / "cat-plugin.yaml").write_text("name: cat-plugin\n")
-    dated = {**os.environ, "GIT_AUTHOR_DATE": f"{checkout_changed} +0000", "GIT_COMMITTER_DATE": f"{checkout_changed} +0000"}
-    for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "pin"]):
-        sp.run(["git", *args], cwd=checkout, check=True, env=dated)
+    sp.run(["git", "init", "-q"], cwd=checkout, check=True, env=_GIT_ENV)
+    (checkout / "plugin-catalog" / "cat-plugin.yaml").write_text(world["sha1"])
+    older = _commit(checkout, "older pin")
+    (checkout / "plugin-catalog" / "cat-plugin.yaml").write_text(world["sha2"])
+    _commit(checkout, "newer pin")
+    published = {"generated_at": "2099-01-01T00:00:00Z", "source_commit": older if site_is_behind else "f" * 40, "removed": [],
+                 "entries": [{"name": "cat-plugin", "repo": world["repo"].as_uri(), "sha": world["sha1"]}]}
+    monkeypatch.setattr(pc_cat, "fetch_live_catalog", lambda **_: published)
     monkeypatch.setattr(pc_cat, "get_catalog_dir", lambda: checkout / "plugin-catalog")
-    monkeypatch.setattr(pc_cat, "in_tree_catalog_time", lambda: checkout_changed)  # undo the fixture's "always newer"
     monkeypatch.setattr(pc_cat, "entry_from_mapping", lambda raw, _where: pc_cat.PluginCatalogEntry(
         name=raw["name"], repo=raw["repo"], sha=raw["sha"], description="d", maintainer="t"))  # file:// repo
 
     results = update_all_unattended()["results"]
     if site_is_behind:
         assert (results, _head(target)) == ([], world["sha2"])
-    else:  # control: a catalog changed after this checkout's moves the plugin to its pin
+    else:  # control: a catalog from a commit this checkout does not have moves the plugin to its pin
         assert ([r["status"] for r in results], _head(target)) == (["updated"], world["sha1"])
 
 

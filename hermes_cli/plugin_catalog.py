@@ -35,6 +35,8 @@ from typing import Any, Dict, List, Optional
 import hermes_yaml as yaml
 from datetime import UTC
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli._subprocess_compat import bounded_git_probe
+from hermes_cli.update_downgrade_guard import local_presence
 
 logger = logging.getLogger(__name__)
 
@@ -709,23 +711,6 @@ def fetch_live_catalog(*, force: bool = False) -> Optional[dict[str, Any]]:
         return _stale_live_cache(cache)
 
 
-def _commit_time(root: Path, *pathspec: str) -> Optional[float]:
-    """When the last commit touching *pathspec* landed on the branch checked out at *root* (epoch), or ``None``:
-    no git checkout, or no such history without network. First parents only: a merged pull request counts
-    from its merge, not from the older commits it brought in. Asked every time, as ``hermes update`` in
-    another process can move the checkout under a running one."""
-    if not (root / ".git").exists():
-        return None
-    from hermes_cli._subprocess_compat import bounded_git_probe
-
-    # Path history needs missing trees on tree:0 clones. The shared probe disables
-    # lazy fetch only for its child and bounds timeout cleanup on every platform.
-    out = bounded_git_probe(
-        ["git", "-C", str(root), "log", "-1", "--no-show-signature", "--first-parent", "--format=%ct", "--", *pathspec],
-        timeout=10)
-    return float(out) if out.isdigit() else None
-
-
 _in_tree_catalog_time: Optional[float] = -1.0  # -1 = not resolved yet; None = no usable in-tree time
 
 
@@ -739,14 +724,25 @@ def in_tree_catalog_time() -> Optional[float]:
     if _in_tree_catalog_time != -1.0:
         return _in_tree_catalog_time
     root = get_catalog_dir().parent
-    resolved = _commit_time(root, "plugin-catalog")
-    if resolved is None and (root / ".git").exists():
-        # "History unreadable without network" must not collapse into "not a git checkout":
-        # ``None`` feeds the frozen-copy rule that defers to the live doc, which would let a
-        # cache fetched before ``hermes update`` re-pin the old sha on exactly the installs
-        # that just bumped it. A treeless clone still has its checked-out files — only the
-        # historical trees are missing — and their mtime dates the checkout that wrote them.
-        resolved = _catalog_worktree_mtime()
+    resolved: Optional[float] = None
+    if (root / ".git").exists():
+        try:
+            # Path history needs missing trees on tree:0 clones. The shared probe disables
+            # lazy fetch only for its child and bounds timeout cleanup on every platform.
+            out = bounded_git_probe(
+                ["git", "-C", str(root), "log", "-1", "--format=%ct", "--", "plugin-catalog"],
+                timeout=10,
+            )
+            resolved = float(out) if out else None
+        except ValueError as exc:
+            logger.debug("Plugin catalog: could not date the in-tree catalog: %s", exc)
+        if resolved is None:
+            # "History unreadable without network" must not collapse into "not a git checkout":
+            # ``None`` feeds the frozen-copy rule that defers to the live doc, which would let a
+            # cache fetched before ``hermes update`` re-pin the old sha on exactly the installs
+            # that just bumped it. A treeless clone still has its checked-out files — only the
+            # historical trees are missing — and their mtime dates the checkout that wrote them.
+            resolved = _catalog_worktree_mtime()
     _in_tree_catalog_time = resolved
     return resolved
 
@@ -761,8 +757,8 @@ def _catalog_worktree_mtime() -> Optional[float]:
     return max(times) if times else None
 
 
-def _doc_time(data: dict[str, Any], key: str) -> Optional[float]:
-    raw = data.get(key)
+def _live_generated_time(data: dict[str, Any]) -> Optional[float]:
+    raw = data.get("generated_at")
     if not isinstance(raw, str) or not raw:
         return None
     try:
@@ -773,30 +769,37 @@ def _doc_time(data: dict[str, Any], key: str) -> Optional[float]:
         return None
 
 
-def _live_generated_time(data: dict[str, Any]) -> Optional[float]:
-    return _doc_time(data, "generated_at")
+def _has_commit(root: Path, commit: Any) -> Optional[bool]:
+    """Whether the git checkout at *root* contains *commit*; ``None`` when that cannot be told: no git
+    checkout, no commit named, or a depth-limited clone (``hermes update`` fills in its history)."""
+    if not isinstance(commit, str) or not _SHA_RE.match(commit) or not (root / ".git").exists():
+        return None
+
+    def git(args: list[str]) -> str:
+        return bounded_git_probe(["git", "-C", str(root), *args], timeout=10)
+
+    if git(["rev-parse", "--is-shallow-repository"]) != "false":
+        return None
+    # A commit never fetched here is not contained; asking merge-base for it is slow (see local_presence).
+    return local_presence(git, commit, ()) != "absent" and git(["merge-base", commit, "HEAD"]) == commit
 
 
 def _tree_is_newer(data: dict[str, Any]) -> Optional[bool]:
-    """Whether this checkout's catalog changed after the commit the published doc was built from
-    (``source_date``); ``None`` when that cannot be told. ``generated_at`` only says when the site was
-    built, which can be hours after that commit, so it decides only for a doc without ``source_date``."""
-    published = _doc_time(data, "source_date")
-    if published is None:
-        published, tree = _live_generated_time(data), in_tree_catalog_time()
-    else:
-        # On a treeless clone the checked-out commit stands in, not the files' mtime: a release
-        # installed today is still as old as its commit.
-        root = get_catalog_dir().parent
-        tree = _commit_time(root, "plugin-catalog") or _commit_time(root)
+    """Whether this checkout's catalog is newer than the published doc; ``None`` when that cannot be told.
+    A checkout that contains the commit the doc was built from has all its changes. Dates cannot say that:
+    ``generated_at`` is when the site was built, which can be hours after that commit, and local commits and
+    merges are dated today. They decide only for a doc or a clone without the commit."""
+    contained = _has_commit(get_catalog_dir().parent, data.get("source_commit"))
+    if contained is not None:
+        return contained
+    published, tree = _live_generated_time(data), in_tree_catalog_time()
     return tree > published if tree is not None and published is not None else None
 
 
 def _prefer_in_tree_entry(tree: PluginCatalogEntry, live: PluginCatalogEntry, tree_is_newer: Optional[bool]) -> bool:
     """For one entry present in both sources with a different pin: the newer catalog wins. Newer is
-    decided by the dates of both (:func:`_tree_is_newer`) when they resolve; otherwise by the entries'
-    ``version`` labels when both parse; otherwise the live doc wins (a release install's in-tree copy is
-    frozen at release time)."""
+    decided by :func:`_tree_is_newer` when it can tell; otherwise by the entries' ``version`` labels when
+    both parse; otherwise the live doc wins (a release install's in-tree copy is frozen at release time)."""
     if tree.sha == live.sha:
         return False
     if tree_is_newer is not None:
@@ -823,7 +826,8 @@ def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
     if not entries:
         return None
     in_tree = {e.name: e for e in load_catalog()}
-    tree_is_newer = _tree_is_newer(data)
+    differs = any(e.name in in_tree and e.sha != in_tree[e.name].sha for e in entries)
+    tree_is_newer = _tree_is_newer(data) if differs else None
     raw_by_name = {str(raw.get("name")): raw for raw in raw_entries if isinstance(raw, dict)}
     return [in_tree[e.name] if e.name in in_tree and _prefer_in_tree_entry(in_tree[e.name], e, tree_is_newer)
             else _with_curated_fields(e, in_tree.get(e.name), raw_by_name.get(e.name) or {})
@@ -898,9 +902,9 @@ def load_catalog_live() -> list[PluginCatalogEntry]:
     return [dataclasses.replace(e, shipped_fallback=True) for e in load_catalog()]
 
 
-# Curated display fields a published doc older than the field does not carry. At the same pin the doc
-# supplies the entry, also one built before the checkout added the field; a doc that has the key (even
-# ``false``) decides.
+# Curated display fields a published doc older than the field does not carry. ``generated_at`` is the
+# docs build time, not the content time, so a rebuild of an older catalog outranks a checkout that added
+# the field; a doc that has the key (even ``false``) decides.
 _CURATED_FIELDS = ("onboarding", "title", "default")
 
 

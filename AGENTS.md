@@ -168,5 +168,6 @@ process) live in the `hermes-agent-dev` skill, not here.
 
 ## Agent coordination
 
-If authorized, run `python3 -I .github/agent-coord.py read` before edits. Start and finish one public task.
+Use one locked GitHub Discussion per topic. Reuse it for related work and report results there.
+Use `~/.local/bin/agent-coord read` then `start --topic "Title"` with the flags shown. Keep posts public-safe.
 After checks, auto-commit scoped changes and push to `origin/main` (fast-forward only, no PRs).

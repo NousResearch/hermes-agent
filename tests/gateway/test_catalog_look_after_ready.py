@@ -171,6 +171,28 @@ def test_a_slow_download_holds_no_start_and_its_recall_unloads_the_plugin_when_i
     assert fleet.downloads == [1]
 
 
+@pytest.mark.parametrize("fetched_by", ["this start", "another process"])
+def test_a_recall_that_arrives_in_time_unloads_what_the_launch_home_loaded_with_its_config(fleet, fetched_by):
+    """The launch home's plugins load while its config is read, before the start asks for the catalog at all."""
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+    home, fleet.published = fleet.homes[0], _document(recalled=["late"])
+    for name in ("late", "kept"):
+        _install(home, name)
+    (home / "config.yaml").write_text("_config_version: 1\nplugins:\n  enabled: [late, kept]\n", encoding="utf-8")
+    _write_copy(home, _document(sha="a"), hours_old=72)
+
+    def running():
+        return {name for name, plugin in get_plugin_manager()._plugins.items()
+                if name in ("late", "kept") and plugin.enabled and not plugin.error}
+    discover_plugins()
+    assert running() == {"late", "kept"}
+    if fetched_by == "another process":
+        _write_copy(home, fleet.published, hours_old=0)
+    asyncio.run(_boot(fleet))
+    asyncio.run(_ready())
+    assert running() == {"kept"}
+
+
 @pytest.mark.parametrize("layout", ["beside a disabled one", "linked", "same name as a disabled one"])
 def test_a_home_waits_for_the_recall_list_however_its_plugin_is_laid_out(fleet, layout):
     home = fleet.homes[1]

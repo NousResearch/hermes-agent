@@ -1134,7 +1134,7 @@ def _resolve_clone_source(clone_from: Optional[str]) -> Path:
         source_dir = get_profile_dir(clone_from)
     if not source_dir.is_dir():
         raise FileNotFoundError(f"Source profile '{clone_from or 'active'}' does not exist at {source_dir}")
-    profiles_run_elsewhere.require_home_may_move(source_dir, "clone")
+    profiles_run_elsewhere.require_home_may_move(source_dir, "clone this profile")
     return source_dir
 
 
@@ -2193,10 +2193,10 @@ def rename_profile(old_name: str, new_name: str) -> Path:
         raise ValueError("Cannot rename to 'default' — it is reserved.")
     _refuse_rename_without_file_tooling(old_canon)
     old_canon, old_dir = _existing_profile_dir(old_canon)
-    profiles_run_elsewhere.require_home_may_move(old_dir, "rename")
     new_dir = get_profile_dir(new_canon)
     if new_dir.exists():
         raise _profile_exists_error(new_canon, new_dir)
+    profiles_run_elsewhere.require_rename_allowed(old_dir, new_dir)
 
     # 1. Remove the old name's service even when its gateway is stopped (the unit runs ``--profile <old>``
     # and would crash-loop on the next login or boot), then stop the gateway and the screen holding old paths.

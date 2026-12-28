@@ -70,6 +70,27 @@ def test_rename_refuses_a_marked_profile_until_the_marker_is_cleared(root, capsy
     assert _names(root) == ["dev", "free"]
 
 
+def test_rename_refuses_a_name_whose_marker_outlived_its_profile(root, client, capsys):
+    """The marker would cover the home that takes the name: the host would stop serving it, and
+    would then refuse to rename it back."""
+    _hermes_profile("delete", "ops", "--yes")
+    assert _names(root) == ["dev"] and pre.run_elsewhere("ops")
+    capsys.readouterr()
+
+    with pytest.raises(SystemExit) as refused:
+        _hermes_profile("rename", "dev", "ops")
+    said = capsys.readouterr().out
+    assert refused.value.code == 1
+    assert "Cannot rename a profile to 'ops'" in said and "sandbox-plugin" in said
+    answer = client.patch("/api/profiles/dev", json={"new_name": "ops"})
+    assert answer.status_code == 409, answer.text
+    assert _names(root) == ["dev"] and _served() == ["default", "dev"]
+
+    pre.clear_profile_run_elsewhere("ops", "sandbox-plugin")
+    _hermes_profile("rename", "dev", "ops")
+    assert _names(root) == ["ops"] and _served() == ["default", "ops"]
+
+
 @pytest.mark.parametrize("home, options", [
     (".", ["--clone-from", "ops"]),
     (".", ["--clone-from", "ops", "--clone-all"]),

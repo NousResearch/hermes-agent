@@ -274,6 +274,8 @@ running:
 - `hermes profile rename` and `hermes profile create` with a clone option
   refuse it (`409` from the dashboard), because the marker would not follow the
   renamed or copied home. Setting the default agent's display name still works.
+  Deleting a marked agent leaves its marker, so `hermes profile rename` also
+  refuses a new name that is still marked.
 
 The default agent can be marked too. The host gateway runs as the default
 agent, so it then refuses to start; stop it before marking `default`. A

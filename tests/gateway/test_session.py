@@ -808,6 +808,19 @@ class TestSlackWorkspaceSessionKeys:
         # Then it gets that row only if the row names it
         assert (other.session_id == "later-dm-session") is adopted
 
+    def test_a_legacy_dm_row_written_after_a_refused_lookup_stays_with_no_workspace(self, tmp_path):
+        store, dm = self._store_with_legacy_dm_row(tmp_path, "T_ALPHA")
+        # Given a lookup that found another workspace's row, and a row naming none written under the key later
+        store.get_or_create_session(dm("T_BETA"))
+        peer = dict(user_id="U123", session_key="agent:main:slack:dm:D123", chat_id="D123", chat_type="dm")
+        seed_session(store.persistence, "later-dm-session", "slack", **peer)
+        store.persistence.routing.record_session_peer(
+            "later-dm-session", source="slack", origin_json=json.dumps(dm(None).to_dict()), **peer)
+        store.append_to_transcript("later-dm-session", {"role": "user", "content": "later context"})
+
+        # Then a third workspace with the same DM id does not get it
+        assert store.get_or_create_session(dm("T_GAMMA")).session_id != "later-dm-session"
+
 
 class TestWhatsAppIdentifierPublicHelpers:
     """Contract tests for the public WhatsApp identifier helpers.

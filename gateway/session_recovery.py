@@ -166,8 +166,8 @@ class SessionRecoveryMixin(SessionStoreHost):
         return self._generate_session_key(source, replace(source, scope_id=None, guild_id=None))
 
     def _claim_legacy_slack_key(self, legacy_key: Optional[str], *, names_workspace: bool = False) -> bool:
-        """Atomically reserve one ambiguous legacy Slack key for migration. After a lookup that found no
-        row, only one that names its workspace (*names_workspace*) can still be claimed: a later row
+        """Atomically reserve one ambiguous legacy Slack key for migration. After a lookup that recovered
+        no row, only one that names its workspace (*names_workspace*) can still be claimed: a later row
         without one was not left from before the upgrade, and any workspace could take it."""
         if not legacy_key:
             return False
@@ -362,9 +362,13 @@ class SessionRecoveryMixin(SessionStoreHost):
         if not isinstance(recovered, dict):
             return None, False
         if not self._recovered_row_matches_source_scope(recovered, source):
+            if migrated_legacy and legacy_key:
+                self._note_missed_legacy_slack_key(legacy_key)
             return None, False
         if not self._recovered_row_allowed_for_active_profile(
             requested_session_key=session_key, recovered=recovered):
+            if migrated_legacy and legacy_key:
+                self._note_missed_legacy_slack_key(legacy_key)
             logger.warning(
                 "Gateway session DB recovery ignored %s for %s because the row belongs to a "
                 "different profile", recovered.get("session_key"), session_key)

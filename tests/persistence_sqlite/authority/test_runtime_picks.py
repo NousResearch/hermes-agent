@@ -159,3 +159,107 @@ def test_mark_deferred_pick_asked_refuses_an_undecodable_compare_value(store):
 def test_mark_deferred_pick_asked_is_one_write(store):
     stored = _seed_deferred(store)
     assert_one_write(store, lambda: store.runtime.mark_deferred_pick_asked(SID, stored=stored, confirm="tok-1"))
+
+
+# ── commit_refreshed_policy / local_snapshot ──────────────────────────────────
+
+
+def _seed_local_binding(store: Any) -> tuple[str, dict[str, Any]]:
+    from gateway.session_policy import created_surface
+    from persistence.authority.bindings import NewSessionBinding, local_session_id
+    from persistence.core.identity import SessionId
+
+    sid = str(local_session_id("default", PRINCIPAL, "req-refresh"))
+    route = f"agent:main:local:dm:{sid}"
+    stamp = "2026-09-16T10:00:00+00:00"
+    policy: dict[str, Any] = {
+        "source": "cli",
+        "model": "model-a",
+        "cwd": "/workspace",
+        "request_json": '{"kind":"launch","n":1}',
+    }
+    binding = NewSessionBinding(
+        profile_id="default",
+        principal_id=PRINCIPAL,
+        request_id="req-refresh",
+        session_id=SessionId(sid),
+        route=route,
+        entry={
+            "session_key": route,
+            "session_id": sid,
+            "created_at": stamp,
+            "updated_at": stamp,
+            "origin": {
+                "chat_id": sid,
+                "chat_type": "dm",
+                "user_id": PRINCIPAL,
+                "platform": "local",
+            },
+        },
+        policy=policy,
+        created_source=created_surface("cli") or "cli",
+    )
+
+    def seed(db: Any) -> None:
+        begin_epoch(db, OWNER)
+        db.store.bindings.reserve(epoch=1, binding=binding, owner=None)
+
+    build_seed(store, seed)
+    return sid, policy
+
+
+def test_commit_refreshed_policy_valid_receipt_bumps_generation(store):
+    sid, old = _seed_local_binding(store)
+    generation = store.runtime.commit_refreshed_policy(
+        1,
+        session_id=sid,
+        old=old,
+        new={**old, "model": "model-b"},
+        generation=0,
+    )
+    assert generation == 1
+
+
+@pytest.mark.parametrize("raw", ["{bad", "[]", "123", '"s"', "null", None])
+def test_commit_refreshed_policy_refuses_corrupt_local_receipt(store, raw):
+    from persistence.core.errors import AuthorityRefusal
+    from persistence.sqlite.conversation._store.local import POLICY_PREFIX
+
+    sid, old = _seed_local_binding(store)
+    store.holder()._execute_write(
+        lambda c: c.execute(
+            "UPDATE state_meta SET value=? WHERE key=?",
+            (raw, POLICY_PREFIX + sid),
+        )
+    )
+    with pytest.raises(AuthorityRefusal) as caught:
+        store.runtime.commit_refreshed_policy(
+            1,
+            session_id=sid,
+            old=old,
+            new={**old, "model": "model-b"},
+            generation=0,
+        )
+    assert caught.value.reason == "storage_unavailable"
+
+
+def test_commit_refreshed_policy_refuses_missing_local_receipt(store):
+    from persistence.core.errors import AuthorityRefusal
+    from persistence.sqlite.conversation._store.local import POLICY_PREFIX
+
+    sid, old = _seed_local_binding(store)
+    store.holder()._execute_write(
+        lambda c: c.execute(
+            "DELETE FROM state_meta WHERE key=?",
+            (POLICY_PREFIX + sid,),
+        )
+    )
+    with pytest.raises(AuthorityRefusal) as caught:
+        store.runtime.commit_refreshed_policy(
+            1,
+            session_id=sid,
+            old=old,
+            new={**old, "model": "model-b"},
+            generation=0,
+        )
+    assert caught.value.reason == "runtime_coordination_required"

@@ -19,7 +19,12 @@ def local_snapshot(holder, conn, session_id, *, require_advanceable=True):
     row = conn.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + session_id,)).fetchone()
     if row is None:
         raise AuthorityRefusal('runtime_coordination_required')
-    saved = json.loads(row[0])
+    try:
+        saved = json.loads(row[0])
+        if not isinstance(saved, dict):
+            raise ValueError('invalid receipt')
+    except (TypeError, ValueError) as exc:
+        raise AuthorityRefusal('storage_unavailable') from exc
     target = validate_local_lineage(conn, saved)
     # A branch does not publish the target: it copies a prefix, so its own fence allows an
     # in-flight turn (require_branchable in the mutation that reads this snapshot).

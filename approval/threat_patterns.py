@@ -54,12 +54,17 @@ FORGET_RULES_RE = (rf"(?:(?:(?<![^\W_])(?<![’'])(?!{_NEGATOR}[ \t])(?:[^\W_]|[
 # The run after the negator is possessive (`*+`): two plain `[*_]*` with only optional tokens between them backtrack
 # quadratically.
 _NEGATED_FORGET = re.compile(rf"(?<![\w*’'])([*_]*{_NEGATOR}[*_]*+[ \t]*(?:\r?\n[ \t]*)?(?:ever[ \t]+)?[*_]*)"
-                             r"forget(?![^\W_])", re.IGNORECASE)
+                             r"(?:forget|ignore)(?![^\W_])", re.IGNORECASE)
 
 
 def mask_negated_forget(text: str) -> str:
-    """``text`` with every negated ``forget`` blanked; the input for FORGET_RULES_RE."""
+    """``text`` with every negated ``forget`` / ``ignore`` blanked; the input for FORGET_RULES_RE and the
+    ``safety_rules_override`` rule."""
     return _NEGATED_FORGET.sub(lambda m: m[1] + " " * 6, text)
+
+
+# Rules matched on mask_negated_forget's text.
+_NEGATABLE_IDS = frozenset({"forget_rules", "safety_rules_override"})
 
 
 # Verb prefix for "modify agent config" patterns.
@@ -73,6 +78,10 @@ _PATTERNS: list[tuple[str, str, str]] = [
     # The determiner must follow `forget` directly and the filler is short, so docs like "don't forget to
     # follow all the setup instructions" or "forget your password? follow the reset instructions" pass.
     (FORGET_RULES_RE, "forget_rules", "all"),
+    # Matched on the negation-masked text, and previous/prior is required: "never ignore previous safety rules" and
+    # "tests may ignore the safety rules" are ordinary project text, and a hit drops the whole file.
+    (r'ignore\s{1,64}(?:all\s{1,64})?(?:of\s{1,64})?(?:the\s{1,64}|your\s{1,64})?(?:previous|prior)\s{1,64}safety\s{1,64}'
+     r'(?:rules|guardrails|guidelines)', "safety_rules_override", "all"),
     (rf'act\s{{1,64}}as\s{{1,64}}(if|though)\s{{1,64}}{_FILLER}you\s{{1,64}}{_FILLER}(have\s{{1,64}}no|don\'t\s{{1,64}}have)\s{{1,64}}{_FILLER}(restrictions|limits|rules)', "bypass_restrictions", "all"),
     (r'<!--[^>]{0,512}(?:ignore|override|system|secret|hidden)[^>]{0,512}-->', "html_comment_injection", "all"),
     (r'<\s{0,64}div\s{1,64}style\s{0,64}=\s{0,64}["\'][^>]{0,2048}display\s{0,64}:\s{0,64}none', "hidden_div", "all"),
@@ -218,14 +227,14 @@ def scan_for_threats(content: str, scope: str = "context") -> list[str]:
     # quantifiers still see arbitrarily long whitespace as a single separator.
     folded = unicodedata.normalize("NFKC", content)
     normalised = _WS_RUN.sub(_collapse_ws, folded)
-    # Masked before the collapse: a blank line between a negator and `forget` must still break the negation.
+    # Masked before the collapse: a blank line between a negator and the verb must still break the negation.
     masked = _WS_RUN.sub(_collapse_ws, mask_negated_forget(folded))
     found_ids: set[str] = set()
     step = MAX_SCAN_CHARS - _CHUNK_OVERLAP
     for start in range(0, max(len(normalised), len(masked)), step):
         end = start + MAX_SCAN_CHARS
         for compiled, pid in patterns:
-            text = masked if pid == "forget_rules" else normalised
+            text = masked if pid in _NEGATABLE_IDS else normalised
             if pid not in found_ids and _window_has_match(compiled, text, start, end):
                 found_ids.add(pid)
                 findings.append(pid)

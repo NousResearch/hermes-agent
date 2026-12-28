@@ -88,7 +88,11 @@ export interface LaunchFacts extends FeatureFlags {
 
 /** What `hermes:feature-flags` answers each window's preload before its first paint. */
 export function resolveLaunchFacts(
-  input: FeatureFlagInput & { localProfile?: null | string; packaged: boolean; remoteLaunch?: null | RemoteLaunchTarget }
+  input: FeatureFlagInput & {
+    localProfile?: null | string
+    packaged: boolean
+    remoteLaunch?: null | RemoteLaunchTarget
+  }
 ): LaunchFacts {
   const remoteOnlyBackend = isLightVariant()
 

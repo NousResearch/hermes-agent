@@ -87,7 +87,9 @@ class Sock extends EventTarget {
 
 const URL_ = 'ws://example.invalid/api/ws'
 
-async function openGateway(answer: Record<string, unknown> = { client_activity: true, client_activity_connection: true }) {
+async function openGateway(
+  answer: Record<string, unknown> = { client_activity: true, client_activity_connection: true }
+) {
   Sock.answers[Sock.sockets.length] = answer
   const gateway = new HermesGateway()
   const connected = gateway.connect(URL_)
@@ -117,7 +119,8 @@ function notifyingHost() {
   return supported
 }
 
-const reports = (socket: Sock) => socket.sent.filter(frame => frame.method === 'client.activity').map(frame => frame.params!)
+const reports = (socket: Sock) =>
+  socket.sent.filter(frame => frame.method === 'client.activity').map(frame => frame.params!)
 
 let stop: (() => void) | null = null
 
@@ -169,10 +172,9 @@ describe('the report goes where a submit for the session in view goes', () => {
     stop = startPresenceReporter()
     document.dispatchEvent(new Event('keydown'))
     await settle()
-    await captureSubmissionDestination('stored-1', (method, params) => ambient.gateway.request(method, params)).requestGateway(
-      'prompt.submit',
-      { session_id: 'rt-1', text: 'hi' }
-    )
+    await captureSubmissionDestination('stored-1', (method, params) =>
+      ambient.gateway.request(method, params)
+    ).requestGateway('prompt.submit', { session_id: 'rt-1', text: 'hi' })
     await settle()
 
     expect(reports(owner.socket)).toEqual([expect.objectContaining({ sessions: ['rt-1'] })])
@@ -416,7 +418,9 @@ describe('the report goes where a submit for the session in view goes', () => {
 
       expect(reports(socket).at(-1)).toEqual(expect.objectContaining({ can_alert: true, sessions: [] }))
       expect(reports(socket).every(report => Array.isArray(report.sessions) && report.sessions.length === 0)).toBe(true)
-      expect(dispatchNativeNotification({ kind: 'turnDone', sessionId: 'rt-work-1', title: 'Hermes finished' })).toBe(true)
+      expect(dispatchNativeNotification({ kind: 'turnDone', sessionId: 'rt-work-1', title: 'Hermes finished' })).toBe(
+        true
+      )
       expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: 'Hermes finished — Work chat' }))
     } finally {
       notePrimaryRider({ connectionId: null, gateway }, riderScope, false)
@@ -593,7 +597,8 @@ describe('handshake, baseline timer, subscriptions, routing, and submit flush', 
 
         if (frame.method === 'client.capabilities' && frame.params?.server_requests === true && frame.id) {
           const id = frame.id
-          answerCap = () => this.frame({ id, jsonrpc: '2.0', result: { client_activity: true, client_activity_connection: true } })
+          answerCap = () =>
+            this.frame({ id, jsonrpc: '2.0', result: { client_activity: true, client_activity_connection: true } })
         }
       }
     }
@@ -832,7 +837,11 @@ describe('can_alert by notification uses the check that sends the notification',
     document.documentElement.dataset.hermesDesktopHost = 'browser'
     vi.stubGlobal('isSecureContext', true)
     const permission = { value: 'granted' }
-    vi.stubGlobal('Notification', { get permission() { return permission.value } })
+    vi.stubGlobal('Notification', {
+      get permission() {
+        return permission.value
+      }
+    })
     $browserNotificationPermission.set('granted')
     vi.spyOn(document, 'hasFocus').mockReturnValue(false)
     const { gateway, socket } = await openGateway()

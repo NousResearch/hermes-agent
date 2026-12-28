@@ -16,6 +16,8 @@ import json
 import threading
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from agent.subagents.spawn import (
     _run_single_child,
     delegate_task,
@@ -99,6 +101,25 @@ class TestValidateOutput:
         """Prose BEFORE the payload, with its own brace, must not derail the span either."""
         ok, errors = validate_output('Findings (cross-ref {x}):\n{"city": "Kyiv"}\n', ADDRESS_SCHEMA)
         assert ok is True, errors
+
+    @pytest.mark.parametrize("text", [
+        'See [1]: {"city": "Oslo"}', 'See [1]: {"city": "Oslo", "tags": []}', 'See [1] and [2]: {"city": "Oslo"}',
+        "[INFO] x\n" * 300 + '{"city": "Oslo"}',
+    ], ids=["citation", "citation_and_array", "two_citations", "log_tags"])
+    def test_brackets_before_the_answer_are_not_the_answer(self, text):
+        ok, errors = validate_output(text, ADDRESS_SCHEMA)
+        assert ok is True, errors
+
+    def test_array_answer_after_a_format_note_is_accepted(self):
+        ok, errors = validate_output('Format was {"k": ...} as asked:\n["a", "b"]', {"type": "array"})
+        assert ok is True, errors
+
+    @pytest.mark.parametrize("text", [
+        '{result: {"city": "Lima"}, "error": "incomplete"}', '[{"city": "Lima"}, {"city": "Os',
+        '{"city": "Lima"}\n{"city": "Oslo"}',
+    ], ids=["broken_wrapper", "cut_off_array", "two_answers"])
+    def test_part_of_an_answer_is_not_accepted_as_the_answer(self, text):
+        assert validate_output(text, ADDRESS_SCHEMA)[0] is False
 
 
 class TestPromptPlumbing:

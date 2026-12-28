@@ -904,14 +904,9 @@ def _extract_json_object(raw: str) -> Optional[dict[str, Any]]:
     try:
         data = json.loads(text)
     except Exception:
-        from agent.subagents.output_schema import first_json_value_span
+        from agent.subagents.output_schema import first_json_object
 
-        # First complete object, not a non-greedy ``\{.*?\}`` — that regex stopped at the first
-        # ``}`` and lost every reply carrying a nested ``wait`` directive.
-        span = first_json_value_span(text, openers="{")
-        if span is None:
-            return None
-        data = json.loads(span)
+        return first_json_object(text)
     return data if isinstance(data, dict) else None
 
 

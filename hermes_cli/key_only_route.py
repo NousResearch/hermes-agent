@@ -9,12 +9,27 @@ logger = logging.getLogger(__name__)
 
 def detected_key_route() -> tuple[str, str]:
     """``(provider, built-in default model)`` for the API key auto-detection would use, ``("", "")``
-    without one. The model is ``""`` for a provider that only publishes a live list. No network."""
-    from hermes_cli.auth import _env_key_auto_detected, _openrouter_auto_detected, _scoped_key_env_reader
+    without one. ``HERMES_INFERENCE_PROVIDER`` picks between several keys, as it does for a chat. The
+    model is ``""`` for a provider that only publishes a live list. No network."""
+    from hermes_cli.auth import (
+        PROVIDER_REGISTRY, AuthError, _env_key_auto_detected, _openrouter_auto_detected, _scoped_key_env_reader,
+        has_usable_secret, resolve_provider)
     from hermes_cli.models import get_default_model_for_provider
+    from hermes_cli.runtime_provider import resolve_requested_provider
 
     read = _scoped_key_env_reader()
-    provider = "openrouter" if _openrouter_auto_detected(read) else _env_key_auto_detected(read, None)
+    requested = resolve_requested_provider()
+    if requested == "auto":
+        provider = "openrouter" if _openrouter_auto_detected(read) else _env_key_auto_detected(read, None)
+    else:
+        try:
+            provider = resolve_provider(requested)
+        except AuthError:
+            return "", ""
+        row = PROVIDER_REGISTRY.get(provider)
+        if not (_openrouter_auto_detected(read) if provider == "openrouter" else row and row.auth_type == "api_key"
+                and any(has_usable_secret(read(name)) for name in row.api_key_env_vars)):
+            return "", ""
     return (provider, get_default_model_for_provider(provider)) if provider else ("", "")
 
 
@@ -57,25 +72,30 @@ def unset_model_route(config: dict) -> tuple[str, str]:
 def unpicked_model(config: dict) -> str:
     """The model to run when nobody chose one: the claimed welcome trial's, else the set API key's default."""
     from hermes_cli.anon_auth import trial_model
-    return trial_model() or unset_model_route(config)[1]
+    if trial := trial_model():
+        return trial
+    provider, model = unset_model_route(config)
+    return model or (detected_key_model()[1] if provider else "")
 
 
 def adopt_key_only_model() -> str:
-    """Record the provider and model of an install that has only an API key, as ``hermes setup`` would,
-    so every part that reads ``model.default`` (cron, agents, screens) agrees with the chat. Called by
-    each process that starts Hermes; a no-op once a model is chosen. Returns the line to tell the
-    user, or ``""``. Never raises: a home that cannot be written keeps resolving the key per turn."""
+    """Record the provider and model of an install that has only an API key, as ``hermes setup`` would.
+    Called when a person starts Hermes in a terminal, never by a background process: a config write
+    nobody sees can race another one. A no-op once a model is chosen or ``HERMES_INFERENCE_PROVIDER``
+    picks the provider. Returns the line to tell the user, or ``""``. Never raises: an install with
+    nothing recorded keeps resolving the key per turn."""
     try:
         from hermes_cli.config import is_managed, load_config, save_config, supports_file_tooling, user_config_ignored
         from hermes_cli.models import provider_label
+        from hermes_cli.runtime_provider import resolve_requested_provider
 
         if is_managed() or user_config_ignored() or not supports_file_tooling():
             return ""
-        config = load_config()
-        if not unset_model_route(config)[0]:
+        if not unset_model_route(load_config())[0] or resolve_requested_provider() != "auto":
             return ""
-        provider, model = detected_key_model()
-        if not model:
+        provider, model = detected_key_model()  # may ask the provider for its list
+        config = load_config()
+        if not model or model_chosen(config):  # chosen meanwhile, from another window
             return ""
         set_model(config, provider, model)
         save_config(config)

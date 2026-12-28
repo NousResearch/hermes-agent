@@ -579,7 +579,7 @@ def static_catalog(provider: str) -> list[str]:
 
 def get_default_model_for_provider(provider: str) -> str:
     """Cost-safe default model for a provider, or "" when configured with no model selected."""
-    models = static_catalog(provider)
+    models = _drop_delisted_opencode_models(provider, static_catalog(provider)) or []
     if provider in _SILENT_DEFAULT_PROVIDERS:
         preferred = get_preferred_silent_default_model(provider)
         if preferred and (preferred in models or not models):

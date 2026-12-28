@@ -17,7 +17,7 @@ def seeded_home(tmp_path, monkeypatch):
     for row in PROVIDER_REGISTRY.values():
         for name in row.api_key_env_vars:
             monkeypatch.delenv(name, raising=False)
-    for name in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL"):
+    for name in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "HERMES_INFERENCE_PROVIDER"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     assert seed_config_file(get_config_path())
@@ -84,8 +84,7 @@ def test_a_key_only_start_records_a_model_every_reader_sees(seeded_home, monkeyp
     monkeypatch.setenv(env_var, "sk-0123456789abcdef0123456789abcdef")
     if listed:
         monkeypatch.setattr("hermes_cli.models.cached_provider_model_ids", lambda *_a, **_k: listed)
-    else:  # a job that fires before anything recorded the model
-        assert _load_cron_job_config({}, "j", "job").model
+    assert _load_cron_job_config({}, "j", "job").model  # a job that fires before anything recorded the model
     assert expected.split("-")[0] in adopt_key_only_model().lower()
 
     model = load_config()["model"]
@@ -93,3 +92,16 @@ def test_a_key_only_start_records_a_model_every_reader_sees(seeded_home, monkeyp
     assert listed is None or model["default"] == listed[1]  # not the Opus the list starts with
     assert _load_cron_job_config({}, "j", "job").model == model["default"]
     assert adopt_key_only_model() == ""  # once
+
+
+def test_the_provider_variable_picks_between_two_keys_and_is_not_written_over(seeded_home, monkeypatch):
+    from hermes_cli.config import load_config
+    from hermes_cli.key_only_route import adopt_key_only_model, detected_key_route
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-0123456789abcdef0123456789abcdef")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "placeholder-not-a-real-key")
+    monkeypatch.setenv("HERMES_INFERENCE_PROVIDER", "deepseek")
+
+    assert detected_key_route()[0] == "deepseek"
+    assert adopt_key_only_model() == ""
+    assert not load_config()["model"].get("provider")

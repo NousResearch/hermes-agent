@@ -115,13 +115,14 @@ def test_bluebubbles(monkeypatch):
 
 
 def test_google_chat(monkeypatch):
+    requests = pytest.importorskip("google.auth.transport.requests")  # optional dependency
     from plugins.platforms.google_chat import adapter as google_chat
     adapter = google_chat.GoogleChatAdapter(PlatformConfig(enabled=True, extra={}))
     adapter.set_authorization_check(lambda *args, **kwargs: True)
     adapter._credentials = object()
     session = MagicMock()
     session.get.return_value = SimpleNamespace(content=BIG, raise_for_status=lambda: None)
-    monkeypatch.setattr("google.auth.transport.requests.AuthorizedSession", lambda credentials: session)
+    monkeypatch.setattr(requests, "AuthorizedSession", lambda credentials: session)
     message = {"name": "spaces/S/messages/M", "text": "see attached", "sender": {"name": "users/1", "type": "HUMAN"},
                "space": {"name": "spaces/S", "spaceType": "DIRECT_MESSAGE"}, "attachment": [{
                    "name": "spaces/S/messages/M/attachments/A", "contentName": "big.pdf",

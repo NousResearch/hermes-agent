@@ -134,7 +134,7 @@ export function intentScript(token: string): string {
     'window.hermes={send:send,maxLength:' +
     String(MAX_INTENT_LENGTH) +
     '};' +
-    'var q=[],busy=false,last="",lastAt=0;' +
+    'var q=[],busy=false,last=null,lastAt=0;' +
     'function pump(){if(busy||!q.length)return;' +
     'var p=q[0],k=1;while(k<q.length&&p.length+1+q[k].length<=' +
     String(MAX_INTENT_LENGTH) +
@@ -145,9 +145,9 @@ export function intentScript(token: string): string {
     'addEventListener("click",function(e){var el=e.target&&e.target.closest?' +
     'e.target.closest("[data-hermes-send]"):null;if(!el)return;' +
     'var p=(el.getAttribute("data-hermes-send")||"").trim(),now=Date.now();' +
-    'if(!p||(p===last&&now-lastAt<' +
+    'if(!p||(el===last&&now-lastAt<' +
     String(INTENT_THROTTLE_MS) +
-    '))return;last=p;lastAt=now;q.push(p);pump()},true)})()</script>'
+    '))return;last=el;lastAt=now;q.push(p);pump()},true)})()</script>'
   )
 }
 

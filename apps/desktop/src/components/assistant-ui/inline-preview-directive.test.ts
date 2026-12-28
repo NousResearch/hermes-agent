@@ -214,10 +214,12 @@ describe('intentScript', () => {
 
     const reply = (data: unknown, source: unknown = parent) => listeners.message?.forEach(fn => fn({ data, source }))
 
-    const click = (prompt: string) =>
-      listeners.click?.forEach(fn => fn({ target: { closest: () => ({ getAttribute: () => prompt }) } }))
+    const button = (prompt: string) => ({ getAttribute: () => prompt })
 
-    return { click, posted, reply, send: win.hermes!.send, win }
+    const click = (el: ReturnType<typeof button>) =>
+      listeners.click?.forEach(fn => fn({ target: { closest: () => el } }))
+
+    return { button, click, posted, reply, send: win.hermes!.send, win }
   }
 
   // A declarative button has no script to read a `throttled` ack, so answering
@@ -226,7 +228,7 @@ describe('intentScript', () => {
     vi.useFakeTimers()
 
     try {
-      const { click, posted, reply } = mountFrame()
+      const { button, click, posted, reply } = mountFrame()
       const delivered: string[] = []
       let acceptedAt = 0
       let seen = 0
@@ -246,8 +248,11 @@ describe('intentScript', () => {
         }
       }
 
-      for (const prompt of ['sign: move it', 'sign: move it', 'email: send it', 'gate: keep it shut']) {
-        click(prompt)
+      const first = button('yes')
+
+      // The second question's button says the same as the first's: still its own answer.
+      for (const el of [first, first, button('yes'), button('gate: keep it shut')]) {
+        click(el)
         await answer()
         await vi.advanceTimersByTimeAsync(150)
       }
@@ -255,7 +260,7 @@ describe('intentScript', () => {
       await vi.advanceTimersByTimeAsync(INTENT_THROTTLE_MS)
       await answer()
 
-      expect(delivered).toEqual(['sign: move it', 'email: send it\ngate: keep it shut'])
+      expect(delivered).toEqual(['yes', 'yes\ngate: keep it shut'])
     } finally {
       vi.useRealTimers()
     }

@@ -354,7 +354,8 @@ class CLITuiRuntimeMixin:
             raise SystemExit(130) from None
         except GatewayClientError as exc:
             # A refused open (a changed launch flag on --resume) is a startup error, not a traceback.
-            print(f"Error: {exc}", file=sys.stderr)
+            from hermes_cli.cli_chat_error_copy import refusal_text
+            print(f"Error: {refusal_text(exc)}", file=sys.stderr)
             raise SystemExit(2) from None
         self.show_banner()
         self._show_security_advisories()

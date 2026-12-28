@@ -18,6 +18,7 @@ export const arSettings = {
     connections: {
       updateAllConfirmTitle: 'تحديث Hermes في كل مكان؟',
       updateAllConfirmDesc: 'يُحدَّث Hermes ويُعاد تشغيله على كل واحد من هذه. تتوقف الأدوار الجارية حتى يعود.',
+      updateSkippedRunningWork: 'لم يُحدَّث بعد: لا يزال هناك عمل قيد التشغيل هنا',
       updateSkippedTargetChanged: 'لم يُحدَّث: يشير الآن إلى عنوان غير الذي أكّدته',
       updateUpToDate: 'محدّث',
       updateAvailableShort: 'يتوفر تحديث',
@@ -931,6 +932,9 @@ export const arSettings = {
         modeLanDetail: url => `تفتح الأجهزة على شبكة Wi-Fi العنوان ${url}. استخدمه على شبكة تثق بها فقط.`,
         lanUnencrypted: 'الاتصال غير مشفّر: يمكن لآخرين على هذه الشبكة قراءة ما ترسله وتستقبله.',
         noLan: 'لا يملك هذا الحاسوب عنوان شبكة يمكن للأجهزة الأخرى الوصول إليه.',
+        lanMovedTitle: 'تغيّر العنوان',
+        lanMoved: origin =>
+          `ما زال تسجيل الدخول مسجّلًا للعنوان ${origin} الذي لم يعد لهذا الحاسوب، لذلك لا تستطيع الأجهزة الأخرى تسجيل الدخول. اختر «إيقاف» ثم «تشغيل» لتسجيل العنوان الجديد.`,
         modePublic: 'عنواني الخاص',
         modePublicDetail: port =>
           `عنوان HTTPS تديره بالفعل، مثل Tailscale Serve أو نفق، يحوّل إلى http://127.0.0.1:${port}.`,
@@ -984,6 +988,9 @@ export const arSettings = {
     },
     mcp: {
       loading: 'جار تحميل خوادم MCP...',
+      signInKept: server => `تسجيل دخولك السابق إلى ${server} لا يزال مستخدمًا.`,
+      keepSignIn: 'إبقاء',
+      signedOut: server => `تم تسجيل الخروج من ${server}.`,
       invalidJson: 'JSON الخاص بـ MCP غير صالح',
       saveFailed: 'فشل الحفظ',
       removeFailed: 'فشلت الإزالة',
@@ -1126,6 +1133,7 @@ export const arSettings = {
     },
     providers: {
       connectAccount: 'ربط حساب',
+      signInCheckFailed: 'تعذّر التحقق من تسجيل الدخول هذا',
       haveApiKey: 'لديك مفتاح API بدلاً من ذلك؟',
       intro: 'سجل الدخول باشتراكك دون نسخ مفتاح API. يشغّل Hermes تسجيل الدخول من المتصفح لك داخل التطبيق.',
       connected: 'متصل',

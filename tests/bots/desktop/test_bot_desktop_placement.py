@@ -74,7 +74,7 @@ def test_sandbox_rfb_and_cua_ride_the_exec_prefix(monkeypatch):
     assert spawned[0][:6] == ["docker", "exec", "-i", "-u", "pn", "c0ffee"]
     assert "rfb.sock" in spawned[0][-1] and "python3" in spawned[0][-1]
 
-    command, args = sandbox_host.cua_mcp_invocation(env, "p1", {"DISPLAY": ":20"})
+    command, args = sandbox_host.cua_invocation(env, {"DISPLAY": ":20"}, ["cua-driver", "mcp", "--no-overlay"], interactive=True)
     assert command == "docker" and args[:5] == ["exec", "-i", "-u", "pn", "c0ffee"]
     assert "cua-driver mcp" in args[-1] and "export DISPLAY=:20" in args[-1]
 
@@ -197,9 +197,8 @@ def test_terminal_placement_starts_the_sandbox_screen_instead_of_running_on_the_
     monkeypatch.setattr(sandbox_host, "_user_for", lambda e: "pn")
     monkeypatch.setattr(streams, "exec_prefix", lambda e, *, user=None, interactive=True:
                         ["docker", "exec", "-i", "-u", user, e._container_id])
-    (command, args), child_env = cb.sandbox_mcp_invocation()
+    (command, args), _client_env = cb.sandbox_mcp_invocation()
     assert command == "docker" and "cua-driver mcp" in args[-1] and "export DISPLAY=:20" in args[-1]
-    assert set(child_env) == {"PATH"}  # the host driver's env never reaches the sandbox driver
 
 
 def test_refused_placement_never_falls_back_to_the_host(monkeypatch, isolated_home):

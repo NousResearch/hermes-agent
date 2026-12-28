@@ -32,7 +32,7 @@ def test_post_tool_compression_reanchors_the_active_user_boundary(monkeypatch):
         _current_turn_message_uid=None,
     )
     monkeypatch.setattr(
-        "agent.conversation_compression.conversation_history_after_compression",
+        "agent.compaction.conversation_compression.conversation_history_after_compression",
         lambda _agent, _messages, _history: [],
     )
     monkeypatch.setattr(
@@ -86,7 +86,7 @@ def test_pre_api_compression_mid_turn_keeps_this_turns_tool_pair_on_the_wire():
         patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
         patch("agent.model_metadata.get_model_context_length", return_value=256_000),
-        patch("agent.context_compressor.get_model_context_length", return_value=256_000),
+        patch("agent.compaction.context_compressor.get_model_context_length", return_value=256_000),
     ):
         agent = AIAgent(
             api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1", model="test/model",

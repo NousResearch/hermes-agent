@@ -11,6 +11,7 @@ still land on the intended region::
 
 import bisect
 import re
+import unicodedata
 from difflib import SequenceMatcher
 from typing import Callable, Iterable, Optional
 
@@ -24,6 +25,8 @@ IDENTICAL_STRINGS_ERROR = (
     "No edit was applied because old_string and new_string are identical. "
     "Provide the existing text to replace in old_string and the changed "
     "replacement text in new_string.")
+
+NO_MATCH_ERROR = "Could not find a match for old_string in the file"
 
 UNICODE_MAP = {
     "\u201c": '"', "\u201d": '"',  # smart double quotes
@@ -313,13 +316,22 @@ def _strategy_trimmed_boundary(content: str, pattern: str) -> list[Span]:
 
 
 def _strategy_unicode_normalized(content: str, pattern: str) -> list[Span]:
-    """Strategy 7: exact/line-trimmed match after Unicode->ASCII normalisation of both sides."""
+    """Strategy 7: exact match after Unicode->ASCII normalisation of both sides."""
+    return _match_unicode_normalized(content, pattern, _strategy_exact)
+
+
+def _strategy_unicode_line_trimmed(content: str, pattern: str) -> list[Span]:
+    """Strategy 7, second pass: line-trimmed match after the same normalisation."""
+    return _match_unicode_normalized(content, pattern, _strategy_line_trimmed)
+
+
+def _match_unicode_normalized(content: str, pattern: str,
+                              match: Callable[[str, str], list[Span]]) -> list[Span]:
     norm_pattern = _unicode_normalize(pattern)
     norm_content = _unicode_normalize(content)
     if norm_content == content and norm_pattern == pattern:
         return []
-    norm_matches = (_strategy_exact(norm_content, norm_pattern)
-                    or _strategy_line_trimmed(norm_content, norm_pattern))
+    norm_matches = match(norm_content, norm_pattern)
     if not norm_matches:
         return []
     return _map_positions_norm_to_orig(_build_orig_to_norm_map(content), norm_matches)
@@ -395,6 +407,7 @@ STRATEGIES: list[tuple[str, Callable[[str, str], list[Span]]]] = [
     ("escape_normalized", _strategy_escape_normalized),
     ("trimmed_boundary", _strategy_trimmed_boundary),
     ("unicode_normalized", _strategy_unicode_normalized),
+    ("unicode_normalized", _strategy_unicode_line_trimmed),
     ("whitespace_collapsed", _strategy_whitespace_collapsed),
     ("block_anchor", _strategy_block_anchor),
     ("context_aware", _strategy_context_aware)]
@@ -405,6 +418,32 @@ SIMILARITY_STRATEGIES = frozenset({"block_anchor", "context_aware"})
 _PRECISE_STRATEGIES = [entry for entry in STRATEGIES if entry[0] not in SIMILARITY_STRATEGIES]
 _SIMILARITY_TIER = [entry for entry in STRATEGIES if entry[0] in SIMILARITY_STRATEGIES]
 _WHOLE_LINE_STRATEGIES = [entry for entry in STRATEGIES if entry[0] == "line_trimmed"]
+_LINE_WINDOW_STRATEGIES = frozenset({
+    _strategy_line_trimmed, _strategy_indentation_flexible, _strategy_trimmed_boundary,
+    _strategy_unicode_line_trimmed})
+
+
+def _find_spans(strategy: Callable[[str, str], list[Span]], content: str, old_string: str) -> list[Span]:
+    """``strategy``'s spans, reading a trailing newline of ``old_string`` as its last line's end.
+
+    The line-window strategies split on newlines, so they would read it as one more, blank, line
+    and miss every copy not followed by one. The others need a real newline and would miss a copy
+    on a last line that has none. The similarity strategies keep the stricter reading: matching
+    more loosely, a re-sent edit would land on a line that only resembles the one it replaced."""
+    if not old_string.endswith("\n") or strategy in (_strategy_block_anchor, _strategy_context_aware):
+        return strategy(content, old_string)
+    size, terminated = len(content), content.endswith("\n")
+    if strategy in _LINE_WINDOW_STRATEGIES:
+        return [(start, min(end + 1, size)) for start, end in strategy(content, old_string[:-1])
+                if end < size or not terminated]
+    if terminated:
+        return strategy(content, old_string)
+    spans = [(start, min(end, size)) for start, end in strategy(content + "\n", old_string)
+             if end <= size or not content[content.rfind("\n", 0, start) + 1:start].strip()]
+    if strategy is _strategy_exact and len(spans) == 1 and spans[0][1] == size and content[:spans[0][0]].endswith(
+            (" ", "\t")):
+        return []  # the only copy, sent without its indentation: line_trimmed also re-indents added lines
+    return spans
 
 
 def boundary_note(strategies: Iterable[Optional[str]], target: str = "old_string's",
@@ -512,26 +551,72 @@ def fuzzy_find_and_replace(content: str, old_string: str, new_string: str,
     # would accept the raw paste and write the prefixes into the file.
     keep = kept_lines if keep_line_endings and kept_lines is not None else keep_line_endings
     result = _run_strategy_chain(content, old_string, new_string, replace_all, _PRECISE_STRATEGIES, keep)
+    if result is None:
+        result = _canonical_form_retry(content, old_string, new_string, replace_all, keep)
     stripped = None if result else _gutter_stripped_old(content, old_string)
     if result is None and stripped is not None:
         result = _gutter_recovery(content, *stripped, new_string, replace_all, correction_notes, keep)
-    elif result is None:
+    # A numeric first column can identify a record. Neither a similar line nor
+    # matching surrounding lines prove that a missing record is the intended one.
+    elif result is None and not re.search(r'(?m)^[ \t]*[0-9]+[\t,|]', old_string):
         result = _run_strategy_chain(content, old_string, new_string, replace_all, _SIMILARITY_TIER, keep)
     if result is None:
         _note_edit_match(None, "no_match")
-        return content, 0, None, "Could not find a match for old_string in the file" + (
+        return content, 0, None, NO_MATCH_ERROR + (
             GUTTER_MISS_SUFFIX if stripped is not None else "")
     if result[3] is None and correction_note and correction_notes is not None:
         correction_notes.append(correction_note)
     return result
 
 
+def _continues_character(text: str, index: int) -> bool:
+    """Whether ``text[index]`` belongs to the character before it: a combining mark, or a Hangul vowel
+    or final jamo (these join their syllable but have combining class 0)."""
+    char = text[index:index + 1]
+    return bool(char) and (unicodedata.category(char).startswith("M")
+                           or "\u1160" <= char <= "\u11ff" or "\ud7b0" <= char <= "\ud7ff")
+
+
+def _canonical_form_retry(content: str, old_string: str, new_string: str, replace_all: bool,
+                          keep_line_endings: KeepEndings) -> Optional[tuple]:
+    """Retry the precise chain with both strings in the other Unicode canonical form.
+
+    Models emit composed (NFC) text, but files saved on macOS or by some editors hold
+    decomposed (NFD) text: Hangul, Vietnamese and accented Latin then never compare equal
+    and the edit misses or lands on the similarity tier. Converting ``new_string`` the same
+    way keeps the file in the form it already uses. Only text wholly in the other form converts
+    without loss: normalizing also replaces some characters for good (U+212A KELVIN SIGN with K, a
+    CJK compatibility ideograph with its unified one), so anything else is written as sent.
+    In decomposed text one letter can start another (``하`` in ``한``, ``â`` in ``ấ``), so only
+    matches made of whole characters count.
+    """
+    for form, other in (("NFC", "NFD"), ("NFD", "NFC")):
+        old = unicodedata.normalize(form, old_string)
+        if old != old_string:
+            new = unicodedata.normalize(form, new_string) if unicodedata.is_normalized(other, new_string) else new_string
+            result = _run_strategy_chain(content, old, new, replace_all, _PRECISE_STRATEGIES, keep_line_endings,
+                                         whole_characters=True)
+            if result is not None:
+                return result
+    return None
+
+
 def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_all: bool,
                         strategies: list[tuple[str, Callable[[str, str], list[Span]]]],
-                        keep_line_endings: KeepEndings = False) -> Optional[tuple]:
-    """Apply the first strategy in ``strategies`` that matches; None when none does."""
+                        keep_line_endings: KeepEndings = False, whole_characters: bool = False) -> Optional[tuple]:
+    """Apply the first strategy in ``strategies`` that matches; None when none does. ``whole_characters``
+    drops matches that cut a character in two; when only those exist the edit is a miss, not left to a
+    looser strategy that would land on the same text."""
+    # V4A hunks (explicit kept_lines) are joined rows: there a trailing newline is a real blank row.
+    joined_rows = isinstance(keep_line_endings, list)
+    cut_character = False
     for strategy_name, strategy_fn in strategies:
-        matches = strategy_fn(content, old_string)
+        matches = (strategy_fn(content, old_string) if joined_rows
+                   else _find_spans(strategy_fn, content, old_string))
+        if whole_characters and matches:
+            matches = [(start, end) for start, end in matches
+                       if not _continues_character(content, start) and not _continues_character(content, end)]
+            cut_character = cut_character or not matches
         if not matches:
             continue
 
@@ -561,6 +646,10 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
                 f"'{strategy_name}' strategy; replace_all only applies to exact "
                 f"matches. Provide the precise text (whitespace included) so an "
                 f"exact/line-trimmed match can be made.")
+        # Line windows can overlap (repeated rows). Splicing both would duplicate text, so take
+        # them left to right like str.replace. Counted above first: overlaps are still ambiguous.
+        taken = 0
+        matches = [(start, taken := end) for start, end in sorted(matches) if start >= taken]
 
         # Non-exact matches came through some normalization, so new_string may
         # carry serialization drift the file doesn't have.
@@ -575,9 +664,13 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
             old_string=old_string if strategy_name != "exact" else None,
             unicode_plan=(_unicode_edit_plan(old_string, effective_new)
                           if strategy_name == "unicode_normalized" else None),
-            keep_line_endings=keep_line_endings)
+            keep_line_endings=keep_line_endings,
+            whole_lines=old_string.endswith("\n") and not joined_rows)
         _note_edit_match(strategy_name)
         return new_content, len(matches), strategy_name, None
+    if cut_character:
+        _note_edit_match(None, "no_match")
+        return content, 0, None, NO_MATCH_ERROR
     return None
 
 
@@ -901,18 +994,22 @@ def _paired_row_edit(content: str, start: int, end: int, replacement: str,
 def _apply_replacements(content: str, matches: list[Span],
                         new_string: str, old_string: Optional[str] = None,
                         unicode_plan: Optional[tuple[str, list]] = None,
-                        keep_line_endings: KeepEndings = False) -> str:
+                        keep_line_endings: KeepEndings = False,
+                        whole_lines: bool = False) -> str:
     """Splice ``new_string`` over each span (end-to-start so offsets stay valid);
     ``old_string`` non-None (non-exact match) re-indents it per region,
     ``unicode_plan`` (unicode_normalized match) keeps each region's typography, and
     ``keep_line_endings`` gives it the endings of the lines it replaces (a list is the
-    explicit ``kept_lines`` pairing of ``fuzzy_find_and_replace``)."""
+    explicit ``kept_lines`` pairing of ``fuzzy_find_and_replace``). ``whole_lines``: the
+    search text ended its last line, so on an unterminated last line the edit is shaped as
+    a whole line and its final break dropped, leaving the file without one as it was."""
     result = content
     right_start = len(content)
     for start, end in sorted(matches, key=lambda x: x[0], reverse=True):
         adjusted = new_string
+        unterminated = whole_lines and end == len(content) and not content.endswith("\n")
         if old_string is not None:
-            region = content[start:end]
+            region = content[start:end] + ("\n" if unterminated else "")
             if unicode_plan is not None:
                 # Each occurrence may use different typographic characters even
                 # though all normalize to the same old_string.
@@ -921,6 +1018,8 @@ def _apply_replacements(content: str, matches: list[Span],
                 region, old_string, adjusted,
                 match_starts_mid_line=_match_starts_mid_line(content, start, end),
             )
+        if unterminated and adjusted.endswith("\n"):
+            adjusted = adjusted[:-1].removesuffix("\r")
         if keep_line_endings is not False:
             # An LF at the start of a nonempty match owns the entire CRLF,
             # even when the replacement joins the two lines or deletes text.

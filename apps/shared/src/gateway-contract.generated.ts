@@ -581,7 +581,7 @@ export interface ProjectRef {
   name: string
   primary_path?: string | null
 }
-/** ``tui_gateway/server.py::_get_usage`` + ``agent/compaction/context_breakdown.py::context_usage_fields``. */
+/** ``tui_gateway/server.py::_get_usage`` + ``agent/compaction/ui/display.py::context_usage_fields``. */
 export interface Usage {
   model?: string
   input?: number
@@ -1360,6 +1360,7 @@ export interface ConnectorsListParams {
 export interface ConnectorsListResult {
   available: boolean
   connectors: ConnectorRow[]
+  reason?: 'NEEDS_NOUS_AUTH' | null
 }
 export interface ConnectorRow {
   connector: string
@@ -1837,6 +1838,7 @@ export interface GroupsStateResult {
   room: Room
   driver_status?: RoomDriverStatus | null
   context?: RoomContext | null
+  workspace?: string | null
   change_events?: boolean | null
 }
 /** ``HostedRoomService.status(room_id)``; ``pending_actions`` rows are the exact attempt (``hosted_room_service.attempt_action``: ``kind`` + ``member_id``/``task_id``/``execution_generation``) or the driver's approval action (``kind: approval`` + run/session/approval context), or a stalled room preparation's Retry (``task_id`` ``prepare:<room_id>``, ``member_id`` the members not woken). ``member_activity`` lists live tasks in admission order (absent from older gateways). ``last_error`` is this room's last preparation failure, null once one succeeds. */
@@ -2336,12 +2338,14 @@ export interface MachineInfo {
   wsl?: boolean | null
   container?: boolean | null
 }
-/** ``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` / ``session_id`` pick the directory the listing resolves against. */
+/** ``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` / ``session_id`` pick the directory the listing resolves against. ``draft`` marks an unsent chat: its ``cwd`` / ``cwd_explicit`` are the ones its ``session.create`` will carry, so both use one folder. */
 export interface CompletePathParams {
   profile?: string | null
   word?: string | null
   cwd?: string | null
   session_id?: string | null
+  draft?: boolean | null
+  cwd_explicit?: boolean | null
 }
 export interface CompletionItemsResult {
   items?: CompletionItem[]
@@ -2435,7 +2439,7 @@ export interface ProfileWorkerSession {
   title?: string
   last_active?: number
 }
-/** The profile's "Bot Chat" registry row; ``resolved_id`` is the live compression tip. */
+/** The profile's "Bot Chat" registry row; ``resolved_id`` is the live compression tip and ``earlier_ids`` every other id the chat was stored under (absent on older gateways). */
 export interface ProfileCanonicalSession {
   id: string
   resolved_id: string
@@ -2446,6 +2450,7 @@ export interface ProfileCanonicalSession {
   last_active?: number
   message_count?: number
   live_message_count?: number | null
+  earlier_ids?: string[]
 }
 /** ``clone_from`` omitted = fresh profile + bundled skills (with ``clone_all``: a full copy of the active profile, no bundled skills); ``mirror_credentials`` and ``share_auth`` default on (the bot page's defaults) so a headless bot has a provider. */
 export interface ProfilesCreateParams {
@@ -3085,6 +3090,7 @@ export interface ProjectTreeSession {
   parent_session_id?: string | null
   pinned?: boolean | null
   unread?: boolean | null
+  last_read_at?: number | null
   archived?: boolean | null
   actual_cost_usd?: number | null
   estimated_cost_usd?: number | null
@@ -3094,6 +3100,7 @@ export interface ProjectTreeSession {
   _lineage_ids?: string[] | null
   continuation_kind?: string | null
   profile?: string | null
+  is_running?: boolean | null
   [key: string]: unknown
 }
 export interface ProjectsProjectSessionsParams {
@@ -3867,7 +3874,7 @@ export interface SessionListParams {
 export interface SessionListResult {
   sessions: SessionListRow[]
 }
-/** ``methods_session._session_row_summary``; ``resolved_id`` only on a title lookup that followed a compression lineage to its tip. */
+/** ``methods_profiles._session_row_summary``; ``resolved_id`` only on a title lookup that followed a compression lineage to its tip. */
 export interface SessionListRow {
   id: string
   resolved_id?: string | null
@@ -3877,6 +3884,8 @@ export interface SessionListRow {
   message_count?: number
   live_message_count?: number | null
   source?: string
+  unread?: boolean
+  last_read_at?: number | null
   _lineage_root_id?: string | null
 }
 export interface SessionMostRecentParams {
@@ -4120,7 +4129,7 @@ export interface SessionContextBreakdownParams {
   session_id: string
   profile?: string | null
 }
-/** ``agent.compaction.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds) plus the per-file context manifest (empty until the agent exists). */
+/** ``agent.compaction.ui.display.compute_session_context_breakdown`` (empty categories before the agent builds) plus the per-file context manifest (empty until the agent exists). */
 export interface SessionContextBreakdownResult {
   categories: ContextCategory[]
   context_max: number
@@ -4186,7 +4195,7 @@ export interface SessionCompressResult {
   host_ack?: Record<string, unknown> | null
   [key: string]: unknown
 }
-/** ``agent.compaction.manual_compression_feedback.summarize_manual_compression``. */
+/** ``agent.compaction.ui.display.summarize_manual_compression``. */
 export interface CompressionSummary {
   noop?: boolean
   aborted?: boolean
@@ -5339,6 +5348,15 @@ export interface ListedProfileRoom {
   event?: RoomEvent | null
   profile: string
 }
+export interface CanonicalRoomWorkspaceParams {
+  profile?: string | null
+  room_id: string
+  event_id: string
+  cwd: string
+}
+export interface CanonicalRoomWorkspaceResult {
+  workspace: string
+}
 export interface CanonicalShellExecParams {
   session_id: string
   command: string
@@ -5574,6 +5592,47 @@ export interface RollbackSessionDiffResult {
   diff?: string
   diff_lines?: number
   empty?: boolean
+  error?: string | null
+}
+/** ``path``: absolute under the session's cwd, or relative to it. ``hash``: a full hash from ``versions``, to also read that version. */
+export interface RollbackFileHistoryParams {
+  session_id: string
+  profile?: string | null
+  path: string
+  hash?: string | null
+}
+/** ``gateway/session_file_versions.py::file_history``. ``versions`` are newest first; ``current_hash`` is the sha256 of the file on disk (``""`` when checkpoints are off) and ``matches`` the newest version with those bytes. A later checkpoint can rename every hash, so reload after a restore. */
+export interface RollbackFileHistoryResult {
+  enabled: boolean
+  versions: RollbackFileVersion[]
+  current_hash: string
+  matches?: string | null
+  preview?: RollbackFilePreview | null
+}
+/** One retained content of the file, named by the first checkpoint that holds it. */
+export interface RollbackFileVersion {
+  hash: string
+  timestamp: number
+  reason: string
+}
+/** The selected version: ``text`` (with ``diff``, unified, current -> selected; empty when equal) or ``image`` (a png/jpeg/gif/webp data URL). ``unavailable`` says why there is neither, or, beside ``text``, why there is no ``diff``. Nothing is ever cut short. */
+export interface RollbackFilePreview {
+  text?: string | null
+  image?: string | null
+  diff?: string | null
+  unavailable?: string | null
+}
+/** ``hash`` and ``current_hash`` as ``rollback.file_history`` returned them. */
+export interface RollbackFileRestoreParams {
+  session_id: string
+  profile?: string | null
+  path: string
+  hash: string
+  current_hash: string
+}
+/** ``ok: false`` carries the reason. The file is only replaced once its current content is proven to be in a checkpoint. */
+export interface RollbackFileRestoreResult {
+  ok: boolean
   error?: string | null
 }
 /** ``format``: json (default) / md / markdown / html / snapshot (``normalize_save_format``). */
@@ -5890,7 +5949,7 @@ export interface CanonicalPendingAdmission {
   detached_hold?: CanonicalDetachedHold | null
   input_id: string
   text: string
-  controls?: ('steer' | 'replace')[] | null
+  controls?: ('steer' | 'replace' | 'send_next')[] | null
   steering?: boolean | null
   client?: CanonicalClientLabel | null
   automation?: boolean | null
@@ -6017,6 +6076,8 @@ export interface CanonicalSessionListRow {
   workspace?: string | null
   last_active_at?: number | null
   pinned?: boolean | null
+  unread?: boolean | null
+  last_read_at?: number | null
 }
 export interface CanonicalInterruptParams {
   profile?: string | null
@@ -6522,6 +6583,18 @@ export interface ReadRangeRequestParams {
   session_id: string
   start?: number | null
   count?: number | null
+  room_id?: string | null
+  profile?: string | null
+}
+/** ``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and ``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim`` changes nothing: of the windows showing the group chat, the first to answer it gets the real request. */
+export interface PreviewTabRequestParams {
+  session_id: string
+  action: 'open' | 'close' | 'claim'
+  room_id: string
+  profile: string
+  cwd?: string
+  url?: string
+  label?: string
 }
 export interface EmptyRequestParams {
   session_id: string
@@ -6540,6 +6613,8 @@ export interface PreviewActRequestParams {
   amount?: number | null
   max?: number | null
   allow_shortcut?: boolean | null
+  room_id?: string | null
+  profile?: string | null
   vault?: PreviewVaultOperation | null
 }
 /** Internal vault transport, never arguments exposed to the model. */
@@ -6833,6 +6908,7 @@ export interface StreamDeltaPayload {
   rendered?: string | null
   verbose?: boolean | null
 }
+export type EmptyPayload = Record<string, never>
 /** ``prompt_turn._interim_assistant_cb`` / ``agent_callbacks`` interim_assistant_callback. */
 export interface MessageInterimPayload {
   text: string
@@ -6860,6 +6936,7 @@ export interface MessageCompletePayload {
   persisted_turn?: PersistedTurn | null
   paused?: boolean | null
   unsaved?: string | null
+  runtime_footer?: string | null
 }
 /** ``prompt_turn._result_status``. */
 export type TurnStatus = 'complete' | 'error' | 'interrupted'
@@ -7414,6 +7491,8 @@ export interface RpcMethods {
   'groups.state': { params: GroupsStateParams; result: GroupsStateResult }
   /** Durably cancel queued or running work for one hosted room. */
   'groups.stop': { params: GroupsStopParams; result: GroupsStopResult }
+  /** Forward a working directory change to the gateway that owns the group chat. */
+  'groups.workspace.set': { params: CanonicalRoomWorkspaceParams; result: CanonicalRoomWorkspaceResult }
   /** Fail a not-yet-claimed handoff (client poll timeout); CAS against the watcher. */
   'handoff.fail': { params: HandoffFailParams; result: HandoffFailResult }
   /** Queue a handoff to a messaging platform's home channel; the gateway watcher claims it. */
@@ -7882,6 +7961,7 @@ export const RPC_METHODS = [
   'groups.send',
   'groups.state',
   'groups.stop',
+  'groups.workspace.set',
   'handoff.fail',
   'handoff.request',
   'handoff.state',
@@ -8119,6 +8199,7 @@ export interface CanonicalRpcMethods {
   /** Operator only: seat a peer member over a machine in this home's saved gateway list. */
   'groups.peer.seat': { params: GroupsPeerSeatParams; result: GroupsPeerRegisterResult }
   'groups.retry': { params: CanonicalRoomAttemptParams; result: GroupsRetryResult }
+  'groups.workspace.set': { params: CanonicalRoomWorkspaceParams; result: CanonicalRoomWorkspaceResult }
   'image.attach_bytes': { params: ImageAttachBytesParams; result: CanonicalAttachedImageResult }
   /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first. */
   'inbox.list': { params: InboxListParams; result: InboxListResult }
@@ -8143,9 +8224,15 @@ export interface CanonicalRpcMethods {
   'prompt.resolve_unknown': { params: PromptResolveUnknownParams; result: AdmissionStatus }
   /** Release the queued input a Stop held (session.interrupt hold_queue) and let the FIFO run. A no-op when nothing is held. */
   'prompt.resume_queue': { params: CanonicalSessionParams; result: CanonicalSessionHandle }
+  /** Run a still-queued admission next, alone, ahead of the rest of the FIFO, and interrupt the turn running now. It also resumes a queue a Stop held. An admission that already started answers its receipt and interrupts nothing. Refusals: admission_started (it already settled), unsupported_control, not_found. */
+  'prompt.send_queued_next': { params: CanonicalSteerQueuedParams; result: AdmissionStatus }
   /** Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started (after a delivered transfer ended 'interrupted': field admission_id, detail 'steer_evidence=<state>: ...', as prompt.receipt answers it), session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found. */
   'prompt.steer_queued': { params: CanonicalSteerQueuedParams; result: AdmissionStatus }
   'prompt.submit': { params: CanonicalSubmitParams; result: CanonicalSubmitResult }
+  /** One file's retained checkpoint versions, and with a hash that version's content and diff. */
+  'rollback.file_history': { params: RollbackFileHistoryParams; result: RollbackFileHistoryResult }
+  /** Replace one file with a checkpoint version, unless it changed since current_hash was read. */
+  'rollback.file_restore': { params: RollbackFileRestoreParams; result: RollbackFileRestoreResult }
   /** The classic CLI's /diff session: everything changed since the session's earliest retained checkpoint, as data for its terminal renderer. */
   'rollback.session_diff': { params: RollbackSessionDiffParams; result: RollbackSessionDiffResult }
   /** Owner identity and the canonical capabilities a client may rely on. */
@@ -8215,6 +8302,7 @@ export const CANONICAL_RPC_METHODS = [
   'groups.peer.revoke',
   'groups.peer.seat',
   'groups.retry',
+  'groups.workspace.set',
   'image.attach_bytes',
   'inbox.list',
   'inbox.read',
@@ -8228,8 +8316,11 @@ export const CANONICAL_RPC_METHODS = [
   'prompt.replace_queued',
   'prompt.resolve_unknown',
   'prompt.resume_queue',
+  'prompt.send_queued_next',
   'prompt.steer_queued',
   'prompt.submit',
+  'rollback.file_history',
+  'rollback.file_restore',
   'rollback.session_diff',
   'runtime.describe',
   'session.account_usage',
@@ -8284,6 +8375,8 @@ export interface ServerRequestMap {
   'preview.act': { params: PreviewActRequestParams; result: ValueResult }
   /** Read the in-app browser preview's text (JSON text answer). */
   'preview.read': { params: ReadRangeRequestParams; result: ValueResult }
+  /** Open or close a preview tab in the window showing the member's group chat (JSON text answer). */
+  'preview.tab': { params: PreviewTabRequestParams; result: ValueResult }
   /** Masked value for a named env var (skills / setup flows). */
   secret: { params: SecretRequestParams; result: ValueResult }
   /** The onboarding chat's card for one beat; blocks setup_beat until answered (300 s). */
@@ -8319,6 +8412,7 @@ export const SERVER_REQUEST_METHODS = [
   'plugin.request',
   'preview.act',
   'preview.read',
+  'preview.tab',
   'secret',
   'setup_beat',
   'sudo',
@@ -8434,6 +8528,8 @@ export interface BackendGatewayEventMap {
   'reasoning.available': StreamDeltaPayload
   /** One streamed chunk of the model's reasoning. */
   'reasoning.delta': StreamDeltaPayload
+  /** The model opened a thinking block; its text may come much later, in one piece, or never. */
+  'reasoning.started': EmptyPayload
   /** The backend withdrew an open server→client request; clear the matching card only. */
   'request.cancel': RequestCancelPayload
   /** Background review of the last turn finished. */
@@ -8553,6 +8649,7 @@ export const GATEWAY_EVENT_TYPES = [
   'reaction',
   'reasoning.available',
   'reasoning.delta',
+  'reasoning.started',
   'request.cancel',
   'review.summary',
   'session.control.update',

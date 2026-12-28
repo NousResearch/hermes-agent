@@ -5,8 +5,8 @@
 overflow errors go to ``on_overflow``, ``/compress`` asks ``manual_check``, and every admitted pass
 runs through ``run``, which drives either the default compressor or a plugin ``ContextEngine``
 behind the same ``EngineAdapter`` and folds the outcome back into the latches. ``reset`` returns
-the session to a clean slate at ``/new`` or any other session boundary; ``rebase`` adopts a window
-the host re-resolved (model switch, adopted provider limit) without touching the latches.
+the session to a clean slate at ``/new`` or any other session boundary; ``rebase`` syncs the window
+to the host's on every read (the host owns it) without touching the latches.
 
 A host whose latches live in a durable store (the default compressor) assigns ``guard_snapshot``
 from that store before asking, and persists any ``new_*`` mutation the returned decision carries.
@@ -31,7 +31,8 @@ from agent.compaction.guard import (
     evaluate_local,
     trigger_class,
 )
-from agent.compaction.policy import CompactionPolicy, compute_tail_budget, compute_threshold, stated_window
+from agent.compaction.policy import CompactionPolicy, compute_tail_budget, stated_window
+from agent.compaction.route_plan import confirmed_window_budget
 # Re-exported API; in-tree callers import agent.compaction._engine_bindings directly (its docstring says why).
 from agent.compaction._engine_bindings import (
     close_context_engine_session_db,
@@ -41,6 +42,7 @@ from agent.compaction._engine_bindings import (
 )
 
 if TYPE_CHECKING:
+    from agent.compaction.decision import CompactionDecision, CompactionSnapshot
     from agent.context_engine.contract import ContextEngine
 
 logger = logging.getLogger(__name__)
@@ -140,7 +142,7 @@ class ContextEngineAdapter:
         force: bool,
         bypass_cooldown: bool,
     ) -> EngineResult:
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
 
         engine = self.engine
         if isinstance(engine, ContextCompressor):
@@ -162,10 +164,10 @@ def _clamp_policy(policy: CompactionPolicy, stated: int) -> CompactionPolicy:
     """*policy* rebuilt over a provider-stated window smaller than the one it was parsed for."""
     if stated >= policy.context_length:
         return policy
-    reserve = max(0, policy.context_length - policy.input_window)
-    effective = stated - reserve if stated - reserve > 0 else stated
-    ratio = policy.threshold / policy.input_window if policy.input_window > 0 else 0.5
-    threshold = min(policy.threshold, compute_threshold(effective, ratio))
+    effective, threshold = confirmed_window_budget(
+        context_window=policy.context_length, input_window=policy.input_window, threshold=policy.threshold,
+        confirmed=stated,
+    )
     return replace(
         policy,
         context_length=stated,
@@ -214,31 +216,86 @@ class CompactionSession:
         self.guard_snapshot = snap
         return decision
 
+    def evaluate(
+        self, snapshot: CompactionSnapshot, *, now_monotonic: float, now_wall: float,
+        admission: tuple[bool, str | None] | None = None,
+    ) -> CompactionDecision:
+        """The automatic-compaction verdict for *snapshot* under this session's latches and policy.
+
+        The latches are read at most once, and only when they can change the verdict (not when compression
+        is off, the request is under its budget, or a held lock already defers it); that read is
+        ``evaluate_guard``, so its probation and recovery updates still land. ``admission`` is the
+        ``(should_compress, block_reason)`` pair a caller already got from the engine for this request
+        (``should_compress_info``): its reason is used and the latches are not read again."""
+        return self._verdict(snapshot, now_monotonic=now_monotonic, now_wall=now_wall, admission=admission)[0]
+
+    def _verdict(
+        self, snapshot: CompactionSnapshot, *, now_monotonic: float, now_wall: float,
+        admission: tuple[bool, str | None] | None = None,
+    ) -> tuple[CompactionDecision, GuardDecision | None]:
+        """``evaluate`` plus the latch reading it made (None when it made none)."""
+        from agent.compaction.decision import CompactionGuard, evaluate_compaction_decision
+
+        enabled = self.policy.enabled
+        decision = evaluate_compaction_decision(snapshot, CompactionGuard(enabled=enabled))
+        if decision.action in ("none", "defer_lock"):
+            return decision, None
+        latches = None
+        if admission is None:
+            trigger = Trigger.OVERFLOW if snapshot.is_overflow else Trigger.PRE_API
+            latches = self.evaluate_guard(trigger, now_monotonic=now_monotonic, now_wall=now_wall)
+            admission = (latches.allow, latches.reason)
+        allowed, reason = admission
+        guard = CompactionGuard(block_reason=None if allowed else (reason or "blocked"), enabled=enabled)
+        return evaluate_compaction_decision(snapshot, guard), latches
+
+    def _request_snapshot(self, request_tokens: int, *, overflow: bool) -> CompactionSnapshot:
+        """The facts a bare request size gives: no lock, prepared pass or window fit is known here."""
+        from agent.compaction.decision import CompactionSnapshot
+
+        policy = self.policy
+        return CompactionSnapshot(
+            prompt_tokens=request_tokens, threshold_tokens=policy.threshold, context_window=policy.context_length,
+            strategy="sync", prepared_enabled=False, lock_held=False, turn_fits_window=False,
+            has_pending_prepared=False, is_overflow=overflow, new_messages_since_last_compaction=0,
+        )
+
+    def _guard_decision(
+        self, snapshot: CompactionSnapshot, *, now_monotonic: float, now_wall: float,
+    ) -> GuardDecision:
+        """``evaluate`` reported in the ``GuardDecision`` shape admission callers read."""
+        decision, latches = self._verdict(snapshot, now_monotonic=now_monotonic, now_wall=now_wall)
+        if decision.reason == "disabled":
+            return _DISABLED
+        if latches is None:
+            return _BELOW_THRESHOLD
+        return latches
+
     def before_request(
         self, request_tokens: int, *, now_monotonic: float, now_wall: float, trigger: Trigger = Trigger.PRE_API,
     ) -> GuardDecision:
         """Should this request be compacted first? Threshold, then the latches for *trigger*:
         elective (``PRE_API``) honours every latch; the re-check after a provider overflow
-        (``OVERFLOW``) bypasses the elective cooldown, never the breaker or structural backoff."""
+        (``OVERFLOW``) measures the rebuilt request against the threshold (post-truncation) and
+        bypasses the elective cooldown, never the breaker or structural backoff. Decided by ``evaluate``."""
         self.last_prompt_tokens = max(0, request_tokens)
-        if not self.policy.enabled:
-            return _DISABLED
-        if request_tokens < self.policy.threshold:
-            return _BELOW_THRESHOLD
-        return self.evaluate_guard(trigger, now_monotonic=now_monotonic, now_wall=now_wall)
+        snapshot = self._request_snapshot(request_tokens, overflow=trigger_class(trigger) is TriggerClass.OVERFLOW)
+        if snapshot.is_overflow:
+            snapshot = replace(snapshot, post_truncation_tokens=request_tokens)
+        return self._guard_decision(snapshot, now_monotonic=now_monotonic, now_wall=now_wall)
 
     def on_overflow(
         self, error_message: str, request_tokens: int, *, now_monotonic: float, now_wall: float,
     ) -> tuple[CompactionPolicy, GuardDecision]:
         """The provider rejected *request_tokens* as too long. Learn any window it states (never
-        larger than the one we had), then admit recovery past the elective cooldown."""
+        larger than the one we had), then admit recovery past the elective cooldown (via ``evaluate``;
+        ``compression.enabled: false`` forbids overflow recovery too)."""
         self.last_prompt_tokens = max(0, request_tokens)
         stated = stated_window(error_message)
         if stated is not None:
             self.policy = _clamp_policy(self.policy, stated)
-        if not self.policy.enabled:  # compression.enabled: false forbids overflow recovery too
-            return self.policy, _DISABLED
-        return self.policy, self.evaluate_guard(Trigger.OVERFLOW, now_monotonic=now_monotonic, now_wall=now_wall)
+        snapshot = self._request_snapshot(request_tokens, overflow=True)
+        return self.policy, self._guard_decision(snapshot, now_monotonic=now_monotonic, now_wall=now_wall)
 
     def manual_check(self, message_count: int, *, min_messages: int = MANUAL_MIN_MESSAGES) -> GuardDecision:
         """``/compress``: the user's explicit ask clears every automatic latch and is refused only
@@ -343,13 +400,11 @@ class CompactionSession:
     # -- boundary ----------------------------------------------------------------------------
 
     def rebase(self, policy: CompactionPolicy) -> None:
-        """The host re-resolved the window (model switch, adopted provider limit): make *policy* the
-        baseline ``reset`` returns to. A no-op when it is already the baseline, so a stated-window
-        clamp the host has not adopted yet survives; latches and counters are untouched."""
-        if policy == self._initial_policy:
-            return
-        self._initial_policy = policy
-        self.policy = policy
+        """Sync to the host's current *policy*: it becomes both the window and the baseline ``reset``
+        returns to. The host engine owns the window (``RouteCompactionPlan`` reads it there), so a clamp
+        from ``on_overflow`` lasts only until the host's next read: adopted, the host's policy carries
+        it; ignored or replaced by a model switch, it is gone. Latches and counters are untouched."""
+        self._initial_policy = self.policy = policy
 
     def reset(self) -> None:
         """Forget everything this session learned: latches, counters, and any stated window."""

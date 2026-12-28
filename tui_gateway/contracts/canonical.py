@@ -390,6 +390,73 @@ canonical_method("rollback.session_diff", params=RollbackSessionDiffParams, resu
                      "retained checkpoint, as data for its terminal renderer.")
 
 
+class RollbackFileHistoryParams(Params):
+    """``path``: absolute under the session's cwd, or relative to it. ``hash``: a full hash from
+    ``versions``, to also read that version."""
+
+    session_id: str
+    profile: str | None = None
+    path: str
+    hash: str | None = None
+
+
+class RollbackFileVersion(Result):
+    """One retained content of the file, named by the first checkpoint that holds it."""
+
+    hash: str
+    timestamp: float
+    reason: str
+
+
+class RollbackFilePreview(Result):
+    """The selected version: ``text`` (with ``diff``, unified, current -> selected; empty when equal) or
+    ``image`` (a png/jpeg/gif/webp data URL). ``unavailable`` says why there is neither, or, beside
+    ``text``, why there is no ``diff``. Nothing is ever cut short."""
+
+    text: str | None = None
+    image: str | None = None
+    diff: str | None = None
+    unavailable: str | None = None
+
+
+class RollbackFileHistoryResult(Result):
+    """``gateway/session_file_versions.py::file_history``. ``versions`` are newest first; ``current_hash``
+    is the sha256 of the file on disk (``""`` when checkpoints are off) and ``matches`` the newest
+    version with those bytes. A later checkpoint can rename every hash, so reload after a restore."""
+
+    enabled: bool
+    versions: list[RollbackFileVersion]
+    current_hash: str
+    matches: str | None = None
+    preview: RollbackFilePreview | None = None
+
+
+canonical_method("rollback.file_history", params=RollbackFileHistoryParams, result=RollbackFileHistoryResult,
+                 doc="One file's retained checkpoint versions, and with a hash that version's content and diff.")
+
+
+class RollbackFileRestoreParams(Params):
+    """``hash`` and ``current_hash`` as ``rollback.file_history`` returned them."""
+
+    session_id: str
+    profile: str | None = None
+    path: str
+    hash: str
+    current_hash: str
+
+
+class RollbackFileRestoreResult(Result):
+    """``ok: false`` carries the reason. The file is only replaced once its current content is proven to
+    be in a checkpoint."""
+
+    ok: bool
+    error: str | None = None
+
+
+canonical_method("rollback.file_restore", params=RollbackFileRestoreParams, result=RollbackFileRestoreResult,
+                 doc="Replace one file with a checkpoint version, unless it changed since current_hash was read.")
+
+
 class SessionExportParams(Params):
     """``format``: json (default) / md / markdown / html / snapshot (``normalize_save_format``)."""
 

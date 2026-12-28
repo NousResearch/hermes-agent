@@ -33,6 +33,7 @@ import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import type { TabActionsMenu, TabActionsMenuProps } from '@/components/pane-shell/tree/renderer/track-model'
 import { $layoutTree, closeTreePane, moveTreePane, setTreeGroupTabStrip } from '@/components/pane-shell/tree/store'
 import {
+  $workspaceOwnerChats,
   $workspaceOwnerLabels,
   workspaceOwnerTitle,
   workspaceSessionRenameable
@@ -96,7 +97,7 @@ import { startSessionDrag } from './session-drag'
 import { SessionStatusDot } from './session-status-dot'
 import { useSessionTileActions } from './session-tile-actions'
 import { tileOwnerRoute } from './session-tile-owner'
-import { reasoningEffortPending, type SessionView, SessionViewProvider } from './session-view'
+import { chatCwd, reasoningEffortPending, type SessionView, SessionViewProvider } from './session-view'
 import { PortalChatTabMark, PortalChatTabStatus } from './sidebar/portal/portal-live-mark'
 import { SessionActionsMenu, SessionContextMenu } from './sidebar/session-actions-menu'
 import { lastVisibleMessageIsUser } from './thread-loading'
@@ -306,11 +307,14 @@ export function buildTileView(storedSessionId: string, $heldRuntimeId: ReadableA
     (state, provisional) => state?.messages ?? provisional[storedSessionId] ?? NO_MESSAGES
   )
 
+  // Constant for the tile's lifetime — a plain atom, not a computed.
+  const $storedId = atom(storedSessionId)
+
   return {
     kind: 'tile',
     $awaitingResponse: computed($state, state => Boolean(state?.awaitingResponse)),
     $busy: computed($state, state => Boolean(state?.busy)),
-    $cwd: computed($state, state => state?.cwd ?? ''),
+    $cwd: chatCwd($state, $storedId),
     $fast: computed($state, state => Boolean(state?.fast)),
     $serviceTier: computed($state, state => state?.serviceTier ?? ''),
     $lastVisibleIsUser: computed($messages, lastVisibleMessageIsUser),
@@ -323,8 +327,7 @@ export function buildTileView(storedSessionId: string, $heldRuntimeId: ReadableA
     $reasoningEffortPending: computed($state, state => (state ? reasoningEffortPending(state) : true)),
     $reasoningEffortWire: computed($state, state => state?.reasoningEffortWire ?? ''),
     $runtimeId,
-    // Constant for the tile's lifetime — a plain atom, not a computed.
-    $storedId: atom(storedSessionId),
+    $storedId,
     $transcriptStoredId: atom(storedSessionId),
     $turnStartedAt: computed($state, state => state?.turnStartedAt ?? null)
   }
@@ -1126,7 +1129,8 @@ function tileWorkspaceScope(storedSessionId: string): Parameters<typeof workspac
 function tileCaption(storedSessionId: string): string {
   return workspaceOwnerTitle(
     tileTitle(storedSessionId),
-    $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)
+    $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId),
+    storedSessionId
   )
 }
 
@@ -1143,7 +1147,7 @@ function tileDragPayload(storedSessionId: string): SessionDragPayload {
         draftTitleFor(storedSessionId) ||
         ($portalShell.get() ? runtimeTranslations().sidebar.row.untitledPlaceholder : NEW_SESSION_TITLE)
 
-  return { id: storedSessionId, profile: stored?.profile ?? '', title: workspaceOwnerTitle(title, tile) }
+  return { id: storedSessionId, profile: stored?.profile ?? '', title: workspaceOwnerTitle(title, tile, storedSessionId) }
 }
 
 // ---------------------------------------------------------------------------
@@ -1447,7 +1451,8 @@ export const watchSessionTiles = paneMirror<SessionTile>({
     // presentation rule, so the strip re-registers its tab labels.
     $portalShell,
     $projectTree,
-    $workspaceOwnerLabels
+    $workspaceOwnerLabels,
+    $workspaceOwnerChats
   ],
   key: t => t.storedSessionId,
   prefix: 'session-tile',

@@ -22,7 +22,7 @@ from .contract import (
 
 if TYPE_CHECKING:
     from agent.agent_init import CompressionSettings
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
 PENDING_CONTEXT_ENGINE_NOTIFICATION = "_pending_context_engine_compression_notification"
 

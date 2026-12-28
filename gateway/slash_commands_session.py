@@ -17,7 +17,7 @@ from typing import Any, Literal, Optional, Union
 
 from agent.i18n import t
 from approval import preapproved
-from agent.compaction.prepared_compaction import hand_over
+from agent.compaction.modes.prepared import hand_over
 from agent.session_activity import compaction_persists_session_activity
 from agent.turn_context import extract_api_content_sidecar
 from gateway.config import Platform
@@ -347,7 +347,7 @@ class GatewaySessionCommandsMixin:
         # so the run's finally calling it again is harmless.
         old_entry = self.session_store._entries.get(session_key)
         # The user ended this chat: its prepared summary must not be saved for it as the agent closes.
-        from agent.compaction.prepared_compaction import forget_for_agent, forget_saved
+        from agent.compaction.modes.prepared import forget_for_agent, forget_saved
         from gateway.run import _cached_agent_for_hygiene
         forget_for_agent(_cached_agent_for_hygiene(self, session_key))
         stores = getattr(self, "session_store", None)
@@ -869,7 +869,7 @@ class GatewaySessionCommandsMixin:
     async def _handle_compress_command_inner(self, event: MessageEvent) -> str:
         """Handle /compress -- manually compress conversation context; ``/compress <focus>`` tells
         the summariser what to preserve. Flags/positional forms are parsed by the shared core."""
-        from agent.compaction.conversation_compression_manual import MIN_MESSAGES, parse_compress_args
+        from agent.compaction.modes.manual import MIN_MESSAGES, parse_compress_args
 
         source = event.source
         session_entry = await self.async_session_store.get_or_create_session(source)
@@ -901,14 +901,11 @@ class GatewaySessionCommandsMixin:
                                               trigger: Optional[str] = None,
                                               session_agent=None) -> ManualCompressionOutcome:
         """Build a temporary agent, run the shared compress core, persist, and return text + status."""
-        from agent.conversation_compression import finalize_context_engine_compression_notification
-        from agent.compaction.conversation_compression_manual import compress_now, render_compress_result
-        from gateway.run import _platform_config_key
+        from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
+        from agent.compaction.modes.manual import compress_now, render_compress_result
+        from gateway.run_turn_hygiene import compaction_agent_scope
 
         session_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        # Platform + stable gateway session key bind this agent (for external context engines) to
-        # the original conversation, not a default "cli" host.
-        platform_key = _platform_config_key(source.platform) if source.platform else None
         model, runtime_kwargs = self._resolve_session_agent_runtime(source=source, session_key=session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if str(runtime_kwargs.get("api_mode") or "").lower() == "codex_app_server":
             # Context lives in the server-side thread of the LIVE cached agent; a temporary agent
@@ -920,11 +917,10 @@ class GatewaySessionCommandsMixin:
         # FULL transcript (tool results included), like auto-compress: user/assistant-only starves
         # tool-result pruning and can trip the protect-first/last early-return.
         msgs = [m for m in history if m.get("role") in {"user", "assistant", "tool"}]
-        # Assign, not setdefault (a resolver value would be a stale placeholder); platform only when
-        # known so None -> "cli" holds.
-        if platform_key is not None:
-            runtime_kwargs["platform"] = platform_key
-        runtime_kwargs["gateway_session_key"] = session_key
+        # Assign, not setdefault (a resolver value would be a stale placeholder). Platform + stable
+        # gateway session key bind this agent (context engines, memory provider) to the original
+        # conversation, not a default "cli" host; the provider also learns it is a "flush" helper.
+        runtime_kwargs.update(compaction_agent_scope(source, session_key))
         # Same reasoning setting as a live turn (session ``/reasoning`` > per-model > global): without it
         # the transport applies its default effort — a 400 on non-reasoning models.
         runtime_kwargs["reasoning_config"] = self._resolve_session_reasoning_config(source=source, model=model)  # ty: ignore[missing-attribute]  # GatewayRunner mixin

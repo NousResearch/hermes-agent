@@ -194,14 +194,16 @@ def _notify_context_engine_session_end(agent: Any, messages: Optional[list]) -> 
         _quietly(lambda: reset_engine_compaction_session(engine))
 
 
-def _pool_may_recover_from_rate_limit(pool) -> bool:
+def _pool_may_recover_from_rate_limit(pool, model: Optional[str] = None) -> bool:
     """Wait for credential-pool rotation (True) or fall back to ``fallback_model`` (False) after a 429.
 
     Rotation only helps when the pool has somewhere to go; a single-credential pool would retry the same quota.
+    Asked for the failing *model*: a cooldown another model left on an entry does not stop it serving this one,
+    and the model-blind answer sent the turn to the fallback while a healthy entry sat idle (#120216).
 
     See issues #11314 and #13636.
     """
-    return pool is not None and pool.has_available() and len(pool.entries()) > 1
+    return pool is not None and pool.has_available(model=model) and len(pool.entries()) > 1
 
 
 class _StreamErrorEvent(Exception):
@@ -482,7 +484,7 @@ class AIAgent(
         if (engine is not None and hasattr(engine, "bind_session_state") and target_session_id
                 and target_session_id != getattr(engine, "_session_id", "")):
             try:
-                from agent.conversation_compression import context_engine_persistence, context_engine_session_db
+                from agent.compaction.conversation_compression import context_engine_persistence, context_engine_session_db
                 engine.bind_session_state(context_engine_session_db(self, getattr(self, "_session_db", None)),
                                           target_session_id, **context_engine_persistence(
                                               engine.bind_session_state, getattr(self, "persistence", None)))
@@ -574,8 +576,8 @@ class AIAgent(
             for key in ("model", "provider", "base_url", "api_key", "api_mode", "auth_mode", "session_id")
         }
 
-    _check_compression_model_feasibility = _forward("agent.conversation_compression", "check_compression_model_feasibility")
-    _replay_compression_warning = _forward("agent.conversation_compression", "replay_compression_warning")
+    _check_compression_model_feasibility = _forward("agent.compaction.conversation_compression", "check_compression_model_feasibility")
+    _replay_compression_warning = _forward("agent.compaction.conversation_compression", "replay_compression_warning")
 
     def _hostname_for(self, base_url: Optional[str]) -> str:
         """Hostname of ``base_url``, or of the agent's own base URL when None."""
@@ -1014,7 +1016,7 @@ class AIAgent(
         _quietly(self._close_codex_session)
         if getattr(self, "_memory_manager", None) is not None:
             _quietly(self._memory_manager.release_soft)
-        from agent.compaction.prepared_compaction import release_for_agent
+        from agent.compaction.modes.prepared import release_for_agent
         _quietly(release_for_agent, self)
         _quietly(self._release_token_memo, getattr(self, "_session_messages", None))
         home_retirement.agent_ended(self)
@@ -1035,7 +1037,7 @@ class AIAgent(
         _quietly(cancel_prompt_cache_warming, self, "agent_close")
         self._close_task_resources(getattr(self, "session_id", None) or "")
         self._close_active_children(soft=False)
-        from agent.compaction.prepared_compaction import release_for_agent
+        from agent.compaction.modes.prepared import release_for_agent
         _quietly(release_for_agent, self)
         _quietly(self._drop_shared_client, lambda c: self._close_openai_client(c, reason="agent_close", shared=True))
         self._close_request_clients("agent_close")
@@ -1048,7 +1050,7 @@ class AIAgent(
         self._streamed_assistant_text_parts = []
         _quietly(self._release_token_memo, session_messages)
         _quietly(self._trim_process_memory)
-        from agent.conversation_compression import close_context_engine_session_db
+        from agent.compaction.conversation_compression import close_context_engine_session_db
         _quietly(close_context_engine_session_db, self)
         _quietly(self._finalize_owned_session_row)
         home_retirement.agent_ended(self)
@@ -1453,6 +1455,8 @@ class AIAgent(
             action=function_args.get("action"),
             subagent_id=function_args.get("subagent_id"), message=function_args.get("message"), parent_agent=self,
             request_id=request_id,  # the call's tool_call_id: a resend returns the original receipt
+            # Unadvertised: sent anyway, a route the tasks would not take is refused, never silently dropped.
+            model=function_args.get("model"), provider=function_args.get("provider"),
         )
 
     _invoke_tool = _forward("agent.agent_runtime_helpers", "invoke_tool")

@@ -973,6 +973,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     Desktop collapses other display-only rows; typed notices stay for the timeline.
     """
     from agent.compaction.ui.display import project_compaction_message_for_display
+    from session_rules.bot_chat_cron import cron_notice_view
     from session_rules.typed_ask import typed_ask_view
     from session_rules.turns import (
         describe_skill_invocation, is_compaction_summary_message, is_compression_continuation_marker,
@@ -1024,6 +1025,8 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
                 message = {**message, "display_content": projected_compaction["content"]}
         if sent is not None:
             message = {**message, "display_content": sent["content"]}
+        if (notice := cron_notice_view(message)) is not None:
+            message = {**notice, "content": message["content"], "display_content": notice["content"]}
         # A /skill, /plan, /learn, /init or /blueprint turn shows the command, not its prompt (same as session.resume).
         if message.get("role") == "user" and (command := describe_skill_invocation(
                 message.get("display_content", message.get("content")), separator=" ")):

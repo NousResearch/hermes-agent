@@ -41,7 +41,7 @@ import {
 } from './composer-scope'
 import { $removedSessionIds, isSessionRemovalPending, tombstoneRowIds } from './session-removal'
 import type { SessionOwnerRoute, SessionOwnerScope } from './session-request-router'
-import { clearUnreadOnOpen } from './session-unread-remote'
+import { readOpenedChat } from './session-unread-remote'
 
 type Updater<T> = T | ((current: T) => T)
 const WORKSPACE_CWD_KEY = 'hermes.desktop.workspace-cwd'
@@ -1621,7 +1621,7 @@ export const setSelectedStoredSessionId = (next: Updater<string | null>) => {
 
   // ...and the persisted watermark flag, when the row carried one.
   if (id) {
-    void clearUnreadOnOpen(id)
+    readOpenedChat(id)
   }
 }
 

@@ -1174,6 +1174,13 @@ function rehydrateFromDiskOnce(): void {
   }
 }
 
+/** False only when the focused tab is *id* and names another owner: a same-id chat of theirs. */
+export function isOwnedByFocusedTile(row: SessionInfo, id: string): boolean {
+  const owner = focusedTileOwner(id)
+
+  return !owner || owner === profileKeyForRow(row)
+}
+
 /** Whether *row* is the chat in front: the focused tab, else the primary selection, of its own profile. */
 export function isFocusedChat(row: SessionInfo): boolean {
   const id = $focusedStoredSessionId.get()

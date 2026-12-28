@@ -4,20 +4,7 @@ repo: https://github.com/yanhuojiyusheng/context-loom
 sha: ecd0c2ea63942445852815d32e3cfe8e34740e3d
 subdir: extensions/hermes
 version: "0.2.0"
-description: >-
-  Real-time LLM request/response inspector, token/cache breakdown, and opt-in non-destructive
-  context editor powered by a local Context Loom server (http://127.0.0.1:18900). Captures Hermes
-  turns, auxiliary calls, errors, and subagent lineage via hermes_sdk hooks and applies opt-in
-  session context edits via middleware.llm_request without modifying Hermes state.db. Disclosure —
-  local-only observability connector (MITNC-1.0); authenticates the paired Context Loom server over
-  loopback HTTP (127.0.0.1 / localhost; all remote URLs refused) via HMAC-SHA256 challenge-response
-  using optional LOOM_AUTH_TOKEN before sending any conversation data or accepting edits, skipping
-  both capture and editing (leaving the original model request intact) when unconfigured or
-  verification fails; prompts, tool schemas, responses, and usage are persisted locally in
-  ~/.context-loom/loom.sqlite only after verification; context editing is opt-in (default off) and,
-  when enabled, can replace outgoing messages, system instructions, model, and tools without
-  modifying state.db; no remote telemetry, no external network calls, and no secrets read beyond
-  optional LOOM_URL and LOOM_AUTH_TOKEN.
+description: "Real-time LLM request/response inspector, token/cache breakdown, and opt-in non-destructive context editor powered by a local Context Loom server (http://127.0.0.1:18900). Captures Hermes turns, auxiliary calls, errors, and subagent lineage via hermes_sdk hooks and applies opt-in session context edits via middleware.llm_request without modifying Hermes state.db. Disclosure — After pairing, prompts, tool schemas, responses and usage go to a local Context Loom server and are stored in ~/.context-loom/loom.sqlite. Needs that separate Node server. Optional editing, off by default, lets it replace messages, system instructions, model and tools. Licence is MITNC-1.0, which excludes Anthropic and its affiliates."
 maintainer: yanhuojiyusheng
 tier: community
 category: tools

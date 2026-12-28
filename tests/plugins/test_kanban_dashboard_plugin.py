@@ -1258,6 +1258,116 @@ def test_notify_subs_shares_the_router_auth_gate(kanban_home):
 
 
 # ---------------------------------------------------------------------------
+# Config-backend outage at the report boundary (Vera t_0c28c529 #401 P2)
+# ---------------------------------------------------------------------------
+#
+# ``ConfigBackendUnavailable`` is a ``SystemExit``, so ``_gateway_home_rows``'s
+# ``except Exception`` cannot catch it — at 66c79b7 it escaped the mounted
+# notify-subs route (the whole ASGI request). The report's own boundary
+# (``_home_channel_keys``) must degrade to unknown home matches +
+# ``info_partial``, while the existing home-subscribe routes keep the config
+# policy's fail-closed propagation and ordinary exits still propagate.
+
+
+def _authed_dashboard_client(kanban_home):
+    """The router behind the same auth gate the dashboard mounts it under."""
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _gate(request, call_next):
+        if request.headers.get("authorization") != "Bearer tok":
+            from fastapi.responses import JSONResponse
+            return JSONResponse({"detail": "unauthorized"}, status_code=401)
+        return await call_next(request)
+
+    app.include_router(_load_plugin_router(), prefix="/api/plugins/kanban")
+    return TestClient(app)
+
+
+def _inject_backend_outage(monkeypatch):
+    """Vera's seam: the gateway YAML layer raises the real backend exception."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    import gateway.config_loader
+
+    def _unavailable(*args, **kwargs):
+        raise ConfigBackendUnavailable("synthetic backend outage")
+
+    monkeypatch.setattr(gateway.config_loader, "load_yaml_layer", _unavailable)
+    return ConfigBackendUnavailable
+
+
+def test_notify_subs_config_backend_unavailable_degrades_to_unknown_home(kanban_home, monkeypatch):
+    """A backend outage degrades the report: 200, every ``matches_home`` unknown
+    (``None``), ``info_partial`` true — no backend error text, destination ids or
+    metadata values on the wire, envelope shape unchanged."""
+    exc_cls = _inject_backend_outage(monkeypatch)
+    c = _authed_dashboard_client(kanban_home)
+    auth = {"authorization": "Bearer tok"}
+    t = c.post("/api/plugins/kanban/tasks", json={"title": "outage"}, headers=auth).json()["task"]["id"]
+    _seed_notify_sub(t, platform="telegram", chat_id="SECRETCHAT", thread_id="SECRETTHREAD",
+                     user_id="SECRETUSER", chat_type="group",
+                     delivery_metadata={"parent_chat_id": "SECRETMETA"})
+    r = c.get(f"/api/plugins/kanban/tasks/{t}/notify-subs", headers=auth)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert set(body) == {"task_id", "board", "count", "truncated", "info_partial", "subscriptions"}
+    assert body["count"] == 1 and body["truncated"] is False
+    assert body["info_partial"] is True
+    assert [s["matches_home"] for s in body["subscriptions"]] == [None]
+    for secret in ("SECRETCHAT", "SECRETTHREAD", "SECRETUSER", "SECRETMETA",
+                   exc_cls.__name__, "synthetic backend outage"):
+        assert secret not in r.text
+
+
+def test_notify_subs_config_backend_unavailable_empty_task_still_partial(kanban_home, monkeypatch):
+    """The outage degrades the empty-task case too: count 0 with no rows, but
+    ``info_partial`` true — the home evidence is unknown, not empty."""
+    _inject_backend_outage(monkeypatch)
+    c = _authed_dashboard_client(kanban_home)
+    auth = {"authorization": "Bearer tok"}
+    t = c.post("/api/plugins/kanban/tasks", json={"title": "outage-empty"}, headers=auth).json()["task"]["id"]
+    r = c.get(f"/api/plugins/kanban/tasks/{t}/notify-subs", headers=auth)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["count"] == 0 and body["subscriptions"] == [] and body["truncated"] is False
+    assert body["info_partial"] is True
+
+
+def test_notify_subs_config_backend_unavailable_leaves_home_routes_fail_closed(kanban_home, monkeypatch):
+    """The narrow boundary must not leak into the existing routes: the
+    home-channels route still lets ``ConfigBackendUnavailable`` propagate,
+    exactly as the config fail-closed policy dictates."""
+    exc_cls = _inject_backend_outage(monkeypatch)
+    c = _authed_dashboard_client(kanban_home)
+    auth = {"authorization": "Bearer tok"}
+    with pytest.raises(exc_cls):
+        c.get("/api/plugins/kanban/home-channels", headers=auth)
+
+
+def test_notify_subs_config_backend_unavailable_unit_seam_keeps_ordinary_exits(kanban_home, monkeypatch):
+    """Isolated unit seam: only ``ConfigBackendUnavailable`` degrades — an
+    ordinary ``SystemExit`` and ``KeyboardInterrupt`` still propagate out of
+    the report boundary, never swallowed."""
+    from hermes_cli import kanban_db_notify as kbn
+    import gateway.config as gateway_config
+
+    def _exit7(*args, **kwargs):
+        raise SystemExit(7)
+
+    monkeypatch.setattr(gateway_config, "load_gateway_config", _exit7)
+    with pytest.raises(SystemExit) as excinfo:
+        kbn._home_channel_keys()
+    assert excinfo.value.code == 7
+
+    def _interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(gateway_config, "load_gateway_config", _interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        kbn._home_channel_keys()
+
+
+# ---------------------------------------------------------------------------
 # Recovery endpoints (reclaim + reassign) and warnings field
 # ---------------------------------------------------------------------------
 

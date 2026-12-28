@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from hermes_cli.kanban_db import Event
 
 
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.kanban_constants import NOTIFY_DELIVERY_MODES as _NOTIFY_DELIVERY_MODES
 
 _SCALAR_TYPES = (str, int, float, bool)
@@ -283,8 +284,18 @@ def _home_channel_keys() -> tuple[set[tuple[str, str, str]], bool]:
     """Configured-home keys ``(platform, chat_id, thread_id)`` for ``matches_home``
     comparisons, plus whether the gateway config was readable at all — ``False``
     marks every ``matches_home`` unknown (``None``) and the report ``info_partial``
-    instead of silently reporting every sub as not-home."""
-    rows, ok = _gateway_home_rows()
+    instead of silently reporting every sub as not-home.
+
+    A backend this build cannot serve raises ``ConfigBackendUnavailable`` (a
+    ``SystemExit``, so ``_gateway_home_rows``'s ``except Exception`` misses it and
+    it would escape the caller). This report boundary is the one degradation
+    point: the fail-closed config policy and the home-subscribe routes keep
+    propagating it, no default destination is ever loaded, and ordinary
+    ``SystemExit``/``KeyboardInterrupt`` still propagate."""
+    try:
+        rows, ok = _gateway_home_rows()
+    except ConfigBackendUnavailable:
+        return set(), False
     return {(str(r["platform"]), str(r["chat_id"]), str(r["thread_id"])) for r in rows}, ok
 
 

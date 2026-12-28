@@ -452,6 +452,28 @@ def test_canonical_retry_writes_text_it_cannot_convert_back_as_sent(sent):
     assert new == line + "  # " + sent + "\n"
 
 
+@pytest.mark.parametrize("short,longer,new", [("하", "한", "허"), ("â", "ấ", "e"), ("가", "각", "나")])
+def test_canonical_retry_never_edits_part_of_a_longer_character(short, longer, new):
+    """In decomposed text ``하`` is a prefix of ``한`` and ``â`` of ``ấ``; Hangul jamo have combining class 0."""
+    import unicodedata
+
+    def nfd(s):
+        return unicodedata.normalize("NFD", s)
+
+    both = nfd(f"a = '{short}'\nb = '{longer}'\n")
+    for replace_all in (False, True):
+        assert fuzzy_find_and_replace(both, short, new, replace_all) == (
+            nfd(f"a = '{new}'\nb = '{longer}'\n"), 1, "exact", None)
+        only_longer = nfd(f"b = '{longer}'\n")
+        out, count, _strategy, err = fuzzy_find_and_replace(only_longer, f"b = '{short}", f"b = '{new}", replace_all)
+        assert (out, count) == (only_longer, 0) and err.startswith("Could not find")
+
+
+def test_canonical_retry_does_not_start_inside_a_character():
+    content = "x = 'e\u0301\u0323a\u0302'\n"
+    assert fuzzy_find_and_replace(content, "\u0323\u00e2", "o")[:2] == (content, 0)
+
+
 class TestBlockAnchorThreshold:
     """Tests for the raised block_anchor threshold (Bug 4)."""
 

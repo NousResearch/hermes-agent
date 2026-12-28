@@ -7,6 +7,7 @@ to match the claim-time fingerprint is not proof of death. Terminal states are i
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -242,7 +243,39 @@ def touch_execution_progress(execution_id: str) -> bool:
         return cur.rowcount == 1
 
 
+def execution_archive_path() -> Path:
+    """JSONL file that receives terminal execution rows when retention rotates them out.
+
+    Lives beside the ledger (``cron/executions-archive.jsonl``) so an archive belongs to the
+    same profile home as the store it drains and is covered by whatever backs up ``cron/``.
+    """
+    path = EXECUTIONS_FILE or (get_hermes_home().resolve() / "cron" / "executions.db")
+    return path.with_name("executions-archive.jsonl")
+
+
 def _prune_unlocked(conn: sqlite3.Connection) -> None:
+    limit = max(0, int(MAX_TERMINAL_EXECUTIONS))
+    doomed = conn.execute(
+        """SELECT * FROM executions
+           WHERE status IN ('completed','failed','unknown','cancelled','missed')
+           ORDER BY julianday(finished_at) DESC, finished_at DESC,
+                    julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT -1 OFFSET ?""",
+        (limit,),
+    ).fetchall()
+    if not doomed:
+        return
+    # Export before delete: a rotation that cannot write its archive keeps the rows in the
+    # ledger instead of silently losing the history it was supposed to preserve.
+    archive = execution_archive_path()
+    try:
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        with archive.open("a", encoding="utf-8") as fh:
+            for row in doomed:
+                fh.write(json.dumps(dict(row), sort_keys=True) + "\n")
+    except OSError as exc:
+        logger.warning("cron executions archive %s unwritable (%s); keeping %d rows",
+                       archive, exc, len(doomed))
+        return
     conn.execute(
         """DELETE FROM executions WHERE id IN (
              SELECT id FROM executions
@@ -250,7 +283,7 @@ def _prune_unlocked(conn: sqlite3.Connection) -> None:
              ORDER BY julianday(finished_at) DESC, finished_at DESC,
                       julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT -1 OFFSET ?
            )""",
-        (max(0, int(MAX_TERMINAL_EXECUTIONS)),),
+        (limit,),
     )
 
 

@@ -3846,6 +3846,9 @@ export const en: Translations = {
     queueResumeTip: 'Paused by Stop — resume sending the queued turns',
     queueStuckTitle: 'Queued message not sent',
     queueStuckBody: 'A queued turn kept failing to send. It is still in the queue — try sending it again.',
+    queueUnsavedTitle: 'Queued message not saved',
+    queueUnsavedBody:
+      "Hermes couldn't save your queued message on this device. It will still be sent, but keep Hermes open until then or the message will be lost.",
     queueDroppedTitle: 'Queued prompt dropped',
     queueDroppedBody:
       'This background queue entry was dropped because its session could not be resumed after repeated attempts. Nothing else in the queue was affected.',

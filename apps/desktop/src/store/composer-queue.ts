@@ -1,6 +1,8 @@
 import { randomUuid, SLASH_COMMAND_RE } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import { translateNow } from '@/i18n'
+
 import {
   type ComposerAttachment,
   draftHasTerminalChips,
@@ -9,6 +11,7 @@ import {
   revokeDiscardedAttachmentPreviews
 } from './composer'
 import { connectionWire } from './connection-wire'
+import { dismissNotification, notify } from './notifications'
 import type { ReplyTarget } from './reply-target'
 import { $connection } from './session'
 import { knownOwnerForSession } from './session-states'
@@ -45,7 +48,7 @@ export interface QueuedPromptEntry {
   serverStatus?: string
   /** Owner check window translated once to this viewer's clock. Expiry never releases the hold. */
   detachedHold?: { deadline: number; duration: number; firstDetectedAt: number }
-  /** The queued-row verbs the owner serves for a server row (`steer`, `replace`); none from an
+  /** The queued-row verbs the owner serves for a server row (`steer`, `replace`, `send_next`); none from an
    *  owner that predates them. Projected from the pending snapshot, never set locally. */
   serverControls?: string[]
   /** The owner queued this itself (a background-process result, a plugin or bot wake): not the user's words. */
@@ -333,10 +336,10 @@ const load = (): QueueState => {
   }
 }
 
-// Cleared when a save throws (quota, unavailable storage): storage then lags
-// the atom, so mutations build on the atom instead and the queue keeps working
-// in-memory for this window.
-let storageCurrent = typeof window !== 'undefined'
+// Sessions whose queue the last save could not store (quota, unavailable storage). Until a save
+// succeeds this window's atom is the only copy of theirs; every other session is still read from
+// storage, so another window's entries are neither hidden nor overwritten.
+const unsavedSessions = new Set<string>()
 
 const persistableState = (state: QueueState): QueueState => {
   const out: QueueState = {}
@@ -348,25 +351,49 @@ const persistableState = (state: QueueState): QueueState => {
   return out
 }
 
-const save = (state: QueueState) => {
-  if (typeof window === 'undefined') {
-    return
-  }
+export const $queuedPromptsBySession = atom<QueueState>(load())
 
-  try {
-    if (Object.keys(state).length === 0) {
-      window.localStorage.removeItem(STORAGE_KEY)
-    } else {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(persistableState(state)))
-    }
+const UNSAVED_NOTICE_ID = 'composer-queue-unsaved'
 
-    storageCurrent = true
-  } catch {
-    storageCurrent = false
+/** A failed save leaves the queue working, but a message only this window holds is gone when it
+ *  closes: say so for each new or edited one. The gateway keeps its own rows. */
+const warnUnsaved = (state: QueueState, changed: string[]) => {
+  const known = new Set(Object.values($queuedPromptsBySession.get()).flat().map(queuedSubmissionId))
+  const written = changed.flatMap(sid => state[sid] ?? [])
+
+  if (written.some(entry => !entry.serverStatus && !known.has(queuedSubmissionId(entry)))) {
+    notify({
+      id: UNSAVED_NOTICE_ID,
+      kind: 'warning',
+      title: translateNow('composer.queueUnsavedTitle'),
+      message: translateNow('composer.queueUnsavedBody'),
+      durationMs: 0
+    })
   }
 }
 
-export const $queuedPromptsBySession = atom<QueueState>(load())
+/** Store and publish the next queue map; `changed` names the sessions this write touched. */
+const commit = (state: QueueState, ...changed: string[]) => {
+  try {
+    if (typeof window !== 'undefined') {
+      if (Object.keys(state).length === 0) {
+        window.localStorage.removeItem(STORAGE_KEY)
+      } else {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(persistableState(state)))
+      }
+    }
+
+    if (unsavedSessions.size > 0) {
+      unsavedSessions.clear()
+      dismissNotification(UNSAVED_NOTICE_ID)
+    }
+  } catch {
+    changed.forEach(sid => unsavedSessions.add(sid))
+    warnUnsaved(state, changed)
+  }
+
+  $queuedPromptsBySession.set(state)
+}
 
 /** A lost (`unknown`) owner card: the turn a restart lost, holding the owner FIFO until Discard. */
 export const isLostQueueEntry = (entry: Pick<QueuedPromptEntry, 'serverStatus'>): boolean =>
@@ -380,6 +407,7 @@ export function queuePausedOnLostTurn(queueKey: string): boolean {
 /** Drop runtime payloads and rehydrate the atom from localStorage (renderer restart). */
 export const simulateComposerQueueReloadForTests = (): void => {
   frozenQueuedTransportById.clear()
+  unsavedSessions.clear()
   $queuedPromptsBySession.set(load())
 }
 
@@ -410,7 +438,26 @@ const setParked = (sid: string, parked: boolean) => {
   $parkedQueueSessions.set(next)
 }
 
-const current = (): QueueState => (storageCurrent ? load() : $queuedPromptsBySession.get())
+/** The stored queues, with this window's own copy of the sessions it could not store. */
+const current = (): QueueState => {
+  const memory = $queuedPromptsBySession.get()
+
+  if (typeof window === 'undefined') {
+    return memory
+  }
+
+  const state = load()
+
+  for (const sid of unsavedSessions) {
+    if (memory[sid]) {
+      state[sid] = memory[sid]
+    } else {
+      delete state[sid]
+    }
+  }
+
+  return state
+}
 
 // Apply `op` to the LIVE persisted queue, not to one derived from the in-memory
 // atom: another window may have written since our last storage event, into any
@@ -435,8 +482,7 @@ const mutateSession = (sid: string, op: (queue: QueuedPromptEntry[]) => null | Q
     next[sid] = queue
   }
 
-  $queuedPromptsBySession.set(next)
-  save(next)
+  commit(next, sid)
 
   if (queue.length === 0) {
     // An empty queue has nothing to hold back — drop the park so it can't
@@ -464,7 +510,7 @@ if (typeof window !== 'undefined') {
       return
     }
 
-    $queuedPromptsBySession.set(load())
+    $queuedPromptsBySession.set(current())
   })
 }
 
@@ -838,8 +884,7 @@ export const migrateQueuedPrompts = (fromKey: string | null | undefined, toKey: 
   delete next[from]
   next[to] = [...target, ...pending.filter(entry => !onTarget.has(entry.id))]
 
-  $queuedPromptsBySession.set(next)
-  save(next)
+  commit(next, from, to)
 
   // The park is a property of the entries the user halted — it re-homes with
   // them. Without this, a backend bounce right after Stop would shed the park

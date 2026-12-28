@@ -42,6 +42,7 @@ from approval.context import (
     get_current_session_key,
 )
 from approval.detection.git_discard import MIRROR_DESCRIPTION
+from approval.detection.inert_text import only_names_command
 from approval.detection.patterns import (
     DISK_WIPE_DESCRIPTIONS, NEVER_SAVED_DESCRIPTIONS, disk_wipe,
     _SCAN_INCOMPLETE_DESCRIPTION, _approval_key_aliases, _check_sudo_stdin_guard, detect_content_rule_keys,
@@ -1058,14 +1059,13 @@ def _unattended_clause() -> str:
     return f"this turn was started by {approval_context._unattended_turn_starter()}, not by a user present to approve it"
 
 
-def _command_findings(command: str) -> list[tuple[str, str]]:
-    """``[(pattern_key, description)]`` that each need their own consent; empty when clean. The first
-    match plus every content-level rule (credential upload, invisible Unicode), so an approved
-    pipe-to-shell cannot wave through the credential upload in the same command; overlapping verb
-    rules keep the first key only. A command the hardline scan could not read to the end also
-    carries the scan-incomplete finding, so a remembered grant for its first match cannot run it."""
+def _command_findings(command: str, env_type: str = "") -> list[tuple[str, str]]:
+    """``[(pattern_key, description)]`` that each need their own consent; empty when clean. The first match
+    plus every content-level rule (credential upload, invisible Unicode), so an approved pipe-to-shell cannot
+    wave through the credential upload in the same command; overlapping verb rules keep the first key only. A
+    command the hardline scan could not finish also carries that finding, so no remembered grant can run it."""
     is_dangerous, pattern_key, description = detect_dangerous_command(command)
-    if not is_dangerous:
+    if not is_dangerous or only_names_command(command, env_type):
         return []
     first = [(pattern_key, description)] if pattern_key != MIRROR_DESCRIPTION else [
         (key, key) for key in _mirror_push_keys(command, _is_permanently_approved)]
@@ -1084,9 +1084,9 @@ def _pending_findings(findings: list[tuple[str, str]], approved) -> tuple[list[s
     return [key for key, _ in pending], "; ".join(text for _, text in pending)
 
 
-def _unapproved_findings(command: str, approved) -> tuple[list[str], str] | None:
+def _unapproved_findings(command: str, env_type: str, approved) -> tuple[list[str], str] | None:
     """:func:`_pending_findings` over :func:`_command_findings` of *command*."""
-    return _pending_findings(_command_findings(command), approved)
+    return _pending_findings(_command_findings(command, env_type), approved)
 
 
 def _approved_with_provenance(findings: list[tuple[str, str]], scopes: dict[str, str | None]) -> dict:
@@ -1109,16 +1109,16 @@ def _saved_choice_context(command: str, findings: list[tuple[str, str]], scopes:
             "chained": _has_allowlist_shell_operator(command) and any(op in command for op in ("&&", "||", ";", "|", "\n"))}
 
 
-def _allowlisted(command: str) -> dict:
+def _allowlisted(command: str, env_type: str) -> dict:
     """Approved result for a ``command_allowlist`` match; names the entry when the command was flagged."""
-    findings = _command_findings(command)
+    findings = _command_findings(command, env_type)
     rule = _matching_permanent_allowlist_entry(command)
     if not findings or rule is None:
         return _approved()
     return allowlisted_result(rule, "; ".join(text for _, text in findings))
 
 
-def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
+def _unattended_deny(command: str, env_type: str, ctx: _Unattended) -> dict | None:
     """Deny-mode handling for one unattended context (cron / -q / webhook); None = allow."""
     if ctx.mode() != "deny":
         return None
@@ -1126,7 +1126,7 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
     def block(subject: str, advice: str, noun: str = "dangerous commands") -> dict:
         return {"approved": False, **policy_denial(ctx.block_message(subject, noun=noun, advice=advice))}
 
-    pending = _unapproved_findings(command, _is_permanently_approved)
+    pending = _unapproved_findings(command, env_type, _is_permanently_approved)
     if pending is not None:
         keys, description = pending
         advice = "Find an alternative approach that avoids this command." + _allowlist_advice(
@@ -1826,7 +1826,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     if _bypass_honoured(approval_mode) and (unread or not wiped):
         return _scan_incomplete_block(_NO_REVIEWER_BYPASS) if unread else _approved()
     if not unread and not wiped and _command_matches_permanent_allowlist(command):
-        return _allowlisted(command)
+        return _allowlisted(command, env_type)
 
     approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
     if wiped and (getattr(approval_callback, "_is_auto_approve", False) or not (is_cli or is_gateway or is_ask)):
@@ -1837,13 +1837,13 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         if unread:
             return _scan_incomplete_block(_NO_REVIEWER_PRESENT)
         for ctx in _unattended_contexts():
-            result = _unattended_deny(command, ctx)
+            result = _unattended_deny(command, env_type, ctx)
             if result is not None:
                 return result
         return _approved()
 
     session_key = get_current_session_key()
-    findings = _command_findings(command)
+    findings = _command_findings(command, env_type)
     scopes = {key: _approval_scope(session_key, key) for key, _ in findings}
     pending = _pending_findings(findings, lambda key: scopes[key] is not None)
     if pending is None:

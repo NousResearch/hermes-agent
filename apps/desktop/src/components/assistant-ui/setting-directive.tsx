@@ -8,7 +8,7 @@ import { hermesConfigCacheWriter, hermesConfigKey, useHermesConfigRecord } from 
 import { useAutosaveTimer } from '@/app/hooks/use-save-on-leave'
 import { PageCard } from '@/app/redesign/page-section'
 import { chatMayChangeSetting, settingHref, type SettingPlace, settingPlace } from '@/app/settings/chat-setting-policy'
-import { newConfigDraft, saveDraftSnapshot } from '@/app/settings/config-draft'
+import { newConfigDraft, sameConfigValue, saveDraftSnapshot } from '@/app/settings/config-draft'
 import { ConfigField } from '@/app/settings/config-field'
 import { FIELD_LABELS } from '@/app/settings/constants'
 import { fieldCopyForSchemaKey } from '@/app/settings/field-copy'
@@ -182,13 +182,13 @@ interface SettingSaveInput {
   settingKey: string
   config: HermesConfigRecord | undefined
   fields: Record<string, ConfigFieldSchema> | undefined
-  refetch: () => Promise<unknown>
+  refetch: ReturnType<typeof useHermesConfigRecord>['refetch']
 }
 
 /** Saves one key the way the Settings page does (its draft's sparse diff, so nothing else in the file
  *  is resent), then re-reads it: the row always ends on what that machine really has. */
 function useSettingSave({ owner, settingKey, config, fields, refetch }: SettingSaveInput) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const failed = t.settings.config.autosaveFailed
   const arm = useAutosaveTimer()
   const queue = useRef<Promise<void>>(Promise.resolve())
@@ -210,9 +210,16 @@ function useSettingSave({ owner, settingKey, config, fields, refetch }: SettingS
         }
 
         announceConfigSaved()
-        await refetch()
+        const read = await refetch()
+        const kept = read.isSuccess && configFieldValue(read.data, settingKey)
+
+        // A machine that skips a pinned key still answers ok, and an older one never named it as locked.
+        if (read.isSuccess && !sameConfigValue(kept, picked.value)) {
+          notifyError(new Error(settingDirectiveCopy(locale).notKept), failed)
+        }
       } catch (error) {
         notifyError(error, failed)
+        await refetch()
       }
 
       setEdit(current => (current === picked ? null : current))

@@ -27,6 +27,9 @@ gives the exact rewrite rules and honest limits.
   contain doubled quotes `''`). Only refs whose sheet qualifier matches
   the edited sheet are touched; unqualified refs are interpreted
   relative to the formula's own sheet.
+- References into external workbooks and across multiple sheets are left
+  unchanged. Review these manually if the edit affects part of a multi-sheet
+  reference.
 - String literals inside formulas (`"See B2"`) are never rewritten.
 - Function names that look like cells (`LOG10(...)`) are not touched
   (a reference is never followed by `(`).
@@ -38,7 +41,10 @@ gives the exact rewrite rules and honest limits.
 ## Shift semantics
 
 Insert of N at index i: every coordinate >= i moves +N; range endpoints
-move independently, so a range spanning i grows by N.
+move independently, so a range spanning i grows by N. References are bounded
+by Excel's last row (1048576) and column (XFD). Whole-sheet spans remain
+whole-sheet spans. An insertion that would move an existing physical cell,
+including a styled empty cell, beyond the grid is rejected before saving.
 
 Delete of N at index i: coordinates before i are unchanged; coordinates
 past the deleted block move -N; a single cell inside the block becomes

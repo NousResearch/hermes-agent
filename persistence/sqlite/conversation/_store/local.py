@@ -135,12 +135,15 @@ def delete_lineage_owner(conn, session_id):
         except AuthorityRefusal:
             return root
         return root if recovered and session_id in recovered else session_id
+    from persistence.sqlite.conversation._store.local_lineage import validate_local_lineage
     try:
         receipt = json.loads(saved[0])
-    except (TypeError, ValueError):
+        if not isinstance(receipt, dict):
+            return root
+        validate_local_lineage(conn, receipt)
+    except (AuthorityRefusal, KeyError, TypeError, ValueError):
         return root
-    lineage = receipt.get('lineage', [root]) if isinstance(receipt, dict) else None
-    return session_id if isinstance(lineage, list) else root
+    return session_id
 
 
 def owned_lineage_ids(conn, session_id):

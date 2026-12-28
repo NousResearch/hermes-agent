@@ -3,6 +3,7 @@
 Nothing restores it: every open answers ``storage_unavailable`` and ``hermes sessions adopt`` does not offer it
 (the row is bound). Its owner can still delete it from the client, so it stops being retried for good.
 """
+import json
 import sqlite3
 from contextlib import closing
 
@@ -117,11 +118,19 @@ async def test_deleting_a_reset_chat_without_its_receipt_takes_every_segment(tmp
 
 
 @pytest.mark.asyncio
-async def test_a_segment_of_a_chat_whose_receipt_does_not_decode_refuses_whole(tmp_path, monkeypatch):
-    """#155582: the delete of a later segment of a chat whose owner receipt is not JSON resolved to the segment itself,
-    so it deleted that segment alone. It resolves to the owner, whose unreadable lineage refuses the delete."""
+@pytest.mark.parametrize('bad_receipt', ['{', '{}', '[]', 'missing_lineage'])
+async def test_a_segment_of_a_chat_whose_receipt_does_not_decode_refuses_whole(tmp_path, monkeypatch, bad_receipt):
+    """#155582: the delete of a later segment of a chat whose owner receipt is invalid or missing its verified
+    lineage resolved to the segment itself, so it deleted that segment alone. It resolves to the owner, whose
+    unreadable or invalid lineage refuses the delete."""
     authority, owner, db, root, _route = await _reset_chat(tmp_path, monkeypatch)
-    _sql(db, ('UPDATE state_meta SET value=? WHERE key=?', ('{', _POLICY + root)))
+    if bad_receipt == 'missing_lineage':
+        saved = json.loads(_sql(db, ('SELECT value FROM state_meta WHERE key=?', (_POLICY + root,)))[0][0][0])
+        saved.pop('lineage', None)
+        value = json.dumps(saved)
+    else:
+        value = bad_receipt
+    _sql(db, ('UPDATE state_meta SET value=? WHERE key=?', (value, _POLICY + root)))
     with pytest.raises(AuthorityRefusal, match='storage_unavailable'):
         await _delete(authority, owner, 'seg-2')
     assert all(db.sessions.get(sid) is not None for sid in (root, 'seg-2', 'seg-3'))

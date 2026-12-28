@@ -38,7 +38,8 @@ import { announceWebappWindow, createBrowserWindowOpener, sessionWindowTarget } 
 import { createBrowserZoom } from '@/lib/browser-zoom'
 import { shellCopy } from '@/lib/shell-copy'
 import { failDesktopBoot } from '@/store/boot'
-import { $connection } from '@/store/session'
+import { $connection, $sessions, knownSessionOwner } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { secondaryWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
 
 import { resolveGatewayVersion } from '../../electron/gateway-version'
@@ -211,7 +212,26 @@ export function installBrowserDesktopBridge(): boolean {
 
   const uploads = createBrowserUploadsBridge({
     assetsBasePath: bootstrap.basePath,
-    currentTarget: () => ({ bootstrap: bootstrapFor(activeConnectionId()), profile: currentProfile() }),
+    currentTarget: () => {
+      const connectionId = activeConnectionId()
+      const target = { bootstrap: bootstrapFor(connectionId), profile: currentProfile() }
+
+      // Only fill the missing profile on an unbound host. A bare session
+      // profile must never be sent to an unrelated relay.
+      if (target.profile || connectionId !== LOCAL_CONNECTION_ID) {
+        return target
+      }
+
+      const owner = knownSessionOwner($sessions.get(), $focusedStoredSessionId.get())
+
+      if (typeof owner === 'string') {
+        target.profile = owner
+      } else if (owner?.connectionId === connectionId) {
+        target.profile = owner.targetProfile ?? owner.profile
+      }
+
+      return target
+    },
     objectUrls,
     previewUrls
   })

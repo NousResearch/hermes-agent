@@ -8,7 +8,7 @@ import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/
 import { useComposerActions } from '@/app/chat/hooks/use-composer-actions'
 import { mainComposerScope } from '@/store/composer'
 import { $notifications, clearNotifications } from '@/store/notifications'
-import { $connection } from '@/store/session'
+import { $connection, $selectedStoredSessionId, $sessions } from '@/store/session'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
@@ -21,6 +21,8 @@ afterEach(() => {
   clearWebappSession()
   Reflect.deleteProperty(window, 'hermesDesktop')
   document.documentElement.removeAttribute('data-hermes-desktop-host')
+  $selectedStoredSessionId.set(null)
+  $sessions.set([])
   $connection.set(null)
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -118,6 +120,41 @@ describe('browser upload routing', () => {
 
     expect.soft(uploads.map(url => url.pathname)).toEqual(change === 'refresh' ? [relay, relay] : [relay])
     expect(labels).toEqual(change === 'refresh' ? ['one.mp4', 'two.mp4'] : [])
+  })
+
+  it.each([
+    { connection: '', expected: 'research', gateway: undefined },
+    { connection: 'pinned', expected: 'pinned', gateway: undefined },
+    { connection: '', expected: null, gateway: 'mini' }
+  ])('uses the chat profile only on an unbound host (%o)', async ({ connection, expected, gateway }) => {
+    const { desktop, local, uploads } = await onMini()
+    $connection.set({ ...local, profile: connection })
+    $sessions.set([
+      {
+        connection_id: gateway,
+        ended_at: null,
+        id: 'chat',
+        input_tokens: 0,
+        is_active: true,
+        last_active: 1,
+        message_count: 1,
+        model: null,
+        output_tokens: 0,
+        preview: null,
+        profile: 'research',
+        source: 'cli',
+        started_at: 1,
+        title: null,
+        tool_call_count: 0
+      }
+    ])
+    $selectedStoredSessionId.set('chat')
+    const upload = desktop.stageFileForAttach!(new File(['notes'], 'notes.txt'))
+    $selectedStoredSessionId.set(null)
+    await upload
+
+    expect(uploads[0]?.pathname).toBe('/api/chat/file-upload')
+    expect(uploads[0]?.searchParams.get('profile')).toBe(expected)
   })
 
   it('keeps the gateway and profile from before image and clip encoding', async () => {

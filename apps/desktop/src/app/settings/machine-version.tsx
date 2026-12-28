@@ -13,6 +13,7 @@ import { $activeConnectionId } from '@/store/connections'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
   $machineVersions,
+  blockedMachines,
   type MachineVersion,
   recheckAfterUpdate,
   refreshMachineVersion,
@@ -29,6 +30,7 @@ import { $updateStatus, openUpdateOverlayFor, startActiveUpdate } from '@/store/
 import { connectionTargetKey } from '../../../electron/connection-target'
 
 import {
+  blockedMachineNotice,
   machinePlanCopy,
   type MachinePlanCopy,
   type MachineVersionCopy,
@@ -90,17 +92,22 @@ export function machineUpdatePlanLine(version: MachineVersion | undefined, copy:
     : copy.updateAvailable
 }
 
-/** Update all found nothing to run: say so only when every machine answered; otherwise name each
- *  one it could not check, since an unchecked machine may well be behind. */
+/** Update all found nothing to run: say so only when every machine answered and none is behind;
+ *  otherwise name each one it could not check (it may well be behind) or cannot update from here. */
 export function notifyNothingToUpdate(plan: UpdateAllPlan, copy: MachinePlanCopy, title: string): void {
   const unchecked = uncheckedMachines(plan)
+  const blocked = blockedMachines(plan)
 
-  if (unchecked.length === 0) {
+  if (unchecked.length === 0 && blocked.length === 0) {
     notify({ title, message: copy.updateAllNothing })
   }
 
   for (const connection of unchecked) {
     notify({ title: connection.label, message: copy.updateAllUnknown })
+  }
+
+  for (const machine of blocked) {
+    notify(blockedMachineNotice(machine, copy))
   }
 }
 

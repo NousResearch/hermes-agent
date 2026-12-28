@@ -66,6 +66,18 @@ describe('a refused command in the tool trail', () => {
     expect(line.endsWith(' ✗')).toBe(true)
   })
 
+  it('reads the result as the gateway sends it, the tool’s own JSON text', () => {
+    // gateway/run_turn_progress.py::_tool_complete_payload
+    const refused = trailFor('rm -rf /srv/data', JSON.stringify(TIMED_OUT))
+
+    expect(refused).toContain('did not run')
+    expect(refused.endsWith(' ✗')).toBe(true)
+
+    const failed = JSON.stringify({ output: 'ls: cannot access /srv: No such file', exit_code: 2, error: null })
+
+    expect(trailFor('ls /srv', failed).endsWith(' ✓')).toBe(true)
+  })
+
   it('marks a lifecycle-guard refusal ✗ with its reason', () => {
     // terminal_tool_guards.gateway_lifecycle_block: status "error", no user_summary.
     const line = trailFor('hermes gateway restart', {

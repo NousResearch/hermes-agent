@@ -1,5 +1,21 @@
-const asRecord = (value: unknown): Record<string, unknown> =>
-  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
+// The gateway sends the result as the tool's own JSON text (gateway/session_tool_events.py::bounded_result).
+const parsed = (value: unknown): unknown => {
+  if (typeof value !== 'string' || !value.startsWith('{')) {
+    return value
+  }
+
+  try {
+    return JSON.parse(value)
+  } catch {
+    return null
+  }
+}
+
+const asRecord = (raw: unknown): Record<string, unknown> => {
+  const value = parsed(raw)
+
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
+}
 
 const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
 

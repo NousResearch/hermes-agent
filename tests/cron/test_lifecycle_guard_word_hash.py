@@ -85,6 +85,27 @@ def test_hash_after_a_non_blank_space_character_is_not_a_comment(tmp_path):
     assert scan_gateway_lifecycle(f"echo a\u00a0#b; sh {script}", cwd=str(tmp_path))[0] is True
 
 
+@pytest.mark.parametrize("command, blocked", [
+    # The ")" closes a "(" inside the word, so the "#" is part of that word.
+    ("echo $(date)#x; sh {script}", True),
+    ("echo $((1+1))#; sh {script}", True),
+    ("cat <(true)#; sh {script}", True),
+    ("a=(1 2)#x; sh {script}", True),
+    # The data-argument rewriter joins tokens with spaces; the "#" must stay literal there too.
+    ("grep x $(true)#x; pkill python", True),
+    # The ")" closes a subshell, which ends the word: a real comment.
+    ("(echo ok)#; sh {script}", False),
+    ("(true)#don't\nsh {script} # don't", True),
+])
+def test_hash_after_a_closing_parenthesis(tmp_path, command, blocked):
+    from cron.lifecycle_guard import scan_gateway_lifecycle
+
+    script = tmp_path / "restart.sh"
+    script.write_text("#!/bin/sh\nhermes gateway restart\n", encoding="utf-8")
+
+    assert scan_gateway_lifecycle(command.format(script=script), cwd=str(tmp_path))[0] is blocked
+
+
 def test_word_internal_hash_alone_is_not_blocked(monkeypatch, tmp_path):
     import tools.terminal_tool as tt
 

@@ -624,7 +624,9 @@ def _mask_shell_comments(text: str) -> str:
 
     This is deliberately a conservative comment model rather than exact shell
     emulation.  In particular, redirects are not treated as word boundaries,
-    so text after a redirect-adjacent ``#`` remains visible to the guard.
+    so text after a redirect-adjacent ``#`` remains visible to the guard.  A ``)``
+    that closes a ``(`` opened inside a word (``$(...)``, ``<(...)``, ``a=(...)``)
+    does not end that word, so a ``#`` right after it is literal too.
     """
     masked = list(text)
     in_single = False
@@ -632,6 +634,7 @@ def _mask_shell_comments(text: str) -> str:
     escaped = False
     comment = False
     word_start = True
+    opened_mid_word: list[bool] = []  # one entry per open "("
 
     for index, char in enumerate(text):
         if comment:
@@ -669,7 +672,11 @@ def _mask_shell_comments(text: str) -> str:
             masked[index] = " "
             comment = True
             continue
-        if char in " \t\n" or char in _CONTROL_CHARS:  # the shell's blanks; str.isspace() is wider
+        if char == "(":
+            opened_mid_word.append(not word_start)
+        if char == ")" and opened_mid_word:
+            word_start = not opened_mid_word.pop()
+        elif char in " \t\n" or char in _CONTROL_CHARS:  # the shell's blanks; str.isspace() is wider
             word_start = True
         else:
             word_start = False
@@ -853,7 +860,8 @@ def _mask_data_sink_arguments(text: str) -> str:
                     rebuilt.extend("arg" for _ in arguments)
                     continue
             rebuilt.extend(segment)
-        lines_out.append(" ".join(rebuilt))
+        # Comments are gone, so every "#" left is literal; joining must not turn one into a comment.
+        lines_out.append(" ".join(rebuilt).replace("#", "\\#"))
     return "\n".join(lines_out) if changed else text
 
 

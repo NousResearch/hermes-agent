@@ -50,7 +50,7 @@ function draw(sessionId: null | string, attrs: Record<string, string>) {
 
 describe('::setting', () => {
   beforeEach(() => {
-    $shellChoice.set('portal' as never)
+    $shellChoice.set(true)
     disk.home = { display: { show_reasoning: true } }
     disk.work = { display: { show_reasoning: false } }
     lockedKeys = []
@@ -91,6 +91,12 @@ describe('::setting', () => {
     draw('chat-nobody-knows', { key: 'display.show_reasoning' })
     expect(screen.getByRole('button').textContent).toContain('Open in Settings')
     expect(screen.queryByRole('switch')).toBeNull()
+    cleanup()
+
+    // The classic shell has no in-chat row either: a link, never the raw directive.
+    $shellChoice.set(false)
+    draw('chat-work', { key: 'display.show_reasoning' })
+    expect(screen.getByRole('button').textContent).toContain('Open in Settings')
   })
 
   it('shows a setting the administrator pinned as locked', async () => {

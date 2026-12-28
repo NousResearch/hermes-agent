@@ -121,6 +121,7 @@ def main() -> int:
     writer = PdfWriter()
     overlay_cache: dict[tuple[float, float], object] = {}
     for idx, page in enumerate(reader.pages, start=1):
+        writer.add_page(page)
         if idx in pages:
             size = (float(page.mediabox.width), float(page.mediabox.height))
             if size not in overlay_cache:
@@ -128,10 +129,9 @@ def main() -> int:
                 overlay_cache[size] = overlay_pdf.pages[0]
             stamp = overlay_cache[size]
             if args.under:
-                page.merge_page(stamp, over=False)
+                writer.pages[-1].merge_page(stamp, over=False)
             else:
-                page.merge_page(stamp)
-        writer.add_page(page)
+                writer.pages[-1].merge_page(stamp)
     with open(args.output, "wb") as fh:
         writer.write(fh)
     print(json.dumps({"output": args.output, "stamped_pages": sorted(pages),

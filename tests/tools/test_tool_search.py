@@ -1078,3 +1078,13 @@ class TestRegression_OpenClaw143729_FlatArgumentsBesideEmptyWrapper:
         assert entries[0]["arguments"] == {"path": "/a"}
         entries, _ = normalize_tool_call_entries({"name": "list_dir"})
         assert entries[0]["arguments"] == {}
+
+    @pytest.mark.parametrize("beside", [
+        {"id": "call_1", "type": "function"}, {"index": 0}, {"parameters": {"path": "/a"}}, {"calls": [], "path": "/a"},
+    ], ids=["call_id", "index", "other_wrapper", "calls"])
+    def test_wrapper_fields_beside_an_empty_wrapper_are_not_parameters(self, beside):
+        """Reading these as parameters would break a call that takes none, or guess at what was meant."""
+        from session_rules.tool_call_entries import normalize_tool_call_entries
+
+        entries, err = normalize_tool_call_entries({"calls": [{"name": "list_dir", "arguments": {}, **beside}]})
+        assert err is None and entries == [{"name": "list_dir", "arguments": {}}]

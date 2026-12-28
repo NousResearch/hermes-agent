@@ -195,3 +195,23 @@ async def test_a_disconnect_around_the_url_check_reports_not_connected(monkeypat
     result = await adapter.send_image("1", URL)
     assert (result.success, result.error, downloads) == (False, "Not connected", [])
     adapter.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("safe", [True, False])
+async def test_mattermost_disconnect_during_the_url_check_reports_not_connected(monkeypatch, safe):
+    """``disconnect()`` closes the aiohttp session, which then raises ``RuntimeError`` on any request."""
+    import aiohttp
+    from gateway.config import PlatformConfig
+    from plugins.platforms.mattermost.adapter import MattermostAdapter
+    adapter = MattermostAdapter(PlatformConfig(enabled=True, token="tok-TEST", extra={"url": "https://mm.example"}))
+    adapter._session = aiohttp.ClientSession()
+    loop = asyncio.get_running_loop()
+
+    def check(_url):
+        asyncio.run_coroutine_threadsafe(adapter.disconnect(), loop).result(10)
+        return safe
+
+    monkeypatch.setattr(url_safety, "is_safe_url", check)
+    result = await adapter.send_image("c", URL)
+    assert (result.success, result.error, result.link_fallback) == (False, "Not connected", False)

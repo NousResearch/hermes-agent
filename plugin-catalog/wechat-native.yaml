@@ -1,9 +1,9 @@
 name: wechat-native
 repo: https://github.com/Linteresting/hermes-agent-wechat
-sha: 1f00c722a3c59161b3b2cd4058b3c75935a59777
+sha: "9661cd7304a30e7d17c2bcce69a0b843c36fe695"
 subdir: hermes_wechat
 description: >-
-  Allowlisted personal WeChat text and opt-in media bridge for Hermes Agent
+  Non-interactive, allowlisted personal WeChat text and opt-in media bridge for Hermes Agent
   over a local Agent WeChat Native daemon (loopback HTTP, single-account scoped
   token, native @ / own-reply quote group triggers, SQLite idempotent delivery
   ledger, zero extra Python dependencies). Disclosure — connects only to your
@@ -12,13 +12,20 @@ description: >-
   Agent WeChat Native is an unofficial third-party WeChat client you run
   separately. Stores cursor, hashed message/room identifiers, and delivery
   states (never message bodies) in <HERMES_HOME>/plugin-data/wechat-native/state.db,
-  and optionally reads operator-curated media from <HERMES_HOME>/plugin-data/wechat-native/outbox.
+  and optionally reads operator-curated media from <HERMES_HOME>/plugin-data/wechat-native/outbox
+  (overrideable via optional HERMES_WECHAT_OUTBOX). Also honors optional
+  WECHAT_NATIVE_ALLOWED_USERS for Hermes gateway allowlist integration and
+  optional WECHAT_NATIVE_HOME_CHANNEL for opt-in owner-only proactive/cron
+  delivery (disabled by default, rate-limited and audited in state.db).
+  Gateway setup writes the four required values to profile secrets (.env).
+  With --apply, groups, friends and proactive update plugin settings in config.yaml,
+  while rebase advances the local SQLite cursor and can skip pending events.
   Opt-in media features use your configured Hermes vision, STT, and TTS backends.
 maintainer: Linteresting
 tier: community
 category: platform
-requires_hermes: ">=1.0.8"
-version: "0.3.0"
+requires_hermes: ">=1.1.0"
+version: "0.5.2"
 docs_url: https://github.com/Linteresting/hermes-agent-wechat#readme
 platforms:
   - linux
@@ -31,3 +38,8 @@ capabilities:
     - WECHAT_NATIVE_ACCOUNT
     - WECHAT_NATIVE_OWNER
     - WECHAT_NATIVE_TOKEN
+known_issues:
+  - "Non-interactive only. No mid-turn questions, approvals, passwords or gateway control via WeChat. Use workflows that need no human input."
+  - "Linux only; supports one WeChat account and one active consumer instance per state directory (cross-chat turns run with bounded concurrency while each chat stays strictly serial)."
+  - "Requires a separate local Agent WeChat Native daemon on loopback HTTP (no built-in auto-login or daemon management)."
+  - "Video messages and voice/video calls are not supported yet; proactive/cron delivery is opt-in and restricted to the owner DM only."

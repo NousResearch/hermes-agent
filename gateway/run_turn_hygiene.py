@@ -45,6 +45,14 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 logger = logging.getLogger("gateway.run")
 
 
+def _attempt_committed(future, agent, session_id) -> bool:
+    """Whether a finished detached attempt changed the session: compacted in place or rotated to a child."""
+    if future.cancelled() or future.exception() is not None:
+        return False
+    return (bool(getattr(agent, "_last_compaction_in_place", False))
+            or getattr(agent, "session_id", session_id) != session_id)
+
+
 def _route(hs) -> tuple[str | None, str | None, str | None]:
     return hs.model, hs.provider, hs.base_url
 
@@ -446,16 +454,7 @@ class GatewayTurnHygieneMixin:
             _sid, _skey, _agent = session_entry.session_id, session_key, attempt.agent
 
             def _hyg_adopt_or_space_retry(_fut, _gw=self, _sid=_sid, _skey=_skey, _agent=_agent):
-                try:
-                    _exc = _fut.exception()
-                except (asyncio.CancelledError, Exception):
-                    _committed = False
-                else:
-                    _committed = _exc is None and (
-                        bool(getattr(_agent, "_last_compaction_in_place", False))
-                        or getattr(_agent, "session_id", _sid) != _sid
-                    )
-                if _committed:
+                if _attempt_committed(_fut, _agent, _sid):
                     logger.info(
                         "Session hygiene compression for session %s finished after the "
                         "turn-hold was released — summary adopted at the watermark-fenced "
@@ -869,11 +868,14 @@ class GatewayTurnHygieneMixin:
                     "key": _hyg_notice_key, "id": _hyg_notice_key,
                 })
 
-                def _hyg_local_done(_fut, _gw=self, _source=source, _key=_hyg_notice_key):
+                def _hyg_local_done(_fut, _gw=self, _source=source, _key=_hyg_notice_key,
+                                    _agent=_hyg_agent, _sid=session_entry.session_id):
                     from agent.conversation_compression import COMPACTION_DONE_STATUS
                     _gw._hmwa_hygiene_local_emit(_source, "notification.clear", {"key": _key})
                     _gw._hmwa_hygiene_local_emit(_source, "status.update", {
-                        "kind": "ready", "text": COMPACTION_DONE_STATUS,
+                        "kind": "ready",
+                        # An aborted or failed attempt compacted nothing: never claim completion.
+                        "text": COMPACTION_DONE_STATUS if _attempt_committed(_fut, _agent, _sid) else "ready",
                     })
                 attempt.future.add_done_callback(_hyg_local_done)
             attempt.wait_started = time.monotonic()

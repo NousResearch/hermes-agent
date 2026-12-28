@@ -208,6 +208,8 @@ def run_bootstrap(*, announce: bool = True) -> SetupRecord:
         _started = True
 
     settled = _settle_install()
+    from hermes_cli.key_only_route import adopt_key_only_model
+    adopt_key_only_model()
     record = _build_record(other=_inventory_other_providers())
     with _lock:
         _record, _settled = record, settled

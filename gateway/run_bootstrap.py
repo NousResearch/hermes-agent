@@ -198,6 +198,9 @@ def _start_gateway_configure_logging(verbosity: Optional[int]) -> None:
     # Centralized logging (agent.log INFO+, errors.log WARNING+, gateway.log gateway-only); idempotent.
     from hermes_logging import setup_logging, _safe_stderr
     setup_logging(hermes_home=_hermes_home, mode="gateway")
+    from hermes_cli.key_only_route import adopt_key_only_model
+    if line := adopt_key_only_model():  # a gateway-only install (Docker, a service) with just a key
+        logging.getLogger("gateway.run").info(line)
 
     def _security_audit() -> None:
         # Warn-on-load, never blocks: surfaces root / weak-SSH / unauthenticated-listener exposure.

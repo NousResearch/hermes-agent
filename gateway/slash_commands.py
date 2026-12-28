@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Optional, Union
 
 from agent.i18n import t
+from gateway.agents_listing import record_bg_run
 from gateway.chat_mute import any_mutes, clear_chat_mute, event_muted, format_remaining, parse_mute_duration, set_chat_mute
 from gateway.config import HomeChannel, Platform, PlatformConfig, persist_home_channel
 from gateway.platforms.base import BasePlatformAdapter, EphemeralReply, is_schedule_kind
@@ -1129,11 +1130,12 @@ class GatewaySlashCommandsMixin(
             note = t("gateway.diff.truncated_note", lines=len(diff_lines))
         return f"```diff\n{diff}{note}\n```"
 
-    def _track_background_task(self, coro) -> None:
+    def _track_background_task(self, coro) -> asyncio.Task:
         """Fire-and-forget *coro*, keeping a strong ref in ``_background_tasks`` until it finishes."""
         task = asyncio.create_task(coro)
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
+        return task
 
     async def _handle_background_command(self, event: MessageEvent) -> str:
         """Handle /bg <prompt> — run a prompt in a background thread with its own session; the
@@ -1142,10 +1144,11 @@ class GatewaySlashCommandsMixin(
         if not prompt:
             return t("gateway.background.usage")
         task_id = f"bg_{datetime.now().strftime('%H%M%S')}_{os.urandom(3).hex()}"
-        self._track_background_task(self._run_background_task(
+        task = self._track_background_task(self._run_background_task(
             prompt, event.source, task_id, event_message_id=self._reply_anchor_for_event(event),
             # Forward image/audio attachments so the background agent can see them.
             media_urls=list(event.media_urls or []), media_types=list(event.media_types or [])))
+        record_bg_run(task, task_id, self._session_key_for_source(event.source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return t("gateway.background.started", preview=_preview(prompt), task_id=task_id)
 
     async def _handle_btw_command(self, event: MessageEvent) -> str:

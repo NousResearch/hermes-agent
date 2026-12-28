@@ -272,3 +272,84 @@ def test_a_text_fallback_question_is_registered_for_viewers_and_a_later_owner(lo
     assert (response, answered) == ("beta", True) and len(adapter.sent_text) == 1
     [(clarify_id, while_waiting)] = opened
     assert while_waiting and settled == [clarify_id], "the question opened once, then settled"
+
+
+@pytest.mark.parametrize("case", [
+    "followup", "ack-off", "other-sender", "queue-mode", "text-queue", "held", "automation", "other-thread",
+    "bot", "voice", "group",
+])
+def test_clarify_yields_to_a_waiting_telegram_dm_without_answering_for_the_user(
+        case, tmp_path, loop, monkeypatch):
+    """A second message sent before the question belongs to the next turn (#177636)."""
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from tests.fixtures.storage_seed import seed_session, settle_claim
+    from tests.gateway.fixtures.storage_handles import storage_handle
+
+    async def declined():
+        return SendResult(success=False, error="egress declined: destination not allowed")
+
+    adapter = _CardAdapter(declined)
+    turn = _runner(adapter, loop, monkeypatch)
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", user_id="42")
+    if case == "group":
+        source.chat_type = "group"
+    turn._ctx.source = source
+    turn._ctx.mute_notification_reply = False
+    turn._ctx._run_still_current = lambda: True
+    notified = threading.Event()
+    adapter.on_text_sent = notified.set
+    monkeypatch.setenv("HERMES_GATEWAY_BUSY_ACK_ENABLED", "false" if case == "ack-off" else "true")
+    turn._runner = SimpleNamespace(
+        _effective_busy_input_mode=lambda _: "queue" if case == "queue-mode" else "interrupt",
+        _effective_busy_text_mode=lambda _: "queue" if case == "text-queue" else "interrupt",
+    )
+    store = storage_handle(tmp_path)
+    seed_session(store, "chat", "telegram")
+    epoch = store.runtime.begin_epoch(instance_id="test")
+    authority = SessionAuthority(turn._runner, profile_id="default", instance_id="test", epoch=epoch, persistence=store)
+    live = authority.sessions["chat"] = LiveSession(source, "sk-fallback")
+
+    def admit(key, sender, text, thread=None, automation=False):
+        src = SessionSource(platform=Platform.TELEGRAM, chat_id="42", user_id=sender, thread_id=thread)
+        envelope = {"source": dict(src.to_dict(), is_bot=False), "route": live.route, "event": {"message_id": key}}
+        if case == "voice" and key == "two":
+            envelope["message_type"] = "voice"
+        if case == "bot" and key == "two":
+            envelope["source"]["is_bot"] = True
+        if automation:
+            envelope["automation"] = {"kind": "notice"}
+        identity = json.dumps([src.profile, "telegram", "42", thread, sender], separators=(",", ":"))
+        store.admissions.admit(epoch=epoch, principal_id="messaging:" + identity, session_id="chat",
+                               request_id=key, payload={"text": text, "native_text_v1": envelope})
+
+    admit("one", "42", "Make a PDF")
+    running = store.admissions.claim(epoch=epoch, session_id="chat")
+    authority.executing["chat"] = running.generation
+    turn._approval_owner = authority, "chat", running.generation
+    admit("two", "43" if case == "other-sender" else "42", "https://example.org/source",
+          thread="9" if case == "other-thread" else None, automation=case == "automation")
+    if case == "held":
+        live.held_requests.add("two")
+    questions = [dict(qid="q0", question="Which link?", choices=None, multi_select=False)]
+    reply = turn._clarify_callback_sync(questions)
+    if case in {"followup", "ack-off"}:
+        from agent.i18n import t
+        assert turn._clarify_callback_sync(questions) == reply
+        if case == "followup":
+            assert notified.wait(timeout=3)
+        assert adapter.cards == 0
+        assert adapter.sent_text == ([t("gateway.busy.queued_head")] if case == "followup" else [])
+        assert reply["outcome"] == "cancelled" and not reply["answers"]
+        assert "queued" in reply["notice"] and "example.org" not in reply["notice"]
+        assert cm.get_pending_for_session("sk-fallback") is None
+    else:
+        assert adapter.cards == 1
+        assert reply["outcome"] == "undelivered"
+
+    settle_claim(store, running, "completed")
+    following = store.admissions.claim(epoch=epoch, session_id="chat")
+    assert following.request_id == "two" and following.payload["text"] == "https://example.org/source"
+    settle_claim(store, following, "completed")
+    assert store.admissions.claim(epoch=epoch, session_id="chat") is None

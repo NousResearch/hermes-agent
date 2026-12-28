@@ -32,6 +32,43 @@ SEND_ACK_WINDOW = 15
 WITHDRAWN = "clarify_withdrawn"
 
 
+def telegram_followup_waiting(turn) -> bool:
+    """A Telegram DM can reach the FIFO before a clarify waiter exists (#177636).
+
+    Check the next claim only, from the agent thread. The queued message predates
+    the question, so it must run as its own turn, never as an inferred answer.
+    """
+    from gateway.config import Platform
+    from gateway.session_contract import SessionRef
+    from gateway.session_queue_hold import holds_head, next_queued
+
+    source = getattr(turn._ctx, "source", None)
+    if (turn._approval_owner is None or source is None or source.platform != Platform.TELEGRAM
+            or source.chat_type != "dm" or not source.user_id or source.is_bot or source.shared_session
+            or turn._runner._effective_busy_input_mode(source) != "interrupt"
+            or turn._runner._effective_busy_text_mode(source) == "queue"):
+        return False
+    authority, session_id, generation = turn._approval_owner
+    live = authority.sessions.get(session_id)
+    if live is None or authority.executing.get(session_id) != generation:
+        return False
+    rows = authority._pending_rows(SessionRef(authority.profile_id, session_id))
+    head = next_queued(rows)
+    if not head or head["intent"] != "queue" or holds_head(live, head):
+        return False
+    active = next((r for r in rows if r["status"] == "started" and r["generation"] == generation), None)
+    # Native admission binds profile, platform, chat, topic and sender in the principal.
+    if not active or head["principal_id"] != active["principal_id"] or not head["principal_id"].startswith("messaging:"):
+        return False
+    origin = active["payload"].get("native_text_v1")
+    if not origin or "automation" in origin or origin.get("source", {}).get("is_bot") is not False:
+        return False
+    envelope = head["payload"].get("native_text_v1")
+    return bool(envelope and "automation" not in envelope and not envelope.get("media")
+                and envelope.get("message_type", "text") == "text" and envelope.get("source", {}).get("is_bot") is False
+                and head["payload"].get("text", "").strip())
+
+
 def text_fallback_coro(adapter, **send_kwargs):
     """The base numbered-text ``send_clarify`` as a fresh coroutine, or ``None`` when the adapter has
     no native override — its ``send_clarify`` already IS the text path, so retrying it would only

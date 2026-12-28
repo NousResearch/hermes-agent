@@ -4155,6 +4155,7 @@ export const deOverrides = {
     switchProfileFailed: profile => `Wechsel zu ${profile} fehlgeschlagen`,
     willSendTo: profile => `Wird an ${profile} gesendet`,
     placeholderStarting: 'Hermes wird gestartet…',
+    placeholderPreparingPlugins: 'Plugins werden nach dem Update vorbereitet (Minuten)…',
     placeholderReconnecting: 'Verbindung zu Hermes wird wiederhergestellt…',
     placeholderFollowUp: 'Folge senden',
     useSuggestion: 'Vorschlag übernehmen',

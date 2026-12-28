@@ -3605,6 +3605,7 @@ export const zhOverrides = {
     switchProfileFailed: profile => `无法切换到 ${profile}`,
     willSendTo: profile => `将发送给 ${profile}`,
     placeholderStarting: '正在启动 Hermes…',
+    placeholderPreparingPlugins: '正在准备更新后的插件（需要几分钟）…',
     placeholderReconnecting: '正在重新连接 Hermes…',
     placeholderFollowUp: '发送后续消息',
     useSuggestion: '使用建议',

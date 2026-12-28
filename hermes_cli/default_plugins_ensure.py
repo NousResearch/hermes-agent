@@ -29,6 +29,10 @@ PROFILE_CREATE_ENSURE_TIMEOUT = 120.0
 _CHILD_LOCK_WAIT = 900.0  # an ensure child waits out another installer instead of exiting with nothing done
 _RESULT_MAX_AGE = 3600.0  # prune orphaned per-run result files older than 1 hour
 _DEPENDENCY_BACKOFF = "desktop-plugin-dependencies"
+# How long a start waits for the enabled plugins' Python dependencies after an app update. A build with many
+# extras takes minutes on Windows, and a gateway started beside it competes with it and lacks those plugins.
+DEPENDENCY_SYNC_TIMEOUT = 900.0
+_DEPENDENCIES_OWED = "plugin dependencies"
 
 
 def _launch_ensure_child(run_id: str, home: Optional[Path]) -> subprocess.Popen:
@@ -40,6 +44,13 @@ def _launch_ensure_child(run_id: str, home: Optional[Path]) -> subprocess.Popen:
     if home is not None:
         args += ["--home", str(home)]
     return _dp._popen_detached(_dp._child_argv(tuple(args)))
+
+
+def _launch_dependency_child(run_id: str) -> subprocess.Popen:
+    """The detached child that only syncs the plugin environment (:func:`_dependency_child_work`)."""
+    from hermes_cli import default_plugins as _dp
+
+    return _dp._popen_detached(_dp._child_argv(("_child", "--run-id", run_id, "--dependencies")))
 
 
 def _result_path(root: Path, run_id: str) -> Path:
@@ -227,9 +238,43 @@ def _sync_desktop_dependencies(root: Path, say: Callable[[str], None]) -> list[s
     except (OSError, ValueError, RuntimeError) as exc:
         logger.exception("Desktop plugin dependency sync failed")
         _note_failure(root, _DEPENDENCY_BACKOFF)
-        return [f"plugin dependencies: {exc}"]
+        return [f"{_DEPENDENCIES_OWED}: {exc}"]
     _note_success(root, _DEPENDENCY_BACKOFF)
     return []
+
+
+def _dependency_child_work(run_id: str, *, say: Callable[[str], None]) -> int:
+    """The dependency child's pass, its outcome written under *run_id*."""
+    from hermes_cli import default_plugins as _dp
+    from pm.environments import dependency_home_root
+
+    root = Path(dependency_home_root())
+    owed = _sync_desktop_dependencies(root, say)
+    _dp._write_child_result(root, run_id, {"installed": [], "owed": owed})
+    return 1 if owed else 0
+
+
+def _wait_for_dependencies(root: Path, emit: Callable[[str], None]) -> tuple[bool, list[str]]:
+    """Sync the enabled plugins' dependencies in a detached child and wait for it, up to
+    :data:`DEPENDENCY_SYNC_TIMEOUT`: ``(finished, what is still owed)``. A child still running at that
+    deadline goes on, as does one whose waiting ensure was killed."""
+    try:
+        run_id = uuid.uuid4().hex
+        log_tail = _LogTail(root / "logs" / "default-plugins.log")
+        child = _launch_dependency_child(run_id)
+    except OSError as exc:
+        emit(f"plugin dependencies: could not start the installer: {exc}")
+        return True, [f"{_DEPENDENCIES_OWED}: {exc}"]
+    deadline = time.monotonic() + DEPENDENCY_SYNC_TIMEOUT
+    result = _wait_for_child(child, root, run_id, deadline, log_tail, emit)
+    if result == "timeout":
+        emit(f"plugin dependencies: still installing after {DEPENDENCY_SYNC_TIMEOUT:.0f}s; continuing in the "
+             f"background (pid {child.pid}, log {root / 'logs' / 'default-plugins.log'})")
+        return False, [_DEPENDENCIES_OWED]
+    if result is None:
+        emit(f"plugin dependencies: the installer exited ({child.returncode}) without a result")
+        return True, [f"{_DEPENDENCIES_OWED}: installer exit {child.returncode}"]
+    return True, list(result["owed"])
 
 
 def _ensure_child_work(run_id: str, home: Optional[Path], *, say: Callable[[str], None]) -> int:
@@ -251,15 +296,8 @@ def _ensure_child_work(run_id: str, home: Optional[Path], *, say: Callable[[str]
     try:
         target_homes = list(dependency_homes()) if home is None else [Path(home)]
         policies = {h: _dp.fetch_policy(h) for h in target_homes}
-        dependencies_owed = (_sync_desktop_dependencies(root, say)
-                             if home is None and _desktop_dependencies_pending(root, policies) else [])
         allowed_homes = [h for h, policy in policies.items() if policy == "allowed"]
         unreadable_homes = [str(h) for h, policy in policies.items() if policy == "unreadable"]
-
-        def answer(early: dict, background: list[str]) -> None:
-            # Every early answer carries the dependency failure: the final result is not written after one.
-            start_ready({**early, "owed": [*dependencies_owed, *early["owed"]]}, background)
-
         entries = _dp.default_entries() if allowed_homes else []
         pending = _dp._pending_names(allowed_homes, entries)
         if allowed_homes and _dp._live_catalog_unreachable():
@@ -270,17 +308,16 @@ def _ensure_child_work(run_id: str, home: Optional[Path], *, say: Callable[[str]
             if pending:
                 say("  ⚠ Default plugins not installed: the plugin catalog is unreachable (offline?). "
                     "Hermes retries at a later start.")
-            outcome = {"installed": [], "owed": ["live catalog", *dependencies_owed, *unreadable_homes, *pending]}
+            outcome = {"installed": [], "owed": ["live catalog", *unreadable_homes, *pending]}
         else:
             # Nothing a start waits for is pending: answer now, before waiting out another installer's lock.
             if not any(_dp.start_waits_for(entry) for entry in entries if entry.name in pending):
-                answer({"installed": [], "owed": unreadable_homes}, pending)
+                start_ready({"installed": [], "owed": unreadable_homes}, pending)
             if home is None:
-                outcome = _dp.install_and_record(say=say, wait=_CHILD_LOCK_WAIT, on_start_ready=answer)
+                outcome = _dp.install_and_record(say=say, wait=_CHILD_LOCK_WAIT, on_start_ready=start_ready)
             else:
                 outcome = _install_subset_and_record([home], entries, root, say=say, wait=_CHILD_LOCK_WAIT,
-                                                     on_start_ready=answer)
-            outcome = {**outcome, "owed": [*dependencies_owed, *outcome["owed"]]}
+                                                     on_start_ready=start_ready)
     except Exception as exc:  # health: allow BLE001 -- reported to the waiting ensure as owed, and backed off
         logger.exception("default plugin install failed")
         _note_failure(root, _dp._BACKOFF)
@@ -290,7 +327,7 @@ def _ensure_child_work(run_id: str, home: Optional[Path], *, say: Callable[[str]
     return 1 if outcome["owed"] else 0
 
 
-def _run_child(*, run_id: str = "", home: Optional[Path] = None) -> int:
+def _run_child(*, run_id: str = "", home: Optional[Path] = None, dependencies: bool = False) -> int:
     """The detached child; one that finds another installer running leaves its request to that one. Started
     by an ``ensure`` (with *run_id*), it waits for the lock and reports to that ensure."""
     from hermes_cli import default_plugins as _dp
@@ -300,6 +337,8 @@ def _run_child(*, run_id: str = "", home: Optional[Path] = None) -> int:
     (root / "logs").mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s default-plugins %(message)s",
                         filename=str(root / "logs" / "default-plugins.log"))
+    if dependencies:
+        return _dependency_child_work(run_id, say=logger.info)
     if run_id:
         return _dp._ensure_child_work(run_id, home, say=logger.info)
     try:
@@ -470,17 +509,23 @@ def ensure_defaults(
     timeout: float = DEFAULT_ENSURE_TIMEOUT,
     homes: Optional[list[Path]] = None,
     say: Optional[Callable[[str], None]] = None,
+    on_phase: Optional[Callable[[str, float], None]] = None,
 ) -> tuple[int, dict]:
     """Ensure every default catalog plugin a start waits for is installed before a service starts (bounded
     foreground pass); platform defaults (:func:`hermes_cli.default_plugins.start_waits_for`) are left to the
     installer child, which installs them after the rest while the service starts.
 
-    Checks local state and fresh on-disk cache first (zero network). A cache past its TTL but within
-    ``LIVE_CATALOG_MAX_STALE_SECONDS`` whose default set is already settled answers ``nothing-pending`` at
-    once and is refreshed by a background pass (:func:`hermes_cli.default_plugins.refresh_in_background`).
-    Whenever the catalog cache is otherwise missing/expired or defaults are pending, launches one detached child (:func:`_launch_ensure_child`)
-    so ``timeout`` bounds the entire foreground wait (catalog HTTP fetch + installs) while the child
-    survives a deadline and finishes cleanly in the background.
+    After a Desktop app update the enabled plugins' Python dependencies are synced first, under their own
+    deadline (:data:`DEPENDENCY_SYNC_TIMEOUT`, never charged to ``timeout``). *on_phase* is told each wait
+    that begins after that is known: its name and how long it may last.
+
+    Checks local state and fresh on-disk cache first (zero network). With the cache missing or past its TTL,
+    homes that got their defaults before are judged by the catalogs already on this machine: nothing a start
+    waits for being pending there answers at once, and a background pass downloads the catalog
+    (:func:`hermes_cli.default_plugins.refresh_in_background`).
+    Otherwise launches one detached child (:func:`_launch_ensure_child`) so ``timeout`` bounds that
+    foreground wait (catalog HTTP fetch + installs) while the child survives a deadline and finishes
+    cleanly in the background.
 
     Returns ``(exit_code, payload)`` where ``exit_code`` is:
     - ``0`` (``nothing-pending``, ``installed`` or ``background``: only platform defaults are left, and the
@@ -495,7 +540,6 @@ def ensure_defaults(
 
     t0 = time.monotonic()
     budget = max(0.0, float(timeout))
-    deadline = t0 + budget
     emit: Callable[[str], None] = say if say is not None else (lambda msg: print(msg, file=sys.stderr))
 
     target_homes = list(dependency_homes()) if homes is None else [Path(h) for h in homes]
@@ -507,10 +551,32 @@ def ensure_defaults(
     unreadable_homes = [home for home, policy in policies.items() if policy == "unreadable"]
     root = Path(dependency_home_root())
 
-    # A catalog hit alone cannot settle a dependency change. Keep the build in the bounded child.
+    # A catalog hit alone cannot settle a dependency change.
+    dependencies_owed: list[str] = []
     if homes is None and _desktop_dependencies_pending(root, policies):
-        return _run_installer(root, None, None, emit, t0, budget)
+        if on_phase is not None:
+            on_phase("dependencies", DEPENDENCY_SYNC_TIMEOUT)
+        finished, dependencies_owed = _wait_for_dependencies(root, emit)
+        if not finished:
+            return ENSURE_EXIT_TIMEOUT, _ensure_payload("timeout", [], [], dependencies_owed, t0)
+        if on_phase is not None:
+            on_phase("default-plugins", budget)
+    code, payload = _ensure_installed(root, homes, target_homes, allowed_homes, unreadable_homes, emit, budget)
+    if dependencies_owed:
+        payload["owed"] = [*dependencies_owed, *payload["owed"]]
+        if code == ENSURE_EXIT_OK:
+            code, payload["state"] = ENSURE_EXIT_OWED, "owed"
+    payload["elapsed_ms"] = max(0, round((time.monotonic() - t0) * 1000))
+    return code, payload
 
+
+def _ensure_installed(root: Path, homes: Optional[list[Path]], target_homes: list[Path], allowed_homes: list[Path],
+                      unreadable_homes: list[Path], emit: Callable[[str], None], budget: float) -> tuple[int, dict]:
+    """:func:`ensure_defaults` past the policy and dependency checks: the default plugins, within *budget*."""
+    from hermes_cli import default_plugins as _dp
+
+    t0 = time.monotonic()
+    deadline = t0 + budget
     # Zero-parse fast path: install identity, fresh live catalog cache, and recorded defaults unchanged.
     if homes is None and not unreadable_homes and _dp._fast_settled_hit(root, allowed_homes):
         return ENSURE_EXIT_OK, _ensure_payload("nothing-pending", [], [], [], t0)
@@ -652,12 +718,18 @@ class _LogTail:
                 emit(text)
 
 
+def _announce_phase(phase: str, wait_seconds: float) -> None:
+    print(json.dumps({"phase": phase, "wait_seconds": wait_seconds}), file=sys.stderr, flush=True)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     """CLI entry point for ``python -m hermes_cli.default_plugins``.
 
     Bare invocation (no args) preserves the detached-child behavior (:func:`_run_child`).
     ``ensure [--timeout SECONDS] [--json]`` runs the bounded foreground preflight.
-    ``_child --run-id ID [--home PATH]`` is the internal detached installer spawned by ``ensure``.
+    With ``--json`` a wait that runs under another deadline than ``--timeout`` is announced on stderr as one
+    JSON line, ``{"phase": NAME, "wait_seconds": SECONDS}``, for a caller that bounds this command itself.
+    ``_child --run-id ID [--home PATH | --dependencies]`` is the internal detached installer spawned by ``ensure``.
     """
     from hermes_cli import default_plugins as _dp
 
@@ -682,10 +754,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     child_p = subparsers.add_parser("_child", help=argparse.SUPPRESS)
     child_p.add_argument("--run-id", required=True)
     child_p.add_argument("--home", default="")
+    child_p.add_argument("--dependencies", action="store_true")
     parsed = parser.parse_args(args_list)
     if parsed.command == "_child":
         target = parsed.home.strip()
-        return _dp._run_child(run_id=parsed.run_id.strip(), home=Path(target) if target else None)
+        return _dp._run_child(run_id=parsed.run_id.strip(), home=Path(target) if target else None,
+                              dependencies=parsed.dependencies)
     if parsed.command == "ensure":
         real_stdout = sys.stdout
         if parsed.json:
@@ -694,6 +768,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             code, payload = _dp.ensure_defaults(
                 timeout=parsed.timeout,
                 say=lambda msg: print(msg, file=sys.stderr),
+                on_phase=_announce_phase if parsed.json else None,
             )
             if parsed.json:
                 real_stdout.write(json.dumps(payload) + "\n")

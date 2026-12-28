@@ -21,6 +21,7 @@ from hermes_cli.left_core_migration import migrate as lcm_migrate
 import hermes_cli.plugin_catalog as pc
 import pm.plugins_state
 from hermes_cli import default_plugins
+from hermes_cli import default_plugins_ensure as ensure_module
 from hermes_cli.plugin_catalog import entry_from_mapping
 from tests.waiting import wait_until
 
@@ -63,6 +64,7 @@ def _child_script(tmp_path: Path, args: tuple[str, ...], *, sleep: float = 0.0, 
         c = sub.add_parser("_child")
         c.add_argument("--run-id", required=True)
         c.add_argument("--home", default="")
+        c.add_argument("--dependencies", action="store_true")
         ns = p.parse_args(sys.argv[1:])
         with open({str(starts)!r}, "a", encoding="utf-8") as fh:
             fh.write(ns.run_id + " " + (ns.home or "-") + "\\n")
@@ -158,6 +160,25 @@ def test_timeout_returns_promptly_and_the_detached_child_completes(home, tmp_pat
     starts = (tmp_path / "child-starts.txt").read_text(encoding="utf-8").splitlines()
     assert len(starts) == 1, f"expected exactly one child, got {starts}"
     assert starts[0].split()[0] == result["run_id"] and starts[0].split()[1] == "-"
+
+
+def test_a_dependency_rebuild_after_an_update_is_not_cut_off_by_the_plugin_timeout(home, tmp_path, monkeypatch):
+    """The enabled plugins' dependency build can take minutes: the start waits for it past ``timeout`` (which
+    then bounds the default plugins alone) and only then goes on, so no gateway starts beside the build."""
+    (home / "config.yaml").write_text("_default_plugins_installed: [langfuse]\n", encoding="utf-8")
+    built = tmp_path / "built"
+    monkeypatch.setattr(ensure_module, "_desktop_dependencies_pending", lambda *_a: True)
+    monkeypatch.setattr(default_plugins, "_child_argv",
+                        lambda args=(): _child_script(tmp_path, args, wait_for_file=built))
+    release = threading.Timer(2.0, built.touch)
+    release.start()
+    try:
+        code, payload = default_plugins.ensure_defaults(timeout=1.0, say=lambda _m: None)
+        assert (code, payload["state"]) == (default_plugins.ENSURE_EXIT_OK, "nothing-pending")
+        assert built.exists(), "the start went on beside the running build"
+    finally:
+        release.cancel()
+        built.touch()
 
 
 def test_slow_catalog_discovery_is_bounded_by_timeout_and_returns_3(tmp_path, monkeypatch):

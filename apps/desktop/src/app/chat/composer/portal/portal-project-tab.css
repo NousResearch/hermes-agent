@@ -82,7 +82,7 @@
 .portal-project-tab-actions {
   position: sticky;
   bottom: 0;
-  background: var(--ui-bg-elevated);
+  background: var(--popover-surface);
 }
 
 .portal-project-tab-list {

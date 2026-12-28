@@ -776,7 +776,11 @@ export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], pre
       siblings.unshift(anchor)
     }
 
-    siblings.push(answer === latest ? latest : { ...answer, branchGroupId, hidden: latest.hidden })
+    // The reader can have the narration open; it folded into this answer, so this answer is the one to show.
+    const earlierOpen = replies.some(reply => reply !== latest && !reply.interim && !reply.hidden)
+    const hidden = latest.hidden && earlierOpen
+
+    siblings.push(answer === latest && hidden === latest.hidden ? latest : { ...answer, branchGroupId, hidden })
     restore.set(anchor, siblings)
   }
 

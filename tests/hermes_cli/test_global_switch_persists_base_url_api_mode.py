@@ -156,3 +156,39 @@ def test_picker_global_switch_persists_base_url_and_api_mode(monkeypatch):
 
 
 
+
+
+def test_global_switch_on_bad_yaml_keeps_the_session_switch_and_says_nothing_was_saved(monkeypatch, model_config):
+    import cli as cli_mod
+
+    model_config.write_text("model: [unclosed\n", encoding="utf-8")
+    printed = []
+    monkeypatch.setattr(cli_mod, "_cprint", lambda text="", *a, **k: printed.append(str(text)))
+    monkeypatch.setattr("hermes_cli.model_switch.switch_model", lambda **kw: _make_result())
+    monkeypatch.setattr(
+        "hermes_cli.inventory.load_picker_context",
+        lambda: (_ for _ in ()).throw(RuntimeError("no picker context in test")),
+    )
+    stub = _StubCLI()
+
+    cli_mod.HermesCLI._handle_model_switch(stub, "/model MiniMax-M3 --global")
+
+    assert stub.model == "MiniMax-M3"
+    shown = "\n".join(printed)
+    assert "has a formatting error" in shown and "so this change was not saved" in shown
+    assert model_config.read_text(encoding="utf-8") == "model: [unclosed\n"
+
+
+def test_picker_global_switch_on_bad_yaml_keeps_the_session_switch(monkeypatch, model_config):
+    import cli as cli_mod
+
+    model_config.write_text("model: [unclosed\n", encoding="utf-8")
+    printed = []
+    monkeypatch.setattr(cli_mod, "_cprint", lambda text="", *a, **k: printed.append(str(text)))
+    stub = _StubCLI()
+
+    cli_mod.HermesCLI._apply_model_switch_result(stub, _make_result(), True)
+
+    assert stub.model == "MiniMax-M3"
+    assert "so this change was not saved" in "\n".join(printed)
+    assert model_config.read_text(encoding="utf-8") == "model: [unclosed\n"

@@ -10,9 +10,10 @@ import json
 
 import pytest
 
-from gateway.run_media_append import _collect_history_media_paths
+from gateway.run_media_append import _JSON_MEDIA_TOOL_PATH_FIELDS, _collect_history_media_paths
 from gateway.run_turn_runner import TurnRunner
 from hermes_cli.web_routers.sessions import _project_for_display
+from persistence.conversation.messages import WHOLE_CARD_TOOL_NAMES
 from session_rules.turns import PARTIAL_FAILED_TURN_NOTICE, SUMMARY_PREFIX, _EMPTY_TOOL_RESPONSE_NUDGE
 from tui_gateway.server import _history_to_messages
 
@@ -194,6 +195,11 @@ def test_history_restores_the_media_a_stored_answer_left_out(answers, rows, expe
     before = copy.deepcopy(rows)
     assert answers(rows) == expected
     assert rows == before
+
+
+def test_history_reads_keep_whole_every_result_whose_path_we_parse():
+    """A cut or dropped result has no path left to restore."""
+    assert _JSON_MEDIA_TOOL_PATH_FIELDS.keys() <= WHOLE_CARD_TOOL_NAMES
 
 
 def test_projecting_a_page_twice_adds_the_player_once():

@@ -178,9 +178,7 @@ describe('peer client user messages on an open Desktop session', () => {
 
   it('hydrates on message.complete when a peer mid-turn steer or legacy gateway left a persisted user row off screen', () => {
     const hydrate = vi.fn(async () => undefined)
-    const states = seededState([
-      { id: 'user-desk-1', role: 'user', parts: [textPart('First prompt')] }
-    ])
+    const states = seededState([{ id: 'user-desk-1', role: 'user', parts: [textPart('First prompt')] }])
     const h = renderMessageStream(SID, { hydrateFromStoredSession: hydrate, states })
 
     h.handleEvent({ session_id: SID, type: 'message.start', payload: { turn_id: 'turn-steer-1' } })
@@ -328,9 +326,7 @@ describe('peer client user messages on an open Desktop session', () => {
 
   it('does not unnecessarily hydrate Desktop’s own oversized prompt and preserves stopped marks for deferred peer turns', () => {
     const localHydrate = vi.fn(async () => undefined)
-    const localStates = seededState([
-      { id: 'user-desk-big', role: 'user', parts: [textPart('huge local prompt')] }
-    ])
+    const localStates = seededState([{ id: 'user-desk-big', role: 'user', parts: [textPart('huge local prompt')] }])
     const local = renderMessageStream(SID, { hydrateFromStoredSession: localHydrate, states: localStates })
 
     local.handleEvent({
@@ -373,9 +369,7 @@ describe('peer client user messages on an open Desktop session', () => {
   })
 
   it('does not duplicate a hydrated prompt when a late message.start arrives for an adopted running turn', () => {
-    const states = seededState([
-      { id: '1-user', role: 'user', rowId: 1, parts: [textPart('Adopted question')] }
-    ])
+    const states = seededState([{ id: '1-user', role: 'user', rowId: 1, parts: [textPart('Adopted question')] }])
     const seeded = states.get(SID)
     if (seeded) {
       states.set(SID, { ...seeded, adoptedRunningTurn: true, busy: true, turnLive: true })
@@ -397,9 +391,7 @@ describe('peer client user messages on an open Desktop session', () => {
 
   it('hydrates a deferred combined batch even when the first send already has an optimistic bubble', () => {
     const hydrate = vi.fn(async () => undefined)
-    const states = seededState([
-      { id: 'user-desk-batch-1', role: 'user', parts: [textPart('first queued send')] }
-    ])
+    const states = seededState([{ id: 'user-desk-batch-1', role: 'user', parts: [textPart('first queued send')] }])
     const h = renderMessageStream(SID, { hydrateFromStoredSession: hydrate, states })
 
     h.handleEvent({

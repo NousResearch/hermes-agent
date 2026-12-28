@@ -238,7 +238,8 @@ def should_auto_approve_edit(proposal: EditProposal, policy: str, cwd: str | Non
     # link to an innocuously named directory survives only in the raw arguments.
     # A relative literal gets the builders' own base; this check can only add a prompt.
     literal = [Path(p).expanduser() for p in _literal_paths(proposal)]
-    base = Path(_required_path({"path": "."})) if literal else Path()
+    # Resolved only for a relative one: on a remote backend finding the base can open its connection.
+    base = Path() if all(p.is_absolute() for p in literal) else Path(_required_path({"path": "."}))
     if any(_path_is_sensitive(spelling) for p in literal for spelling in (p, *_keep_links(base / p))):
         return False
     resolved = [Path(p).expanduser().resolve(strict=False) for p in paths]

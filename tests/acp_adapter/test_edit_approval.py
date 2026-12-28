@@ -300,6 +300,17 @@ def test_home_startup_file_asks_when_the_home_itself_is_a_link(home, tmp_path, m
         assert not should_auto_approve_edit(proposal, "session", str(home)), path
 
 
+@pytest.mark.platforms("posix")
+def test_an_absolute_edit_does_not_reach_a_remote_backend_before_the_answer(tmp_path, monkeypatch):
+    """Resolving the working folder there opens the connection, which a full path does not need."""
+    reached = []
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    monkeypatch.setattr("terminal_backends.workspace_paths._live_or_started_env", lambda task_id: reached.append(task_id))
+    proposal = build_edit_proposal("write_file", {"path": "/srv/app/x.py", "content": "x"})
+    assert should_auto_approve_edit(proposal, "session", str(tmp_path))
+    assert reached == []
+
+
 @pytest.mark.parametrize("error", [OSError("ELOOP"), RuntimeError("Symlink loop")])
 def test_unresolvable_path_fails_closed(tmp_path, monkeypatch, error):
     """A target resolve() can't settle asks instead of auto-approving."""

@@ -97,5 +97,8 @@ def _drop_matching(adapter: Any, pending: dict, tasks: dict, session_key: str) -
 def discard_session_media_buffers(adapter: Any, session_key: str) -> int:
     """Drop ``session_key``'s buffered photo bursts and albums so they cannot surface as a turn after a
     reset boundary. Returns the count dropped."""
+    from plugins.platforms.telegram.telegram_text_photo_pairing import release_session_inflight_media
+
+    release_session_inflight_media(adapter, session_key)
     return (_drop_matching(adapter, adapter._pending_photo_batches, adapter._pending_photo_batch_tasks, session_key)
             + _drop_matching(adapter, adapter._media_group_events, adapter._media_group_tasks, session_key))

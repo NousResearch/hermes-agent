@@ -108,15 +108,26 @@ async def queue_media_group_event(adapter: Any, media_group_id: str, event: Mess
 
 
 async def flush_media_group_event(adapter: Any, media_group_id: str) -> None:
-    """Debounce, then wait (bounded) for in-flight siblings, then dispatch the merged album.
+    """Debounce, then wait (bounded) for in-flight siblings and pending follow-up text, then dispatch.
 
-    Waiting happens before ``_flush_buffered`` pops the event, so a sibling that lands meanwhile
-    cancels this task (via ``queue_media_group_event``) and nothing is lost."""
-    await asyncio.sleep(media_group_wait_seconds(adapter))
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + MEDIA_GROUP_MAX_WAIT_SECONDS
-    group = media_group_id.split("|", 1)[0]  # a lane split off by resolved routing still waits for its album's siblings
-    while _in_flight(adapter).get(group, 0) > 0 and loop.time() < deadline:
-        await asyncio.sleep(_IN_FLIGHT_POLL_SECONDS)
+    All waiting runs inside ``_flush_buffered``'s pause before the event is popped, so a sibling
+    that lands meanwhile cancels this task (via ``queue_media_group_event``) and nothing is lost.
+    """
+    from plugins.platforms.telegram.telegram_text_photo_pairing import wait_pending_text_for_media
+
+    async def _pause(_delay: float) -> None:
+        await asyncio.sleep(media_group_wait_seconds(adapter))
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + MEDIA_GROUP_MAX_WAIT_SECONDS
+        group = media_group_id.split("|", 1)[0]  # a lane split off by resolved routing still waits for its album's siblings
+        while _in_flight(adapter).get(group, 0) > 0 and loop.time() < deadline:
+            await asyncio.sleep(_IN_FLIGHT_POLL_SECONDS)
+        waited_for_text = await wait_pending_text_for_media(
+            adapter, adapter._media_group_events, adapter._media_group_tasks, media_group_id)
+        if waited_for_text:
+            tail_deadline = loop.time() + MEDIA_GROUP_MAX_WAIT_SECONDS
+            while _in_flight(adapter).get(group, 0) > 0 and loop.time() < tail_deadline:
+                await asyncio.sleep(_IN_FLIGHT_POLL_SECONDS)
+
     await adapter._flush_buffered(
-        adapter._media_group_events, adapter._media_group_tasks, media_group_id, 0, "media-group")
+        adapter._media_group_events, adapter._media_group_tasks, media_group_id, 0, "media-group", pause=_pause)

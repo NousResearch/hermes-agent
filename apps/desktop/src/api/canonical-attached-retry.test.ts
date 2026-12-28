@@ -19,7 +19,8 @@ async function wire(params: Record<string, unknown>, refuseSubmit: boolean) {
   server.on('connection', (socket: any) => {
     socket.on('message', (bytes: Buffer) => {
       const frame = JSON.parse(bytes.toString())
-      const reply = (body: Record<string, unknown>) => socket.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, ...body }))
+      const reply = (body: Record<string, unknown>) =>
+        socket.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, ...body }))
 
       if (frame.method === 'client.capabilities') {
         return reply({ result: { server_requests: [] } })
@@ -29,7 +30,15 @@ async function wire(params: Record<string, unknown>, refuseSubmit: boolean) {
 
       if (frame.method === 'session.resume') {
         return reply({
-          result: { session_id: 's', stored_session_id: 's', revision: 4, execution_generation: 2, running: false, messages: [], prompts: [] }
+          result: {
+            session_id: 's',
+            stored_session_id: 's',
+            revision: 4,
+            execution_generation: 2,
+            running: false,
+            messages: [],
+            prompts: []
+          }
         })
       }
 
@@ -42,7 +51,15 @@ async function wire(params: Record<string, unknown>, refuseSubmit: boolean) {
       }
 
       return reply({
-        result: { admission_id: frame.params.submission_id, ref: { session_id: 's' }, sequence: 1, status: 'streaming', outcome: null, authority_epoch: 1, execution_generation: 2 }
+        result: {
+          admission_id: frame.params.submission_id,
+          ref: { session_id: 's' },
+          sequence: 1,
+          status: 'streaming',
+          outcome: null,
+          authority_epoch: 1,
+          execution_generation: 2
+        }
       })
     })
   })
@@ -52,7 +69,10 @@ async function wire(params: Record<string, unknown>, refuseSubmit: boolean) {
   try {
     const address = server.address() as { port: number }
     await client.connect(`ws://127.0.0.1:${address.port}/api/ws?native_dial=fixture&ticket=one-use`)
-    const outcome = await client.request('prompt.submit', params).then(() => 'admitted', () => 'refused')
+    const outcome = await client.request('prompt.submit', params).then(
+      () => 'admitted',
+      () => 'refused'
+    )
 
     return { outcome, methods: sent.map(frame => frame.method).filter(name => name !== 'session.resume'), sent }
   } finally {
@@ -87,7 +107,14 @@ test('a refused attached /retry admission destroyed nothing on the owner', async
 // refused admission has already cut the turn. Pinned so a future atomic owner op is a visible change.
 test('a truncating canonical submit is not atomic: the rewind lands before a refused admission', async () => {
   const run = await wire(
-    { session_id: 's', submission_id: 'r3', text: 'again', attachments: [IMAGE], confirm_truncate: true, truncate_before_row_id: 9 },
+    {
+      session_id: 's',
+      submission_id: 'r3',
+      text: 'again',
+      attachments: [IMAGE],
+      confirm_truncate: true,
+      truncate_before_row_id: 9
+    },
     true
   )
 

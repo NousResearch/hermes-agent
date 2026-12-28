@@ -232,7 +232,9 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
         return {
           fence: {
             ...(typeof resumed?.revision === 'number' ? { expected_revision: resumed.revision } : {}),
-            ...(typeof resumed?.execution_generation === 'number' ? { expected_generation: resumed.execution_generation } : {})
+            ...(typeof resumed?.execution_generation === 'number'
+              ? { expected_generation: resumed.execution_generation }
+              : {})
           },
           rows: rows.map(asSnapshotRow) as SnapshotRow[]
         }
@@ -442,7 +444,9 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
       // No running turn: queue the words as the next turn so they are not lost (Ink, gateway).
       if (!isTargetSessionBusy($sessionStates.get(), out.sessionId, busyRef.current)) {
         return out.render(
-          (await enqueue(out, text)) ? copy().steerNoActiveTurn(previewOf(text)) : unsent(`/steer ${text}`, copy().queueFailed)
+          (await enqueue(out, text))
+            ? copy().steerNoActiveTurn(previewOf(text))
+            : unsent(`/steer ${text}`, copy().queueFailed)
         )
       }
 
@@ -493,7 +497,9 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
         return out.render(count === 1 ? copy().countOne('1') : copy().countOther(String(count)))
       }
 
-      out.render((await enqueue(out, text)) ? copy().queued(previewOf(text)) : unsent(`/queue ${text}`, copy().queueFailed))
+      out.render(
+        (await enqueue(out, text)) ? copy().queued(previewOf(text)) : unsent(`/queue ${text}`, copy().queueFailed)
+      )
     }
   }
 }

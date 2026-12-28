@@ -30,31 +30,53 @@ _CALL_END = {
     kind: re.compile(rf"</{_PREFIX}(?:{kind}|{_WRAPPER})>") for kind in ("invoke", "parameter")
 }
 _MAX_CLOSER = 40
-_FENCE_RE = re.compile(r"[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*)")
+_QUOTE_RE = re.compile(r" {0,3}> ?")
+_LIST_RE = re.compile(r"\s*(?:[-*+]|\d+[.)])\s+")
+_FENCE_RE = re.compile(r"(\s*)(`{3,}(?!.*`)|~{3,})")
+_SPAN_START_RE = re.compile(r"\\.|(`+)")  # an escaped character opens nothing
+
+
+def _unquote(line: str, limit: int | None = None) -> tuple[int, str]:
+    """``(quote depth, rest)`` of a Markdown line, removing at most *limit* ``>`` markers."""
+    depth = 0
+    while (limit is None or depth < limit) and (marker := _QUOTE_RE.match(line)):
+        line, depth = line[marker.end():], depth + 1
+    return depth, line
+
+
+def _open_span(text: str, span: str) -> str:
+    """The backtick run still open after *text*, given the one open before it ("" for none)."""
+    pos = 0
+    while run := (re.compile(rf"(?<!`){span}(?!`)") if span else _SPAN_START_RE).search(text, pos):
+        span, pos = "" if span else run[1] or "", run.end()
+    return span
 
 
 def _ends_in_code(text: str) -> bool:
-    """True when the end of *text* sits inside an open code fence or an open code span."""
-    *lines, last = text.split("\n")
-    fence = ""
-    for line in lines:
-        match = _FENCE_RE.match(line)
-        if match is None:
-            continue
-        run, info = match.groups()
-        if not fence:
-            fence = run if "`" not in info else ""
-        elif run[0] == fence[0] and len(run) >= len(fence) and not info.strip():
-            fence = ""
-    if fence:
-        return True
-    span = ""
-    for run in re.findall(r"`+", last):
-        if not span:
-            span = run
-        elif run == span:
+    """True when a tag right after *text* sits inside a Markdown code fence or an open code span."""
+    fence, fence_indent, fence_depth, span, in_list = "", 0, 0, "", False
+    quoted = 0
+    for line in f"{text}<".split("\n"):
+        if fence:
+            depth, body = _unquote(line, fence_depth)
+            if depth == fence_depth:
+                run = body.strip()
+                if set(run) == {fence[0]} and len(run) >= len(fence) and (
+                        len(body) - len(body.lstrip()) <= fence_indent + 3):
+                    fence = ""
+                continue
+            fence = ""  # leaving the quote ends a fence opened in it
+        previous, (quoted, body) = quoted, _unquote(line)
+        item = _LIST_RE.match(body)
+        if item or quoted > previous or not body.strip():  # the paragraph ended, and its span with it
             span = ""
-    return bool(span)
+        in_list = bool(item) or in_list and body[:1] in ("", " ", "\t")
+        opener = _FENCE_RE.match(body, item.end() if item else 0)
+        if opener and (in_list or len(opener[1]) <= 3):
+            fence, fence_indent, fence_depth, span = opener[2], opener.start(2), quoted, ""
+        else:
+            span = _open_span(body, span)
+    return bool(fence or span)
 
 
 class StreamingDsmlScrubber:

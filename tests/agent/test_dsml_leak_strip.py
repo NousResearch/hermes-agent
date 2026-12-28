@@ -38,6 +38,22 @@ KEPT = [
     f"The <{P}DSML{P}invoke> tag sits inside <{P}DSML{P}tool_calls> tags.",
     "DSML is a markup language. a < b | c, <calls> too.",
 ]
+# An example that never closes, in code: it and the text after it stay.
+OPEN = f'<{P}DSML{P}invoke name="x">'
+KEPT += [before + OPEN + after for before, after in [
+    ("Use `a\n", " b` here.\nTrailing text."),  # a code span over a line break
+    ("```md\n> ```\n", "\n```\nTrailing text."),  # a quoted fence line does not close a plain fence
+    ("```md\n    ```\n", "\n```\nTrailing text."),  # nor does an indented one
+    ("Type \\` then `", "`.\nTrailing text."),  # an escaped backtick opens nothing
+    ("~~~ a`b\n", "\n~~~\nTrailing text."),
+    ("1. Like so:\n   ```\n   ", "\n   ```\nTrailing text."),
+]]
+# Code that has ended protects nothing after it.
+LEAKS += [(before + _call() + "\nDone.", before + "\nDone.") for before in [
+    f"> ```md\n> {OPEN}\n\n",  # leaving the quote closes its fence
+    "> a stray ` here\n>\n> ",
+    "```\nls\n```\n",
+]]
 
 
 class _Stream(StreamDeliveryMixin):

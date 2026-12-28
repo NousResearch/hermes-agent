@@ -151,6 +151,9 @@ describe('browser upload routing', () => {
 
   it.each([
     ['score.mid', 'audio/midi'],
+    ['recording.caf', 'audio/x-caf'],
+    ['drawing.svg', 'image/svg+xml'],
+    ['README', ''],
     ['mix.m3u', 'audio/x-mpegurl']
   ])('uploads %s as a file with its original name', async (name, type) => {
     const { desktop, uploads } = await onMini()

@@ -2,6 +2,11 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
+import type { IpcMain } from 'electron'
+
+import { COMPOSER_PASTE_MAX_BYTES, composerBufferFromIpc, composerPasteTextFromIpc } from './hardening'
+import { WIN_RESERVED_RE } from './plugin-files-guards'
+
 export const COMPOSER_PASTES_DIRNAME = 'composer-pastes'
 
 /**
@@ -24,4 +29,35 @@ export async function writeComposerPaste(hermesHome: string, text: string): Prom
   await fs.promises.writeFile(filePath, text, 'utf8')
 
   return filePath
+}
+
+/** A private directory per drop preserves the basename even when two files share it. */
+export async function writeComposerAttachment(userData: string, data: Buffer, name: unknown): Promise<string> {
+  const base = typeof name === 'string' ? path.win32.basename(name) : ''
+  const leaf = base.replace(/[<>:"|?*\p{Cc}]/gu, '_').replace(/(?<![. ])[. ]+$/, '') || 'attachment'
+  const filename = WIN_RESERVED_RE.test(leaf.split('.', 1)[0]!.trimEnd()) ? `_${leaf}` : leaf
+  const root = path.join(userData, 'composer-files')
+  await fs.promises.mkdir(root, { recursive: true })
+  const dir = await fs.promises.mkdtemp(path.join(root, 'drop-'))
+  const filePath = path.join(dir, filename)
+
+  try {
+    await fs.promises.writeFile(filePath, data, { flag: 'wx', mode: 0o600 })
+    return filePath
+  } catch (error) {
+    await fs.promises.rm(dir, { recursive: true, force: true })
+    throw error
+  }
+}
+
+export function registerComposerPasteIpc(ipcMain: Pick<IpcMain, 'handle'>, userData: string, hermesHome: string): void {
+  ipcMain.handle('hermes:saveAttachmentBuffer', (_event, payload) => {
+    const data = composerBufferFromIpc(payload?.data, COMPOSER_PASTE_MAX_BYTES)
+
+    return writeComposerAttachment(userData, data, payload?.name)
+  })
+
+  ipcMain.handle('hermes:savePastedText', (_event, payload) =>
+    writeComposerPaste(hermesHome, composerPasteTextFromIpc(payload?.text))
+  )
 }

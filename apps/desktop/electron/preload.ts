@@ -472,6 +472,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
     return () => ipcRenderer.removeListener('hermes:context-menu-spellcheck', listener)
   },
+  saveAttachmentBuffer: (data, name) => ipcRenderer.invoke('hermes:saveAttachmentBuffer', { data, name }),
   saveImageBuffer: (data, ext, name) => ipcRenderer.invoke('hermes:saveImageBuffer', { data, ext, name }),
   capturePreview: payload => ipcRenderer.invoke('hermes:capturePreview', payload),
   savePastedText: text => ipcRenderer.invoke('hermes:savePastedText', { text }),

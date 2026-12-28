@@ -317,25 +317,41 @@ describe('browser staged attachment transport', () => {
     ])
   })
 
-  // An SVG or ICO has no host path the send can read: a drop or paste of one is refused with the
-  // reason, never left as an image chip pointing at a blob: URL.
   it.each([
-    ['drop', new File(['<svg xmlns="http://www.w3.org/2000/svg"/>'], 'logo.svg', { type: 'image/svg+xml' })],
-    ['paste', new Blob([new Uint8Array([0, 0, 1, 0])], { type: 'image/x-icon' })]
-  ] as const)('refuses a %s of an image the browser cannot send and says why', async (flow, image) => {
+    ['logo.svg', 'image/svg+xml'],
+    ['favicon.ico', 'image/x-icon'],
+    ['scan.tiff', 'image/tiff'],
+    ['take.caf', 'audio/x-caf']
+  ])('stages %s as a regular file with a server receipt, never a blob URL', async (name, type) => {
+    const fetchMock = await installBrowser()
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL')
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    await act(async () => {
+      await result.current.attachDroppedItems([{ file: new File(['payload'], name, { type }), path: '' }])
+    })
+
+    const [attachment] = $composerAttachments.get()
+    expect(attachment).toMatchObject({ kind: 'file', label: name, path: source.path, stagedUpload: source })
+    const requestGateway = vi.fn(async () => attached() as never)
+    await uploadComposerAttachment(attachment!, { requestGateway, sessionId: 'owner-runtime', remote: true })
+    expect(requestGateway).toHaveBeenCalledWith('file.attach', { name, session_id: 'owner-runtime', staged_upload: source })
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(createObjectURL).not.toHaveBeenCalled()
+  })
+
+  it('refuses an unsupported image-only blob instead of attaching an unreadable URL', async () => {
     const fetchMock = await installBrowser()
     const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:http://127.0.0.1:9120/image')
-
     const { result } = renderHook(() =>
       useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
     )
 
     let attached = true
-
     await act(async () => {
-      attached = flow === 'drop'
-        ? await result.current.attachDroppedItems([{ file: image as File, path: '' }])
-        : await result.current.attachImageBlob(image)
+      attached = await result.current.attachImageBlob(new Blob([new Uint8Array([0, 0, 1, 0])], { type: 'image/x-icon' }))
     })
 
     expect(attached).toBe(false)

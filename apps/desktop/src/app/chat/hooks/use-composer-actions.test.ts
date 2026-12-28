@@ -214,15 +214,25 @@ describe('extractDroppedFiles', () => {
     expect(droppedFileInlineRefs(result, '/w')).toEqual(['@url:https://example.com/wiki/agent?x=1'])
   })
 
-  it('keeps pasted MIDI bytes ahead of the source URL and rejects an empty clipboard file', () => {
-    const transfer = stubTransfer([{ path: 'song.mid', isDirectory: false }], '', 'https://example.com/song.mid')
+  it.each(['song.mid', 'track.caf', 'README', 'notes.txt'])('keeps %s ahead of its source URL and rejects an empty paste', name => {
+    const transfer = stubTransfer([{ path: name, isDirectory: false }], '', 'https://example.com/' + name)
     stubBridge(transfer)
     const file = transfer.files.item(0)!
-    Object.defineProperty(file, 'type', { value: 'audio/midi' })
     expect(clipboardFileDrops(transfer)).toEqual([{ file, path: '' }])
 
     Object.defineProperty(file, 'size', { value: 0 })
     expect(clipboardFileDrops(transfer)).toEqual([])
+  })
+
+  it('discards the browser shortcut even when the file arrives first', () => {
+    const transfer = stubTransfer(
+      [{ path: 'report.pdf', isDirectory: false }, { path: 'report.webloc', isDirectory: false }],
+      '',
+      'https://example.com/report.pdf'
+    )
+    stubBridge(transfer)
+
+    expect(extractDroppedFiles(transfer)).toEqual([{ file: transfer.files.item(0), path: '' }])
   })
 
   it('keeps a path-less image dragged off a web page as an upload, not a link chip', () => {
@@ -450,18 +460,47 @@ describe('useComposerActions audio and video clips', () => {
     expect(osDrops).toEqual([song, movie])
   })
 
-  it('stages a virtual Desktop MIDI file with its score extension when no native path is available', async () => {
-    const bytes = new Uint8Array([0x4d, 0x54, 0x68, 0x64])
-    const file = new File([bytes], 'song.MIDI', { type: 'audio/midi' })
-    Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer })
-    const saveImageBuffer = vi.fn(async () => '/cache/song_abcd12.midi')
-    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { saveImageBuffer } })
+  it.each([
+    ['song.MIDI', 'audio/midi'],
+    ['take.caf', 'audio/x-caf'],
+    ['outline.svg', 'image/svg+xml'],
+    ['untyped.png', 'application/octet-stream'],
+    ['archive.tar.gz', 'application/gzip'],
+    ['notes.markdown', 'text/markdown'],
+    ['README', '']
+  ])('attaches a virtual %s as a file with its original bytes and name', async (name, type) => {
+    const bytes = new Uint8Array([0, 255, 3, 4])
+    const file = new File([bytes], name, { type })
+    const saveAttachmentBuffer = vi.fn(async () => `/cache/drop/${name}`)
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { saveAttachmentBuffer } })
+    const add = vi.fn<(attachment: ComposerAttachment) => void>()
+    const { result } = renderHook(() =>
+      useComposerActions({
+        activeSessionId: 'a',
+        currentCwd: '',
+        requestGateway: vi.fn(),
+        scope: { add, remove: vi.fn(() => null), target: 'main', update: vi.fn(() => true), updateIfCurrent: vi.fn(() => true) }
+      })
+    )
 
-    await expect(stageDroppedFilePath({ file, path: '' })).resolves.toBe('/cache/song_abcd12.midi')
-    expect(saveImageBuffer).toHaveBeenCalledWith(bytes, '.midi', file.name)
+    await act(async () => {
+      await result.current.attachDroppedItems([{ file, path: '' }])
+    })
+
+    expect(saveAttachmentBuffer).toHaveBeenCalledWith(bytes, name)
+    expect(add).toHaveBeenCalledWith(expect.objectContaining({ kind: 'file', label: name, refText: `@file:/cache/drop/${name}` }))
+  })
+
+  it('rejects empty and oversized files before buffering on Desktop', async () => {
+    const file = new File([], 'notes.txt')
+    const read = vi.fn()
+    Object.defineProperty(file, 'arrayBuffer', { value: read })
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { saveAttachmentBuffer: vi.fn() } })
+
+    await expect(stageDroppedFilePath({ file, path: '' })).rejects.toThrow('empty')
     Object.defineProperty(file, 'size', { value: 64 * 1024 * 1024 + 1 })
     await expect(stageDroppedFilePath({ file, path: '' })).rejects.toThrow('64 MiB')
-    expect(saveImageBuffer).toHaveBeenCalledTimes(1)
+    expect(read).not.toHaveBeenCalled()
   })
 
   it('saves a pathless Desktop clip with its media extension and never writes a late chip into another draft', async () => {

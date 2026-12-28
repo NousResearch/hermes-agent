@@ -2,7 +2,7 @@ import type { HermesSelectPathsOptions, HermesStagedUpload } from '@/global'
 import { translateNow } from '@/i18n'
 import { blobToDataUrl } from '@/lib/base64'
 import { browserApi, type BrowserBootstrap, browserFetch, endpointUrl } from '@/lib/browser-transport'
-import { bufferedClip, checkMediaBufferSize } from '@/lib/media-attachments'
+import { bufferedClip, checkAttachmentBufferSize } from '@/lib/media-attachments'
 import { notify, readableError } from '@/store/notifications'
 
 const STAGED_UPLOAD_CACHE_LIMIT = 256
@@ -132,7 +132,7 @@ async function stageBrowserMedia(
   profile: null | string,
   onStaged: OnStaged
 ): Promise<string> {
-  checkMediaBufferSize(file, 'clip')
+  checkAttachmentBufferSize(file, 'clip')
 
   const { response, text } = await browserFetch(bootstrap, {
     body: JSON.stringify({ data_url: await blobToDataUrl(file), filename }),

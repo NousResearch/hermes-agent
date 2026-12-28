@@ -460,6 +460,8 @@ declare global {
       onContextMenuSpellcheck?: (
         callback: (payload: { misspelledWord: string; suggestions: string[] }) => void
       ) => () => void
+      /** Native cache for a file received without an OS path. The Webapp uses stageFileForAttach. */
+      saveAttachmentBuffer?: (data: Uint8Array, name: string) => Promise<string>
       saveImageBuffer: (data: ArrayBuffer | Uint8Array, ext: string, name?: string) => Promise<string>
       /** Crop the in-app browser guest. `rect` is CSS pixels in the page viewport. */
       capturePreview?: (payload: {

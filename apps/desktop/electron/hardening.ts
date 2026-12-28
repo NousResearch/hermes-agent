@@ -699,8 +699,8 @@ function ipcPathError(code: any, message: string): Error & { code: any } {
   return error
 }
 
-/** Validate saveImageBuffer's payload: raw bytes only, non-empty, size-capped. */
-function composerImageBufferFromIpc(data: unknown, maxBytes = COMPOSER_IMAGE_MAX_BYTES): Buffer {
+/** Validate non-empty composer bytes before storing a file or image. */
+function composerBufferFromIpc(data: unknown, maxBytes = COMPOSER_IMAGE_MAX_BYTES): Buffer {
   let buffer: Buffer | null = null
 
   if (Buffer.isBuffer(data)) {
@@ -712,11 +712,11 @@ function composerImageBufferFromIpc(data: unknown, maxBytes = COMPOSER_IMAGE_MAX
   }
 
   if (!buffer || buffer.byteLength === 0) {
-    throw ipcPathError('invalid-image-data', 'saveImageBuffer: missing data')
+    throw ipcPathError('invalid-image-data', 'Missing attachment data')
   }
 
   if (buffer.byteLength > maxBytes) {
-    throw ipcPathError('EFBIG', `saveImageBuffer: image is too large (${buffer.byteLength} bytes; limit ${maxBytes}).`)
+    throw ipcPathError('EFBIG', `Attachment is too large (${buffer.byteLength} bytes; limit ${maxBytes}).`)
   }
 
   return buffer
@@ -1205,7 +1205,7 @@ export {
   clampDataUrlReadMaxMb,
   COMPOSER_IMAGE_MAX_BYTES,
   COMPOSER_PASTE_MAX_BYTES,
-  composerImageBufferFromIpc,
+  composerBufferFromIpc,
   composerPasteTextFromIpc,
   DATA_URL_READ_DEFAULT_MAX_MB,
   DATA_URL_READ_MAX_MAX_MB,

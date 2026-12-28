@@ -12,11 +12,10 @@ import { downscaleDataUrlForPreview } from '@/lib/image-resize'
 import {
   type BufferedClip,
   bufferedClip,
-  checkMediaBufferSize,
+  checkAttachmentBufferSize,
   isGatewayStagedKind,
   type MediaAttachmentKind,
-  mediaAttachmentKind,
-  midiFileExtension
+  mediaAttachmentKind
 } from '@/lib/media-attachments'
 import { isMessagingSource } from '@/lib/session-source'
 import { normalize } from '@/lib/text'
@@ -39,7 +38,7 @@ import type { ImageDetachResponse } from '../../types'
 import { type DropFailure, dropWarning } from './drop-warning'
 
 const MEDIA_MIME = /^(audio|video)\//i
-const IMAGE_EXTENSION_PATTERN = /\.(png|jpe?g|gif|webp|bmp|tiff?|svg|ico)$/i
+const LINK_SHORTCUT = /\.(url|webloc)$/i
 // Formats accepted by POST /api/chat/image-upload (_CHAT_IMAGE_ALLOWED_EXTENSIONS in
 // hermes_cli/web_routers/chat_image_decode.py). Promoting SVG/ICO/TIFF from a mixed file picker would
 // fail on Send instead of attaching them as @file: references.
@@ -56,14 +55,10 @@ const BLOB_MIME_EXTENSION: Record<string, string> = {
   'image/x-icon': '.ico'
 }
 
-function blobExtension(blob: Blob): string {
+function blobExtension(blob: Blob): string | undefined {
   const mime = normalize(blob.type.split(';')[0])
 
-  return BLOB_MIME_EXTENSION[mime] || '.png'
-}
-
-export function isImagePath(filePath: string): boolean {
-  return IMAGE_EXTENSION_PATTERN.test(filePath)
+  return BLOB_MIME_EXTENSION[mime]
 }
 
 function isSendableImagePath(filePath: string): boolean {
@@ -71,8 +66,12 @@ function isSendableImagePath(filePath: string): boolean {
 }
 
 /** A dropped File the composer sends as an image; never a folder, which has no bytes. */
-function isDroppedImage(file: File, filePath: string, isDirectory?: boolean): boolean {
-  return !isDirectory && (file.type.startsWith('image/') || isImagePath(file.name) || isImagePath(filePath))
+export function isDroppedImage(file: File, filePath: string, isDirectory?: boolean): boolean {
+  if (isDirectory || (!filePath && file.type && !file.type.startsWith('image/'))) {
+    return false
+  }
+
+  return isSendableImagePath(filePath) || isSendableImagePath(file.name) || isSendableImagePath(blobExtension(file) ?? '')
 }
 
 /**
@@ -158,13 +157,16 @@ export async function stageDroppedFilePath(candidate: DroppedFile, clip: Buffere
     return desktop.stageFileForAttach(file)
   }
 
-  const extension = clip?.extension ?? midiFileExtension(file)
-  if (!extension) {
+  checkAttachmentBufferSize(file, clip ? 'clip' : 'file')
+  if (clip) {
+    return desktop.saveImageBuffer(new Uint8Array(await file.arrayBuffer()), clip.extension, file.name)
+  }
+
+  if (!desktop.saveAttachmentBuffer) {
     return ''
   }
 
-  checkMediaBufferSize(file, clip ? 'clip' : 'file')
-  return desktop.saveImageBuffer(new Uint8Array(await file.arrayBuffer()), extension, file.name)
+  return desktop.saveAttachmentBuffer(new Uint8Array(await file.arrayBuffer()), file.name)
 }
 
 /** MIME emitted by in-app drag sources (project tree, gutter line numbers).
@@ -231,12 +233,8 @@ export function extractDroppedFiles(transfer: DataTransfer): DroppedFile[] {
   return result
 }
 
-/** Clipboard media includes files such as MIDI that cannot be staged as clips. */
-function isMediaFile(file: File): boolean {
-  return MEDIA_MIME.test(file.type) || Boolean(mediaAttachmentKind(file.name) || midiFileExtension(file))
-}
-
 function appendNativeFiles(transfer: DataTransfer, result: DroppedFile[], seenPaths: Set<string>, urls: string[]) {
+  const hasLinks = urls.length > 0
   const seenFiles = new Set<File>()
   const getPath = window.hermesDesktop?.getPathForFile
 
@@ -261,17 +259,13 @@ function appendNativeFiles(transfer: DataTransfer, result: DroppedFile[], seenPa
       }
     }
 
-    // A link dragged out of a browser rides along as a virtual shortcut File
-    // (`<title>.url` on Windows, `.webloc` on macOS) with no on-disk path. It
-    // is the same link `text/uri-list` already carries, so drop the stub and
-    // let the URL become a chip instead of toasting "Could not attach X.url".
-    // An image or media file with bytes wins over the link to its own src.
-    if (!path && urls.length) {
-      if (isDroppedImage(file, path, isDirectory) || (!isDirectory && isMediaFile(file))) {
-        urls.length = 0
-      } else {
+    // A browser link can include a virtual shortcut. Real files take precedence over their source URL.
+    if (!path && hasLinks) {
+      if (isDirectory || LINK_SHORTCUT.test(file.name)) {
         return
       }
+
+      urls.length = 0
     }
 
     if (path && seenPaths.has(path)) {
@@ -362,11 +356,11 @@ export function clipboardFileDrops(clipboard: DataTransfer): DroppedFile[] | nul
     return clipboard.getData('text') || clipboard.getData('text/html') ? null : []
   }
 
-  if (files.every(({ file, path }) => !path && file?.size === 0 && isMediaFile(file))) {
-    return []
+  if (files.every(({ file, path, isDirectory }) => file && isDroppedImage(file, path, isDirectory))) {
+    return null
   }
 
-  return files.some(({ file, path, isDirectory }) => file && !isDroppedImage(file, path, isDirectory)) ? files : null
+  return files.every(({ file, path, isDirectory }) => !path && !isDirectory && file?.size === 0) ? [] : files
 }
 
 /** `http(s)` links from a `text/uri-list` payload (one per line, `#` comments
@@ -687,7 +681,7 @@ export function useComposerActions({
 
         const data = new Uint8Array(buffer)
         const name = blob instanceof File ? blob.name : undefined
-        const savedPath = await window.hermesDesktop?.saveImageBuffer(data, blobExtension(blob), name)
+        const savedPath = await window.hermesDesktop?.saveImageBuffer(data, blobExtension(blob) || '.png', name)
 
         if (!savedPath) {
           notify({ kind: 'error', title: copy.imageAttach, message: copy.imageWriteFailed })
@@ -934,7 +928,7 @@ export function useComposerActions({
         return null
       }
 
-      if (path && isImagePath(path)) {
+      if (path && isSendableImagePath(path)) {
         return (await attachImagePath(path)) ? null : { name: path }
       }
 

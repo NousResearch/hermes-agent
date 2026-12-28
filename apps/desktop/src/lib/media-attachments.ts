@@ -14,8 +14,8 @@ export type MediaAttachmentKind = 'audio' | 'video'
 /** Picker filter extensions for the audio/video entry. */
 export const MEDIA_PICKER_EXTENSIONS: readonly string[] = [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS]
 
-// Pathless media files have to be buffered in full. Match /api/chat/media-upload (CHAT_MEDIA_MAX_BYTES).
-const MEDIA_BUFFER_MAX_BYTES = 64 * 1024 * 1024
+// Desktop buffers the whole drop. Match the clip upload ceiling before allocating.
+const ATTACHMENT_BUFFER_MAX_BYTES = 64 * 1024 * 1024
 
 const CLIP_MIME_EXTENSIONS = new Map([
   ['audio/aac', 'aac'], ['audio/aiff', 'aiff'], ['audio/amr', 'amr'], ['audio/flac', 'flac'],
@@ -29,20 +29,14 @@ const CLIP_MIME_EXTENSIONS = new Map([
   ['video/x-m4v', 'm4v'], ['video/x-matroska', 'mkv'], ['video/x-ms-wmv', 'wmv'], ['video/x-msvideo', 'avi']
 ])
 
-export function checkMediaBufferSize(file: File, kind: 'clip' | 'file'): void {
+export function checkAttachmentBufferSize(file: File, kind: 'clip' | 'file'): void {
   if (!file.size) {
     throw new Error(`The ${kind} is empty.`)
   }
 
-  if (file.size > MEDIA_BUFFER_MAX_BYTES) {
-    throw new Error(`The ${kind} exceeds the ${MEDIA_BUFFER_MAX_BYTES / (1024 * 1024)} MiB attachment limit.`)
+  if (file.size > ATTACHMENT_BUFFER_MAX_BYTES) {
+    throw new Error(`The ${kind} exceeds the ${ATTACHMENT_BUFFER_MAX_BYTES / (1024 * 1024)} MiB attachment limit.`)
   }
-}
-
-export function midiFileExtension(file: File): string | null {
-  const ext = extensionOf(file.name)
-
-  return ext === 'mid' || ext === 'midi' ? `.${ext}` : null
 }
 
 function extensionOf(path: string): string {

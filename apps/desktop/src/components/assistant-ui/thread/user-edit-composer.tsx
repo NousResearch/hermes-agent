@@ -60,7 +60,7 @@ import { type DropFailure, dropWarning } from '@/app/chat/hooks/drop-warning'
 import {
   extractDroppedFiles,
   HERMES_PATHS_MIME,
-  isImagePath,
+  isDroppedImage,
   partitionDroppedFiles,
   stageDroppedFilePath
 } from '@/app/chat/hooks/use-composer-actions'
@@ -520,7 +520,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
 
         try {
           const kind: ComposerAttachment['kind'] =
-            candidate.file?.type.startsWith('image/') || isImagePath(candidate.file?.name || path) ? 'image' : 'file'
+            candidate.file && isDroppedImage(candidate.file, candidate.path, candidate.isDirectory) ? 'image' : 'file'
 
           const uploaded = await uploadComposerAttachment(
             { detail: path, id: attachmentId(kind, path), kind, label: pathLabel(path), path },

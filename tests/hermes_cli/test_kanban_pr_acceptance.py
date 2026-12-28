@@ -40,6 +40,13 @@ def github(tmp_path, monkeypatch):
                     state["race"]()
                 if state.get("head_change"):
                     state["head"] = "b" * 40
+            elif state.get("broken") and state["broken"] in self.path:
+                self.send_error(502)
+                return
+            elif "/actions/runs" in self.path:
+                value = [{"total_count": len(state["workflows"]), "workflow_runs": [
+                    {"check_suite_id": suite, "workflow_id": workflow, "event": event}
+                    for suite, (workflow, event) in state["workflows"].items()]}]
             elif "/check-suites/" in self.path:
                 value = {"conclusion": state.get("suites", {}).get(self.path.rsplit("/", 1)[1], "failure")}
             elif "/statuses" in self.path:
@@ -111,44 +118,56 @@ def test_pr_completion_requires_current_required_evidence(github):
         assert len(github["requests"]) == before
 
 
+def _run(run_id, conclusion, suite, app=1, name="required", started="2026-11-10T21:00:00Z"):
+    return {"id": run_id, "name": name, "head_sha": "a" * 40, "app": {"id": app}, "check_suite": {"id": suite},
+            "status": "completed" if conclusion else "queued", "conclusion": conclusion, "started_at": started}
+
+
+# Suites 101 and 102 are two runs of one workflow, 201 is another workflow of the same app, 301 a
+# manual run of the first workflow. Suite 900 is in no workflow listing.
+_WORKFLOWS = {101: (11, "pull_request"), 102: (11, "pull_request"), 201: (22, "pull_request"), 301: (11, "workflow_dispatch")}
+
+
 @pytest.mark.platforms("linux")
-def test_newest_same_name_run_per_app_decides_acceptance(github):
-    """A rerun on the same head supersedes its earlier attempt (#122688): only each app's
-    newest run (highest id) is evidence, whatever its timestamps or page order."""
-    def run(run_id, conclusion, started, app=1, status="completed"):
-        return {"id": run_id, "name": "required", "head_sha": "a" * 40, "app": {"id": app},
-                "status": status, "conclusion": conclusion, "started_at": started}
-    old, new = "2026-11-10T21:00:00Z", "2026-11-10T21:05:00Z"
-    cases: list = [
-        ([run(41, "cancelled", old), run(42, "success", new)], True),
-        ([run(42, "success", new), run(41, "cancelled", old)], True),
-        # Cancelled while queued: its start stamp postdates the replacement that cancelled it.
-        ([run(41, "cancelled", new), run(42, "success", old)], True),
-        ([run(41, "success", old), run(42, "failure", new)], False),
-        ([run(41, "success", old), run(42, None, None, status="queued")], False),
-    ]
-    # Unpinned context: newest is per app, so one app's newer success never hides another's failure.
-    cases.append(([run(41, "failure", old, app=1), run(42, "success", new, app=2)], False))
-    # A gate job failing because its run was cancelled waits for the replacement run (pending),
-    # never asks the worker to fix a failure; a gate failing in a failed run stays a failure.
-    gate = {**run(42, "failure", new), "check_suite": {"id": 7}}
-    github["suites"] = {"7": "cancelled"}
-    cases.append(([gate], "pending"))
-    cases.append(([{**gate, "check_suite": {"id": 8}}], "failure"))
+@pytest.mark.parametrize("runs, classification, judged, faults", [
+    pytest.param([_run(41, "cancelled", 101), _run(42, "success", 102)], "success", [42], {}, id="green-rerun"),
+    pytest.param([_run(42, "success", 102), _run(41, "cancelled", 101)], "success", [42], {}, id="page-order"),
+    # Cancelled while queued: its start stamp postdates the replacement that cancelled it.
+    pytest.param([_run(41, "cancelled", 101, started="2026-11-10T21:05:00Z"), _run(42, "success", 102)],
+                 "success", [42], {}, id="late-cancel-stamp"),
+    pytest.param([_run(41, "success", 101), _run(42, "failure", 102)], "failure", [42], {}, id="failed-rerun"),
+    pytest.param([_run(41, "success", 101), _run(42, None, 102)], "pending", [42], {}, id="queued-rerun"),
+    # One app, two workflows (or triggers) with the same job name: both are current.
+    pytest.param([_run(41, "failure", 101), _run(42, "success", 201)], "failure", [41, 42], {}, id="other-workflow-failed"),
+    pytest.param([_run(41, None, 101), _run(42, "success", 201)], "pending", [41, 42], {}, id="other-workflow-queued"),
+    pytest.param([_run(41, "failure", 101), _run(42, "success", 301)], "failure", [41, 42], {}, id="manual-run"),
+    # Workflow unknown: nothing is dropped, so the older result still refuses.
+    pytest.param([_run(41, "failure", 101), _run(42, "success", 900)], "failure", [41, 42], {}, id="unknown-workflow"),
+    pytest.param([_run(41, "cancelled", 101), _run(42, "success", 102)], "infra", [41, 42],
+                 {"broken": "/actions/runs"}, id="workflow-lookup-failed"),
+    # Unpinned context: one app's newer success never hides another app's failure.
+    pytest.param([_run(41, "failure", 101), _run(42, "success", 900, app=2)], "failure", [41, 42],
+                 {"required_app": None}, id="other-app-failed"),
+    # A gate failing because its run was cancelled waits for the replacement; any other failure,
+    # or one whose suite cannot be read, stays a failure.
+    pytest.param([_run(42, "failure", 102)], "pending", [42], {"suites": {"102": "cancelled"}}, id="gate-cancelled"),
+    pytest.param([_run(42, "failure", 102)], "failure", [42], {}, id="gate-failed"),
+    pytest.param([_run(42, "failure", 102)], "failure", [42], {"broken": "/check-suites/"}, id="suite-lookup-failed"),
+    pytest.param([_run(41, "failure", 201), _run(42, "failure", 102)], "failure", [41, 42],
+                 {"suites": {"201": "cancelled"}}, id="cancelled-gate-beside-failure"),
+])
+def test_only_a_newer_run_of_the_same_workflow_supersedes(github, runs, classification, judged, faults):
+    """A rerun on the same head supersedes its workflow's earlier attempt (#122688), and nothing else."""
+    github.update(runs=runs, workflows=_WORKFLOWS, **faults)
     with connect() as conn:
-        for runs, accepted in cases:
-            github["runs"] = runs
-            github["required_app"] = None if len({r["app"]["id"] for r in runs}) > 1 else 1
-            tid = kb.create_task(conn, title="rerun", completion_contract="acme/repo")
-            assert kb.complete_task(conn, tid, result="done", metadata={
-                "published_pr": "https://github.com/acme/repo/pull/7"}) is (accepted is True), runs
-            receipt = json.loads(conn.execute(
-                "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'", (tid,)).fetchone()[0])
-            if isinstance(accepted, str):
-                assert receipt["classification"] == accepted, runs
-            expected = [41, 42] if github["required_app"] is None else [42]
-            assert sorted(c["id"] for c in receipt["checks"]) == expected
-        github.pop("required_app")
+        tid = kb.create_task(conn, title="rerun", completion_contract="acme/repo")
+        accepted = kb.complete_task(conn, tid, result="done", metadata={
+            "published_pr": "https://github.com/acme/repo/pull/7"})
+        receipt = json.loads(conn.execute(
+            "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'", (tid,)).fetchone()[0])
+        assert (receipt["classification"], sorted(c["id"] for c in receipt["checks"])) == (classification, judged)
+        assert accepted is (classification == "success")
+        assert (kb.get_task(conn, tid).status == "done") is accepted
 
 
 @pytest.mark.platforms("linux")

@@ -1,11 +1,21 @@
 import type { MenuItemConstructorOptions } from 'electron'
 
-import { requestUndo } from './archive-undo-shortcut'
+import { registerArchiveUndoShortcut, requestUndo } from './archive-undo-shortcut'
+import { registerPreviewSelectAll, requestSelectAll } from './select-all-shortcut'
+
+/** Wire the renderer claims behind the Edit menu's routed items. Called from
+ *  main after its single-instance gate (see each module's note). */
+export function registerEditMenuShortcuts(): void {
+  registerArchiveUndoShortcut()
+  registerPreviewSelectAll()
+}
 
 /**
- * The Edit menu. Undo is not `role: 'undo'`: on macOS that accelerator claims
- * ⌘Z before the page sees it. `requestUndo` routes the chord to the renderer's
- * focus-aware archive undo, or the native editing command otherwise.
+ * The Edit menu. Undo and Select All are not `role: 'undo'` / `'selectAll'`:
+ * on macOS those accelerators claim ⌘Z / ⌘A before the page sees them.
+ * `requestUndo` routes the chord to the renderer's focus-aware archive undo and
+ * `requestSelectAll` to a focused file preview body, each falling back to the
+ * native editing command otherwise.
  */
 export function editMenuTemplate(isMac: boolean): MenuItemConstructorOptions[] {
   return [
@@ -22,7 +32,7 @@ export function editMenuTemplate(isMac: boolean): MenuItemConstructorOptions[] {
     // terminal, preview, and other editable surfaces that need the strip.
     { role: 'pasteAndMatchStyle' },
     { role: 'delete' },
-    { role: 'selectAll' },
+    { accelerator: 'CmdOrCtrl+A', click: requestSelectAll, label: 'Select All' },
     ...(isMac
       ? ([
           { type: 'separator' },

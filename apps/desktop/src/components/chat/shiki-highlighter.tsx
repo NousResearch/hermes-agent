@@ -17,6 +17,8 @@ import { useSeenOnce } from '@/hooks/use-seen-once'
 import { useI18n } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
 import { isLikelyProseCodeBlock } from '@/lib/markdown-code'
+import { isWebKitEngine } from '@/lib/platform'
+import { cn } from '@/lib/utils'
 
 import type { CachedShikiBlockProps } from './shiki-block'
 import { isChunkLoadError, ShikiChunkBoundary } from './shiki-chunk-boundary'
@@ -45,6 +47,10 @@ export { SHIKI_THEME } from '@/components/chat/shiki-config'
  */
 interface HermesSyntaxHighlighterProps extends SyntaxHighlighterProps {
   defer?: boolean
+  /** Keep the streaming glow/mask active (defaults to `defer`). Callers can
+   *  keep `defer` true for the whole reply while clearing `streaming` as soon
+   *  as a code fence closes so settled blocks drop their animated glow layer. */
+  streaming?: boolean
 }
 
 const MAX_HIGHLIGHT_CHARS = 150_000
@@ -197,7 +203,8 @@ const PlainCode: FC<{ code: string }> = ({ code }) => {
     <>
       {chunks.map((chunk, index) => (
         <code
-          className="block whitespace-pre [content-visibility:auto]"
+          // See TurnRow (thread/list.tsx) for WebKit.
+          className={cn('block whitespace-pre', !isWebKitEngine() && '[content-visibility:auto]')}
           key={index}
           style={{ containIntrinsicSize: `auto ${chunk.lines * EST_LINE_PX}px` }}
         >
@@ -221,7 +228,8 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
   components: { Pre },
   language,
   code,
-  defer = false
+  defer = false,
+  streaming = defer
 }) => {
   const { t } = useI18n()
   // Preserve the parser payload for both display and copy, including whitespace.
@@ -240,7 +248,7 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
   const plain = defer || exceedsHighlightBudget(content)
 
   return (
-    <CodeCard data-streaming={defer ? 'true' : undefined}>
+    <CodeCard data-streaming={streaming ? 'true' : undefined}>
       <CopyButton
         appearance="inline"
         className="absolute right-4 top-1.5 z-10 h-5 gap-0 rounded-md px-1 opacity-0 transition-opacity group-hover/code:opacity-100 focus-visible:opacity-100"

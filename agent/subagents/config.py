@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional
 from utils import base_url_hostname, is_truthy_value, same_base_url_origin
 from hermes_cli.config import resolve_turn_limit
+from hermes_cli.config_read_errors import FailedConfigRead, _backups_dir_display
 from hermes_cli.fallback_config import scoped_fallback_chain
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -58,10 +59,10 @@ def _get_subagent_approval_callback():
         return _subagent_auto_approve
     return _subagent_auto_deny
 
-def _knob(key: str, parse, default, invalid_msg: str):
-    """delegation.<key>, else the default. A config value that fails ``parse`` logs ``invalid_msg`` (``%r`` = the
-    value) and yields the default."""
-    val = _load_config().get(key)
+def _knob(key: str, parse, default, invalid_msg: str, cfg: Optional[dict] = None):
+    """delegation.<key> from ``cfg`` (one already-read section; None reads it now), else the default. A config
+    value that fails ``parse`` logs ``invalid_msg`` (``%r`` = the value) and yields the default."""
+    val = (_load_config() if cfg is None else cfg).get(key)
     if val is None:
         return default
     try:
@@ -99,8 +100,8 @@ def _get_prefix_stagger_seconds() -> float:
     )
 
 
-def _get_max_concurrent_children() -> int:
-    """delegation.max_concurrent_children, default 10.
+def _get_max_concurrent_children(cfg: Optional[dict] = None) -> int:
+    """delegation.max_concurrent_children, default 10 (``cfg``: see ``_knob``).
 
     Floor of 1 is the only bound enforced; there is no ceiling.
     """
@@ -108,6 +109,7 @@ def _get_max_concurrent_children() -> int:
         "max_concurrent_children", lambda v: max(1, int(v)),
         _DEFAULT_MAX_CONCURRENT_CHILDREN,
         f"delegation.max_concurrent_children=%r is not a valid integer; using default {_DEFAULT_MAX_CONCURRENT_CHILDREN}",
+        cfg,
     )
     if result > 10:
         _warn_once(
@@ -564,16 +566,43 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
         )
     return _runtime_provider_credentials(values, explicit_request_overrides)
 
+class UnreadableDelegationConfig(dict):
+    """The ``delegation`` section served when config.yaml exists but could not be read and nothing of it was
+    recovered (no in-process or ``backups/config`` last-known-good): the defaults, which are not the user's
+    choice. Other knobs read it like any dict, as before; a new fan-out refuses on it (``limits_unavailable``)."""
+
+    def __init__(self, data: Any = (), *, reason: str):
+        super().__init__(data)
+        self.reason = reason
+
+
 def _load_config() -> dict:
     """The ``delegation`` config section (read-only — do NOT mutate; no deepcopy, since this runs on
     every get_definitions() rebuild)."""
     try:
         from hermes_cli.config import load_config_readonly
-        cfg = load_config_readonly().get("delegation") or {}
-    except Exception:
+        full = load_config_readonly()
+        cfg = full.get("delegation") or {}
+    except Exception as exc:
         logger.debug("delegation config unreadable; using its defaults", exc_info=True)
-        return {}
-    return cfg if isinstance(cfg, dict) else {}
+        return UnreadableDelegationConfig(reason=f"{type(exc).__name__}: {exc}")
+    cfg = cfg if isinstance(cfg, dict) else {}
+    if isinstance(full, FailedConfigRead) and full.fallback == "defaults":
+        return UnreadableDelegationConfig(cfg, reason=f"{type(full.read_error).__name__}: {full.read_error}")
+    return cfg
+
+
+def limits_unavailable(cfg: dict) -> Optional[str]:
+    """The refusal for a new fan-out whose limits snapshot *cfg* holds no readable user choice, else None. A
+    missing config.yaml is not this: its defaults are the user's choice."""
+    if not isinstance(cfg, UnreadableDelegationConfig):
+        return None
+    return (
+        f"delegate_task refused: config.yaml could not be read ({cfg.reason}) and no last-known-good copy "
+        "exists, so delegation.max_concurrent_children is unknown. "
+        f"Fix or restore config.yaml (`hermes config check`; backups in {_backups_dir_display()}), "
+        "then retry. No subagent was started."
+    )
 
 # OpenRouter routing filters: inherited from the parent, but reset to these defaults under a pinned provider — parent
 # filters (e.g. only=["Anthropic"]) would silently force the child back onto the parent's provider.

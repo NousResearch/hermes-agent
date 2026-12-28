@@ -5,6 +5,7 @@ import { $apiRequestScope } from '@/api/client'
 import type { DesktopConnectionKind } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { useListKeeper, useObjectKeeper } from '@/lib/keep-identical'
 import { connectionMachineName, qualifiedAgentLabel } from '@/lib/machine-label'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $botMeta, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
@@ -22,7 +23,7 @@ import {
 import { $profiles, defaultAgentDisplayName } from '@/store/profile'
 import { secondaryWindowOwnerRoute } from '@/store/windows'
 
-import { gatewayLabel } from './gateway-group-model'
+import { gatewayLabel, localMachineTitle } from './gateway-group-model'
 
 export interface SimplifiedAgent {
   id: string
@@ -137,7 +138,7 @@ function useMachineLabel(owner: string | null) {
   const { t } = useI18n()
   const roster = useStore($fleetRoster)
   const registry = useStore($connectionsRegistry)
-  const localTitle = t.settings.gateway.webappHostTitle
+  const localTitle = localMachineTitle(t)
 
   // A stable identity so the agent roster's memo key below only changes when a label could.
   return useCallback(
@@ -174,12 +175,14 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
   const agentOrderByMachine = useStore($portalAgentOrderByMachine)
   const owner = useSimplifiedOwner()
   const machineLabel = useMachineLabel(owner)
+  const keepAgents = useObjectKeeper<SimplifiedAgent>()
+  const keepChats = useListKeeper<SessionInfo>()
 
   // Rebuilt only when an input that can change the roster, its chats or its order moves: typing in
   // search re-renders the sidebar without re-bucketing every session into every agent.
   const pinnedConnectionId = secondaryWindowOwnerRoute()?.connectionId ?? null
 
-  return useMemo(() => {
+  const { agentsById, sessionsByAgent } = useMemo(() => {
     const agents = new Map<string, SimplifiedAgent>()
     // The machine's own name only, without the localized generic title the label fallback shows:
     // an untitled default agent must read as Hermes on a machine with no real name yet.
@@ -300,9 +303,15 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
       )
     })
 
-    return { agents: sorted, owner, sessionsByAgent }
+    // An agent nothing happened to keeps its objects, so its card need not draw again.
+    return {
+      agentsById: keepAgents(new Map(sorted.map(agent => [agent.id, agent]))),
+      sessionsByAgent: keepChats(sessionsByAgent)
+    }
   }, [
     agentOrderByMachine,
+    keepAgents,
+    keepChats,
     machineLabel,
     machineOrder,
     metaAll,
@@ -313,4 +322,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     roster,
     sessions
   ])
+  const agents = useMemo(() => [...agentsById.values()], [agentsById])
+
+  return useMemo(() => ({ agents, owner, sessionsByAgent }), [agents, owner, sessionsByAgent])
 }

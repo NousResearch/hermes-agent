@@ -1,3 +1,4 @@
+import { optimisticSend } from '@/app/session/hooks/use-session-actions/optimistic-user-dedup'
 import { type ChatMessage, chatMessageText, heldSubmissionIds } from '@/lib/chat-messages'
 
 /**
@@ -78,7 +79,7 @@ export function pageHoldsLiveRow(freshRows: ChatMessage[], previous: ChatMessage
   // Use the original window: the receipt pass may already have retired later prompts.
   for (const row of previous) {
     if (row.role === 'user') {
-      reply = replies.get(row.rowId ?? row.id)
+      reply = replies.get(row.rowId ?? optimisticSend(row))
     } else if (reply && row.role === 'assistant' && row.rowId === undefined) {
       anchored.set(row, reply)
     }

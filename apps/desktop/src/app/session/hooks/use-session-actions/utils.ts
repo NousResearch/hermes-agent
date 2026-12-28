@@ -7,6 +7,7 @@ import {
   type ChatMessage,
   chatMessageText,
   type GatewayEventPayload,
+  isTurnPrompt,
   preserveLocalAssistantErrors,
   textPart,
   toChatMessages
@@ -97,7 +98,7 @@ import {
   receiptRetiresReply,
   transcriptRowIds
 } from './pending-turn-identity'
-import { withoutStoredPluginCards } from './plugin-card-overlay'
+import { claimedRowIds, isRepresentedByStoredBackgroundCard, withoutStoredPluginCards } from './plugin-card-overlay'
 import { reconcileOwnerApprovalMode } from './runtime-owner'
 import { publishSessionUsage } from './session-usage'
 export {
@@ -1346,7 +1347,7 @@ export function overlayConcurrentMessageChanges(
   // errored row carries a failure the committed text cannot show.
   const committedOnPage = (current: ChatMessage): boolean => {
     const text = textWithoutReferenceLines(chatMessageText(current)).trim()
-    const lastUser = overlaid.findLastIndex(message => message.role === 'user')
+    const lastUser = overlaid.findLastIndex(isTurnPrompt)
     const liveRows = transcriptRowIds(current)
 
     return (
@@ -1402,6 +1403,7 @@ export function overlayConcurrentMessageChanges(
   }
 
   const committedNewRow = (message: ChatMessage) => !baselineById.has(message.id) && !isLiveTailRow(message)
+  const claimedBackgroundRows = claimedRowIds(currentMessages)
 
   const representedOnPage = (current: ChatMessage): boolean =>
     // The page can still carry the row's older streaming copy by id when it
@@ -1411,12 +1413,10 @@ export function overlayConcurrentMessageChanges(
       !current.error &&
       isLiveTailReplyId(current.id) &&
       committedOnPage(current)) ||
-    // A completion receipt bound this optimistic prompt to its stored row
-    // while REST was in flight, so it differs from the pre-bind baseline only
-    // by that row id. The page already carries the stored row under its own
-    // id: the prompt is represented, not a new concurrent row.
-    (current.role === 'user' && representedByStoredRow(current))
-
+    // The receipt bound a prompt or background card while REST was in flight,
+    // or REST committed the stored background card before message.complete bound rowId.
+    (isTurnPrompt(current) && representedByStoredRow(current)) ||
+    isRepresentedByStoredBackgroundCard(overlaid, committedNewRow, current, claimedBackgroundRows)
   for (const current of withoutStoredPluginCards(nextMessages, currentMessages)) {
     const baseline = baselineById.get(current.id)
     const changedSinceBaseline = !baseline || !chatMessagesEquivalent(baseline, current)
@@ -2197,8 +2197,8 @@ export function applyStoredSessionPreviewRuntimeInfo(
   storedSessionId: null | string,
   options: { sameSession?: boolean } = {}
 ) {
-  // Compressions, cache-hit rate, t/s: live runtime state — a switch drops them (#146430), a re-resume keeps them.
-  const staleRates = options.sameSession ? {} : { avg_tps: undefined, cache_hit_pct: undefined }
+  // Compressions, cache hit rate/miss ledger, t/s: live state; a switch drops them (#146430), a re-resume keeps them.
+  const staleRates = options.sameSession ? {} : { avg_tps: undefined, cache_hit_pct: undefined, cache_miss: undefined }
   setCurrentUsage(current => ({ ...current, ...staleRates, compressions: undefined }))
   // Transient: this is a PREVIEW painted while `session.resume` is still in
   // flight. If the resume is abandoned (user starts a new chat before it

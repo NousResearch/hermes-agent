@@ -1393,6 +1393,24 @@
       }
     },
     {
+      "name": "groups.peer.reachable",
+      "summary": "Operator only: which saved machines this home can seat a room member from, without waking one.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsPeerReachableParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsPeerReachableResult"
+        }
+      }
+    },
+    {
       "name": "groups.peer.register",
       "summary": "Register and probe one scoped peer route on the room home.",
       "params": [
@@ -1425,6 +1443,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/GroupsPeerRevokeResult"
+        }
+      }
+    },
+    {
+      "name": "groups.peer.seat",
+      "summary": "Operator only: the home itself invites and registers a peer member over a machine it has saved.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsPeerSeatParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsPeerRegisterResult"
         }
       }
     },
@@ -2168,7 +2204,7 @@
     },
     {
       "name": "model.options",
-      "summary": "Provider/model inventory for the picker, layered over the session's live provider when given.",
+      "summary": "Provider/model inventory with the session's selection and, during provider fallback, the serving route.",
       "params": [
         {
           "name": "params",
@@ -5440,6 +5476,18 @@
             "default": null,
             "title": "Catalog Default"
           },
+          "installed_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Installed Source"
+          },
           "installed_sha": {
             "anyOf": [
               {
@@ -5870,6 +5918,31 @@
         "title": "ApprovalEffectAction",
         "type": "string"
       },
+      "ApprovalFileDiff": {
+        "additionalProperties": false,
+        "description": "A file write awaiting approval (tools/builtin/files/guards.py): the full target path(s) and a\nunified diff, secrets already masked. ``partial``: too long to send whole, its middle is left out.",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "diff": {
+            "title": "Diff",
+            "type": "string"
+          },
+          "partial": {
+            "default": false,
+            "title": "Partial",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "diff"
+        ],
+        "title": "ApprovalFileDiff",
+        "type": "object"
+      },
       "ApprovalJob": {
         "additionalProperties": false,
         "description": "One job of a batched ``schedule`` card: ``index`` (1-based) is what ``include`` names.",
@@ -6218,6 +6291,17 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ApprovalEffect"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "file_diff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalFileDiff"
               },
               {
                 "type": "null"
@@ -9735,6 +9819,18 @@
             ],
             "default": null,
             "title": "Delivered"
+          },
+          "submission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Submission Id"
           }
         },
         "required": [
@@ -10226,6 +10322,19 @@
             ],
             "default": null,
             "title": "Replay Epoch"
+          },
+          "max_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Bytes"
           }
         },
         "required": [
@@ -10271,6 +10380,18 @@
           "count": {
             "title": "Count",
             "type": "integer"
+          },
+          "more": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "More"
           },
           "open_requests": {
             "anyOf": [
@@ -10380,8 +10501,28 @@
             "type": "string"
           },
           "target_url": {
-            "title": "Target Url",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Url"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connection Id"
           },
           "target_profile": {
             "title": "Target Profile",
@@ -10400,7 +10541,6 @@
         "required": [
           "room_id",
           "member_id",
-          "target_url",
           "target_profile",
           "grant",
           "catalog"
@@ -10952,6 +11092,18 @@
             "default": null,
             "title": "Approval Kind"
           },
+          "optional": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Optional"
+          },
           "edit": {
             "anyOf": [
               {
@@ -11088,6 +11240,17 @@
             ],
             "default": null,
             "title": "Effect"
+          },
+          "file_diff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalFileDiff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -12184,6 +12347,18 @@
             "default": null,
             "title": "Last Active At"
           },
+          "turn_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Started At"
+          },
           "yolo": {
             "anyOf": [
               {
@@ -12587,6 +12762,18 @@
           "running": {
             "title": "Running",
             "type": "boolean"
+          },
+          "turn_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Started At"
           },
           "authority_epoch": {
             "title": "Authority Epoch",
@@ -13152,6 +13339,18 @@
             "default": null,
             "title": "Last Active At"
           },
+          "turn_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Started At"
+          },
           "yolo": {
             "anyOf": [
               {
@@ -13400,6 +13599,11 @@
               }
             ],
             "default": null
+          },
+          "hud_origin": {
+            "default": false,
+            "title": "Hud Origin",
+            "type": "boolean"
           },
           "display_kind": {
             "anyOf": [
@@ -14209,6 +14413,11 @@
             "default": false,
             "title": "Device Bridge Allowlist",
             "type": "boolean"
+          },
+          "device_bridge_hardware": {
+            "default": false,
+            "title": "Device Bridge Hardware",
+            "type": "boolean"
           }
         },
         "required": [
@@ -14267,6 +14476,19 @@
             "maxProperties": 256,
             "title": "Session Profiles",
             "type": "object"
+          },
+          "replay_budget_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Replay Budget Bytes"
           }
         },
         "title": "ClientHelloParams",
@@ -14953,7 +15175,7 @@
       },
       "CompressionSummary": {
         "additionalProperties": true,
-        "description": "``agent.manual_compression_feedback.summarize_manual_compression``.",
+        "description": "``agent.compaction.manual_compression_feedback.summarize_manual_compression``.",
         "properties": {
           "noop": {
             "default": false,
@@ -19101,6 +19323,31 @@
         "title": "CurrentSubscription",
         "type": "object"
       },
+      "DelegationOutcome": {
+        "additionalProperties": false,
+        "description": "``agent.subagents.background.delegation_outcomes_for_session`` row: one finished task of an async delegation.",
+        "properties": {
+          "delegation_id": {
+            "title": "Delegation Id",
+            "type": "string"
+          },
+          "task_index": {
+            "title": "Task Index",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "delegation_id",
+          "task_index",
+          "status"
+        ],
+        "title": "DelegationOutcome",
+        "type": "object"
+      },
       "DelegationPauseParams": {
         "additionalProperties": false,
         "properties": {
@@ -21966,6 +22213,18 @@
             "default": null,
             "title": "Reply Surface"
           },
+          "hud_origin": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hud Origin"
+          },
           "observe_computer": {
             "anyOf": [
               {
@@ -22021,6 +22280,18 @@
             ],
             "default": null,
             "title": "Resumed Handshake"
+          },
+          "replay_paging": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Replay Paging"
           }
         },
         "required": [
@@ -23311,6 +23582,61 @@
         "title": "GroupsPeerInviteResult",
         "type": "object"
       },
+      "GroupsPeerReachableParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "connection_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Connection Ids",
+            "type": "array"
+          },
+          "profiles": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profiles"
+          }
+        },
+        "required": [
+          "connection_ids"
+        ],
+        "title": "GroupsPeerReachableParams",
+        "type": "object"
+      },
+      "GroupsPeerReachableResult": {
+        "additionalProperties": {
+          "$ref": "#/components/schemas/PeerMachine"
+        },
+        "description": "One row per requested connection id.",
+        "title": "GroupsPeerReachableResult",
+        "type": "object"
+      },
       "GroupsPeerRegisterParams": {
         "additionalProperties": false,
         "properties": {
@@ -23335,8 +23661,28 @@
             "type": "string"
           },
           "target_url": {
-            "title": "Target Url",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Url"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connection Id"
           },
           "target_profile": {
             "title": "Target Profile",
@@ -23379,7 +23725,6 @@
         "required": [
           "room_id",
           "member_id",
-          "target_url",
           "target_profile",
           "grant",
           "catalog"
@@ -23457,6 +23802,42 @@
           }
         },
         "title": "GroupsPeerRevokeResult",
+        "type": "object"
+      },
+      "GroupsPeerSeatParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "member_id": {
+            "title": "Member Id",
+            "type": "string"
+          },
+          "connection_id": {
+            "title": "Connection Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "room_id",
+          "member_id",
+          "connection_id"
+        ],
+        "title": "GroupsPeerSeatParams",
         "type": "object"
       },
       "GroupsPromoteParams": {
@@ -28186,7 +28567,7 @@
       },
       "MessageStartPayload": {
         "additionalProperties": false,
-        "description": "``message.start``. Empty from the TUI gateway's emitters and for an ordinary admission;\n``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card\n(``session_automation.admission_display``: a background-process completion) and its model\ntext, so a viewer that did not submit the turn paints the same header the submitter would.",
+        "description": "``message.start``. Automation admissions carry their async-result card\n(``session_automation.admission_display``); visible human admissions carry their public\nprompt fields (``session_display.start_user_prompt_payload``) so peer viewers watching an\nopen session render messages sent from another client (e.g. Mobile \u2192 Desktop) live.",
         "properties": {
           "display_kind": {
             "anyOf": [
@@ -28247,6 +28628,69 @@
             ],
             "default": null,
             "title": "Turn Id"
+          },
+          "user_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Text"
+          },
+          "user_attachment_refs": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Attachment Refs"
+          },
+          "user_submission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Submission Id"
+          },
+          "user_prompt_deferred": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Prompt Deferred"
+          },
+          "user_prompt_batch": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Prompt Batch"
           }
         },
         "title": "MessageStartPayload",
@@ -28936,6 +29380,17 @@
             "default": "",
             "title": "Provider",
             "type": "string"
+          },
+          "serving_fallback": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PickerFallbackRoute"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -30009,6 +30464,53 @@
         "title": "PdfPage",
         "type": "object"
       },
+      "PeerMachine": {
+        "additionalProperties": false,
+        "description": "``ready``: every wanted profile can be seated now, else the first ``reason`` why not.",
+        "properties": {
+          "ready": {
+            "title": "Ready",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "installation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Installation Id"
+          },
+          "catalogs": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RoomLinkCatalog"
+            },
+            "title": "Catalogs",
+            "type": "object"
+          }
+        },
+        "required": [
+          "ready",
+          "catalogs"
+        ],
+        "title": "PeerMachine",
+        "type": "object"
+      },
       "PeerRouteStatus": {
         "additionalProperties": false,
         "properties": {
@@ -30023,6 +30525,54 @@
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connection Id"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Since"
+          },
+          "queued": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Queued"
           }
         },
         "required": [
@@ -30224,6 +30774,17 @@
             ],
             "default": null,
             "title": "Why"
+          },
+          "file_diff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalFileDiff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "rule_proposal": {
             "anyOf": [
@@ -31853,6 +32414,25 @@
           "slug"
         ],
         "title": "PetThumbResult",
+        "type": "object"
+      },
+      "PickerFallbackRoute": {
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "provider"
+        ],
+        "title": "PickerFallbackRoute",
         "type": "object"
       },
       "PingParams": {
@@ -37821,6 +38401,171 @@
         "title": "ProjectsUpdateParams",
         "type": "object"
       },
+      "PromptCacheMiss": {
+        "additionalProperties": false,
+        "description": "``agent/prompt_cache_lifecycle/miss.py::miss_payload``: this agent's local cache-miss ledger.\n``observed`` is the latest reply's ``hit`` | ``miss`` | ``first`` | ``unreported``; ``scope`` is\n``main`` or ``child`` (a subagent's own agent). ``written_tokens`` is what the provider reported\nwriting on unexpected misses (``writes_unknown`` of them named no write counter), ``recached_tokens``\nHermes' estimate of what they did not read.",
+        "properties": {
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "observed": {
+            "title": "Observed",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "expected": {
+            "title": "Expected",
+            "type": "integer"
+          },
+          "surprises": {
+            "title": "Surprises",
+            "type": "integer"
+          },
+          "recached_tokens": {
+            "title": "Recached Tokens",
+            "type": "integer"
+          },
+          "written_tokens": {
+            "default": 0,
+            "title": "Written Tokens",
+            "type": "integer"
+          },
+          "writes_unknown": {
+            "default": 0,
+            "title": "Writes Unknown",
+            "type": "integer"
+          },
+          "last": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptCacheMissReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "children": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptCacheMissChildren"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "scope",
+          "observed",
+          "requests",
+          "expected",
+          "surprises",
+          "recached_tokens"
+        ],
+        "title": "PromptCacheMiss",
+        "type": "object"
+      },
+      "PromptCacheMissChildren": {
+        "additionalProperties": false,
+        "description": "``agent/prompt_cache_lifecycle/miss.py::ChildTally``: subagents' misses folded into their root chat.",
+        "properties": {
+          "expected": {
+            "title": "Expected",
+            "type": "integer"
+          },
+          "surprises": {
+            "title": "Surprises",
+            "type": "integer"
+          },
+          "written_tokens": {
+            "title": "Written Tokens",
+            "type": "integer"
+          },
+          "last": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptCacheMissReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "expected",
+          "surprises",
+          "written_tokens"
+        ],
+        "title": "PromptCacheMissChildren",
+        "type": "object"
+      },
+      "PromptCacheMissReport": {
+        "additionalProperties": false,
+        "description": "``agent/prompt_cache_lifecycle/miss.py::MissReport``: the latest prompt-cache miss, content-free.\n``kind`` is ``expected`` (Hermes rewrote the prefix) or ``surprise``; ``confidence`` is ``expected`` |\n``likely`` | ``possible`` | ``unknown``; ``diverged_at`` names the first request piece that changed.",
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "number"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "cause": {
+            "title": "Cause",
+            "type": "string"
+          },
+          "confidence": {
+            "title": "Confidence",
+            "type": "string"
+          },
+          "read_tokens": {
+            "title": "Read Tokens",
+            "type": "integer"
+          },
+          "write_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Write Tokens"
+          },
+          "prompt_tokens": {
+            "title": "Prompt Tokens",
+            "type": "integer"
+          },
+          "diverged_at": {
+            "title": "Diverged At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "kind",
+          "cause",
+          "confidence",
+          "read_tokens",
+          "prompt_tokens",
+          "diverged_at"
+        ],
+        "title": "PromptCacheMissReport",
+        "type": "object"
+      },
       "PromptCacheWindow": {
         "additionalProperties": false,
         "description": "``agent.prompt_cache_clock.cache_window``: until when the session's cached prompt prefix is warm.\n``guaranteed_until``: the whole prefix is warm before it (a documented minimum or a proven tier);\n``estimated_until``: certainly gone after it; between the two it may still be warm. ``coverage``\nmaps each cached tier to its deadline. ``confidence`` is ``proven`` | ``declared`` | ``assumed`` |\n``unknown``; times are epoch seconds.",
@@ -38376,6 +39121,18 @@
             ],
             "default": null,
             "title": "Voice Context"
+          },
+          "hud_origin": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hud Origin"
           },
           "voice_turn": {
             "anyOf": [
@@ -39980,6 +40737,251 @@
           }
         },
         "title": "RollbackDiffResult",
+        "type": "object"
+      },
+      "RollbackFileHistoryParams": {
+        "additionalProperties": false,
+        "description": "``path``: absolute under the session's cwd, or relative to it. ``hash``: a full hash from\n``versions``, to also read that version.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hash"
+          }
+        },
+        "required": [
+          "session_id",
+          "path"
+        ],
+        "title": "RollbackFileHistoryParams",
+        "type": "object"
+      },
+      "RollbackFileHistoryResult": {
+        "additionalProperties": false,
+        "description": "``gateway/session_file_versions.py::file_history``. ``versions`` are newest first; ``current_hash``\nis the sha256 of the file on disk (``\"\"`` when checkpoints are off) and ``matches`` the newest\nversion with those bytes. A later checkpoint can rename every hash, so reload after a restore.",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/RollbackFileVersion"
+            },
+            "title": "Versions",
+            "type": "array"
+          },
+          "current_hash": {
+            "title": "Current Hash",
+            "type": "string"
+          },
+          "matches": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Matches"
+          },
+          "preview": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RollbackFilePreview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "enabled",
+          "versions",
+          "current_hash"
+        ],
+        "title": "RollbackFileHistoryResult",
+        "type": "object"
+      },
+      "RollbackFilePreview": {
+        "additionalProperties": false,
+        "description": "The selected version: ``text`` (with ``diff``, unified, current -> selected; empty when equal) or\n``image`` (a png/jpeg/gif/webp data URL). ``unavailable`` says why there is neither, or, beside\n``text``, why there is no ``diff``. Nothing is ever cut short.",
+        "properties": {
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Image"
+          },
+          "diff": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Diff"
+          },
+          "unavailable": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unavailable"
+          }
+        },
+        "title": "RollbackFilePreview",
+        "type": "object"
+      },
+      "RollbackFileRestoreParams": {
+        "additionalProperties": false,
+        "description": "``hash`` and ``current_hash`` as ``rollback.file_history`` returned them.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "hash": {
+            "title": "Hash",
+            "type": "string"
+          },
+          "current_hash": {
+            "title": "Current Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "path",
+          "hash",
+          "current_hash"
+        ],
+        "title": "RollbackFileRestoreParams",
+        "type": "object"
+      },
+      "RollbackFileRestoreResult": {
+        "additionalProperties": false,
+        "description": "``ok: false`` carries the reason. The file is only replaced once its current content is proven to\nbe in a checkpoint.",
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "RollbackFileRestoreResult",
+        "type": "object"
+      },
+      "RollbackFileVersion": {
+        "additionalProperties": false,
+        "description": "One retained content of the file, named by the first checkpoint that holds it.",
+        "properties": {
+          "hash": {
+            "title": "Hash",
+            "type": "string"
+          },
+          "timestamp": {
+            "title": "Timestamp",
+            "type": "number"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hash",
+          "timestamp",
+          "reason"
+        ],
+        "title": "RollbackFileVersion",
         "type": "object"
       },
       "RollbackListParams": {
@@ -41920,7 +42922,7 @@
       },
       "SessionActiveItem": {
         "additionalProperties": false,
-        "description": "``server._session_live_item``.",
+        "description": "``server._session_live_item`` / ``gateway.session_active_list.active_list``. ``started_at`` is when the\nsession was created; ``turn_started_at`` when its running turn started (null while idle).",
         "properties": {
           "current": {
             "title": "Current",
@@ -41972,6 +42974,18 @@
           "title": {
             "title": "Title",
             "type": "string"
+          },
+          "turn_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Started At"
           }
         },
         "required": [
@@ -42830,7 +43844,7 @@
       },
       "SessionContextBreakdownResult": {
         "additionalProperties": false,
-        "description": "``agent.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds)\nplus the per-file context manifest (empty until the agent exists).",
+        "description": "``agent.compaction.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds)\nplus the per-file context manifest (empty until the agent exists).",
         "properties": {
           "categories": {
             "items": {
@@ -42879,6 +43893,17 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/PromptCacheWindow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "prompt_cache_miss": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptCacheMiss"
               },
               {
                 "type": "null"
@@ -45235,6 +46260,18 @@
             "title": "Count",
             "type": "integer"
           },
+          "more": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "More"
+          },
           "open_requests": {
             "anyOf": [
               {
@@ -45930,6 +46967,17 @@
             ],
             "default": null,
             "title": "Prompt Cache Warm Until"
+          },
+          "prompt_cache_miss": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptCacheMiss"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -46517,6 +47565,17 @@
             ],
             "default": null,
             "title": "Prompt Cache Warm Until"
+          },
+          "prompt_cache_miss": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptCacheMiss"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "SessionUsagePayload",
@@ -46767,6 +47826,17 @@
             ],
             "default": null,
             "title": "Cache Warm Until"
+          },
+          "cache_miss": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptCacheMiss"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "credits_lines": {
             "anyOf": [
@@ -50644,7 +51714,7 @@
       },
       "SubagentListResult": {
         "additionalProperties": false,
-        "description": "``delegations``: recently failed async delegation tasks for the session (durable store), newest first.",
+        "description": "``delegations``: recently failed async delegation tasks for the session (durable store), newest first.\n``outcomes``: every finished task of the session's recent calls (whole calls only), so a fan-out card\nsettles after a process reload; absent from older backends.",
         "properties": {
           "subagents": {
             "items": {
@@ -50658,6 +51728,13 @@
               "$ref": "#/components/schemas/FailedDelegation"
             },
             "title": "Delegations",
+            "type": "array"
+          },
+          "outcomes": {
+            "items": {
+              "$ref": "#/components/schemas/DelegationOutcome"
+            },
+            "title": "Outcomes",
             "type": "array"
           }
         },
@@ -50750,8 +51827,15 @@
             "$ref": "#/components/schemas/SubagentStatus"
           },
           "started_at": {
-            "title": "Started At",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
           }
         },
         "required": [
@@ -50818,6 +51902,18 @@
             ],
             "default": null,
             "title": "Delegation Id"
+          },
+          "task_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Index"
           },
           "model": {
             "anyOf": [
@@ -53294,7 +54390,7 @@
       },
       "Usage": {
         "additionalProperties": true,
-        "description": "``tui_gateway/server.py::_get_usage`` + ``agent/context_breakdown.py::context_usage_fields``.",
+        "description": "``tui_gateway/server.py::_get_usage`` + ``agent/compaction/context_breakdown.py::context_usage_fields``.",
         "properties": {
           "model": {
             "default": "",
@@ -53538,6 +54634,17 @@
             ],
             "default": null,
             "title": "Cache Warm Until"
+          },
+          "cache_miss": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptCacheMiss"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "Usage",
@@ -53935,6 +55042,17 @@
             "title": "App Version",
             "type": "string"
           },
+          "hardware": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserDeviceHardware"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "off_profiles": {
             "default": [],
             "items": {
@@ -53984,6 +55102,44 @@
           "temp_dir"
         ],
         "title": "UserDeviceDescriptor",
+        "type": "object"
+      },
+      "UserDeviceHardware": {
+        "additionalProperties": false,
+        "description": "What the user's computer can take on, so the agent can pick a machine for a job. A value the app\ncould not read is left out.",
+        "properties": {
+          "cpu": {
+            "default": "",
+            "maxLength": 512,
+            "title": "Cpu",
+            "type": "string"
+          },
+          "cores": {
+            "default": 0,
+            "maximum": 65536,
+            "minimum": 0,
+            "title": "Cores",
+            "type": "integer"
+          },
+          "memory_gb": {
+            "default": 0,
+            "maximum": 1048576,
+            "minimum": 0,
+            "title": "Memory Gb",
+            "type": "integer"
+          },
+          "gpus": {
+            "default": [],
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Gpus",
+            "type": "array"
+          }
+        },
+        "title": "UserDeviceHardware",
         "type": "object"
       },
       "UserDeviceOff": {
@@ -55851,7 +57007,7 @@
       },
       "WakeStartResult": {
         "additionalProperties": false,
-        "description": "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /\nunheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another\nsurface turned wake_word.enabled off while this gesture armed);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects.",
+        "description": "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /\nunheard: no phrase can be heard, each listed in ``unheard`` / misconfigured: ``hint`` names the\nwake_word setting that cannot work / disabled_elsewhere: another\nsurface turned wake_word.enabled off while this gesture armed);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects.",
         "properties": {
           "started": {
             "title": "Started",
@@ -56266,7 +57422,7 @@
       },
       "WorkerAdoption": {
         "additionalProperties": true,
-        "description": "The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID\n``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);\n``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;\n``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the\ntranscript. An owner predating any of them omits it.",
+        "description": "The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID\n``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);\n``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;\n``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the\ntranscript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``. An owner predating any of them omits it.",
         "properties": {
           "execution_id": {
             "title": "Execution Id",
@@ -56308,6 +57464,11 @@
           "compaction_prompt": {
             "default": false,
             "title": "Compaction Prompt",
+            "type": "boolean"
+          },
+          "turn_clock": {
+            "default": false,
+            "title": "Turn Clock",
             "type": "boolean"
           }
         },
@@ -56984,6 +58145,24 @@
       }
     },
     {
+      "name": "groups.peer.reachable",
+      "summary": "Operator only: which saved machines this home can seat a room member from.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsPeerReachableParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsPeerReachableResult"
+        }
+      }
+    },
+    {
       "name": "groups.peer.register",
       "summary": "Bind a target grant to the room's pinned peer member after a live scoped probe.",
       "params": [
@@ -57016,6 +58195,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/GroupsPeerRevokeResult"
+        }
+      }
+    },
+    {
+      "name": "groups.peer.seat",
+      "summary": "Operator only: seat a peer member over a machine in this home's saved gateway list.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsPeerSeatParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsPeerRegisterResult"
         }
       }
     },
@@ -57304,6 +58501,42 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CanonicalSubmitResult"
+        }
+      }
+    },
+    {
+      "name": "rollback.file_history",
+      "summary": "One file's retained checkpoint versions, and with a hash that version's content and diff.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/RollbackFileHistoryParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/RollbackFileHistoryResult"
+        }
+      }
+    },
+    {
+      "name": "rollback.file_restore",
+      "summary": "Replace one file with a checkpoint version, unless it changed since current_hash was read.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/RollbackFileRestoreParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/RollbackFileRestoreResult"
         }
       }
     },
@@ -58401,7 +59634,7 @@
     },
     {
       "name": "message.start",
-      "summary": "A turn began streaming; an automation turn carries its async-result card.",
+      "summary": "A turn began streaming; carries either an automation card or public human prompt fields for peer viewers.",
       "params": [
         {
           "name": "payload",

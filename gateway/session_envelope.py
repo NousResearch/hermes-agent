@@ -16,6 +16,7 @@ import os
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from gateway.session_ingress_media import capture_native_media, restore_native_media
+from gateway.session_private_reply import mark_private
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -317,6 +318,7 @@ def _snapshot_native_source(runner, event, provenance, fresh_roles=False, encode
         # Keyed by this build's delivery identity (``webhook._delivery_id``); an earlier build's row,
         # keyed by the provider's id header, lacks it (``webhook_ingress._pre_upgrade_retry``).
         envelope['webhook_identity'] = 1
+    mark_private(runner._adapter_for_source(event.source), event, envelope)
     if event.source.role_authorized:
         envelope['reauthorize'] = 'roles'
     if provenance is not None:
@@ -356,10 +358,11 @@ def _pinned_native(runner, event, payload):
         from gateway.session_persistence import authority_persistence
         authority = active_authority(runner)
         entry = runner.session_store.lookup_by_session_key(envelope['route'])
-        if entry is not None:
+        if entry is not None and event.message_id is not None:
             legacy = deepcopy(payload)
             legacy['native_text_v1'].pop('provenance')
-            for row in authority_persistence(authority).admissions.list(session_id=entry.session_id, pending_only=False):
+            for row in authority_persistence(authority).admissions.match(
+                    session_id=entry.session_id, request_id=event.message_id):
                 if row.request_id == event.message_id and row.payload == legacy:
                     return legacy
     return payload

@@ -16,7 +16,8 @@ async def probe():
     from hermes_cli.dashboard_auth.ws_tickets import mint_ticket
     from tests.gateway.fixtures.local_recovery_probe import rpc
     from agent.subagents.child_run import _register_child
-    from agent.subagents.registry import _close_subagent_steering, _unregister_subagent
+    from agent.subagents.registry import (StoppedBeforeStart, _claim_queued_start, _close_subagent_steering,
+                                          _request_stop, _unregister_subagent)
     from websockets.asyncio.client import connect
 
     home = Path(os.environ['HERMES_HOME'])
@@ -68,6 +69,22 @@ async def probe():
             _close_subagent_steering('owned', children['owned'])
             late = await rpc(ws, 'subagent.steer', session_id=sid, subagent_id='owned', text='too late')
             receipt['late'] = late.get('result', late.get('error'))
+            # A child that claimed its start and is still leasing its credential: Desktop's Stop must keep
+            # its promotion to running from happening, not interrupt a turn that has not begun.
+            starting = children['starting'] = Agent()
+            starting._subagent_id, starting._delegate_parent_ref = 'starting', weakref.ref(parent)
+            starting._parent_session_id = sid
+            kwargs = dict(owner_session_id=None, owner_transport=None, owner_session_record=None)
+            _register_child(starting, parent, 'starting-goal', status='queued', **kwargs)
+            assert _claim_queued_start('starting', starting)
+            stop = await rpc(ws, 'subagent.interrupt', session_id=sid, subagent_id='starting')
+            try:
+                _register_child(starting, parent, 'starting-goal', **kwargs)
+                started = True
+            except StoppedBeforeStart:
+                started = False
+            receipt['starting'] = {'stop': stop.get('result', stop.get('error')), 'started': started,
+                                   'stale_identity': list(_request_stop('starting', agent=Agent()))}
         finally:
             for name, child in children.items():
                 _unregister_subagent(name, agent=child)

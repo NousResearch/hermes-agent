@@ -25,8 +25,8 @@ _METHODS = (
     "groups.promote", "groups.demote", "groups.stop", "groups.continue", "groups.retry", "groups.approve",
     "groups.peer.invite", "groups.peer.revoke", "groups.peer.register", "groups.attachment.upload",
     "groups.attachment.download")
-#: ``groups.discard`` is forwarded to an owning gateway only, so local capabilities never list it.
-LONG_HANDLERS = frozenset(_METHODS) | {"groups.discard"}
+#: Forwarded to an owning gateway only, so local capabilities never list them.
+LONG_HANDLERS = frozenset(_METHODS) | {"groups.discard", "groups.peer.seat", "groups.peer.reachable"}
 
 _service_lock = threading.Lock()
 _store_lock = threading.Lock()
@@ -628,6 +628,18 @@ def _(rid, params: dict) -> dict:
     """Discard one indeterminate room task: forwarded to the gateway that owns the room, the only
     runtime that offers Discard; a room this backend drives itself never shows the action."""
     return _err(rid, 4127, "Only the Hermes gateway that owns this Group Chat can discard its work.")
+
+
+@_room_method("groups.peer.seat", code=5126)
+def _(rid, params: dict) -> dict:
+    """Seat a member from a saved machine: forwarded to the gateway that owns the room."""
+    return _err(rid, 4128, "Start the Hermes gateway to add a Bot from another machine.")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+
+
+@_room_method("groups.peer.reachable", code=5126)
+def _(rid, params: dict) -> dict:
+    """Which saved machines can lend a Bot: forwarded to the gateway that would own the room."""
+    return _err(rid, 4128, "Start the Hermes gateway to add a Bot from another machine.")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 def _passthrough(

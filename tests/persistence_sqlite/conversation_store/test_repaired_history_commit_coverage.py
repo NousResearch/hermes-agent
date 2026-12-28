@@ -10,7 +10,7 @@ tail must not leave its originals summarized beside the live copy either.
 import pytest
 
 from session_rules.turns import repair_message_sequence
-from agent.conversation_compression_archive import coverage_for_commit
+from agent.compaction.conversation_compression_archive import coverage_for_commit
 from persistence.sqlite.conversation._store.messages import (
     append_message,
     archive_and_compact,
@@ -89,7 +89,7 @@ def test_repaired_reload_commit_archives_only_held_rows(backend, scope_a, case):
 
     covered, unresolved = coverage_for_commit(db, "sid", held, persistence=store)
     if case == "partial_batch_notice_does_not_claim_unseen_rows":
-        from agent.conversation_compression_archive import commit_compaction
+        from agent.compaction.conversation_compression_archive import commit_compaction
 
         # Carry batch + notice verbatim. The synthetic slot must neither rewind U2
         # out of recall nor turn into a real result on the next reload.

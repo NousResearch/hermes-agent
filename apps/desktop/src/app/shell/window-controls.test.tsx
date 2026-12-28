@@ -123,6 +123,7 @@ describe('WindowControls', () => {
     const { container } = renderControls()
 
     expect(container.querySelector('[data-window-controls]')).toBeNull()
+    expect(window.document.body.querySelector('[data-window-controls]')).toBeNull()
   })
 
   it('keeps the caption buttons live over a modal Sheet after Radix installs its outside listener', async () => {
@@ -152,7 +153,7 @@ describe('WindowControls', () => {
 
     try {
       for (const name of ['Minimize window', 'Maximize window', 'Close window']) {
-        const button = container.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)
+        const button = window.document.body.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)
 
         expect(button).not.toBeNull()
         press(button!)
@@ -195,7 +196,7 @@ describe('WindowControls', () => {
     expect(window.document.body.style.pointerEvents).toBe('none')
 
     for (const name of ['Minimize window', 'Maximize window', 'Close window']) {
-      const button = container.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)
+      const button = window.document.body.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)
 
       expect(button).not.toBeNull()
       press(button!)

@@ -542,7 +542,19 @@ describe('preprocessMarkdown', () => {
     ['- $5\n- **$x$2**', []],
     ['| a | b |\n| - | - |\n| $5 | **$x$2** |', []],
     ['| $5 per seat, **$x$2** promo |\n| - |', []],
-    ['صرف 259.70$ خلال 7 أيام، والبيعة 21.64$', []]
+    ['صرف 259.70$ خلال 7 أيام، والبيعة 21.64$', []],
+    ['$TSLA up, $AAPL down', []],
+    ['$TSLA/$AAPL and $NVDA-$AMD', []],
+    ['($TSLA) and ($AAPL), **$NVDA** and **$AMD**', []],
+    ['export PATH=$HOME/bin:$PATH', []],
+    ['`x` "$HOME" "$PATH", then \'$A\' and \'$B\'', []],
+    ['${HOME}/${USER}', []],
+    ['costs 5 $ and 10 $ each', []],
+    ['$ 4 per seat or $ 5 per desk', []],
+    ['$x^2$, $\\alpha$, $n$ and the $n$th', ['x^2', '\\alpha', 'n', 'n']],
+    ["$x$/$y$, $N$-$M$, ($a$):($b$), $f'$s", ['x', 'y', 'N', 'M', 'a', 'b', "f'"]],
+    ['$A^*$algebra and $Cl^-$ions', ['A^*', 'Cl^-']],
+    ['$ x^2 $ and $ n $', ['x^2', 'n']]
   ])('renders %j with inline math %j and every other dollar as text', (input, math) => {
     expect(renderedInlineMath(preprocessMarkdown(input))).toEqual(math)
   })

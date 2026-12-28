@@ -12,9 +12,16 @@
  *   - the closing `$` is preceded by a non-whitespace character and is not
  *     immediately followed by a digit.
  *
- * plus one clause for prefixed currencies (`R$ 12.345`, `US$ 1,200`): a closer
- * written like one, a letter then `$` then a space and a digit, does not
- * close, so `R$800 mil, dos quais R$ 9.876` stays text.
+ * plus three clauses:
+ *
+ *   - prefixed currencies (`R$ 12.345`, `US$ 1,200`): a closer written like one,
+ *     a letter then `$` then a space and a digit, does not close, so
+ *     `R$800 mil, dos quais R$ 9.876` stays text;
+ *   - names (`$HOME/bin:$PATH`, `($TSLA) and ($AAPL)`): a `$` with a separator
+ *     or an opening mark before it and a name right after it starts that name,
+ *     so it does not close;
+ *   - spaced math (`$ x^2 $`) stays math when both sides are spaced and the body
+ *     is one symbol or holds a math sign, so `5 $ and 10 $ each` stays text.
  *
  * When the first candidate closer fails, the whole span fails and the opening
  * `$` is literal text; scanning does not try a later closer, so in
@@ -78,6 +85,23 @@ const isWhitespace = (code: Code) => code === null || code < 0 || /\s/u.test(Str
 
 const isDigit = (code: Code) => code !== null && code >= 48 && code <= 57
 
+// What can directly follow a `$` that starts a shell variable or a ticker.
+const isNameStart = (code: Code) => code !== null && code > 0 && /[A-Za-z_{]/.test(String.fromCodePoint(code))
+
+const codes = (chars: string) => new Set<Code>([...chars].map(char => char.charCodeAt(0)))
+const NAME_LEAD_INS = codes('([{/:,;=-*"')
+const SCRIPT_MARKS = codes('^_\\')
+const MATH_SIGNS = codes('\\^_=+<>')
+const APOSTROPHE = 39
+
+/**
+ * True when the text just before a `$` leads into a new word: `(`, `/`, `:`,
+ * `**`. A superscript or escape (`x^*`, `Cl^-`, `\\{`) is math, and so is an
+ * apostrophe that follows a symbol (`f'`).
+ */
+const leadsIntoName = (code: Code, prior: Code) =>
+  code === APOSTROPHE ? isWhitespace(prior) : NAME_LEAD_INS.has(code) && !SCRIPT_MARKS.has(prior)
+
 const isLetter = (code: Code) => code !== null && code > 0 && /\p{L}/u.test(String.fromCodePoint(code))
 
 // Lookahead used only through `effects.check`: one space (any width) and a digit.
@@ -105,9 +129,22 @@ function createTokenizer(single: boolean): Tokenizer {
     // Last code consumed inside the span, and its value just before the
     // candidate closing sequence (the "closer preceded by non-space" test).
     let last: Code = null
+    let prior: Code = null
     let beforeClose: Code = null
+    let nameLeadIn = false
+    // `$ x^2 $`: whether the opener was followed by a space, and what the body
+    // must show to count as math then.
+    let spaced = false
+    let hasMathSign = false
+    let bodyLength = 0
 
     return start
+
+    function consume(code: Code) {
+      effects.consume(code)
+      prior = last
+      last = code
+    }
 
     function start(code: Code): State | undefined {
       effects.enter('mathText')
@@ -129,7 +166,11 @@ function createTokenizer(single: boolean): Tokenizer {
       }
 
       if (sizeOpen === 1 && isWhitespace(code)) {
-        return nok(code)
+        if (code !== SPACE) {
+          return nok(code)
+        }
+
+        spaced = true
       }
 
       effects.exit('mathTextSequence')
@@ -144,6 +185,7 @@ function createTokenizer(single: boolean): Tokenizer {
 
       if (code === DOLLAR) {
         beforeClose = last
+        nameLeadIn = leadsIntoName(last, prior)
         token = effects.enter('mathTextSequence')
         size = 0
 
@@ -154,9 +196,8 @@ function createTokenizer(single: boolean): Tokenizer {
         const type = code === SPACE ? 'space' : 'lineEnding'
 
         effects.enter(type)
-        effects.consume(code)
+        consume(code)
         effects.exit(type)
-        last = code
 
         return between
       }
@@ -173,27 +214,27 @@ function createTokenizer(single: boolean): Tokenizer {
         return between(code)
       }
 
-      effects.consume(code)
-      last = code
+      consume(code)
+      bodyLength++
+      hasMathSign ||= MATH_SIGNS.has(code)
 
       return data
     }
 
     function sequenceClose(code: Code): State | undefined {
       if (code === DOLLAR) {
-        effects.consume(code)
-        last = code
+        consume(code)
         size++
 
         return sequenceClose
       }
 
       if (size === sizeOpen) {
-        if (sizeOpen === 1 && (isWhitespace(beforeClose) || isDigit(code))) {
+        if (sizeOpen === 1 && !singleCanClose(code)) {
           return nok(code)
         }
 
-        if (sizeOpen === 1 && isLetter(beforeClose)) {
+        if (sizeOpen === 1 && (spaced || isLetter(beforeClose))) {
           return effects.check(spaceThenDigit, nok, close)(code)
         }
 
@@ -204,6 +245,18 @@ function createTokenizer(single: boolean): Tokenizer {
       token!.type = 'mathTextData'
 
       return data(code)
+    }
+
+    function singleCanClose(next: Code): boolean {
+      if (isDigit(next) || (nameLeadIn && isNameStart(next))) {
+        return false
+      }
+
+      if (!spaced) {
+        return !isWhitespace(beforeClose)
+      }
+
+      return beforeClose === SPACE && (bodyLength === 1 || hasMathSign)
     }
 
     function close(code: Code): State | undefined {

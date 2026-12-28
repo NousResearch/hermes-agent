@@ -218,3 +218,73 @@ async def test_split_first_send_aborts_retry_when_turn_resets_during_backoff():
     assert attempts == ["w000+", "w136-"]
     assert consumer.final_response_sent is False
     assert consumer.final_content_delivered is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("missing_id_head", "rate_limit_first"),
+    [
+        ("w000", False),
+        ("w136", False),
+        ("w136", True),
+    ],
+    ids=["first_head_no_id", "second_head_no_id", "second_head_retry_no_id"],
+)
+async def test_split_first_send_idless_success_delivers_all_chunks_once(
+    missing_id_head, rate_limit_first
+):
+    expected, text = _long_words()
+    attempts: list[str] = []
+    received: list[str] = []
+    rate_limited = False
+
+    async def send(chat_id, content, **kwargs):
+        nonlocal rate_limited
+        words = [w for w in content.split() if w.startswith("w")]
+        if rate_limit_first and words[0] == missing_id_head and not rate_limited:
+            rate_limited = True
+            attempts.append(words[0] + "-")
+            return SendResult(success=False, error="Too many requests", retry_after=0.001)
+        attempts.append(words[0] + "+")
+        received.extend(words)
+        msg_id = None if words[0] == missing_id_head else str(len(attempts))
+        return SendResult(success=True, message_id=msg_id)
+
+    consumer = GatewayStreamConsumer(_make_adapter(send), "chat", StreamConsumerConfig())
+    consumer.on_delta(text)
+    consumer.finish(text)
+    await consumer.run()
+
+    assert received == expected
+    assert consumer.final_response_sent is True
+    assert consumer.final_content_delivered is True
+    if rate_limit_first:
+        assert attempts == ["w000+", "w136-", "w136+", "w272+"]
+    else:
+        assert attempts == ["w000+", "w136+", "w272+"]
+
+
+@pytest.mark.asyncio
+async def test_split_first_send_skipped_second_head_is_not_counted_delivered():
+    _expected, text = _long_words()
+    attempts: list[str] = []
+
+    async def send(chat_id, content, **kwargs):
+        words = [w for w in content.split() if w.startswith("w")]
+        if words[0] == "w000":
+            attempts.append("w000+")
+            return SendResult(success=True, message_id="1")
+        attempts.append(words[0] + "s")
+        return SendResult(success=True, message_id=None, raw_response={"skipped": True})
+
+    consumer = GatewayStreamConsumer(_make_adapter(send), "chat", StreamConsumerConfig())
+    consumer.on_delta(text)
+    consumer.finish(text)
+    await consumer.run()
+
+    assert attempts == ["w000+", "w136s"]
+    assert "w000" not in consumer._accumulated
+    assert consumer._accumulated.startswith("w136")
+    assert "w272" in consumer._accumulated
+    assert consumer.final_response_sent is False
+    assert consumer.final_content_delivered is False

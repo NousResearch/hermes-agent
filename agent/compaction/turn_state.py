@@ -55,11 +55,14 @@ class CompactionTurnState:
     overflow_cooldown_resend: Optional[CooldownResend] = None
     compression_attempt_id: Optional[str] = None
     compression_skipped_due_to_lock: bool = False
-    compression_blocked_transient: bool = False
+    # Why compaction is blocked for now (``persistence.store.UNREAD_ROWS_BLOCK`` or a lock reason); None = clear.
+    compression_blocked_transient: Optional[str] = None
     request_pressure_anchored: bool = False
-    deferred_prepared_pass: bool = False
+    # ``(session_id, pending pass)`` a prepared splice was deferred under (``modes.prepared``); None = none.
+    deferred_prepared_pass: Optional[tuple[Any, Any]] = field(default=None, repr=False)
     native_compaction_rejected: bool = False
-    route_offload_checked: bool = False
+    # ``(prompt-cache clock, display route)`` the route-change offload last checked (``stubs``); None = never.
+    route_offload_checked: Optional[tuple[Any, tuple[str, str, str]]] = field(default=None, repr=False)
     checkpoint_gate_suppression_count: int = 0
     last_compression_timed_out: bool = False
     # Usage anchors are owned by ``agent.compaction.usage_anchor``; held opaquely here.

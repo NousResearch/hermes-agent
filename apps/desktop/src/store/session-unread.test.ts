@@ -119,14 +119,15 @@ describe('persisted unread (session-unread)', () => {
   })
 
   it('defers to a backend read made on another surface after the last activity (#159329)', () => {
-    const row = (over: Partial<SessionInfo> & { last_read_at?: null | number }) =>
-      session({ id: 's1', last_active: 100, message_count: 5, ...over } as Partial<SessionInfo>)
+    const row = (over: Partial<SessionInfo>) =>
+      session({ id: 's1', last_active: 100, message_count: 5, unread: false, ...over })
 
     $sessionSeenCounts.set({ default: { s1: 3 } })
-    setSessions([row({ last_read_at: 90 })])
+    setSessions([row({ last_read_at: 90, message_count: 3 })])
     markSessionUnreadFinished('s1')
-    // Read before the last activity, or never tracked: the local dot stays.
-    setSessions([row({ last_read_at: 90 })])
+    // The same read again (a page from before the turn ended), a reply after it, or never tracked: the dot stays.
+    setSessions([row({ last_read_at: 90, message_count: 3, pinned: true })])
+    setSessions([row({ last_read_at: 90, unread: true })])
     setSessions([row({ last_read_at: null })])
     expect($unreadFinishedSessionIds.get()).toEqual(['s1'])
 
@@ -137,7 +138,7 @@ describe('persisted unread (session-unread)', () => {
     expect($sessionSeenCounts.get()).toEqual({ default: { s1: 5 } })
 
     // New activity after that read is unread again.
-    setSessions([row({ last_active: 130, last_read_at: 120, message_count: 7 })])
+    setSessions([row({ last_active: 130, last_read_at: 120, message_count: 7, unread: true })])
     expect($unreadFinishedSessionIds.get()).toEqual(['s1'])
   })
 

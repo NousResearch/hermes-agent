@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 
 def _delegate_and_record(*, platform, user_id=None, inherited_sender=None):
     """Run one delegation against the fake provider; return the parent, child and hook calls recorded."""
@@ -59,31 +61,20 @@ def _child_hooks(calls):
     return start[0], child_llm[0]
 
 
-def test_child_inherits_the_sender_of_the_spawning_turn():
-    calls, children = _delegate_and_record(platform="feishu", user_id="ou_alice")
+@pytest.mark.parametrize("parent, expected", [
+    ({"platform": "feishu", "user_id": "ou_alice"}, "ou_alice"),
+    # A subagent delegating again has no _user_id of its own, only the sender it inherited.
+    ({"platform": "subagent", "inherited_sender": "ou_alice"}, "ou_alice"),
+    ({"platform": "cli"}, ""),
+])
+def test_child_reports_the_sender_of_the_spawning_turn(parent, expected):
+    calls, children = _delegate_and_record(**parent)
     start, child_llm = _child_hooks(calls)
 
-    assert start["sender_id"] == "ou_alice"
-    assert child_llm["sender_id"] == "ou_alice"
+    assert start["sender_id"] == expected
+    assert child_llm["sender_id"] == expected
     assert child_llm["parent_session_id"] == "parent"
     # Attribution only: the child gets no gateway identity, so routing and session rows are untouched.
     (child,) = children
     assert getattr(child, "_user_id", None) is None
     assert child.platform == "subagent"
-
-
-def test_nested_child_inherits_the_sender_its_parent_inherited():
-    # A subagent delegating again: the parent has no _user_id of its own, only the inherited sender.
-    calls, _ = _delegate_and_record(platform="subagent", inherited_sender="ou_alice")
-    start, child_llm = _child_hooks(calls)
-
-    assert start["sender_id"] == "ou_alice"
-    assert child_llm["sender_id"] == "ou_alice"
-
-
-def test_child_of_a_senderless_turn_reports_no_sender():
-    calls, _ = _delegate_and_record(platform="cli")
-    start, child_llm = _child_hooks(calls)
-
-    assert start["sender_id"] == ""
-    assert child_llm["sender_id"] == ""

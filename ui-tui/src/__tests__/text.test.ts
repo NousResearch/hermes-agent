@@ -145,6 +145,40 @@ describe('boundedLiveRenderText', () => {
     expect(out).toContain(t('libText.text.omittedLinesChars', t('libText.text.showingLiveTail'), '2', '4'))
     expect(out).not.toContain('a\nb')
   })
+
+  describe('markdown', () => {
+    const limits = { markdown: true, maxChars: 1000, maxLines: 3 }
+    const tail = (lines: string[], opts = limits) => boundedLiveRenderText(lines.join('\n'), opts).split('\n').slice(1)
+
+    it('reopens the code block it cuts into, indentation intact', () => {
+      expect(tail(['```py', 'a', '  b', '  c', 'd'])).toEqual(['```py', '  b', '  c', 'd'])
+    })
+
+    it('reopens the block when the character budget makes the cut', () => {
+      expect(tail(['~~~', 'aaaa', 'bbbb', 'cccc'], { ...limits, maxChars: 10 })).toEqual(['~~~', 'bbbb', 'cccc'])
+    })
+
+    it('reopens with the outer fence of a nested example', () => {
+      expect(tail(['````md', '```sh', 'ls', '```', 'x', 'y', 'z'])).toEqual(['````md', 'x', 'y', 'z'])
+    })
+
+    it('reopens both fences when the cut is inside the inner one', () => {
+      expect(tail(['````md', '```sh', 'a', 'b', 'c', 'd'])).toEqual(['````md', '```sh', 'b', 'c', 'd'])
+    })
+
+    it('stays bounded when the opening line is huge', () => {
+      expect(boundedLiveRenderText('```' + 'x'.repeat(5000), limits).length).toBeLessThan(1200)
+    })
+
+    it('adds nothing when the cut is outside a code block', () => {
+      expect(tail(['```py', 'a', '```', 'b', 'c', 'd'])).toEqual(['b', 'c', 'd'])
+      expect(tail(['a', '```py', 'b', 'c'])).toEqual(['```py', 'b', 'c'])
+    })
+
+    it('leaves plain text alone', () => {
+      expect(tail(['```py', 'a', 'b', 'c'], { ...limits, markdown: false })).toEqual(['a', 'b', 'c'])
+    })
+  })
 })
 
 describe('edgePreview', () => {

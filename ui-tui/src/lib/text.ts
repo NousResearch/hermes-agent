@@ -104,15 +104,38 @@ export const thinkingPreview = (reasoning: string, mode: ThinkingMode, max: numb
   return !raw || mode === 'collapsed' ? '' : mode === 'full' ? raw : compactPreview(raw.replace(WS_RE, ' '), max)
 }
 
+/** The last lines of `text`, under a label counting what was left out. Bound a text once: a second pass
+ *  counts the label as a line and relabels. `markdown` keeps a tail that starts inside a code block code. */
 export const boundedLiveRenderText = (
   text: string,
-  { maxChars = LIVE_RENDER_MAX_CHARS, maxLines = LIVE_RENDER_MAX_LINES } = {}
-) => boundedRenderText(text, t('libText.text.showingLiveTail'), { maxChars, maxLines })
+  { markdown = false, maxChars = LIVE_RENDER_MAX_CHARS, maxLines = LIVE_RENDER_MAX_LINES } = {}
+) => boundedRenderText(text, t('libText.text.showingLiveTail'), { markdown, maxChars, maxLines })
+
+const MAX_OPENER_CHARS = 80
+
+// The opening lines of the code blocks still open at `end`, outermost first: a markdown example can hold
+// a block of its own. Only a bare marker of an opener's character, at least as long, closes it.
+const openFencesAt = (text: string, end: number) => {
+  const open: { line: string; marker: string }[] = []
+
+  for (const match of text.slice(0, end).matchAll(/^[^\S\n]*(`{3,}|~{3,})(.*)$/gm)) {
+    const marker = match[1]!
+    const closes = match[2]!.trim() ? -1 : open.findIndex(fence => marker.startsWith(fence.marker))
+
+    if (closes >= 0) {
+      open.length = closes
+    } else if (open.length < 2) {
+      open.push({ line: match[0].slice(0, MAX_OPENER_CHARS), marker })
+    }
+  }
+
+  return open.map(fence => `${fence.line}\n`).join('')
+}
 
 const boundedRenderText = (
   text: string,
   labelPrefix: string,
-  { maxChars, maxLines }: { maxChars: number; maxLines: number }
+  { markdown, maxChars, maxLines }: { markdown: boolean; maxChars: number; maxLines: number }
 ) => {
   if (text.length <= maxChars && text.split('\n', maxLines + 1).length <= maxLines) {
     return text
@@ -141,7 +164,8 @@ const boundedRenderText = (
     }
   }
 
-  const tail = text.slice(start).trimStart()
+  const fences = markdown ? openFencesAt(text, start) : ''
+  const tail = fences ? text.slice(start) : text.slice(start).trimStart()
   const omittedLines = countNewlines(text, start)
   const omittedChars = Math.max(0, text.length - tail.length)
 
@@ -150,7 +174,7 @@ const boundedRenderText = (
       ? t('libText.text.omittedLinesChars', labelPrefix, compactNumber(omittedLines), compactNumber(omittedChars))
       : t('libText.text.omittedChars', labelPrefix, compactNumber(omittedChars))
 
-  return `${label}\n${tail}`
+  return `${label}\n${fences}${tail}`
 }
 
 const countNewlines = (text: string, end: number) => {

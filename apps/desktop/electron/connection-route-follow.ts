@@ -53,22 +53,24 @@ export function routeAfterEdit(
   const remote = { ...config.remote }
   const was = before && isGatewayAt(before, after.url) ? before : undefined
   const newToken = holdsToken(after) && !(was && holdsToken(was) && sameJson(was.token, after.token))
-  // A new token goes with the headers saved beside it, whatever the route had.
-  const all = !was || newToken
+  const token = newToken ? encode(after.token) : null
+
+  if (newToken && !token) {
+    throw new Error('the saved token cannot be read right now')
+  }
 
   // The route keeps its own copy of a secret the edit left alone, or that cannot be read right now.
   const carried = (from: unknown, to: unknown, current: unknown) =>
-    !all && current && sameJson(from, to) ? current : (encode(to) ?? current ?? to)
+    !newToken && current && sameJson(from, to) ? current : (encode(to) ?? current ?? to)
 
   if (newToken) {
-    remote.token = carried(was?.token, after.token, remote.token)
-    remote.authMode = 'token'
+    Object.assign(remote, { authMode: 'token', token })
   }
 
-  if (all || !sameJson(was?.headers, after.headers)) {
+  if (newToken || !sameJson(was?.headers, after.headers)) {
     const [listed, saved, current] = [was?.headers, after.headers, config.remote.headers].map(headersByName)
-    // A header the list never had is the route's own; only a new token replaces the whole set.
-    const own = all ? [] : [...current].filter(([key]) => !listed.has(key) && !saved.has(key))
+    // A header the list never had is the route's own. A new token goes with exactly the headers saved beside it.
+    const own = newToken ? [] : [...current].filter(([key]) => !listed.has(key) && !saved.has(key))
 
     const updated = [...saved].map(
       ([key, [name, value]]) =>

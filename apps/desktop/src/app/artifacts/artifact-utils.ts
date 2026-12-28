@@ -374,8 +374,10 @@ function collectArtifactsFromText(text: string, pushValue: PushValue, produced =
 
   collectMarkdownLinks(text, pushValue, produced)
 
-  // A Markdown link's address was taken whole above.
-  for (const match of text.replace(MARKDOWN_LINK_RE, ' ').matchAll(URL_RE)) {
+  // A Markdown link's address was taken whole above, unless it is written `<…>`.
+  const unlinked = text.replace(MARKDOWN_LINK_RE, (link, _label, href: string) => (href.startsWith('<') ? link : ' '))
+
+  for (const match of unlinked.matchAll(URL_RE)) {
     const value = match[0] || ''
 
     if (looksLikeArtifact(value)) {

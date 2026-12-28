@@ -170,6 +170,32 @@ def test_merge_split_rotate(report_pdf: Path, workdir: Path):
     assert all(p["rotation"] % 360 == 90 for p in meta["pages"])
 
 
+@pytest.fixture(scope="module", params=["stream", "array"])
+def shared_content_pdf(request, workdir: Path) -> Path:
+    """Two pages whose /Contents point at the same objects, as PDF writers may emit."""
+    from pypdf import PdfWriter
+    from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject
+    writer = PdfWriter()
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    resources = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F1 20 Tf 50 700 Td (SHAREDBODY) Tj ET")
+    first = writer.add_blank_page(595, 842)
+    first[NameObject("/Resources")] = resources
+    first.replace_contents(ArrayObject([stream]) if request.param == "array" else stream)
+    second = writer.add_blank_page(595, 842)
+    second[NameObject("/Resources")] = resources
+    second[NameObject("/Contents")] = first.raw_get("/Contents")
+    out = workdir / f"shared_{request.param}.pdf"
+    with open(out, "wb") as fh:
+        writer.write(fh)
+    return out
+
+
 def test_watermark(report_pdf: Path, workdir: Path):
     # Build the stamp at mid-page so its text does not overlap existing
     # headings (overlapping glyphs confuse text extraction).
@@ -184,6 +210,20 @@ def test_watermark(report_pdf: Path, workdir: Path):
     run("pdf_watermark.py", str(report_pdf), "--stamp", str(stamp), "-o", str(stamped))
     data = json.loads(run("pdf_read.py", str(stamped), "--text").stdout)
     assert all("DRAFT" in page for page in data["pages"])
+
+
+def test_watermark_marks_shared_content_once(shared_content_pdf: Path, workdir: Path):
+    from pypdf import PdfReader
+    from reportlab.pdfgen import canvas
+    stamp = workdir / "once_stamp.pdf"
+    c = canvas.Canvas(str(stamp), pagesize=(595, 842))
+    c.drawString(200, 400, "ONCEMARK")
+    c.save()
+    out = workdir / f"wm_{shared_content_pdf.name}"
+    run("pdf_watermark.py", str(shared_content_pdf), "--stamp", str(stamp), "-o", str(out))
+    texts = [page.extract_text() for page in PdfReader(str(out)).pages]
+    assert [t.count("ONCEMARK") for t in texts] == [1, 1]
+    assert [t.count("SHAREDBODY") for t in texts] == [1, 1]
 
 
 def test_encrypt_decrypt_roundtrip(report_pdf: Path, workdir: Path):
@@ -389,6 +429,18 @@ def test_stamp_text_rotated_opacity(report_pdf: Path, workdir: Path):
     from pypdf import PdfReader
     text = PdfReader(str(out)).pages[0].extract_text()
     assert "DRAFT" in text
+
+
+@pytest.mark.parametrize(("pages", "expected"), [("1", [1, 0]), ("2", [0, 1]), ("1-2", [1, 1])])
+def test_stamp_leaves_pages_sharing_content_alone(
+        shared_content_pdf: Path, workdir: Path, pages: str, expected: list[int]):
+    out = workdir / f"stamp_{pages}_{shared_content_pdf.name}"
+    run("pdf_stamp.py", str(shared_content_pdf), "-o", str(out),
+        "--text", "ONLYMARK", "--x", "200", "--y", "400", "--pages", pages)
+    from pypdf import PdfReader
+    texts = [page.extract_text() for page in PdfReader(str(out)).pages]
+    assert [t.count("ONLYMARK") for t in texts] == expected
+    assert [t.count("SHAREDBODY") for t in texts] == [1, 1]
 
 
 def test_stamp_image(report_pdf: Path, sample_image: Path, workdir: Path):

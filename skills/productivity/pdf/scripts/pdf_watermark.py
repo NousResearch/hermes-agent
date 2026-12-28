@@ -25,6 +25,7 @@ def main() -> int:
 
     try:
         from pypdf import PdfReader, PdfWriter
+        from pypdf.generic import NameObject
     except ImportError:
         print("Missing dependency: 'pypdf' is not importable here; rerun with the documents interpreter $PY from the pdf skill's Prerequisites setup block", file=sys.stderr)
         return 2
@@ -35,6 +36,13 @@ def main() -> int:
             print("Error: input is encrypted; pass --password", file=sys.stderr)
             return 3
     stamp_page = PdfReader(args.stamp).pages[0]
+
+    # Merging rewrites the content object a page points to, and pages may share
+    # one: give every page its own copy so each is stamped exactly once.
+    for page in reader.pages:
+        contents = page.get_contents()
+        if contents is not None:
+            page[NameObject("/Contents")] = contents
 
     writer = PdfWriter()
     writer.append(reader)

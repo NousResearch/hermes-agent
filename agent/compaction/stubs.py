@@ -23,7 +23,7 @@ import logging
 import re
 from dataclasses import dataclass
 from functools import cache
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 
 from agent.compaction.attempt import is_demoted_stub, without_skill_safety_rule
 
@@ -269,7 +269,7 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
     from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
 
     cc = _cc()
-    calls = cc._tool_calls_by_id(rows)
+    calls = tool_calls_by_result_index(rows)
     protected = cc._collect_protected_skill_names(rows, 0)
     # A full unread stub per call can itself overflow a wide parallel round.
     # Keep both ends even at the expense of the target when markers alone won't fit.
@@ -278,7 +278,7 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
     for i in tools:
         original = rows[i]
         body = original["content"]
-        name, args = calls.get(original.get("tool_call_id", ""), ("unknown", ""))
+        name, args = calls.get(i, ("unknown", ""))
         if cc._is_protected_skill_row(name, args, protected) or not cc._is_demotable_text(body, 0):
             continue
         if len(body) <= share:
@@ -434,6 +434,59 @@ def _changed_rows(messages: list[dict[str, Any]], pruned: list[dict[str, Any]]) 
     return sum(original is not replacement and original != replacement for original, replacement in zip(messages, pruned))
 
 
+def tool_calls_by_result_index(messages: list[dict[str, Any]]) -> dict[int, tuple[str, str]]:
+    """``result index -> (tool_name, raw_arguments)`` for every paired ``tool`` row, by the one pairing rule
+    (``session_rules.tool_result_pairing.calls_for_rows``: nearest preceding call carrying the id). A result
+    with no preceding matching call is absent."""
+    from session_rules.tool_result_pairing import UNPAIRED, calls_for_rows
+
+    return {idx: call for idx, call in enumerate(calls_for_rows(messages)) if call is not UNPAIRED}
+
+
+def carries_signed_reasoning(message: Any) -> bool:
+    """An assistant row whose reasoning the provider verifies on replay: Anthropic-signed thinking (in
+    ``reasoning_details`` or typed content blocks) or encrypted Codex/Responses reasoning items. Compaction
+    checkpoints are not reasoning."""
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        return False
+    from agent.reasoning_promotion import is_signed_thinking_block
+
+    for key in ("reasoning_details", "content"):
+        blocks = message.get(key)
+        if isinstance(blocks, list) and any(is_signed_thinking_block(block) for block in blocks):
+            return True
+    items = message.get("codex_reasoning_items")
+    return isinstance(items, list) and any(
+        isinstance(item, dict) and item.get("type") != "compaction" and item.get("encrypted_content")
+        for item in items
+    )
+
+
+def signed_replay_span(messages: list[dict[str, Any]]) -> range:
+    """Rows a provider replays verbatim against signed reasoning: from the latest user row through the last
+    assistant row of that turn carrying signed thinking or encrypted reasoning (empty when the turn has
+    none). The signature covers the turn's prefix as the model saw it, so shortening a row inside this span
+    makes the next request replay reasoning over a transcript it was not produced from."""
+    last_user = next((i for i in range(len(messages) - 1, -1, -1)
+                      if isinstance(messages[i], dict) and messages[i].get("role") == "user"), -1)
+    last_signed = next((i for i in range(len(messages) - 1, last_user, -1) if carries_signed_reasoning(messages[i])), -1)
+    return range(max(last_user, 0), last_signed + 1) if last_signed >= 0 else range(0)
+
+
+def keep_frozen_rows(
+    messages: list[dict[str, Any]], pruned: list[dict[str, Any]], frozen: Iterable[int],
+) -> tuple[list[dict[str, Any]], int]:
+    """*pruned* with every index in *frozen* put back to its original row, and how many shortened rows that
+    restored. A prune never adds, drops or reorders rows, so indices line up."""
+    out = list(pruned)
+    restored = 0
+    for idx in frozen:
+        if 0 <= idx < min(len(messages), len(out)) and out[idx] is not messages[idx]:
+            restored += out[idx] != messages[idx]
+            out[idx] = messages[idx]
+    return out, restored
+
+
 def _keep_running_turn(
     messages: list[dict[str, Any]], pruned: list[dict[str, Any]], turn_start: int | None,
 ) -> tuple[list[dict[str, Any]], int] | None:
@@ -531,6 +584,10 @@ class ProactivePruneMixin:
     # The host skips this prune for a session with no store row (batch runs): their originals live nowhere else.
     prune_needs_session_store = True
 
+    if TYPE_CHECKING:
+        _prune_old_tool_results: Any
+        _protect_head_size: Any
+
     def would_proactively_prune(self, current_tokens: int | None = None) -> bool:
         """Configured on AND above its trigger: the two state-free preconditions
         ``prune_tool_results_only`` checks first, published so the host can tell a withheld prune
@@ -616,7 +673,7 @@ class ProactivePruneMixin:
         if 0 < boundary < len(messages) and messages[boundary].get("role") == "tool":
             boundary = self._align_boundary_backward(messages, boundary)
         protect_tail = len(messages) - boundary
-        pruned_msgs, pruned_count = self._prune_old_tool_results(
+        pruned_msgs, pruned_count = self._prune_outside_protected_head(
             messages, protect_tail_count=protect_tail, protect_tail_tokens=None, min_prune_chars=self.proactive_prune_min_result_chars,
         )
         kept = _keep_running_turn(messages, pruned_msgs, turn_start)
@@ -624,7 +681,9 @@ class ProactivePruneMixin:
             self._warn_reclamation_no_op("prune:running_turn_unknown", current_tokens)
             return messages, 0
         pruned_msgs, restored = kept
-        pruned_count -= restored
+        # Signed thinking / encrypted reasoning replays against the turn's prefix as the model saw it.
+        pruned_msgs, restored_signed = keep_frozen_rows(messages, pruned_msgs, signed_replay_span(messages))
+        pruned_count = max(0, pruned_count - restored - restored_signed)
         if not pruned_count:
             # No-op contract: return the INPUT object so callers can gate on `result is not input`.
             self._warn_reclamation_no_op("prune:nothing_eligible", current_tokens)
@@ -682,7 +741,7 @@ class ProactivePruneMixin:
                 rewritten = self._rewrite_pruned_rows_in_place(
                     session_db, session_id, messages, pruned_msgs, model_config_patch, persistence=store)
                 if rewritten is None:
-                    from agent.compaction.conversation_compression_archive import commit_compaction, coverage_for_commit
+                    from agent.compaction.persistence.store import commit_compaction, coverage_for_commit
                     covered_ids, unresolved_held = coverage_for_commit(
                         session_db, session_id, messages, persistence=store)
                     commit_compaction(
@@ -725,6 +784,31 @@ class ProactivePruneMixin:
         self._last_reclaim_block_warn = None
         return pruned_msgs, pruned_count
 
+    def _prune_outside_protected_head(
+        self, messages: list[dict[str, Any]], *, allow_oversized_head: bool = True, **kwargs: Any,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """``_prune_old_tool_results`` with the protected head (system prompt plus ``protect_first_n`` rows,
+        decayed after the first compaction) put back whole: the head is the part of the transcript a
+        configured ``protect_first_n`` promises to keep verbatim, so no pass may stub a row inside it.
+
+        With ``allow_oversized_head=False`` (``compress()``'s plan) a head that alone exceeds the context
+        window keeps its pruned rows: no compaction can fit a head that never shrinks, so restoring it would
+        block every later turn. The pruned originals are archived byte-exact like any other stub."""
+        pruned, count = self._prune_old_tool_results(messages, **kwargs)
+        head = range(self._protect_head_size(messages))
+        if not allow_oversized_head and self._head_exceeds_window(messages, head):
+            return pruned, count
+        pruned, restored = keep_frozen_rows(messages, pruned, head)
+        return pruned, max(0, count - restored)
+
+    def _head_exceeds_window(self, messages: list[dict[str, Any]], head: range) -> bool:
+        """Whether the rows at *head* alone estimate above the context window."""
+        window = getattr(self, "context_length", 0)
+        if not isinstance(window, int) or isinstance(window, bool) or window <= 0:
+            return False
+        estimate = _cc()._estimate_msg_budget_tokens
+        return sum(estimate(messages[i]) for i in head if i < len(messages) and isinstance(messages[i], dict)) > window
+
     def _rewrite_pruned_rows_in_place(
         self, session_db: Any, session_id: str, messages: list[dict[str, Any]],
         pruned_msgs: list[dict[str, Any]], model_config_patch: dict[str, Any], *, persistence: Any = None,
@@ -765,7 +849,7 @@ class ProactivePruneMixin:
             if persistence is None:
                 assert callable(rewrite)
                 return rewrite(session_id, changes, model_config_patch=model_config_patch)
-            from agent.compaction.conversation_compression_archive import held_message
+            from agent.compaction.persistence.store import held_message
             from persistence.conversation.messages import NewMessage, PrunedRowChange
             result = persistence.messages.rewrite_pruned_rows(session_id, [
                 PrunedRowChange(held_message(original), NewMessage.from_live(replacement), NewMessage.from_live(original))
@@ -1285,7 +1369,7 @@ def run_proactive_prune(
 ) -> list[dict[str, Any]]:
     """Run the post-tool prune helper once (same gates, suppression accounting and commit contract);
     the read dedup resets on a commit. Returns the list the loop continues with."""
-    from agent.compaction.turn.preflight import _proactive_tool_result_prune
+    from agent.compaction.turn.preflight_flow import _proactive_tool_result_prune
 
     return _proactive_tool_result_prune(agent, agent.context_compressor, messages, current_tokens,
                                         effective_task_id=effective_task_id)
@@ -1347,7 +1431,7 @@ def route_change_offload(
         return RouteOffloadVerdict("fallthrough", messages)
     agent._route_offload_checked = seen
     from agent import turn_context as _tc
-    from agent.compaction.turn.preflight import _proactive_tool_result_prune
+    from agent.compaction.turn.preflight_flow import _proactive_tool_result_prune
 
     tokens = _tc._preflight_request_tokens(agent, messages, active_system_prompt or "")
     pruned = _proactive_tool_result_prune(agent, agent.context_compressor, messages, tokens,
@@ -1365,7 +1449,7 @@ def offload_cold_history(agent: Any, messages: list[dict[str, Any]], task_id: An
 
     if not messages or not agent.compression_enabled or not prompt_cache_is_cold(agent):
         return messages
-    from agent.compaction.conversation_compression_manual import estimate_request_tokens
+    from agent.compaction.modes.manual import estimate_request_tokens
 
     pruned = run_proactive_prune(agent, messages, estimate_request_tokens(agent, messages),
                                  task_id or getattr(agent, "session_id", None) or "default")

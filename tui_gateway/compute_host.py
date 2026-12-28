@@ -471,7 +471,7 @@ class ComputeHost:
                 # (finalize is exactly-once, so a no-op if the mirror already emitted it).
                 with contextlib.suppress(Exception):
                     from tui_gateway import server as _server
-                    from agent.conversation_compression import (
+                    from agent.compaction.conversation_compression import (
                         finalize_context_engine_compression_notification as _finalize)
                     _agent = (_server._sessions.get(sid) or {}).get("agent")
                     if _agent is not None:

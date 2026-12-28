@@ -28,6 +28,7 @@ from utils import fsync_directory
 logger = logging.getLogger(__name__)
 
 _API_IMAGE_NAME = re.compile(r'api_[0-9a-f]{32}\.(png|jpg|gif|webp)')
+_TOOL_IMAGE_NAME = re.compile(r'tool_[0-9a-f]{32}\.(png|jpg|gif|webp)')
 _SHA256_NAME = re.compile(r'[0-9a-f]{64}')
 
 
@@ -274,10 +275,14 @@ def ingress_fingerprint(payload, raw=None):
 # Native event fields an adapter fills in on arrival, not from the provider: the history a thread's
 # first reply re-fetches in a fresh process. A redelivery of the same message may differ in these alone.
 _ARRIVAL_EVENT_FIELDS = ('channel_context',)
+# The same for the source of a "dm", where they are not part of the session key: Matrix looks the
+# member count up on arrival, and the lookup can fail or change between two deliveries. Not for Matrix
+# alone: an upgrade that makes an adapter set the flag can restart into a replay of a stored message.
+_ARRIVAL_DM_SOURCE_FIELDS = ('shared_session', 'shared_session_assumed')
 
 
 def _committed_arrival_context(payload, retained):
-    """Keep committed arrival context and native Slack's re-fetched sender display name."""
+    """Keep committed arrival context, a "dm"'s shared flag and native Slack's re-fetched sender name."""
     envelope = payload['native_text_v1']
     event = {key: value for key, value in envelope.get('event', {}).items()
              if key not in _ARRIVAL_EVENT_FIELDS}
@@ -286,6 +291,11 @@ def _committed_arrival_context(payload, retained):
     envelope = {**envelope, 'event': event}
     source = envelope.get('source', {})
     prior = retained['native_text_v1'].get('source', {})
+    if (source.get('chat_type') == prior.get('chat_type') == 'dm'
+            and 'relay' not in envelope.get('provenance', {})):
+        source = {key: value for key, value in source.items() if key not in _ARRIVAL_DM_SOURCE_FIELDS}
+        source.update({key: prior[key] for key in _ARRIVAL_DM_SOURCE_FIELDS if key in prior})
+        envelope['source'] = source
     # Slack resolves this label from users.info on each fresh process. It is not sender
     # identity. Never replace IDs or other source fields, nor a relay's sealed source.
     if (source.get('platform') == prior.get('platform') == 'slack'
@@ -315,7 +325,9 @@ def reconcile_native_retry(store, *, principal_id, session_id, request_id, paylo
     process (Slack's ``channel_context``, after a restart): the committed row's stands in (or its
     absence does), so a provider's redelivery of the message is the admission it already is.
     Native Slack also re-fetches the sender's display name: with the same user id, the committed
-    source's ``user_name`` stands in. Sender IDs and relay-sealed sources are never substituted."""
+    source's ``user_name`` stands in. So does the committed ``shared_session`` of a "dm" (with its
+    marker for a guess), which Matrix derives from a member lookup. Sender IDs and relay-sealed
+    sources are never substituted."""
     fresh = payload.get('native_text_v1', {}).get('media') or []
     row = store.admissions.find(principal_id=principal_id, session_id=session_id, request_id=request_id)
     retained = row.payload if row is not None else {}
@@ -674,7 +686,7 @@ def sweep_settled_media(store, *, now=None):
         return 0
     _last_sweep[key] = now
     cutoff = now - MEDIA_CACHE_MAX_AGE_HOURS * 3600
-    stale = {}
+    stale = _aged_tool_images(store, cutoff)
     for media in store.admissions.settled_media():
         for reference in media:
             try:
@@ -684,6 +696,22 @@ def sweep_settled_media(store, *, now=None):
                 continue
     released = release_unheld_media(store, list(stale.values()), retain_history=False) if stale else 0
     return released + _sweep_unadmitted_media(store, cutoff, settled=stale)
+
+
+def _aged_tool_images(store, cutoff):
+    """Images a tool showed the model (``agent.image_replay.retain_tool_image``) have no admission
+    to hold them, and their own tool row always names them: the media-cache age bounds them like
+    settled chat media. Enumerated only when *store* is the active profile's, as
+    ``collect_unheld_api_images`` does."""
+    from hermes_constants import get_hermes_home
+    if store.scope.profile_dir != get_hermes_home().resolve():
+        return {}
+    aged = {}
+    for path in _media_root().glob('*/tool_*'):
+        with suppress(OSError):
+            if _TOOL_IMAGE_NAME.fullmatch(path.name) and path.stat(follow_symlinks=False).st_mtime < cutoff:
+                aged[str(path)] = {'path': str(path), 'sha256': path.parent.name}
+    return aged
 
 
 def _sweep_unadmitted_media(store, cutoff, *, settled):

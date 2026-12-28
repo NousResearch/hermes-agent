@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from agent.i18n import t
 from agent.prompt_cache_scope import conversation_id, resolve_prompt_cache_scope_safe
 from agent.thread_scoped_output import thread_scoped_silence
+from agent.turn_surface_tools import request_tools
 
 logger = logging.getLogger(__name__)
 
@@ -1061,7 +1062,7 @@ def _inherit_parent_tool_surface(review_agent: Any, agent: Any) -> None:
     empty list included) so the request prefix matches byte-for-byte, then freeze the snapshot
     generation. Dispatch stays behind the review whitelist; advertising is not permission."""
     # getattr: /btw and review callers build bare object.__new__ agents in tests without ``tools``.
-    review_agent.tools = copy.deepcopy(getattr(agent, "tools", None) or [])
+    review_agent.tools = copy.deepcopy(request_tools(agent, getattr(agent, "tools", None)) or [])
     review_agent.valid_tool_names = {tool["function"]["name"] for tool in review_agent.tools}
     review_agent._tool_snapshot_generation = _FROZEN_TOOL_SNAPSHOT_GENERATION
 

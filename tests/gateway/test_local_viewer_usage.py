@@ -54,23 +54,23 @@ def _turn(platform, published, agent):
 
 
 @pytest.mark.parametrize('platform', [Platform.LOCAL, Platform.TELEGRAM])
-def test_each_api_step_publishes_usage_only_for_local_viewers(platform):
+def test_each_api_step_publishes_usage_for_every_turn(platform):
+    """A messaging turn publishes the frames a local route's turn does: a messaging chat opened in a
+    local viewer (Hermes Desktop) reads its status bar off them (#175746)."""
     published = []
     turn = _turn(platform, published, _agent())
     turn._step_callback_sync(2, [])
     kinds = [kind for kind, _ in published]
-    if platform == Platform.LOCAL:
-        from gateway.session_usage import usage_stats
-        from tui_gateway.contracts.registry import EVENTS
-        frame = next(payload for kind, payload in published if kind == 'session.usage')
-        # One frame, both views: the loose counters the classic CLI / TUI mirror reads, and the TUI
-        # view the Desktop status bar reads (without it its meters sit at the empty placeholder).
-        assert {key: value for key, value in frame.items() if key != 'usage'} == usage_stats(_agent())
-        assert frame['api_calls'] == 2
-        assert frame['usage']['calls'] == 2 and frame['usage']['avg_tps'] == 10.0
-        EVENTS['session.usage'].payload.model_validate(frame)
-    else:
-        assert 'session.usage' not in kinds
+    from gateway.session_usage import usage_stats
+    from tui_gateway.contracts.registry import EVENTS
+    assert 'session.usage' in kinds
+    frame = next(payload for kind, payload in published if kind == 'session.usage')
+    # One frame, both views: the loose counters the classic CLI / TUI mirror reads, and the TUI
+    # view the Desktop status bar reads (without it its meters sit at the empty placeholder).
+    assert {key: value for key, value in frame.items() if key != 'usage'} == usage_stats(_agent())
+    assert frame['api_calls'] == 2
+    assert frame['usage']['calls'] == 2 and frame['usage']['avg_tps'] == 10.0
+    EVENTS['session.usage'].payload.model_validate(frame)
 
 
 @pytest.mark.asyncio

@@ -24,11 +24,15 @@ logger = logging.getLogger("gateway.session")
 
 
 def _origin_json(source) -> Optional[str]:
-    """``source.to_dict()`` as JSON, or None when absent/unserializable."""
+    """``source.to_dict()`` as JSON, or None when absent/unserializable. A guessed shared flag is
+    left out: a route rebuilt from the row would take it for a fact."""
     if source is None:
         return None
     try:
-        return json.dumps(source.to_dict())
+        fields = source.to_dict()
+        if source.shared_session_assumed:
+            fields.pop("shared_session", None)
+        return json.dumps(fields)
     except Exception:
         return None
 

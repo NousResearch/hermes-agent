@@ -268,6 +268,7 @@ gateway:
     ping:
       completed: "✔ {head} klaar — {title}{handoff}"
       review_requested: "👀 {head} gereed vir nasien — {title}{handoff}"
+      missing_files: "⚠️ Nie aangeheg nie, geen so 'n lêer in die taak se werkruimte nie: {files}"
       changes_default_reason: "nasiener se terugvoer vereis veranderinge"
       reviewer_suffix: " — nasiener @{reviewer}"
       implementer_suffix: " → implementeerder @{implementer}"
@@ -803,6 +804,7 @@ gateway:
     previous_turn_cleanup: "⚠️ Jou boodskap is nie verwerk nie (die vorige beurt was nog besig om opgeruim te word). Stuur dit asseblief weer."
     unexpected_silence: "⚠️ Die model het slegs 'n stilte-merker teruggestuur vir 'n boodskap wat 'n antwoord nodig gehad het. Probeer weer of herformuleer."
     empty_response_model_label: "Die model"
+    empty_response_final: "{model} het hierdie keer geen finale antwoord gelewer nie, selfs na herpogings. Stuur `continue` om weer te probeer, of verander modelle met /model."
     hint_auth: " Jou aanmelding by die KI-modeldiens het verval of die API-sleutel is verkeerd. Gebruik /login hier, of voer `{relogin}` op die gasheer uit."
     hint_quota: " Jou KI-modeldiens se saldo of kwota is opgebruik. Laai dit op die diens se webwerf op, of gebruik /model om modelle te wissel."
     hint_overloaded: " Die KI-modeldiens is tydelik oorlaai. Wag 'n oomblik en gebruik dan /retry."
@@ -2469,6 +2471,15 @@ cli:
     bell_context: "verduideliking"
     label: "Verduidelik"
     timed_out_locked_answers: "(verduideliking se tyd het na {timeout}s verstryk — vasgestelde antwoorde teruggestuur)"
+  mcp_sign_in:
+    question: "Hou aan om jou vorige aanmelding by {name} te gebruik?"
+    still_in_use: "Jou vorige aanmelding by {name} is steeds in gebruik."
+    how_to_sign_out: "Om af te meld, voer `{command}` uit."
+    signed_out: "Afgemeld van {name}."
+    sign_out_failed: "Kon nie van {name} afmeld nie: {error}"
+    cancelled: "die aanmelding is gekanselleer"
+    all_still_in_use: "Gebruik steeds die vorige aanmelding: {names}."
+    still_saved: "Jou vorige aanmelding by {name} is steeds gestoor."
   connect:
     bell_context: "verbindingsopstelling"
     cannot_restart: "Hierdie verbinding kan nie weer begin word nie. Kanselleer en vra die agent weer."

@@ -843,6 +843,8 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     agent._voice_reasoning_only_pending = isinstance(spoken, str)
     agent._voice_live_transcript = spoken if isinstance(spoken, str) else ""
     agent._voice_aside_pending = session.pop("voice_aside", None)
+    from agent.turn_surface_tools import mark_hud_turn
+    mark_hud_turn(agent, bool(session.pop("hud_turn", False)))
     hud_note = _hud_surface_note(session, spoken)
     return (prompt, _prepend_note(run_message, hud_note), _prepend_note(persist_run_message, hud_note),  # ty: ignore[unresolved-reference]
             cols, streamer)

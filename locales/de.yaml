@@ -268,6 +268,7 @@ gateway:
     ping:
       completed: "✔ {head} erledigt — {title}{handoff}"
       review_requested: "👀 {head} bereit zum Review — {title}{handoff}"
+      missing_files: "⚠️ Nicht angehängt, keine solche Datei im Arbeitsbereich der Aufgabe: {files}"
       changes_default_reason: "Reviewer-Feedback erfordert Änderungen"
       reviewer_suffix: " — Reviewer @{reviewer}"
       implementer_suffix: " → Umsetzer @{implementer}"
@@ -803,6 +804,7 @@ gateway:
     previous_turn_cleanup: "⚠️ Ihre Nachricht wurde nicht verarbeitet (der vorherige Zug wurde noch aufgeräumt). Bitte senden Sie sie erneut."
     unexpected_silence: "⚠️ Das Modell hat für eine Nachricht, die eine Antwort brauchte, nur einen Stille-Marker zurückgegeben. Versuchen Sie es erneut oder formulieren Sie um."
     empty_response_model_label: "Das Modell"
+    empty_response_final: "{model} hat diesmal auch nach mehreren Versuchen keine abschließende Antwort erzeugt. Senden Sie `continue`, um es erneut zu versuchen, oder wechseln Sie das Modell mit /model."
     hint_auth: " Ihre Anmeldung beim KI-Modelldienst ist abgelaufen oder der API-Schlüssel ist falsch. Verwenden Sie hier /login oder führen Sie `{relogin}` auf dem Host aus."
     hint_quota: " Ihr Guthaben oder Kontingent beim KI-Modelldienst ist aufgebraucht. Laden Sie es auf der Website des Dienstes auf oder wechseln Sie das Modell mit /model."
     hint_overloaded: " Der KI-Modelldienst ist vorübergehend überlastet. Warten Sie einen Moment und verwenden Sie dann /retry."
@@ -2469,6 +2471,15 @@ cli:
     bell_context: "Rückfrage"
     label: "Rückfrage"
     timed_out_locked_answers: "(Rückfrage nach {timeout}s abgelaufen — festgelegte Antworten zurückgegeben)"
+  mcp_sign_in:
+    question: "Ihre bisherige Anmeldung bei {name} weiter verwenden?"
+    still_in_use: "Ihre bisherige Anmeldung bei {name} wird weiter verwendet."
+    how_to_sign_out: "Zum Abmelden führen Sie `{command}` aus."
+    signed_out: "Von {name} abgemeldet."
+    sign_out_failed: "Abmeldung von {name} fehlgeschlagen: {error}"
+    cancelled: "die Anmeldung wurde abgebrochen"
+    all_still_in_use: "Weiterhin mit der bisherigen Anmeldung: {names}."
+    still_saved: "Ihre bisherige Anmeldung bei {name} ist noch gespeichert."
   connect:
     bell_context: "Verbindungseinrichtung"
     cannot_restart: "Diese Verbindung kann nicht erneut gestartet werden. Brechen Sie ab und fragen Sie den Agenten erneut."

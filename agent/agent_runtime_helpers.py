@@ -21,6 +21,8 @@ from agent.served_model import install_llm_response_hook
 from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_cli.auth_xai import apply_xai_grok_proxy_headers
 from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
+from agent.request_tool_rows import drop_results_without_ids
+from session_rules.plain_batches import plain_run_end
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru
 from agent.intent_ack_wording import ACTION_RE, FUTURE_RE, WORKSPACE_RE, waits_on_user
@@ -1625,7 +1627,7 @@ def _restore_switch_snapshot(agent, snapshot: dict[str, Any]) -> None:
 def _resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm):
     """Resolve ``(api_mode, base_url, destination_capabilities)`` for the switch target."""
     from hermes_cli.providers import determine_api_mode, is_actual_route
-    from agent.compaction.native_compaction import resolve_native_compaction_capabilities
+    from agent.compaction.modes.native import resolve_native_compaction_capabilities
     from hermes_cli.models import opencode_provider_family
     # Pass model so dual-wire providers (Nous Portal anthropic/* -> Messages) resolve correctly.
     if not api_mode:
@@ -1847,7 +1849,7 @@ def _update_switch_compressor(agent, custom_providers, effective_context_length,
 def _finish_switch(agent, new_provider, old_norm, new_norm) -> None:
     """Post-switch bookkeeping: fallback reset/prune, request_overrides, billing route."""
     agent._fallback_activated = False
-    agent._provider_fallback_active = False
+    agent._pre_agent_fallback = agent._provider_fallback_active = False
     agent._provider_fallback_route = agent._explicit_route_api_key = None
     agent._fallback_index = 0
     agent._credential_pool_revert_id = None
@@ -2363,22 +2365,6 @@ def _repair_invalid_tool_call_names(messages: list[dict[str, Any]]) -> None:
                 }
 
 
-def _drop_results_without_ids(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drop tool results with a missing/empty tool_call_id. Kept explicit (not left to the
-    positional walk) for its own log line and so the final-chokepoint guarantee holds for
-    callers skipping ``repair_message_sequence``."""
-    kept = [
-        m for m in messages
-        if not (m.get("role") == "tool" and not (m.get("tool_call_id") or "").strip())
-    ]
-    if len(kept) != len(messages):
-        _ra().logger.debug(
-            "Pre-call sanitizer: dropped %d tool result(s) with missing/empty tool_call_id",
-            len(messages) - len(kept),
-        )
-    return kept
-
-
 def _pair_tool_calls_positionally(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Positional tool_call <-> tool_result pairing: strict providers (DeepSeek v4, Kimi) require
     results IMMEDIATELY after their call. Drops positional orphans, stubs unanswered declared
@@ -2416,14 +2402,18 @@ def _pair_tool_calls_positionally(messages: list[dict[str, Any]]) -> list[dict[s
             stubs += 1
         declared_calls.clear()
 
-    for msg in messages:
+    plain_end = 0
+    for idx, msg in enumerate(messages):
         role = msg.get("role")
-        if role == "assistant":
+        if idx < plain_end:
+            pass  # a result of the plain batch in front of it
+        elif role == "assistant":
             # A new assistant turn closes the previous tool-result run: anything still pending was
             # never answered positionally.
             _flush_unanswered_stubs()
             declared_calls = {}
-            for tc in msg.get("tool_calls") or []:
+            plain_end = plain_run_end(messages, idx)
+            for tc in () if plain_end else msg.get("tool_calls") or ():
                 variants = tool_call_id_variants(tc)
                 if variants:
                     # Key on a stable representative of the alias group so a result matching ANY
@@ -2480,10 +2470,14 @@ def _dedupe_tool_call_ids(messages: list[dict[str, Any]]) -> list[dict[str, Any]
     outstanding_groups: dict[int, frozenset] = {}
     next_group_id = 0
     deduped: list[dict[str, Any]] = []
-    removed = 0
-    for msg in messages:
+    removed = plain_end = 0
+    for idx, msg in enumerate(messages):
         role = msg.get("role")
-        if role == "assistant" and msg.get("tool_calls"):
+        if role == "assistant" and not outstanding:
+            plain_end = plain_run_end(messages, idx)  # leaves nothing outstanding either
+        if idx < plain_end:
+            pass
+        elif role == "assistant" and msg.get("tool_calls"):
             kept_tcs = []
             for tc in msg.get("tool_calls") or []:
                 variants = tool_call_id_variants(tc)
@@ -2579,7 +2573,7 @@ def sanitize_api_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]
     from session_rules.recovery import alias_duplicate_occurrence_wire_ids
     messages = _drop_empty_tool_calls_arrays(repair_empty_non_final_messages(_drop_invalid_roles(messages)))
     _repair_invalid_tool_call_names(messages)
-    messages = alias_duplicate_occurrence_wire_ids(_drop_results_without_ids(messages))
+    messages = alias_duplicate_occurrence_wire_ids(drop_results_without_ids(messages))
     return _realign_tool_result_names(_dedupe_tool_call_ids(_pair_tool_calls_positionally(messages)))
 
 

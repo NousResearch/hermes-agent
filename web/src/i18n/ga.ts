@@ -807,6 +807,12 @@ export const ga: Translations = {
     logTruncated: "(taispeántar an 100 KB deireanach — loga iomlán ag ",
     logAt: ")",
   },
+  mcpSignIn: {
+    kept: (name: string) => `Tá do shíniú isteach roimhe seo ar ${name} fós in úsáid.`,
+    keep: "Coinnigh",
+    signOut: "Sínigh amach",
+    signedOut: (name: string) => `Sínithe amach as ${name}.`,
+  },
   channelsCatalog: {
     title: "Ar fáil le suiteáil",
     hint: "Ardáin teachtaireachta ó chatalóg breiseán Hermes. Cuireann suiteáil an breiseán leis agus cumasaíonn sé é, ansin osclaítear a shocrú.",

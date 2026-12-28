@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesApi from '@/hermes'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   $desktopOnboarding,
   type DesktopOnboardingState,
@@ -70,13 +71,13 @@ function confirmingModelState() {
   } satisfies DesktopOnboardingState
 }
 
-function Harness() {
+function Harness({ scope }: { scope?: OnboardingContext['scope'] }) {
   const state = useStore($desktopOnboarding)
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }))
 
   return (
     <QueryClientProvider client={client}>
-      <FlowPanel ctx={ctx} flow={state.flow} leaving={false} onBegin={() => undefined} />
+      <FlowPanel ctx={{ ...ctx, scope }} flow={state.flow} leaving={false} onBegin={() => undefined} />
     </QueryClientProvider>
   )
 }
@@ -262,6 +263,25 @@ describe('external CLI sign-in step', () => {
     expect(selectable?.textContent).toBe(longCommand)
     expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
     expect(screen.getByRole('button', { name: "I've signed in" })).toBeTruthy()
+  })
+
+  it('names the machine to run it on when the agent lives elsewhere, and nothing for this computer', () => {
+    const row = { authMode: 'token' as const, tokenPreview: null, tokenSet: false, url: '' }
+    $connectionsRegistry.set({
+      connections: [
+        { ...row, id: 'local', kind: 'local', label: 'This device' },
+        { ...row, id: 'studio', kind: 'ssh', label: 'Studio box' }
+      ],
+      primary: 'local',
+      secureTokenStorage: true,
+      version: 2
+    })
+    const view = render(<Harness scope={{ connectionId: 'studio', profile: 'default' }} />)
+    expect(screen.getByText('Run it on Studio box, not on this computer.')).toBeTruthy()
+
+    view.rerender(<Harness scope={{ connectionId: 'local', profile: 'default' }} />)
+    expect(screen.queryByText(/not on this computer/)).toBeNull()
+    $connectionsRegistry.set(null)
   })
 })
 

@@ -20,6 +20,7 @@ def _snapshot_agent_model_runtime(agent) -> dict:
     from agent.route_verdicts import primary_runtime_for_restore
     return {**{k: getattr(agent, k, "") for k in _RUNTIME_KEYS},
             "reasoning_config": copy.deepcopy(getattr(agent, "reasoning_config", None)),
+            "pre_agent_fallback": getattr(agent, "_pre_agent_fallback", False) is True,
             "primary_runtime": primary_runtime_for_restore(agent)}
 
 
@@ -38,6 +39,7 @@ def _restore_agent_model_runtime(agent, snapshot: dict | None) -> None:
             agent._fallback_activated = True
             agent._rate_limited_until = 0
             if agent._restore_primary_runtime():
+                agent._pre_agent_fallback = snapshot.get("pre_agent_fallback", False)
                 if "reasoning_config" in snapshot:
                     agent.reasoning_config = snapshot["reasoning_config"]
                 return
@@ -48,6 +50,7 @@ def _restore_agent_model_runtime(agent, snapshot: dict | None) -> None:
         agent.switch_model(
             new_model=model, new_provider=provider, api_key=api_key, base_url=base_url,
             api_mode=api_mode, capabilities=snapshot.get("capabilities"))
+        agent._pre_agent_fallback = snapshot.get("pre_agent_fallback", False)
         # Endpoint-stamped, so this applies only when the switch landed on the primary's URL; the model
         # check keeps a fallback that shares that URL from inheriting the primary's verdicts.
         if isinstance(primary, dict) and primary.get("model") == model:

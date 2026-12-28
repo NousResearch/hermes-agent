@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent import conversation_compression as cc
+from agent.compaction import conversation_compression as cc
 from gateway.run import _seed_hygiene_system_prompt
 
 STORED = "You are Hermes.\n\n## Skills (mandatory)\n<available_skills>\n- a: b\n</available_skills>"

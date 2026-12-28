@@ -268,6 +268,7 @@ gateway:
     ping:
       completed: "✔ {head} 已完成 — {title}{handoff}"
       review_requested: "👀 {head} 可供審查 — {title}{handoff}"
+      missing_files: "⚠️ 未附加，任務工作區中沒有此檔案：{files}"
       changes_default_reason: "審查者回饋要求修改"
       reviewer_suffix: " — 審查者 @{reviewer}"
       implementer_suffix: " → 實作者 @{implementer}"
@@ -803,6 +804,7 @@ gateway:
     previous_turn_cleanup: "⚠️ 你的訊息未被處理（上一輪仍在清理中）。請重新傳送。"
     unexpected_silence: "⚠️ 對於需要回覆的訊息，模型只回傳了靜默標記。請重試或換個說法。"
     empty_response_model_label: "模型"
+    empty_response_final: "{model} 這次沒有產生最終回覆，重試後仍然如此。傳送 `continue` 再試一次，或用 /model 切換模型。"
     hint_auth: " 你在 AI 模型服務的登入已逾期，或 API 金鑰有誤。請在此使用 /login，或在主機上執行 `{relogin}`。"
     hint_quota: " 你的 AI 模型服務餘額或配額已用完。請到該服務網站儲值，或使用 /model 切換模型。"
     hint_overloaded: " AI 模型服務暫時過載。請稍候，再使用 /retry。"
@@ -2469,6 +2471,15 @@ cli:
     bell_context: "澄清"
     label: "澄清"
     timed_out_locked_answers: "（澄清已在 {timeout} 秒後逾時 — 已回傳鎖定的答案）"
+  mcp_sign_in:
+    question: "繼續使用先前登入 {name} 的帳戶？"
+    still_in_use: "仍在使用先前登入 {name} 的帳戶。"
+    how_to_sign_out: "若要登出，請執行 `{command}`。"
+    signed_out: "已登出 {name}。"
+    sign_out_failed: "無法登出 {name}：{error}"
+    cancelled: "登入已取消"
+    all_still_in_use: "仍在使用先前的登入：{names}。"
+    still_saved: "先前登入 {name} 的資訊仍已儲存。"
   connect:
     bell_context: "連線設定"
     cannot_restart: "此連線無法再次啟動。請取消後再向代理提出一次。"

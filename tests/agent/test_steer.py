@@ -897,7 +897,7 @@ class TestSteerRowIsHumanInput:
         authority: every "is this human input" predicate must
         agree with the anchor-restoration predicate that already accepts it."""
         from agent.context_compressor import ContextCompressor, is_user_originated_turn
-        from agent.conversation_compression import _is_real_user_message
+        from agent.compaction.conversation_compression import _is_real_user_message
         from agent.prompt_builder import steer_user_row
 
         row = steer_user_row("focus on the error handling")

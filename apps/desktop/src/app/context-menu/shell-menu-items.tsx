@@ -34,9 +34,9 @@ import {
   isOverlayView,
   isWorkspacePageRoute,
   navigateToWorkspacePage,
-  NEW_CHAT_ROUTE,
   SETTINGS_ROUTE
 } from '../routes'
+import { runNewSessionCommand } from '../session/new-session-command'
 
 /** Action for `view.toggleTabStrip` in this window-wide menu, or null when no
  *  toggleable tab strip is reachable. Classic keeps the store's toggle everywhere;
@@ -124,7 +124,7 @@ function shellSections(
     icon: 'add',
     key: 'shell-new-chat',
     label: t.commandCenter.nav.newChat.title,
-    onSelect: () => navigateToWorkspacePage(navigate, NEW_CHAT_ROUTE)
+    onSelect: () => runNewSessionCommand()
   })
 
   const settings = renderActionItem(kit, {

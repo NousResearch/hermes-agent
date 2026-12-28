@@ -47,6 +47,7 @@ import {
   settleRemotePinWrite,
   watchSessionPins
 } from './session-pin-sync'
+import { keepUnchangedRows } from './session-row-identity'
 
 const row = (id: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
   ({ id, message_count: 1, source: 'cli', started_at: 0, title: id, ...extra }) as SessionInfo
@@ -708,6 +709,31 @@ describe('watchSessionPins remote pull', () => {
     expect(patch).not.toHaveBeenCalled()
   })
 
+  it('lets a page that reads like the painted row confirm the write', async () => {
+    $sessions.set([row('kept')])
+    $pinnedSessionIds.set(['kept'])
+    await flush()
+    await flush()
+    expect($sessions.get()[0]?.pinned ?? true).toBe(true)
+
+    // The refresh keeps rows that did not change, but this one carries our own mark.
+    $sessions.set([row('kept', { pinned: false })])
+    $pinnedSessionIds.set([])
+    $pinnedSessionIds.set(['kept'])
+    await flush()
+    await flush()
+    const painted = $sessions.get()
+    const page = [row('kept', { pinned: true })]
+    expect(painted[0]).toEqual(expect.objectContaining({ id: 'kept', pinned: true }))
+    expect(keepUnchangedRows(painted, page)[0]).toBe(page[0])
+
+    $sessions.set(keepUnchangedRows(painted, page))
+    await flush()
+    expect($unconfirmedPinWrites.get().has('kept')).toBe(false)
+    // Confirmed: the next equal page keeps the row, so it does not redraw.
+    expect(keepUnchangedRows(page, [row('kept', { pinned: true })])[0]).toBe(page[0])
+  })
+
   it('releases the guard once a page confirms the written value', async () => {
     $sessions.set([row('confirmed')])
     $pinnedSessionIds.set(['confirmed'])
@@ -889,6 +915,47 @@ describe('watchSessionPins remote pull', () => {
 
     expect($pinnedSessionIds.get()).toContain('failed')
     expect(patch).toHaveBeenCalledWith('failed', true, { connectionId: null, pinnedRoute: true, profile: 'default' })
+  })
+
+  it.each([true, false])('paces a pin=%s the gateway cannot store, keeps it, and sends a new edit at once', async pinned => {
+    // #155582: a chat whose stored receipt is refused answered 503 to one PATCH per list refresh, for days.
+    vi.useFakeTimers()
+
+    try {
+      const writes = () => patch.mock.calls.filter(call => call[0] === 'stuck').length
+      const refresh = async () => {
+        $sessions.set([row('stuck', { pinned: !pinned })])
+        await vi.advanceTimersByTimeAsync(10_000)
+      }
+
+      patch.mockImplementation(() => Promise.reject(new Error('503: {"detail":"storage_unavailable"}')))
+      $sessions.set([row('stuck', { pinned: !pinned })])
+      withoutPinIntent(() => $pinnedSessionIds.set(pinned ? [] : ['stuck']))
+      patch.mockClear()
+      $pinnedSessionIds.set(pinned ? ['stuck'] : [])
+
+      if (!pinned) {
+        unpinSession('stuck')
+      }
+
+      for (let i = 0; i < 360; i += 1) {
+        await refresh() // one hour of list refreshes
+      }
+
+      expect(writes()).toBeGreaterThan(5)
+      expect(writes()).toBeLessThan(15)
+      expect(readPinIntents().stuck?.pinned ?? pinned).toBe(pinned)
+
+      patch.mockClear()
+      patch.mockImplementation(() => Promise.resolve({ ok: true }))
+      updatePinIntent('stuck', { connectionId: null, pinned, profile: 'default', rev: Date.now() + 1 })
+      await refresh()
+      expect(writes()).toBe(1)
+    } finally {
+      vi.useRealTimers()
+      patch.mockImplementation(() => Promise.resolve({ ok: true }))
+      updatePinIntent('stuck', null)
+    }
   })
 
   it('does not oscillate when two profiles share a session id with conflicting pins', async () => {

@@ -14,8 +14,8 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.conversation_compression import finalize_context_engine_compression_notification
-from agent.compaction.conversation_compression_manual import CompressRequest, compress_now
+from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
+from agent.compaction.modes.manual import CompressRequest, compress_now
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
@@ -100,7 +100,7 @@ def test_report_follows_the_store(chat, summarizer):
 
 def test_a_discarded_fallback_is_not_reported_as_used(chat):
     """The summary call fails, a static fallback is built, and a newer attempt supersedes it: nothing is saved."""
-    from agent import conversation_compression as cc
+    from agent.compaction import conversation_compression as cc
 
     def newer_attempt_began(agent, *a, attempt, **kw):
         agent.context_compressor._compression_working_attempt_generation = attempt.generation + 1
@@ -133,7 +133,7 @@ def test_an_engine_that_edits_its_input_list_is_reported_as_the_commit_it_made(c
         return messages
 
     chat.agent.context_compressor.compress = edit
-    with patch("agent.conversation_compression.resolve_context_compression_timeouts", return_value=(0.0, 600.0)):
+    with patch("agent.compaction.conversation_compression.resolve_context_compression_timeouts", return_value=(0.0, 600.0)):
         result = _compress(chat)
     assert chat.agent._last_compression_outcome.status == "committed"
     assert len(result.before_messages) == 60 and result.committed and result.removed > 0

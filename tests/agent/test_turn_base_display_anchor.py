@@ -61,8 +61,7 @@ class TestChargeStaleThinkingKwarg:
 
 class TestContextBreakdownPrefersTurnBaseAnchor:
     def test_breakdown_uses_turn_base_over_last_response(self, monkeypatch):
-        from agent.compaction import context_breakdown as cb
-
+        from agent.compaction.ui import display as cb
         messages = [_msg("user", "start"), _msg("assistant", "reply")]
         turn_base = capture_usage_anchor(400_000, 200, messages)
         messages.append(_msg("assistant", "anchored reply"))
@@ -86,8 +85,7 @@ class TestContextBreakdownPrefersTurnBaseAnchor:
         assert 400_000 <= payload["context_used"] < 450_000
 
     def test_breakdown_falls_back_to_last_response_anchor(self, monkeypatch):
-        from agent.compaction import context_breakdown as cb
-
+        from agent.compaction.ui import display as cb
         messages = [_msg("user", "start"), _msg("assistant", "reply")]
         last_anchor = capture_usage_anchor(300_000, 50, messages)
 

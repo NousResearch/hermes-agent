@@ -23,11 +23,20 @@ vi.mock('@/store/session-focus', async () => {
   const $focusedTreePaneId = atom<null | string>(null)
 
   // Only the tree focus is driven by the test; the session derivations stay real.
+  const $focusedSessionIsTile = computed($focusedTreePaneId, active => Boolean(active?.startsWith(TILE_PANE_PREFIX)))
+  const $focusedStoredSessionId = computed([$focusedTreePaneId, $selectedStoredSessionId], (active, selected) =>
+    active?.startsWith(TILE_PANE_PREFIX) ? active.slice(TILE_PANE_PREFIX.length) : selected
+  )
+
   return {
-    $focusedSessionIsTile: computed($focusedTreePaneId, active => Boolean(active?.startsWith(TILE_PANE_PREFIX))),
-    $focusedStoredSessionId: computed([$focusedTreePaneId, $selectedStoredSessionId], (active, selected) =>
-      active?.startsWith(TILE_PANE_PREFIX) ? active.slice(TILE_PANE_PREFIX.length) : selected
-    ),
+    $focusedSessionIsTile,
+    $focusedStoredSessionId,
+    // No layout tree is built here, so the preview drawers follow the focused
+    // chat alone.
+    $visibleChatSessions: computed([$focusedStoredSessionId, $focusedSessionIsTile], (sessionId, isTile) => ({
+      primaryVisible: !isTile,
+      sessionIds: [sessionId]
+    })),
     $focusedTreePaneId,
     TILE_PANE_PREFIX
   }

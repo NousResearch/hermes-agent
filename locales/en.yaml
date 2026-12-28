@@ -271,6 +271,7 @@ gateway:
     ping:
       completed: "✔ {head} done — {title}{handoff}"
       review_requested: "👀 {head} ready for review — {title}{handoff}"
+      missing_files: "⚠️ Not attached, no such file in the task's workspace: {files}"
       changes_default_reason: "reviewer feedback requires changes"
       reviewer_suffix: " — reviewer @{reviewer}"
       implementer_suffix: " → implementer @{implementer}"
@@ -811,6 +812,7 @@ gateway:
     previous_turn_cleanup: "⚠️ Your message wasn't processed (the previous turn was still being cleaned up). Please send it again."
     unexpected_silence: "⚠️ The model returned only a silence marker for a message that needed a reply. Try again or rephrase."
     empty_response_model_label: "The model"
+    empty_response_final: "{model} didn't produce a final reply, even after retries. Send `continue` to try again, or switch models with /model."
     hint_auth: " Your sign-in to the AI model service has expired or the API key is wrong. Use /login here, or run `{relogin}` on the host."
     hint_quota: " Your AI model service balance or quota is used up. Top it up on the service's website, or use /model to switch models."
     hint_overloaded: " The AI model service is temporarily overloaded. Wait a moment, then use /retry."
@@ -2565,6 +2567,15 @@ cli:
     bell_context: "clarify"
     label: "Clarify"
     timed_out_locked_answers: "(clarify timed out after {timeout}s — locked answers returned)"
+  mcp_sign_in:
+    question: "Keep using your previous sign-in to {name}?"
+    still_in_use: "Your previous sign-in to {name} is still in use."
+    how_to_sign_out: "To sign out, run `{command}`."
+    signed_out: "Signed out of {name}."
+    sign_out_failed: "Could not sign out of {name}: {error}"
+    cancelled: "the sign-in was cancelled"
+    all_still_in_use: "Still using the previous sign-in: {names}."
+    still_saved: "Your previous sign-in to {name} is still saved."
   connect:
     bell_context: "connection setup"
     cannot_restart: "This connection cannot be started again. Cancel and ask the agent again."

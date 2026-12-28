@@ -1,4 +1,4 @@
-"""A signed-out (DEAD) login of an external-process provider that was signed in again outside Hermes rejoins rotation.
+"""A signed-out login of an external-process provider that was signed in again outside Hermes rejoins rotation.
 
 The failure this guards: a daily cron job on a profile whose only Claude Code login had gone signed out kept failing
 "Every login in this profile's ... credential pool is signed out" after the login was fixed with ``claude auth login``,
@@ -7,136 +7,108 @@ until someone ran ``hermes auth reset`` by hand.
 from __future__ import annotations
 
 import threading
-from dataclasses import replace
-from types import SimpleNamespace
+from pathlib import Path
 
 import pytest
 
 import agent.credential_pool_plugin as pool_plugin
-from agent.credential_pool import AUTH_TYPE_OAUTH, STATUS_DEAD, CredentialPool, PooledCredential
+import hermes_cli.auth
+import hermes_cli.auth_plugin_providers
+import providers
+from agent.acp_client import ACPClient
+from agent.credential_pool import load_pool
+from hermes_cli.auth_constants import AuthError
+from providers import ExternalProcess, ModelProvider
 
-PROVIDER = "fake-cli-provider"
-
-
-def _dead_row(eid: str) -> PooledCredential:
-    return PooledCredential(provider=PROVIDER, id=eid, label=eid, auth_type=AUTH_TYPE_OAUTH, priority=0,
-                            source="manual:claude_config_dir", access_token=f"claude-config-dir:/logins/{eid}",
-                            base_url=f"process://{PROVIDER}", last_status=STATUS_DEAD, last_error_code=401)
-
-
-@pytest.fixture(autouse=True)
-def _fresh_throttle(monkeypatch):
-    monkeypatch.setattr(pool_plugin, "_LAST_RECHECK", {})
-    monkeypatch.setattr(pool_plugin, "_RECHECK_LOCKS", {})
+PROVIDER = "test-recheck-logins"
+CLI = ModelProvider(PROVIDER, ExternalProcess("synthetic-cli", client=lambda **options: ACPClient(base_url="acp://fake")))
 
 
-def _with_profile(monkeypatch, recheck):
-    profile = SimpleNamespace(recheck_signed_out=recheck, prepare_pool_entry=lambda entry, api_key: api_key)
-    monkeypatch.setattr("providers.get_provider_profile", lambda name: profile if name == PROVIDER else None)
-    return profile
+@pytest.fixture
+def profile(request, monkeypatch):
+    """A registered external-process provider; each test sets its ``recheck_signed_out`` hook."""
+    CLI.register()
+    request.addfinalizer(lambda: (
+        providers._REGISTRY.pop(PROVIDER, None),
+        hermes_cli.auth.PROVIDER_REGISTRY.pop(PROVIDER, None),
+        hermes_cli.auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(PROVIDER),
+    ))
+    monkeypatch.setattr(pool_plugin, "_LAST_RECHECK", {}, raising=False)
+    return providers.get_provider_profile(PROVIDER)
 
 
-def test_a_row_signed_in_again_rejoins_rotation(monkeypatch):
-    pool = CredentialPool(PROVIDER, [_dead_row("main")])
-    monkeypatch.setattr(pool, "_persist", lambda **kwargs: None)
+def _signed_out_login(folder: Path) -> str:
+    login = CLI.logins()
+    row = login.add(f"dir:{folder}", label="main", kind="config_dir", login_dir=str(folder))
+    login.sign_out(row.id, "login expired")
+    return row.id
+
+
+def _state() -> str:
+    return CLI.logins().logins()[0].state
+
+
+def test_a_login_signed_in_again_serves_every_waiting_resolution(profile, tmp_path, monkeypatch):
+    """Two jobs start together: the second must not refuse while the first one's check is still running."""
+    _signed_out_login(tmp_path)
+    checking, second_loaded = threading.Event(), threading.Event()
     asked = []
-    _with_profile(monkeypatch, lambda entry: asked.append(entry.id) or True)
-    assert pool_plugin.revive_signed_back_in(pool, PROVIDER) is True
-    assert asked == ["main"]
-    assert pool.entries()[0].last_status != STATUS_DEAD
 
-
-def test_a_row_still_signed_out_stays_out_and_is_not_rechecked_every_call(monkeypatch):
-    pool = CredentialPool(PROVIDER, [_dead_row("main")])
-    asked = []
-    _with_profile(monkeypatch, lambda entry: asked.append(entry.id) and False)
-    assert pool_plugin.revive_signed_back_in(pool, PROVIDER) is False
-    assert pool_plugin.revive_signed_back_in(pool, PROVIDER) is False  # throttled: the check spawns the CLI
-    assert asked == ["main"]
-    assert pool.entries()[0].last_status == STATUS_DEAD
-
-
-def test_a_failing_check_or_a_provider_without_the_hook_changes_nothing(monkeypatch):
-    pool = CredentialPool(PROVIDER, [_dead_row("main")])
-
-    def broken(entry):
-        raise RuntimeError("claude not installed")
-
-    _with_profile(monkeypatch, broken)
-    assert pool_plugin.revive_signed_back_in(pool, PROVIDER) is False
-    monkeypatch.setattr(pool_plugin, "_LAST_RECHECK", {})
-    _with_profile(monkeypatch, None)
-    assert pool_plugin.revive_signed_back_in(pool, PROVIDER) is False
-    assert pool.entries()[0].last_status == STATUS_DEAD
-
-
-def test_external_process_login_serves_the_revived_row_instead_of_refusing(monkeypatch):
-    pool = CredentialPool(PROVIDER, [_dead_row("main")])
-    monkeypatch.setattr(pool, "_persist", lambda **kwargs: None)
-    monkeypatch.setattr("agent.credential_pool.load_pool", lambda provider: pool)
-    monkeypatch.setattr("agent.auxiliary_unavailable.pool_cooldown_message", lambda provider: "")
-    _with_profile(monkeypatch, lambda entry: True)
-    picked = pool_plugin.external_process_login(PROVIDER, mode="select")
-    assert picked is not None and picked.api_key == "claude-config-dir:/logins/main"
-
-
-def test_profiles_whose_rows_share_an_id_are_rechecked_separately(monkeypatch):
-    """One gateway serves several profiles, and a cloned profile keeps its row ids: one profile's check must not
-    throttle another's."""
-    asked = []
-    _with_profile(monkeypatch, lambda entry: asked.append(entry.id) and False)
-    for home in ("/homes/default", "/homes/ops"):
-        monkeypatch.setattr("hermes_constants.hermes_home_key", lambda path=None, home=home: home)
-        assert pool_plugin.revive_signed_back_in(CredentialPool(PROVIDER, [_dead_row("main")]), PROVIDER) is False
-    assert asked == ["main", "main"]
-
-
-def test_a_resolution_arriving_during_a_check_waits_for_it_and_serves_the_revived_row(monkeypatch):
-    """Each resolution loads its own pool snapshot. One that arrives while another is mid-check must not skip the
-    check and refuse "signed out" when that check then succeeds."""
-    saved = {"dead": True}
-
-    def load(provider):
-        row = _dead_row("main") if saved["dead"] else replace(_dead_row("main"), last_status=None, last_error_code=None)
-        pool = CredentialPool(PROVIDER, [row])
-        pool._persist = lambda **kwargs: saved.update(dead=False)
-        return pool
-
-    started, release = threading.Event(), threading.Event()
-
-    def slow_check(entry):
-        started.set()
-        assert release.wait(5)
+    def signed_in(entry):
+        asked.append(entry.access_token)
+        checking.set()
+        assert second_loaded.wait(10)
         return True
 
-    _with_profile(monkeypatch, slow_check)
+    monkeypatch.setattr(profile, "recheck_signed_out", signed_in, raising=False)
+
+    def load(provider):
+        pool = load_pool(provider)
+        if threading.current_thread().name == "second":
+            second_loaded.set()  # it holds a snapshot in which the login is still signed out
+        return pool
+
     monkeypatch.setattr("agent.credential_pool.load_pool", load)
-    monkeypatch.setattr("agent.auxiliary_unavailable.pool_cooldown_message", lambda provider: "")
-    results = {}
+    served = {}
 
-    def resolve(name):
+    def resolve():
         try:
-            results[name] = pool_plugin.external_process_login(PROVIDER, mode="select")
-        except Exception as exc:  # recorded and asserted on below
-            results[name] = exc
+            served[threading.current_thread().name] = pool_plugin.external_process_login(PROVIDER, mode="select").api_key
+        except AuthError as exc:
+            served[threading.current_thread().name] = exc.code
 
-    first = threading.Thread(target=resolve, args=("first",))
-    second = threading.Thread(target=resolve, args=("second",))
-    second_at_lock = threading.Event()
-    real_lock = pool_plugin._recheck_lock
-
-    def tracking_lock(key):
-        if threading.current_thread() is second:
-            second_at_lock.set()
-        return real_lock(key)
-
-    monkeypatch.setattr(pool_plugin, "_recheck_lock", tracking_lock)
+    first, second = (threading.Thread(target=resolve, name=name) for name in ("first", "second"))
     first.start()
-    assert started.wait(5)
+    checking.wait(10)
     second.start()
-    assert second_at_lock.wait(5)  # the second resolution has reached the row the first one is still checking
-    release.set()
-    first.join(5)
-    second.join(5)
-    for name in ("first", "second"):
-        assert getattr(results.get(name), "api_key", None) == "claude-config-dir:/logins/main", results.get(name)
+    first.join(20)
+    second.join(20)
+
+    assert served == {"first": f"dir:{tmp_path}", "second": f"dir:{tmp_path}"}
+    assert asked == [f"dir:{tmp_path}"]
+    assert _state() != "signed_out"  # saved, so the next process serves it too
+
+
+def test_a_login_still_signed_out_is_refused_and_checked_once_per_profile(profile, tmp_path, monkeypatch):
+    """The check starts the CLI, so it is throttled; one profile's check never throttles another's same-id row, and
+    a read-only lookup never runs it."""
+    asked = []
+
+    def broken_or_out(entry):
+        asked.append(entry.id)
+        if len(asked) == 1:
+            raise RuntimeError("the CLI is not installed")
+        return False
+
+    monkeypatch.setattr(profile, "recheck_signed_out", broken_or_out, raising=False)
+    monkeypatch.setattr("uuid.UUID.hex", property(lambda self: "abcdef" + "0" * 26))
+    for name in ("default", "ops"):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / name))
+        assert _signed_out_login(tmp_path / name) == "abcdef"
+        assert pool_plugin.external_process_pool_key(PROVIDER) is None
+        for _ in range(2):
+            with pytest.raises(AuthError) as refused:
+                pool_plugin.external_process_login(PROVIDER, mode="select")
+            assert refused.value.code == "pool_signed_out"
+        assert _state() == "signed_out"
+    assert asked == ["abcdef", "abcdef"]

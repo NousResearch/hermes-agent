@@ -298,6 +298,7 @@ meaning says otherwise.
 | `supports_model_listing` | `False`: `fetch_models()` returns `None` without a network call | `True` |
 | `auth_handler` | Provider-owned `hermes auth add\|status\|logout\|refresh <name>`; truthy return = handled | `None` |
 | `refresh_credential` | Rotates a pooled OAuth row and returns the rotated fields | `None` |
+| `recheck_signed_out` | For an `external_process` provider whose pooled rows name logins the CLI keeps: whether a signed-out row is signed in again. Asked before Hermes refuses a pool whose every login is out, at most once per row every 5 minutes; `True` puts the row back in rotation, `False` or an exception leaves it out | `None` |
 | `classify_api_error` | Error classification for this provider's failures, before the built-in pipeline | `None` |
 | `supports_vision` | API accepts images inside tool-result messages | `False` |
 | `supports_vision_tool_messages` | API accepts list-type (multipart) tool message content | `True` |

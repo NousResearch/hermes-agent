@@ -1048,7 +1048,9 @@ class PromptCacheWarmer:
         if base_url.startswith("process://"):
             profile = get_provider_profile(agent.provider or "")
             if getattr(profile, "prompt_cache_spec", None) == "anthropic_spec":
-                return str(agent.model or "").removesuffix("[1m]"), {
+                model = str(agent.model or "")
+                model = (getattr(profile, "model_aliases", None) or {}).get(model, model)  # "opus" has no price row
+                return model.removesuffix("[1m]"), {
                     "provider": "anthropic", "base_url": "", "api_key": ""}
         return agent.model, {"provider": agent.provider, "base_url": agent.base_url,
                              "api_key": getattr(agent, "api_key", "")}

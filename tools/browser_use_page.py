@@ -273,8 +273,7 @@ _SETUP_JS = r"""
     const look = () => {
       const at = reach(id, true, false);
       if (at.error || Math.abs(at.x - first.x) >= 1 || Math.abs(at.y - first.y) >= 1) done({moved: true});
-      // The wait for an answer to the click starts here, not before the wait for it to stop.
-      else if (performance.now() >= end) { H.at = performance.now(); H.moved = false; done(at); }
+      else if (performance.now() >= end) done(at);
       else setTimeout(look, 8); };
     look(); });
   const focused = el => { let a = document.activeElement;
@@ -401,12 +400,7 @@ class _Page:
         click_ref / fill_ref. ``find`` keeps the lines containing that text."""
         if dialog := self._dialog():
             return _dialog_line(dialog)
-        try:
-            page = self._call("list", find, max_items, _MAX_TEXT)
-        except TimeoutError:  # one opened just now, such as a second one after the first was answered
-            if dialog := self._dialog():
-                return _dialog_line(dialog)
-            raise
+        page = self._call("list", find, max_items, _MAX_TEXT)
         lines = [page["url"], page["title"], *(f"notice: {n}" for n in page["notices"]), *page["lines"]]
         if page["more"] > 0:
             lines.append(f"({page['more']} more controls: page_list(find='text') or max_items=)")

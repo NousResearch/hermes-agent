@@ -853,6 +853,21 @@ MCP: registered 116 tool(s) from 4 server(s) (2 failed: github (Connection close
 A server that was skipped this pass because it is still inside its retry cooldown from an earlier
 failure is listed as `not attempted (in retry cooldown)`.
 
+### Local (stdio) server exits at startup
+
+A stdio server that dies before it answers shows up only as `Connection closed`. When
+`hermes mcp test <name>`, `hermes mcp add` or `hermes mcp get <name> --probe` fails this way, Hermes
+prints the last lines that launch wrote to stderr (secrets redacted); `--json` puts them in
+`probe.stderr_tail`:
+
+```
+✗ Connection failed (7.8s): Connection closed
+  child stderr tail (full log: mcp-stderr.log):
+    2026-12-28 06:51:04,095 ModuleNotFoundError: No module named 'mcp'
+```
+
+The full output of every launch stays in `logs/mcp-stderr.log` (`hermes logs mcp`).
+
 ### Remote (HTTP) server rejects the connection
 
 `hermes mcp test <name>` reports what the server actually answered. When the MCP SDK can only say

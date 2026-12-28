@@ -359,3 +359,34 @@ def test_mcp_probe_and_header_redaction_never_leaks_prefix_or_suffix(hermes_home
         assert bearer_secret not in combined
         assert bearer_secret[:6] not in combined
         assert bearer_secret[-4:] not in combined
+
+
+def test_failed_stdio_probe_quotes_this_runs_child_stderr_redacted(hermes_home, capsys, tmp_path) -> None:
+    """Regression for #175271: a stdio child that dies at startup said only "Connection closed"."""
+    bearer_secret = "tok_5e4d3c2b1a09f8e7d6c5b4a3"
+    dying = tmp_path / "dying_server.py"
+    dying.write_text(
+        "import sys\n"
+        "print('FATAL: missing module foo', file=sys.stderr)\n"
+        f"print('retrying with Authorization: Bearer {bearer_secret}', file=sys.stderr)\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    hermes_home.write_config({"mcp_servers": {"dying": {"command": sys.executable, "args": [str(dying)]}}})
+
+    assert cmd_mcp_test(_ns(name="dying", as_json=False)) == 1
+    out = capsys.readouterr().out
+    assert "FATAL: missing module foo" in out
+    assert bearer_secret not in out
+
+    assert cmd_mcp_get(_ns(name="dying", probe=True, as_json=True)) == 1
+    probe = json.loads(capsys.readouterr().out)["probe"]
+    assert probe["ok"] is False
+    assert "FATAL: missing module foo" in probe["stderr_tail"]
+    assert bearer_secret not in probe["stderr_tail"]
+
+    hermes_home.write_config({"mcp_servers": {"dying": {"command": str(tmp_path / "missing-mcp-bin")}}})
+    assert cmd_mcp_test(_ns(name="dying", as_json=False)) == 1
+    out = capsys.readouterr().out
+    assert "missing executable" in out
+    assert "FATAL: missing module foo" not in out

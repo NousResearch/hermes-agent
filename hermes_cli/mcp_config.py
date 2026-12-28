@@ -21,7 +21,7 @@ from hermes_cli.config import (
 from hermes_cli.colors import Colors, color
 from hermes_constants import display_hermes_home
 from hermes_cli.mcp_security import validate_mcp_server_entry
-from tools.mcp.transport import _ENV_VAR_PATTERN
+from tools.mcp.transport import _ENV_VAR_PATTERN, _stderr_log_offset, _tail_server_stderr
 from tools.mcp.models import _env_ref_name, mcp_server_enabled
 from tools.mcp.errors import liveness_for
 from hermes_cli.plugins import discover_plugins
@@ -460,6 +460,8 @@ def _probe_single_server(
         connect_timeout = probe_connect_timeout(config)
     config["connect_timeout"] = connect_timeout
 
+    stdio = "url" not in config
+    stderr_since = _stderr_log_offset() if stdio else 0
     tools_found: list[tuple[str, str]] = []
 
     async def _probe():
@@ -532,6 +534,8 @@ def _probe_single_server(
         redacted = _redact_probe_exception(exc)
         with contextlib.suppress(Exception):
             redacted.failure_class = probe_failure_class(exc)
+        with contextlib.suppress(Exception):
+            redacted.stderr_tail = redact_mcp_probe_text(_tail_server_stderr(name, since=stderr_since)) if stdio else ""  # ty: ignore[missing-attribute]
         raise redacted from None
     return tools_found
 
@@ -1033,6 +1037,7 @@ def cmd_mcp_add(args):
         tools = _probe_single_server(name, server_config, connect_timeout=_add_probe_timeout(server_config))
     except Exception as exc:
         _error(f"Failed to connect: {_probe_failure_reason(exc)}")
+        _print_probe_stderr_tail(exc)
         _info(_probe_failure_next_step(name, exc))
         saved = False
         if _confirm("Save config anyway (you can test later)?", default=False):
@@ -1168,6 +1173,15 @@ def _probe_failure_reason(exc: BaseException) -> str:
     return redact_mcp_probe_text(_format_connect_error(exc))
 
 
+def _print_probe_stderr_tail(exc: BaseException) -> None:
+    """Quote what a stdio child wrote to stderr before a failed probe (#175271): ``Connection closed``
+    alone hides why it died, and the reason otherwise sits only in mcp-stderr.log."""
+    from tools.mcp.manager import format_stderr_tail
+    note = format_stderr_tail(getattr(exc, "stderr_tail", ""))
+    if note:
+        print(color(note.lstrip("\n"), Colors.DIM))
+
+
 def probe_failure_class(exc: BaseException) -> str:
     """Extension-install class for a failed MCP probe, from the exception TYPE (the same tests
     :func:`_probe_failure_next_step` uses), never its message. Never raises: an exception whose own
@@ -1243,6 +1257,7 @@ def cmd_mcp_test(args):
     except Exception as exc:
         elapsed = time.monotonic() - start
         _error(f"Connection failed ({elapsed:.1f}s): {_probe_failure_reason(exc)}")
+        _print_probe_stderr_tail(exc)
         _info(_probe_failure_next_step(name, exc))
         return 1
     _success(f"Connected ({(time.monotonic() - start) * 1000:.0f}ms)")
@@ -1553,6 +1568,8 @@ def cmd_mcp_get(args):
         except Exception as exc:
             logger.debug("MCP probe failed for '%s'", name, exc_info=True)
             payload["probe"] = {"ok": False, "error": _probe_failure_reason(exc)}
+            if stderr_tail := getattr(exc, "stderr_tail", ""):
+                payload["probe"]["stderr_tail"] = stderr_tail
             rc = 1
     if as_json:
         print(json.dumps(payload, indent=2))

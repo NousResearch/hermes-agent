@@ -252,7 +252,11 @@ def _stderr_tail_note(name: str) -> str:
     mcp-stderr.log. The stored status message stays single-line; only the log line quotes
     the child's output."""
     from tools.mcp.transport import _tail_server_stderr
-    tail = _tail_server_stderr(name)
+    return format_stderr_tail(_tail_server_stderr(name))
+
+
+def format_stderr_tail(tail: str) -> str:
+    """The indented block :func:`_stderr_tail_note` appends; ``''`` for an empty tail."""
     if not tail:
         return ""
     indented = "\n".join(f"    {line}" for line in tail.splitlines())

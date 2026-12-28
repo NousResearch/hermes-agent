@@ -866,13 +866,27 @@ def _write_stderr_log_header(server_name: str) -> None:
         pass
 
 
-def _tail_server_stderr(server_name: str, *, max_bytes: int = 8192, max_lines: int = 8) -> str:
+def _stderr_log_offset() -> int:
+    """Current end of the shared stderr log, so a later :func:`_tail_server_stderr` can skip what an
+    earlier start of the same server wrote; ``0`` when there is no real log file."""
+    path = getattr(_get_mcp_stderr_log(), "name", None)
+    if not path or path == os.devnull:
+        return 0
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def _tail_server_stderr(server_name: str, *, max_bytes: int = 8192, max_lines: int = 8, since: int = 0) -> str:
     """Trailing lines this server last wrote to the shared stderr log; ``''`` when none.
 
     A connect failure that only says ``Connection closed`` hides why the child died
     (#125300: a ``ModuleNotFoundError`` sat in the log while the agent log stayed mute).
     Best-effort: the segment header must still be inside the read window, and another
-    server's output past that header is fair game — the header lines carry the name."""
+    server's output past that header is fair game — the header lines carry the name.
+    ``since`` (a :func:`_stderr_log_offset`) ignores everything written before it, so a
+    failure that never spawned the child does not quote an older run's output."""
     try:
         fh = _get_mcp_stderr_log()
         path = getattr(fh, "name", None)
@@ -881,12 +895,12 @@ def _tail_server_stderr(server_name: str, *, max_bytes: int = 8192, max_lines: i
         with open(path, "rb") as raw:
             raw.seek(0, os.SEEK_END)
             size = raw.tell()
-            raw.seek(max(0, size - max_bytes))
+            raw.seek(max(since, size - max_bytes))
             chunk = raw.read().decode("utf-8", "replace")
         cut = chunk.rfind(f"starting MCP server '{server_name}'")
         if cut < 0:
             return ""
-        lines = [line for line in chunk[cut:].splitlines() if line.strip()]
+        lines = [line for line in chunk[cut:].splitlines()[1:] if line.strip()]
         return "\n".join(lines[-max_lines:]) if lines else ""
     except Exception:
         return ""

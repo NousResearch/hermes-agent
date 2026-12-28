@@ -48,7 +48,6 @@ import {
   $activeGatewayProfile,
   $profileScope,
   $sessionListProfileScope,
-  type AgentProfileRoute,
   ALL_PROFILES,
   normalizeProfileKey
 } from '@/store/profile'
@@ -91,6 +90,7 @@ import { closeWorkspaceTab } from '../chat/close-tab'
 import { requestComposerInsert } from '../chat/composer/focus'
 import { useComposerActions } from '../chat/hooks/use-composer-actions'
 import { openNewSessionTab as openNewSessionTabAction, openNewSessionTabFor } from '../chat/new-session-tab'
+import { type NewSessionOwner, newSessionOwnerRoute } from '../chat/sidebar/projects/gateway-project-rows'
 import { CommandPalette } from '../command-palette'
 import { triggerAndRefreshCronJobs } from '../cron/cron-actions'
 import { useHeldPromptRun } from '../discovery/held-prompt-run'
@@ -146,6 +146,7 @@ import { useOwnerQueueReconcile } from '../session/hooks/use-owner-queue-reconci
 import { usePreviewRouting } from '../session/hooks/use-preview-routing'
 import { usePromptActions } from '../session/hooks/use-prompt-actions'
 import { retryManualRouteResume, useRouteResume } from '../session/hooks/use-route-resume'
+import { useRouteResumeLocation } from '../session/hooks/use-route-resume-location'
 import { useSavedChatPreview } from '../session/hooks/use-saved-chat-preview'
 import { useSessionActions } from '../session/hooks/use-session-actions'
 import type { BranchTarget } from '../session/hooks/use-session-actions/options'
@@ -725,15 +726,14 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // "branch off into a new worktree" flow keeps the fresh-draft path — it
   // prefills the MAIN composer right after, so it has to own that surface.
   const startSessionInWorkspace = useCallback(
-    (path: null | string, options?: { openTab?: boolean; owner?: AgentProfileRoute }) => {
+    (path: null | string, options?: { openTab?: boolean; owner?: NewSessionOwner }) => {
       const owner = options?.owner
       setWorkspaceScope('sessions')
 
       if (options?.openTab && mainChatOccupied(activeSessionIdRef.current, $selectedStoredSessionId.get())) {
-        void openNewSessionTile('center', {
+        openNewSessionTabFor(openNewSessionTile, {
           cwd: path,
-          listed: false,
-          ...(owner && { profile: owner.profile, route: owner })
+          ...(owner && { profile: owner.profile, route: newSessionOwnerRoute(owner) })
         })
 
         return
@@ -930,8 +930,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     currentView,
     freshDraftReady,
     gatewayState,
-    locationPathname: location.pathname,
-    locationSearch: location.search,
+    ...useRouteResumeLocation(),
     resumeSession,
     resumeFailedSessionId,
     resumeExhaustedSessionId,

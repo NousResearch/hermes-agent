@@ -8,6 +8,11 @@ export const deNotices = {
     message: reason =>
       `Software-Rendering aktiv — Remote-Display erkannt (${reason}). GPU-Beschleunigung ist deaktiviert, um Flackern zu verhindern.`
   },
+  previewDraft: {
+    discardTitle: 'Nicht gespeicherte Änderungen verwerfen?',
+    discardBody: label => `${label} enthält Änderungen, die noch nicht gespeichert sind. Beim Schließen des Tabs gehen sie verloren.`,
+    discardConfirm: 'Änderungen verwerfen'
+  },
   butterbar: {
     goTo: (index, total) => `Hinweis ${index} von ${total} anzeigen`,
     legal: {
@@ -60,5 +65,5 @@ export const deNotices = {
   }
 } satisfies Pick<
   TranslationOverrides,
-  'remoteDisplayBanner' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'billingBlock' | 'freePlanLimit'
+  'remoteDisplayBanner' | 'previewDraft' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'billingBlock' | 'freePlanLimit'
 >

@@ -150,7 +150,8 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
     if (desc !== (bot.description || '').trim()) {
       try {
         await requestForBot(bot, 'cli.exec', {
-          argv: ['profile', 'describe', bot.name, '--text', desc]
+          // Older gateways read an empty --text as "show it"; they trim a blank one to a cleared description.
+          argv: ['profile', 'describe', bot.name, '--text', desc || ' ']
         })
         queryClient.invalidateQueries({
           queryKey: ROSTER_KEY

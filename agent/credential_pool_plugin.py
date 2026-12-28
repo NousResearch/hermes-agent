@@ -137,6 +137,53 @@ def runtime_row(pool: CredentialPool, api_key: Any) -> Optional[PooledCredential
     return next((entry for entry in available if entry.runtime_api_key == api_key), None)
 
 
+def remember_pool_entry(client: Any, provider: str, api_key: Any) -> Any:
+    """Keep on *client* which pool row it was built with, when it does not carry that row's login itself.
+
+    An agent-CLI plugin shows a placeholder as ``client.api_key``, so a refused auxiliary call could not be traced to
+    the login it ran on. Only ``(provider, row id)`` is kept, never the login. A client that carries its key stays
+    identified by that key: the row may hold a newer one by the time an old request fails.
+    """
+    if client is None or getattr(client, "api_key", None) == api_key:
+        return client
+    from agent.credential_pool import load_pool
+
+    try:
+        row = next((entry for entry in load_pool(provider).entries() if entry.runtime_api_key == api_key), None)
+        if row is not None:
+            client._hermes_pool_entry = (provider, row.id)
+    except Exception as exc:  # health: allow BLE001 -- an unreadable pool or a sealed client: the call still runs
+        logger.debug("Auxiliary client: could not note the %s pool entry: %s", provider, exc)
+    return client
+
+
+def client_pool_entry(client: Any) -> tuple[str, str]:
+    """``(provider, row id)`` that :func:`remember_pool_entry` kept on *client*, else ``("", "")``."""
+    kept = getattr(client, "_hermes_pool_entry", None)
+    return kept if isinstance(kept, tuple) else ("", "")
+
+
+def carry_pool_entry(client: Any, async_client: Any) -> Any:
+    """*async_client*, built from *client* for awaiting callers, keeping the same pool row."""
+    if client_pool_entry(client)[1]:
+        async_client._hermes_pool_entry = client_pool_entry(client)
+    return async_client
+
+
+def client_login(client: Any) -> Any:
+    """The key *client* sends: its own ``api_key``, or the login of the pool row it was built with."""
+    provider, entry_id = client_pool_entry(client)
+    if not entry_id:
+        return getattr(client, "api_key", None)
+    from agent.credential_pool import load_pool
+
+    try:
+        return next((entry.runtime_api_key for entry in load_pool(provider).entries() if entry.id == entry_id), None)
+    except Exception as exc:  # health: allow BLE001 -- runs while a refusal is handled, which must stay the error raised
+        logger.debug("Auxiliary client: could not read the %s pool: %s", provider, exc)
+        return None
+
+
 def _expiry_skew_ms(provider: str) -> int:
     try:
         from providers import get_provider_profile

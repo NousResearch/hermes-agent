@@ -30,7 +30,7 @@ When a chat's cache is about to expire the controller makes ONE decision, in thi
 3. EXPIRE + OFFLOAD: otherwise the entry dies, and ``claim_edge`` answers ``"offload"``: the owner
    offloads old tool output right then (the same cold offload as a return after expiry), so the chat is
    already small when the person comes back. A release past the window offloads before it releases.
-4. COLD RETURN lives in ``agent.compaction.turn_proactive_prune``: the next request after a proven or declared
+4. COLD RETURN lives in ``agent.compaction.stubs``: the next request after a proven or declared
    expiry, or on a new route, offloads old tool results first.
 
 An unknown or assumed clock means nothing acts. A keep-alive is sent only when its read costs less

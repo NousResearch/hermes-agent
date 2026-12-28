@@ -689,6 +689,27 @@ def _write_good_backup(base_dir, stamp, body="model: a\n"):
     return path
 
 
+@pytest.mark.parametrize(("name", "tolerated"), [("config.yaml.good.20260101-000000", True), ("notes.txt", False)])
+def test_only_a_rotated_backup_may_vanish_before_its_digest(tmp_path, monkeypatch, name, tolerated):
+    """The gateway's rotation drops the oldest backup between the walk's stat and its read."""
+    home = _home(tmp_path)
+    gone = home / "profiles" / "work" / "backups" / "config" / name
+    _write(str(gone), "model: a\n")
+    real = vus._sha256_file
+
+    def racing(path):
+        if Path(path) == gone:
+            gone.unlink()
+        return real(path)
+
+    monkeypatch.setattr(vus, "_sha256_file", racing)
+    if tolerated:
+        assert f"profiles/work/backups/config/{name}" not in _snapshot(home)["entries"]
+    else:
+        with pytest.raises(vus.ScanError):
+            _snapshot(home)
+
+
 @pytest.mark.parametrize("name", ["work", "profiles"])
 @pytest.mark.parametrize("external", [False, True], ids=["home-profiles", "profiles-dir"])
 def test_real_config_backup_rotation_is_tolerated_and_named(tmp_path, monkeypatch, external, name):

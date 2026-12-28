@@ -215,6 +215,15 @@ class ConnectionOperation:
         self._changed(None, self._settled_snapshot)
         return True
 
+    def fail(self, detail: str) -> None:
+        """Settle now because Hermes itself failed, with ``detail`` as every unresolved target's reason."""
+        with self._lock:
+            if self.settled_at is None:
+                for target in self.targets:
+                    if not target.resolved:
+                        target.detail = detail
+        self.settle(SettleReason.interrupt)
+
     def settle_if_all_resolved(self) -> bool:
         return self.all_resolved and self.settle(SettleReason.all_resolved)
 

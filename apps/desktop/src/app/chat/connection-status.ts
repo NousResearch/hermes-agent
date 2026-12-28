@@ -1,16 +1,22 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useMemo } from 'react'
 
+import { $historySignIn, type HistorySignIn } from '@/app/session/hooks/use-session-actions/transcript-reauth'
 import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
 import { useI18n } from '@/i18n'
 import { $backendTransitions, transitionProfileKey } from '@/store/backend-transition'
+import { $hermesStarting } from '@/store/boot'
+import { signedOutTitle } from '@/store/connection-names'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { ensureGatewayForAgent } from '@/store/gateway'
 import { reconnectGateway } from '@/store/gateway-reconnect'
+import { $signedOutMachines } from '@/store/machine-sign-in'
 import { useMachineState } from '@/store/machine-status'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $resumeExhaustedSessionId } from '@/store/session'
+
+export type ChatSignIn = Omit<HistorySignIn, 'storedSessionId'>
 
 export interface ChatConnectionStatus {
   /** The machine is offline/unreachable (not merely reconnecting or restarting). */
@@ -30,12 +36,64 @@ export interface ChatConnectionStatus {
   blocksFullPane: boolean
   /** A resume the bounded retry gave up on; a painted chat reports it inline. */
   resumeExhausted: boolean
+  /** The chat's machine refused this app's sign-in: the one action that ends it. */
+  historySignIn?: ChatSignIn
   /** Reconnect this chat's machine and re-arm its parked resume, one click. */
   retry: () => void
 }
 
 function isResumeExhausted(isPrimary: boolean, resumeId: null | string, exhaustedSessionId: null | string): boolean {
   return isPrimary && Boolean(resumeId) && exhaustedSessionId === resumeId
+}
+
+interface ChatResumeStateInput {
+  activeConnectionId: string | null
+  connectionId: string | null
+  exhaustedSessionId: string | null
+  hasPaintedTranscript: boolean
+  isPrimary: boolean
+  pendingHistorySignIn: HistorySignIn | null
+  resumeError?: string
+  resumeId: string | null
+}
+
+/** A terminal history refusal belongs to this selected chat, independently of
+ *  the ordinary resume retry budget and its remembered-navigation policy. */
+function chatResumeState({
+  activeConnectionId,
+  connectionId,
+  exhaustedSessionId,
+  hasPaintedTranscript,
+  isPrimary,
+  pendingHistorySignIn,
+  resumeError,
+  resumeId
+}: ChatResumeStateInput) {
+  const historySignIn =
+    isPrimary &&
+    pendingHistorySignIn?.storedSessionId === resumeId &&
+    (!pendingHistorySignIn.connectionId || pendingHistorySignIn.connectionId === (connectionId ?? activeConnectionId))
+      ? pendingHistorySignIn
+      : undefined
+  const resumeExhausted = isResumeExhausted(isPrimary, resumeId, exhaustedSessionId)
+
+  return {
+    blocksFullPane: Boolean(resumeExhausted || historySignIn) && !hasPaintedTranscript,
+    historySignIn,
+    resumeExhausted,
+    resumeFailed: Boolean(resumeError || resumeExhausted || historySignIn)
+  }
+}
+
+/** The sign-in for a chat whose machine is down because it refused this app, not because it is unreachable. */
+function machineSignIn(
+  signedOut: Readonly<Record<string, () => void>>,
+  connectionId: null | string,
+  connectionLost: boolean
+): ChatSignIn | undefined {
+  const signIn = connectionLost && connectionId ? signedOut[connectionId] : undefined
+
+  return signIn && connectionId ? { connectionId, pending: false, signIn } : undefined
 }
 
 function isRestarting(transition: string | undefined): boolean {
@@ -50,7 +108,11 @@ function machineUnusable(state: string, restarting: boolean, resumeFailed: boole
   return !restarting && (state === 'closed' || state === 'error' || state === 'connecting' || resumeFailed)
 }
 
-function isWindowMachine(connectionId: null | string, activeConnectionId: null | string, primary: null | string): boolean {
+function isWindowMachine(
+  connectionId: null | string,
+  activeConnectionId: null | string,
+  primary: null | string
+): boolean {
   return !connectionId || connectionId === 'local' || connectionId === (activeConnectionId ?? primary)
 }
 
@@ -58,6 +120,7 @@ function connectionNotice({
   connectionLost,
   connectionName,
   hasPaintedTranscript,
+  historySignIn,
   restarting,
   resumeError,
   resumeExhausted,
@@ -66,11 +129,16 @@ function connectionNotice({
   connectionName: null | string
   connectionLost: boolean
   hasPaintedTranscript: boolean
+  historySignIn: ChatSignIn | undefined
   restarting: boolean
   resumeError: string | undefined
   resumeExhausted: boolean
   t: ReturnType<typeof useI18n>['t']
 }): null | string {
+  if (historySignIn) {
+    return signedOutTitle(historySignIn.connectionId)
+  }
+
   if (restarting) {
     return null
   }
@@ -170,27 +238,46 @@ export function useChatConnectionStatus({
   const activeConnectionId = useStore($activeConnectionId)
   const activeProfile = useStore($activeGatewayProfile)
   const transition = useStore($backendTransitions)[transitionProfileKey(resolvedProfile || activeProfile)]?.kind
+  const starting = useStore($hermesStarting)
   const restarting = isRestarting(transition)
   const exhaustedSessionId = useStore($resumeExhaustedSessionId)
+  const pendingHistorySignIn = useStore($historySignIn)
+  const signedOutMachines = useStore($signedOutMachines)
   const effectiveProfile = String(resolvedProfile || activeProfile).trim() || 'default'
   // The bounded auto-retry in use-route-resume gave up on this routed session
   // (gateway RPC + REST fallback failed through every attempt). Gated on the
   // route matching so a stale latch from another session can't blank this one.
-  const resumeExhausted = isResumeExhausted(isPrimary, resumeId, exhaustedSessionId)
-  const resumeFailed = Boolean(resumeError || resumeExhausted)
+  const { blocksFullPane, historySignIn, resumeExhausted, resumeFailed } = chatResumeState({
+    activeConnectionId,
+    connectionId: resolvedConnectionId,
+    exhaustedSessionId,
+    hasPaintedTranscript,
+    isPrimary,
+    pendingHistorySignIn,
+    resumeError,
+    resumeId
+  })
   // An open socket does not mean a displayed transcript has a live send target.
   const pending = resumePending || (hasPaintedTranscript && state === 'connecting')
-  const blocksFullPane = resumeExhausted && !hasPaintedTranscript
   const connectionName =
     connections?.connections.find(row => row.id === (resolvedConnectionId ?? connections.primary))?.label.trim() || null
   const connectionLost = machineLost(state, restarting)
+  const signIn = historySignIn ?? machineSignIn(signedOutMachines, resolvedConnectionId, connectionLost)
   // Connecting (and a dead resume) cannot take a send either; the composer
   // still keeps its draft editable. A restart queues instead.
   const connectionUnusable = machineUnusable(state, restarting, resumeFailed || pending)
   const failure = connectionNotice({
-    connectionLost, connectionName, hasPaintedTranscript, restarting, resumeError, resumeExhausted, t
+    connectionLost,
+    connectionName,
+    hasPaintedTranscript,
+    historySignIn: signIn,
+    restarting,
+    resumeError,
+    resumeExhausted,
+    t
   })
-  const waiting = !restarting && pending && !resumeFailed && !connectionLost
+  // A launch still starting Hermes is waiting for all of it, which the composer says.
+  const waiting = pending && ![starting, restarting, resumeFailed, connectionLost].includes(true)
   // Pending on a reachable machine is progress, not an error: say what is
   // happening in calm words. Failures keep their own specific copy.
   const notice = waiting ? t.desktop.chatReconnecting : failure
@@ -220,11 +307,23 @@ export function useChatConnectionStatus({
       connectionLost,
       connectionName,
       connectionUnusable,
+      historySignIn: signIn,
       notice,
       reconnecting,
       resumeExhausted,
       retry
     }),
-    [banner, blocksFullPane, connectionLost, connectionName, connectionUnusable, notice, reconnecting, resumeExhausted, retry]
+    [
+      banner,
+      blocksFullPane,
+      connectionLost,
+      connectionName,
+      connectionUnusable,
+      signIn,
+      notice,
+      reconnecting,
+      resumeExhausted,
+      retry
+    ]
   )
 }

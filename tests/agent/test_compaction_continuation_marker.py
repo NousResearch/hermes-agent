@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.context_compressor import COMPRESSION_CONTINUATION_USER_CONTENT
-from agent.conversation_compression import _ensure_compressed_has_user_turn, _fold_todo_snapshot
+from agent.compaction.conversation_compression import _ensure_compressed_has_user_turn, _fold_todo_snapshot
 from persistence.conversation.messages import NewMessage
 from session_rules.turns import (
     SUMMARY_PREFIX, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT, _SUMMARY_END_MARKER,

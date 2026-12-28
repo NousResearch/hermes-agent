@@ -18,20 +18,21 @@ def resolve_press(cap: CaptureResult, label: str, role: str | None) -> tuple[int
     return hits[0].index, 1
 
 
-def inventory(backend: ComputerUseBackend) -> list[dict]:
-    """Keep the driver's front-to-back order and exact binding IDs."""
+def inventory(backend: ComputerUseBackend, keep: dict | None = None, listed: list[dict] | None = None) -> list[dict]:
+    """Keep the driver's front-to-back order and exact binding IDs. The cap never drops ``keep``, the bound window.
+    ``listed`` reuses rows the caller already read."""
     windows = []
-    for row in backend.list_windows():
+    for row in backend.list_windows() if listed is None else listed:
         pid, wid = _positive_int(row.get("pid")), _positive_int(row.get("window_id"))
         if pid is None or wid is None:
+            continue
+        if len(windows) >= _MAX_WINDOWS and (not keep or (pid, wid) != (keep["pid"], keep["window_id"])):
             continue
         windows.append({
             "pid": pid, "window_id": wid,
             "app": (row.get("app_name") or row.get("app") or "")[:80],
             "title": (row.get("title") or "")[:160],
         })
-        if len(windows) == _MAX_WINDOWS:
-            break
     return windows
 
 
@@ -71,7 +72,7 @@ def format_response(response: str | dict, *, windows: list[dict], target: dict |
         elements = []  # Never verify a previous frame after a failed capture.
     observation = {"windows": windows, "target": target,
                    "ax_note": f"{len(elements)} AX rows; partial, may include hidden controls"}
-    if len(windows) == _MAX_WINDOWS:
+    if len(windows) >= _MAX_WINDOWS:
         observation["windows_note"] = f"Showing first {_MAX_WINDOWS} windows"
     if verify_pattern is not None:
         observation["verification"] = _verify(elements, verify_pattern)

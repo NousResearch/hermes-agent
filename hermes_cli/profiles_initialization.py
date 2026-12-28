@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 import hermes_yaml
+import home_retirement
 
 
 def clone_staging_dir(profile_dir: Path) -> Path:
@@ -30,6 +31,27 @@ def is_profile_staging(parts: tuple[str, ...]) -> bool:
     return len(parts) >= 2 and parts[0] == "profiles" and parts[1].startswith(".") and ".staging-" in parts[1]
 
 
+def replace_deleted_shell(canon: str, profile_dir: Path) -> None:
+    """Clear the way for a create or import of *canon*: drop what a deleted profile left at *profile_dir*."""
+    from hermes_cli.profiles import wait_profile_unowned
+    from hermes_constants import named_profile_delete_incomplete, named_profile_has_identity, named_profile_is_deleted
+    if (profile_dir.exists() and not named_profile_has_identity(profile_dir)
+            and not named_profile_delete_incomplete(profile_dir)):
+        if named_profile_is_deleted(profile_dir):
+            # Empty shell left by a post-delete mkdir: invisible to ``profile list``, safe to replace
+            # unless a gateway still tearing the deleted profile down holds its gateway.lock in it.
+            if not wait_profile_unowned(profile_dir, timeout=0):
+                raise FileExistsError(f"Cannot create profile '{canon}': a running gateway still owns {profile_dir}")
+            shutil.rmtree(profile_dir)
+        else:
+            # A live marker-less dir is invisible to ``profile list`` but may still hold user
+            # files (skills/, memories/, cron/jobs.json): fail closed and name it, never rmtree.
+            raise FileExistsError(
+                f"Cannot create profile '{canon}': {profile_dir} exists but carries no profile identity "
+                "file, so it is not listed as a profile. Move or remove that directory first."
+            )
+
+
 def publish_staging(staging: Path, profile_dir: Path, exists_error: Callable[[], Exception]) -> None:
     """Rename ``staging`` onto ``profile_dir`` (create, import and rename publish a name this way). A
     create, import or rename that also passed the exists check and published first leaves a non-empty
@@ -45,6 +67,9 @@ def publish_staging(staging: Path, profile_dir: Path, exists_error: Callable[[],
         if not lost:
             raise
         raise exists_error() from exc
+    # Nobody reads the settings parsed under the staging name again.
+    home_retirement.retire(staging)
+    home_retirement.renew(staging)
 
 
 def discard_unpublished_vault_key(ref: Optional[dict]) -> None:
@@ -197,6 +222,21 @@ def _reset_archive_config(config: Path) -> None:
     os.replace(config, local)
     reset_shared_consent(Path(local))
     os.replace(local, config)
+
+
+def drop_archived_sign_ins(staged: Path) -> None:
+    """Remove the OAuth grants an extracted archive of an older release holds: ``auth.json`` and its copies,
+    the single-file provider sign-ins and ``mcp-tokens/``. A refresh token is single use, so a second copy
+    signs out whichever home refreshes last. ``.env`` stays: those are the profile's own API keys."""
+    from hermes_cli.auth_oauth_grants import SINGLE_USE_OAUTH_SINGLETON_FILES
+    stores = {"auth.json", "mcp-tokens", *SINGLE_USE_OAUTH_SINGLETON_FILES}
+    for child in staged.iterdir():
+        name = child.name.casefold()
+        if name in stores or name.startswith("auth.json."):
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
 
 
 def prepare_imported_tree(staged: Path) -> None:

@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from agent.runtime_cwd import process_cwd
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
@@ -33,6 +34,8 @@ from hermes_cli.kanban_ops import (
     _cmd_daemon, _kanban_config, _cmd_dispatch, _cmd_gc, _cmd_repair, _cmd_tail, _cmd_watch,
 )
 from hermes_cli.kanban_parser import build_parser
+from hermes_cli.kanban_triage.hold import HELD_REASON, is_loop_parked
+from utils import is_truthy_value
 
 
 # --- Flag parsing helpers ---
@@ -921,11 +924,14 @@ def _cmd_complete(args: argparse.Namespace) -> int:
             try:
                 done = kb.complete_task(conn, tid, result=args.result, summary=summary, metadata=metadata,
                                         expected_run_id=_worker_run_id_for(tid),
-                                        force=bool(getattr(args, "force", False)))
+                                        force=bool(getattr(args, "force", False)), caller_cwd=process_cwd())
             except kb.LiveClaimError:
                 fail_msg[tid] = (f"cannot complete {tid}: a live worker is running it. Wait for the "
                                  f"worker, `hermes kanban reclaim {tid}` to release it, or re-run with "
                                  f"--force to close its run and complete anyway.")
+                return False
+            except kb.ArtifactPreservationError as artifact_err:
+                fail_msg[tid] = f"cannot complete {tid}: {artifact_err}. Nothing changed; fix the path and retry."
                 return False
             except kb.EmptyCompletionError as empty_err:
                 fail_msg[tid] = (f"cannot complete {tid}: {empty_err}. Pass --result/--summary "
@@ -1025,6 +1031,15 @@ def _cmd_schedule(args: argparse.Namespace) -> int:
         return _bulk_apply(ids, op, lambda tid: f"Scheduled {tid}{suffix}", lambda tid: f"cannot schedule {tid}")
 
 
+def _acts_for_a_person() -> bool:
+    """False in a scheduled job, its script, anything they start, or a board worker: nobody is there to
+    decide about a held card."""
+    from agent.session_client_env import CRON_SCRIPT_ENV, session_env
+    from gateway.session_context import get_session_env
+    return not (os.environ.get("HERMES_KANBAN_TASK") or session_env(CRON_SCRIPT_ENV)
+                or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")))
+
+
 def _cmd_unblock(args: argparse.Namespace) -> int:
     if os.environ.get("HERMES_KANBAN_TASK"):
         return _err("kanban unblock is orchestrator-only; workers must hand off their assigned task")
@@ -1034,10 +1049,13 @@ def _cmd_unblock(args: argparse.Namespace) -> int:
     reason = _stripped_or_none(getattr(args, "reason", None))
     author = _profile_author() if reason else None
     suffix = f": {reason}" if reason else ""
+    allow_loop_parked = len(ids) == 1 and _acts_for_a_person()
     with kbc.connect_closing() as conn:
-        op = _commented(conn, reason, author, "UNBLOCK", lambda tid: kb.unblock_task(conn, tid))
+        op = _commented(conn, reason, author, "UNBLOCK",
+                        lambda tid: kb.unblock_task(conn, tid, allow_loop_parked=allow_loop_parked))
         return _bulk_apply(ids, op, lambda tid: f"Unblocked {tid}{suffix}",
-                           lambda tid: f"cannot unblock {tid} (not blocked/scheduled?)")
+                           lambda tid: f"cannot unblock {tid} ({HELD_REASON})" if is_loop_parked(conn, tid)
+                           else f"cannot unblock {tid} (not blocked/scheduled?)")
 
 
 def _cmd_request_review(args: argparse.Namespace) -> int:
@@ -1053,9 +1071,13 @@ def _cmd_request_review(args: argparse.Namespace) -> int:
             "Provide acceptance evidence matching the task.")
         if gate_err:
             return _err(gate_err)
-        ok, reason = kb.request_review(
-            conn, tid, summary=summary, metadata=metadata, reviewer=getattr(args, "reviewer", None),
-            expected_run_id=_worker_run_id_for(tid), force=bool(getattr(args, "force", False)), with_reason=True)
+        try:
+            ok, reason = kb.request_review(
+                conn, tid, summary=summary, metadata=metadata, reviewer=getattr(args, "reviewer", None),
+                expected_run_id=_worker_run_id_for(tid), force=bool(getattr(args, "force", False)), with_reason=True,
+                caller_cwd=process_cwd())
+        except kb.ArtifactPreservationError as artifact_err:
+            ok, reason = False, f"{artifact_err}. Nothing changed; fix the path and retry."
         if not ok:
             return _err(f"cannot request review for {tid}: {reason or 'not running/ready?'}")
         persisted_run = kb.latest_run(conn, tid)
@@ -1281,7 +1303,7 @@ def _cmd_context(args: argparse.Namespace) -> int:
 def _run_triage_sweep(args: argparse.Namespace, verb: str, mod, run_one, json_key: str,
                       json_fields: tuple[str, ...], human_ok) -> int:
     """Shared driver for ``specify`` / ``decompose``: validate ids (one task id XOR ``--all``), run
-    ``run_one(tid, author=...)`` per id, print JSON or human lines, exit code."""
+    ``run_one`` per id, print JSON or human lines, exit code. ``--all`` never takes a held card."""
     all_flag = bool(getattr(args, "all_triage", False))
     author = getattr(args, "author", None) or _profile_author()
     want_json = bool(getattr(args, "json", False))
@@ -1302,8 +1324,9 @@ def _run_triage_sweep(args: argparse.Namespace, verb: str, mod, run_one, json_ke
         return _err(f"kanban: {verb} requires a task id or --all", 2)
 
     ok_count = 0
+    allow_loop_parked = not all_flag and _acts_for_a_person()
     for tid in ids:
-        outcome = run_one(tid, author=author)
+        outcome = run_one(tid, author=author, allow_loop_parked=allow_loop_parked)
         if outcome.ok:
             ok_count += 1
         if want_json:

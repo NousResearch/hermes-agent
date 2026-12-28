@@ -54,6 +54,7 @@ class MCPRuntimeStore:
     lock: threading.Lock = field(default_factory=threading.Lock)
     loop: Optional[asyncio.AbstractEventLoop] = None
     thread: Optional[threading.Thread] = None
+    loop_borrowers: int = 0  # one-off connections (tests, single reads) running on the loop unregistered
 
 
 _RUNTIME_STORE = MCPRuntimeStore()

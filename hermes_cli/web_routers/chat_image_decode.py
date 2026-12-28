@@ -1,9 +1,10 @@
-"""Decode browser data-URL uploads; chat images come out as a type ``prompt.submit`` admits."""
+"""Validate chat uploads (data URL or streamed file); images come out as a type ``prompt.submit`` admits."""
 
 import base64
 import binascii
 import logging
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -102,20 +103,26 @@ def _bmp_to_png(data: bytes) -> bytes:
     return png
 
 
-def _decode_chat_image_upload(payload: ChatImageUpload) -> tuple[bytes, str, str]:
-    data, mime_type = _decode_data_url(payload.data_url)
+def _over_cap(what: str, cap: int) -> str:
+    return f"{what} is too large; cap is {cap // (1024 * 1024)} MB"
+
+
+def _check_chat_image(
+    head: bytes, size: int, mime_type: str, read_all: Callable[[], bytes],
+) -> tuple[bytes | None, str, str]:
+    """``(png, mime, ext)`` for an image upload whose first bytes are *head*; *png* replaces the
+    uploaded bytes when they were HEIC/AVIF or BMP, else None."""
     if not mime_type.lower().startswith("image/"):
         raise HTTPException(status_code=400, detail="Upload payload must be an image")
-    if len(data) > _CHAT_IMAGE_UPLOAD_MAX_BYTES:
-        mb = _CHAT_IMAGE_UPLOAD_MAX_BYTES // (1024 * 1024)
-        raise HTTPException(status_code=413, detail=f"Image is too large; cap is {mb} MB")
-    ext = _chat_image_extension(data)
+    if size > _CHAT_IMAGE_UPLOAD_MAX_BYTES:
+        raise HTTPException(status_code=413, detail=_over_cap("Image", _CHAT_IMAGE_UPLOAD_MAX_BYTES))
+    ext = _chat_image_extension(head)
     if ext not in _CHAT_IMAGE_ALLOWED_EXTENSIONS:
         from tools.vision_tools_image_prep import _detect_image_mime_type_from_bytes
 
-        heif_mime = _detect_image_mime_type_from_bytes(data[:64])
+        heif_mime = _detect_image_mime_type_from_bytes(head[:64])
         if heif_mime in {"image/heic", "image/avif"}:
-            png = _transcode_heif_to_png(data)
+            png = _transcode_heif_to_png(read_all())
             if png is None:
                 raise HTTPException(
                     status_code=400, detail=f"Could not convert {heif_mime} image; save it as PNG or JPEG first",
@@ -123,5 +130,11 @@ def _decode_chat_image_upload(payload: ChatImageUpload) -> tuple[bytes, str, str
             return png, "image/png", ".png"
         raise HTTPException(status_code=400, detail="Unsupported image type")
     if ext == ".bmp":  # prompt.submit admits only the types every provider accepts
-        return _bmp_to_png(data), "image/png", ".png"
-    return data, mime_type, ext
+        return _bmp_to_png(read_all()), "image/png", ".png"
+    return None, mime_type, ext
+
+
+def _decode_chat_image_upload(payload: ChatImageUpload) -> tuple[bytes, str, str]:
+    data, mime_type = _decode_data_url(payload.data_url)
+    png, mime_type, ext = _check_chat_image(data[:64], len(data), mime_type, lambda: data)
+    return data if png is None else png, mime_type, ext

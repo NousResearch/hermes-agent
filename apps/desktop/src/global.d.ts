@@ -5,6 +5,7 @@ import type { TranslucencyState } from '@hermes/shared/translucency'
 import type { ChallengeOutcome } from '../electron/challenge-window'
 import type { CloudMachinesBridge } from '../electron/cloud-machines-types'
 import type { ScreenshotApi } from '../electron/command-screenshot-types'
+import type { RemoteLaunchTarget } from '../electron/feature-flags'
 import type { GatewayServiceBridge } from '../electron/gateway-service-types'
 import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
@@ -278,6 +279,8 @@ declare global {
       // together (local + any number of remote/cloud/ssh instances).
       connections?: {
         list: () => Promise<DesktopConnectionsRegistry>
+        /** SSH machines Desktop would refuse to update right now, by connection id. */
+        updateBlockers?: () => Promise<Record<string, DesktopMachineUpdateBlocker>>
         save: (
           payload: DesktopRegistryConnectionInput
         ) => Promise<{ ok: boolean; connection: DesktopRegistryConnection; registry: DesktopConnectionsRegistry }>
@@ -355,11 +358,12 @@ declare global {
         // backend under the new HERMES_HOME (reloads the window). Pass null to
         // clear the preference.
         set: (name: string | null) => Promise<DesktopActiveProfile>
-        // Browser host only: stream a profile archive from the gateway and trigger a browser download.
+        // Save a profile archive from the gateway that owns it on this computer: Electron asks where
+        // (null when canceled) and streams it there, the browser host triggers a browser download.
         downloadArchive?: (
           name: string,
-          options?: { connectionId?: null | string; extraFiles?: Record<string, string> }
-        ) => Promise<{ filename: string }>
+          options?: { connectionId?: null | string; extraFiles?: Record<string, string>; title?: string }
+        ) => Promise<null | { filename: string; path?: string }>
       }
       api: <T>(request: HermesApiRequest) => Promise<T>
       notify: (payload: HermesNotification) => Promise<boolean>
@@ -384,6 +388,10 @@ declare global {
       readFileDataUrl: (filePath: string, mode?: 'automatic') => Promise<string | HermesReadFileErrorResult>
       /** Remote non-image attach: higher dedicated cap than preview/Settings default. */
       readFileDataUrlForAttach?: (filePath: string) => Promise<string | HermesReadFileErrorResult>
+      /** Upload an image or clip on this machine to the gateway's chat staging route. Main reads and
+       *  streams the file, so its bytes never cross IPC. Absent, or refused as "No handler registered",
+       *  on an older shell. */
+      uploadLocalFile?: <T>(request: HermesLocalFileUploadRequest) => Promise<T>
       /** Settings → Chat: max size for local files loaded as data URLs (attach/preview). */
       dataUrlReadMax?: {
         get: () => Promise<{ defaultMaxMb: number; maxBytes: number; maxMb: number }>
@@ -505,6 +513,10 @@ declare global {
       assumeFreshInstall?: boolean
       /** Main-process fact: this app launch's id, the same in every window until the app quits. */
       launchId?: string
+      /** Main-process fact: the profile this machine serves the window's first connection as. Null when
+       *  that connection is to another machine. */
+      localProfile?: null | string
+      remoteLaunch?: null | RemoteLaunchTarget
       /** Sanitized local `display.skin`, available before any gateway connects. */
       localSkin?: { profile: string; skin: HermesSkin } | null
       /** This machine's shared UI preferences store (#145213): preload IPC natively,
@@ -1324,6 +1336,8 @@ export interface HermesActiveWork {
   titles: string[]
   /** Speech output still consumes the frame-published transcript while streaming. */
   voiceActive?: boolean
+  /** File names with unsaved Files-pane edits; the main process asks before discarding them. */
+  unsavedFiles?: string[]
 }
 
 export interface HermesWindowState {
@@ -1483,6 +1497,10 @@ export interface DesktopRegistryConnection {
   remoteHermesPath?: string
   remoteProfile?: string
   agentExec?: boolean
+  description?: string
+  /** An SSH machine saved for agent tools that has no Hermes: never an agent machine. Derived by the
+   *  registry's owner from its last probe; never sent back in a save. */
+  agentToolsOnly?: boolean
   tokenSet: boolean
   tokenPreview: null | string
   // Names of the stored extra gateway headers (Cloudflare Access etc.);
@@ -1542,6 +1560,7 @@ export interface DesktopRegistryConnectionInput {
   remoteHermesPath?: string
   remoteProfile?: string
   agentExec?: boolean
+  description?: string
 }
 
 // One agent in the union roster: a profile on a registered source, with the
@@ -1592,6 +1611,13 @@ export interface DesktopConnectionUpdateResult {
   reason?: string
   detail?: string
   error?: string
+}
+
+/** Why Desktop will not update a machine itself (an SSH host gateway it attached to, or a macOS
+ *  drain it cannot prove), reported before any update click. */
+export interface DesktopMachineUpdateBlocker {
+  reason: string
+  message: string
 }
 
 export type DesktopManagedConnectionUpdateOutcome =
@@ -1658,6 +1684,8 @@ export interface DesktopConnectionProbeResult {
   baseUrl: string
   reachable: boolean
   authMode: 'oauth' | 'token' | 'unknown'
+  /** The gateway takes a session token, even when `authMode` is `oauth`. */
+  acceptsSessionToken: boolean
   providers: DesktopAuthProvider[]
   version: string | null
   error: string | null
@@ -1689,6 +1717,8 @@ export interface DesktopOauthLoginOptions {
   kind?: DesktopConnectionKind
   /** Draft auth mode ('oauth' | 'token') the save will persist. */
   authMode?: 'oauth' | 'token'
+  /** The gateway refused the saved session: only a new one counts as signed in, and it stays until then. */
+  renew?: boolean
 }
 
 export interface DesktopOauthLoginResult {
@@ -1904,6 +1934,12 @@ export interface HermesApiRequest {
   priority?: 'foreground'
 }
 
+export interface HermesLocalFileUploadRequest extends Pick<HermesApiRequest, 'connectionId' | 'passive' | 'profile'> {
+  filePath: string
+  filename: string
+  path: '/api/chat/image-upload' | '/api/chat/media-upload'
+}
+
 export interface HermesPreviewTarget {
   binary?: boolean
   byteSize?: number
@@ -2053,6 +2089,10 @@ export interface HermesReviewList {
   // The resolved base ref the scope diffed against (branch merge-base / turn
   // baseline), or null for the uncommitted scope.
   base: null | string
+  // Uncommitted changes in the repo when `files` is capped; absent when every change is listed.
+  total?: number
+  // How many of those changes are wholly new folders, each reported as one row ending in `/`.
+  newFolders?: number
 }
 
 // The branch's PR (if any) as reported by `gh pr view`.

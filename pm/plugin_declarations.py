@@ -43,6 +43,14 @@ def _parsed(cache: dict, text: str, parse):
     return copy.deepcopy(cache[text])
 
 
+def parsed_manifest(text: str) -> object:
+    """``safe_load`` of a plugin manifest's *text*, the caller's own copy. Plugin discovery runs once per
+    profile over the same bundled manifests, so each distinct text is parsed once per process."""
+    import hermes_yaml as yaml
+
+    return _parsed(_PARSED_MANIFESTS, text, yaml.safe_load)
+
+
 def _load_toml(path: Path) -> dict:
     """``tomllib.loads`` of *path* (BOM tolerated); raises ``OSError`` / ``tomllib.TOMLDecodeError`` as reading
     and parsing it would."""
@@ -53,7 +61,7 @@ def read_native_manifest(path: Path) -> dict:
     import hermes_yaml as yaml
 
     try:
-        data = _parsed(_PARSED_MANIFESTS, path.read_text(encoding="utf-8-sig"), yaml.safe_load)
+        data = parsed_manifest(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         raise ValueError(f"Could not read plugin manifest {path}: {exc}") from exc
     if data is None:

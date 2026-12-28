@@ -8,6 +8,7 @@ import contextvars
 import inspect
 import json
 import logging
+import threading
 from collections.abc import Callable, Iterator
 from functools import partial
 from types import SimpleNamespace
@@ -25,6 +26,9 @@ _LogicalCall = tuple[relay_runtime.RelayTurnContext, Any, str]
 # Bound for awaiting a Relay stream's aclose() on the private loop: a wedged
 # close must not hang the worker thread or hold the runtime lease forever.
 _ACLOSE_TIMEOUT = 10.0
+
+# Bound for a chunk reader to unwind once its socket was shut down (normally milliseconds).
+_READER_UNWIND_TIMEOUT = 2.0
 
 
 # api_mode -> (Relay operation name, codec class name on ``relay.codecs``)
@@ -304,12 +308,69 @@ def _aclose_on_loop(loop: asyncio.AbstractEventLoop, stream: Any) -> bool:
     return True
 
 
-def _next_provider_chunk(callback: Callable[..., Any], raw_iterator: Any) -> tuple[Any, bool]:
-    """Read one synchronous provider chunk without leaking StopIteration through a Future."""
-    try:
-        return callback(next, raw_iterator), False
-    except StopIteration:
-        return None, True
+class _ProviderReader:
+    """The blocking reads of one provider stream, and the only way to close that stream.
+
+    Closing under a blocked read frees the FD number its TLS read still polls; once another socket takes it
+    the read spins forever (#174256). So ``close`` shuts the socket down, waits for the read, then closes."""
+
+    def __init__(self, raw_stream: Any, close: Callable[[], Any] | None) -> None:
+        from agent.auxiliary_stream_watchdog import _stream_socket
+        self._close = close
+        self._lock = threading.Lock()  # never held across a read, the wait or the close itself
+        self._closing = self._released = False
+        self._idle = threading.Event()
+        self._idle.set()
+        # Pinned now, not looked up at close: by then the pool may have lent the connection to another request.
+        self._sock = _stream_socket(raw_stream)
+        self._fence_release(getattr(getattr(raw_stream, "response", None), "stream", None))
+
+    def _fence_release(self, body: Any) -> None:
+        """Note the moment the response hands its connection back; the socket is not ours after that."""
+        release = getattr(body, "close", None)
+        if self._sock is None or not callable(release):
+            self._sock = None
+            return
+
+        def fenced_release() -> None:
+            with self._lock:
+                self._released = True
+            release()
+
+        try:
+            body.close = fenced_release
+        except (AttributeError, TypeError):
+            self._sock = None  # cannot see the release: never shut down a socket we may not own
+
+    def read(self, callback: Callable[..., Any], raw_iterator: Any) -> tuple[Any, bool]:
+        """Read one synchronous provider chunk without leaking StopIteration through a Future."""
+        with self._lock:
+            if self._closing:
+                return None, True
+            self._idle.clear()
+        try:
+            return callback(next, raw_iterator), False
+        except StopIteration:
+            return None, True
+        finally:
+            self._idle.set()
+
+    def close(self) -> None:
+        """Close the provider stream once, after its reader left. Without a socket to wake the reader
+        with (a plain generator, a non-httpx SDK) there is nothing to wait for."""
+        from agent.agent_runtime_helpers import _shutdown_socket
+        with self._lock:
+            if self._closing:
+                return
+            self._closing = True
+            wait = self._sock is not None and not self._idle.is_set()
+            if wait and not self._released:
+                _shutdown_socket(self._sock)
+        if wait and not self._idle.wait(_READER_UNWIND_TIMEOUT):
+            logger.warning("Provider stream reader still busy %ss after its socket was shut down; leaving it unclosed",
+                           _READER_UNWIND_TIMEOUT)
+        elif self._close is not None:
+            self._close()
 
 
 class ManagedLlmStream(Iterator[Any]):
@@ -319,6 +380,7 @@ class ManagedLlmStream(Iterator[Any]):
     output_modified = _closed = _provider_completed = _delivered_unmatched = False
     _loop: asyncio.AbstractEventLoop | None = None
     _stream = _raw_stream_resource = None
+    _reader: _ProviderReader | None = None
     _runtime_lease: relay_runtime.RelayOperationLease | None = None
     _close_error = _callback_error = None  # BaseException | None
     _logical: _LogicalCall | None = None
@@ -360,17 +422,30 @@ class ManagedLlmStream(Iterator[Any]):
             self._on_stream_created(raw_stream)
         self._stream = iter(raw_stream)
 
+    def _close_reader(self) -> None:
+        """Close a provider stream that Relay's own close did not reach (a no-op when it did)."""
+        reader, self._reader = self._reader, None
+        if reader is None:
+            return
+        try:
+            reader.close()
+        except Exception:  # the failure or interrupt that got us here is the one to report
+            logger.debug("Provider stream cleanup failed", exc_info=True)
+
     async def _provider_stream(self, attempt: _ManagedAttempt, next_request: Any):
         """Relay's provider callback: run the factory and yield JSON-encoded chunks."""
         run_callback = partial(attempt.run_callback, scope_stack=attempt.callback_stack())
-        raw_stream = None
+        reader = None
         try:
             raw_stream = run_callback(self._stream_factory, attempt.provider_request(next_request))
+            close = getattr(raw_stream, "close", None)
+            reader = _ProviderReader(raw_stream, partial(run_callback, close) if callable(close) else None)
             predicate = self._completed_response_predicate
             if predicate is not None and run_callback(predicate, raw_stream):
                 self.final_response = raw_stream
                 self._provider_completed = True
                 return
+            self._reader = reader
             if self._on_stream_created is not None:
                 run_callback(self._on_stream_created, raw_stream)
             raw_iterator = run_callback(iter, raw_stream)
@@ -378,7 +453,7 @@ class ManagedLlmStream(Iterator[Any]):
                 # Off the loop: Relay pulls the next provider chunk before it hands over the
                 # current one, so a blocking read here withholds each chunk until the provider
                 # sends the next. Text vanishes for every provider pause and a steer aborts it.
-                chunk, exhausted = await asyncio.to_thread(_next_provider_chunk, run_callback, raw_iterator)
+                chunk, exhausted = await asyncio.to_thread(reader.read, run_callback, raw_iterator)
                 if exhausted:
                     break
                 if self._accept_chunk is not None and not run_callback(self._accept_chunk, chunk):
@@ -391,10 +466,9 @@ class ManagedLlmStream(Iterator[Any]):
             self._callback_error = exc
             raise
         finally:
-            close = getattr(raw_stream, "close", None)
-            if callable(close):
+            if reader is not None:
                 try:
-                    run_callback(close)
+                    reader.close()
                 except BaseException as exc:
                     self._close_error = exc
                     raise
@@ -437,6 +511,7 @@ class ManagedLlmStream(Iterator[Any]):
                 return
             try:
                 if self._loop is not None:
+                    self._close_reader()
                     self._finish_logical("cancelled" if _is_cancellation(exc) else "failed", error=exc)
                     self._loop.close()
             finally:
@@ -597,6 +672,7 @@ class ManagedLlmStream(Iterator[Any]):
                     close_loop = _aclose_on_loop(loop, self._stream)
                 except Exception as exc:
                     self._keep_first_close_error(exc)
+                self._close_reader()
             self._finish_logical(logical_outcome, error)
             if close_loop:
                 loop.close()

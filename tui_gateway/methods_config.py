@@ -233,6 +233,9 @@ def _cfg_get_reasoning(params):
     if isinstance(reasoning_config, dict):
         enabled = reasoning_config.get("enabled") is not False
         effort = str(reasoning_config.get("effort") or "medium") if enabled else "none"
+        if effort == "persistent" and (agent := session.get("agent")) is not None:
+            from agent.reasoning_effort import effort_display_label
+            effort = effort_display_label(effort, agent.provider, agent.model, agent.api_mode, agent.base_url)
     else:
         raw_effort = (cfg.get("agent") or {}).get("reasoning_effort", "")
         if isinstance(raw_effort, dict):  # {enabled, effort} form: render the tier, never str(dict)

@@ -719,6 +719,32 @@ def test_normalize_usage_clamps_inconsistent_cache_total():
     assert normalized.prompt_tokens == 130
 
 
+@pytest.mark.parametrize(
+    ("usage", "input_tokens", "prompt_tokens"),
+    [
+        # Portkey: prompt_tokens is the uncached input, total_tokens is the real sum.
+        ({"prompt_tokens": 60000, "completion_tokens": 100, "total_tokens": 110100,
+          "cache_read_input_tokens": 50000}, 60000, 110000),
+        ({"prompt_tokens": 7, "completion_tokens": 5, "total_tokens": 10539,
+          "prompt_tokens_details": {"cached_tokens": 10427}, "cache_creation_input_tokens": 100}, 7, 10534),
+        # OpenAI: cached tokens are part of prompt_tokens.
+        ({"prompt_tokens": 60000, "completion_tokens": 100, "total_tokens": 60100,
+          "prompt_tokens_details": {"cached_tokens": 50000}}, 10000, 60000),
+        # The excess is reasoning added to the total only, not cache.
+        ({"prompt_tokens": 60000, "completion_tokens": 100, "total_tokens": 60600,
+          "prompt_tokens_details": {"cached_tokens": 500},
+          "completion_tokens_details": {"reasoning_tokens": 500}}, 59500, 60000),
+        # ollama-cloud: a cumulative cache counter; the total does not vouch for it.
+        ({"prompt_tokens": 1689, "completion_tokens": 10, "total_tokens": 1699,
+          "prompt_tokens_details": {"cached_tokens": 106240}}, 0, 106240),
+    ],
+    ids=["exclusive", "exclusive-read-and-write", "openai", "reasoning-in-total", "cumulative-counter"],
+)
+def test_normalize_usage_adds_cache_only_when_the_total_proves_it_was_left_out(usage, input_tokens, prompt_tokens):
+    normalized = normalize_usage(usage, provider="custom", api_mode="chat_completions")
+    assert (normalized.input_tokens, normalized.prompt_tokens) == (input_tokens, prompt_tokens)
+
+
 def test_normalize_usage_codex_responses_reads_cache_write_tokens():
     """GPT-5.6+ explicit prompt caching reports cache writes as
     input_tokens_details.cache_write_tokens (billed at 1.25x), per OpenAI's

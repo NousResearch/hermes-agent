@@ -351,6 +351,7 @@ class _KanbanDispatcher:
         """
         try:
             from hermes_cli import kanban_decompose as _decomp
+            from hermes_cli.kanban_triage import retry as _retry
             from hermes_cli.kanban_db import scoped_current_board
         except Exception as exc:  # pragma: no cover
             logger.warning("kanban auto-decompose: import failed (%s); skipping", exc)
@@ -367,7 +368,7 @@ class _KanbanDispatcher:
                 # and spawned subprocess that names no board would resolve this one instead.
                 with scoped_current_board(slug):
                     try:
-                        triage_ids = _decomp.list_triage_ids()
+                        triage_ids = _retry.without_deferred(_decomp.list_triage_ids())
                     except Exception as exc:
                         logger.debug("kanban auto-decompose: list_triage_ids failed on board %s (%s)", slug, exc)
                         triage_ids = []
@@ -380,21 +381,37 @@ class _KanbanDispatcher:
 
     @staticmethod
     def _decompose_one(_decomp: Any, slug: str, tid: str) -> int:
-        """Decompose one triage task; returns 1 on success, 0 otherwise."""
+        """Decompose one triage task; returns 1 on success, 0 otherwise. A failed card waits before a
+        later tick may bill it again."""
         try:
             outcome = _decomp.decompose_task(tid, author="auto-decomposer")
         except Exception:
             logger.exception("kanban auto-decompose: decompose_task crashed on %s", tid)
+            _defer_failed_card(slug, tid, "decomposer crashed")
             return 0
         if not outcome.ok:
-            # Common no-op reasons (no aux client) must not spam logs every tick.
-            logger.debug("kanban auto-decompose [%s]: %s skipped: %s", slug, tid, outcome.reason)
+            _defer_failed_card(slug, tid, outcome.reason, retry=not outcome.has_graph)
             return 0
         if outcome.fanout and outcome.child_ids:
             logger.info("kanban auto-decompose [%s]: %s → %d children", slug, tid, len(outcome.child_ids))
         else:
             logger.info("kanban auto-decompose [%s]: %s → single task (no fanout)", slug, tid)
         return 1
+
+
+def _defer_failed_card(slug: str, tid: str, reason: str, *, retry: bool = True) -> None:
+    """Record the failure on the card and say when it is tried again."""
+    from hermes_cli.kanban_triage import retry as _retry
+    try:
+        failure = _retry.record_failure(tid, reason, retry=retry)
+    except sqlite3.Error:
+        logger.exception("kanban auto-decompose [%s]: could not record the failure of %s", slug, tid)
+        return
+    if failure is None:  # left triage meanwhile
+        return
+    wait = f"next try in {int(failure['retry_at'] - time.time())}s" if retry else "waiting for the card to change"
+    logger.warning("kanban auto-decompose [%s]: %s failed (attempt %d): %s; %s",
+                   slug, tid, failure["attempt"], reason, wait)
 
 
 @contextlib.contextmanager

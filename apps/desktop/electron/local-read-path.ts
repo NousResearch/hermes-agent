@@ -17,7 +17,7 @@ import { resolveLocalReadPath } from './wsl-path-bridge'
  * handler's silent 404, and a second `decodeURIComponent` throws on filenames
  * containing a literal `%`.
  */
-export function resolveMediaStreamFile(filePath: unknown): string {
+export function resolveMediaStreamFile(filePath: unknown): Promise<string> {
   return resolveLocalReadPath(String(filePath ?? ''))
 }
 
@@ -25,7 +25,7 @@ export function resolveMediaStreamFile(filePath: unknown): string {
  * hermes:readFileDataUrl / hermes:readFileDataUrlForAttach / hermes:readFileText
  * IPC handlers: a renderer-supplied path → a bridged fs path.
  */
-export function resolveIpcFileReadPath(filePath: unknown): string {
+export function resolveIpcFileReadPath(filePath: unknown): Promise<string> {
   return resolveLocalReadPath(String(filePath ?? ''))
 }
 
@@ -33,6 +33,9 @@ export function resolveIpcFileReadPath(filePath: unknown): string {
  * previewFileTarget: `file:` URLs pass through untouched, plain targets get `~`
  * expanded, and the result is bridged before it reaches resolveRequestedPathForIpc.
  */
-export function resolvePreviewTargetPath(rawTarget: string, expandUserPath: (value: string) => string): string {
+export function resolvePreviewTargetPath(
+  rawTarget: string,
+  expandUserPath: (value: string) => string
+): Promise<string> {
   return resolveLocalReadPath(/^file:/i.test(rawTarget) ? rawTarget : expandUserPath(rawTarget))
 }

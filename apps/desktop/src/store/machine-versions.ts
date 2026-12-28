@@ -172,6 +172,20 @@ function stillLeadsTo(id: string, target: string): boolean {
   return registry ? row !== undefined && connectionTargetKey(row) === target : true
 }
 
+/** This device's answer is the app updater's. A check that timed out does not change what is
+ *  installed, so it keeps the version this row already named. */
+function answerFor(row: DesktopRegistryConnection, result: MachineVersion, target: string): MachineVersion {
+  if (row.kind !== 'local') {
+    return result
+  }
+
+  const answer = withClientUpdater(result, clientUpdater?.get() ?? null)
+  const stored = $machineVersions.get()[row.id]
+  const known = stored?.state === 'known' && answeredTargets.get(row.id) === target ? stored.current : null
+
+  return answer.state === 'known' ? { ...answer, current: answer.current ?? known } : answer
+}
+
 function publish(row: DesktopRegistryConnection, result: MachineVersion, target: string, interactive: boolean) {
   const stored = $machineVersions.get()[row.id]
 
@@ -180,8 +194,10 @@ function publish(row: DesktopRegistryConnection, result: MachineVersion, target:
     return
   }
 
+  const answer = answerFor(row, result, target)
+
   answeredTargets.set(row.id, target)
-  $machineVersions.setKey(row.id, row.kind === 'local' ? withClientUpdater(result, clientUpdater?.get() ?? null) : result)
+  $machineVersions.setKey(row.id, answer)
 }
 
 /** Re-probe one machine (after its update, or on the user's ask). */
@@ -216,7 +232,7 @@ export async function refreshMachineVersion(
   }
 
   // The caller acts on this answer itself: a newer background probe may own the shared entry.
-  return row.kind === 'local' ? withClientUpdater(result, clientUpdater?.get() ?? null) : result
+  return answerFor(row, result, target)
 }
 
 // A machine restarts after its update; ask it again once it has had time to come back.

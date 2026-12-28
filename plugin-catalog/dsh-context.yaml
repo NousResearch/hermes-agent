@@ -1,6 +1,6 @@
 name: dsh-context
 repo: https://github.com/tanrong928108221-boop/dsh-context
-sha: 109b2a57da5b5f1cdd357f1b98afb5d30a898fd8
+sha: a3888663646f8cb7b2f29782534f3ac4ed7179e2
 subdir: portable/dsh-context
 description: >-
   Cross-AI task progress tracking, evidence capture, and multi-agent context

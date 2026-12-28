@@ -24,6 +24,8 @@ import weakref
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from agent.turn_surface_tools import request_tools
+
 logger = logging.getLogger(__name__)
 
 SIDE_QUESTION_ORIGIN = "side_question"
@@ -68,7 +70,7 @@ def capture_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str) -> Si
         messages=copy.deepcopy(messages),
         system_prompt=agent._cached_system_prompt,
         system_prompt_static=getattr(agent, "_cached_system_prompt_static", None),
-        tools=copy.deepcopy(agent.tools or []),
+        tools=copy.deepcopy(request_tools(agent, agent.tools) or []),
         session_id=agent.session_id,
         turn_id=turn_id,
         runtime=runtime_key(agent),
@@ -126,6 +128,7 @@ def has_server_side_tools(api_kwargs: dict[str, Any]) -> bool:
 
 def _build_fork(parent: Any, capture: SideQuestionCapture) -> Any:
     """A never-routed cache-parity fork pinned to the captured request inputs."""
+    from agent.anthropic_thinking_replay import inherit_rejected_thinking
     from agent.background_review import build_cache_parity_fork
 
     # task_cfg={} = never route: the side question must hit the parent's warm cache.
@@ -139,6 +142,7 @@ def _build_fork(parent: Any, capture: SideQuestionCapture) -> Any:
     fork.tools = capture.tools
     fork.valid_tool_names = {tool["function"]["name"] for tool in capture.tools}
     fork.session_id = capture.session_id
+    inherit_rejected_thinking(fork, parent)
     return fork
 
 

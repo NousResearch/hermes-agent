@@ -80,7 +80,7 @@ AUTO_PRUNE_STALE_OPEN_SOURCES: tuple[str, ...] = ("cli", "cron", "kanban", "acp"
 PRUNE_FILTER_NAMES = frozenset({
     "last_active_before", "last_active_after", "started_before", "started_after", "source", "title_like", "end_reason", "cwd_prefix",
     "min_messages", "max_messages", "model_like", "provider", "user_id", "chat_id", "chat_type", "branch_like", "min_tokens", "max_tokens",
-    "min_cost", "max_cost", "min_tool_calls", "max_tool_calls", "archived", "include_pinned", "lineage_tips_only",
+    "min_tool_calls", "max_tool_calls", "archived", "include_pinned", "lineage_tips_only",
 })
 
 #: Import payload limits.
@@ -206,8 +206,6 @@ class PruneCriteria:
     branch_like: Optional[str] = None
     min_tokens: Optional[int] = None
     max_tokens: Optional[int] = None
-    min_cost: Optional[float] = None
-    max_cost: Optional[float] = None
     min_tool_calls: Optional[int] = None
     max_tool_calls: Optional[int] = None
     archived: Optional[bool] = None

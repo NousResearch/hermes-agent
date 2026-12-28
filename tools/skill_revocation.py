@@ -27,6 +27,7 @@ from urllib.parse import unquote, urlsplit
 
 from agent.memory_provider import spawn_context_thread
 from hermes_cli import plugin_catalog
+from home_retirement import per_home
 from hermes_constants import (get_hermes_home, mkdir_under_hermes_home, profile_name_for_home,
                               reset_hermes_home_override, set_hermes_home_override)
 from utils import atomic_write_text, file_cache_version
@@ -64,7 +65,7 @@ _REPO_METADATA = ("source_url", "repo_url", "upstream_repo")
 _refresh_lock = threading.Lock()
 _fetch_failed_until = 0.0
 # (skills tree, home reading it) -> (file versions, its revoked installs)
-_installed_memo: dict[tuple[str, Path], tuple[tuple, list[_Install]]] = {}
+_installed_memo: dict[tuple[str, Path], tuple[tuple, list[_Install]]] = per_home({})
 
 
 @dataclass(frozen=True)

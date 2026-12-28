@@ -1,13 +1,17 @@
 import { EventEmitter } from 'node:events'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { macReadOnlyBundleReason, MacStrategy, type MacStrategyDeps, prepareMacInstall } from './mac'
+import { consumePendingRelaunch } from './relaunch'
 
-function fixture() {
+function fixture(version = '0.29.0') {
   const events: string[] = []
   const emitter = new EventEmitter()
-  const info = { version: '0.29.0', files: [], releaseDate: '', path: '', sha512: '' }
+  const info = { version, files: [], releaseDate: '', path: '', sha512: '' }
 
   const deps: MacStrategyDeps = {
     updater: {
@@ -54,6 +58,46 @@ function fixture() {
 afterEach(() => vi.useRealTimers())
 
 describe('macOS strategy', () => {
+  function installation() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-handoff-'))
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }))
+    return { getPath: () => dir }
+  }
+
+  it('records the intended build only after teardown and reports the old build once', async () => {
+    const app = installation()
+    const { deps } = fixture()
+    const noMarker = () => expect(consumePendingRelaunch(app, deps.appVersion)).toEqual({ wasUpdateRelaunch: false })
+    const strategy = new MacStrategy({
+      ...deps,
+      relaunchApp: app,
+      beforeInstall: async () => {
+        noMarker()
+      }
+    })
+    await strategy.prepare()
+    noMarker()
+    await strategy.apply()
+    // ShipIt can exhaust all its retries without returning an error to the old process.
+    expect(consumePendingRelaunch(app, deps.appVersion)).toMatchObject({
+      wasUpdateRelaunch: false,
+      failedTarget: '0.29.0'
+    })
+    expect(consumePendingRelaunch(app, deps.appVersion)).toEqual({ wasUpdateRelaunch: false })
+  })
+
+  it('distinguishes canary builds with the same base version', async () => {
+    const app = installation()
+    const current = '1.0.6+canary.20261210T065530Z'
+    const target = '1.0.6+canary.20261213T065224Z'
+    const { deps } = fixture(target)
+    const strategy = new MacStrategy({ ...deps, appVersion: current, relaunchApp: app })
+    await strategy.apply()
+    expect(consumePendingRelaunch(app, current).failedTarget).toBe(target)
+    await strategy.apply()
+    expect(consumePendingRelaunch(app, target).wasUpdateRelaunch).toBe(true)
+  })
+
   it('checks the release, verifies before teardown, and installs once', async () => {
     const { strategy, events, emitter } = fixture()
     expect(await strategy.check()).toMatchObject({ channel: 'canary', latestTag: 'v0.29.0', updateAvailable: true })

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -163,6 +164,20 @@ def test_the_cli_preflight_shows_a_quick_answer_and_draws_within_its_wait_when_t
     assert waited < 2
     assert shown == ["vendor/a", "vendor/b"]
     assert _open_picker() == ["vendor/c"]
+
+
+def test_a_new_list_written_in_the_same_clock_tick_is_shown(catalog, clock):
+    """A file's mtime moves in steps of some milliseconds, so two writes can carry the same one."""
+    from hermes_cli import model_catalog
+    _open_picker()
+    path = model_catalog._cache_path()
+    first = path.stat()
+    catalog.update(models=["vendor/a", "vendor/b"], etag='"v2"')
+    clock(PAST_TTL)
+    model_catalog.revalidate_if_stale(wait=5)
+    os.utime(path, ns=(first.st_atime_ns, first.st_mtime_ns))
+
+    assert model_catalog.get_curated_nous_models() == ["vendor/a", "vendor/b"]
 
 
 @pytest.mark.asyncio

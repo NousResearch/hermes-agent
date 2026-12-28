@@ -206,9 +206,9 @@ from plugins.platforms.telegram.telegram_live_location import is_redundant_live_
 from plugins.platforms.telegram.telegram_text_photo_pairing import (
     IMAGE_EXTENSIONS as _TELEGRAM_IMAGE_EXTENSIONS, absorb_claimed_text, claim_pending_text, is_image_document, tracking_media_items,
     wait_text_flush)
-from plugins.platforms.telegram.telegram_media_flood import TelegramMediaFloodMixin, flood_wait_seconds
+from plugins.platforms.telegram.telegram_media_flood import TelegramMediaFloodMixin
 from plugins.platforms.telegram.telegram_media_retry import unconfirmed_media_result as _unconfirmed
-from plugins.platforms.telegram import telegram_flood_window as _flood_window
+from plugins.platforms.telegram import telegram_flood_window as _flood_window, telegram_rich_media as _rich_media
 from plugins.platforms.telegram.telegram_media_fetch import (
     cache_replied_media, fetch_telegram_file, local_root, merged_typed_text, record_typed_text)
 from plugins.platforms.telegram.telegram_ids import normalize_telegram_chat_id, parse_send_target, parse_telegram_message_id
@@ -225,7 +225,7 @@ from plugins.platforms.telegram.telegram_network import (
 from plugins.platforms.telegram.telegram_outbound import is_visually_empty, resolve_notifications_mode
 from plugins.platforms.telegram.telegram_send_path_recovery import TelegramSendPathRecoveryMixin, mark_send_path_recovered
 from plugins.platforms.telegram.telegram_flood_cooldown import TelegramFloodCooldownMixin, land_persisted_state
-from plugins.platforms.telegram.telegram_send_errors import LOST, classify_send_exception, explain_username_chat_not_found, is_entity_parse_error, maybe_delivered_result as _maybe_delivered_result, send_error_kind, FLOOD, UNSENT, rich_failure_result
+from plugins.platforms.telegram.telegram_send_errors import LOST, classify_send_exception, continuation_failure, explain_username_chat_not_found, is_entity_parse_error, maybe_delivered_result as _maybe_delivered_result, send_error_kind, FLOOD, UNSENT, rich_failure_result
 from plugins.platforms.telegram.telegram_split import (
     REPLY_FILE_MAX_BYTES, reply_message_count, send_reply_document, split_reply_anchor)
 from plugins.platforms.telegram.telegram_typing_gate import claim_ai_action, typing_may_fire
@@ -3682,7 +3682,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self, chat_id: str, chunk: str, reply_to_id: Optional[int], thread_kwargs: dict[str, Any],
         thread_id: Optional[str], metadata: Optional[dict[str, Any]], finalize: bool):
         """Send a continuation, recovering a lost anchor or private topic one constraint at a time.
-        Returns the sent message, a flood-cap result, or None."""
+        Returns the sent message, the ``continuation_failure`` result that ends the attempts, or None."""
         base = {**self._link_preview_kwargs(), **self._notification_kwargs(metadata)}
         for use_markdown in (True, False) if finalize else (False,):
             try:
@@ -3708,12 +3708,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                             {"chat_id": normalize_telegram_chat_id(chat_id), "text": _strip_mdv2(chunk) if finalize else chunk,
                              **retry_thread_kwargs, **base}, metadata, "overflow", deadline=_TEXT_SEND_DEADLINE, same_thread_retried=bool(gone))
                     except Exception as _retry_err:
-                        if getattr(_retry_err, "retry_after", None) is not None or "retry after" in str(_retry_err).lower():
-                            return _flood_cap_result(flood_wait_seconds(_retry_err) or 30.0)
+                        if failure := continuation_failure(_retry_err):
+                            return failure
                         logger.warning("[%s] Overflow continuation retry failed: %s", self.name, _redact_telegram_error_text(_retry_err))
                         return None
-                if getattr(send_err, "retry_after", None) is not None or "retry after" in str(send_err).lower():
-                    return _flood_cap_result(flood_wait_seconds(send_err) or 30.0)  # no plain retry into the penalty (#76494)
+                if failure := continuation_failure(send_err):
+                    return failure
                 if use_markdown:
                     continue  # try plain text on next loop iteration
                 logger.warning("[%s] Overflow continuation send failed: %s", self.name, _redact_telegram_error_text(send_err))
@@ -5189,7 +5189,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Convert standard markdown to Telegram MarkdownV2 (``telegram_markdown.to_markdown_v2``).
         A split's trailing ``(N/M)`` marker leaves the closing fence's line first: a fence sharing its
         line does not close, and the whole code block would be escaped into literal backticks."""
-        return to_markdown_v2(_CHUNK_END_ON_FENCE_RE.sub("```\n", content))
+        return to_markdown_v2(_CHUNK_END_ON_FENCE_RE.sub(r"\1\n", content))
 
 
     # ── Group mention gating ──────────────────────────────────────────────
@@ -5708,10 +5708,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return msg.voice, "voice.ogg", "audio/ogg", "audio"
         if msg.audio:
             return msg.audio, getattr(msg.audio, "file_name", "") or "", "", "audio"
-        if msg.document:
-            doc = msg.document
+        if doc := msg.document:
             return doc, doc.file_name or "", (doc.mime_type or "").lower(), None
-        return None, "", "", None
+        return _rich_media.rich_observed_source(self, msg)  # a replied-to/observed rich photo (#155902), else Nones
 
     @staticmethod
     def _append_observed_note(existing: Optional[str], note: str) -> str:
@@ -5884,13 +5883,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     async def _handle_text_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle incoming text (or text-less ``rich_message`` blocks); buffers client-split chunks into one event."""
         msg = self._effective_update_message(update)
-        if not msg or not (msg.text or rich_message_text(msg)):
+        if not msg or not (msg.text or rich_message_text(msg) or _rich_media.rich_media_items(msg)):
             return
         # Auth check first: blocked users must not reach batching, the observed transcript, or the agent.
         if not (await authorization_ready(self) and self._is_user_authorized_from_message(msg)):
             self._log_blocked_user(msg)
             return
-        if await self.consume_vault_code_reply(msg):  # a one-time code: deleted, handed over, never a turn
+        # A one-time code: deleted, handed over, never a turn. A photo/file inside rich blocks: the media path (#155902).
+        if await self.consume_vault_code_reply(msg) or await _rich_media.handle_rich_media_message(self, msg, update):
             return
         if not self._gate_or_observe(msg, update, MessageType.TEXT):
             return
@@ -6394,8 +6394,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         reply_to_id = str(message.reply_to_message.message_id)
         quote = getattr(message, "quote", None)
         quote_text = expand_quote_link_entities(quote, message.reply_to_message) if quote is not None else None
-        if quote_text:
-            return reply_to_id, quote_text
+        if quote_text is not None:  # "" is a rich selection without text: never the whole message
+            return reply_to_id, quote_text or None
         reply_to_text = expand_link_entities(message.reply_to_message) or None
         if not reply_to_text:
             reply_to_text = rich_message_text(message.reply_to_message) or None

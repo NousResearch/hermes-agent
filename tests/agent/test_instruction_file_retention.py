@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import ContextCompressor, _estimate_msg_budget_tokens
+from agent.compaction.context_compressor import ContextCompressor, _estimate_msg_budget_tokens
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session

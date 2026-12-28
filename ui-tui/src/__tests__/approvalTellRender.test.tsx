@@ -10,7 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { $composing, $isBlocked, $overlayState, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
 import { approvalAnswers } from '../app/useApprovalAnswers.js'
-import { ApprovalPrompt } from '../components/prompts.js'
+import { APPROVAL_KEY_GRACE_MS, ApprovalPrompt } from '../components/prompts.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 // Drives a real Ink ApprovalPrompt through "No, and tell Hermes what to do instead" when the
@@ -183,6 +183,10 @@ it.each([
     }
   )
 
+  // The card has been on screen past the window that drops approving keys, so only typing can save it from an allow.
+  const now = Date.now
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + APPROVAL_KEY_GRACE_MS)
+
   try {
     await settle()
     row.keys.forEach(key => stdin.send(key))
@@ -190,6 +194,7 @@ it.each([
     expect(onChoice.mock.calls.map(([choice]) => choice)).toEqual(row.choice ? [row.choice] : [])
     expect(composer).toBe(row.composer)
   } finally {
+    clock.mockRestore()
     instance.unmount()
     instance.cleanup()
   }

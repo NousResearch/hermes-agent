@@ -51,8 +51,8 @@
  * view or tab switch hands over new rows, the next step starts at the first
  * (or last) match instead of carrying a position from another file.
  *
- * Live refresh. While the bar is open, a second, document-level watcher
- * (separate from the in-scope re-render watcher) notices the scope's root
+ * Live refresh. While the bar is open, a second watcher (separate from the
+ * in-scope re-render watcher) on the scope root's ancestors notices the root
  * being replaced or hidden (file reload, preview tab switch, Rendered/Source/
  * Diff switch, keep-alive flip) and new windowed rows registering. It
  * re-targets and re-paints passively — no scroll — and publishes the new
@@ -101,6 +101,7 @@ import {
   hasUnmarkedMatch,
   highlightMatches,
   markGroups,
+  markPieces,
   type MatchGroup
 } from './find-text-match'
 import { findVirtualSourceIn, type FoundVirtualSource, onFindVirtualSourceChange } from './find-virtual-source'
@@ -285,6 +286,7 @@ function resetScopeState(): void {
   lastActiveOrdinal = 0
   ordinalRows = null
   lastCount = 0
+  lastRowScan = null
   applying = false
   pending = false
   scheduled = false
@@ -352,6 +354,7 @@ function retargetFindScope(roots: readonly HTMLElement[]): HTMLElement | null {
   stopObserver()
   scopeRoot = foreground
   foreground.setAttribute(ROOT_ATTR, '')
+  watchStructure()
   // The store moves its Escape focus target with the scope.
   listener?.onRetarget?.(foreground)
 
@@ -403,13 +406,24 @@ interface RowHit extends RowMatch {
   marks: HTMLElement[]
 }
 
-function rowMatches(rows: readonly string[], query: string): RowMatch[] {
+/** The last whole-file scan. Every step and every window scroll asks for the same matches; a new
+ *  file, an edit or a view switch registers a new `rows` array, and another query folds differently. */
+let lastRowScan: null | { foldedQuery: string; matches: readonly RowMatch[]; rows: readonly string[] } = null
+
+function rowMatches(rows: readonly string[], query: string): readonly RowMatch[] {
   const foldedQuery = foldCase(query)
+
+  if (lastRowScan?.rows === rows && lastRowScan.foldedQuery === foldedQuery) {
+    return lastRowScan.matches
+  }
+
   const matches: RowMatch[] = []
 
   rows.forEach((text, row) => {
     findOccurrences(text, foldedQuery).forEach((_start, nth) => matches.push({ nth, row }))
   })
+
+  lastRowScan = { foldedQuery, matches, rows }
 
   return matches
 }
@@ -418,31 +432,60 @@ function rowContainers(element: Element): HTMLElement[] {
   return [...element.querySelectorAll<HTMLElement>(ROW_CONTAINER_SELECTOR)]
 }
 
-/** The backing row a DOM hit sits on: a row element's own index, or a chunk's
- *  first row plus the newlines before the hit. */
-function rowOfHit(container: Element, hit: MatchGroup): number {
-  const row = container.getAttribute(FIND_ROW_ATTR)
-
-  if (row !== null) {
-    return Number(row)
-  }
-
-  const before = hit.blockText.slice(0, hit.start)
-
-  return Number(container.getAttribute(FIND_ROW_START_ATTR)) + before.split('\n').length - 1
+/** What a DOM hit adds to its container's first row: nothing in a row element,
+ *  the newlines before the hit in a chunk. */
+function lineOfHit(container: Element, hit: MatchGroup): number {
+  return container.hasAttribute(FIND_ROW_ATTR) ? 0 : hit.blockText.slice(0, hit.start).split('\n').length - 1
 }
 
-/** Re-wrap the mounted rows (never the gutter) and activate `active` if its
- *  row is mounted. Caller holds the `applying` guard. */
+/** One row container as we left it: its text and every mark piece in it. */
+interface PaintedRows {
+  foldedQuery: string
+  hits: { line: number; marks: HTMLElement[] }[]
+  pieces: readonly HTMLElement[]
+  text: string
+}
+
+const paintedRows = new WeakMap<Element, PaintedRows>()
+
+/** The container's last paint while it still stands: same query, same text, and exactly the marks
+ *  we put there. A render that touched any of them answers null, and the container is repainted. */
+function standingPaint(container: Element, foldedQuery: string): null | PaintedRows {
+  const paint = paintedRows.get(container)
+
+  if (paint?.foldedQuery !== foldedQuery || container.textContent !== paint.text) {
+    return null
+  }
+
+  const pieces = markPieces(container)
+
+  return pieces.length === paint.pieces.length && pieces.every((piece, i) => piece === paint.pieces[i]) ? paint : null
+}
+
+function paintContainer(container: Element, query: string, foldedQuery: string): PaintedRows {
+  const hits = highlightMatches(container, query).map(hit => ({ line: lineOfHit(container, hit), marks: hit.marks }))
+  const paint = { foldedQuery, hits, pieces: hits.flatMap(hit => hit.marks), text: container.textContent }
+
+  paintedRows.set(container, paint)
+
+  return paint
+}
+
+/** Wrap the mounted rows (never the gutter) that are not already wrapped, and
+ *  activate `active` if its row is mounted. Caller holds the `applying` guard. */
 function paintRows(element: Element, query: string, active: null | RowMatch, scroll: boolean): void {
+  const foldedQuery = foldCase(query)
   const hits: RowHit[] = []
   const seenPerRow = new Map<number, number>()
+  const mounted = rowContainers(element).map(container => ({ container, paint: standingPaint(container, foldedQuery) }))
 
-  clearHighlights(element)
+  clearHighlights(element, new Set(mounted.flatMap(({ paint }) => paint?.pieces ?? [])))
 
-  for (const container of rowContainers(element)) {
-    for (const hit of highlightMatches(container, query)) {
-      const row = rowOfHit(container, hit)
+  for (const { container, paint } of mounted) {
+    const firstRow = Number(container.getAttribute(FIND_ROW_ATTR) ?? container.getAttribute(FIND_ROW_START_ATTR))
+
+    for (const hit of (paint ?? paintContainer(container, query, foldedQuery)).hits) {
+      const row = firstRow + hit.line
       const nth = seenPerRow.get(row) ?? 0
 
       seenPerRow.set(row, nth + 1)
@@ -464,7 +507,9 @@ function needsRepair(root: Element, query: string): boolean {
   const virtual = findVirtualSourceIn(root)
 
   return virtual
-    ? rowContainers(virtual.element).some(container => hasUnmarkedMatch(container, query))
+    ? rowContainers(virtual.element).some(
+        container => !standingPaint(container, foldCase(query)) && hasUnmarkedMatch(container, query)
+      )
     : hasUnmarkedMatch(root, query) || markGroups(root).length !== lastCount
 }
 
@@ -786,15 +831,59 @@ function reapplying(root: HTMLElement): void {
 // ── Structure watch (open bar only) ────────────────────────────────────────
 // The in-scope observer cannot see its own root being replaced (a reload shows
 // the loader, a view switch mounts a new root) or hidden (tab switch). This
-// document-level watcher picks those up — plus new windowed rows registering —
-// and re-targets / re-paints passively. Mutations INSIDE the scope are the
-// re-render watcher's job and are skipped cheaply here.
+// watcher picks those up — plus new windowed rows registering — and re-targets /
+// re-paints passively. While the root is on screen only its own ancestors can
+// unmount or hide it, so only they are watched and a chat streaming beside the
+// preview costs nothing. Once it is gone or hidden its replacement can appear
+// anywhere, so the whole document is watched until one does. Mutations INSIDE
+// the scope are the re-render watcher's job.
 const PANE_HIDDEN_ATTR = 'data-pane-hidden'
 const ANY_SCOPE_SELECTOR = `${SCOPE_SELECTOR}, ${PREVIEW_SCOPE_SELECTOR}`
 
 let structureObserver: MutationObserver | null = null
 let stopSourceWatch: (() => void) | null = null
 let structureScheduled = false
+/** The on-screen root's ancestors under watch, or null while watching the document. */
+let watchedAncestors: null | readonly Element[] = null
+
+function ancestorsOf(element: Element): Element[] {
+  const ancestors: Element[] = []
+
+  for (let node = element.parentElement; node; node = node.parentElement) {
+    ancestors.push(node)
+  }
+
+  return ancestors
+}
+
+const isOnScreen = (root: HTMLElement | null): root is HTMLElement =>
+  Boolean(root?.isConnected && !isElementInHiddenPane(root))
+
+/** Point the structure watcher at what can change the scope from here. */
+function watchStructure(): void {
+  watchedAncestors = null
+  structureObserver?.disconnect()
+
+  if (!structureObserver || !scopeRoot) {
+    // Nothing was captured, so there is nothing to re-target.
+    return
+  }
+
+  const hiddenFlips = { attributeFilter: [PANE_HIDDEN_ATTR], attributes: true }
+
+  if (!isOnScreen(scopeRoot)) {
+    structureObserver.observe(document.body, { ...hiddenFlips, childList: true, subtree: true })
+
+    return
+  }
+
+  watchedAncestors = ancestorsOf(scopeRoot)
+  structureObserver.observe(scopeRoot, hiddenFlips)
+
+  for (const ancestor of watchedAncestors) {
+    structureObserver.observe(ancestor, { ...hiddenFlips, childList: true })
+  }
+}
 
 function startStructureWatch(): void {
   stopStructureWatch()
@@ -804,22 +893,25 @@ function startStructureWatch(): void {
   }
 
   structureObserver = new MutationObserver(records => {
-    if (records.some(isStructuralChange)) {
+    if (watchedAncestors && isOnScreen(scopeRoot)) {
+      // Still on screen: a sibling came or went, or the pane moved to other ancestors.
+      const ancestors = ancestorsOf(scopeRoot)
+
+      if (ancestors.length !== watchedAncestors.length || ancestors.some((node, i) => node !== watchedAncestors?.[i])) {
+        watchStructure()
+      }
+    } else if (watchedAncestors || records.some(mayRestoreScope)) {
       scheduleStructureRefresh()
     }
   })
-  structureObserver.observe(document.body, {
-    attributeFilter: [PANE_HIDDEN_ATTR],
-    attributes: true,
-    childList: true,
-    subtree: true
-  })
+  watchStructure()
   stopSourceWatch = onFindVirtualSourceChange(scheduleStructureRefresh)
 }
 
 function stopStructureWatch(): void {
   structureObserver?.disconnect()
   structureObserver = null
+  watchedAncestors = null
   stopSourceWatch?.()
   stopSourceWatch = null
   structureScheduled = false
@@ -828,17 +920,9 @@ function stopStructureWatch(): void {
 const holdsScope = (node: Node): boolean =>
   node instanceof Element && (node.matches(ANY_SCOPE_SELECTOR) || node.querySelector(ANY_SCOPE_SELECTOR) !== null)
 
-function isStructuralChange(record: MutationRecord): boolean {
-  if (record.type === 'attributes') {
-    return true
-  }
-
-  if (!scopeRoot) {
-    // Nothing was captured, so there is nothing to re-target.
-    return false
-  }
-
-  if (!scopeRoot.isConnected) {
+/** While the root is off screen: could this put it, or its replacement, back? */
+function mayRestoreScope(record: MutationRecord): boolean {
+  if (record.type === 'attributes' || !scopeRoot?.isConnected) {
     return true
   }
 
@@ -869,6 +953,8 @@ function refreshPassively(): void {
   }
 
   const root = currentFindScope()
+
+  watchStructure()
 
   if (!root) {
     // The view is gone (a preview showing its loader): 0/0 until it mounts.

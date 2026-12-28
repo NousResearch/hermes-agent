@@ -119,6 +119,43 @@ def test_return_claim_refuses_once_a_worker_or_a_steer_is_bound(backend, scope_a
     assert store.admissions.get(admission_id=first.admission_id).status == "started"
 
 
+def test_send_next_puts_a_queued_row_first_and_releases_the_hold(backend, scope_a):
+    store = backend.open(scope_a)
+    epoch = _seed(store)
+    first, second = _admit(store, epoch, "r1"), _admit(store, epoch, "r2")
+    store.admissions.hold_queue(epoch=epoch, session_id=SESSION, request_ids=["r1", "r2"])
+    row, kept = store.admissions.send_next(epoch=epoch, admission_id=second.admission_id)
+    assert (row.status, row.seq, row.intent, kept) == ("queued", second.seq, "redirect", False)
+    assert store.admissions.queue_hold(session_id=SESSION) == frozenset()
+    # CONTRACT: an exact retry of the original submit still replays the row.
+    replay, created = store.admissions.admit(epoch=epoch, principal_id=second.principal_id, session_id=SESSION,
+                                             request_id="r2", payload=second.payload)
+    assert (replay.admission_id, created) == (second.admission_id, False)
+    claimed = store.admissions.claim(epoch=epoch, session_id=SESSION)
+    assert claimed.admission_id == second.admission_id
+    with pytest.raises(AuthorityRefusal, match="^admission_started$"):
+        store.admissions.send_next(epoch=epoch, admission_id=second.admission_id)
+    assert store.admissions.get(admission_id=first.admission_id).status == "queued"
+
+
+def test_the_latest_send_next_runs_before_every_earlier_redirect(backend, scope_a):
+    store = backend.open(scope_a)
+    epoch = _seed(store)
+    plain, earlier, latest = (_admit(store, epoch, name) for name in ("r1", "r2", "r3"))
+    other = _admit(store, epoch, "r4")
+    for picked in (other, earlier, latest):
+        row, _ = store.admissions.send_next(epoch=epoch, admission_id=picked.admission_id)
+    order = [latest, earlier, other, plain]
+    assert row == store.admissions.get(admission_id=latest.admission_id)
+    ran = []
+    for _ in order:
+        claimed = store.admissions.claim(epoch=epoch, session_id=SESSION)
+        ran.append(claimed.request_id)
+        store.admissions.settle(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                                outcome="completed")
+    assert ran == [picked.request_id for picked in order]
+
+
 def test_steer_transfers_a_queued_row_and_settle_decides_it(backend, scope_a):
     store = backend.open(scope_a)
     epoch = _seed(store)

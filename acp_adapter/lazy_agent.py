@@ -45,7 +45,10 @@ class LazyACPAgent:
         # Raw ``initialize`` messages observed before the real agent exists; replayed into it so
         # its elicitation capability probe (gateway_server._observe_client_message) still fires.
         self._init_events = []
-        self._thread = threading.Thread(target=self._build, name="acp-lazy-agent-init", daemon=True)
+        # agent.memory_provider is import-light (no numpy/heavy deps at module top), so this
+        # does not violate the lean-import rule; the heavy provider plugin is still warmed in _build.
+        from agent.memory_provider import spawn_context_thread
+        self._thread = spawn_context_thread(self._build, name="acp-lazy-agent-init", daemon=True)
         self._thread.start()
 
     # ------------------------------------------------------------------ background construction
@@ -187,11 +190,10 @@ class LazyACPAgent:
         return await real.ext_notification(method, params)
 
     async def aclose(self):
-        """Close only if the real agent exists; a viewer exiting mid-import must not block."""
-        if not self._future.done():
+        """Close only if the real agent exists; a viewer exiting mid-import must not block.
+
+        Uses the future's state accessors (not a blind except): unfinished or failed builds
+        return without closing, and ``result()`` is only reached once it cannot raise."""
+        if not self._future.done() or self._future.exception() is not None:
             return
-        try:
-            real = self._future.result()
-        except Exception:
-            return
-        await real.aclose()
+        await self._future.result().aclose()

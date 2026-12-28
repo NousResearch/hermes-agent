@@ -59,8 +59,17 @@ async def test_new_session_waits_for_real_agent_and_delegates_kwargs(monkeypatch
     real = SimpleNamespace(new_session=AsyncMock(return_value="session-response"))
     gate = threading.Event()
     agent = _controlled_agent(monkeypatch, gate, real=real)
+    started = asyncio.Event()
+    original = agent._ready_agent
+
+    async def spy_ready():
+        started.set()
+        return await original()
+
+    monkeypatch.setattr(agent, "_ready_agent", spy_ready)
     task = asyncio.create_task(agent.new_session(cwd="/tmp/x", mcp_servers=[]))
-    await asyncio.sleep(0.05)
+    # Deterministic sync point: the call has reached _ready_agent (no wall-clock sleep).
+    await asyncio.wait_for(started.wait(), 5)
     assert not task.done()  # waits for the background agent, does not answer early
     gate.set()
     assert await asyncio.wait_for(task, 5) == "session-response"

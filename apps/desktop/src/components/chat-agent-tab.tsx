@@ -80,9 +80,7 @@ export function botChatTabMenuItems(kit: MenuKit, sessionId: string): ReactNode 
       {renderActionItem(kit, {
         icon: compact ? 'eye' : 'eye-closed',
         key: 'chat-agent-chip-compact',
-        label: compact
-          ? translateNow('chatAgentChip.showAgentName')
-          : translateNow('chatAgentChip.hideAgentName'),
+        label: compact ? translateNow('chatAgentChip.showAgentName') : translateNow('chatAgentChip.hideAgentName'),
         onSelect: () => {
           $chatAgentChipCompact.set(!compact)
         }
@@ -122,9 +120,7 @@ function BotChatTabLeadButton({ identity }: { identity: ChatHeaderIdentity }) {
           event.stopPropagation()
 
           if (identity.profile) {
-            void navigate(
-              agentPageHref({ connectionId: identity.connectionId ?? null, profile: identity.profile })
-            )
+            void navigate(agentPageHref({ connectionId: identity.connectionId ?? null, profile: identity.profile }))
           }
         }}
         onPointerDown={event => event.stopPropagation()}

@@ -24,8 +24,14 @@ export function attachReturnAndSessionBackstop(params: {
   /** How long a typing burst stays warm. */
   remainingTypingQuietMs: (nowMs: number) => number
 }): () => void {
-  const { activeConnectionId, activeGatewayProfile, isTypingBurstActive, onWake, refreshSessions, remainingTypingQuietMs } =
-    params
+  const {
+    activeConnectionId,
+    activeGatewayProfile,
+    isTypingBurstActive,
+    onWake,
+    refreshSessions,
+    remainingTypingQuietMs
+  } = params
   let lastReturnAt = Date.now()
   let backstopTimer: null | number = null
 

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // mode keeps the fabricated fallback the gateway read resolves later.
 
 const { isDesktopFsRemoteMode, resolveAgentHostPath } = vi.hoisted(() => ({
-  isDesktopFsRemoteMode: vi.fn(() => false),
+  isDesktopFsRemoteMode: vi.fn((_scope?: unknown) => false),
   resolveAgentHostPath: vi.fn(async (): Promise<null | string> => null)
 }))
 
@@ -114,5 +114,13 @@ describe('normalizeOrLocalPreviewTarget non-previewable results', () => {
 
     expect(fabricated?.kind).toBe('file')
     expect(fabricated?.path).toBe('/srv/reports')
+  })
+
+  it("drops a line number before asking another machine's gateway from a local window", async () => {
+    isDesktopFsRemoteMode.mockImplementation((scope?: unknown) => Boolean(scope))
+
+    const target = await normalizeOrLocalPreviewTarget('src/orders.py:42', '/srv/app', { sessionId: 'remote-chat' })
+
+    expect(target?.path).toBe('/srv/app/src/orders.py')
   })
 })

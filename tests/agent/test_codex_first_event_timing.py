@@ -15,7 +15,7 @@ def _agent() -> SimpleNamespace:
         _last_api_first_chunk_at=None,
         _touch_activity=lambda *_: None,
         _fire_stream_delta=lambda *_: None,
-        _fire_reasoning_delta=lambda *_: None,
+        _fire_reasoning_delta=lambda *_: None, _fire_reasoning_started=lambda: None,
         _client_log_context=lambda: "",
     )
 

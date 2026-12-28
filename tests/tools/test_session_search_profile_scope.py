@@ -159,6 +159,13 @@ def test_unusable_setting_refuses_the_cross_profile_read(two_profiles, config, s
     _assert_refused(_as(root, session_id="eva/s_eva"), "eva own marker")
 
 
+def test_config_that_cannot_be_opened_refuses_the_cross_profile_read(two_profiles):
+    root, eva = two_profiles
+    (eva / "config.yaml").unlink()
+    (eva / "config.yaml").mkdir()  # an OSError on open for every user, root included
+    _assert_refused(_as(root, session_id="eva/s_eva"), "eva own marker")
+
+
 @pytest.mark.parametrize("config", [
     None, "", "session_search:\n", "session_search:\n  allow_cross_profile: true\n",
     'session_search:\n  allow_cross_profile: "true"\n'])

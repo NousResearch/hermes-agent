@@ -74,26 +74,23 @@ export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
     return raw
   }
 
-  const isBlankOrComment = (line: string) => /^\s*(#.*)?$/.test(line)
+  const takeWhile = (items: string[], keep: (item: string) => boolean) => {
+    const end = items.findIndex(item => !keep(item))
 
-  const blockLines: string[] = []
+    return end < 0 ? items : items.slice(0, end)
+  }
 
   const splitFlow = (raw: string) => raw.slice(1, -1).split(',').map(unquote).filter(Boolean)
 
-  for (let i = start + 1; i < lines.length; i += 1) {
-    const line = lines[i]
+  // The block's lines up to the next top-level key, without the blank and
+  // comment-only lines YAML ignores wherever they sit.
+  const blockLines = takeWhile(
+    lines.slice(start + 1).filter(line => !/^\s*(#.*)?$/.test(line)),
+    line => !/^\S/.test(line)
+  )
 
-    if (isBlankOrComment(line)) {
-      continue
-    }
-
-    if (/^\S/.test(line)) {
-      break // next top-level key
-    }
-
-    blockLines.push(line)
-
-    const keyed = /^ {2}([a-z_]+):\s*(.*?)\s*$/.exec(line)
+  for (let i = 0; i < blockLines.length; i += 1) {
+    const keyed = /^ {2}([a-z_]+):\s*(.*?)\s*$/.exec(blockLines[i])
 
     if (!keyed) {
       continue
@@ -128,23 +125,9 @@ export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
       } else if (value) {
         out.electronFlags = unquote(value).split(/\s+/).filter(Boolean)
       } else {
-        const items: string[] = []
-
-        for (let j = i + 1; j < lines.length; j += 1) {
-          if (isBlankOrComment(lines[j])) {
-            continue
-          }
-
-          const item = /^ {4}- (.*)$/.exec(lines[j])
-
-          if (!item) {
-            break
-          }
-
-          items.push(unquote(stripComment(item[1])))
-        }
-
-        out.electronFlags = items.filter(Boolean)
+        out.electronFlags = takeWhile(blockLines.slice(i + 1), line => /^ {4}- /.test(line))
+          .map(line => unquote(stripComment(line.slice('    - '.length))))
+          .filter(Boolean)
       }
     }
   }

@@ -229,6 +229,19 @@ def test_an_unreadable_remote_config_is_not_taken_for_consent(root, work, monkey
     assert inherits_default_logins() is True
 
 
+@pytest.mark.parametrize("text, inherits", [
+    ("auth: [\n  inherit_default_logins: false\n", False),
+    ("- auth:\n    inherit_default_logins: no\n", False),
+    ("auth: [\n  inherit_default_logins: true\n", True),
+    ("auth: [\n  # inherit_default_logins: false\n", True),
+    ("model: [\n", True)], ids=["off", "off-not-a-mapping", "on", "only-a-comment", "never-set"])
+def test_a_broken_config_does_not_turn_sharing_back_on(root, work, text, inherits):
+    """The defaults stand in for a file that cannot be parsed; a profile that never set the key is unaffected."""
+    (work / "config.yaml").write_text(text, encoding="utf-8")
+
+    assert bool(load_pool("openai-codex").entries()) is inherits
+
+
 def test_the_sign_in_command_names_the_profile_once_it_is_on_its_own(root, work):
     from hermes_cli.web_server_oauth import _profile_cli_command
 

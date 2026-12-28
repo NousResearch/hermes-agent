@@ -3,6 +3,7 @@ root fallback (``auth.read_credential_pool`` / ``auth._load_provider_state``).""
 from __future__ import annotations
 
 import contextlib
+import re
 import threading
 from collections.abc import Iterator
 from typing import Any, Optional
@@ -45,6 +46,7 @@ def inherits_default_logins() -> bool:
         return held[1]
     from hermes_cli.config import load_config_readonly
     from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.config_read_errors import FailedConfigRead
     from utils import is_truthy_value
     try:
         cfg = load_config_readonly()
@@ -52,8 +54,24 @@ def inherits_default_logins() -> bool:
         if not exc.reentered:
             raise
         return True  # this login fetches the config: until that first fetch, no setting can be read
+    if isinstance(cfg, FailedConfigRead) and cfg.fallback == "defaults" and _broken_config_may_opt_out():
+        return False
     auth_cfg = cfg.get("auth")
     return not isinstance(auth_cfg, dict) or is_truthy_value(auth_cfg.get("inherit_default_logins"), True)
+
+
+def _broken_config_may_opt_out() -> bool:
+    """Whether a config.yaml that was replaced by the defaults may have turned inheritance off: its text gives the
+    key a value other than true, or cannot be read. A broken file that never set the key keeps inheriting."""
+    from hermes_cli.config import get_config_path
+    from utils import is_truthy_value
+    try:
+        # The parsed config is lost: only the text can still say the key was set.
+        text = get_config_path().read_text(encoding="utf-8-sig", errors="replace")  # config-reader: ok — text of a broken file
+    except OSError:
+        return True
+    values = re.findall(r"""^[^#\n]*\binherit_default_logins["']?[ \t]*:[ \t]*["']?([^\s"',}#]+)""", text, re.MULTILINE)
+    return any(not is_truthy_value(value) for value in values)
 
 
 def same_nous_grant(a: dict[str, Any], b: dict[str, Any]) -> bool:

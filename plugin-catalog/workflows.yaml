@@ -1,0 +1,21 @@
+name: workflows
+title: Workflows (visual canvas)
+repo: https://github.com/luqmanhakimmohdzolkipli/hermes-workflows
+sha: 4621173031c8092af523b2bf03a58efef5ab9ddd
+description: Build, schedule and review workflows visually in Hermes Desktop with local agents and explicit approval steps.
+maintainer: luqmanhakimmohdzolkipli
+tier: community
+category: desktop
+requires_hermes: ">=1.0.8"
+version: "5.8.3"
+docs_url: https://github.com/luqmanhakimmohdzolkipli/hermes-workflows/blob/4621173031c8092af523b2bf03a58efef5ab9ddd/README.md
+platforms: [macos]
+screenshots:
+  - https://raw.githubusercontent.com/luqmanhakimmohdzolkipli/hermes-workflows/4621173031c8092af523b2bf03a58efef5ab9ddd/docs/approval.png
+known_issues:
+  - Keep Desktop open and the computer awake for schedules. External bridge features are not bundled.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

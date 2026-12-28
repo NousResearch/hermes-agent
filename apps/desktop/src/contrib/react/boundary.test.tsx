@@ -10,7 +10,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('Retry reloads the page when a lazy chunk is gone', () => {
+it('offers a page reload, not a dead Retry, when a lazy chunk is gone', () => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   const reload = vi.fn()
   vi.stubGlobal('location', { reload })
@@ -24,7 +24,7 @@ it('Retry reloads the page when a lazy chunk is gone', () => {
       <Stale />
     </ContribBoundary>
   )
-  fireEvent.click(screen.getByRole('button', { name: /retry/i }))
+  fireEvent.click(screen.getByRole('button', { name: 'Reload window' }))
 
   expect(reload).toHaveBeenCalledOnce()
 })

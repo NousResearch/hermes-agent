@@ -520,7 +520,7 @@ def test_lock_waits_before_an_unread_rows_turn_do_not_exhaust_it() -> None:
 
 
 def _real_compressor(window: int) -> Any:
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     compressor = ContextCompressor(
         model="test-model", threshold_percent=0.5, protect_first_n=1, protect_last_n=1, quiet_mode=True,

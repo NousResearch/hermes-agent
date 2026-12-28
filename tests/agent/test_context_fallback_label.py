@@ -112,7 +112,7 @@ class TestFallbackSourceIsOwnedByTheCompressor:
     """Greptile on f6e7d756: the label must follow the lookup that produced the window, not the route's latest."""
 
     def test_a_later_lookup_on_the_same_route_keeps_a_live_compressors_label(self, _quiet_custom_endpoint):
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
         from agent.compaction.context_accounting import agent_context_marker
         from agent.model_metadata import DEFAULT_FALLBACK_CONTEXT
         compressor = ContextCompressor(model="mystery-model", base_url=LOCAL_URL, provider="custom", quiet_mode=True)

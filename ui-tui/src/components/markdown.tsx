@@ -58,7 +58,8 @@ const renderMath = (text: string): ReactNode => {
 }
 
 // Exported so the streaming scanner (streamingMarkdown.tsx) opens and closes fences by the same rule.
-export const FENCE_RE = /^\s*(`{3,}|~{3,})(.*)$/
+// A backtick fence's info string cannot contain a backtick, so "```a``` is inline" is a code span.
+export const FENCE_RE = /^\s*(`{3,}(?![^`]*`)|~{3,})(.*)$/
 export const FENCE_CLOSE_RE = /^\s*(`{3,}|~{3,})\s*$/
 const HR_RE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/
 const HEADING_RE = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+\s*)?$/

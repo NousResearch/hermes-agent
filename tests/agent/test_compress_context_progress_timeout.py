@@ -513,7 +513,7 @@ class TestCompressContextForwarderOwnsTimeout:
         agent.context_compressor._consecutive_timeout_failures = 0
         # Use the real record_timeout_failure method so the cooldown ladder
         # is exercised end-to-end (not auto-mocked by MagicMock).
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
         agent.context_compressor.record_timeout_failure = (
             ContextCompressor.record_timeout_failure.__get__(
                 agent.context_compressor, MagicMock
@@ -575,7 +575,7 @@ class TestCompressContextForwarderOwnsTimeout:
 
     def test_owned_total_ceiling_reports_progress_accurately(self, monkeypatch):
         from run_agent import AIAgent
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
 
         agent = object.__new__(AIAgent)
         agent.session_id = "s1"

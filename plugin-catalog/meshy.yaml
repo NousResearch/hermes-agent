@@ -1,9 +1,9 @@
 name: meshy
 title: Meshy
 repo: https://github.com/NousResearch/hermes-official-plugins
-sha: 1b6b4148f3c6d11617caa9bca7b5ad634cba7df6
+sha: 849a6bbe67b4321431098c2b69a9fa4a4f013f01
 subdir: meshy
-version: "0.5.3"
+version: "0.6.0"
 description: >-
   Meshy AI's own MCP server (pinned @meshy-ai/meshy-mcp-server@0.6.5) for text, image and multi-image
   to 3D, texturing, remeshing, rigging, animation, concept images and 3D-print prep, with a bundled
@@ -22,7 +22,7 @@ tier: official
 category: tools
 requires_hermes: ">=0.22.3"
 docs_url: https://github.com/NousResearch/hermes-official-plugins/tree/main/meshy
-image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/1b6b4148f3c6d11617caa9bca7b5ad634cba7df6/assets/meshy.jpg
+image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/849a6bbe67b4321431098c2b69a9fa4a4f013f01/assets/meshy.jpg
 platforms: [windows, macos, linux]
 capabilities:
   provides_tools: []

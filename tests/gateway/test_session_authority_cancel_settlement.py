@@ -20,11 +20,11 @@ def _authority(tmp_path, monkeypatch, platform=None):
     persistence = storage_handle(tmp_path)
     seed_session(persistence, 's', 'test')
     epoch = persistence.runtime.begin_epoch(instance_id='current')
-    runner = SimpleNamespace(_draining=False, config=SimpleNamespace(multiplex_profiles=False),
+    runner = SimpleNamespace(_draining=False, adapters={}, config=SimpleNamespace(multiplex_profiles=False),
                              _adapter_for_source=lambda source: None)
     authority = SessionAuthority(runner, profile_id='owned', instance_id='current', epoch=epoch,
                                  persistence=persistence)
-    authority.sessions['s'] = LiveSession(SimpleNamespace(platform=platform, user_id='human'), 'route')
+    authority.sessions['s'] = LiveSession(SimpleNamespace(platform=platform, user_id='human', chat_id='s'), 'route')
     return storage_handle(tmp_path), authority
 
 

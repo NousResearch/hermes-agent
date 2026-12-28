@@ -6,6 +6,7 @@ drain at the next claim boundary, when nothing is executing. The running turn ke
 A level rides in the same slot beside the model pick and commits first, as ``apply_pending_reasoning``
 runs before a model pick: a level picked with a later model pick wins, a later level replaces it.
 """
+import asyncio
 import logging
 
 from persistence.core.errors import AuthorityRefusal
@@ -102,6 +103,36 @@ async def _commit_level(authority, ref, raw, pick, live):
     return await runtime.replace_deferred_pick(ref.session_id, stored=raw, pick=pick)
 
 
+async def adopt_configured_model(authority, ref, live):
+    """A chat created before its profile had a model takes the configured one, once, as ``/model reset``
+    does: committed before its next turn, so a later change of the profile's default never moves it."""
+    from uuid import uuid4
+    from gateway.config import Platform
+    from gateway.session_local_migration import bot_chat_row
+    from gateway.session_local_recovery import local_adapter_map
+    from gateway.session_mutation_model import awaits_first_model, configured_default
+    from gateway.session_persistence import authority_persistence
+    from hermes_cli.anon_auth import GUEST_MODEL
+    # The published policy: an ordinary chat's turn reads nothing more here.
+    policy = getattr(local_adapter_map(authority).get(Platform.LOCAL), 'policies', {}).get(live.source.chat_id)
+    if policy is None or not awaits_first_model(policy):
+        return
+    store = authority_persistence(authority)
+    row = await store.aio.sessions.get(ref.session_id)
+    # Already served: by a model, or by an endpoint configured without naming one (a branch inherits its prompt).
+    if row.model or row.system_prompt_hash or row.api_call_count or bot_chat_row(row):
+        return
+    model, _provider = await asyncio.to_thread(configured_default, authority)
+    if not model or model == GUEST_MODEL:
+        return
+    owner = await store.aio.bindings.receipt(ref.session_id)
+    result = await _commit(authority, ref, {
+        'principal_id': owner.principal_id, 'application_id': 'configured-model:' + uuid4().hex,
+        'payload': {'model': 'reset'}}, 'model')
+    if result is not None and result.get('status') == 'refused':
+        logger.warning('Session %s did not take the configured model: %s', ref.session_id, result['reason'])
+
+
 async def apply_deferred_pick(authority, ref, live):
     """Commit a deferred pick. The drain calls this under the claim gate and mutation lock, before
     claiming, so no turn is running. A pick that no longer resolves is dropped and announced. Its storage
@@ -109,6 +140,8 @@ async def apply_deferred_pick(authority, ref, live):
     from gateway.session_persistence import authority_persistence
     store = authority_persistence(authority)
     stored = await store.aio.runtime.deferred_pick(ref.session_id)
+    if stored is None or 'application_id' not in stored.pick:  # no explicit pick waits: that one wins
+        await adopt_configured_model(authority, ref, live)
     if stored is None:
         return
     raw = stored.stored

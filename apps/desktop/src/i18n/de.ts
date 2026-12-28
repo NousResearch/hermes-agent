@@ -5679,6 +5679,11 @@ export const deOverrides = {
       errorRetryScheduledCancel: 'Abbrechen',
       errorStartNewSession: 'Neue Session starten',
       errorSwitchProvider: 'Anbieter wechseln',
+      errorProviderMissing: {
+        title: 'Noch kein KI-Anbieter verbunden',
+        body: 'Verbinden Sie einen Anbieter und senden Sie Ihre Nachricht dann erneut.',
+        action: 'Anbieter verbinden'
+      },
       errorConnectProvider: 'Anderen Anbieter verwenden',
       errorChooseModel: 'Modell wählen',
       errorCompressConversation: 'Gespräch komprimieren',

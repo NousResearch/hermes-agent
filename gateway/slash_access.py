@@ -49,7 +49,10 @@ def invocation_keys(canonical: str, args: str) -> tuple[str, ...]:
     /status also admits ``status-egress`` alone, which answers only what /egress showed. /reload
     mcp|skills also admit ``reload-mcp`` / ``reload-skills`` alone, the commands they replaced. /help
     pages stay on the always-allowed /help: its handler falls back to the one-page help without
-    ``help-pages``."""
+    ``help-pages``. ``/memory approval on|off`` and ``/skills approval on|off`` write the profile's
+    config (``mode`` is an alias), so allowing the review commands does not allow them; the entries
+    ``memory approval`` and ``skills approval`` do. Without a value they only show the setting, so
+    either entry admits them."""
     if canonical == "goal":
         from hermes_cli.goal_command import is_subgoal_form
         return ("goal-add",) if is_subgoal_form(args) else (canonical,)
@@ -58,6 +61,11 @@ def invocation_keys(canonical: str, args: str) -> tuple[str, ...]:
         return ("model-runtime",) if runtime_flag_args(args) is not None else (canonical,)
     if canonical == "status":
         return ("status", "status-egress")
+    if canonical in {"memory", "skills"}:
+        words = args.split()
+        if words and words[0].lower() in {"approval", "mode"}:
+            return (f"{canonical} approval",) if len(words) > 1 else (canonical, f"{canonical} approval")
+        return (canonical,)
     if canonical == "reload" and (key := _RELOAD_KEYS.get((args.split() or [""])[0].lower())):
         return ("reload", key)
     return (canonical,)

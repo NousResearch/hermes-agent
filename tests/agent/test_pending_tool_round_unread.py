@@ -244,3 +244,34 @@ def test_no_call_number_when_a_provider_may_drop_an_intervening_pair():
     msgs[-4]["tool_calls"][1]["id"] = "c21|fc_21"
     pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=4)
     assert "more recent call" in pruned[-3]["content"]
+
+
+def test_no_call_number_when_replay_drops_a_conflicting_result():
+    from session_rules.turns import repair_message_sequence
+
+    # The intervening receipt says read_file but the assistant called terminal.
+    # Once replay removes that pair, call #3 would name C instead of A.
+    msgs = _wide_round(*[_result(i, body=letter * 300) for i, letter in enumerate("ABAC")])[-5:]
+    msgs[2]["tool_name"] = "read_file"
+    pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=5)
+    repair_message_sequence(None, pruned)
+    assert [row["tool_call_id"] for row in pruned[1:]] == ["c0", "c2", "c3"]
+    assert "more recent call" in pruned[1]["content"]
+
+
+def test_numbered_duplicates_keep_each_calls_own_effect_status():
+    # The same lost reply can be harmless for a read and leave a write unconfirmed.
+    lost = json.dumps({"error": "connection closed " * 40, "outcome_uncertain": True})
+    results = [{"role": "tool", "tool_call_id": f"c{i}", "content": lost} for i in range(3)]
+    msgs = _wide_round(*results)[-4:]
+    for call, name in zip(msgs[0]["tool_calls"], ("mcp_db_insert", "web_extract", "read_file")):
+        call["function"]["name"] = name
+
+    pruned, count = _compressor()._prune_old_tool_results(msgs, protect_tail_count=4)
+    assert count == 2
+    assert "call #3" in pruned[1]["content"]
+    assert pruned[2]["content"] == pruned[1]["content"]
+    assert pruned[1]["effect_disposition"] == "unknown"
+    assert "effect_disposition" not in pruned[2]
+    assert pruned[3] == results[2]
+    assert all(row["content"] == lost for row in results)

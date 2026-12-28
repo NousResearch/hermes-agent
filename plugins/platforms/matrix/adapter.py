@@ -78,12 +78,14 @@ from gateway.platforms.base import (
     SendResult, resolve_proxy_url, proxy_kwargs_for_aiohttp, safe_proxy_url_for_log, ssrf_redirect_guard, describe_proxy_error,
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
-from gateway.platforms.helpers import ThreadParticipationTracker, authorization_ready, hash_for_log
+from gateway.platforms.helpers import (
+    MD_LINK_LABEL, ThreadParticipationTracker, authorization_ready, hash_for_log, unescape_md_link_label)
 from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
 from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
 from plugins.platforms.matrix.reactions.redaction import schedule_reaction_redaction
+from plugins.platforms.matrix.rooms.membership import is_joined_member, room_member_count
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
 
@@ -1390,7 +1392,7 @@ class MatrixAdapter(BasePlatformAdapter):
         self, chat_id: str, image_url: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None) -> SendResult:
         from utils.url_safety import is_safe_url
-        if not is_safe_url(image_url):
+        if not await asyncio.to_thread(is_safe_url, image_url):
             logger.warning("Matrix: blocked unsafe image URL (SSRF protection)")
             return await super().send_image(chat_id, image_url, caption, reply_to, metadata=metadata)
         try:
@@ -1404,7 +1406,7 @@ class MatrixAdapter(BasePlatformAdapter):
     async def _download_external_media_with_cap(self, url: str) -> tuple[bytes, str, str]:
         """Download external media while enforcing redirect safety and size caps."""
         from utils.url_safety import is_safe_url
-        if not is_safe_url(url):
+        if not await asyncio.to_thread(is_safe_url, url):
             raise ValueError("blocked unsafe media URL")
 
         async def _read_capped(resp, chunks, content_type) -> tuple[bytes, str]:
@@ -1430,7 +1432,7 @@ class MatrixAdapter(BasePlatformAdapter):
                             # Re-validate EVERY hop: a public URL can 302 toward loopback/metadata endpoints,
                             # and checking only the final URL is too late (the hop already connected).
                             fetch_url = urljoin(fetch_url, location)
-                            if not is_safe_url(fetch_url):
+                            if not await asyncio.to_thread(is_safe_url, fetch_url):
                                 raise ValueError("blocked unsafe redirect URL")
                             continue
                         resp.raise_for_status()
@@ -2671,20 +2673,11 @@ class MatrixAdapter(BasePlatformAdapter):
         return None
 
     async def _get_room_member_count(self, room_id: str) -> Optional[int]:
-        """state_store first (cached), then a direct joined_members API query."""
-        state_store = getattr(self._client, "state_store", None) if self._client else None
-        if state_store:
-            with suppress(Exception):
-                members = await state_store.get_members(room_id)
-                if members is not None:
-                    return len(members)
-        client = getattr(self, "_client", None)  # object.__new__-built test doubles may lack it
-        if client is not None and hasattr(client, "joined_members"):
-            with suppress(Exception):
-                resp = await client.joined_members(room_id)
-                if getattr(resp, "members", None) is not None:
-                    return len(resp.members)
-        return None
+        return await room_member_count(getattr(self, "_client", None), room_id)  # test doubles may lack it
+
+    async def is_joined_member(self, room_id: str, user_id: str) -> bool:
+        """Whether the homeserver confirms *user_id* is in *room_id* now (``/resume --cross-room``)."""
+        return await is_joined_member(self._client, room_id, user_id)
 
     async def _get_room_state_value(self, room_id: str, event_type: str, key: str) -> Optional[str]:
         """Fetch a stripped string field from a room state event, or None."""
@@ -2831,7 +2824,7 @@ class MatrixAdapter(BasePlatformAdapter):
             return text
         protected, placeholders = self._protect_outbound_mention_regions(text)
         linked = _OUTBOUND_MENTION_RE.sub(lambda m: f"[{m.group(1)}](https://matrix.to/#/{m.group(1)})", protected)
-        for idx, original in enumerate(placeholders):
+        for idx, original in reversed(list(enumerate(placeholders))):  # a link holds the code stashed before it
             linked = linked.replace(f"\x00MENTION_PROTECTED{idx}\x00", original)
         return linked
 
@@ -2844,7 +2837,7 @@ class MatrixAdapter(BasePlatformAdapter):
             placeholders.append(fragment)
             return f"\x00MENTION_PROTECTED{idx}\x00"
         protected = text or ""
-        for pattern in (r"```[\s\S]*?```", r"`[^`\n]+`", r"\[[^\]]+\]\([^)]+\)"):
+        for pattern in (r"```[\s\S]*?```", r"`[^`\n]+`", r"\[" + MD_LINK_LABEL + r"\]\([^)]+\)"):
             protected = re.sub(pattern, lambda match: _protect(match.group(0)), protected)
         return protected, placeholders
 
@@ -2911,14 +2904,13 @@ class MatrixAdapter(BasePlatformAdapter):
         if not body:
             return ""
         body = self._strip_leading_pill(body, (content or {}).get("formatted_body"))
-        if self._user_id:
-            body = body.replace(self._user_id, "")
-        localpart = self._user_localpart()
-        if localpart:
-            body = re.sub(r'(?<![\w])@' + re.escape(localpart) + r'\b', '', body, flags=re.IGNORECASE)
-        # Normalize spacing after mention removal.
-        body = re.sub(r'[ \t]{2,}', ' ', body)
-        body = re.sub(r'\s+([,.;:!?])', r'\1', body)
+        tokens = [re.escape(self._user_id)] if self._user_id else []
+        if localpart := self._user_localpart():
+            tokens.append(r'(?<![\w])@' + re.escape(localpart) + r'\b')
+        for token in tokens:
+            # Only the mention's own spacing goes ("hi @bot, x" -> "hi, x"); indentation stays.
+            body = re.sub(r'[ \t]*' + token + r'(?=[,.;:!?])', '', body, flags=re.IGNORECASE)
+            body = re.sub(r'(?<!\S)' + token + r'[ \t]*|' + token, '', body, flags=re.IGNORECASE)
         return body.strip()
 
     async def _get_display_name(self, room_id: str, user_id: str) -> str:
@@ -2983,9 +2975,9 @@ class MatrixAdapter(BasePlatformAdapter):
         result = re.sub(r"`([^`\n]+)`", lambda m: _protect_html(f"<code>{_html_escape(m.group(1))}</code>"), result)
         # Protect markdown links before escaping.
         result = re.sub(
-            r"\[([^\]]+)\]\(([^)]+)\)",
+            r"\[(" + MD_LINK_LABEL + r")\]\(([^)]+)\)",
             lambda m: _protect_html(
-                f'<a href="{MatrixAdapter._sanitize_link_url(m.group(2))}">{_html_escape(m.group(1))}</a>'),
+                f'<a href="{MatrixAdapter._sanitize_link_url(m.group(2))}">{_html_escape(unescape_md_link_label(m.group(1)))}</a>'),
             result)
         result = "".join(p if p.startswith("\x00PROTECTED") else _html_escape(p)
                          for p in re.split(r"(\x00PROTECTED\d+\x00)", result))
@@ -3033,7 +3025,7 @@ class MatrixAdapter(BasePlatformAdapter):
         result = re.sub(r"\n", "<br>\n", result)
         result = re.sub(r"<br>\n(</?(?:pre|blockquote|h[1-6]|ul|ol|li|hr))", r"\n\1", result)
         result = re.sub(r"(</(?:pre|blockquote|h[1-6]|ul|ol|li)>)<br>", r"\1", result)
-        for idx, original in enumerate(placeholders):
+        for idx, original in reversed(list(enumerate(placeholders))):  # a link holds the code stashed before it
             result = result.replace(f"\x00PROTECTED{idx}\x00", original)
         return result
 

@@ -1640,8 +1640,8 @@ Same kwargs as `pre_approval_request`, plus:
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `choice` | `str` | Prompted surfaces use `"once"`, `"session"`, `"always"`, `"deny"`, `"timeout"`, `"cancelled"` (nobody answered — the prompt was withdrawn because the turn was interrupted or ended, or on the CLI it never reached the user because the approval callback failed, no callback was registered under prompt_toolkit, or the read was interrupted; the command did not run), or `"notify_failed"`; smart decisions use `"smart_approve"` or `"smart_deny"` |
-| `decided_by` | `str` | `"aux_llm"` for smart decisions; absent on prompted surfaces |
+| `choice` | `str` | Prompted surfaces use `"once"`, `"session"`, `"always"`, `"deny"`, `"timeout"`, `"cancelled"` (nobody answered — the prompt was withdrawn because the turn was interrupted or ended, or on the CLI it never reached the user because the approval callback failed, no callback was registered under prompt_toolkit, or the read was interrupted; the command did not run), or `"notify_failed"`; smart decisions use `"smart_approve"` or `"smart_deny"`, or `"cancelled"` when the call was stopped or timed out before the review answered (the command did not run) |
+| `decided_by` | `str` | `"aux_llm"` for `"smart_approve"` and `"smart_deny"`; absent otherwise |
 
 **Return value:** ignored.
 
@@ -2507,6 +2507,8 @@ Headers:
 | `X-Hermes-Event` | The hook event name |
 | `X-Hermes-Delivery` | Unique id per delivery — same value as `delivery_id` in the body |
 | `X-Hermes-Signature-256` | `sha256=<hex>` — HMAC-SHA256 of the raw body, GitHub-style; only present when a secret is configured |
+| `X-Request-ID` | Same value as `X-Hermes-Delivery`, for receivers that dedupe on a request id. A retry repeats every header, so a Hermes route with a secret recognizes it by the signed timestamp and body |
+| `X-Webhook-Timestamp` / `X-Webhook-Signature-V2` | Unix seconds / hex HMAC-SHA256 of `"<timestamp>.<body>"`; only present when a secret is configured. This is the timestamp-bound generic scheme Hermes's own [webhook routes](../messaging/webhooks.mdx) verify, so a target can be another Hermes instance's route (including one pinned to `signature: generic`) |
 
 Verify the signature exactly as you would a GitHub webhook:
 

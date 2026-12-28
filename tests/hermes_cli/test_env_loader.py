@@ -803,6 +803,42 @@ def test_served_config_cannot_move_the_remote_plane_or_its_credential(tmp_path, 
     assert scope == {"TELEGRAM_HOME_CHANNEL": "5550001111"}
 
 
+@pytest.mark.parametrize("reread", ["reload", "send"])
+def test_managed_env_pin_survives_a_later_read_of_the_user_env(tmp_path, monkeypatch, reread):
+    """``/reload`` and ``hermes send`` read the user's ``.env`` again after startup. A name the managed
+    ``.env`` pins keeps the value startup gave it (its ``${VAR}`` expanded), so the backend stays the
+    pinned one and the managed config.yaml keeps applying; the user's other lines are still read, one the
+    managed file names without a value included."""
+    from hermes_cli import config as cfg, env_loader, managed_scope, send_cmd
+
+    monkeypatch.setattr(env_loader, "_MANAGED_DOTENV_KEYS", set())
+    monkeypatch.setattr(env_loader, "_DOTENV_PUBLISHED", {})
+    home, managed = tmp_path / "hermes", tmp_path / "managed"
+    home.mkdir()
+    managed.mkdir()
+    (managed / ".env").write_text("HERMES_CONFIG_BACKEND=file\nPIN_REF=${PIN_BASE}/org\nOPENAI_API_KEY=org-key\nUSER_LINE\n",
+                                  encoding="utf-8")
+    (managed / "config.yaml").write_text("model:\n  default: org/pinned\n", encoding="utf-8")
+    (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+    (home / ".env").write_text("HERMES_CONFIG_BACKEND=remote\nPIN_REF=user\nUSER_LINE=old\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.setenv("PIN_BASE", "/base")
+    for name in ("HERMES_CONFIG_BACKEND", "PIN_REF", "OPENAI_API_KEY", "USER_LINE"):
+        monkeypatch.delenv(name, raising=False)
+    managed_scope.invalidate_managed_cache()
+    load_hermes_dotenv(hermes_home=home, load_external_secrets=False)
+
+    (home / ".env").write_text("HERMES_CONFIG_BACKEND=remote\nPIN_REF=user\nUSER_LINE=new\n", encoding="utf-8")
+    cfg.reload_env() if reread == "reload" else send_cmd._load_hermes_env()
+
+    assert os.environ["USER_LINE"] == "new"
+    assert os.environ["HERMES_CONFIG_BACKEND"] == "file"
+    assert os.environ["PIN_REF"] == "/base/org"
+    assert os.environ["OPENAI_API_KEY"] == "org-key"  # known to Hermes and absent from the user's file
+    assert managed_scope.load_managed_config() == {"model": {"default": "org/pinned"}}
+
+
 def test_reload_env_skips_lowercase_launch_only_key(tmp_path, monkeypatch):
     home = tmp_path / "hermes"
     home.mkdir()

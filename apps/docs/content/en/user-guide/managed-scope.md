@@ -182,7 +182,8 @@ loudly and ignored — it never blocks startup, but the admin should check
   own `~/.hermes/.env` can select it (`HERMES_CONFIG_BACKEND=remote`, see
   [Remote config](./remote-config.md)). To keep a file deployment on the managed
   `config.yaml`, pin `HERMES_CONFIG_BACKEND=file` in the managed `.env`, which
-  wins over the user's.
+  wins over the user's, also when `/reload` or `hermes send` reads the user's
+  file again.
 - **The agent's own tools are not hard-blocked from a managed *env* value.** A
   managed environment variable is applied at startup, but nothing stops the
   agent from setting a different value inside its own subprocess shell. v1 is a

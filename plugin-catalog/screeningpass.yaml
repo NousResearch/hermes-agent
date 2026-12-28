@@ -1,7 +1,7 @@
 name: screeningpass
 title: Screeningpass
-repo: https://github.com/FritschLucas/screeningpass-mcp
-sha: d127fd98f6dd87318ec979b3ee0eeac7a3451181
+repo: https://github.com/Screeningpass/screeningpass-mcp
+sha: 0f32750ee5d6b8f8b7b547c4fccfdc3fb0bb4fb4
 version: "6.0.0"
 description: |
   Search internships, apprenticeships and jobs read on employers' own career sites, in the United States and Europe. Runs on Screeningpass's hosted MCP server.

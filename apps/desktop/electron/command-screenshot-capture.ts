@@ -19,10 +19,7 @@ type CaptureDependencies = {
   hasScreenPermission(): boolean
   /** Which step refused, for the log. Never carries a window title or contents. */
   onFailure?(cause: string): void
-} & (
-  | ThumbnailCapture
-  | { captureWindow(id: number, signal?: AbortSignal): Promise<Uint8Array | null> }
-)
+} & (ThumbnailCapture | { captureWindow(id: number, signal?: AbortSignal): Promise<Uint8Array | null> })
 
 /** A physical gesture grants one renderer one capture, not an arbitrary capture IPC. */
 export function createScreenshotCapture(deps: CaptureDependencies) {

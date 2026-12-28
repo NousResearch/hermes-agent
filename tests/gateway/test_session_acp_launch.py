@@ -116,3 +116,23 @@ def test_a_gateway_from_before_the_handoff_still_gives_the_editor_a_ticket(tmp_p
     endpoint = GatewayEndpoint(str(tmp_path), 'owner', 1, 1, 'http://127.0.0.1:1', 'none', frozenset())
     assert gateway_client._session_ticket(tmp_path, endpoint, acp_launch_env=_launch('key-a')) == 'fixture-ticket'
     assert ['acp_launch_env' in params for params in asked] == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_the_daemon_an_editor_starts_is_told_to_leave_the_launch_values_out(tmp_path, monkeypatch):
+    from hermes_cli import gateway_client, gateway_runtime_start
+    from hermes_cli.gateway_runtime_service import RuntimeStartError
+    started = []
+
+    def spawn(home, **options):
+        started.append(options)
+        raise RuntimeStartError('spawn_failed')
+
+    monkeypatch.delenv('HERMES_TUI_GATEWAY_URL', raising=False)
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setattr('hermes_cli.gateway_runtime_service.discover_existing_gateway_service', lambda *a, **k: None)
+    monkeypatch.setattr(gateway_runtime_start, 'spawn_unmanaged_gateway', spawn)
+    with pytest.raises(gateway_client.GatewayUnavailableError):
+        async with gateway_client.connect_gateway(acp_launch_env=_launch('key-a')):
+            pass
+    assert [options.get('exclude_inherited_prefixes') for options in started] == [('BUZZ_',)]

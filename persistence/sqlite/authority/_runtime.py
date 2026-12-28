@@ -250,7 +250,13 @@ def retire_replaced_input(conn, admission_id: str, binding: str) -> None:
 def check_replaced_input(conn, admission_id: str, binding: str) -> None:
     """The exact replay of a replacement answers only the request that retired ``admission_id``."""
     saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (binding,)).fetchone()
-    if saved is None or json.loads(saved[0]) != admission_id:
+    if saved is None:
+        raise AuthorityRefusal('admission_conflict')
+    try:
+        saved_value = json.loads(saved[0])
+    except (TypeError, ValueError) as exc:
+        raise AuthorityRefusal('storage_unavailable') from exc
+    if saved_value != admission_id:
         raise AuthorityRefusal('admission_conflict')
 
 
@@ -259,7 +265,12 @@ def replay_mutation_receipt(conn, key, digest):
     old = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
     if old is None:
         return None
-    receipt = json.loads(old[0])
+    try:
+        receipt = json.loads(old[0])
+        if not isinstance(receipt, dict):
+            raise ValueError('invalid receipt')
+    except (TypeError, ValueError) as exc:
+        raise AuthorityRefusal('storage_unavailable') from exc
     if receipt['digest'] != digest:
         raise AuthorityRefusal('admission_conflict')
     return receipt['result']

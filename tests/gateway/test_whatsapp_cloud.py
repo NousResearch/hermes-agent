@@ -1130,7 +1130,7 @@ class TestDispatchInteractiveReplyClarify:
         flipped_ids = []
         monkeypatch.setattr(
             "approval.clarify_gateway.mark_awaiting_text",
-            lambda cid: flipped_ids.append(cid) or True,
+            lambda cid, *, literal: flipped_ids.append((cid, literal)) or True,
         )
 
         raw = {
@@ -1147,7 +1147,7 @@ class TestDispatchInteractiveReplyClarify:
         # State stays so text-intercept can resolve the next message
         assert adapter._clarify_state.get("q1") == "sess-1"
         # mark_awaiting_text was called with the right clarify_id
-        assert flipped_ids == ["q1"]
+        assert flipped_ids == [("q1", True)]
         # Follow-up "type your answer" prompt was sent
         adapter._http_client.post.assert_called_once()
 

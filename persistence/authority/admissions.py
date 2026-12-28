@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, Literal, NewType, Protocol, runtime_checkable
 
@@ -117,6 +117,9 @@ class AdmissionRecord:
     outcome: str | None
     owner_epoch: int | None
     generation: int | None
+    #: Epoch seconds of the claim that made the row ``started``, kept when it ends; ``None`` while queued and for a row
+    #: claimed before the store recorded it.
+    started_at: float | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         # The stored intent and status are CHECK-constrained sets: built from a row they become their enums (equal to the
@@ -475,8 +478,12 @@ class AdmissionRepository(Protocol):
         """The delivery evidence a transfer that reached the claim's agent and then ended ``interrupted`` settled with (``settle``/``mark_unknown`` take it as the truthy ``transfers`` value; a bare ``True`` is ``unknown``): ``consumed`` when a model response came back from a request carrying it, ``needs_confirmation`` when it was sent and none came back. ``None`` for any other admission. It never changes the outcome."""
         ...
 
-    def latest_admission(self, *, session_id: str, payload_marker: str) -> AdmissionRecord | None:
-        """The session's newest row by ``seq``, of any status, whose decoded payload holds the top-level key ``payload_marker``; ``None`` when no row does."""
+    def latest_admission(self, *, session_id: str, payload_marker: str, accept: Callable[[Mapping[str, Any]], bool] | None = None) -> AdmissionRecord | None:
+        """The session's newest row by ``seq``, of any status, whose decoded payload holds the top-level key ``payload_marker`` and, when given, passes ``accept`` (a pure test of that payload); ``None`` when no row does. Reading stops at the answer."""
+        ...
+
+    def admitting(self, *, session_id: str, identity: str) -> AdmissionRecord | None:
+        """The session's first row by ``seq``, of any status, admitted by a producer (principal ``automation:...``) whose automation descriptor admits ``identity`` (``session_rules.automation.admits_identity``): its own, or a member of its completion batch. ``None`` when no row does. A person's inputs are never read."""
         ...
 
     def settled_result(self, *, admission_id: str, epoch: int | None = None, generation: int | None = None) -> AdmissionResult | None:

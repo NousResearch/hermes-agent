@@ -14,6 +14,7 @@ import os
 import shutil
 import stat
 import sys
+import urllib.parse
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -1151,6 +1152,22 @@ def catalog_row_fields(dir_path, pins: dict[str, str], versions: Optional[dict[s
         row["catalog_version"] = versions.get(str(sidecar["catalog_name"])) or None
         row["update_available"] = bool(installed_sha) and not at_catalog_pin(sidecar, pin)
     return row
+
+
+def installed_source_fields(dir_path) -> dict[str, str]:
+    """Where an installed plugin came from and the full commit it is at, for one ``plugins.manage list`` row: a
+    Desktop on another machine keeps its copy of the plugin's page at that commit. Read from the installer-owned
+    record, never the plugin's own tree; ``{}`` when either is unknown."""
+    from hermes_cli.plugins_cmd_git import _EXACT_COMMIT_RE, _canonical_source
+    record = _install_record(Path(dir_path)) or {}
+    base, _, subdir = str(record.get("source") or "").partition("#")
+    revision = str(record.get("revision") or "")
+    if not base or not _EXACT_COMMIT_RE.fullmatch(revision):
+        return {}
+    source = _canonical_source(base, subdir.strip("/") or None)
+    if urllib.parse.urlsplit(source).password:  # an ssh URL's, which the scrub leaves alone
+        return {}
+    return {"installed_source": source, "installed_sha": revision.lower()}
 
 
 def catalog_pins() -> dict[str, str]:

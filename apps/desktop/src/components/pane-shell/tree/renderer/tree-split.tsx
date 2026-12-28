@@ -22,6 +22,7 @@ import {
 
 import { beginSashDrag, endSashDrag } from '@/components/pane-shell/geometry'
 import { useContributions } from '@/contrib/react/use-contributions'
+import { contributionById } from '@/contrib/registry'
 import { useI18n } from '@/i18n'
 import { browserUiScale } from '@/lib/browser-zoom'
 import { guardGuestPointers } from '@/lib/guest-pointer-guard'
@@ -39,6 +40,7 @@ import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { $layoutEditMode, $layoutEditRevealsHidden } from '../../edit-mode'
+import { SplitVisibleContext, useSplitVisible } from '../../pane-visibility'
 import type { LayoutNode, SplitNode } from '../model'
 import { allPaneIds } from '../model'
 import {
@@ -138,6 +140,7 @@ export function TreeSplit({
   rightEdge?: boolean
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
+  const parentSplitVisible = useSplitVisible()
   const panes = useContributions('panes')
   const hiddenPanes = useStore($hiddenTreePanes)
   const routeCollapsed = useStore($routeCollapsedPanes)
@@ -175,7 +178,7 @@ export function TreeSplit({
   // runtime plugin's pane collapses until the plugin loads, then appears; no
   // placeholder flash — when a chrome toggle hides it, or when the viewport
   // is narrow and the pane is collapsible (edge overlay instead).
-  const paneFor = (id: string) => panes.find(p => p.id === id)
+  const paneFor = (id: string) => contributionById(panes, id)
 
   // Layout-edit mode (in Advanced) forces toggle-hidden panes (terminal off,
   // review/preview closed) visible so they're rearrangeable — only truly-absent
@@ -976,15 +979,17 @@ export function TreeSplit({
               />
             )}
             {!narrowCollapsed && (
-              <TreeNode
-                leftEdge={leftEdge && (!horizontal || i === visibleOrder[0])}
-                node={child}
-                parentAxis={axis}
-                railSide={horizontal && minimized ? railSideFor(i) : undefined}
-                rightEdge={rightEdge && (!horizontal || i === visibleOrder[visibleOrder.length - 1])}
-                rootRow={rootRow || childRootRow(child)}
-                topEdge={trackTop}
-              />
+              <SplitVisibleContext.Provider value={parentSplitVisible && !collapsed}>
+                <TreeNode
+                  leftEdge={leftEdge && (!horizontal || i === visibleOrder[0])}
+                  node={child}
+                  parentAxis={axis}
+                  railSide={horizontal && minimized ? railSideFor(i) : undefined}
+                  rightEdge={rightEdge && (!horizontal || i === visibleOrder[visibleOrder.length - 1])}
+                  rootRow={rootRow || childRootRow(child)}
+                  topEdge={trackTop}
+                />
+              </SplitVisibleContext.Provider>
             )}
           </div>
         )

@@ -1,4 +1,5 @@
 """Stage the payload's GPU engines and the floor builder's bootstrap on Ubuntu 24.04."""
+import os
 from pathlib import Path
 import platform
 
@@ -9,6 +10,8 @@ from scripts.ci.setup_toolchain import file_commands
 
 
 def _x64_gpu_tools() -> list[str]:
+    if os.environ.get("HERMES_DESKTOP_VARIANT") == "light":
+        return []  # Light carries no payload to put them in
     return [
         name for name in _bundle_package_names("linux-x64")
         if pm.get_package(name).minimum_glibc.get("linux-x64") is not None

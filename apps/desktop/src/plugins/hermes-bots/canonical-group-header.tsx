@@ -39,6 +39,7 @@ export interface GroupHeaderStatusSummary {
 
 interface HeaderStatusLabels {
   memberQueued: string
+  peerAttentionBadge: string
   peerNotJoinedBadge: string
   peerOfflineBadge: string
   peerRejoinBadge: string
@@ -84,12 +85,19 @@ export function groupHeaderStatusSummary(
     return { tone: 'attention', text: `${canonicalMemberName(rejoinPeer.member)} ${labels.peerRejoinBadge}` }
   }
 
+  const attentionPeer = peerStates.find(entry => entry.status === 'needs_attention')
+
+  if (attentionPeer) {
+    return { tone: 'attention', text: `${canonicalMemberName(attentionPeer.member)} ${labels.peerAttentionBadge}` }
+  }
+
   const missingPeer = peerStates.find(entry => entry.status === 'missing')
 
   if (missingPeer) {
     return { tone: 'attention', text: `${canonicalMemberName(missingPeer.member)} ${labels.peerNotJoinedBadge}` }
   }
 
+  // An `offline` member has its own line under the header, which says more than a pill can.
   const offlinePeer = peerStates.find(entry => entry.status === 'unavailable')
 
   if (offlinePeer) {
@@ -159,6 +167,7 @@ export function CanonicalGroupHeader({
   const badges: Record<string, string> = {
     missing: labels.peerNotJoinedBadge,
     unavailable: labels.peerOfflineBadge,
+    needs_attention: labels.peerAttentionBadge,
     needs_reauthorization: labels.peerRejoinBadge
   }
   const peerBadges = new Map(peerStates.map(({ member, status }) => [member.member_id, badges[status]]))

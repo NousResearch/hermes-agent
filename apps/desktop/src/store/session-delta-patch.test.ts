@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SessionInfo } from '@/hermes'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { resetLiveSync } from '@/store/live-sync'
@@ -16,6 +17,7 @@ import { $projectTree } from '@/store/projects'
 type SidebarProjectTree = ReturnType<typeof $projectTree.get>[number]
 import { $cronSessions, $messagingSessions, $sessions, setCronSessions, setMessagingSessions, setSessions } from '@/store/session'
 import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
+import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
 const getSessionMock = vi.fn()
@@ -161,6 +163,33 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     )
 
     expect($sessions.get().map(r => r.id)).toEqual(['voice'])
+  })
+
+  it('keeps a first send listed when the row is read before its message is stored', async ({ onTestFinished }) => {
+    onTestFinished(clearAllSessionStates)
+    const sent = makeSession({ id: 'new-chat', message_count: 0, preview: 'Review my notes', title: null })
+    const refresh = async (stored: Partial<SessionInfo>) => {
+      getSessionMock.mockResolvedValueOnce({ ...sent, preview: null, ...stored })
+      await applySessionsChangeDelta(
+        [{ connectionId: null, deletedIds: new Set(), fullRefresh: false, profile: 'default', sessionIds: new Set([sent.id]), treeChanged: false }],
+        'local'
+      )
+
+      return $sessions.get()
+    }
+
+    publishSessionState('runtime', { ...createClientSessionState(sent.id), busy: true })
+    expect(await refresh({ title: 'Not listed yet' })).toEqual([])
+
+    setSessions([sent])
+    expect(await refresh({})).toEqual([sent])
+
+    publishSessionState('runtime', createClientSessionState(sent.id))
+    expect(await refresh({})).toEqual([sent])
+    expect(await refresh({ message_count: 1, title: 'Notes' })).toMatchObject([{ message_count: 1, title: 'Notes' }])
+
+    clearAllSessionStates()
+    expect(await refresh({})).toEqual([])
   })
 
   it('removes deletedIds everywhere without calling getSession', async () => {
@@ -1933,5 +1962,34 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     const project = $projectTree.get()[0]
     expect(project?.lastActive).toBe(2000)
     expect(project?.previewSessions?.map(r => r.id)).toEqual(['s-proj-top', 's-proj-idle'])
+  })
+
+  it('does not flag needsProjectTreeRefresh for an unpinned session outside all truncated folder-backed projects', async () => {
+    const page1Row = makeSession({ id: 's-p1', last_active: 1000, source: 'cli', title: 'Page 1' })
+    const delta = (id: string) =>
+      applySessionsChangeDelta(
+        [{ connectionId: null, deletedIds: new Set(), fullRefresh: false, profile: 'default', sessionIds: new Set([id]), treeChanged: false }],
+        'local'
+      )
+
+    $projectTree.set([
+      { hasMore: true, id: 'proj-alpha', label: 'Alpha', lastActive: 1000, path: '/srv/workspaces/alpha', previewSessions: [page1Row], repos: [], sessionCount: 30, sessionIds: ['s-p1'] }
+    ])
+
+    // Unpinned session in /srv/workspaces/home (outside alpha) -> no tree reload.
+    getSessionMock.mockResolvedValueOnce(makeSession({ cwd: '/srv/workspaces/home', id: 's-home', last_active: 2000, project_id: null, source: 'cli' }))
+    expect((await delta('s-home')).needsProjectTreeRefresh).toBe(false)
+
+    // Unpinned session inside /srv/workspaces/alpha/sub -> still flags tree reload.
+    getSessionMock.mockResolvedValueOnce(makeSession({ cwd: '/srv/workspaces/alpha/sub', id: 's-alpha-old', last_active: 3000, project_id: null, source: 'cli' }))
+    expect((await delta('s-alpha-old')).needsProjectTreeRefresh).toBe(true)
+
+    // With a truncated isNoProject ("Home") bucket, an outside session still flags tree reload.
+    $projectTree.set([
+      ...$projectTree.get(),
+      { hasMore: true, id: 'home-bucket', isNoProject: true, label: 'Home', lastActive: 1000, path: null, previewSessions: [page1Row], repos: [], sessionCount: 50, sessionIds: ['s-p1'] }
+    ])
+    getSessionMock.mockResolvedValueOnce(makeSession({ cwd: '/srv/workspaces/home', id: 's-home-2', last_active: 4000, project_id: null, source: 'cli' }))
+    expect((await delta('s-home-2')).needsProjectTreeRefresh).toBe(true)
   })
 })

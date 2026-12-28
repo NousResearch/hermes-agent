@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -12,6 +13,9 @@ import pytest
 
 import hermes_dir_acl
 from hermes_cli.gateway_runtime_service import remaining
+from hermes_cli.gateway_start_refusal import record_start_refusal
+from session_rules.state_compat import FEATURE_MARKER_PREFIX, REFUSAL_REASON
+from tests.waiting import wait_until
 
 _REAL_PROCESS_IS_ELEVATED = hermes_dir_acl.process_is_elevated
 
@@ -579,6 +583,220 @@ def test_dead_unmanaged_start_is_a_prompt_terminal_verdict(tmp_path, monkeypatch
     assert secret not in result.detail and "OLD_RUN_TRACEBACK" not in result.detail
     assert "gateway-stdio.log" in result.detail
 
+
+def _refused_home(tmp_path):
+    """A profile whose store this build refuses to take over. Only the refusing gateway's own record may say so: the
+    same failure may have another cause, and the start may run a build that reads the store."""
+    from persistence_assembly import open_persistence, profile_scope
+    home = tmp_path / "profile"
+    (home / "logs").mkdir(parents=True, mode=0o700)
+    open_persistence(profile_scope(home=home), eager=True).close()
+    with sqlite3.connect(home / "state.db") as conn:
+        conn.execute("INSERT INTO state_meta(key, value) VALUES (?, '{}')", (FEATURE_MARKER_PREFIX + "pending_wait",))
+    return home
+
+
+def _refuse(home):
+    record_start_refusal(home, REFUSAL_REASON, "cannot read pending_wait")
+
+
+@pytest.mark.parametrize("refuses,reason,detail", [
+    (True, REFUSAL_REASON, "cannot read pending_wait"), (False, "runtime_exited", "status 3")])
+def test_a_start_that_died_is_a_refusal_only_when_that_gateway_recorded_one(
+        tmp_path, monkeypatch, refuses, reason, detail):
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service, gateway_runtime_start as start
+    home = _refused_home(tmp_path)
+    with monkeypatch.context() as earlier:  # an earlier start's record explains nothing about this one
+        earlier.setattr(time, "time", lambda: 1.0)
+        _refuse(home)
+    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
+
+    def spawn(*a, **k):
+        if refuses:
+            _refuse(home)
+        return subprocess.Popen([sys.executable, "-c", "raise SystemExit(3)"])
+    monkeypatch.setattr(start, "spawn_unmanaged_gateway", spawn)
+    result = runtime.ensure_gateway_runtime(home, timeout=20.0)
+    assert (result.state, result.reason_code) == ("inaccessible", reason) and detail in result.detail
+
+
+def _service_starts(monkeypatch, start):
+    from hermes_cli import gateway_runtime_service as service
+    monkeypatch.setattr(service, "discover_existing_gateway_service",
+                        lambda *a, **k: service.ExistingService("systemd", ("true",)))
+    monkeypatch.setattr(service, "start_existing_gateway_service", start)
+
+
+@pytest.mark.parametrize("refuses,timeout,verdict", [
+    (True, 60.0, ("inaccessible", REFUSAL_REASON)),
+    (False, 1.0, ("starting", "deadline")),  # any other crash may clear on the service manager's next start
+])
+def test_a_service_start_that_dies_ends_the_wait_only_for_its_recorded_refusal(
+        tmp_path, monkeypatch, refuses, timeout, verdict):
+    """A service manager hides the exit and may start it again, so the start is only seen to vanish."""
+    from hermes_cli import gateway_runtime as runtime
+    home = _refused_home(tmp_path)
+    states = iter(["absent", "absent", "starting"])  # before and after the service lookup, the start, then gone
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint",
+                        lambda *a, **k: runtime.GatewayDiscovery(next(states, "absent")))
+    _service_starts(monkeypatch, lambda *a, **k: _refuse(home) if refuses else None)
+    before = time.monotonic()
+    result = runtime.ensure_gateway_runtime(home, timeout=timeout)
+    assert (result.state, result.reason_code) == verdict
+    assert (time.monotonic() - before < timeout) is refuses
+
+
+@pytest.mark.parametrize("refuses,reason", [(True, REFUSAL_REASON), (False, "service_start_failed")])
+def test_a_service_manager_that_reports_the_failed_start_still_names_the_refusal(tmp_path, monkeypatch, refuses, reason):
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
+    home = _refused_home(tmp_path)
+
+    def failed(*a, **k):
+        if refuses:
+            _refuse(home)
+        raise service.RuntimeStartError("service_start_failed")
+    _service_starts(monkeypatch, failed)
+    assert runtime.ensure_gateway_runtime(home, timeout=5.0).reason_code == reason
+
+
+def test_a_retiring_owner_that_goes_is_replaced_not_reported_as_a_refused_start(tmp_path, monkeypatch):
+    """Its lock outlives its control socket, so it reads draining, starting, absent: the replacement may read the store."""
+    from hermes_cli import gateway_runtime as runtime
+    home = _refused_home(tmp_path)
+    answers = iter([("draining", "idle_exit"), ("starting", None), ("absent", None), ("absent", None)])
+    ready = runtime.GatewayDiscovery("ready", reason_code=None)
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *a, **k: (
+        runtime.GatewayDiscovery(got[0], reason_code=got[1]) if (got := next(answers, None)) else ready))
+    started = []
+    _service_starts(monkeypatch, lambda *a, **k: started.append(1))
+    assert runtime.ensure_gateway_runtime(home, timeout=10.0).state == "ready"
+    assert started == [1]
+
+
+@pytest.mark.parametrize("seen_by", ["first probe", "second probe"])
+@pytest.mark.parametrize("held,verdict", [
+    (True, ("inaccessible", REFUSAL_REASON)),
+    (False, ("starting", "deadline")),  # another gateway's: this profile's own start died of something else
+])
+def test_a_start_this_call_joins_is_refused_only_by_the_gateway_that_held_the_profile(
+        tmp_path, monkeypatch, seen_by, held, verdict):
+    """A gateway records its refusal in every home it holds, so who that gateway is never has to be worked out here."""
+    from hermes_cli import gateway_runtime as runtime
+    host, home = tmp_path / ".hermes", tmp_path / ".hermes" / "profiles" / "work"
+    home.mkdir(parents=True)
+    states = iter(["starting"] if seen_by == "first probe" else ["absent", "starting"])
+    # The default profile's gateway is starting too, whichever of the two holds this profile.
+    monkeypatch.setattr(runtime, "_owner_state", lambda *a, **k: "starting" if seen_by == "first probe" else "absent")
+
+    def observed(*a, **k):
+        state = next(states, "absent")
+        if state == "starting":
+            _refuse(host)
+            if held:
+                _refuse(home)
+        return runtime.GatewayDiscovery(state)
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint", observed)
+    _service_starts(monkeypatch, lambda *a, **k: None)
+    result = runtime.ensure_gateway_runtime(home, timeout=60.0 if held else 1.0)
+    assert (result.state, result.reason_code) == verdict
+
+
+def test_joining_a_named_gateway_does_not_need_the_default_profiles_config(tmp_path, monkeypatch):
+    from hermes_cli import gateway_runtime as runtime
+    host, home = tmp_path / ".hermes", tmp_path / ".hermes" / "profiles" / "work"
+    home.mkdir(parents=True)
+    (host / "config.yaml").write_text("gateway: [unclosed\n", encoding="utf-8")
+    states = iter(["starting", "starting"])
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint",
+                        lambda *a, **k: runtime.GatewayDiscovery(next(states, "ready")))
+    assert runtime.ensure_gateway_runtime(home, timeout=20.0).state == "ready"
+
+
+@pytest.mark.parametrize("running,reason", [
+    (True, REFUSAL_REASON),  # the service's own start, already under way: this call makes none
+    (False, "service_start_failed"),  # another caller's gateway, gone again before this call's own start
+])
+def test_a_refusal_before_the_start_explains_it_only_when_the_service_was_already_running(
+        tmp_path, monkeypatch, running, reason):
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
+    home = _refused_home(tmp_path)
+
+    def looked_up(*a, **k):
+        _refuse(home)
+        refused_by = time.time()
+        wait_until(lambda: time.time() > refused_by)
+        return service.ExistingService("systemd", (sys.executable, "-c", "raise SystemExit(1)"), running=running)
+    monkeypatch.setattr(service, "discover_existing_gateway_service", looked_up)
+    assert runtime.ensure_gateway_runtime(home, timeout=5.0).reason_code == reason
+
+
+def _starts_its_host(tmp_path, monkeypatch, start):
+    from hermes_cli import gateway_runtime_multiplex as multiplex
+    host, home = tmp_path / "host", tmp_path / "host" / "profiles" / "work"
+    home.mkdir(parents=True)
+    monkeypatch.setattr(multiplex, "multiplexer_serves_home", lambda *_: host)
+    _service_starts(monkeypatch, lambda *a, **k: start(host, home))
+    return home
+
+
+def test_a_profile_awaiting_its_host_names_the_hosts_refusal(tmp_path, monkeypatch):
+    from hermes_cli import gateway_runtime as runtime
+    home = _starts_its_host(tmp_path, monkeypatch, lambda host, home: _refuse(host))
+    result = runtime.ensure_gateway_runtime(home, timeout=20.0)
+    assert (result.state, result.reason_code) == ("inaccessible", REFUSAL_REASON)
+
+
+def test_a_host_that_fails_to_start_is_not_explained_by_the_profiles_own_gateway(tmp_path, monkeypatch):
+    """Someone else's ``--force`` start of the profile was refused meanwhile; this call never saw it."""
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
+
+    def fails(host, home):
+        _refuse(home)
+        raise service.RuntimeStartError("service_start_failed")
+    home = _starts_its_host(tmp_path, monkeypatch, fails)
+    assert runtime.ensure_gateway_runtime(home, timeout=20.0).reason_code == "service_start_failed"
+
+
+def test_a_start_seen_and_gone_before_this_calls_own_no_longer_explains_it(tmp_path, monkeypatch):
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
+    states = iter(["absent", "starting"])  # the second probe sees someone else's start; it is gone by the third
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint",
+                        lambda *a, **k: runtime.GatewayDiscovery(next(states, "absent")))
+
+    def fails(host, home):
+        raise service.RuntimeStartError("service_start_failed")
+    home = _starts_its_host(tmp_path, monkeypatch, fails)
+    found, lookups = service.discover_existing_gateway_service, []
+
+    def looked_up(*a, **k):
+        lookups.append(1)
+        if len(lookups) == 2:
+            _refuse(home)
+        return found(*a, **k)
+    monkeypatch.setattr(service, "discover_existing_gateway_service", looked_up)
+    assert runtime.ensure_gateway_runtime(home, timeout=20.0).reason_code == "service_start_failed"
+    assert len(lookups) == 2
+
+
+@pytest.mark.parametrize("refused,verdict", [
+    ("after the start", ("inaccessible", REFUSAL_REASON)), ("before the start", ("starting", "deadline"))])
+def test_a_host_seen_holding_the_profile_is_awaited_there_from_its_own_start(tmp_path, monkeypatch, refused, verdict):
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
+    states = iter(["absent", "absent", "starting"])
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint",
+                        lambda *a, **k: runtime.GatewayDiscovery(next(states, "absent")))
+    home = _starts_its_host(tmp_path, monkeypatch, lambda host, home: refused == "after the start" and _refuse(home))
+    found = service.discover_existing_gateway_service
+
+    def looked_up(*a, **k):
+        if refused == "before the start":
+            _refuse(home)
+            refused_by = time.time()
+            wait_until(lambda: time.time() > refused_by)
+        return found(*a, **k)
+    monkeypatch.setattr(service, "discover_existing_gateway_service", looked_up)
+    result = runtime.ensure_gateway_runtime(home, timeout=20.0 if refused == "after the start" else 1.0)
+    assert (result.state, result.reason_code) == verdict
 
 
 @pytest.fixture

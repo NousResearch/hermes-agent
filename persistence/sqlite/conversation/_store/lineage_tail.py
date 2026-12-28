@@ -41,6 +41,7 @@ from typing import Any, Optional
 
 from persistence.conversation.messages import TranscriptCursor
 from persistence.sqlite._holder import StoreHolder
+from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite.conversation._store.identity import _uid_list
 from persistence.sqlite.conversation._store.messages import _dedupe_display_generations, _with_removed_identities
 from persistence.sqlite.conversation._store.messages_sql import _lineage_rows_sql
@@ -115,8 +116,7 @@ def _read_suffix(holder: StoreHolder, session_ids: list[str], start: int, *, dis
     cut = (tip, since)
 
     def read(conn):
-        rows = conn.execute(_lineage_rows_sql("*", suffix, f"{active_clause} AND id >= {int(since)}"),
-                            tuple(suffix)).fetchall()
+        rows = fetch_rows(conn, _lineage_rows_sql("*", suffix, f"{active_clause} AND id >= {int(since)}"), tuple(suffix))
         if display:
             rows = _with_removed_identities(holder, rows, suffix, conn, since=since)
         stamps = [row["timestamp"] for row in rows]

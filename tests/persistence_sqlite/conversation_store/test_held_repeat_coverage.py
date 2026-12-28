@@ -7,7 +7,7 @@ wrote after the load: they leave the model's history without being in the summar
 
 import pytest
 
-from agent.conversation_compression_archive import coverage_for_commit
+from agent.compaction.conversation_compression_archive import coverage_for_commit
 from gateway.run import _build_gateway_agent_history
 from persistence.sqlite.conversation._store.messages import (
     append_message, archive_and_compact, get_active_message_watermark, get_messages, get_messages_as_conversation,

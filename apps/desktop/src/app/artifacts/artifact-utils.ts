@@ -1,6 +1,7 @@
 import { fileUrlToNativePath } from '@hermes/shared'
 
 import { mediaTagValues } from '@/lib/chat-messages/parts'
+import { calledOnUserDevice } from '@/lib/local-file'
 import {
   downloadGatewayMediaFile,
   type GatewayFileOrigin,
@@ -10,6 +11,8 @@ import {
   mediaPathFromMarkdownHref,
   resolveMediaDisplaySrc
 } from '@/lib/media'
+import type { ToolCallLike } from '@/lib/tool-media-renderers'
+import { untrustedToolPayload } from '@/lib/untrusted-tool-result'
 import { notifyError } from '@/store/notifications'
 import type { SessionInfo, SessionMessage, SessionMessagesResponse } from '@/types/hermes'
 
@@ -27,6 +30,8 @@ export interface ArtifactRecord {
   profile?: string
   sessionTitle: string
   timestamp: number
+  /** An agent on another machine put this file on the user's computer (`lib/local-file.ts`). */
+  onUserDevice?: boolean
 }
 
 export interface ArtifactLoadFailure {
@@ -39,7 +44,11 @@ export interface ArtifactLoadResult {
   failures: ArtifactLoadFailure[]
 }
 
-const ARTIFACT_MESSAGE_PAGE_SIZE = 100
+// Match the backend's 500-message page cap (hermes_cli/web_routers/sessions.py,
+// already requested by getAllSessionMessages) so long transcripts take 5x fewer
+// serial round trips. Servers clamping lower report their limit in pagination.
+export const ARTIFACT_MESSAGE_PAGE_SIZE = 500
+const FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE = 100
 const MAX_ARTIFACT_MESSAGE_PAGE_JSON_CHARS = 32_000_000
 
 const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g
@@ -186,26 +195,6 @@ function parseMaybeJson(value: string): unknown {
   } catch {
     return null
   }
-}
-
-function untrustedToolPayload(value: string): null | string {
-  const trimmed = value.trim()
-  const openTag = trimmed.match(/^<untrusted_tool_result\b[^>]*>\s*/)
-
-  if (!openTag) {
-    return null
-  }
-
-  const closeIndex = trimmed.lastIndexOf('</untrusted_tool_result>')
-
-  if (closeIndex <= openTag[0].length) {
-    return null
-  }
-
-  const wrapped = trimmed.slice(openTag[0].length, closeIndex).trim()
-  const payloadStart = wrapped.indexOf('\n\n')
-
-  return (payloadStart === -1 ? wrapped : wrapped.slice(payloadStart + 2)).trim()
 }
 
 function parseToolPayloads(text: string): unknown[] {
@@ -571,9 +560,36 @@ export function artifactIdentity(value: string): string {
   return windows ? resolved.toLowerCase() : resolved
 }
 
+/** The tool calls in these rows, oldest first, with the arguments each result row answers. */
+function storedToolCalls(messages: SessionMessage[]): ToolCallLike[] {
+  const args = new Map<string, unknown>()
+  const calls: ToolCallLike[] = []
+
+  for (const message of messages) {
+    for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
+      const { function: fn, id } = (call ?? {}) as { function?: { arguments?: unknown }; id?: string }
+
+      if (id) {
+        args.set(id, typeof fn?.arguments === 'string' ? parseMaybeJson(fn.arguments) : fn?.arguments)
+      }
+    }
+
+    if (message.role === 'tool') {
+      calls.push({
+        args: message.args ?? args.get(message.tool_call_id ?? ''),
+        result: message.content ?? message.text,
+        toolName: message.tool_name || message.name
+      })
+    }
+  }
+
+  return calls
+}
+
 export function collectArtifactsForSession(session: SessionInfo, messages: SessionMessage[]): ArtifactRecord[] {
   const found = new Map<string, ArtifactRecord>()
   const title = artifactSessionTitle(session)
+  const calls = storedToolCalls(messages)
 
   for (const message of messages) {
     if (message.role !== 'assistant' && message.role !== 'tool') {
@@ -602,7 +618,8 @@ export function collectArtifactsForSession(session: SessionInfo, messages: Sessi
         sessionId: session.id,
         profile: session.profile,
         sessionTitle: title,
-        timestamp: artifactTimestamp(message, session)
+        timestamp: artifactTimestamp(message, session),
+        ...(isArtifactFilePath(value) && calledOnUserDevice(calls, value) ? { onUserDevice: true } : {})
       })
     })
   }
@@ -673,6 +690,43 @@ const UNSAFE_ARTIFACT_PAGE_MESSAGE =
 /** Walk one session's oldest-first pages from `anchor - 1` (or offset 0 without an anchor),
  *  collecting each page's unique items and the cursor a tail read resumes from. Returns null when
  *  an anchored scan cannot prove append-only continuity; throws on an unsafe page. */
+function resolveOversizedArtifactPage(hasAnchor: boolean, hasPagination: boolean, pageSize: number, messageCount: number): null | number {
+  if (hasAnchor) {return null}
+  if (hasPagination && pageSize > FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE && messageCount > FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE) {
+    return FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE
+  }
+  throw new Error(UNSAFE_ARTIFACT_PAGE_MESSAGE)
+}
+
+function isRetryableLargePageError(error: unknown): boolean {
+  const message = String(error)
+
+  return (
+    message.includes('Timed out connecting to Hermes backend after') ||
+    message.includes('Response body exceeded maximum JSON size')
+  )
+}
+
+async function loadArtifactPageWithFallback(
+  session: SessionInfo,
+  loadPage: SessionMessagePageLoader,
+  offset: number,
+  pageSize: number
+): Promise<{ page: Awaited<ReturnType<SessionMessagePageLoader>>; pageSize: number }> {
+  try {
+    return { page: await loadPage(session, { limit: pageSize, offset }), pageSize }
+  } catch (error) {
+    if (pageSize <= FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE || !isRetryableLargePageError(error)) {
+      throw error
+    }
+
+    return {
+      page: await loadPage(session, { limit: FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE, offset }),
+      pageSize: FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE
+    }
+  }
+}
+
 async function scanSessionPages(
   session: SessionInfo,
   loadPage: SessionMessagePageLoader,
@@ -680,23 +734,24 @@ async function scanSessionPages(
 ): Promise<null | SessionPageScan> {
   const { anchor, maxPageJsonChars } = options
   const found = new Map<string, ArtifactRecord>()
+  let pageSize = ARTIFACT_MESSAGE_PAGE_SIZE
   let offset = anchor ? anchor.indexedCount - 1 : 0
   let firstPage = true
   let lastRowId = anchor?.lastRowId
   let sawPagination = false
 
   while (true) {
-    const page = await loadPage(session, { limit: ARTIFACT_MESSAGE_PAGE_SIZE, offset })
+    const loaded = await loadArtifactPageWithFallback(session, loadPage, offset, pageSize)
+    const { page } = loaded
+    pageSize = loaded.pageSize
+
     const pageJsonChars = (JSON.stringify(page.messages) ?? '').length
 
     if (pageJsonChars > maxPageJsonChars) {
-      if (anchor) {
-        // An unaligned offset-1 overlap window can straddle two large rows that would otherwise fit
-        // on aligned offset-0 pages: fall back to a clean full scan instead of failing.
-        return null
-      }
-
-      throw new Error(UNSAFE_ARTIFACT_PAGE_MESSAGE)
+      const next = resolveOversizedArtifactPage(Boolean(anchor), Boolean(page.pagination), pageSize, page.messages.length)
+      if (next === null) {return null}
+      pageSize = next
+      continue
     }
 
     if (anchor && firstPage) {

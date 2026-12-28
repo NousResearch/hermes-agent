@@ -52,6 +52,7 @@ import type { ThemePickerCopy } from './types_theme_picker'
 import type { UninstallSectionTranslations } from './types_uninstall_section'
 import type { UpdateChannelCopy } from './types_update_channel'
 import type { UpdateWaitCopy } from './types_update_wait'
+import type { VersionHistoryTranslations } from './types_version_history'
 
 /** The locales compiled into the app (`TRANSLATIONS`). */
 export type BundledLocale = 'en' | 'zh' | 'zh-hant' | 'ja' | 'ar' | 'ru' | 'fr' | 'de' | 'es'
@@ -3350,6 +3351,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     queueStuckBody: string
     queueDroppedTitle: string
     queueDroppedBody: string
+    imageAttachmentLimit: (limit: number) => string
     terminalSelectionMissingTitle: string
     terminalSelectionMissingBody: string
     queuedTerminalSelectionExpiredBody: string
@@ -4159,6 +4161,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     largeBody: (label: string, size: string) => string
     previewAnyway: string
     truncated: string
+    notUtf8: string
     noInlineTitle: string
     noInlineBody: (mimeType: string) => string
     edit: string
@@ -4281,6 +4284,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       showInFolder: string
       failedTitle: string
     }
+    versionHistory: VersionHistoryTranslations
   }
 
   interfaceMode: {
@@ -4641,7 +4645,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** Delegate card summary: settled children of the call, out of all of them. */
       delegateDone: (done: number, total: number) => string
       delegateRunning: (count: number) => string
-      /** Children not started yet (queued behind the call's running window) or not being watched. */
+      /** Children not started yet or not being watched. */
       delegateWaiting: (count: number) => string
       delegateCancelled: (count: number) => string
       statusError: string

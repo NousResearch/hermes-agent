@@ -444,6 +444,24 @@ def _compatible_entry_path(config: dict[str, Any], entry: dict[str, Any]) -> Opt
                  if _normalize_custom_provider_entry(raw) == entry), None)
 
 
+def startup_provider_identity(name: str) -> Optional[tuple]:
+    """What agent start resolves a provider *name* to: the config path of the user's entry it selects, else
+    ``("builtin", id)``. Two names with one identity are one provider. None for a name that selects none by itself:
+    ``auto``, bare ``custom`` and the local-server aliases (their endpoint does), and unknown names."""
+    rp = _rp()
+    path = named_custom_provider_config_path(name, rp.load_config())
+    if path is not None:
+        return path
+    expanded, _ = expand_direct_api_alias(name.strip().lower(), None)
+    if not expanded or expanded == "auto":
+        return None
+    try:
+        provider = rp.auth_mod.resolve_provider(expanded)
+    except rp.AuthError:
+        return None
+    return None if provider == "custom" else ("builtin", provider)
+
+
 def has_named_custom_provider(requested_provider: str) -> bool:
     """True when config defines a ``providers:`` / ``custom_providers:`` entry matching the request
     (public wrapper so e.g. the cronjob tool need not reach into a private helper)."""

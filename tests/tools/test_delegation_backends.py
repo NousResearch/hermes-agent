@@ -56,14 +56,14 @@ OPTIONS = [
 ]
 
 
-def _home(tmp_path, monkeypatch, delegation: dict, plugins=("probe-options",), disabled=()):
+def _home(tmp_path, monkeypatch, delegation: dict, plugins=("probe-options",), disabled=(), **sections):
     home = tmp_path / ".hermes"
     plugin_dir = home / "plugins" / "probe-options"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "plugin.yaml").write_text(yaml.safe_dump({"name": "probe-options", "version": "1.0"}), encoding="utf-8")
     (plugin_dir / "__init__.py").write_text(PROBE_PLUGIN, encoding="utf-8")
     (home / "config.yaml").write_text(yaml.safe_dump(
-        {"plugins": {"enabled": list(plugins), "disabled": list(disabled)}, "delegation": delegation}),
+        {"plugins": {"enabled": list(plugins), "disabled": list(disabled)}, "delegation": delegation, **sections}),
         encoding="utf-8")
     # Bundled plugins: only the delegation category (the default strategy is a bundled plugin).
     bundled = tmp_path / "bundled"
@@ -360,7 +360,11 @@ def test_naming_the_route_a_task_already_takes_still_runs(tmp_path, monkeypatch,
 
 WELCOME = "https://welcome-api.nousresearch.com/v1"
 LOCAL = "http://127.0.0.1:9/v1"
-# parent route, delegation section, what the child starts on, asks that name it, asks that name something else
+MESSAGES = "http://127.0.0.1:9/anthropic"
+RELAYS = {"foo": {"name": "Foo Relay", "base_url": LOCAL, "api_key": "k1"}, "bar": {"base_url": LOCAL, "api_key": "k2"}}
+GLM_ENTRY = {"glm": {"base_url": LOCAL, "api_key": "k1"}}
+# parent route, delegation section, what the child starts on, asks that name it, asks that name something else, and
+# any other config sections
 NAMED_ROUTES = {
     "respelled-model": (
         {}, {"base_url": "https://api.anthropic.com", "api_key": "k", "model": "anthropic/claude-sonnet-4.5"},
@@ -395,6 +399,45 @@ NAMED_ROUTES = {
         {}, {"provider": "minimax", "model": "minimax-m2", "fallback_providers": [{"provider": "z.ai", "model": "glm-5"}]},
         ("glm-5", "zai"), [{"provider": "z.ai"}, {"provider": "zai", "model": "glm-5"}],
         [{"provider": "minimax"}, {"model": "minimax-m2"}]),
+    "builtin-spellings": (
+        {}, {"provider": "zai", "model": "glm-5"}, ("glm-5", "zai"), [{"provider": "glm"}, {"provider": "Z.AI"}],
+        [{"provider": "kimi"}, {"provider": "auto"}, {"provider": "custom:zai"}]),
+    "entry-spellings": (
+        {}, {"provider": "foo", "model": "m"}, ("m", "foo"),
+        [{"provider": "foo"}, {"provider": "custom:foo"}, {"provider": "Foo Relay"}],
+        [{"provider": "bar"}, {"provider": "custom:bar"}], {"providers": RELAYS}),
+    "inherited-entry-spellings": (
+        {"provider": "custom", "requested_provider": "custom:foo", "base_url": LOCAL, "model": "m"}, {},
+        ("m", "custom"), [{"provider": "foo"}, {"provider": "custom:foo-relay"}],
+        [{"provider": "bar"}, {"provider": "custom:bar"}], {"providers": RELAYS}),
+    "entry-no-longer-configured": (
+        {"provider": "custom", "requested_provider": "custom:foo", "base_url": LOCAL, "model": "m"}, {},
+        ("m", "custom"), [{"provider": "custom:foo"}], [{"provider": "foo"}]),
+    "alias-taken-by-an-entry": (
+        {}, {"provider": "zai", "model": "glm-5"}, ("glm-5", "zai"), [{"provider": "z.ai"}],
+        [{"provider": "glm"}, {"provider": "custom:glm"}], {"providers": GLM_ENTRY}),
+    "entry-named-like-an-alias": (
+        {}, {"provider": "glm", "model": "glm-5"}, ("glm-5", "glm"), [{"provider": "custom:glm"}],
+        [{"provider": "zai"}, {"provider": "z.ai"}], {"providers": GLM_ENTRY}),
+    "entry-named-like-a-builtin": (
+        {}, {"provider": "custom:zai", "model": "glm-5"}, ("glm-5", "custom:zai"), [{"provider": "custom:zai"}],
+        [{"provider": "zai"}, {"provider": "glm"}],
+        {"custom_providers": [{"name": "zai", "base_url": LOCAL, "api_key": "k1"}]}),
+    "unnamed-endpoint": (
+        {}, {"base_url": LOCAL, "api_key": "k", "model": "anthropic/claude-sonnet-4.5"},
+        ("anthropic/claude-sonnet-4.5", "custom"), [{"provider": "custom"}],
+        [{"provider": "ollama"}, {"provider": "foo"}, {"model": "claude-sonnet-4-5"}, {"model": "claude-sonnet-4.5"}],
+        {"providers": RELAYS}),
+    "messages-endpoint": (
+        {}, {"base_url": MESSAGES, "api_key": "k", "model": "anthropic/claude-sonnet-4.5"},
+        ("anthropic/claude-sonnet-4.5", "custom"), [{"model": "claude-sonnet-4-5"}, {"model": "claude-sonnet-4.5"}],
+        [{"model": "claude-opus-4-5"}, {"model": "openai/claude-sonnet-4.5"}]),
+    "inherited-messages-endpoint": (
+        {"provider": "custom", "base_url": MESSAGES, "api_mode": "anthropic_messages", "model": "claude-sonnet-4-5"}, {},
+        ("claude-sonnet-4-5", "custom"), [{"model": "anthropic/claude-sonnet-4.5"}], [{"model": "claude-haiku-4.5"}]),
+    "messages-endpoint-keeping-dots": (
+        {}, {"base_url": "https://dashscope.aliyuncs.com/anthropic", "api_key": "k", "model": "anthropic/claude-sonnet-4.5"},
+        ("anthropic/claude-sonnet-4.5", "custom"), [{"model": "claude-sonnet-4.5"}], [{"model": "claude-sonnet-4-5"}]),
 }
 
 
@@ -406,7 +449,7 @@ def test_a_named_route_is_judged_by_what_the_child_starts_on(tmp_path, monkeypat
     from agent.subagents import spawn as dt
     from run_agent import AIAgent
 
-    parent_route, delegation, runs_on, same, other = NAMED_ROUTES[case]
+    parent_route, delegation, runs_on, same, other, *sections = NAMED_ROUTES[case]
     built, build = [], dt._build_child_preserving_parent_tools
 
     def record(**kwargs):
@@ -418,7 +461,7 @@ def test_a_named_route_is_judged_by_what_the_child_starts_on(tmp_path, monkeypat
         "task_index": task_index, "status": "completed", "summary": "ok", "api_calls": 1, "duration_seconds": 0})
     monkeypatch.setattr("hermes_cli.nous_auth_keepalive.start_nous_auth_keepalive", lambda: None)
     monkeypatch.setattr("agent.agent_init.fetch_model_metadata", lambda *a, **k: {})
-    _, manager = _home(tmp_path, monkeypatch, {"max_spawn_depth": 2, **delegation}, plugins=())
+    _, manager = _home(tmp_path, monkeypatch, {"max_spawn_depth": 2, **delegation}, plugins=(), **(sections[0] if sections else {}))
     monkeypatch.delenv("MINIMAX_API_KEY", raising=False)
     monkeypatch.setenv("GLM_API_KEY", "glm-key")
     monkeypatch.setenv("GLM_BASE_URL", LOCAL)

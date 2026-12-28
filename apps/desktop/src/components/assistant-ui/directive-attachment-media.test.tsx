@@ -25,6 +25,18 @@ function installBridge(readFileDataUrl: (path: string) => Promise<unknown>) {
 // `@image:` used to leave a placeholder pulsing forever: a reloaded turn showed
 // a label you could not click, preview or copy.
 describe('a sent attachment in the transcript', () => {
+  it('reads a MIDI attachment only on Play and leaves the file available if it is not a score', async () => {
+    const read = vi.fn(async () => 'data:application/octet-stream;base64,SGVsbG8=')
+    installBridge(read)
+    const view = render(<DirectiveContent text="@file:/work/cities.MID" />)
+
+    expect(read).not.toHaveBeenCalled()
+    fireEvent.click(view.getByRole('button', { name: 'Play MIDI' }))
+    expect((await view.findByRole('status')).textContent).toBe('Audio playback is unavailable.')
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(view.getByText('cities.MID')).toBeTruthy()
+  })
+
   it('renders local Windows drive URLs inline', async () => {
     const read = vi.fn(async () => PNG)
     installBridge(read)

@@ -56,6 +56,11 @@ export function fileExtension(value: string): string {
   return idx > 0 ? base.slice(idx).toLowerCase() : ''
 }
 
+export function isMidiFile(path: string): boolean {
+  const ext = fileExtension(path)
+  return ext === '.mid' || ext === '.midi'
+}
+
 export function classifyLocalPreviewFile(path: string): {
   label: string
   language: string

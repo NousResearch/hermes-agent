@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { MidiPlayback } from '@/components/chat/midi-playback'
 import { useRevealLabel } from '@/components/chat/show-in-folder'
 import { useTranscriptOrigin } from '@/hooks/use-local-file'
 import { useI18n } from '@/i18n'
@@ -11,7 +12,8 @@ import { openExternalLink } from '@/lib/external-link'
 import { Download, FolderOpen, MonitorPlay } from '@/lib/icons'
 import { fileBelongsHere, type FileOrigin, findLocalFile, isUserDeviceFile, settledOrigin } from '@/lib/local-file'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
-import { deferNetworkPreview, downloadGatewayMediaFile } from '@/lib/media'
+import { deferNetworkPreview, downloadGatewayMediaFile, isFileMediaPath } from '@/lib/media'
+import { isMidiFile } from '@/lib/preview-file-target'
 import { previewName } from '@/lib/preview-targets'
 import { notifyError } from '@/store/notifications'
 import { $previewTabSources, closePreviewForSource, openPreview } from '@/store/preview'
@@ -300,8 +302,12 @@ export function PreviewAttachment({ target }: { target: string }) {
     )
   }
 
+  const path = localTarget?.type === 'file' ? localTarget.path : target
+  const canPlay =
+    !reached && localTarget?.type !== 'missing' && isMidiFile(path) && isFileMediaPath(path) && !deferNetworkPreview(path)
+
   return (
-    <div className="flex w-full max-w-160 items-center gap-2 rounded-lg border border-(--ui-stroke-tertiary) bg-card/55 px-2.5 py-1.5 text-sm">
+    <div className={`flex w-full max-w-160 items-center gap-2 rounded-lg border border-(--ui-stroke-tertiary) bg-card/55 px-2.5 py-1.5 text-sm${canPlay ? ' flex-wrap' : ''}`}>
       <span className="grid size-6 shrink-0 place-items-center rounded-md bg-muted/55 text-muted-foreground/85">
         <MonitorPlay className="size-3.5" />
       </span>
@@ -356,6 +362,7 @@ export function PreviewAttachment({ target }: { target: string }) {
                 : t.preview.openPreview}
         </button>
       )}
+      {canPlay && <MidiPlayback path={path} />}
     </div>
   )
 }

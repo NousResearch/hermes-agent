@@ -8,11 +8,13 @@ import { Fragment, useEffect, useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { MediaPlaybackAttachment, OpenMediaFailedNote, useOpenMediaFile } from '@/components/chat/media-attachment'
+import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { isReadFileErrorResult } from '@/lib/desktop-fs'
 import { extractEmbeddedImages } from '@/lib/embedded-images'
 import { downscaleDataUrlForPreview, FALLBACK_PLACEHOLDER } from '@/lib/image-resize'
 import { deferNetworkPreview, gatewayMediaDataUrl, isBlockedRemoteFileMediaPath, isRemoteGateway, mediaKind, mediaName } from '@/lib/media'
+import { isMidiFile } from '@/lib/preview-file-target'
 
 import { DirectiveChip, hermesDirectiveFormatter, SessionRefChip, SlashChip } from './directive-text'
 import { unwrapReferenceValue } from './reference-kinds'
@@ -58,7 +60,7 @@ function mentionDisplay({ id, type }: { id: string; type: string }): 'chip' | 'i
 
   const kind = mediaKind(id)
 
-  return kind === 'image' ? 'image' : kind === 'audio' || kind === 'video' ? 'playback' : 'chip'
+  return kind === 'image' ? 'image' : kind === 'audio' || kind === 'video' || isMidiFile(id) ? 'playback' : 'chip'
 }
 
 /** Whether an attachment ref renders as a picture or player rather than a chip. A file-only turn
@@ -142,7 +144,11 @@ export function DirectiveContent({ text }: { text: string }) {
   )
 }
 
-const DirectivePlayback: FC<{ id: string }> = ({ id }) => <MediaPlaybackAttachment path={useSessionFilePath(id)} />
+const DirectivePlayback: FC<{ id: string }> = ({ id }) => {
+  const path = useSessionFilePath(id)
+
+  return isMidiFile(path) ? <PreviewAttachment target={path} /> : <MediaPlaybackAttachment path={path} />
+}
 
 /** A sent file reference: clicking it opens the file (the system handler
  *  locally, a download from a remote gateway), like a MEDIA file link. */

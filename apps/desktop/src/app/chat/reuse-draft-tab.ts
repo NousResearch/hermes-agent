@@ -1,3 +1,4 @@
+import { newChatProject } from '@/app/session/hooks/use-session-actions/pending-project-create'
 import { defaultNewSessionTarget } from '@/app/session/new-session-route'
 import { noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import { freshDraftScope, requestComposerDraftSync, takeSessionDraft } from '@/store/composer'
@@ -7,16 +8,16 @@ import {
   $activeGatewayProfile,
   $newChatProfile,
   type AgentProfileRoute,
+  ambientNewChatProfile,
   normalizeProfileKey,
+  resolveActiveSourceOwnerRoute,
   resolveNewChatOwnerRoute
 } from '@/store/profile'
-import { projectIdForCwd, resolveNewSessionCwd } from '@/store/projects'
+import { projectIdForCwd, projectProfile, resolveNewSessionCwd } from '@/store/projects'
 import {
   $activeSessionId,
   $selectedStoredSessionId,
   $sessions,
-  $sessionsLoadError,
-  $sessionsLoading,
   getSessionOwnerHints,
   sessionMatchesStoredId
 } from '@/store/session'
@@ -43,60 +44,64 @@ const draftIsEmpty = (target: string, scope: string): boolean => {
 const sameRoute = (a: AgentProfileRoute, b: AgentProfileRoute): boolean =>
   a.connectionId === b.connectionId && normalizeProfileKey(a.profile) === normalizeProfileKey(b.profile)
 
-/** A new-tab request's owner and folder scope: the agent card's "+" and the sidebar "+". */
+/** What a "+" asks for: an owner, a folder (null = Home) and, for a project's "+", the project. */
 export interface DraftTabTarget {
   cwd?: null | string
   profile?: string
+  projectId?: string
   route?: AgentProfileRoute | null
 }
 
-const ownerRoutesOf = (tile: SessionTile): AgentProfileRoute[] => {
-  const hints = getSessionOwnerHints(tile.storedSessionId)
+const ownedBy = (
+  routes: AgentProfileRoute[],
+  legacyProfile: string,
+  owner: { profile: string; route: AgentProfileRoute | null }
+): boolean => {
+  const { route } = owner
 
-  if (hints.length > 0) {
-    return hints
-  }
-
-  return tile.ownerRoute ? [tile.ownerRoute] : []
+  return route
+    ? routes.some(candidate => sameRoute(candidate, route))
+    : routes.length === 0 && normalizeProfileKey(legacyProfile) === normalizeProfileKey(owner.profile)
 }
 
+/** The owner `openNewSessionTile` would create this target under, or null for the generic default. */
 function ownerOfTarget(target: DraftTabTarget): null | { profile: string; route: AgentProfileRoute | null } {
-  if (target.route === undefined && target.profile === undefined) {
-    return defaultNewSessionTarget()
+  if (target.route === undefined && target.profile === undefined && target.cwd === undefined) {
+    return null
   }
 
-  const route = target.route !== undefined ? target.route : resolveNewChatOwnerRoute(target.profile)
-  const profile = normalizeProfileKey(
-    target.profile || target.route?.profile || $newChatProfile.get() || $activeGatewayProfile.get()
-  )
+  // A folder named without an owner belongs to the profile the project tree is rendered under.
+  const treeProfile = target.profile === undefined && typeof target.cwd === 'string' ? projectProfile() : null
 
-  return { profile, route: route ?? null }
+  const route =
+    target.route !== undefined
+      ? target.route
+      : treeProfile
+        ? resolveActiveSourceOwnerRoute(treeProfile)
+        : resolveNewChatOwnerRoute(target.profile)
+
+  return {
+    profile: target.profile || treeProfile || route?.profile || $newChatProfile.get() || ambientNewChatProfile(),
+    route
+  }
 }
 
-function ownedByTarget(routes: AgentProfileRoute[], legacyProfile: string, target: DraftTabTarget): boolean {
-  const owner = ownerOfTarget(target)
+const folderKey = (path: string): string => path.trim().replace(/(?<=.)[\\/]+$/, '')
 
-  if (!owner) {
-    return true
+/** Is the blank tab in the exact place `target` asks for? Compared by folder, not by project: two
+ *  folders outside this window's project tree (another machine's) are both "no project" to it. */
+function inTargetPlace(tile: SessionTile, folder: string, target: DraftTabTarget, ownerProfile: string): boolean {
+  if (target.projectId) {
+    return newChatProject(tile.storedSessionId) === target.projectId
   }
 
-  if (owner.route) {
-    return routes.some(route => sameRoute(route, owner.route!))
+  // A tab restored from the last run has no recorded folder, only its live one: a Home tab's is the
+  // gateway's fallback folder, so there the project is all that can be compared.
+  if (target.cwd === undefined && draftTabFolder(tile.runtimeId) === undefined) {
+    return inNewChatProject(folder, ownerProfile)
   }
 
-  return routes.length === 0 && normalizeProfileKey(legacyProfile) === normalizeProfileKey(owner.profile)
-}
-
-function targetProjectCwd(target: DraftTabTarget): string {
-  if (target.cwd === null) {
-    return ''
-  }
-
-  if (typeof target.cwd === 'string') {
-    return target.cwd.trim()
-  }
-
-  return resolveNewSessionCwd(target.route?.targetProfile || target.route?.profile || target.profile)
+  return folderKey(folder) === folderKey(target.cwd === undefined ? resolveNewSessionCwd(ownerProfile) : (target.cwd ?? ''))
 }
 
 /**
@@ -111,17 +116,7 @@ function targetProjectCwd(target: DraftTabTarget): string {
 function ownedByDefault(routes: AgentProfileRoute[], legacyProfile: string): boolean {
   const target = defaultNewSessionTarget()
 
-  if (!target) {
-    return true
-  }
-
-  if (target.route) {
-    const route = target.route
-
-    return routes.some(owner => sameRoute(owner, route))
-  }
-
-  return routes.length === 0 && normalizeProfileKey(legacyProfile) === normalizeProfileKey(target.profile)
+  return !target || ownedBy(routes, legacyProfile, target)
 }
 
 // The project a folder belongs to; Home (no folder) and folders outside every
@@ -142,43 +137,33 @@ const inNewChatProject = (cwd: string, profile?: string): boolean =>
 /**
  * A Sessions tab nobody has used: no listed row, a bound runtime whose state
  * reads zero messages and idle, nothing typed, nothing queued. A tab whose
- * state is not known yet (restored, still resuming, failed) is NOT untouched,
- * except a persisted draft restored before its runtime binds: once the session
- * list loaded cleanly without it, its id is an unlisted draft.
+ * state is not known yet (restored, still resuming, failed) is NOT untouched:
+ * unknown never reads as empty. With `target`, it must also be the tab that
+ * exact "+" would open.
  */
-export function isUntouchedDraftTile(tile: SessionTile, target?: DraftTabTarget): boolean {
-  if ((tile.workspaceMode ?? 'sessions') !== 'sessions' || tile.error) {
+export function isUntouchedDraftTile(tile: SessionTile, target: DraftTabTarget = {}): boolean {
+  if ((tile.workspaceMode ?? 'sessions') !== 'sessions' || tile.error || !tile.runtimeId) {
     return false
   }
 
-  const state = tile.runtimeId ? $sessionStates.get()[tile.runtimeId] : undefined
+  const state = $sessionStates.get()[tile.runtimeId]
 
-  // A persisted draft binds its runtime on mount. Until then only the loaded session list tells
-  // it apart from a restored listed chat: an id the list does not know is an unlisted draft.
-  if (
-    !state &&
-    (tile.runtimeId ||
-      $sessionsLoading.get() ||
-      $sessionsLoadError.get() ||
-      $sessions.get().some(session => sessionMatchesStoredId(session, tile.storedSessionId)))
-  ) {
+  if (!state || state.messages.length > 0 || state.busy) {
     return false
   }
 
-  if (state && (state.messages.length > 0 || state.busy)) {
-    return false
-  }
-
-  const routes = ownerRoutesOf(tile)
+  const hints = getSessionOwnerHints(tile.storedSessionId)
   const legacyProfile = tile.ownerProfile || 'default'
-  // shortcut: a restored tab has no recorded folder until its state hydrates, so it reads as Home.
-  const cwd = (tile.runtimeId ? draftTabFolder(tile.runtimeId) : undefined) ?? state?.cwd ?? ''
+  const folder = draftTabFolder(tile.runtimeId) ?? state.cwd ?? ''
+  const owner = ownerOfTarget(target)
 
   return (
-    (target
-      ? ownedByTarget(routes, legacyProfile, target) && projectOf(cwd) === projectOf(targetProjectCwd(target))
-      : ownedByDefault(routes, legacyProfile) &&
-        inNewChatProject(cwd, tile.ownerRoute?.profile || tile.ownerProfile)) &&
+    // A project's New chat stays that project's: only its own "+" goes back to it.
+    Boolean(newChatProject(tile.storedSessionId)) === Boolean(target.projectId) &&
+    (owner
+      ? ownedBy(hints, legacyProfile, owner) && inTargetPlace(tile, folder, target, owner.profile)
+      : ownedByDefault(hints, legacyProfile) &&
+        inNewChatProject(folder, tile.ownerRoute?.profile || tile.ownerProfile)) &&
     !$sessions.get().some(session => sessionMatchesStoredId(session, tile.storedSessionId)) &&
     draftIsEmpty(`tile:${tile.storedSessionId}`, tile.storedSessionId) &&
     !hasQueued(tile.storedSessionId, tile.runtimeId)
@@ -203,6 +188,8 @@ function mainIsUntouchedDraft(): boolean {
  * already shows a blank one owned by the default new-session owner, in the
  * project a new chat starts in, front it
  * instead of minting another identical "New session" tab, so repeated clicks land on the one pending draft (#145594).
+ * A sidebar "+" passes its `target`: only the blank tab that "+" would open is fronted, and main is
+ * not considered (those clicks stack a tab because main is taken, or because ⌘/⌃ asked for one).
  * Returns true when a draft was fronted and the caller must not create one.
  */
 export function frontUntouchedDraftTab(target?: DraftTabTarget): boolean {

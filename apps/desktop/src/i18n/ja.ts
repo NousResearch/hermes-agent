@@ -1444,6 +1444,7 @@ export const jaOverrides = {
     localModels: jaLocalModels,
     providers: {
       connectAccount: 'アカウントを接続',
+      signInCheckFailed: 'このサインインを確認できませんでした',
       haveApiKey: 'API キーをお持ちですか？',
       intro:
         'サブスクリプションでサインインします。API キーのコピーは不要です。Hermes がアプリ内でブラウザーサインインを代行します。',

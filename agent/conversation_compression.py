@@ -33,8 +33,8 @@ from agent.context_engine import CompactionProgressText, automatic_compaction_st
 from agent.context_engine.host import (
     PENDING_CONTEXT_ENGINE_NOTIFICATION, CompactionLifecycle, DeferredEngineNotice, start_engine_attempt,
 )
-from agent.compaction.conversation_compression_codex import _compress_context_via_codex_app_server
-from agent.compaction.native_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
+from agent.compaction.modes.native import _compress_context_via_codex_app_server
+from agent.compaction.modes.native import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
 from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate, record_selection
 from agent.compaction.persistence.locks import (
@@ -276,7 +276,7 @@ def _refresh_persisted_compression_guards(compressor: Any, *, include_cooldown: 
             logger.debug("compression guard refresh failed (%s): %s", method_name, exc)
 
 
-def _existing_system_prompt(agent: Any, system_message: str) -> str:
+def _existing_system_prompt(agent: Any, system_message: Optional[str]) -> str:
     """Cached system prompt, or a fresh build when nothing is cached (abort paths)."""
     return getattr(agent, "_cached_system_prompt", None) or agent._build_system_prompt(system_message)
 

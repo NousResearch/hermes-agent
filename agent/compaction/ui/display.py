@@ -684,7 +684,7 @@ def _categories(system_prompt: str, skills: str, tools: Sequence[dict], messages
     """The category list in display order and its estimated total."""
     from agent.codex_responses_adapter import native_responses_replay_items
     from agent.model_metadata import estimate_messages_tokens_rough
-    from agent.compaction.native_compaction import has_compaction_checkpoint
+    from session_rules.checkpoints import has_compaction_checkpoint
     # A checkpoint on disk need not survive the current request's issuer and model checks.
     # Project only the estimate: a usage anchor must still match the original priced prefix.
     if replay and any(has_compaction_checkpoint(m.get("codex_reasoning_items")) for m in messages):
@@ -1122,7 +1122,7 @@ def summarize_manual_compression(
 
 def offer_codex_native_compaction(agent: Any) -> None:
     """Old installers wrote false. Never guess whether the user chose it."""
-    from agent.compaction.native_compaction import is_codex_compaction_route
+    from agent.compaction.modes.native import is_codex_compaction_route
     from agent.oneshot_footprint import agent_is_oneshot
     from hermes_constants import get_hermes_home
 

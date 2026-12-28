@@ -34,7 +34,7 @@ from agent.memory_context import StreamingContextScrubber
 from agent.memory_provider import is_core_memory_provider
 from agent.session_activity import ActivityProvenance
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, fetch_model_metadata
-from agent.compaction.native_compaction import native_compaction_settings, resolve_native_compaction_capabilities
+from agent.compaction.modes.native import native_compaction_settings, resolve_native_compaction_capabilities
 from agent.process_transport import is_local_server
 from agent.agent_init_ollama import _clamp_compressor_to_ollama_num_ctx, _configure_ollama_num_ctx
 from agent.compaction.ui.display import _emit_compression_summary
@@ -1798,7 +1798,7 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     agent.compression_in_place = cs.in_place
     _cc = agent.context_compressor
     if cs.prepare_ahead and isinstance(_cc, ContextCompressor):
-        from agent.compaction.prepared_compaction import PreparedCompaction
+        from agent.compaction.modes.prepared import PreparedCompaction
         _cc.prepared_compaction = PreparedCompaction()
     agent.compression_checkpoint_required = cs.checkpoint_required
     from agent.compaction.persistence.store import _warn_checkpoint_required_without_capable_provider

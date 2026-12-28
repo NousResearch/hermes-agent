@@ -1512,6 +1512,7 @@ export const ruOverrides = {
     model: ruModelSettings,
     providers: {
       connectAccount: 'Подключить аккаунт',
+      signInCheckFailed: 'Не удалось проверить этот вход',
       haveApiKey: 'Ввести API-ключ вместо этого?',
       intro:
         'Войдите по подписке — копировать API-ключ не нужно. Hermes проведёт вход в браузере прямо здесь, в приложении.',

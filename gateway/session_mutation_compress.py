@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 
-from agent.compaction.prepared_compaction import PreparedCompaction, hand_over
+from agent.compaction.modes.prepared import PreparedCompaction, hand_over
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -19,7 +19,7 @@ def compress_request(payload):
     uses: ``--preview`` stays read-only and ``here [N]`` stays a boundary instead of becoming a
     focus topic. ``--aggressive`` has no canonical implementation and is refused before any write.
     """
-    from agent.compaction.conversation_compression_manual import CompressRequest, parse_compress_args
+    from agent.compaction.modes.manual import CompressRequest, parse_compress_args
     if set(payload) <= {'focus'}:
         request = parse_compress_args(payload.get('focus', ''))
     else:

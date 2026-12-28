@@ -115,12 +115,16 @@ prompt(..., session_id)
   -> return the admission's terminal outcome as stopReason
 ```
 
-A turn that ends in a terminal failure (provider refusal, non-retryable error, exhausted
-retries, interrupt before any reply) is closed by the core loop with a Hermes-authored
+A turn that ends in a terminal failure (non-retryable error, exhausted retries, interrupt
+before any reply) is closed by the core loop with a Hermes-authored
 assistant row ("Your request was not processed…" / "This turn did not complete…") so the
 durable transcript never ends on an open `user` row. Without it the next prompt would be
-merged into the failed request and replayed. Context-overflow failures are exempt: their
-repair is session rotation, not another row.
+merged into the failed request and replayed. Two failures get no such row:
+
+- **Context overflow:** the repair is session rotation, not another row.
+- **Content-policy refusal** (`content_policy_blocked`): the session owner rewinds the whole
+  refused turn, tool rounds included. The user still sees the message in the chat, but the
+  model is never sent the refused content again, so the next prompt isn't refused because of it.
 
 ### Cancelation
 

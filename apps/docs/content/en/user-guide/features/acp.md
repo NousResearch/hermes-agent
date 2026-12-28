@@ -346,6 +346,10 @@ while the same gateway session remains alive. Changes from another attached
 client update the ACP picker as well. See [the `/fast` reference](../../reference/slash-commands.md)
 for the bounded Auto and Cold modes.
 
+Hermes refuses a tier it can't apply and keeps the current one. The error code tells a client
+which case it is: `invalid_params` for a value that isn't a tier at all, and `fast_unavailable`
+for a real tier that the current model or account doesn't offer.
+
 ## Host integration
 
 Older ACP hosts may still set this variable on the Hermes subprocess they

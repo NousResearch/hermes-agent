@@ -426,7 +426,7 @@ describe('MessagingView restart banner', () => {
     url: null
   }
 
-  it('names the saved-field clear button without revealing the field value or making a write', async () => {
+  it('names the saved-field clear button without revealing the field value', async () => {
     getMessagingPlatforms.mockResolvedValue({ platforms: [platform({ env_vars: [{ ...tokenField, is_set: true, redacted_value: 'masked' }] })] })
     await renderMessaging()
     fireEvent.click(await screen.findByRole('button', { name: /Microsoft Teams/ }))

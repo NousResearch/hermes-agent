@@ -291,8 +291,10 @@ async def test_a_route_that_cannot_authenticate_does_not_block_switching_away(ho
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('legacy', [False, True])
-async def test_a_chat_can_confirm_a_switch_away_from_a_removed_provider(home, endpoints, legacy):
+@pytest.mark.parametrize('case', ['removed', 'removed-legacy', 'new-key', 'model-block'])
+async def test_a_chat_can_leave_a_provider_whose_key_is_gone(home, endpoints, case):
+    """#177866: the key a chat runs on was removed from config.yaml (or changed there). It never runs on that
+    provider again, but the user can pick another one, as in any chat, and the choice survives a restart."""
     from gateway.session_policy import restore_policy
     from hermes_cli.fallback_config import get_fallback_chain
     from persistence.core.errors import AuthorityRefusal
@@ -303,11 +305,14 @@ async def test_a_chat_can_confirm_a_switch_away_from_a_removed_provider(home, en
     (a, url_a), (b, url_b) = endpoints
     path = home / 'config.yaml'
     old = {'base_url': url_a, 'api_key': 'key-a', 'api_mode': 'anthropic_messages'}
-    entry = {'custom_providers': [dict(old, name='previous')]} if legacy else {'providers': {'previous': old}}
-    fallback = [{'model': 'original', 'provider': 'previous'},
-                {'model': 'other', 'provider': 'custom', 'base_url': url_b, 'api_key': 'backup-token'}]
-    path.write_text(json.dumps({'model': {'provider': 'previous', 'default': 'original'},
-                                'fallback_providers': fallback, **entry}))
+    model, entries = {'provider': 'previous', 'default': 'original'}, {'providers': {'previous': old}}
+    if case == 'removed-legacy':
+        entries = {'custom_providers': [dict(old, name='previous')]}
+    elif case == 'model-block':
+        model, entries = {'provider': 'custom', 'default': 'original', **old}, {}
+    backup = {'model': 'other', 'provider': 'custom', 'base_url': url_b, 'api_key': 'backup-token'}
+    fallback = [{'model': 'original', 'provider': 'previous'}, backup] if entries else [backup]
+    path.write_text(json.dumps({'model': model, 'fallback_providers': fallback, **entries}))
     store, first = await _owner_authority(home, 'first')
     owner = _connect(first)
     try:
@@ -318,71 +323,37 @@ async def test_a_chat_can_confirm_a_switch_away_from_a_removed_provider(home, en
         await owner.close()
         store.close_all_db_handles()
 
-    new = {'base_url': url_b, 'api_key': 'key-b', 'api_mode': 'chat_completions'}
-    profile = json.dumps({'model': {'provider': 'next', 'default': 'current'}, 'providers': {'next': new},
-                          'fallback_providers': fallback})
-    path.write_text(profile)
+    providers = {'next': {'base_url': url_b, 'api_key': 'key-b', 'api_mode': 'chat_completions'}}
+    if case == 'new-key':
+        providers['previous'] = dict(old, api_key='key-a2')
+    path.write_text(json.dumps({'model': {'provider': 'next', 'default': 'current'}, 'providers': providers,
+                                'fallback_providers': fallback}))
     store, cold = await _owner_authority(home, 'cold')
     viewer = _connect(cold)
     _bind_resolver(cold.runner)
     try:
         await _call(viewer, 'session.resume', session_id=sid)
-        original = store.persistence.bindings.receipt(sid).policy
         with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable'):
             _route(cold.runner, cold.sessions[sid])
         a.received.clear()
         b.received.clear()
-        for label, blocked in [('bare', {'model': 'picked'}), ('reset', {'model': 'reset'}),
-                               ('same', {'model': 'picked', 'provider': 'custom:previous'})]:
+        stay = 'custom' if case == 'model-block' else 'custom:previous'
+        for label, blocked in [('bare', {'model': 'picked'}), ('same', {'model': 'picked', 'provider': stay})]:
             refused = await _pick(viewer, cold, sid, blocked, label)
             assert refused['error']['data']['reason'] == 'launch_credentials_unavailable', refused
-        target = {'model': 'picked', 'provider': 'next'}
-        ask = await _pick(viewer, cold, sid, target, 'ask')
-        assert 'result' in ask, ask
-        assert ask['result']['status'] == 'confirmation_required'
-        assert 'next' in ask['result']['confirm_message']
-        other = dict(target, model='current', confirm=ask['result']['confirm'])
-        wrong = await _pick(viewer, cold, sid, other, 'wrong-target')
-        assert wrong['result']['status'] == 'confirmation_required'
-        assert store.persistence.bindings.receipt(sid).policy == original
-        done = await _pick(viewer, cold, sid, dict(target, confirm=ask['result']['confirm']), 'confirm')
-        assert done['result']['session_id'] == sid
+        done = await _pick(viewer, cold, sid, {'model': 'picked', 'provider': 'next'}, 'leave')
+        assert done.get('result', {}).get('session_id') == sid, done
         assert conversation(store.persistence, sid) == history
-        assert path.read_text() == profile
-        assert a.received == []
-        assert b.received and set(b.received) == {'Bearer key-b'}
-        assert _route(cold.runner, cold.sessions[sid]) == ('picked', url_b, 'key-b')
-        # A restarted owner must get the same key from the profile, not the cache or receipt.
+        assert a.received == [] and set(b.received) == {'Bearer key-b'}
+        # A restarted owner reads the same key from the profile, and no fallback uses the provider that was left.
         switched = restore_policy(store.persistence.bindings.receipt(sid).policy)
-        assert 'key-b' not in switched.config_json
         cold._local_config_secrets.clear()
-        assert get_fallback_chain(switched.config(cold)) == [fallback[1]]
+        assert not {'key-a', 'key-b'} & set(switched.config_json.split('"'))
+        assert get_fallback_chain(switched.config(cold)) == [backup]
         assert _route(cold.runner, cold.sessions[sid]) == ('picked', url_b, 'key-b')
     finally:
         await viewer.close()
         store.close_all_db_handles()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('new_key', [None, 'rotated'])
-async def test_switching_does_not_adopt_a_key_change_on_an_existing_provider(tmp_path, monkeypatch, new_key):
-    from dataclasses import asdict
-    from gateway.session_mutation_model import prepare_model
-    from persistence.core.errors import AuthorityRefusal
-    from tests.gateway.test_config_policy_recovery import _bound_session
-
-    entry = {'base_url': 'http://127.0.0.1:1/v1', 'api_key': 'original-token'}
-    config = {'model': {'provider': 'previous'}, 'providers': {'previous': entry}}
-    policy, owner, path = _bound_session(tmp_path, monkeypatch, config)
-    entry.pop('api_key')
-    if new_key:
-        entry['api_key'] = new_key
-    config['providers']['next'] = {'base_url': 'http://127.0.0.1:2/v1', 'api_key': 'new-token'}
-    path.write_text(json.dumps(config))
-    snapshot = {'receipt': {'session_id': 'session', 'policy': asdict(policy)}}
-    with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable') as refused:
-        await prepare_model(owner(), None, {'provider': 'next', 'model': 'picked'}, {'snapshot': snapshot})
-    assert refused.value.field == 'providers.previous.api_key'
 
 
 @pytest.mark.asyncio

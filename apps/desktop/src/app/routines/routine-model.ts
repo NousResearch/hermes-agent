@@ -46,8 +46,13 @@ export function routineIssue(job: CronJob, nowMs = Date.now()): null | RoutineIs
   return nextRunOverdueMs(job, nowMs) === null ? null : 'overdue'
 }
 
-/** Whether the routine's problem is one finished run that can be dismissed. */
+/** Whether the routine's problem is one finished run that can be dismissed. A routine the scheduler can no
+ *  longer schedule (`error` with no next run) keeps its warning: no later run would bring it back. */
 export function routineFailureDismissible(job: CronJob, nowMs = Date.now()): boolean {
+  if (jobState(job) === 'error' && !job.next_run_at) {
+    return false
+  }
+
   const issue = routineIssue(job, nowMs)
 
   return (issue === 'failed' || issue === 'delivery') && Boolean(job.latest_execution?.id || job.last_run_at)

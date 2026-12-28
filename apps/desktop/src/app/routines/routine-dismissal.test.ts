@@ -7,7 +7,7 @@ import { beginCronJobsRequest, commitCronJobsRequest } from '@/store/cron'
 import { $dismissedRoutineRuns } from '@/store/dismissed-routine-runs'
 
 import { $routineJobs, dismissRoutineFailure } from './routine-dismissal'
-import { routineIssue } from './routine-model'
+import { routineFailureDismissible, routineIssue } from './routine-model'
 
 const NOW = Date.parse('2026-11-12T12:00:00Z')
 
@@ -37,6 +37,7 @@ it('belongs to one machine, agent, routine and run', () => {
 
   expect(issueOn('mini', failing)).toBeNull()
   expect(issueOn('mini', { ...failing, latest_execution: { id: 'run-2', status: 'failed' } })).toBe('failed')
+  expect(issueOn('mini', { ...failing, last_run_at: '2026-11-12T10:00:00Z' })).toBe('failed')
   expect(issueOn('mini', { ...failing, id: 'other' })).toBe('failed')
   expect(issueOn('mini', { ...failing, profile: 'ops' })).toBe('failed')
   expect(issueOn('studio', failing)).toBe('failed')
@@ -53,6 +54,9 @@ it('covers a run whose result was not delivered', () => {
   expect(issueOn('mini', undelivered)).toBe('delivery')
   dismissRoutineFailure(undelivered)
   expect(issueOn('mini', undelivered)).toBeNull()
+
+  // A slot missed while the computer slept adds a ledger row, not a run: the job still reports the old one.
+  expect(issueOn('mini', { ...undelivered, latest_execution: { id: 'gap', status: 'missed' } })).toBeNull()
 })
 
 it('stays dismissed once the ledger drops that run, until the job runs again', () => {
@@ -61,6 +65,12 @@ it('stays dismissed once the ledger drops that run, until the job runs again', (
 
   expect(issueOn('mini', { ...failing, latest_execution: null })).toBeNull()
   expect(issueOn('mini', { ...failing, last_run_at: '2026-11-13T09:00:00Z', latest_execution: null })).toBe('failed')
+})
+
+it('is not offered when the routine can no longer be scheduled', () => {
+  expect(routineFailureDismissible(failing, NOW)).toBe(true)
+  expect(routineFailureDismissible({ ...failing, next_run_at: null, state: 'error' }, NOW)).toBe(false)
+  expect(routineFailureDismissible({ ...failing, next_run_at: null, state: 'completed' }, NOW)).toBe(true)
 })
 
 it('does not hide an overdue slot behind a dismissed failure', () => {

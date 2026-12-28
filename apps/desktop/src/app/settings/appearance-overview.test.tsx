@@ -106,7 +106,10 @@ describe('Appearance overview flattened settings', () => {
     const { container } = renderOverview()
 
     for (const entry of appearanceSearchEntries(en, 'en', true)) {
-      expect(container.ownerDocument.getElementById(settingElementId(entry.target.setting!)), entry.label).not.toBeNull()
+      expect(
+        container.ownerDocument.getElementById(settingElementId(entry.target.setting!)),
+        entry.label
+      ).not.toBeNull()
     }
   })
 
@@ -152,7 +155,9 @@ describe('Appearance overview sidebar view', () => {
 
   it('picks the sidebar look from its pictures, and the line under the title follows the one pointed at', () => {
     const view = renderOverview()
-    const row = view.container.querySelector<HTMLElement>(`[id="${settingElementId(SETTING_IDS.appearance.sidebarStyle)}"]`)!
+    const row = view.container.querySelector<HTMLElement>(
+      `[id="${settingElementId(SETTING_IDS.appearance.sidebarStyle)}"]`
+    )!
     const line = (text: string) => within(row).queryByText(text)
 
     expect(within(row).getByRole('radio', { name: 'Default' })).toHaveProperty('checked', true)

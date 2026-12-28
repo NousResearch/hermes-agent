@@ -165,10 +165,7 @@ export function newChatProject(storedSessionId: string): string | undefined {
   return newChatProjects.get(storedSessionId)
 }
 
-export function settlePendingProjectAfterCreate(
-  prepared: PreparedPendingProjectCreate | null,
-  stored: string
-): void {
+export function settlePendingProjectAfterCreate(prepared: PreparedPendingProjectCreate | null, stored: string): void {
   if (!prepared?.pending) {
     return
   }

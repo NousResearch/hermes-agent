@@ -1171,7 +1171,11 @@ The model outputs something like `{"name": "web_search", "arguments": {...}}` as
 
 **Fix:** Set context to at least **64,000 tokens** for agent use. See each server's section above for the specific flag.
 
-The startup refusal for a local endpoint (`127.0.0.1`, LAN, Docker service names) says which window the server is serving and names the fix for any OpenAI-compatible server, not just Ollama: raise the server's context (llama.cpp `-c 64000`, vLLM `--max-model-len`, Ollama `OLLAMA_CONTEXT_LENGTH`/Modelfile `num_ctx`) or set `model.ollama_num_ctx` in `config.yaml` to the window the server really serves (at least 64K). `model.ollama_num_ctx` is honoured on every local endpoint; only the automatic detection behind it uses Ollama's `/api/show`.
+For local endpoints (loopback, LAN or Docker), raise the server's context first: use `-c 64000` for llama.cpp, `--max-model-len` for vLLM, or `OLLAMA_CONTEXT_LENGTH` / Modelfile `num_ctx` for Ollama. Without an explicit `context_length`, you can set `model.ollama_num_ctx` to the window the server actually serves (at least 64K).
+
+If you set both values, the model or provider's `context_length` takes precedence when Hermes identifies a local non-Ollama server. On Ollama, or if detection is inconclusive, Hermes keeps the explicit `num_ctx` limit. Automatic detection through `/api/show` never raises that request window above an explicit `context_length`.
+
+At startup, built-in hosted providers ignore `model.ollama_num_ctx`. Remote endpoints using the `custom` profile keep the explicit override for compatibility with self-hosted Ollama. Hermes does not probe them for `num_ctx`.
 
 #### "Context limit: 2048 tokens" at startup
 

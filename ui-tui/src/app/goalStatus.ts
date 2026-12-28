@@ -43,7 +43,11 @@ export function goalLine(goal: GoalSnapshot | null): GoalLine | null {
   }
 
   // Subgoals and gates as the CLI dock counts them: a tool adding criteria mid-turn shows up here.
-  const turns = [`${goal.turns_used}/${goal.max_turns} turns`, count(goal.subgoals.length, 'subgoal'), count(goal.gates.length, 'gate')]
+  const turns = [
+    `${goal.turns_used}/${goal.max_turns} turns`,
+    count(goal.subgoals.length, 'subgoal'),
+    count(goal.gates.length, 'gate')
+  ]
     .filter(Boolean)
     .join(' · ')
 
@@ -63,12 +67,19 @@ export function goalLine(goal: GoalSnapshot | null): GoalLine | null {
     if (pausedReason.startsWith(NEEDS_USER_PAUSE_PREFIX)) {
       const blocker = pausedReason.slice(NEEDS_USER_PAUSE_PREFIX.length)
 
-      return { detail: `${NEEDS_USER_HINT} · ${blocker} · ${turns}`, glyph: '⏸', label: 'goal waiting on you', title: goal.title }
+      return {
+        detail: `${NEEDS_USER_HINT} · ${blocker} · ${turns}`,
+        glyph: '⏸',
+        label: 'goal waiting on you',
+        title: goal.title
+      }
     }
 
     // Nothing else restarts this pause: the way out leads, ahead of a long (truncated) judge reason.
     const reason = pausedReason ? `${pausedReason} · ` : ''
-    const hint = pausedReason.startsWith(BUDGET_PAUSE_PREFIX) ? `/goal continue for ${goal.max_turns} more turns` : GOAL_RESUME_HINT
+    const hint = pausedReason.startsWith(BUDGET_PAUSE_PREFIX)
+      ? `/goal continue for ${goal.max_turns} more turns`
+      : GOAL_RESUME_HINT
 
     return { detail: `${hint} · ${reason}${turns}`, glyph: '⏸', label: 'goal paused', title: goal.title }
   }

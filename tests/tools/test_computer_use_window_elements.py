@@ -215,3 +215,84 @@ def test_only_an_explicit_refusal_can_retry_and_all_success_flags_are_required()
                    {"ok": True, "steps": [{**_STEP_OK, "ok": False}]},
                    {"ok": True, "steps": [{**_STEP_OK, "tool": "click"}]}):
         assert _wait_receipt({"isError": False, "structuredContent": result}) is False
+
+
+@pytest.mark.parametrize(("prop_schema", "expects_skip_tree"), [
+    (None, False),
+    ({"type": "string"}, False),
+    ({"type": "boolean", "enum": [True]}, False),
+    ({"type": "boolean"}, True),
+])
+def test_vision_capture_disables_accessibility_tree_when_schema_accepts_false(
+    monkeypatch, prop_schema, expects_skip_tree,
+):
+    backend = _backend(monkeypatch)
+    props = backend._session._tool_schemas["get_window_state"]["properties"]
+    if prop_schema is not None:
+        props["include_accessibility_tree"] = prop_schema
+    requests = []
+    monkeypatch.setattr(
+        backend._session, "call_tool",
+        lambda name, args: requests.append(dict(args)) or _elements_result(),
+    )
+    cap = backend.capture("vision", pid=101, window_id=202)
+    expected = dict(_LEGACY)
+    if expects_skip_tree:
+        expected["include_accessibility_tree"] = False
+    assert requests == [expected]
+    assert cap.png_b64 == "cG5n" and cap.elements == []
+
+
+def test_supports_input_value_caches_compiled_validator_and_tracks_schema_mutations(monkeypatch):
+    import jsonschema.validators
+
+    session = cua_backend.CuaDriverBackend()._session
+    session._tool_schemas = {
+        "get_window_state": {
+            "properties": {
+                "tree_format": dict(_FORMAT),
+                "include_accessibility_tree": {"type": "boolean"},
+            },
+        },
+    }
+    compile_calls = 0
+    real_validator_for = jsonschema.validators.validator_for
+
+    def counting_validator_for(schema, default=None):
+        nonlocal compile_calls
+        compile_calls += 1
+        return real_validator_for(schema, default=default) if default is not None else real_validator_for(schema)
+
+    monkeypatch.setattr(jsonschema.validators, "validator_for", counting_validator_for)
+    assert session.supports_input_value("get_window_state", "tree_format", "elements") is True
+    assert session.supports_input_value("get_window_state", "include_accessibility_tree", False) is True
+    initial_compiles = compile_calls
+    assert initial_compiles > 0
+
+    for _ in range(10):
+        assert session.supports_input_value("get_window_state", "tree_format", "elements") is True
+        assert session.supports_input_value("get_window_state", "tree_format", "xml") is False
+        assert session.supports_input_value("get_window_state", "include_accessibility_tree", False) is True
+    assert compile_calls == initial_compiles
+
+    # In-place schema edits invalidate the cached property validator immediately.
+    session._tool_schemas["get_window_state"]["properties"]["tree_format"]["enum"] = ["markdown"]
+    assert session.supports_input_value("get_window_state", "tree_format", "elements") is False
+    assert compile_calls > initial_compiles
+
+
+def test_sandbox_host_marker_probe_defers_terminal_backends_import():
+    import subprocess
+
+    code = (
+        "import sys; "
+        "from bots.desktop import runtime, sandbox_host; "
+        "sandbox_host._read_marker(); "
+        "runtime.desktop_env({'PATH': '/usr/bin'}); "
+        "assert 'terminal_backends' not in sys.modules, list(sys.modules); "
+        "assert 'providers' not in sys.modules, list(sys.modules); "
+        "_ = sandbox_host.streams; "
+        "assert 'terminal_backends.streams' in sys.modules"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr or proc.stdout

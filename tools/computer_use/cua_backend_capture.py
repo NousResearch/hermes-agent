@@ -463,6 +463,8 @@ class _CaptureMixin:
         args = self._gws_args()
         args.pop("tree_format", None)
         args.pop("timeout_ms", None)
+        if self._session.supports_input_value("get_window_state", "include_accessibility_tree", False):
+            args["include_accessibility_tree"] = False
         if self._session._has_tool("screenshot") or not self._session.capabilities_discovered:
             png_b64, image_mime_type = _image_from_tool_result(self._call_capture_tool("screenshot", {
                 "window_id": self._active_window_id, "format": "jpeg", "quality": 85, "session": self._session_id}))

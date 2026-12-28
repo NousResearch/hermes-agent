@@ -22,13 +22,30 @@ import shlex
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
-from terminal_backends import streams
+
+if TYPE_CHECKING:
+    from terminal_backends import streams
 
 logger = logging.getLogger(__name__)
+
+
+def _streams() -> Any:
+    loaded = globals().get("streams")
+    if loaded is None:
+        from terminal_backends import streams as loaded  # health: allow PLC0415 -- avoids 400ms terminal_backends/providers YAML load on cold marker probes
+
+        globals()["streams"] = loaded
+    return loaded
+
+
+def __getattr__(name: str) -> Any:
+    if name == "streams":
+        return _streams()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # The user desktop processes run as inside the sandbox image. nikolaik (and hermes-sandbox:desktop on top of
 # it) ships uid 1000 `pn`; a root Xvnc/Chromium/cua-driver is the wrong shape (Chromium refuses the sandbox,
@@ -112,7 +129,7 @@ def marker_sandbox_alive(marker: dict[str, Any]) -> bool:
 
 
 def _remote_dir(env: Any, profile: str) -> str:
-    return f"{streams.sandbox_temp_dir(env).rstrip('/')}/hermes-bot-desktop/{profile}"
+    return f"{_streams().sandbox_temp_dir(env).rstrip('/')}/hermes-bot-desktop/{profile}"
 
 
 def desktop_home(env: Any) -> str:
@@ -123,7 +140,7 @@ def desktop_home(env: Any) -> str:
     cached = getattr(env, "_bd_desktop_home", None)
     if cached:
         return cached
-    proc = streams.run_in(env, ["bash", "-c", 'printf %s "$HOME"'], user=_user_for(env), timeout=15)
+    proc = _streams().run_in(env, ["bash", "-c", 'printf %s "$HOME"'], user=_user_for(env), timeout=15)
     home = proc.stdout.decode("utf-8", "replace").strip() if proc.returncode == 0 else ""
     if not home or not home.startswith("/"):
         home = f"/home/{DESKTOP_USER}" if _user_for(env) else "/root"
@@ -153,7 +170,7 @@ def chromium_executable(env: Any) -> Optional[str]:
     cached = getattr(env, "_bd_chromium", "unset")
     if cached != "unset":
         return cached
-    proc = streams.run_in(env, ["bash", "-c", _CHROMIUM_PROBE], user=_user_for(env), timeout=20)
+    proc = _streams().run_in(env, ["bash", "-c", _CHROMIUM_PROBE], user=_user_for(env), timeout=20)
     exe = proc.stdout.decode("utf-8", "replace").strip() if proc.returncode == 0 else ""
     env._bd_chromium = exe or None
     return env._bd_chromium
@@ -178,7 +195,7 @@ def grab_jpeg(env: Any, published: dict[str, str], max_size: tuple[int, int], qu
         return None
     child_env = {k: v for k, v in published.items() if k in ("DISPLAY", "XAUTHORITY")}
     try:
-        proc = streams.run_in(env, ["python3", "-c", _GRAB_SCRIPT, display, str(max_size[0]), str(max_size[1]),
+        proc = _streams().run_in(env, ["python3", "-c", _GRAB_SCRIPT, display, str(max_size[0]), str(max_size[1]),
                                     str(quality)], child_env=child_env, user=_user_for(env), timeout=20)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.debug("sandbox screen grab failed: %s", exc)
@@ -194,7 +211,7 @@ def _user_for(env: Any) -> Optional[str]:
     cached = getattr(env, "_bd_desktop_user", "unset")
     if cached != "unset":
         return cached
-    probe = streams.run_in(env, ["id", "-u", DESKTOP_USER], timeout=15)
+    probe = _streams().run_in(env, ["id", "-u", DESKTOP_USER], timeout=15)
     user = DESKTOP_USER if probe.returncode == 0 else None
     env._bd_desktop_user = user
     return user
@@ -202,12 +219,12 @@ def _user_for(env: Any) -> Optional[str]:
 
 def missing_binaries(env: Any) -> list[str]:
     script = "for b in " + " ".join(_REQUIRED) + '; do command -v "$b" >/dev/null 2>&1 || echo "$b"; done'
-    proc = streams.run_in(env, ["bash", "-c", script], user=_user_for(env), timeout=20)
+    proc = _streams().run_in(env, ["bash", "-c", script], user=_user_for(env), timeout=20)
     return [b for b in proc.stdout.decode("utf-8", "replace").split() if b]
 
 
 def _published(env: Any, rdir: str) -> dict[str, str]:
-    proc = streams.run_in(env, ["bash", "-c", f"kill -0 $(cat {shlex.quote(rdir)}/launcher.pid 2>/dev/null) 2>/dev/null "
+    proc = _streams().run_in(env, ["bash", "-c", f"kill -0 $(cat {shlex.quote(rdir)}/launcher.pid 2>/dev/null) 2>/dev/null "
                                              f"&& test -S {shlex.quote(rdir)}/rfb.sock && cat {shlex.quote(rdir)}/env"],
                           user=_user_for(env), timeout=15)
     if proc.returncode != 0:
@@ -284,7 +301,7 @@ def start(env: Any, profile: str, *, geometry: str, wait_seconds: float = 20.0,
         f" echo {shlex.quote(base64.b64encode(wallpaper).decode())} | base64 -d > wallpaper.png;"
         " chmod 0700 . launcher.sh"
     )
-    proc = streams.run_in(env, ["bash", "-c", seed], user=user, timeout=30)
+    proc = _streams().run_in(env, ["bash", "-c", seed], user=user, timeout=30)
     if proc.returncode != 0:
         raise RuntimeError(f"could not seed the sandbox desktop dir: {proc.stderr.decode('utf-8', 'replace')[-500:]}")
     num = 20  # one profile per sandbox; the launcher's stale-lock logic handles a leftover :20
@@ -302,7 +319,7 @@ def start(env: Any, profile: str, *, geometry: str, wait_seconds: float = 20.0,
     spawn = (f"cd {shlex.quote(rdir)} && setsid -f bash -c "
              f"'echo $$ > launcher.pid; exec bash launcher.sh' > launcher.log 2>&1 < /dev/null; "
              f"for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s launcher.pid ] && break; sleep 0.1; done; [ -s launcher.pid ]")
-    proc = streams.run_in(env, ["bash", "-c", spawn], child_env=child_env, user=user, timeout=30)
+    proc = _streams().run_in(env, ["bash", "-c", spawn], child_env=child_env, user=user, timeout=30)
     if proc.returncode != 0:
         raise RuntimeError(f"sandbox desktop launcher did not start: {proc.stderr.decode('utf-8', 'replace')[-500:]}")
     def _live_display() -> dict[str, str] | None:
@@ -313,7 +330,7 @@ def start(env: Any, profile: str, *, geometry: str, wait_seconds: float = 20.0,
     if live:
         logger.info("Bot Desktop for profile %s up inside %s on %s", profile, type(env).__name__, live["DISPLAY"])
         return _record(env, rdir, profile, live)
-    tail = streams.run_in(env, ["tail", "-c", "2000", f"{rdir}/launcher.log"], user=user, timeout=10).stdout
+    tail = _streams().run_in(env, ["tail", "-c", "2000", f"{rdir}/launcher.log"], user=user, timeout=10).stdout
     stop(env, profile)
     raise RuntimeError(f"sandbox desktop did not publish its display within {wait_seconds:.0f}s:\n"
                        f"{tail.decode('utf-8', 'replace')}")
@@ -342,7 +359,7 @@ for pid in $(pgrep -f -- {shlex.quote(rdir + "/")} 2>/dev/null); do [ "$pid" != 
 rm -f {q}/env {q}/launcher.pid {q}/rfb.sock
 [ "$live" = 1 ]
 """
-    proc = streams.run_in(env, ["bash", "-c", script], user=_user_for(env), timeout=30)
+    proc = _streams().run_in(env, ["bash", "-c", script], user=_user_for(env), timeout=30)
     _marker().unlink(missing_ok=True)
     return proc.returncode == 0
 
@@ -350,13 +367,13 @@ rm -f {q}/env {q}/launcher.pid {q}/rfb.sock
 def open_rfb_stream(env: Any, profile: str) -> subprocess.Popen:
     """Popen whose stdin/stdout carry the RFB bytes of the sandbox's Xvnc."""
     rdir = _remote_dir(env, profile)
-    return streams.open_stream(env, ["python3", "-c", _RELAY, f"{rdir}/rfb.sock"], user=_user_for(env))
+    return _streams().open_stream(env, ["python3", "-c", _RELAY, f"{rdir}/rfb.sock"], user=_user_for(env))
 
 
 def cua_mcp_invocation(env: Any, profile: str, published: dict[str, str]) -> tuple[str, list[str]]:
     """``(command, args)`` for ``StdioServerParameters``: the backend's exec prefix running ``cua-driver mcp`` on
     the sandbox display."""
-    argv = streams.remote_command(env, ["cua-driver", "mcp", "--no-overlay"], child_env=published,
+    argv = _streams().remote_command(env, ["cua-driver", "mcp", "--no-overlay"], child_env=published,
                                   user=_user_for(env), interactive=True)
     if argv is None:
         raise RuntimeError(f"{type(env).__name__} cannot host cua-driver")

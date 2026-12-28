@@ -3,7 +3,7 @@ title: Smart Dictation
 repo: https://github.com/metamindedu/hermes-smart-dictation
 sha: da5674c2413fe652ab7ac34d499c49a61feac104
 version: "0.6.0"
-description: Dictation and draft review with optional correction on local Desktop and opt-in contextual dictation for registered Hermes Cloud connections.
+description: "Dictation and draft review with optional correction on local Desktop and opt-in contextual dictation for registered Hermes Cloud connections. Disclosure — Opt-in Cloud dictation uploads microphone audio to the selected Hermes Cloud agent. The correction provider may receive transcripts and selected instructions, SOUL, chat title and recent messages, log requests and charge for them. Native correction consent is profile-wide."
 maintainer: metamindedu
 tier: community
 category: desktop

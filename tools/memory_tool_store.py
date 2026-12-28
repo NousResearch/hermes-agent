@@ -19,7 +19,7 @@ from tools.context import host_feature_enabled
 
 logger = logging.getLogger("tools.memory_tool")
 
-# Block header prefixes rendered by _render_block; agent/conversation_compression.py
+# Block header prefixes rendered by _render_block; agent/compaction/conversation_compression.py
 # matches them to detect a leftover block for an emptied target — keep in lockstep.
 MEMORY_BLOCK_HEADERS = {
     "memory": "MEMORY (your personal notes)", "user": "USER PROFILE (who the user is)"}

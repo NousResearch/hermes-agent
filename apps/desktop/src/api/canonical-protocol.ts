@@ -225,6 +225,13 @@ function canonicalProducerFrame(method: string, params: Record<string, unknown>)
   // bot chats) is a fresh send on every call, which is what the legacy wire did with it.
   if (method === 'prompt.submit' && !params.submission_id && !params.input_id) { return { ...params, submission_id: randomUuid() } }
 
+  // The question id alone names it on the wire; the chat only routed and attached it (`QuestionSets`).
+  if (method === 'clarify.lock') {
+    const { session_id: _routed, ...lock } = params
+
+    return lock
+  }
+
   return method === 'bot_relay.deliver' ? canonicalBotDelivery(params) : params
 }
 
@@ -625,6 +632,17 @@ export class CanonicalDesktopProtocol {
     this.creates.set(key, String(requestId))
 
     return { ...result, request_id: requestId, source: 'gui' }
+  }
+
+  /** Who raised a prompt this client saw, while the authority has not settled it: survives a redial. */
+  promptOwner(id: string, route: unknown): { sessionId: string; profile: string } | undefined {
+    const exact = this.prompts.get(canonicalSessionKey(id, route))
+    const matches = exact ? [exact] : [...this.prompts.values()].filter(prompt => prompt.prompt_id === id)
+
+    // An id cached under several profiles with no route to pick one is ambiguous: refuse to guess.
+    if (matches.length !== 1 || typeof matches[0].session_id !== 'string') { return undefined }
+
+    return { sessionId: matches[0].session_id, profile: canonicalProfile(matches[0].profile) }
   }
 
   private preparePromptResponse(method: string, params: Record<string, unknown>): Record<string, unknown> {

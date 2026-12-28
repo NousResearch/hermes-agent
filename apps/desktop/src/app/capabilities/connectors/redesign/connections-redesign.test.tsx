@@ -1301,7 +1301,7 @@ describe('ConnectorAppRow MCP connection state', () => {
   it('puts a broken or unauthenticated server reason on its row', () => {
     renderRows([localCard('error-server', 'error'), localCard('auth-server', 'needs-auth')])
 
-    expect(screen.getByText('The server refused the connection.')).toBeTruthy()
+    expect(screen.getByText('Hermes could not connect to this server.')).toBeTruthy()
     expect(screen.getByText('Sign in to let this server answer.')).toBeTruthy()
   })
 

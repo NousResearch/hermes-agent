@@ -77,7 +77,7 @@ class _NoProgressCompressor(_InPlaceSuccessCompressor):
 
 class TestAbortPathsResetPerAttemptState:
     def _in_place_success(self, agent, messages):
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             compress_context,
             conversation_history_after_compression,
         )
@@ -93,7 +93,7 @@ class TestAbortPathsResetPerAttemptState:
 
     def test_breaker_blocked_skip_retains_previous_baseline(self):
         """Pre-lock breaker skip after an in-place success must keep baseline."""
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             compress_context,
             conversation_history_after_compression,
         )

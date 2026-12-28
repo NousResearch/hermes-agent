@@ -168,6 +168,15 @@ def stream_reasoning_deltas_enabled() -> bool:
         return False
 
 
+def stop_dispatchers_of(callbacks: list[Callable[..., Any]]) -> None:
+    """End the workers of *callbacks*, whose plugins are unloaded, without waiting for a call in progress."""
+    gone = {id(callback) for callback in callbacks}
+    with _dispatcher_lock:
+        stale = [_dispatchers.pop(key) for key in list(_dispatchers) if key[1] in gone]
+    for dispatcher in stale:
+        _put_drop_oldest(dispatcher.events, _STOP)
+
+
 def shutdown_plugin_stream_hook_dispatcher(timeout: float = 1.0) -> None:
     """Stop background stream hook dispatchers; used by tests and clean shutdown paths."""
     global _dispatchers

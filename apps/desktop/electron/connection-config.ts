@@ -1234,11 +1234,26 @@ function tokenPreview(value) {
 
 /**
  * Classify a gateway's auth mode from its public /api/status body.
- * `auth_required: true` → OAuth gate engaged; otherwise legacy token auth.
+ * `auth_required: true` → sign-in gate engaged; otherwise legacy token auth.
+ * A gate that lists `session-token` and no `native_pkce` flow has no sign-in to
+ * offer, only the provisioned token (#167625). Both are checked because v0.19.1
+ * to v0.20.1 also omit `native_pkce` for username/password gateways.
  * Returns 'oauth' | 'token'.
  */
 function authModeFromStatus(statusBody) {
-  return statusBody && statusBody.auth_required ? 'oauth' : 'token'
+  if (!statusBody?.auth_required) {
+    return 'token'
+  }
+
+  const { auth_flows: flows, auth_providers: providers } = statusBody
+
+  const tokenOnly =
+    Array.isArray(flows) &&
+    !flows.includes('native_pkce') &&
+    Array.isArray(providers) &&
+    providers.includes('session-token')
+
+  return tokenOnly ? 'token' : 'oauth'
 }
 
 /**
@@ -1274,11 +1289,14 @@ function resolveAuthMode(inputAuthMode, existingAuthMode) {
  * need to know whether an unexpired access token is present right now.
  */
 function cookiesHaveSession(cookies) {
-  if (!Array.isArray(cookies)) {
-    return false
-  }
+  return sessionCookieValues(cookies).length > 0
+}
 
-  return cookies.some(c => c && isCookieVariant(c.name, AT_COOKIE_VARIANTS) && c.value)
+/** The access-token values in `cookies`: a renewal tells the new session from the refused one by them. */
+function sessionCookieValues(cookies): string[] {
+  return Array.isArray(cookies)
+    ? cookies.filter(c => c && isCookieVariant(c.name, AT_COOKIE_VARIANTS) && c.value).map(c => c.value)
+    : []
 }
 
 /**
@@ -1345,6 +1363,7 @@ export {
   RT_COOKIE_VARIANTS,
   sanitizeRemoteHeaderValue,
   savedProfileSsh,
+  sessionCookieValues,
   sshScopeKey,
   tokenPreview,
   translateSelfProfileQuery,

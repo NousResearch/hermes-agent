@@ -141,7 +141,7 @@ export function setAppearance(appearance: Appearance): void {
  * persisted, so a stuck profile heals on its first launch.
  */
 export const $translucency = computed([$translucencyBook, $appearance], (book, appearance) => {
-  const state = resolveTranslucency(book, appearance, isWindowsPlatform())
+  const state = resolveTranslucency(book, appearance, isWindowsPlatform(), GLASS_SUPPORTED)
 
   return TRANSLUCENCY_SUPPORTED ? state : { ...state, intensity: 0, fade: 0 }
 })
@@ -192,8 +192,10 @@ export const isChatWindow = (search = typeof window === 'undefined' ? '' : windo
    can split its paint there (glass left of the seam, opaque chrome right of
    it — the Finder shape). The rail is an in-flow div whose WIDTH animates
    (components/ui/sidebar.tsx, collapsible='none' branch), so a
-   ResizeObserver sees every collapse/expand frame; a window resize listener
-   and a re-measure on every store sync cover the rest. RTL flips which side
+   ResizeObserver sees every collapse/expand frame. The layout tree is observed
+   too: collapsing the global nav beside it slides the rail without resizing it.
+   A rail that mounts later reports itself (trackGlassRail); a window resize
+   listener and a re-measure on store sync cover the rest. RTL flips which side
    the seam is measured from; styles.css picks the matching gradient
    direction off html[dir]. */
 let railObserver: null | ResizeObserver = null
@@ -205,14 +207,17 @@ const measureRailEdge = (): void => {
   const rail = document.querySelector('[data-slot="sidebar"]')
 
   if (rail !== railTarget) {
-    if (railObserver && railTarget) {
-      railObserver.unobserve(railTarget)
-    }
-
+    railObserver?.disconnect()
     railTarget = rail
 
     if (railObserver && rail) {
+      const tree = rail.closest('[data-slot="layout-tree"]')
+
       railObserver.observe(rail)
+
+      if (tree) {
+        railObserver.observe(tree)
+      }
     }
   }
 
@@ -260,6 +265,17 @@ const startRailTracking = (): void => {
   measureRailEdge()
 }
 
+/**
+ * Ref for the chat sidebar. This module applies Glass at startup, before any
+ * sidebar exists; without this the seam stayed at the window edge, so the
+ * default Glass sidebar was painted solid until a setting changed.
+ */
+export const trackGlassRail = (rail: HTMLElement | null): void => {
+  if (rail && railTrackingOn) {
+    measureRailEdge()
+  }
+}
+
 const stopRailTracking = (): void => {
   if (!railTrackingOn) {
     return
@@ -267,10 +283,7 @@ const stopRailTracking = (): void => {
 
   railTrackingOn = false
 
-  if (railObserver && railTarget) {
-    railObserver.unobserve(railTarget)
-  }
-
+  railObserver?.disconnect()
   railTarget = null
   window.removeEventListener('resize', measureRailEdge)
   document.documentElement.style.removeProperty('--glass-rail-edge')

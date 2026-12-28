@@ -233,6 +233,7 @@ function ComposerAboveStrip({
     <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')} data-slot="composer-above">
       {connection?.banner && (
         <ComposerConnectionNotice
+          historySignIn={connection.historySignIn}
           machine={connection.connectionName}
           message={connection.banner}
           onRetry={connection.retry}
@@ -314,7 +315,7 @@ function useEditorBlurComposition({
   closeTrigger,
   editorRevisionRef,
   endComposition,
-  flushEditorToDraft,
+  flushCompositionToDraft,
   inputDisabled,
   setComposing,
   voiceConversationActive
@@ -324,7 +325,7 @@ function useEditorBlurComposition({
   closeTrigger: () => void
   editorRevisionRef: { current: number }
   endComposition: (editor: HTMLElement) => void
-  flushEditorToDraft: (target: HTMLDivElement) => void
+  flushCompositionToDraft: (target: HTMLDivElement) => void
   inputDisabled: boolean
   setComposing: (next: boolean) => void
   voiceConversationActive: boolean
@@ -388,7 +389,7 @@ function useEditorBlurComposition({
       // Chinese "你好", Japanese, Korean) never reaches composer state, so
       // `hasComposerPayload` stays false and the send button stays hidden
       // until an unrelated edit forces a sync (#39614).
-      flushEditorToDraft(event.currentTarget)
+      flushCompositionToDraft(event.currentTarget)
     },
     onCompositionStart: (event: FormEvent<HTMLDivElement>) => {
       setComposing(true)
@@ -883,7 +884,7 @@ export const ChatBar = memo(function ChatBar({
     resetBrowseState(browseSessionIdRef.current)
   }, [activeQueueSessionKey, setUrlOpen, setUrlValue])
 
-  const { flushEditorToDraft, scheduleFlushEditorToDraft } = useComposerEditorFlush(
+  const { flushCompositionToDraft, flushEditorToDraft, scheduleFlushEditorToDraft } = useComposerEditorFlush(
     syncDraftFromEditor,
     refreshTrigger,
     editorRevisionRef
@@ -1603,7 +1604,7 @@ export const ChatBar = memo(function ChatBar({
     closeTrigger,
     editorRevisionRef,
     endComposition,
-    flushEditorToDraft,
+    flushCompositionToDraft,
     inputDisabled,
     setComposing,
     voiceConversationActive

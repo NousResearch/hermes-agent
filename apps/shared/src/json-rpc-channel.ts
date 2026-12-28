@@ -250,6 +250,9 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000
 export const DEFAULT_HEARTBEAT_DEADLINE_MS = 45_000
 const MAX_OUTSTANDING_PINGS = 8
+/** How long after connecting `waitForCapabilities` still waits for the ready frame; a backend that never sends one has
+ *  nothing to report. */
+const READY_FRAME_WAIT_MS = 5_000
 // A tick that lands this many intervals late ran behind a local stall (frozen
 // renderer, intensive throttling, OS suspend): the gap says nothing about the
 // peer, so the deadline is not judged on it alone.
@@ -308,6 +311,7 @@ export class JsonRpcRequestChannel {
   /** The bound generation's backend counts `decline` as one client abstaining (see `ServerRequest.decline`). */
   private backendCountsDeclines = false
   private backendReplySurface = false
+  private backendHudOrigin = false
   /** The bound generation's canonical owner admits `clarify_batch` on `prompt.submit` (`client.capabilities`). */
   private backendClarifyBatch = false
   /** The generation the client label was announced on: once per connection, not per `gateway.ready`. */
@@ -331,6 +335,9 @@ export class JsonRpcRequestChannel {
   private deviceDeclarations: Promise<void> = Promise.resolve()
   /** Settles once the bound generation's `client.capabilities` handshake completes (never rejects). */
   private capabilitiesReady: Promise<void> | null = null
+  /** `waitForCapabilities` callers still waiting for a ready frame; a replacement connection's counts too. */
+  private readonly readyWaiters = new Set<() => void>()
+  private attachedAt = 0
   private backendReplayPaging = false
   private readonly answeredRequests = new Set<string>()
   private readonly requestHandlers: ServerRequestHandler[] = []
@@ -412,7 +419,33 @@ export class JsonRpcRequestChannel {
 
   /** Resolves once the bound generation's `client.capabilities` answer (or refusal) has settled. */
   waitForCapabilities(): Promise<void> {
-    return this.capabilitiesReady ?? Promise.resolve()
+    const readyWaitLeft = this.attachedAt + READY_FRAME_WAIT_MS - Date.now()
+
+    if (this.capabilitiesReady || !this.transport || readyWaitLeft <= 0) {
+      return this.capabilitiesReady ?? Promise.resolve()
+    }
+
+    // The question goes out with the ready frame, so a caller this early has to wait for that first.
+    return new Promise(resolve => {
+      const settle = () => {
+        clearTimeout(timer)
+        this.readyWaiters.delete(settle)
+        resolve(this.capabilitiesReady ?? undefined)
+      }
+
+      const timer = setTimeout(() => {
+        this.readyWaiters.delete(settle)
+        // A replacement connection has its own time left.
+        resolve(this.waitForCapabilities())
+      }, readyWaitLeft)
+      this.readyWaiters.add(settle)
+    })
+  }
+
+  private settleReadyWaiters(): void {
+    for (const settle of [...this.readyWaiters]) {
+      settle()
+    }
   }
 
   get connected(): boolean {
@@ -432,9 +465,11 @@ export class JsonRpcRequestChannel {
   attach(transport: JsonRpcTransport): void {
     this.stopHeartbeat()
     this.transport = transport
-    this.lastLivenessAt = Date.now()
+    this.attachedAt = Date.now()
+    this.lastLivenessAt = this.attachedAt
     this.backendCountsDeclines = false
     this.backendReplySurface = false
+    this.backendHudOrigin = false
     this.backendClarifyBatch = false
     this.backendClientActivity = false
     this.backendClientActivityConnection = false
@@ -471,6 +506,7 @@ export class JsonRpcRequestChannel {
     this.backendReplayPaging = false
     this.answeredRequests.clear()
     this.capabilitiesReady = null
+    this.settleReadyWaiters()
     this.rejectAllPending(error)
   }
 
@@ -489,6 +525,12 @@ export class JsonRpcRequestChannel {
     if (method !== 'prompt.submit' && method !== 'prompt.replace_queued') {
       return params
     }
+    // An older gateway refuses the unknown key; without it the live-voice turn runs as before.
+    if ('hud_origin' in params && !this.backendHudOrigin) {
+      const { hud_origin: _unsupported, ...rest } = params
+      params = rest
+    }
+
     if (!this.backendReplySurface || !this.options.replySurface || params.surface != null) {
       return params
     }
@@ -803,6 +845,7 @@ export class JsonRpcRequestChannel {
     if (frame.method === 'event' && frame.params && typeof (frame.params as GatewayEvent).type === 'string') {
       if ((frame.params as GatewayEvent).type === 'gateway.ready') {
         this.handshake(frame.params as GatewayEvent<'gateway.ready'>)
+        this.settleReadyWaiters()
       }
 
       this.options.onEvent?.(frame.params as GatewayEvent)
@@ -821,6 +864,7 @@ export class JsonRpcRequestChannel {
    */
   private handshake(ready: GatewayEvent<'gateway.ready'>): void {
     this.backendReplySurface = ready.payload?.reply_surface === true
+    this.backendHudOrigin = ready.payload?.hud_origin === true
     this.backendReplayPaging = (ready.payload as { replay_paging?: boolean | null } | undefined)?.replay_paging === true
     const transport = this.transport
     const hello = this.options.helloHandshake

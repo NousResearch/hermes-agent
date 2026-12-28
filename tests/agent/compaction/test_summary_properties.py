@@ -11,7 +11,7 @@ from typing import Any
 
 from hypothesis import given, settings, strategies as st
 
-from agent.compaction.context_compressor_handoff import (
+from agent.compaction.assembly import (
     AFTER_SUMMARY_LABEL,
     BEFORE_SUMMARY_LABEL,
     _NO_USER_TASK_SENTINEL,

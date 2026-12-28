@@ -10,6 +10,8 @@
 
 import { atom, computed } from 'nanostores'
 
+import { desktopFsRequestRouteKey } from '@/lib/desktop-fs'
+
 import type { PreviewTab } from './preview'
 import { normalizeProfileKey } from './profile'
 import { $activeSessionId, $sessions, sessionMatchesStoredId } from './session'
@@ -140,6 +142,19 @@ export function bucketTabsFor(
   const sharesPins = !who.ownOnly && key === (who.profile ?? viewKey)
 
   return tabs.filter(tab => (tab.pinned && sharesPins) || ownsTab(tab, who, key === viewKey))
+}
+
+/** The machine and profile a file opened for `sessionId` is read from and saved to. */
+export function previewFileMachine(sessionId: null | string | undefined): string {
+  return desktopFsRequestRouteKey({ sessionScope: { sessionId: currentSessionId(sessionId) } })
+}
+
+/** The tabs a file opened for `sessionId` may reuse. A pin is shared by every
+ *  chat, but the same path on another machine is another file. */
+export function tabsOnSameMachine(tabs: readonly PreviewTab[], sessionId: null | string | undefined): PreviewTab[] {
+  const machine = previewFileMachine(sessionId)
+
+  return tabs.filter(tab => !tab.pinned || previewFileMachine(tab.sessionId) === machine)
 }
 
 /** The primary's selection names a session the list already holds — one being

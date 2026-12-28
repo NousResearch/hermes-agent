@@ -65,6 +65,7 @@ export const jaOnboarding: TranslationOverrides['onboarding'] = {
   pasteAuthCode: '認証コードまたはコールバック URL を貼り付け',
   reopenAuthPage: '認証ページを再度開く',
   waitingAuthorize: '承認を待っています...',
+  runOnMachine: machine => `このコンピューターではなく、${machine} で実行してください。`,
   externalPending: provider =>
     `${provider} は独自の CLI からサインインします。ターミナルでこのコマンドを実行してから、戻って「サインインしました」を選択してください:`,
   qwenOAuthDiscontinued:

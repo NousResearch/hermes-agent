@@ -43,6 +43,16 @@ test('gateway_auth_failed error is summarized as sign-in, with an Open Gateways 
   expect($routeRequest.get()?.path).toBe('/settings?tab=gateway')
 })
 
+// A gateway re-auth crosses preload as a plain object (an Error's fields do not cross the bridge).
+test('a plain-object rejection with a message toasts that message, not the fallback', () => {
+  notifyError(
+    { message: 'Your remote gateway session has expired.', name: 'GatewayReauthRequiredError', needsOauthLogin: true },
+    'Request failed'
+  )
+
+  expect(lastMessage()).toBe('Your remote gateway session has expired.')
+})
+
 test('provider invalid_api_key error maps to the OpenAI summary and deep-links to Keys', () => {
   notifyError(
     new Error('401 {"error": {"message": "Incorrect API key provided", "code": "invalid_api_key"}}'),
@@ -449,9 +459,10 @@ test.each([
 ])('an error %s toasts one generic sentence and none of its text', (_, wire) => {
   notifyError(new Error(wire), 'Could not save')
   notifyError(wire, 'Could not save')
+  notifyError({ message: wire, name: 'GatewayReauthRequiredError', needsOauthLogin: true }, 'Could not save')
 
   const shown = $notifications.get()
-  expect(shown).toHaveLength(2)
+  expect(shown).toHaveLength(3)
 
   for (const toast of shown) {
     expect(toast).toMatchObject({ title: 'Could not save', message: en.notifications.errors.tooLarge })

@@ -92,7 +92,7 @@ class TestFlushAfterCompression:
         conversation_history=None and _flush_messages_to_session_db() appended
         the compacted dicts again, doubling live context.
         """
-        from agent.conversation_compression import conversation_history_after_compression
+        from agent.compaction.conversation_compression import conversation_history_after_compression
         from persistence_assembly import open_persistence, profile_scope
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -207,7 +207,7 @@ class TestFlushAfterCompression:
     @pytest.mark.parametrize("fail_prompt", [False, True])
     def test_in_place_prompt_commit_survives_flush_and_restart(self, monkeypatch, tmp_path, fail_prompt):
         """A real compaction and final flush must resume one transcript with its matching prompt."""
-        from agent.conversation_compression import compress_context
+        from agent.compaction.conversation_compression import compress_context
         from persistence_assembly import open_persistence, profile_scope
 
         scope = profile_scope(home=tmp_path)
@@ -264,7 +264,7 @@ class TestFlushAfterCompression:
 
     def test_abort_after_in_place_compaction_preserves_flush_baseline(self):
         """An aborted retry must survive flush, restart, and resume."""
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             compress_context,
             conversation_history_after_compression,
         )

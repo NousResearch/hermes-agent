@@ -22,7 +22,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.conversation_compression import compress_context
+from agent.compaction.conversation_compression import compress_context
 from agent.transports.codex_app_server_session import TurnResult
 from gateway.run import run_codex_hygiene_compaction
 from tests.fixtures.storage_seed import seed_session

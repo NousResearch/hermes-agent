@@ -420,7 +420,13 @@ def get_sessions(
                 # Skip the system_prompt blob inside SQLite too (pairs with
                 # _strip_session_list_rows below).
                 compact_rows=not full,
-                include_pinned=True,
+                # Back-fill pinned rows on the first page only: re-appending
+                # every pin on every later page duplicates rows for any caller
+                # that concatenates pages. The archived-only recovery window
+                # keeps the per-page back-fill, because the Desktop trim
+                # (first ``limit`` rows plus pins) would otherwise discard an
+                # archived row that the pin set pushed off the first page.
+                include_pinned=offset == 0 or archived_only,
                 **scope)
             total = _session_count(store, **scope)
             now = time.time()

@@ -68,6 +68,16 @@ it('a paste piece from a terminal without bracketed paste keeps the line break i
   }
 })
 
+it('a paste piece that ends inside `{!…}` does not stay text, or the joined expression would run', async () => {
+  const h = mount()
+
+  try {
+    expect((await h.paste(`${lines(6)}\n{!load`, false))?.value).not.toContain('{!load')
+  } finally {
+    h.close()
+  }
+})
+
 it('a long draft shows half a page that follows the cursor', () => {
   const draft = lines(49)
 

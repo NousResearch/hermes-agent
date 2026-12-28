@@ -12,9 +12,9 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import agent.conversation_compression as facade
-from agent.compaction import conversation_compression_timeout as timeout_mod
-from agent.compaction.conversation_compression_fence import CompressionCommitFence
-from agent.compaction.conversation_compression_timeout import (
+from agent.compaction.persistence import locks as timeout_mod
+from agent.compaction.persistence.locks import (
+    CompressionCommitFence,
     STALL_INTERRUPTED_FAILURE_CLASS,
     _await_in_flight_commit,
     _cancel_or_join_worker,

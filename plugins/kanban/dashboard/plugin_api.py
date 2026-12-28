@@ -1318,7 +1318,7 @@ def list_task_notify_subs(task_id: str, board: Optional[str] = Query(None)):
     Visibility is admin-wide behind the dashboard auth gate: it reads every row
     the gate already authorizes on the resolved board and widens no access.
     ``chat_type`` is an intentionally exposed verification field (the writer's
-    own metadata copy, never the column default); every other metadata value is
+    own metadata copy, recognized categories only); other metadata values are
     withheld to allowlisted keys plus a bounded count. Bounded at
     ``NOTIFY_SUB_REPORT_CAP`` rows, ``truncated`` marks overflow and
     ``info_partial`` flags incomplete evidence. 404 names a missing task, so a

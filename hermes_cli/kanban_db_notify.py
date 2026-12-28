@@ -212,6 +212,18 @@ KNOWN_NOTIFY_METADATA_KEYS = frozenset({
     "telegram_dm_topic_reply_fallback", "telegram_reply_to_message_id",
 })
 
+#: Chat-type categories the native writers and adapters actually record: the
+#: CLI ``--chat-type`` choices (``hermes_cli.kanban_parser``), the notifier's
+#: thread-family vocabulary (``kanban_watchers_notifier._THREAD_CHAT_TYPES``),
+#: DM aliases (``gateway.session_display``) and the webhook lane. Any other
+#: nonblank value on a row is an unverified category: reported as ``null`` +
+#: ``partial``, never echoed as evidence.
+KNOWN_NOTIFY_CHAT_TYPES = frozenset({
+    "dm", "group", "channel", "thread", "webhook",
+    "direct", "private",
+    "forum", "forum_post", "forum-post", "topic",
+})
+
 
 def _safe_sub_epoch(value: Any) -> int:
     """Sort-safe epoch for a subscription row: a malformed legacy ``created_at``
@@ -227,16 +239,19 @@ def redacted_notify_sub(sub: dict, home_keys: set, homes_ok: bool) -> dict:
     no chat/thread/user ids or metadata VALUES cross the wire (allowlisted keys
     plus a bounded count of the rest). ``chat_type`` reports the caller-supplied
     type the writer mirrors into ``delivery_metadata`` — the same evidence the
-    notifier's route gate reads; the stored column alone is NOT evidence (it
-    defaults to ``"dm"`` when no type was given), so a row without that metadata
-    copy reports ``null`` + ``partial`` rather than a fabricated ``"dm"``.
-    Missing ownership reports ``partial`` likewise; ``matches_home`` is unknown
-    (``None``) when the gateway config was unreadable (``homes_ok`` False)
-    rather than a fabricated not-home."""
+    notifier's route gate reads — but only for a recognized category
+    (``KNOWN_NOTIFY_CHAT_TYPES``, normalized): an unsupported nonblank value is
+    unverified and reports ``null`` + ``partial`` rather than echoing itself.
+    The stored column alone is NOT evidence (it defaults to ``"dm"`` when no
+    type was given), so a row without that metadata copy reports ``null`` +
+    ``partial`` likewise. Missing ownership reports ``partial`` likewise;
+    ``matches_home`` is unknown (``None``) when the gateway config was
+    unreadable (``homes_ok`` False) rather than a fabricated not-home."""
     profile = sub.get("notifier_profile") or None
     metadata = sub.get("delivery_metadata") or {}
     evidenced = metadata.get("chat_type")
-    chat_type = evidenced if isinstance(evidenced, str) and evidenced.strip() else None
+    normalized = evidenced.strip().lower() if isinstance(evidenced, str) else ""
+    chat_type = normalized if normalized in KNOWN_NOTIFY_CHAT_TYPES else None
     return {
         "platform": str(sub.get("platform") or ""),
         "delivery_mode": sub.get("delivery_mode") or None,

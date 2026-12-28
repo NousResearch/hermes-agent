@@ -1107,6 +1107,29 @@ def test_notify_subs_implicit_default_is_not_evidence(client):
     assert exp["metadata_keys"] == ["chat_type"]
 
 
+def test_notify_subs_unsupported_chat_type_reports_null_and_partial(client):
+    """Only recognized chat-type categories are verified evidence: an unsupported
+    nonblank category reports ``null`` + ``partial`` (never echoed as verified),
+    while a valid-category control, a supported thread-family alias and a
+    case/space variant of a canonical value stay verified and normalized."""
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "ct-evidence"}).json()["task"]["id"]
+    _seed_notify_sub(t, platform="telegram", chat_id="c-bad", chat_type="banana-boat",
+                     notifier_profile="ops")
+    _seed_notify_sub(t, platform="telegram", chat_id="c-ok", chat_type="group",
+                     notifier_profile="ops")
+    _seed_notify_sub(t, platform="telegram", chat_id="c-alias", chat_type="topic",
+                     notifier_profile="ops")
+    _seed_notify_sub(t, platform="telegram", chat_id="c-case", chat_type=" Group ",
+                     notifier_profile="ops")
+    body = client.get(f"/api/plugins/kanban/tasks/{t}/notify-subs").json()
+    assert body["count"] == 4
+    assert body["info_partial"] is True
+    unverified = [r for r in body["subscriptions"] if r["partial"]]
+    assert len(unverified) == 1 and unverified[0]["chat_type"] is None
+    verified = [r["chat_type"] for r in body["subscriptions"] if not r["partial"]]
+    assert sorted(verified) == ["group", "group", "topic"]
+
+
 def test_notify_subs_legacy_evidence_precedence_and_missing_mode(client):
     """Direct-SQL legacy rows: a metadata copy overrides a stale default column;
     a non-default column with no metadata is unverified (null + partial); an

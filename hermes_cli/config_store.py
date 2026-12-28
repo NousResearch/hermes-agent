@@ -173,7 +173,7 @@ def checked_list_index(items: list, segment: str, dotted_key: str) -> int:
         problem = (f"the list has {len(items)} item(s), counted from 0, so there is no item {segment}"
                    if isinstance(exc, IndexError) else
                    f"{segment!r} should be the number of a list item, counted from 0")
-        raise ValueError(f"Cannot set {dotted_key!r}: {problem}. Nothing was written. "
+        raise ValueError(f"Cannot set {dotted_key!r}: {problem}. config.yaml was not changed. "
                          "To add an item, run `hermes config edit`.") from None
     return index
 

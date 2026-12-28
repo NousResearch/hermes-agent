@@ -367,6 +367,8 @@ class TestListNavigation:
         err = capsys.readouterr().err
         assert err.startswith(f"✗ Cannot set {key!r}: ") and problem in err
         assert _read_config(_isolated_hermes_home) == original
+        # A literal api_key was already saved to .env, so the message speaks for config.yaml only.
+        assert "Nothing was written" not in err
 
 
 # ---------------------------------------------------------------------------

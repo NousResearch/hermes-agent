@@ -111,7 +111,7 @@ def _local_session_unrestorable(runner: Any, sid: str) -> bool:
     except AuthorityRefusal:
         return True
     except Exception as exc:
-        logger.debug("wake: local session receipt lookup failed for %s: %s", sid, exc)
+        logger.debug("wake: local session receipt lookup failed for %s: %s", sid, exc, exc_info=True)
         return False
     return False
 

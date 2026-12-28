@@ -68,6 +68,7 @@ describe('PreviewMidi', () => {
     vi.stubGlobal('window', { ...window, hermesDesktop: { readFileDataUrl } })
     const target = { kind: 'file' as const, binary: true, path, source: path, url: 'file://' + path, ...classifyLocalPreviewFile(path) }
     const view = render(<LocalFilePreview reloadKey={0} target={{ ...target, byteSize: 17 * 1024 * 1024 }} />)
+    expect(await screen.findByTestId('file-history-trigger')).toBeTruthy()
     expect(readFileDataUrl).not.toHaveBeenCalled()
     view.rerender(<LocalFilePreview reloadKey={0} target={target} />)
     expect(await screen.findByLabelText('Play MIDI')).toBeTruthy()
@@ -123,7 +124,7 @@ describe('PreviewMidi', () => {
       kind: 'file' as const, path, source: path, url: 'file://' + path,
       ...classifyLocalPreviewFile(path), binary: false, byteSize, large: true
     }
-    render(<LocalFilePreview reloadKey={0} target={target} />)
+    const view = render(<LocalFilePreview reloadKey={0} target={target} />)
 
     const show = await screen.findByRole('button', { name: 'Preview anyway' })
     expect(readFileText).not.toHaveBeenCalled()
@@ -132,6 +133,29 @@ describe('PreviewMidi', () => {
     expect(readFileText).toHaveBeenCalledWith(path, { full: true })
     expect(readFileDataUrl).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
+
+    readFileText.mockResolvedValue({ binary: true, byteSize: 35, path, text: 'MThd', truncated: false })
+    readFileDataUrl.mockResolvedValue('data:audio/midi;base64,' + btoa(String.fromCharCode(...sampleMidiBytes())))
+    view.rerender(<LocalFilePreview reloadKey={1} target={target} />)
+    expect(await screen.findByLabelText('Play MIDI')).toBeTruthy()
+    expect(screen.queryByText('MThd')).toBeNull()
+  })
+
+  it('opens a remote MapInfo table through the text route after an Electron 413', async () => {
+    const path = '/remote/cities.mid'
+    const api = vi.fn(async (request: { path: string }) => {
+      if (request.path.startsWith('/api/fs/read-data-url')) {
+        throw new Error("Error invoking remote method 'hermes:api': Error: 413: File too large")
+      }
+      const full = request.path.includes('full=1')
+      return { binary: false, byteSize: 17 * 1024 * 1024, path, text: full ? 'Paris,1' : '', truncated: !full }
+    })
+    vi.stubGlobal('hermesDesktop', { api })
+    $connection.set({ mode: 'remote', profile: 'remote-work' } as never)
+    const target = await normalizeOrLocalPreviewTarget(path)
+    render(<LocalFilePreview reloadKey={0} target={target!} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview anyway' }))
+    expect(await screen.findByText(/Paris/)).toBeTruthy()
   })
 
   it.each([

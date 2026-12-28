@@ -3032,6 +3032,7 @@ export const jaOverrides = {
   },
 
   statusStack: {
+    rosterDelayed: seconds => `サブエージェントの更新が遅れています · ${seconds}秒`,
     hideStack: 'ステータススタックを隠す',
     showStack: 'ステータススタックを表示',
     agents: 'エージェント',

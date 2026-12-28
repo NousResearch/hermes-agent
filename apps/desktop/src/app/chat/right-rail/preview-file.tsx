@@ -27,7 +27,6 @@ import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { PageLoader } from '@/components/page-loader'
 import { Tip } from '@/components/ui/tooltip'
 import { translateNow, useI18n } from '@/i18n'
-import { BrowserApiError } from '@/lib/browser-transport'
 import {
   desktopFileDiff,
   DesktopFileMissingError,
@@ -40,6 +39,7 @@ import {
   type TextFileSource,
   writeDesktopFileText
 } from '@/lib/desktop-fs'
+import { transportErrorParts } from '@/lib/error-page-text'
 import { ExternalLink } from '@/lib/external-link'
 import { Check, Pencil, X } from '@/lib/icons'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
@@ -979,7 +979,12 @@ function FileActionsHeader(file: PreviewFileRef) {
   return <PreviewModeSwitcher active="rendered" modes={[]} onSelect={() => {}} trailing={<PreviewFileActions {...file} />} />
 }
 
-function MidiFilePreview({ bytes, label, onClose, ...file }: PreviewFileRef & { bytes?: Uint8Array; label: string; onClose?: () => void }) {
+function MidiFilePreview({ bytes, error, label, onClose, ...file }: PreviewFileRef & {
+  bytes?: Uint8Array
+  error?: string
+  label: string
+  onClose?: () => void
+}) {
   const { t } = useI18n()
   const close = onClose ? { label: t.common.close, onClick: onClose } : undefined
   return (
@@ -989,7 +994,7 @@ function MidiFilePreview({ bytes, label, onClose, ...file }: PreviewFileRef & { 
         {bytes ? (
           <PreviewMidi bytes={bytes} label={label} />
         ) : (
-          <PreviewEmptyState body={t.preview.noInlineBody('audio/midi')} primaryAction={close} title={t.preview.unavailable} />
+          <PreviewEmptyState body={error || t.preview.noInlineBody('audio/midi')} primaryAction={close} title={t.preview.unavailable} />
         )}
       </Suspense>
     </div>
@@ -1168,8 +1173,8 @@ async function readBinaryPreview(
       sessionId
     })
   } catch (error) {
-    // The Webapp caps data URLs below the text viewer's opt-in limit.
-    if (mayBeMapInfo && error instanceof BrowserApiError && error.status === 413) {
+    // The gateway caps data URLs below the text viewer's opt-in limit.
+    if (mayBeMapInfo && transportErrorParts(error).status === 413) {
       return null
     }
     throw error
@@ -1283,7 +1288,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       if (!active) {
         return null
       }
-      if (!text || (mayBeMapInfo && text.binary && !forcePreview)) {
+      if (!text || (mayBeMapInfo && text.binary)) {
         const refresh = reloadKey > 0 || selfReload > 0 || !!text
         const preview = await readBinaryPreview(filePath, target.dataUrl, refresh, {
           byteSize: target.byteSize,
@@ -1643,7 +1648,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   const closeAction = onClose ? { label: t.common.close, onClick: onClose } : undefined
 
   const error = state.error || pdfError
-  if (error) {
+  if (error && !isMidi) {
     return <PreviewEmptyState body={error} primaryAction={closeAction} title={t.preview.unavailable} />
   }
 
@@ -1660,7 +1665,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   }
 
   if (isMidi && state.text === undefined) {
-    return <MidiFilePreview bytes={state.midiBytes} filePath={filePath} label={target.label} onClose={onClose} sessionId={sessionId} />
+    return <MidiFilePreview bytes={state.midiBytes} error={error} filePath={filePath} label={target.label} onClose={onClose} sessionId={sessionId} />
   }
 
   if (isImage && state.dataUrl) {

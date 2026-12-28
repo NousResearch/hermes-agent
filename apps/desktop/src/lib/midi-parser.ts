@@ -732,7 +732,11 @@ function matchRetriggers(
   }
 }
 
-function matchReleases(notes: PendingNote[], releases: Map<number, ChannelChange[]>) {
+function matchReleases(
+  notes: PendingNote[],
+  releases: Map<number, ChannelChange[]>,
+  stops: Map<number, ChannelChange[]>
+) {
   for (const events of releases.values()) {
     events.reverse()
   }
@@ -741,14 +745,21 @@ function matchReleases(notes: PendingNote[], releases: Map<number, ChannelChange
       continue
     }
     const events = releases.get((note.destination << 7) | note.pitch)
-    while (events?.length) {
-      const release = events.pop()!
-      if (release.tick > note.startTick || (release.tick === note.startTick && release.offset > note.offset)) {
-        note.endTick = release.tick
-        note.offOffset = release.offset
-        break
-      }
+    if (!events) {
+      continue
     }
+    while (events.length && precedes(events[events.length - 1]!, note.startTick, note.offset)) {
+      events.pop()
+    }
+    const release = events.at(-1)
+    if (!release) {
+      continue
+    }
+    // An intervening stop leaves this release for a later attack on the same port and channel.
+    const stop = nextChange(stops.get(note.destination), note)
+    const end = stop && precedes(stop, release.tick, release.offset) ? stop : events.pop()!
+    note.endTick = end.tick
+    note.offOffset = end.offset
   }
 }
 
@@ -1187,7 +1198,7 @@ function readTracks(data: Uint8Array, header: ReturnType<typeof readHeader>) {
 
   notes.sort(compare)
   matchRetriggers(notes, allOffEvents, channelKey)
-  matchReleases(notes, releases.sorted())
+  matchReleases(notes, releases.sorted(), allOffEvents)
   function resolveNote(note: PendingNote) {
     const key = channelKey(note.track, note.destination)
     const off = nextChange(allOffEvents.get(key), note)

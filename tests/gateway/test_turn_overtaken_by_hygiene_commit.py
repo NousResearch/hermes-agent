@@ -13,6 +13,7 @@ from itertools import pairwise
 
 import pytest
 
+from agent import conversation_loop
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent
@@ -37,12 +38,15 @@ class _Model(BaseHTTPRequestHandler):
     def do_POST(self):
         body, model = json.loads(self.rfile.read(int(self.headers["Content-Length"]))), self.server
         if body["model"] == "summary-model":
-            model.turn_started.wait(30)
+            (model.turn_deferred if model.outgrows_window else model.turn_started).wait(30)
             return self._answer(body, {"role": "assistant", "content": "SAVED SUMMARY"}, 10)
         tokens = len(json.dumps([body["messages"], body.get("tools")])) // 4
+        if model.outgrows_window and tokens > WINDOW:  # refused: not one of the turn's answered requests
+            return self._send(400, {"error": {"message": f"prompt is too long: {tokens} tokens > {WINDOW} maximum"}})
         model.requests.append(json.dumps(body["messages"]))
         if len(model.requests) == 1:
             model.turn_started.set()
+        if len(model.requests) == 1 and not model.outgrows_window:
             wait_until(model.summary_saved, timeout=30)
         elif model.refuses_all or tokens > WINDOW:
             return self._send(400, {"error": {"message": f"prompt is too long: {tokens} tokens > {WINDOW} maximum"}})
@@ -80,13 +84,22 @@ def _tool_calls(messages):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("refuses_all", [False, True], ids=["fits-once-shortened", "never-fits"])
-async def test_a_turn_released_by_hygiene_goes_on_with_the_chat_it_shortened(tmp_path, monkeypatch, refuses_all):
+@pytest.mark.parametrize("case", ["fits-once-shortened", "never-fits", "outgrows-the-window-before-the-summary"])
+async def test_a_turn_released_by_hygiene_goes_on_with_the_chat_it_shortened(tmp_path, monkeypatch, case):
+    refuses_all = case == "never-fits"
     model = ThreadingHTTPServer(("127.0.0.1", 0), _Model)
     model.requests, model.files, model.refuses_all = [], [], refuses_all
-    model.turn_started = threading.Event()
+    model.turn_started, model.turn_deferred = threading.Event(), threading.Event()
+    model.outgrows_window = case == "outgrows-the-window-before-the-summary"
+    defer = conversation_loop._compression_deferred_result
+
+    def deferred(*args, **kwargs):
+        model.turn_deferred.set()  # only now does the summary arrive: the turn has to wait for it
+        return defer(*args, **kwargs)
+
+    monkeypatch.setattr(conversation_loop, "_compression_deferred_result", deferred)
     for i in range(6):  # together with the old history more than the window, with the shortened one far less
-        (tmp_path / f"notes{i}.txt").write_text("\n".join(f"note {i}-{n} " + "word " * 12 for n in range(300)))
+        (tmp_path / f"notes{i}.txt").write_text("\n".join(f"note {i}-{n} " + "word " * 12 for n in range(300)), encoding="utf-8")
         model.files.append(str(tmp_path / f"notes{i}.txt"))
     threading.Thread(target=model.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{model.server_port}/v1"
@@ -124,10 +137,11 @@ async def test_a_turn_released_by_hygiene_goes_on_with_the_chat_it_shortened(tmp
                             last_prompt_tokens=int(WINDOW * 0.87))  # over hygiene's 85% threshold
     try:
         await adapter.handle_message(MessageEvent(text="Read my notes.", source=source, message_id="in-1"))
-        await async_wait_until(lambda: any("ALL READ" in text or "auto-reset" in text for text in sent), timeout=60)
+        await async_wait_until(lambda: any(end in text for text in sent for end in ("ALL READ", "auto-reset", "already running")), timeout=60)
         current = runner.session_store.lookup_by_session_key(entry.session_key).session_id
     finally:
         model.turn_started.set()
+        model.turn_deferred.set()
         from gateway.session_runtime_workers import mutation_tasks
         await async_wait_until(lambda: not runner._is_session_running(entry.session_key), timeout=30)
         await asyncio.gather(*mutation_tasks(authority), return_exceptions=True)
@@ -140,7 +154,9 @@ async def test_a_turn_released_by_hygiene_goes_on_with_the_chat_it_shortened(tmp
         assert current != sid and any("auto-reset" in text for text in sent)
         return
     assert current == sid and sent[-1].startswith("ALL READ"), sent
-    assert "SAVED SUMMARY" not in model.requests[0] and all("SAVED SUMMARY" in text for text in model.requests[1:])
+    shortened = ["SAVED SUMMARY" in text for text in model.requests]
+    assert shortened == sorted(shortened) and not shortened[0] and shortened[-1]
+    assert model.outgrows_window or all(shortened[1:])
     # The turn is stored once, after the one summary, and each request still answers every tool call in order.
     start = next(i for i, row in enumerate(rows) if row["content"] == "Read my notes.")
     assert [row["role"] for row in rows[start:]] == ["user", *["assistant", "tool"] * 6, "assistant"]

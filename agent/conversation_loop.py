@@ -47,6 +47,7 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call, stop_thinking_spinner
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
+from agent.compaction.turn.deferral import resume_after_compaction, resume_deferred_preflight
 from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from agent.turn_failure_copy import failed_turn_notice, site_copy, stamp_turn_outcome
 from agent.turn_trace_fact import begin_turn_trace, end_turn_trace
@@ -1193,8 +1194,8 @@ def _compression_deferred_result(agent, messages: list[dict], api_call_count: in
     except Exception:
         pass
     return _partial_turn_result(
-        _final, messages, api_call_count,
-        failed=False, compression_deferred=True, session_id=agent.session_id,
+        _final, messages, api_call_count, failed=False, compression_deferred=True, session_id=agent.session_id,
+        compression_deferred_reason=reason,
     )
 
 
@@ -1699,7 +1700,7 @@ def _run_conversation_turn(
         _run_phase(prepare_iteration, agent, s)
         _run_phase(route_change_offload, agent, s)
         _run_phase(assemble_api_request, agent, s)
-        _pg = _run_phase(run_preflight_gate, agent, s)
+        _pg = resume_deferred_preflight(agent, s, _run_phase(run_preflight_gate, agent, s))
         if _pg.action == "return":
             return _pg.result
         if _pg.action == "break":
@@ -1712,9 +1713,10 @@ def _run_conversation_turn(
         s._retry, s.finish_reason, s.response, s.api_kwargs = TurnRetryState(), "stop", None, None
         s.api_request_id = agent._current_api_request_id = f"{s.turn_id}:api:{s.api_call_count}"
 
-        early_result = _run_api_retry_loop(agent, s)
-        if early_result is not None:
-            return early_result
+        if (early_result := _run_api_retry_loop(agent, s)) is not None:
+            if not resume_after_compaction(agent, s, early_result):
+                return early_result
+            continue
 
         _rs = _run_phase(apply_retry_restarts, agent, s)
         if _rs.action == "break":
@@ -1735,8 +1737,6 @@ def _run_conversation_turn(
                 return _v.result
             if _v.action == "break":
                 break
-            if _v.action == "continue":
-                continue
         except Exception as e:
             if _run_phase(handle_outer_loop_error, agent, s, e=e).action == "break":
                 break

@@ -947,15 +947,16 @@ def _resolve_profile_db(profile: str, handles: ExitStack):
     canon = profiles_mod.normalize_profile_name(profile)
     profiles_mod.validate_profile_name(canon)
     target = profiles_mod.get_profile_dir(canon)
-    if hermes_home_key(target) != hermes_home_key(get_hermes_home()):
-        if _cross_profile_reads_confined():
-            raise PermissionError("this profile may only search its own sessions; reading another "
-                                  "profile's sessions is limited to the default profile")
-        if not (_allows_cross_profile(get_hermes_home()) and _allows_cross_profile(target)):
-            raise PermissionError("cross-profile session search is turned off for this profile or the one it names "
-                                  "(session_search.allow_cross_profile), or one of their configs could not be read")
+    cross_profile = hermes_home_key(target) != hermes_home_key(get_hermes_home())
+    if cross_profile and _cross_profile_reads_confined():
+        raise PermissionError("this profile may only search its own sessions; reading another "
+                              "profile's sessions is limited to the default profile")
+    # Before the configs: a remote config backend would fetch, retry and keep polling an unknown name.
     if not profiles_mod.profile_exists(canon):
         raise ValueError(f"profile '{canon}' does not exist")
+    if cross_profile and not (_allows_cross_profile(get_hermes_home()) and _allows_cross_profile(target)):
+        raise PermissionError("cross-profile session search is turned off for this profile or the one it names "
+                              "(session_search.allow_cross_profile), or one of their configs could not be read")
     reader = handles.enter_context(open_persistence_reader(target))
     reader.ready()
     return reader

@@ -26,6 +26,7 @@ from gateway.run_compression_hold import compression_active_for_decision
 from gateway.run_topics import telegram_dm_io
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
+from gateway.platforms.base_session_command import drop_text_sent_before
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
 from gateway.run_inbound_media import (
     _build_document_context_note, clarify_reply, record_vision_note, rehome_inbound_media)
@@ -684,6 +685,7 @@ class GatewayInboundMixin(
         the command (#81370). A refused or hook-denied command leaves the caller's input alone."""
         if (adapter := self._intake_adapter_for(event.source)) is not None:
             adapter._discard_text_debounce(adapter._event_session_key(event))
+            drop_text_sent_before(adapter, event)
 
     async def _hm_stop_owner_turn(self, _quick_key: str, *, arrival: Optional[int] = None) -> None:
         """Messaging /stop and /new (busy, idle or confirmed) act on the authority's turn, as main

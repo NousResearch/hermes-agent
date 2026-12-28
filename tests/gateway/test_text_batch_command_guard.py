@@ -1,83 +1,66 @@
-"""A slash command arriving inside a gateway text-batch window must keep its own turn.
+"""A slash command inside a text-batch window stays its own event, whatever text surrounds it (#162716).
 
-Merging it into the pending text batch hides the leading slash, so get_command()
-returns None downstream and the command is silently discarded instead of taking
-the active-session bypass (issue #162716).
+Joined behind earlier text it loses its leading slash and never runs; joined ahead of later text it
+swallows it. An accepted ``/stop`` drops the text its sender sent before it, and only that.
 """
-
-import asyncio
-from unittest.mock import AsyncMock
 
 import pytest
 
 from gateway.config import Platform, PlatformConfig
-from gateway.platforms.base import SessionSource
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.run import GatewayRunner
+from gateway.session import SessionSource
+from plugins.platforms.simplex.adapter import SimplexAdapter
+from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
 from tests.waiting import async_wait_until
 
 
-def _event(text: str) -> MessageEvent:
-    return MessageEvent(
-        text=text,
-        message_type=MessageType.TEXT,
-        source=SessionSource(platform=Platform.DISCORD, chat_id="12345", chat_type="dm"),
-    )
+def _event(platform: Platform, text: str, user: str = "ann") -> MessageEvent:
+    return MessageEvent(text=text, message_type=MessageType.TEXT, source=SessionSource(
+        platform=platform, chat_id="room", chat_type="group", user_id=user))
 
 
-def _make_adapter():
-    from plugins.platforms.discord.adapter import DiscordAdapter
+@pytest.fixture(params=["whatsapp", "simplex"])
+def chat(request):
+    """``(send, turns, state)``: a real adapter whose dispatch records turns and runs the gateway's own
+    accepted-/stop step when ``state["accept"]``."""
+    if request.param == "whatsapp":
+        adapter = WhatsAppAdapter(PlatformConfig(enabled=True, extra={}))
+    else:
+        adapter = SimplexAdapter(PlatformConfig(enabled=True, extra={"ws_url": "ws://127.0.0.1:1"}))
+    platform, turns, state = Platform(request.param), [], {"accept": True}
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner._intake_adapter_for = lambda source: adapter
 
-    adapter = object.__new__(DiscordAdapter)
-    adapter._platform = adapter.platform = Platform.DISCORD
-    adapter.config = PlatformConfig(enabled=True, token="test-token")
-    adapter._pending_text_batches = {}
-    adapter._pending_text_batch_tasks = {}
-    adapter._text_batch_delay_seconds = 0.1
-    adapter._text_batch_split_delay_seconds = 0.3
-    adapter._active_sessions = {}
-    adapter._pending_messages = {}
-    adapter._message_handler = AsyncMock()
-    adapter.handle_message = AsyncMock()
-    return adapter
+    async def handle(event):
+        if event.get_command() == "stop" and state["accept"]:
+            runner._hm_drop_held_input(event)
+        turns.append((event.source.user_id, event.text))
 
-
-@pytest.mark.asyncio
-async def test_command_is_not_merged_into_pending_text_batch():
-    adapter = _make_adapter()
-
-    adapter._enqueue_text_event(_event("please summarize the report"))
-    adapter._enqueue_text_event(_event("/approve"))
-
-    await async_wait_until(
-        lambda: len(adapter.handle_message.await_args_list) == 2,
-        what="both the text batch and the command to be dispatched")
-
-    dispatched = [call.args[0].text for call in adapter.handle_message.await_args_list]
-    assert dispatched == ["please summarize the report", "/approve"]
-    assert adapter.handle_message.await_args_list[1].args[0].get_command() == "approve"
+    adapter.handle_message = handle
+    return lambda text, user="ann": adapter._enqueue_text_event(_event(platform, text, user)), turns, state
 
 
 @pytest.mark.asyncio
-async def test_command_without_pending_batch_dispatches_immediately():
-    adapter = _make_adapter()
-
-    adapter._enqueue_text_event(_event("/deny"))
-    for _ in range(5):  # yield only; no wall-clock delay (the 0.1s batch timer must not run)
-        await asyncio.sleep(0)
-
-    assert adapter.handle_message.await_count == 1
-    assert adapter.handle_message.await_args_list[0].args[0].get_command() == "deny"
+async def test_a_command_between_texts_is_not_merged_with_either(chat):
+    send, turns, _state = chat
+    send("please summarize the report")
+    send("/approve")
+    await async_wait_until(lambda: len(turns) == 2, what="the command and the held text")
+    assert turns == [("ann", "/approve"), ("ann", "please summarize the report")]
 
 
 @pytest.mark.asyncio
-async def test_text_chunk_after_command_cannot_cancel_it():
-    adapter = _make_adapter()
-
-    adapter._enqueue_text_event(_event("/approve"))
-    adapter._enqueue_text_event(_event("a follow-up question"))
-    await async_wait_until(
-        lambda: len(adapter.handle_message.await_args_list) == 2,
-        what="both the command and the follow-up text to be dispatched")
-
-    dispatched = [call.args[0].text for call in adapter.handle_message.await_args_list]
-    assert dispatched == ["/approve", "a follow-up question"]
+@pytest.mark.parametrize("accept", [True, False])
+async def test_stop_drops_only_its_senders_earlier_text_and_only_once_accepted(chat, accept):
+    send, turns, state = chat
+    state["accept"] = accept
+    send("do X as well")
+    send("Bob's own request", "bob")
+    send("/stop")
+    send("do Z instead")
+    expected = {("ann", "/stop"), ("bob", "Bob's own request"), ("ann", "do Z instead")}
+    if not accept:
+        expected.add(("ann", "do X as well"))
+    await async_wait_until(lambda: len(turns) >= len(expected), what="every surviving message ran")
+    assert turns[0] == ("ann", "/stop") and set(turns) == expected and len(turns) == len(expected)

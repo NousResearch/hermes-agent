@@ -591,6 +591,8 @@ platform_toolsets:
 
 To allow only some, name them instead: `webhook: [hermes-webhook, github]`. A route's own `toolsets` list follows the same rule.
 
+**`hermes tools` removes `no_mcp` from `platform_toolsets.webhook`.** Saving webhook tools in its checklist, or running `hermes tools enable` or `hermes tools disable` for a toolset with `--platform webhook`, drops the entry without a message, and webhook runs get every enabled MCP server again. Add `no_mcp` back afterwards. Server names in the list are kept.
+
 For **trusted** routes — a localhost monitoring daemon pushing system alerts, an internal CI system — you can grant a wider toolset to that route only, without widening every other webhook route:
 
 ```yaml
@@ -619,7 +621,7 @@ For dynamic subscriptions, add the `toolsets` key by editing `~/.hermes/webhook_
 }
 ```
 
-**Updating a dynamic subscription removes this key.** Running `hermes webhook subscribe` again for the same name, saving the same name again from the dashboard, or subscribing to the same [MCP event](../features/mcp.md) again rewrites the route without `toolsets`, and its runs go back to the platform-level webhook list. Add the key again after an update. For a limit that must last, such as leaving out MCP servers, use `platform_toolsets.webhook` as shown above; it applies to every webhook route without its own `toolsets` list.
+**Updating a dynamic subscription removes this key.** Running `hermes webhook subscribe` again for the same name, saving the same name again from the dashboard, or subscribing to the same [MCP event](../features/mcp.md) again rewrites the route without `toolsets`, and its runs go back to the platform-level webhook list. Add the key again after an update. For a limit that subscription updates do not remove, such as leaving out MCP servers, use `platform_toolsets.webhook` as shown above; it applies to every webhook route without its own `toolsets` list.
 
 Behavior and safety properties:
 

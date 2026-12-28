@@ -895,6 +895,17 @@ def _print_replaced_data_warnings(
         print(f"    Anything recorded after the backup was taken is not in it. {recovery_hint()}")
 
 
+def _secure_restored_file(target: Path) -> None:
+    """Tighten a restored secret file to 0600. The sent-message index gets the mode and, from a root import, the
+    owner the gateway's own writes give it; a file of that name outside a ``state`` folder is not the index."""
+    from gateway.rich_sent_store import INDEX_FILENAME, hand_index_to_gateway_account, index_mode
+    if target.name != INDEX_FILENAME:
+        os.chmod(target, 0o600)
+    elif target.parent.name == "state":
+        hand_index_to_gateway_account(str(target))
+        os.chmod(target, index_mode(target.parent))
+
+
 def _import_db_member(
     zf: zipfile.ZipFile,
     member: str,

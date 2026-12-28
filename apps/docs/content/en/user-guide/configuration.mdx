@@ -468,6 +468,46 @@ clear it for one of them, run `choom -n 200 -p <pid>`.
 To give background workers less, set `TERMINAL_LOCAL_MEMORY_MAX_MB` (a whole number of MiB, at
 least 64) in the `.env` file. It can only lower the limit, never raise it.
 
+#### Variables a gateway keeps from the shell that started it [#gateway-starting-shell]
+
+When no gateway is running and no service is installed, the first `hermes chat` or
+`hermes --tui` starts one in the background. That gateway keeps most of the environment of the
+shell it was started from until it stops, and local commands in **every later session** start
+from it, including messaging, cron and Desktop sessions. If the first shell had
+`DEPLOY_TARGET=staging` exported, a chat you open from another shell sees `staging` too, even if
+that shell sets another value or none.
+
+| Variable in the starting shell | What later sessions' `terminal` commands see by default |
+|---|---|
+| `PATH`, `VIRTUAL_ENV`, `GOPATH`, `GOROOT`, `CARGO_HOME`, `RUSTUP_HOME`, `JAVA_HOME`, `CONDA_*`, `NODE_*`, `NVM_*`, `PYENV_*` | A CLI or TUI session on the same machine uses its own shell's values. Other sessions use the gateway's. An activated virtualenv reaches `terminal` through `PATH`; `VIRTUAL_ENV` and `CONDA_PREFIX` are not set there. |
+| Provider keys, bot tokens and other credentials Hermes knows by name | Removed (see [Environment Variable Passthrough](security.md#environment-variable-passthrough) for the exceptions). The gateway itself can still use them. |
+| Settings for a single launch, such as `HERMES_YOLO_MODE` | Not kept. |
+| Most others, such as `HTTPS_PROXY`, `SSH_AUTH_SOCK` or your own `MYAPP_DB_PASSWORD` | The starting shell's value. A few that would misdirect commands, such as `GIT_DIR` and `PYTHONHOME`, are removed. |
+
+Hermes does not know the names of your own secrets, so a secret exported in the starting shell
+can be read by `terminal` commands in all of those sessions. To control what sessions see:
+
+- **Use each shell's own value:** list the name in `terminal.client_env_passthrough`. New CLI and
+  TUI sessions on the same machine then take it from the shell they start in, and it is unset if
+  neither that shell nor the agent's `.env` sets it. Names that look like credentials (containing
+  `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `AUTH` and similar) and `HERMES_*` names are ignored in
+  this list.
+- **Use one fixed value for an agent:** set it in that agent's `.env` (`~/.hermes/.env` for the
+  default agent), which takes priority over the starting shell, and restart the gateway.
+- **Do not depend on the starting shell:** on Linux with systemd or on macOS, install and start
+  the service with `hermes gateway install`. It does not copy your terminal's environment, except
+  for search paths such as `PATH` that the install records. Commands still load your
+  [login shell's profile](#persistent-shell).
+- **Drop what was kept:** when no work is running, run `hermes gateway stop`, then start Hermes
+  from a shell without those variables. A gateway started this way also stops by itself after 10
+  minutes (by default) with no clients and no work. An enabled messaging platform or a scheduled
+  cron job keeps it running.
+
+```yaml
+terminal:
+  client_env_passthrough: ["DEPLOY_TARGET"]
+```
+
 #### `terminal.home_mode`
 
 | Mode | Host installs | Containers | Tradeoff |

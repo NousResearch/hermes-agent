@@ -352,6 +352,7 @@ def get_compatible_custom_providers(
     compatible: list[dict[str, Any]] = []
     seen_provider_keys: set = set()
     seen_name_url_pairs: set = set()
+    seen_legacy_pairs: set = set()
     for entry in candidates:
         if entry is None:
             continue
@@ -361,13 +362,16 @@ def get_compatible_custom_providers(
         pair = (name, base_url, _norm(entry, "model"))
         if provider_key and provider_key in seen_provider_keys:
             continue
-        if name and base_url and pair in seen_name_url_pairs:
+        # A legacy entry repeating another one is a duplicate; two config keys are two accounts, however alike.
+        if name and base_url and pair in (seen_legacy_pairs if provider_key else seen_name_url_pairs):
             continue
         compatible.append(entry)
         if provider_key:
             seen_provider_keys.add(provider_key)
         if name and base_url:
             seen_name_url_pairs.add(pair)
+            if not provider_key:
+                seen_legacy_pairs.add(pair)
     return compatible
 
 

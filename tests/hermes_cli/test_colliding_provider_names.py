@@ -552,3 +552,53 @@ def test_freezing_a_pick_drops_an_entry_the_profile_turned_off(block):
     frozen = {"providers": {"custom:relay": {"api": A_URL}}}
     _freeze_selected_provider(_write([("custom:relay", block), _rows("relay")[1]]), frozen, "relay")
     assert list(frozen["providers"]) == ["relay"]
+
+
+@ORDERS
+@pytest.mark.parametrize("keys", [("relay", "custom:relay"), ("one", "two")])
+def test_two_accounts_on_one_endpoint_with_one_label_keep_their_own_keys(keys, prefixed_first):
+    from hermes_cli.config import get_compatible_custom_providers, get_custom_provider_extra_headers
+    from hermes_cli.providers import resolve_custom_provider
+
+    def row(key):
+        return key, {"name": "Shared", "api": A_URL, "api_key": f"tok-test-{key}", "default_model": "m",
+                     "extra_headers": {"x-account": key}}
+
+    config = _write([row(key) for key in (keys[::-1] if prefixed_first else keys)])
+    entries = get_compatible_custom_providers(config)
+    assert {e["provider_key"] for e in entries} == set(keys)
+    for key in keys:
+        assert _resolved(key) == (A_URL, f"tok-test-{key}")
+        assert get_custom_provider_extra_headers(A_URL, entries, provider_name=key) == {"x-account": key}
+    label = resolve_custom_provider("Shared", entries).id
+    assert _resolved(label) == (A_URL, f"tok-test-{(keys[::-1] if prefixed_first else keys)[0]}")
+
+
+@ORDERS
+@pytest.mark.parametrize("extra", [{}, {"api_key": "tok-test-same"}])
+@pytest.mark.parametrize("keys", [("one", "two"), ("shared", "shared-1")])
+def test_entries_of_one_account_under_one_label_share_its_pool(keys, extra, prefixed_first):
+    """The v12 migration writes ``shared`` and ``shared-1`` for a legacy endpoint listed once per model."""
+    rows = [(key, {"name": "Shared", "api": A_URL, "default_model": key, **extra}) for key in keys]
+    _write(rows[::-1] if prefixed_first else rows)
+    _store({"custom:shared": [_row("manual", "tok-test-shared") | {"base_url": A_URL}]})
+    assert [_resolved(key) for key in keys] == [(A_URL, "tok-test-shared")] * 2
+
+
+@ORDERS
+@pytest.mark.parametrize("own", [{}, {"api_key": KEYS[B_URL]}])
+@pytest.mark.parametrize("key", ["shared", "one"])
+def test_a_label_pool_never_lends_a_configured_key_to_another_address(key, own, prefixed_first):
+    rows = [(key, {"name": "Shared", "api": A_URL, "api_key": KEYS[A_URL]}), ("two", {"name": "Shared", "api": B_URL, **own})]
+    _write(rows[::-1] if prefixed_first else rows)
+    assert _resolved(key) == (A_URL, KEYS[A_URL])
+    assert _resolved("two") == (B_URL, own.get("api_key", "no-key-required"))
+
+
+def test_a_session_snapshot_still_names_the_shared_pool_of_its_entry():
+    from agent.credential_pool import _pool_keys_for_custom_entry
+
+    _write([(key, {"name": "Shared", "api": A_URL, "default_model": key, "api_key": "tok-test-same"})
+            for key in ("shared", "shared-1")])
+    snapshot = {"name": "Shared", "provider_key": "shared-1", "base_url": A_URL, "declares_credential": True}
+    assert "custom:shared" in _pool_keys_for_custom_entry("shared", snapshot)

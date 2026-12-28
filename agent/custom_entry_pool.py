@@ -30,6 +30,10 @@ def entry_declares_credential(entry: Any) -> bool:
     return isinstance(entry, dict) and any(str(entry.get(k) or "").strip() for k in _DECLARED_CREDENTIAL_KEYS)
 
 
+def declared_credential(entry: dict[str, Any]) -> list[str]:
+    return [str(entry.get(k) or "").strip() for k in _DECLARED_CREDENTIAL_KEYS]
+
+
 def row_owned_by_entry(row: Any, entry: Any) -> bool:
     """Ownership by provenance: ``hermes auth add`` (manual) rows, and rows seeded from the entry's
     own ``key_env``. Rows the built-in seeded from its registry env vars or auth files are foreign."""
@@ -56,12 +60,16 @@ def entry_scoped_pool(pool: Any, pool_key: str, entry: Optional[dict[str, Any]],
     (persisting it merges into the stored pool under its lock), None when nothing is left.
     """
     from agent.credential_pool import CUSTOM_POOL_PREFIX, CredentialPool
+    from agent.credential_pool.providers import _custom_pool_owner
     if pool is None or not isinstance(entry, dict):
         return pool
     target = str(base_url or entry.get("base_url") or "").strip()
     bind_unrecorded_rows(pool, str(entry.get("base_url") or "").strip())
     whole = str(pool_key or "").startswith(CUSTOM_POOL_PREFIX) or not entry_declares_credential(entry)
     own = _own_seeded_sources(entry)
+    owner = _custom_pool_owner(str(pool.provider or ""))
+    if owner is not None and owner.get("provider_key") != entry.get("provider_key"):
+        own.discard(f"config:{str(entry.get('name') or '').strip()}")  # seeded from the owner's config, for its address
     rows = pool.entries()
     kept = [row for row in rows if (whole or row_owned_by_entry(row, entry))
             and _row_serves(row, own, target, pool.provider)]

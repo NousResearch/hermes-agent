@@ -77,12 +77,23 @@ def _pool_keys_for_custom_entry(
 ) -> list[str]:
     """Durable ``providers.<key>`` slug first, then legacy ``custom:<name>``, unless another entry's
     config key names that pool more closely (:func:`_custom_pool_owner`): it holds that entry's keys."""
+    from agent.custom_entry_pool import declared_credential, entry_declares_credential
     from hermes_cli.providers import custom_provider_match_rank
 
     def held(key: str) -> bool:
         owner = _custom_pool_owner(key, config)
-        return owner is None or custom_provider_match_rank(key, owner.get("provider_key"), owner["name"]) >= (
-            custom_provider_match_rank(key, entry.get("provider_key"), norm_name))
+        if owner is None or owner.get("provider_key") == entry.get("provider_key"):
+            return True
+        ranks = [custom_provider_match_rank(key, e.get("provider_key"), name)
+                 for e, name in ((owner, owner["name"]), (entry, norm_name))]  # a caller's entry may hold only its key
+        # Entries with one display name and address (the v12 migration writes one per model: ``x``, ``x-1``) share
+        # that name's pool, unless this one declares another credential: the pool is seeded with the owner's.
+        if ranks[0] and norm_name == _normalize_custom_pool_name(owner["name"]) and (
+                _norm_url(owner.get("base_url")) == _norm_url(entry.get("base_url"))):
+            # A session snapshot's owner carries no secret to compare, only that it declares one.
+            return "declares_credential" in entry or not entry_declares_credential(entry) or (
+                declared_credential(entry) == declared_credential(owner))
+        return ranks[0] >= ranks[1]
     keys = _claimed_pool_keys(norm_name, entry)
     # ``custom:<key>`` runs on a keyed entry whatever its display name; contested by another entry's name, that
     # pool is its own too. Uncontested it stays unclaimed: a tool may read ``custom:<x>`` as vendor x's own key.

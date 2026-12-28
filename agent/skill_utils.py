@@ -158,7 +158,7 @@ def may_declare_name(content: str, name: str) -> bool:
 
 
 def _stringify_temporal(obj: Any) -> Any:
-    """Coerce YAML-parsed date/time values to ISO strings, recursively.
+    """Coerce YAML-parsed date/time values and mapping keys to ISO strings, recursively.
 
     PyYAML's SafeLoader turns unquoted ``date:``/``updated:`` frontmatter values
     into ``datetime.date``/``datetime.datetime`` objects, which are not JSON
@@ -167,7 +167,7 @@ def _stringify_temporal(obj: Any) -> Any:
     frontmatter stays JSON-safe. (``datetime`` subclasses ``date``.)
     """
     if isinstance(obj, dict):
-        return {k: _stringify_temporal(v) for k, v in obj.items()}
+        return {_stringify_temporal(k): _stringify_temporal(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
         return [_stringify_temporal(v) for v in obj]
     if isinstance(obj, (datetime.date, datetime.time)):

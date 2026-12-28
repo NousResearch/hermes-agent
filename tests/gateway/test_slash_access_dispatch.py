@@ -876,6 +876,20 @@ def test_bot_in_a_chat_of_unknown_type_runs_only_what_both_scopes_permit(lists):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("chat_type", ["dm", ""])
+@pytest.mark.parametrize(("dm_list", "bot_runs"), [({}, True), ({"user_allowed_commands": None}, True),
+                                                   ({"user_allowed_commands": []}, False)])
+async def test_an_empty_dm_command_list_permits_a_bot_nothing(dm_list, bot_runs, chat_type):
+    """Only an unset DM list falls back to the group one for a bot; a person keeps that fallback."""
+    lists = {"group_user_allowed_commands": ["restart"], **dm_list}
+    reply = await _restart(_make_runner(platform_extra=lists), _bot_source(chat_type=chat_type))
+    assert (reply == "restart-handled") is bot_runs
+    gated = {**lists, "allow_admin_from": ["111"], "group_allow_admin_from": ["111"]}
+    person = _make_source(user_id="222", chat_type=chat_type)
+    assert await _restart(_make_runner(platform_extra=gated), person) == "restart-handled"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("platform", "user_id", "runs"), [
     pytest.param(Platform.TELEGRAM, "1087968824", True, id="anonymous-group-admin"),
     pytest.param(Platform.TELEGRAM, "136817688", True, id="person-posting-as-a-channel"),

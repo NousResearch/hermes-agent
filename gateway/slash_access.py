@@ -156,19 +156,21 @@ def _coerce_command_list(raw: Any) -> frozenset[str]:
     return _coerce_list(raw, _key)
 
 
-def policy_from_extra(extra: dict, scope: str) -> SlashAccessPolicy:
+def policy_from_extra(extra: dict, scope: str, *, is_bot: bool = False) -> SlashAccessPolicy:
     """Build a policy from a platform's ``extra`` dict for one scope.
 
     DM scope falls back to ``group_user_allowed_commands`` ONLY for the command list, and only
     when DM didn't set its own. Admin lists are NOT cross-scope: a DM admin is not a group admin.
+    A bot (*is_bot*) is gated even without an admin list, and for it an empty DM list is set: it
+    permits nothing. People keep the group list there, as they always have.
     """
     admin_key, cmd_key = _SCOPE_KEYS.get(scope, _SCOPE_KEYS["dm"])
     admin_ids = _coerce_id_list(extra.get(admin_key))
     cmds = _coerce_command_list(extra.get(cmd_key))
-    if scope == "dm" and not cmds:
+    if scope == "dm" and not cmds and not (is_bot and extra.get(cmd_key) is not None):
         cmds = _coerce_command_list(extra.get("group_user_allowed_commands"))
     # A list that names nobody still restricts the scope: "no admins" must not read as "no restriction".
-    enabled = bool(admin_ids) or isinstance(extra.get(admin_key), list)
+    enabled = is_bot or bool(admin_ids) or isinstance(extra.get(admin_key), list)
     return SlashAccessPolicy(enabled=enabled, admin_user_ids=admin_ids, user_allowed_commands=cmds)
 
 
@@ -233,21 +235,16 @@ def policy_for_chat_type(extra: Any, chat_type: Any, *, is_bot: bool = False) ->
     For a bot (*is_bot*) both scopes are gated even without an admin list."""
     if not isinstance(extra, dict):
         extra = {}
-
-    def scope_policy(scope: str) -> SlashAccessPolicy:
-        policy = policy_from_extra(extra, scope)
-        return replace(policy, enabled=True) if is_bot else policy
-
     normalized = str(chat_type).strip().lower() if chat_type is not None else ""
     if normalized:
         scope = "dm" if normalized in _DM_CHAT_TYPES else "group"
-        return scope_policy(scope)
+        return policy_from_extra(extra, scope, is_bot=is_bot)
     # Blank/None chat_type is ambiguous (relay frames may send "" / null; restored rows keep a
     # stored empty value verbatim). _DM_CHAT_TYPES lists "" but a truthiness guard made it
     # unreachable: resolve to whichever scope is gated so an ambiguous source never lands in an
     # ungated allow-everything scope; keep the historical group scope on a tie.
-    dm_policy = scope_policy("dm")
-    group_policy = scope_policy("group")
+    dm_policy = policy_from_extra(extra, "dm", is_bot=is_bot)
+    group_policy = policy_from_extra(extra, "group", is_bot=is_bot)
     if dm_policy.enabled and group_policy.enabled:
         # Both scopes gated: the source could be either scope, so grant only what BOTH grant.
         # Picking one policy wholesale would let a scope-specific admin (or command list) act

@@ -1,6 +1,9 @@
 """Tests for ${ENV_VAR} substitution in config.yaml values."""
 
+import pytest
+
 from hermes_cli.config import _expand_env_vars, load_config
+from hermes_cli.config_effective import load_user_config_effective
 
 
 class TestLoadConfigExpansion:
@@ -133,3 +136,29 @@ class TestExpansionUnderProfileScope:
             ss.set_multiplex_active(was_active)
         # Unscoped (default profile / single-profile CLI): legacy environ read.
         assert _expand_env_vars("${MATRIX_ACCESS_TOKEN}") == "default-token"
+
+
+@pytest.mark.parametrize("load", [load_config, load_user_config_effective])
+@pytest.mark.parametrize(("section", "key", "value", "text", "expected"), [
+    ("checkpoints", "enabled", "${X}", "false", False),
+    ("checkpoints", "max_snapshots", "${env:X}", "7", 7),
+    ("compression", "threshold", "${X}", "0.35", 0.35),
+    ("approvals", "deny", "${X}", '["*curl*"]', ["*curl*"]),
+    # Text the setting's type cannot hold stays text, and never exits or raises.
+    ("approvals", "deny", "${X}", "[broken", "[broken"),
+    ("approvals", "deny", "${X}", "5", "5"),
+    # A string setting, a path with no default, mixed text and an unset name are left alone.
+    ("approvals", "mode", "${X}", "off", "off"),
+    ("checkpoints", "no_such_setting", "${X}", "false", "false"),
+    ("checkpoints", "max_snapshots", "1${X}", "7", "17"),
+    ("checkpoints", "enabled", "${X_UNSET}", "false", "${X_UNSET}"),
+])
+def test_whole_value_ref_takes_the_settings_type(tmp_path, monkeypatch, load, section, key, value, text, expected):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("X", text)
+    monkeypatch.delenv("X_UNSET", raising=False)
+    (tmp_path / "config.yaml").write_text(f'{section}:\n  {key}: "{value}"\n', encoding="utf-8")
+
+    loaded = load()[section][key]
+
+    assert (type(loaded), loaded) == (type(expected), expected)

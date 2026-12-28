@@ -8,6 +8,7 @@ gateway, and other sessions leave it unset and therefore bypass this guard.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import logging
 import os
@@ -213,13 +214,38 @@ def _is_sensitive_auto_approve_path(path: str) -> bool:
         return True
 
 
-def _keep_links(path: Path) -> list[Path]:
-    """*path* with its leading folders resolved, once per depth, and last the whole path.
+def _names_on_the_way(path: Path) -> set[Path]:
+    """Every path that names the file *path* opens, collected by following one link at a time.
 
-    A link further down keeps its own name: ``~/.config/fish`` linked into a dotfiles checkout still
-    reads as that home folder, also when the home was reached through another link or ``..``."""
-    parts = path.parts
-    return [Path(os.path.realpath(Path(*parts[:depth])), *parts[depth:]) for depth in range(1, len(parts) + 1)]
+    ``~/.config/fish`` linked into a dotfiles checkout still reads as that home folder, also when the way there
+    leads through another link. As on the system, ``..`` leaves the folder reached so far, with all its names."""
+    way: list[tuple[Path, set[Path]]] = []  # each folder the walk is in: its real path and all its names, that path included
+    links = count(1)
+
+    def walk(step: Path) -> None:
+        if step.anchor or not way:  # realpath: "/" for "//", and this process's folder for a path without a root
+            root = Path(os.path.realpath(step.anchor))
+            way[:] = [(root, {root})]
+        for part in step.relative_to(step.anchor).parts:
+            if part == "..":
+                del way[max(1, len(way) - 1):]
+                continue
+            real, names = way[-1][0] / part, {name / part for name in way[-1][1]}
+            try:
+                target = os.readlink(real)
+            except OSError:  # not a link, or not on this computer
+                way.append((real, names))
+                continue
+            # The system gives up after 40 links too. Links back to their own folder can double the names each time.
+            if next(links) > 40 or len(names) > 1000:
+                raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
+            if os.name == "nt":
+                target = target.replace("\\\\?\\UNC\\", "\\\\", 1).removeprefix("\\\\?\\")
+            walk(Path(target))
+            way[-1][1].update(names)
+
+    walk(path)
+    return way[-1][1]
 
 
 def _literal_paths(proposal: EditProposal) -> tuple[str, ...]:
@@ -251,7 +277,10 @@ def should_auto_approve_edit(proposal: EditProposal, policy: str, cwd: str | Non
     literal += [Path(home + p[1:]) for p in _literal_paths(proposal) if p.startswith("~/") for home in _homes()]
     # Resolved only for a relative one: on a remote backend finding the base can open its connection.
     base = Path() if all(p.is_absolute() for p in literal) else Path(_required_path({"path": "."}, _EDIT_TASK_ID.get()))
-    if any(_path_is_sensitive(spelling) for p in literal for spelling in (p, *_keep_links(base / p))):
+    try:
+        if any(_path_is_sensitive(name) for p in literal for name in (p, *_names_on_the_way(base / p))):
+            return False
+    except OSError:  # links that never end, or too many names to check
         return False
     resolved = [Path(p).expanduser().resolve(strict=False) for p in paths]
     if policy == AUTO_APPROVE_SESSION:

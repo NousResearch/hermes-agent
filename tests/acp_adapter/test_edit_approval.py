@@ -292,6 +292,44 @@ def test_linked_home_startup_file_asks_however_it_is_spelled(home, tmp_path, mon
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize("policy", ["session", "workspace_session"])
+@pytest.mark.parametrize(("path", "asks"), [
+    ("home/proj/cfg", True), ("home/proj/relcfg", True), ("home/proj/fishlink/config.fish", True),
+    ("home/proj/fishlink/sub/../config.fish", True), ("alias/.config/fish/sub/../config.fish", True),
+    ("home/proj/loop", True), ("/{tmp}/home/.gitconfig", True), ("/..{tmp}/alias/.gitconfig", True), ("home/proj/slashes", True),
+    ("home/proj/dotlocal/share/systemd/x.service", True),  # two links in a row below the home entry
+    # ``..`` after a link leaves the folder the link leads to: still inside fish here,
+    ("alias/.config/fish/l/../../config.fish", True), ("home/proj/fishlink/l/../../config.fish", True),
+    # and in the checkout or outside the home here.
+    ("home/proj/fishlink/../other", False), ("home/proj/fishlink/../git/x", False),
+    ("home/shared/../.gitignore", False), ("home/proj/shared/../.gitignore", False),
+    ("home/proj/gitconfig", False), ("home/proj/fish/config.fish", False),
+    # As many links as the system follows; two that lead back to their folder double its names each time.
+    ("home/proj/" + "here/" * 40 + "x", False), ("home/proj/" + "here/again/" * 20 + "x", True),
+])
+def test_every_name_on_a_chain_of_links_counts(home, tmp_path, path, asks, policy):
+    """Project links that lead through a home entry which is itself a link back into the checkout."""
+    checkout = home / "proj"
+    for folder in (checkout / "fish" / "sub", checkout / "fish" / "deep" / "d", checkout / "local", tmp_path / "data" / "shared"):
+        folder.mkdir(parents=True)
+    (checkout / "gitconfig").write_text("")
+    (home / ".config").mkdir()
+    for link, target in {
+        home / ".gitconfig": checkout / "gitconfig", home / ".config" / "fish": checkout / "fish",
+        checkout / "cfg": home / ".gitconfig", checkout / "relcfg": "../.gitconfig",
+        checkout / "fishlink": home / ".config" / "fish", checkout / "loop": checkout / "loop", tmp_path / "alias": home,
+        checkout / "slashes": f"/{home}/.gitconfig", checkout / "fish" / "l": "deep/d",
+        home / ".local": checkout / "local", checkout / "dotlocal": home / ".local", checkout / "local" / "share": checkout / "fish",
+        home / "shared": tmp_path / "data" / "shared", checkout / "shared": home / "shared",
+        checkout / "here": ".", checkout / "again": ".",
+    }.items():
+        link.symlink_to(target)
+    path = path.format(tmp=tmp_path) if "{" in path else f"{tmp_path}/{path}"
+    proposal = EditProposal("write_file", str(checkout / "gitconfig"), None, "x", {"path": path, "content": "x"})
+    assert should_auto_approve_edit(proposal, policy, str(home)) is not asks
+
+
+@pytest.mark.platforms("posix")
 def test_home_startup_file_asks_when_the_home_itself_is_a_link(home, tmp_path, monkeypatch):
     (tmp_path / "linked").symlink_to(home)
     monkeypatch.setenv("HOME", str(tmp_path / "linked"))

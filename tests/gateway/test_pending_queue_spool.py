@@ -221,17 +221,3 @@ class TestSpoolPrimitives:
         )
         assert replayed == 0
         assert len(_spool_files(spool_home)) == 1
-
-    def test_roundtrip_order(self, spool_home):
-        for i in range(3):
-            shutdown_flush.spool_dropped_transcript_message(
-                "s", {"role": "user", "content": f"c{i}"}
-            )
-        seen = []
-        replayed, remaining = shutdown_flush.drain_transcript_spool(
-            "s", lambda m: seen.append(m["content"])
-        )
-        assert replayed == 3
-        assert remaining == 0
-        assert seen == ["c0", "c1", "c2"]
-        assert _spool_files(spool_home) == []

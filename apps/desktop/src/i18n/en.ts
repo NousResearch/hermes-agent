@@ -37,13 +37,16 @@ import { enPluginUpdate } from './en_plugin_update'
 import { enPluginUpdateAll } from './en_plugin_update_all'
 import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
+import { enPromptCache } from './en_prompt_cache'
 import { enReportExport } from './en_report_export'
+import { enReviewContext } from './en_review_context'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
 import { enThemePicker } from './en_theme_picker'
 import { enUninstallSection } from './en_uninstall_section'
 import { enUpdateChannel } from './en_update_channel'
 import { enUpdateWait } from './en_update_wait'
+import { enVersionHistory } from './en_version_history'
 import { simplifiedAgentsCopy } from './simplified-agents'
 import type { Translations } from './types'
 
@@ -130,7 +133,7 @@ export const en: Translations = {
       reason: {
         finishSignIn: 'Finish the sign-in in your browser.',
         reconnect: 'Reconnect to keep this app working.',
-        serverError: 'The server refused the connection.',
+        serverError: 'Hermes could not connect to this server.',
         serverNeedsAuth: 'Sign in to let this server answer.'
       }
     },
@@ -380,8 +383,8 @@ export const en: Translations = {
   },
 
   fileMenu: {
-    revealFinder: 'Reveal in Finder',
-    revealExplorer: 'Reveal in File Explorer',
+    revealFinder: 'Show in Finder',
+    revealExplorer: 'Show in Explorer',
     revealFileManager: 'Open containing folder',
     revealInSidebar: 'Reveal in filetree',
     copyPath: 'Copy path',
@@ -453,6 +456,7 @@ export const en: Translations = {
       methodNotAllowed:
         "Hermes' background service is out of step with the app, probably after an update. Restart it to fix this.",
       microphonePermission: 'Microphone permission was denied.',
+      tooLarge: 'The error message was too large to show.',
       errorPage: (status: null | number) =>
         status === null
           ? 'The server returned an error. Try again.'
@@ -543,6 +547,10 @@ export const en: Translations = {
       accessReadWriteBody: folder => `Read and write: ${folder}`,
       networkTitle: 'Website access needed',
       networkTitleNamed: session => `Website access needed — ${session}`,
+      scheduleTitle: 'Hermes wants to schedule a job',
+      scheduleTitleNamed: session => `Hermes wants to schedule a job — ${session}`,
+      scheduleEditTitle: 'Hermes wants to change a job',
+      scheduleEditTitleNamed: session => `Hermes wants to change a job — ${session}`,
       allowAction: 'Allow',
       denyAction: 'Deny',
       inputTitle: 'Input needed',
@@ -1565,6 +1573,7 @@ export const en: Translations = {
       connectedTo: (baseUrl, version) => `Connected to ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: 'Remote gateway reachable',
       signedOutTitle: 'Signed out',
+      signOutUnconfirmed: 'Signed out locally. Remote sign-out was not confirmed.',
       signedOutMessage: 'Cleared the remote gateway session.',
       failedLoad: 'Gateway settings failed to load',
       signInFailed: 'Sign-in failed',
@@ -1667,6 +1676,9 @@ export const en: Translations = {
       authenticatedTitle: 'Authenticated',
       authenticatedMessage: (server, count) => `${server}: ${count} ${count === 1 ? 'tool' : 'tools'}`,
       authenticate: 'Authenticate',
+      signInKept: server => `Your previous sign-in to ${server} is still in use.`,
+      keepSignIn: 'Keep',
+      signedOut: server => `Signed out of ${server}.`,
       noOutput: 'No output yet.',
       deepLinkTitle: 'Add MCP server?',
       deepLinkDescription:
@@ -1988,6 +2000,7 @@ export const en: Translations = {
     },
     providers: {
       connectAccount: 'Connect an account',
+      signInCheckFailed: "Couldn't check this sign-in",
       haveApiKey: 'Have an API key instead?',
       intro:
         'Sign in with a subscription — no API key to copy. Hermes runs the browser sign-in for you, right here in the app.',
@@ -2162,26 +2175,45 @@ export const en: Translations = {
           'Not available yet: the default browser on the machine running Hermes has never been opened, so it has no profile to copy. Open it once to create one, then come back.',
         label: 'Use My Real Browser Profile',
         description:
-          "Copies your default browser's logins and cookies into a managed snapshot the agent browses with, and signs the in-app Browser tab in with them too. Your live profile is never opened directly. Applies to new sessions.",
+          "Copies your browser's logins and cookies into a managed snapshot the agent browses with, and signs the in-app Browser tab in with them too. Your live profile is never opened directly. Applies to new sessions.",
         enabledTitle: 'Real-profile browsing on',
-        enabledMessage: 'New sessions will browse with a snapshot of your default browser profile.',
+        enabledMessage: 'New sessions will browse with a snapshot of your browser profile.',
         disabledTitle: 'Real-profile browsing off',
         disabledMessage:
           'The profile snapshot will be deleted and the in-app browser signed out of it; new sessions use a clean browser.',
         failedSave: 'Could not save the real-profile setting',
         reimportSignins: 'Re-import sign-ins',
+        importingSignins: 'Importing sign-ins…',
         signinsImportedTitle: 'In-app browser sign-ins',
         signinsImported: count =>
           `Signed the in-app browser in with ${count} cookie${count === 1 ? '' : 's'} from your browser profile.`,
         signinsRemote:
           'This backend runs on another machine, so its browser profile is not imported into the in-app browser.',
         signinsFailed: 'Could not import sign-ins into the in-app browser',
+        picker: {
+          browserLabel: 'Browser',
+          browserDescription: 'Which installed browser the agent borrows logins from.',
+          profileLabel: 'Browser profile',
+          profileDescription: 'Which profile in that browser. Its cookies decide who the agent is signed in as.',
+          systemDefault: 'System default',
+          systemDefaultNamed: (browser: string) => `System default (${browser})`,
+          lastUsed: 'Last used',
+          lastUsedNamed: (profile: string) => `Last used (${profile})`,
+          notInstalled: 'Not installed',
+          noProfile: 'Never launched',
+          noAccess: 'No access',
+          noAccessHelp: (browser: string) =>
+            `Hermes can't read ${browser}'s files. Fix their permissions, or pick another browser.`,
+          failedLoad: 'Could not list the installed browsers',
+          browsingAs: (target: string) => `Browsing as ${target}`
+        },
         prompt: {
           title: 'Stay signed in to your sites',
-          body: 'Let Hermes browse with a snapshot of your default browser profile, so sites open already signed in, both for the agent and in the in-app Browser tab.',
+          body: 'Let Hermes browse with a snapshot of your browser profile, so sites open already signed in, both for the agent and in the in-app Browser tab.',
           bulletSnapshot: 'Cookies and logins are copied into a managed snapshot.',
           bulletLiveProfile: 'Your live browser profile is never opened directly.',
           bulletLocal: 'Nothing leaves this computer.',
+          bulletTarget: (target: string) => `Uses ${target}. Change it in Settings any time.`,
           dontShowAgain: "Don't show again",
           notNow: 'Not now',
           enable: 'Use my profile'
@@ -3580,6 +3612,7 @@ export const en: Translations = {
     switchProfileFailed: profile => `Couldn’t switch to ${profile}`,
     willSendTo: profile => `Will send to ${profile}`,
     placeholderStarting: 'Starting Hermes...',
+    placeholderPreparingPlugins: 'Preparing plugins after an update (a few minutes)…',
     placeholderReconnecting: 'Reconnecting to Hermes…',
     placeholderFollowUp: 'Send follow-up',
     useSuggestion: 'Use suggestion',
@@ -3772,6 +3805,8 @@ export const en: Translations = {
     attach: 'Attach',
     queued: count => `${count} Queued`,
     queuedPaused: count => `${count} Queued — paused`,
+    queuedAutomatic: count => `${count} automatic`,
+    queueAutomaticNote: 'Automatic, not from you',
     attachmentOnly: 'Attachment-only turn',
     emptyTurn: 'Empty turn',
     hiddenQueued: 'Setup note',
@@ -3799,6 +3834,16 @@ export const en: Translations = {
     workerReadFailed: 'Could not read saved progress.',
     restoreImageDraft: 'Restore image draft',
     queueCancelFailed: "Couldn't remove the queued turn",
+    steerAnsweredTitle: 'Correction reached the agent',
+    steerAnsweredBody: 'The connection dropped, but Hermes shows the agent received your correction and replied after it before the turn ended. It was not sent again — check the reply to see whether it took effect.',
+    steerUnansweredTitle: 'Correction sent, no reply',
+    steerUnansweredBody: 'Your correction was sent, but the turn ended before the agent replied to it. It was not sent again — check whether it took effect before repeating it.',
+    steerUnknownTitle: 'Couldn\'t confirm the correction',
+    steerUnknownBody: 'The connection dropped before Hermes confirmed your correction, and its delivery can\'t be verified. It was not sent again — check the chat before repeating it.',
+    steerRanSeparatelyTitle: 'Sent as its own message',
+    steerRanSeparatelyBody: 'The connection dropped before Hermes steered your correction into the running turn, so the queue ran it as its own turn instead. It was delivered and is not sent again — its reply is in the chat.',
+    steerRanSeparatelyFailedTitle: 'Sent as its own message, which failed',
+    steerRanSeparatelyFailedBody: 'The connection dropped before Hermes steered your correction into the running turn, so the queue ran it as its own turn instead, and that turn ended with an error. It was delivered and is not sent again — see the error in the chat.',
     queueLostDiscard: 'Discard',
     queueLostDiscardTip:
       'The gateway restarted mid-turn and cannot finish this one. Discard it so the queued turns behind it run.',
@@ -3806,9 +3851,13 @@ export const en: Translations = {
     queueResumeTip: 'Paused by Stop — resume sending the queued turns',
     queueStuckTitle: 'Queued message not sent',
     queueStuckBody: 'A queued turn kept failing to send. It is still in the queue — try sending it again.',
+    queueUnsavedTitle: 'Queued message not saved',
+    queueUnsavedBody:
+      "Hermes couldn't save your queued message on this device. It will still be sent, but keep Hermes open until then or the message will be lost.",
     queueDroppedTitle: 'Queued prompt dropped',
     queueDroppedBody:
       'This background queue entry was dropped because its session could not be resumed after repeated attempts. Nothing else in the queue was affected.',
+    imageAttachmentLimit: limit => `A message can include up to ${limit} images. Remove extras and send again.`,
     terminalSelectionMissingTitle: 'Terminal selection unavailable',
     terminalSelectionMissingBody:
       'Re-select the terminal lines (Ctrl/Cmd+L) before sending — this chip has no original text.',
@@ -4040,6 +4089,7 @@ export const en: Translations = {
       pinnedTo: title => `Pinned to ${title}`,
       pinnedToOtherChat: 'Pinned to another chat',
       readOnlyScope: 'Read-only view — stage, revert, and commit apply to Uncommitted',
+      ...enReviewContext,
       commit: 'Commit',
       commitAndPush: 'Commit & Push',
       commitPlaceholder: shortcut => `Message (${shortcut} to commit)`,
@@ -4246,6 +4296,11 @@ export const en: Translations = {
     viewDocs: 'View install docs',
     installTo: 'Will install to',
     retryAfterRun: 'I’ve run it -- retry',
+    chooseCloudAgents: 'Select one or more agents. The first one you select opens now.',
+    runLocally: 'Run Hermes on this computer',
+    fullDesktopDownload: 'Download the full desktop app.',
+    remoteAccessOff: 'Remote agents start with access to this computer turned off.',
+    changeCloudAccount: 'Use another account or team',
     setupChoiceTitle: 'Set up Hermes Desktop',
     setupChoiceDesc:
       'Connect this app to a Hermes gateway you already run, or install Hermes locally on this computer.',
@@ -4543,12 +4598,7 @@ export const en: Translations = {
       closeCommandCenter: 'Close Command Center',
       openCommandCenter: 'Open Command Center',
       showTerminal: 'Show terminal',
-      promptCacheLive: 'Cache live',
-      promptCacheCold: 'Cache cold',
-      promptCacheLiveTitle: until =>
-        `Prompt cache is live until ${until} — your next message reuses it, so it costs less and starts faster`,
-      promptCacheColdTitle: 'Prompt cache is cold — your next message re-processes the whole prompt at full price',
-      togglePromptCache: 'Prompt cache',
+      promptCache: enPromptCache,
       hideTerminal: 'Hide terminal',
       gateway: 'Gateway',
       backend: 'Backend',
@@ -4748,6 +4798,7 @@ export const en: Translations = {
     largeBody: (label, size) => `${label} is ${size}. Large files may take a moment to load.`,
     previewAnyway: 'Preview anyway',
     truncated: 'Preview truncated at the size limit.',
+    notUtf8: "This file isn't UTF-8, so some characters can't be shown and it is read-only here.",
     noInlineTitle: 'No inline preview',
     noInlineBody: mimeType => `${mimeType || 'This file type'} can still be attached as context.`,
     edit: 'Edit',
@@ -4781,7 +4832,8 @@ export const en: Translations = {
       sentMessage: count => `${count} log entr${count === 1 ? 'y' : 'ies'} added to composer`
     },
     web: enPreviewWeb,
-    reportExport: enReportExport
+    reportExport: enReportExport,
+    versionHistory: enVersionHistory
   },
 
   interfaceMode: {
@@ -4907,6 +4959,26 @@ export const en: Translations = {
       thoughtFor: duration => `Thought for ${duration}`,
       worked: 'Worked',
       workedFor: duration => `Worked for ${duration}`,
+      work: {
+        authorized: name => `Authorized ${name}`,
+        checkedConnections: 'Checked connections',
+        checking: 'Checking',
+        complete: 'Complete',
+        connected: name => (name ? `Connected ${name}` : 'Connected'),
+        couldNotConnect: name => (name ? `Could not connect ${name}` : 'Could not connect'),
+        disabled: name => `Disabled ${name}`,
+        dispatched: 'Dispatched',
+        enabled: name => `Enabled ${name}`,
+        failed: 'Failed',
+        installed: name => `Installed ${name}`,
+        openTask: goal => `Open ${goal} in new window`,
+        reconnected: name => `Reconnected ${name}`,
+        removed: name => `Removed ${name}`,
+        renamed: name => `Renamed ${name}`,
+        skipped: name => (name ? `Skipped ${name}` : 'Skipped'),
+        tasksComplete: count => `${count} ${count === 1 ? 'task' : 'tasks'} complete`,
+        tasksFinished: (done, total) => `${done} of ${total} tasks complete`
+      },
       turnDuration: duration => `This turn took ${duration}`,
       reviewGroup: count => `${count} self-improvement reviews`,
       today: time => `Today, ${time}`,
@@ -5081,11 +5153,19 @@ export const en: Translations = {
       failedOne: '1 step failed',
       failedMany: count => `${count} steps failed`,
       statusRunning: 'Running',
+      delegateDone: (done, total) => `${done} of ${total} done`,
+      delegateRunning: count => `${count} running`,
+      delegateWaiting: count => `${count} waiting`,
+      delegateCancelled: count => `${count} cancelled`,
       statusError: 'Error',
       statusRecovered: 'Recovered',
       statusDone: 'Done',
       resultUnavailable: 'Result unavailable',
       resultInterrupted: 'Interrupted',
+      connectorOutcome: {
+        unknown: 'Outcome unknown',
+        unknownDetail: 'No answer came back, so this may already have happened in the app. If it changes something there, check before trying again.'
+      },
       memoryWriteNoted: 'Memory write noted',
       previewSummary: size => `Showing preview (${size} total)`,
       previewSummaryUnknown: 'Showing preview',
@@ -5117,6 +5197,28 @@ export const en: Translations = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `Running ${prefix.toLowerCase()} ${action.toLowerCase()}`,
         runningTool: action => `Running ${action.toLowerCase()}`
+      },
+      cronRow: {
+        savedNotScheduled: 'Saved but not scheduled',
+        running: 'Scheduling a job',
+        leftOut: name => `Left out "${name}"`,
+        leftOutUnnamed: 'Left out a job',
+        proposed: name => `Proposed "${name}"`,
+        proposedUnnamed: 'Proposed a job',
+        done: {
+          create: name => `Scheduled "${name}"`,
+          update: name => `Updated "${name}"`,
+          remove: name => `Removed "${name}"`,
+          pause: name => `Paused "${name}"`,
+          resume: name => `Resumed "${name}"`
+        },
+        unnamed: {
+          create: 'Scheduled a job',
+          update: 'Updated a job',
+          remove: 'Removed a job',
+          pause: 'Paused a job',
+          resume: 'Resumed a job'
+        }
       },
       titles: {
         browser_click: { done: 'Clicked page element', pending: 'Clicking page element', pendingAction: 'Clicking' },

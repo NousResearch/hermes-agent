@@ -1,22 +1,20 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { ackComposerInsert } from '@/app/chat/composer/focus'
 import { PRIMARY_SESSION_VIEW, type SessionView, SessionViewProvider } from '@/app/chat/session-view'
+import { $diskPluginsScanPending } from '@/contrib/plugins-store'
 import { registry } from '@/contrib/registry'
 import { TRANSCRIPT_DIRECTIVE_AREA, type TranscriptDirectiveContribution } from '@/lib/transcript-directives'
 import { composerHost } from '@/sdk/composer'
 import { $selectedStoredSessionId, setActiveSessionId } from '@/store/session'
 
+import { MarkdownTextContent } from './markdown-text'
 import { paragraphPlainText, TranscriptDirectiveLeaf, useResolvedParagraph } from './transcript-directive'
 
 describe('paragraphPlainText', () => {
-  it('passes through a plain string', () => {
-    expect(paragraphPlainText('::tasks')).toBe('::tasks')
-  })
-
   it('joins an all-string child array (streamed text chunks)', () => {
     expect(paragraphPlainText(['::preview{file=', '"a.html"}'])).toBe('::preview{file="a.html"}')
   })
@@ -42,17 +40,6 @@ describe('TranscriptDirectiveLeaf', () => {
         ...over
       } satisfies TranscriptDirectiveContribution
     })
-
-  it('renders the registered component for a claimed directive', () => {
-    const dispose = contribution()
-
-    try {
-      render(<TranscriptDirectiveLeaf text='::demo{label="hi"}' />)
-      expect(screen.getByTestId('demo-card').textContent).toBe('hi')
-    } finally {
-      dispose()
-    }
-  })
 
   it('renders every claimed directive in one paragraph, in order', () => {
     const dispose = contribution()
@@ -171,6 +158,50 @@ describe('useResolvedParagraph', () => {
       ])
     } finally {
       dispose()
+    }
+  })
+})
+
+describe('a plugin card in a chat painted before the plugins have loaded (#173385)', () => {
+  afterEach(() => {
+    cleanup()
+    $diskPluginsScanPending.set(false)
+  })
+
+  const MESSAGE = 'Here it is:\n\n::late-card{label="one"}\n\n::nobody{x="1"}'
+
+  it('holds the place until its plugin registers, and gives unclaimed markup back as text after the scan', () => {
+    $diskPluginsScanPending.set(true)
+    const { container } = render(<MarkdownTextContent isRunning={false} text={MESSAGE} />)
+
+    expect(container.textContent).toContain('Here it is:')
+    expect(container.textContent).not.toContain('::')
+    expect(container.querySelectorAll('[data-directive-pending]')).toHaveLength(2)
+
+    let dispose = () => {}
+
+    act(() => {
+      dispose = registry.register({
+        id: 'test:late-card',
+        area: TRANSCRIPT_DIRECTIVE_AREA,
+        source: 'plugin:test',
+        data: {
+          name: 'late-card',
+          render: ({ attrs }) => <div data-testid="late-card">{attrs.label}</div>
+        } satisfies TranscriptDirectiveContribution
+      })
+    })
+
+    try {
+      expect(screen.getByTestId('late-card').textContent).toBe('one')
+
+      act(() => $diskPluginsScanPending.set(false))
+
+      expect(container.querySelector('[data-directive-pending]')).toBeNull()
+      expect(container.textContent).toContain('::nobody{x="1"}')
+      expect(screen.getByTestId('late-card').textContent).toBe('one')
+    } finally {
+      act(() => dispose())
     }
   })
 })

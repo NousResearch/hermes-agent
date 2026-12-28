@@ -63,12 +63,13 @@ import { ComposerTopSlot } from './composer-top-slot'
 import {
   acceptsTriggerCompletion,
   composerInputWidthClass,
+  composerSurfaceMode,
   implicitSlashAcceptIndex,
   liveComposerDraft,
   type QueueEditState,
   slashArgStage
 } from './composer-utils'
-import { ComposerConnectionNotice } from './connection-notice'
+import { ComposerConnectionNotice, ComposerStartingNotice } from './connection-notice'
 import { ContextMenu } from './context-menu'
 import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls } from './controls'
@@ -94,11 +95,13 @@ import { useComposerPopout } from './hooks/use-composer-popout'
 import { useComposerQueue } from './hooks/use-composer-queue'
 import { useComposerScreenshot } from './hooks/use-composer-screenshot'
 import { useComposerSubmit } from './hooks/use-composer-submit'
-import { triggerKeyUpHandler, useComposerTrigger } from './hooks/use-composer-trigger'
+import { useComposerSurfaceFocus } from './hooks/use-composer-surface-focus'
+import { triggerKeyUpHandler, triggerMouseUpHandler, useComposerTrigger } from './hooks/use-composer-trigger'
 import { useComposerUndo } from './hooks/use-composer-undo'
 import { useComposerUrlDialog } from './hooks/use-composer-url-dialog'
 import { useComposerVoice } from './hooks/use-composer-voice'
 import { useEmojiCompletions } from './hooks/use-emoji-completions'
+import { useIdleCaret } from './hooks/use-idle-caret'
 import { useComposerMicroActions } from './hooks/use-micro-actions'
 import { useMiddlewareSubmit } from './hooks/use-middleware-submit'
 import { usePromptSuggestion } from './hooks/use-prompt-suggestion'
@@ -146,20 +149,6 @@ import {
 import { VoiceActivity, VoicePlaybackActivity } from './voice-activity'
 
 
-
-/** The Portal/Classic surface split (body, input a11y label, classic-only dictation banner), kept
- *  out of ChatBar's own branch count. `portal` is the simplified composer, not the HUD. */
-function composerSurfaceMode(
-  redesigned: boolean,
-  hudMode: boolean,
-  labels: { classic: string; hermes: string }
-): { label: string; portal: boolean; showClassicVoiceActivity: boolean } {
-  if (redesigned && !hudMode) {
-    return { label: labels.hermes, portal: true, showClassicVoiceActivity: false }
-  }
-
-  return { label: labels.classic, portal: false, showClassicVoiceActivity: true }
-}
 
 /** The composer's layout branch, kept out of ChatBar's own branch count. */
 function composerInputWidthClassFor(redesigned: boolean, stacked: boolean) {
@@ -216,14 +205,14 @@ function ComposerStateInput() {
   )
 }
 
-/** Floating notice strip above the composer surface (send target hint, action badges,
- *  prepared-image recovery, and onboarding skip). */
+/** Notice strip above the composer surface: send target, action badges, image recovery, onboarding skip. */
 function ComposerAboveStrip({
   activeQueueSessionKey,
   busy,
   connection,
   disabled,
   hasComposerPayload,
+  hasDraftText,
   onRestoreImage,
   requestBusyConfig,
   setupGuide,
@@ -234,6 +223,7 @@ function ComposerAboveStrip({
   connection: ChatConnectionStatus | undefined
   disabled: boolean
   hasComposerPayload: boolean
+  hasDraftText: boolean
   onRestoreImage: Parameters<typeof PreparedImageRecovery>[0]['onRestore']
   requestBusyConfig: Parameters<typeof PreparedImageRecovery>[0]['request']
   setupGuide: boolean
@@ -243,12 +233,14 @@ function ComposerAboveStrip({
     <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')} data-slot="composer-above">
       {connection?.banner && (
         <ComposerConnectionNotice
+          historySignIn={connection.historySignIn}
           machine={connection.connectionName}
           message={connection.banner}
           onRetry={connection.retry}
           reconnecting={connection.reconnecting}
         />
       )}
+      <ComposerStartingNotice visible={!connection?.banner && hasDraftText && disabled} />
       <SendTargetHint />
       <ActionBadges sessionId={statusSessionId} />
       <PreparedImageRecovery
@@ -323,7 +315,7 @@ function useEditorBlurComposition({
   closeTrigger,
   editorRevisionRef,
   endComposition,
-  flushEditorToDraft,
+  flushCompositionToDraft,
   inputDisabled,
   setComposing,
   voiceConversationActive
@@ -333,7 +325,7 @@ function useEditorBlurComposition({
   closeTrigger: () => void
   editorRevisionRef: { current: number }
   endComposition: (editor: HTMLElement) => void
-  flushEditorToDraft: (target: HTMLDivElement) => void
+  flushCompositionToDraft: (target: HTMLDivElement) => void
   inputDisabled: boolean
   setComposing: (next: boolean) => void
   voiceConversationActive: boolean
@@ -397,7 +389,7 @@ function useEditorBlurComposition({
       // Chinese "你好", Japanese, Korean) never reaches composer state, so
       // `hasComposerPayload` stays false and the send button stays hidden
       // until an unrelated edit forces a sync (#39614).
-      flushEditorToDraft(event.currentTarget)
+      flushCompositionToDraft(event.currentTarget)
     },
     onCompositionStart: (event: FormEvent<HTMLDivElement>) => {
       setComposing(true)
@@ -669,6 +661,7 @@ export const ChatBar = memo(function ChatBar({
     takeDraftRetry
   } = draft
 
+  useIdleCaret(editorRef)
   useComposerScreenshot({ sessionKey: activeQueueSessionKey, focusKey, onAttachImageBlob })
 
   // Undo/redo. The rich editor bypasses Chromium's editing pipeline for speed,
@@ -715,6 +708,7 @@ export const ChatBar = memo(function ChatBar({
     attachments,
     backendSwitching: backendTransition !== null,
     busy,
+    busyInputMode,
     composingRef,
     editorRevisionRef,
     onCancel,
@@ -742,15 +736,16 @@ export const ChatBar = memo(function ChatBar({
   // stay in the panel until resumed, sent, edited, or deleted.
   // A live voice call's in-flight requests (set once the voice engine below is mounted).
   const cancelVoicePendingRef = useRef<(() => void) | undefined>(undefined)
+  // Likewise an Enter still waiting for the busy policy (use-composer-submit).
+  const dropHeldEnterRef = useRef<(() => void) | undefined>(undefined)
 
   const haltRun = useCallback(() => {
-    if (sessionLoading) {
-      return
-    }
+    if (sessionLoading) { return }
 
     // Every explicit halt says so once, whether it came from the Stop button or an Escape.
     announceComposer(t.composer.stopAnnouncement)
     parkQueuedPrompts(activeQueueSessionKeyRef.current)
+    dropHeldEnterRef.current?.()
     // A steer or note the voice still has in flight is cancelled with the run (its refusal never
     // resubmits it), and its waiting requests are retired.
     cancelVoicePendingRef.current?.()
@@ -808,7 +803,7 @@ export const ChatBar = memo(function ChatBar({
     notice: connection?.notice, loading: t.assistant.thread.loadingSession, title: t.settings.quickEntry.sendFailed
   })
 
-  const { queueDraft, steerDraft, submitDraft } = useComposerSubmit({
+  const { dropHeldEnter, queueDraft, steerDraft, submitDraft } = useComposerSubmit({
     busyInputMode,
     compacting,
     activeQueueSessionKey,
@@ -847,6 +842,8 @@ export const ChatBar = memo(function ChatBar({
     rememberDraftRetry,
     takeDraftRetry
   })
+
+  dropHeldEnterRef.current = dropHeldEnter
 
   // Trigger / completion engine: @// detection, the adapter-driven item list,
   // popover selection, and chip insertion. The keydown nav block below consumes
@@ -887,7 +884,7 @@ export const ChatBar = memo(function ChatBar({
     resetBrowseState(browseSessionIdRef.current)
   }, [activeQueueSessionKey, setUrlOpen, setUrlValue])
 
-  const { flushEditorToDraft, scheduleFlushEditorToDraft } = useComposerEditorFlush(
+  const { flushCompositionToDraft, flushEditorToDraft, scheduleFlushEditorToDraft } = useComposerEditorFlush(
     syncDraftFromEditor,
     refreshTrigger,
     editorRevisionRef
@@ -937,7 +934,8 @@ export const ChatBar = memo(function ChatBar({
       return
     }
 
-    const imageBlobs = extractClipboardImageBlobs(event.clipboardData)
+    const clipboardText = event.clipboardData.getData('text').trim()
+    const imageBlobs = extractClipboardImageBlobs(event.clipboardData, clipboardText)
 
     if (imageBlobs.length > 0 && onAttachImageBlob) {
       triggerHaptic('selection')
@@ -972,7 +970,7 @@ export const ChatBar = memo(function ChatBar({
     // blank lines (common when selecting from terminals, code blocks, web pages)
     // doesn't dump multiline padding into the composer. Internal newlines are
     // preserved — only the edges are cleaned up.
-    const pastedText = sanitizeComposerInput(event.clipboardData.getData('text').trim())
+    const pastedText = sanitizeComposerInput(clipboardText)
 
     if (!pastedText) {
       event.preventDefault()
@@ -1132,7 +1130,7 @@ export const ChatBar = memo(function ChatBar({
       !event.metaKey &&
       !event.ctrlKey &&
       !event.altKey &&
-      withUndoPoint(() => deleteChipBeforeCaret(event.currentTarget))
+      withUndoPoint(beforeEdit => deleteChipBeforeCaret(event.currentTarget, beforeEdit))
     ) {
       event.preventDefault()
       flushEditorToDraft(event.currentTarget)
@@ -1144,7 +1142,7 @@ export const ChatBar = memo(function ChatBar({
     // drafts (Ctrl+A → Delete froze ~1.3s). Collapsed carets fall through.
     if (
       (event.key === 'Backspace' || event.key === 'Delete') &&
-      withUndoPoint(() => deleteSelectionInEditor(event.currentTarget))
+      withUndoPoint(beforeEdit => deleteSelectionInEditor(event.currentTarget, beforeEdit))
     ) {
       event.preventDefault()
       flushEditorToDraft(event.currentTarget)
@@ -1158,12 +1156,12 @@ export const ChatBar = memo(function ChatBar({
     // means, instead of submitting as plain text the backend never resolves.
     //
     // Both conversions only ever run on Space, and both bail before mutating
-    // otherwise. Taking an undo snapshot for every other key (the old shape)
-    // meant cloning the draft's whole snapshot twice per keystroke for edits
-    // that immediately returned false. One snapshot now covers the pair: the
-    // URL attempt does not mutate on its false path, so the same pre-edit state
-    // is still valid when the path attempt runs.
-    if (event.key === ' ' && withUndoPoint(() => chipTypedUrlOnSpace(event) || chipTypedPathOnSpace(event))) {
+    // otherwise. One undo point covers the pair: the URL attempt does not mutate
+    // on its false path, so the pre-edit state holds when the path attempt runs.
+    if (
+      event.key === ' ' &&
+      withUndoPoint(beforeEdit => chipTypedUrlOnSpace(event, beforeEdit) || chipTypedPathOnSpace(event, beforeEdit))
+    ) {
       event.preventDefault()
       flushEditorToDraft(event.currentTarget)
 
@@ -1594,6 +1592,11 @@ export const ChatBar = memo(function ChatBar({
     classic: t.composer.message,
     hermes: t.composer.messageHermes
   })
+  const surfaceFocusHandlers = useComposerSurfaceFocus({
+    dockRef: composerDockRef,
+    portal: surfaceMode.portal,
+    surfaceRef: composerSurfaceRef
+  })
   const inputWidthClass = composerInputWidthClassFor(redesigned, stacked)
   const blurCompositionHandlers = useEditorBlurComposition({
     activeQueueSessionKey,
@@ -1601,7 +1604,7 @@ export const ChatBar = memo(function ChatBar({
     closeTrigger,
     editorRevisionRef,
     endComposition,
-    flushEditorToDraft,
+    flushCompositionToDraft,
     inputDisabled,
     setComposing,
     voiceConversationActive
@@ -1639,7 +1642,7 @@ export const ChatBar = memo(function ChatBar({
         onInput={handleEditorInput}
         onKeyDown={promptSuggestion.withKeys(handleEditorKeyDown)}
         onKeyUp={handleEditorKeyUp}
-        onMouseUp={refreshTrigger}
+        onMouseUp={triggerMouseUpHandler(refreshTrigger)}
         onPaste={handlePaste}
         ref={attachEditor}
         role="textbox"
@@ -1687,15 +1690,14 @@ export const ChatBar = memo(function ChatBar({
           style={composerDockStyle(poppedOut, popoutPosition)}
         >
           {landing?.above}
-          {/* Aligned to the composer SURFACE, which sits inside the composer's
-              5px transparent grab margin — so both strips carry the same inset
-              and share one left edge with it. */}
+          {/* Aligned to the composer SURFACE inside its 5px grab margin so both strips share one left edge. */}
           <ComposerAboveStrip
             activeQueueSessionKey={activeQueueSessionKey}
             busy={busy}
             connection={connection}
             disabled={disabled}
             hasComposerPayload={hasComposerPayload}
+            hasDraftText={hasText}
             onRestoreImage={(text, restored, id) => {
               loadIntoComposer(text, restored)
               rememberDraftRetry(activeQueueSessionKey, draftRetry(id, text, restored))
@@ -1836,6 +1838,7 @@ export const ChatBar = memo(function ChatBar({
                   dragActive && COMPOSER_DROP_ACTIVE_CLASS
                 )}
                 data-slot="composer-surface"
+                {...surfaceFocusHandlers}
                 ref={composerSurfaceRef}
               >
                 <ComposerSurfaceBacking guidedChat={guidedChat} />

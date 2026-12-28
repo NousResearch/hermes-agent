@@ -18,6 +18,7 @@ from typing import Protocol, TypeAlias, TypeGuard
 from agent.provider_base import ProviderBase
 
 PageValue: TypeAlias = None | bool | int | float | str | list["PageValue"] | dict[str, "PageValue"]
+"""A plain JSON value returned from page JavaScript."""
 
 
 def is_page_value(value: object) -> TypeGuard[PageValue]:
@@ -37,10 +38,17 @@ class BrowserBackend(Protocol):
     """A live page transport. Registration and page ownership stay with the host."""
 
     @property
-    def name(self) -> str: ...
+    def name(self) -> str:
+        """The backend's name."""
+        ...
 
-    def has_page(self, task_id: str) -> bool: ...
-    def evaluate(self, task_id: str, expression: str, *, secret: bool) -> PageValue: ...
+    def has_page(self, task_id: str) -> bool:
+        """Whether this task already has a live page."""
+        ...
+
+    def evaluate(self, task_id: str, expression: str, *, secret: bool) -> PageValue:
+        """Evaluate JavaScript on the task's current page. `secret` marks an expression that holds a credential."""
+        ...
 
 
 class BrowserPageBackend(ProviderBase):

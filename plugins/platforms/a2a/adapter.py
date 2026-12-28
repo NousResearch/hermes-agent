@@ -330,6 +330,9 @@ class A2AAdapter(BasePlatformAdapter):
         self._context_owners: OrderedDict[str, str] = OrderedDict()
         self._context_owners_lock = threading.Lock()
         self._pending_lock = threading.Lock()
+        # (task_id, context_id) of turns a finalizer abandoned. Appended without a lock (the
+        # finalizer may run while this thread holds _pending_lock); drained under it.
+        self._abandoned: deque[tuple[str, str]] = deque()
 
     @property
     def name(self) -> str:
@@ -588,12 +591,26 @@ class A2AAdapter(BasePlatformAdapter):
         entry[1].set_result((state, text))
         return True
 
+    def _drain_abandoned_locked(self) -> None:
+        """Fail each abandoned task, so a later reply in its context reaches the next waiter."""
+        while self._abandoned:
+            task_id, context_id = self._abandoned.popleft()
+            entry = self._pending.get(task_id)
+            if entry is not None and entry[0] == context_id:
+                self._resolve_locked(task_id, protocol.STATE_FAILED, "[agent processing abandoned]")
+
+    def _drain_abandoned(self) -> None:
+        with self._pending_lock:
+            self._drain_abandoned_locked()
+
     def _resolve_task(self, task_id: str, state: str, text: str) -> bool:
         with self._pending_lock:
+            self._drain_abandoned_locked()
             return self._resolve_locked(task_id, state, text)
 
     def _resolve_oldest_for_context(self, context_id: str, state: str, text: str) -> bool:
         with self._pending_lock:
+            self._drain_abandoned_locked()
             return any(self._resolve_locked(tid, state, text) for tid in self._pending_order.get(context_id, ()))
 
     def _scope_for_agent(self, agent: Optional[dict]) -> tuple[str, str]:
@@ -944,6 +961,17 @@ class A2AAdapter(BasePlatformAdapter):
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         return {"name": f"a2a:{chat_id}", "type": "dm"}
+
+    def on_processing_abandoned(self, event: MessageEvent) -> None:
+        """Finalizer path: note this exact task lock-free, then let the loop fail its waiter."""
+        task_id, source = str(getattr(event, "message_id", "") or ""), getattr(event, "source", None)
+        if not task_id or source is None:
+            return
+        self._abandoned.append((task_id, str(getattr(source, "chat_id", "") or "")))
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            with contextlib.suppress(RuntimeError):  # loop may close after the check
+                loop.call_soon_threadsafe(self._drain_abandoned)
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         """Resolve the task future when processing ends without a reply send (failures,

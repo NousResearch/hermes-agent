@@ -692,36 +692,6 @@ export function portalProjectCacheKey(owner: AgentSidebarOwner, projectId: strin
   return `${agentSidebarKey(owner)}::${projectId}`
 }
 
-/** Map of sessionId -> projectId from backend `projects.tree` / `projects.project_sessions` for one owner. */
-export function backendProjectOwnerMapForAgent(
-  cache: Readonly<Record<string, PortalProjectBackendSessions>>,
-  owner: AgentSidebarOwner,
-  validProjectIds: ReadonlySet<string>
-): Map<string, string> {
-  const prefix = `${agentSidebarKey(owner)}::`
-  const out = new Map<string, string>()
-
-  for (const [key, entry] of Object.entries(cache)) {
-    if (!key.startsWith(prefix)) {
-      continue
-    }
-
-    const projectId = key.slice(prefix.length)
-
-    if (!validProjectIds.has(projectId)) {
-      continue
-    }
-
-    for (const sid of entry.sessionIds) {
-      if (sid && !out.has(sid)) {
-        out.set(sid, projectId)
-      }
-    }
-  }
-
-  return out
-}
-
 function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, index) => item === b[index])
 }
@@ -780,6 +750,18 @@ function rowSharesIdentity(row: SessionInfo, ids: ReadonlySet<string>): boolean 
   return tombstoneRowIds(row).some(id => Boolean(id) && ids.has(id))
 }
 
+/** Where "Load more" goes on below a kept older tail: at the tail's own cursor. An unpaged list has none, so where it
+ *  ends short of the total, only the fresh page can load the rest. */
+function pagingAfterOlderTail(
+  prev: PortalProjectBackendSessions | undefined,
+  shownCount: number,
+  input: PagedPortalHeadInput
+): Pick<PagedPortalHeadInput, 'hasMore' | 'nextCursor'> {
+  const endsShort = prev?.paged === false && shownCount < input.freshSessionCount
+
+  return endsShort ? input : { hasMore: Boolean(prev?.hasMore), nextCursor: prev?.nextCursor ?? null }
+}
+
 /** Single pure reducer for first-page paged merges (used by both `projects.tree` and forced
  *  `projects.project_sessions` head refreshes). Drops locally removed rows across tombstone clears,
  *  drops stale tails when backend totals shrink externally, and resets to page 1 + fresh cursor when
@@ -834,8 +816,7 @@ function mergePagedPortalProjectHead(
       : []
   const keptOlderTail = olderTail.length > 0
   const mergedSessions = keptOlderTail ? dedupeSessionsById([...freshRows, ...olderTail]) : freshRows
-  const hasMore = keptOlderTail ? Boolean(prev?.hasMore) : input.hasMore
-  const nextCursor = keptOlderTail ? (prev?.nextCursor ?? null) : input.nextCursor
+  const { hasMore, nextCursor } = keptOlderTail ? pagingAfterOlderTail(prev, mergedSessions.length, input) : input
   const combinedIds = Array.from(
     new Set([...input.freshSessionIds, ...mergedSessions.map(row => row.id), ...shelfSessions.map(row => row.id)])
   )

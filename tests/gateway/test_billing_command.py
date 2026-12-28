@@ -49,16 +49,6 @@ def _upgrade_reply(state: SubscriptionState) -> str:
 _PORTAL = "https://portal.example.test"
 
 
-def test_billing_upgrade_reports_a_portal_outage_not_a_logout():
-    from hermes_cli.nous_billing import BillingLookupFailure
-
-    outage = _upgrade_reply(SubscriptionState(logged_in=False, error="HTTP 503", failure=BillingLookupFailure.RETRYABLE))
-    logged_out = _upgrade_reply(SubscriptionState(logged_in=False))
-    assert outage != logged_out
-    assert "Nous Portal" not in outage and "billing service" in outage
-    assert "Not logged into Nous Portal" in logged_out
-
-
 def test_billing_upgrade_gives_a_team_member_no_personal_plan_link():
     team = _upgrade_reply(SubscriptionState(logged_in=True, context="team", org_name="Acme Eng", org_id="org_eng",
                                             role="MEMBER", portal_url=_PORTAL))

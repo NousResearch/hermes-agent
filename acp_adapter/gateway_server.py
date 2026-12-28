@@ -9,7 +9,7 @@ import uuid
 
 import acp
 from acp.schema import (
-    AgentCapabilities, Implementation, InitializeResponse, LoadSessionResponse,
+    AgentCapabilities, AuthenticateResponse, Implementation, InitializeResponse, LoadSessionResponse,
     NewSessionResponse, PromptCapabilities, PromptResponse, ResumeSessionResponse,
     SessionCapabilities, SessionCloseCapabilities, SessionForkCapabilities, SessionListCapabilities,
     SessionResumeCapabilities,
@@ -17,10 +17,24 @@ from acp.schema import (
 
 from hermes_cli.gateway_client import GatewayClientError, connect_gateway
 from hermes_constants import get_hermes_home
+# Loaded with the client, not at first use: an editor's process outlives ``hermes update``, and a later import
+# would read the new release's module into the old one.
+import acp_adapter.auth
+import acp_adapter.content
+import acp_adapter.history
+import acp_adapter.model_catalog
+import acp_adapter.modes
+import acp_adapter.permissions
+import acp_adapter.provenance
 from acp_adapter.gateway_reply import GatewayReplyMixin, _text
 from acp_adapter.session import _translate_acp_cwd, _normalize_cwd_for_compare
 
 logger = logging.getLogger(__name__)
+
+#: The calls that make the gateway start an editor's MCP servers answer only after it has listed every
+#: server's tools; a cold ``npx``/``uvx`` start on a loaded machine takes minutes, far past the 30 s
+#: default. A lost connection still ends the wait at once.
+EDITOR_MCP_RPC_TIMEOUT = 300
 
 
 def _slash_command(text):
@@ -134,7 +148,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         self._aliases = {}
         self._form_elicitation = False
         from hermes_cli.gateway_mutations import PreparedMutations
-        self._mutations = PreparedMutations()
+        # A changed server list on load/resume, and a fork (its child gets its own servers).
+        self._mutations = PreparedMutations(dict.fromkeys(('editor_mcp', 'branch'), EDITOR_MCP_RPC_TIMEOUT))
         # Session -> title the editor was last shown (``session_info_update`` fires on a change).
         self._titles = {}
         # Session -> the mode (edit approval policy) the editor was last shown (``current_mode_update``).
@@ -171,8 +186,15 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             auth_methods=build_auth_methods())
 
     async def authenticate(self, method_id, **kwargs):
-        from acp_adapter.server import HermesACPAgent
-        return await HermesACPAgent.authenticate(self, method_id, **kwargs)
+        """Acknowledge only a method ``initialize`` advertised, once credentials resolve."""
+        from acp_adapter.auth import TERMINAL_SETUP_AUTH_METHOD_ID, detect_provider
+        if not isinstance(method_id, str):
+            return None
+        provider = detect_provider()
+        # Terminal auth runs setup out-of-band, so any configured provider satisfies it.
+        if not provider or method_id.strip().lower() not in {TERMINAL_SETUP_AUTH_METHOD_ID, provider}:
+            return None
+        return AuthenticateResponse()
 
     async def _client(self):
         async with self._connect_lock:
@@ -266,10 +288,9 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
     async def _request_live_reasoning(self, client, session_id):
         """Ask the owner to stream this session's reasoning (``show_reasoning``), as the CLI does.
 
-        The in-process server gave every editor turn a reasoning sink (``acp_adapter/server.py``). The
-        owner publishes ``reasoning.delta`` only for a live session whose flag a viewer set, and a restarted
-        owner's sessions start without it, so every attach and re-attach asks (#134889 ACP-4). The flag is
-        the session's: a viewer that hides reasoning later turns it off until the editor attaches again."""
+        The owner publishes ``reasoning.delta`` only for a live session whose flag a viewer set, and a
+        restarted owner's sessions start without it, so every attach and re-attach asks (#134889 ACP-4).
+        The flag is the session's: a viewer that hides reasoning later turns it off until the editor attaches again."""
         try:
             await client.rpc("config.set", session_id=session_id, key="show_reasoning", value="1", _timeout=10)
         except Exception:
@@ -328,7 +349,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         flags = env_launch_flags()
         if flags.get("safe_mode") or flags.get("ignore_user_config"):
             flags.update(_bypass_route())
-        snapshot = await client.rpc("session.create", request_id=uuid.uuid4().hex,
+        snapshot = await client.rpc("session.create", _timeout=EDITOR_MCP_RPC_TIMEOUT,
+            request_id=uuid.uuid4().hex,
             source="acp", cwd=_translate_acp_cwd(cwd),
             editor={"mcp_servers": [s.model_dump(by_alias=True) for s in mcp_servers or []],
                     "edit_approval_policy": "ask"}, **flags)
@@ -429,7 +451,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         await self._adopt(session_id, snapshot, allow_open=True)
         if 'editor' in resume_params:
             self._editor_mcp[session_id] = resume_params['editor']
-        from acp_adapter.server import _history_replay_updates
+        from acp_adapter.history import _history_replay_updates
         if self._conn:
             # The editor replays the live transcript in stored order, as main's ACP did; archived rows
             # (summarized away by a compression) are display-only.
@@ -889,6 +911,10 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             self._submitting.pop(session_id, None)
         else:
             self._submitting[session_id] = remaining
+        await self._wake_close(session_id)
+
+    async def _wake_close(self, session_id):
+        """Close waits for this session's work to be let go; whoever lets some go wakes it."""
         if session_id in self._closing:
             async with self._changed:
                 self._changed.notify_all()
@@ -990,6 +1016,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             if self._admissions.get(session_id) == admission_id:
                 self._admissions.pop(session_id, None)
             self._inflight.pop((session_id, admission_id), None)
+            await self._wake_close(session_id)
         outcome = terminal.get("outcome")
         if outcome == "unknown":
             # Our own lost turn: the same refusal whether session.info or this completion woke us.
@@ -1501,9 +1528,13 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                 return False
             if response.outcome.option_id not in {option.option_id for option in options}:
                 return False
+            choice = _OPTION_ID_TO_HERMES[response.outcome.option_id]
+            # A batched schedule card has no per-job ticks here: allowing it keeps every job it listed,
+            # said explicitly (the gateway refuses an allow of a job list without ``include``).
+            jobs = [job["index"] for job in prompt.get("jobs") or ()] if choice != "deny" else []
             await self._gateway.rpc("approval.respond", session_id=session_id,
                 prompt_id=prompt["prompt_id"], execution_generation=prompt["execution_generation"],
-                choice=_OPTION_ID_TO_HERMES[response.outcome.option_id])
+                choice=choice, **({"include": jobs} if jobs else {}))
             return True
         except Exception:
             # Boundary: a detached viewer or expired control is not a denial; the canonical

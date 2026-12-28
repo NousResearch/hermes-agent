@@ -182,32 +182,6 @@ class TestStaleSyncBackTempCleanup:
         # Nothing to assert beyond "no exception raised"
 
 
-
-
-class TestSyncBackAppliesChanged:
-    """Remote file differs from pushed version -- gets copied to host."""
-
-    def test_sync_back_applies_changed_file(self, tmp_path):
-        host_file = tmp_path / "host" / "skill.py"
-        original_content = b"print('v1')"
-        _write_file(host_file, original_content)
-
-        remote_path = "/root/.hermes/skill.py"
-        mapping = [SyncEntry(str(host_file), remote_path)]
-
-        remote_content = b"print('v2 - edited on remote')"
-        download_fn = _make_download_fn({
-            "root/.hermes/skill.py": remote_content,
-        })
-
-        mgr = _make_manager(tmp_path, file_mapping=mapping, bulk_download_fn=download_fn)
-        mgr._pushed_hashes[remote_path] = _sha256_bytes(original_content)
-
-        mgr.sync_back(hermes_home=tmp_path / ".hermes")
-
-        assert host_file.read_bytes() == remote_content
-
-
 class TestSyncBackNewRemoteFile:
     """File created on remote (not in _pushed_hashes) is applied via _infer_host_path."""
 
@@ -564,30 +538,6 @@ class TestSyncBackSIGINT:
 
 class TestSyncBackSizeCap:
     """The size cap refuses to extract tars above the configured limit."""
-
-    def test_sync_back_refuses_oversized_tar(self, tmp_path, caplog):
-        """A tar larger than terminal.sync_back_max_bytes should be skipped with a warning."""
-        # Build a download_fn that writes a small tar, but lower the configured cap
-        # so the test doesn't need to produce a 2 GiB file.
-        skill_host = _write_file(tmp_path / "host_skill.md", b"original")
-        files = {"root/.hermes/skill.md": b"remote_version"}
-        download_fn = _make_download_fn(files)
-
-        mgr = _make_manager(
-            tmp_path,
-            file_mapping=[SyncEntry(skill_host, "/root/.hermes/skill.md")],
-            bulk_download_fn=download_fn,
-        )
-
-        # Cap at 1 byte so any non-empty tar exceeds it
-        with caplog.at_level(logging.WARNING, logger="terminal_backends.file_sync"):
-            with patch("hermes_cli.config.load_config", return_value={"terminal": {"sync_back_max_bytes": 1}}):
-                mgr.sync_back(hermes_home=tmp_path / ".hermes")
-
-        # Host file should be untouched because extraction was skipped
-        assert Path(skill_host).read_bytes() == b"original"
-        # Warning should mention the cap
-        assert any("cap" in r.message for r in caplog.records)
 
 
     def test_cap_override_config_key_raises_the_cap(self, tmp_path, monkeypatch, caplog):

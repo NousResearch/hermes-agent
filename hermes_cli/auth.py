@@ -405,14 +405,14 @@ def _resolve_api_key_provider_secret(provider_id: str, pconfig: ProviderConfig) 
     # selection (peek) but try the rest too so one malformed entry doesn't block a valid one.
     pool_source = f"credential_pool:{provider_id}"
     try:
-        from agent.credential_pool import load_pool
+        from agent.credential_pool import STATUS_DEAD, load_pool
         pool = load_pool(provider_id)
         if pool and pool.has_credentials():
             entry = pool.peek()
             candidates = [entry] if entry is not None else []
             try:
                 for extra in pool.entries():
-                    if extra is not None and all(extra is not c for c in candidates):
+                    if extra is not None and getattr(extra, "last_status", None) != STATUS_DEAD and all(extra is not c for c in candidates):
                         candidates.append(extra)
             except Exception:
                 pass
@@ -1486,13 +1486,9 @@ def _openrouter_auto_detected(scoped_key_env: Callable[[str], str]) -> bool:
     if has_usable_secret(legacy_key) and looks_like_openrouter_key(legacy_key):
         return True
     try:
-        # Auto-detect an OpenRouter credential added via `hermes auth add openrouter` (manual pool entry, no
-        # env var). Without this, a key that only lives in the credential pool is invisible to
-        # auto-detection — the user sees `hermes auth list` showing the credential while requests go out
-        # with no Authorization header ("HTTP 401: Missing Authentication header"). The env-var check above
-        # only covers OPENROUTER_API_KEY and an sk-or- key in OPENAI_API_KEY. See issue #42130.
-        from agent.credential_pool import load_pool as _load_pool
-        return bool(_load_pool("openrouter").has_credentials())
+        # Auto-detect an OpenRouter credential in the pool (#42130); skip DEAD-only pools (#134398).
+        from agent.credential_pool import STATUS_DEAD, load_pool as _load_pool
+        return any(getattr(e, "last_status", None) != STATUS_DEAD for e in _load_pool("openrouter").entries())
     except Exception as e:
         logger.debug("Could not check OpenRouter credential pool: %s", e)
         return False

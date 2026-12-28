@@ -60,6 +60,7 @@ export const zhOnboarding: TranslationOverrides['onboarding'] = {
   pasteAuthCode: '粘贴授权码或回调 URL',
   reopenAuthPage: '重新打开授权页面',
   waitingAuthorize: '等待你授权...',
+  runOnMachine: machine => `请在 ${machine} 上运行，而不是在这台电脑上。`,
   externalPending: provider => `${provider} 通过自己的 CLI 登录。请在终端运行此命令，然后回来选择“我已登录”：`,
   qwenOAuthDiscontinued:
     'Qwen OAuth 登录已停用。请在终端运行此命令，选择使用 API 密钥的 Qwen 提供商，然后回来选择“我已登录”：',
@@ -68,6 +69,8 @@ export const zhOnboarding: TranslationOverrides['onboarding'] = {
   reopenVerification: '重新打开验证页面',
   copy: '复制',
   defaultModel: '默认模型',
+  defaultReadyDesc: '你可以现在更改默认模型，也可以随时在输入框中修改。',
+  defaultUnchangedDesc: '你的默认模型未被更改。新模型已在模型选择器中就绪。',
   freeTier: '免费层',
   pro: 'Pro',
   free: '免费',

@@ -2,7 +2,7 @@
  * Runtime plugin loader — plugins as CODE, not registry edits, loaded after
  * build time. The pipeline every non-bundled plugin takes:
  *
- *   source (plain ESM js) -> import allowlist (`@hermes/plugin-sdk` / `react*`
+ *   source (plain ESM js) -> import allowlist (SDK barrel, status and React
  *   only) -> bare-specifier rewrite to live shim blobs (see sdk/runtime.ts)
  *   -> blob `import()` -> validate default HermesPlugin -> register(ctx)
  *
@@ -36,7 +36,6 @@
  */
 
 import { INSTALL_ORIGIN, PACKAGE_MARKER } from '@hermes/shared'
-import { atom } from 'nanostores'
 
 import { isReadFileErrorResult } from '@/lib/desktop-fs'
 import { installPluginSdk, sdkImportMap } from '@/sdk/runtime'
@@ -46,6 +45,7 @@ import { forgetPluginPreviewAccess } from '@/store/plugin-preview-grants'
 import { trackGatewayEventDisposers } from './events'
 import { createPluginContext, declaredCapabilities, type HermesPlugin } from './plugin'
 import {
+  $diskPluginsScanPending,
   $pluginRecords,
   dropPlugin,
   type PackageOrigin,
@@ -331,19 +331,19 @@ function inCode(ranges: Array<[number, number]>, at: number): boolean {
   return false
 }
 
-/** Rewrite ONLY mapped import specifiers (@hermes/plugin-sdk, react*) to their
+/** Rewrite ONLY exact entries from sdkImportMap() to their
  *  live shim blob URLs — never occurrences inside strings/comments. */
 function rewriteSpecifiers(source: string): string {
   const map = sdkImportMap()
   const ranges = codeRanges(source)
 
   return source.replace(importSpecifierRe(), (whole, pre, quote, spec, offset) =>
-    map[spec] && inCode(ranges, Number(offset)) ? `${pre}${quote}${map[spec]}${quote}` : whole
+    Object.hasOwn(map, spec) && inCode(ranges, Number(offset)) ? `${pre}${quote}${map[spec]}${quote}` : whole
   )
 }
 
 /** Import specifiers outside the SDK map. Everything that is not
- *  `@hermes/plugin-sdk` / `react*` is refused up-front: a bare package would
+ *  explicitly mapped is refused up-front: a bare package would
  *  only fail later as a cryptic native "Failed to resolve module specifier",
  *  a relative path cannot resolve against the blob: base the module is
  *  evaluated from, and a URL scheme (`import 'https://…'`) is a second stage
@@ -362,7 +362,7 @@ function unsupportedImports(source: string): string[] {
       continue
     }
 
-    if (!map[spec]) {
+    if (!Object.hasOwn(map, spec)) {
       unsupported.add(spec)
     }
   }
@@ -404,7 +404,7 @@ export async function loadRuntimePlugin(
     if (unsupported.length > 0) {
       throw new Error(
         `unsupported import${unsupported.length > 1 ? 's' : ''}: ${unsupported.join(', ')} — ` +
-          `runtime plugins may only import @hermes/plugin-sdk and react`
+          `runtime plugins may only import ${Object.keys(sdkImportMap()).join(', ')}`
       )
     }
 
@@ -1127,11 +1127,6 @@ export async function uninstallDiskPlugin(
 /** Manual rescan (the ⌘K "Reload desktop plugins" fallback) — re-reads
  *  known entries too, unlike the fs-watch/poll reconcile. */
 export const discoverRuntimePlugins = (): Promise<void> => scanDiskPlugins(true)
-
-/** True while the disk door's FIRST scan is in flight. Boot code that must
- *  not mistake a not-yet-registered plugin route for a stale one
- *  (remembered-route restore) waits on this instead of on timing. */
-export const $diskPluginsScanPending = atom(false)
 
 /** Start the self-maintaining disk door: initial scan, per-file hot reload,
  *  fs-watched folder reconciliation (poll fallback on older shells). Idempotent. */

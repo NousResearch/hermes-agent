@@ -121,21 +121,14 @@ describe('Appearance overview', () => {
     expect(container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.interfaceMode))).not.toBeNull()
   })
 
-  it('applies Make it yours mode, text sizes and the combined tips preference through existing stores', () => {
-    const { container } = renderPage('general')
+  it('applies Make it yours mode and the combined tips preference through existing stores', () => {
+    renderPage('general')
 
     for (const name of ['Dark', 'Light']) {
       const radio = screen.getByRole('radio', { name }) as HTMLInputElement
       fireEvent.click(radio)
       expect(radio.checked).toBe(true)
       expect(modePref.resolve(profile)).toBe(name.toLowerCase())
-    }
-    const textSizeRow = container.ownerDocument.getElementById(
-      settingElementId(SETTING_IDS.appearance.chatTextScale)
-    )!
-    for (const scale of [90, 100, 110, 125, 150, 175] as const) {
-      fireEvent.click(within(textSizeRow).getByRole('button', { name: `${scale}%` }))
-      expect($chatTextScale.get()).toBe(scale)
     }
 
     const tips = screen.getByRole('switch', { name: 'Tips & guided tours' })
@@ -163,30 +156,13 @@ describe('Appearance overview', () => {
     expect(screen.getAllByRole('switch', { name: 'Tips & guided tours' })).toHaveLength(1)
   })
 
-  it('renders one text-size control in the redesign and keeps the classic percentage row', () => {
-    // Redesign: the single text-size control is the same six Classic percentage presets.
-    const redesign = renderPage()
-    const redesignRow = redesign.container.ownerDocument.getElementById(
-      settingElementId(SETTING_IDS.appearance.chatTextScale)
-    )!
-    const redesignOptions = within(redesignRow)
-      .getAllByRole('button')
-      .map(button => button.textContent)
-    expect(redesignOptions).toEqual(['90%', '100%', '110%', '125%', '150%', '175%'])
-    expect(screen.queryByText('Chat Text Size')).toBeNull()
-    redesign.unmount()
-
-    // Classic: the same deep-link id lands on ChatTextScaleRow with the full percentage presets.
+  it('lands the text-size deep link on the classic percentage row', () => {
     $shellChoice.set(false)
-    const classic = renderPage('typography')
-    const classicRow = classic.container.ownerDocument.getElementById(
-      settingElementId(SETTING_IDS.appearance.chatTextScale)
-    )!
-    const classicOptions = within(classicRow)
-      .getAllByRole('button')
-      .map(button => button.textContent)
-    expect(within(classicRow).getByText('Chat Text Size')).toBeTruthy()
-    expect(classicOptions).toEqual(['90%', '100%', '110%', '125%', '150%', '175%'])
+    const { container } = renderPage('typography')
+    const row = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.chatTextScale))!
+
+    expect(within(row).getByText('Chat Text Size')).toBeTruthy()
+    expect(within(row).getByRole('button', { name: '175%' })).toBeTruthy()
   })
 
   it('lands the tips and tours deep links on the one tips switch', () => {

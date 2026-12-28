@@ -138,14 +138,6 @@ async def test_stop_does_not_interrupt_sibling_when_unauthorized(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-class _FakeStatusAdapter:
-    def __init__(self):
-        self.cleared = []
-
-    async def _stop_typing_with_metadata(self, chat_id, metadata=None):
-        self.cleared.append((chat_id, metadata))
-
-
 @pytest.mark.asyncio
 async def test_stop_no_active_agent_survives_status_clear_failure():
     """A failing adapter clear must not break the /stop reply."""

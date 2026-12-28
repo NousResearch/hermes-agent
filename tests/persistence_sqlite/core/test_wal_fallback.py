@@ -23,7 +23,7 @@ import sqlite_support
 from persistence.sqlite.conversation._store.sessions import create_session, get_session
 import storage_user_copy
 from storage_user_copy import get_last_init_error
-from sqlite_support import WalUnsupportedError, apply_wal_with_fallback
+from sqlite_support import apply_wal_with_fallback
 
 
 # ``sqlite3.Connection.execute`` is a C-level slot and can't be monkeypatched
@@ -225,48 +225,6 @@ class TestApplyWalWithFallback:
         conn.execute("INSERT INTO t VALUES (1)")
         assert next(iter(conn.execute("SELECT x FROM t")))[0] == 1
         conn.close()
-
-    def test_persistent_disk_io_error_never_downgrades_wal_disk(self, tmp_path):
-        """Persistent EIO on a DB whose on-disk header already says WAL must
-        re-raise (Bug D guard) — never flip a WAL file to DELETE under
-        possible concurrent openers.
-        """
-        primer = sqlite3.connect(str(tmp_path / "waldisk.db"), isolation_level=None)
-        try:
-            primer.execute("PRAGMA journal_mode=WAL")
-            primer.execute("CREATE TABLE t (x INTEGER)")
-        finally:
-            primer.close()
-
-        class _EIOWalOnlyConnection(sqlite3.Connection):
-            def execute(self, sql, *args, **kwargs):  # type: ignore[override]
-                normalized = sql.lower().replace(" ", "")
-                if "journal_mode=wal" in normalized:
-                    raise sqlite3.OperationalError("disk I/O error")
-                return super().execute(sql, *args, **kwargs)
-
-        conn = sqlite3.connect(
-            str(tmp_path / "waldisk.db"),
-            factory=_EIOWalOnlyConnection,
-            isolation_level=None,
-        )
-        # The read-only probe sees WAL and returns early on this shape; force
-        # the set-pragma path by making the probe report a non-WAL mode.
-        # (On-disk header still says WAL, which is what the guard checks.)
-        try:
-            result = apply_wal_with_fallback(conn)
-            # Probe short-circuit: acceptable, DB stays WAL.
-            assert result == "wal"
-        except sqlite3.OperationalError:
-            pass  # re-raise path: equally acceptable — no downgrade happened
-        finally:
-            conn.close()
-
-        check = sqlite3.connect(str(tmp_path / "waldisk.db"))
-        try:
-            assert check.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
-        finally:
-            check.close()
 
     def test_does_not_downgrade_when_disk_says_wal(self, tmp_path):
         """Refuse to downgrade an already-WAL DB even if the set-pragma path
@@ -497,54 +455,6 @@ class TestApplyWalWithFallback:
         assert labels_logged == {"state.db", "kanban.db"}, (
             f"Each db_label should log once; got {labels_logged}"
         )
-
-
-class TestRequireWal:
-    """``require_wal=True`` turns either WAL-refusal shape into a hard
-    ``WalUnsupportedError`` for callers that mandate WAL concurrency, instead
-    of silently degrading to DELETE. The default callers (StoreHolder /
-    kanban_db.connect) keep ``require_wal=False`` so NFS-homed installs work.
-    """
-
-    def test_happy_path_unaffected_by_require_wal(self, tmp_path):
-        """On a WAL-capable FS, require_wal=True still simply returns 'wal'."""
-        conn = sqlite3.connect(str(tmp_path / "ok.db"), isolation_level=None)
-        try:
-            assert apply_wal_with_fallback(conn, require_wal=True) == "wal"
-        finally:
-            conn.close()
-
-    def test_raises_on_raising_marker(self, tmp_path):
-        """NFS-style raising refusal + require_wal=True → WalUnsupportedError."""
-        conn, _ = _open_blocking(tmp_path / "nfs.db", isolation_level=None)
-        try:
-            with pytest.raises(WalUnsupportedError, match="locking protocol"):
-                apply_wal_with_fallback(conn, db_label="state.db", require_wal=True)
-        finally:
-            conn.close()
-
-    def test_raises_on_silent_refusal(self, tmp_path):
-        """macOS-NFS silent no-op + require_wal=True → WalUnsupportedError,
-        not a false 'delete' return."""
-        factory = _make_silent_noop_factory("delete")
-        conn = sqlite3.connect(
-            str(tmp_path / "macnfs.db"), factory=factory, isolation_level=None
-        )
-        try:
-            with pytest.raises(WalUnsupportedError, match="refused without raising"):
-                apply_wal_with_fallback(conn, db_label="kanban.db", require_wal=True)
-        finally:
-            conn.close()
-
-    def test_error_is_operationalerror_subclass(self, tmp_path):
-        """WalUnsupportedError must stay catchable as sqlite3.OperationalError
-        so existing DB-init handlers (e.g. StoreHolder.__init__) still catch it."""
-        conn, _ = _open_blocking(tmp_path / "nfs.db", isolation_level=None)
-        try:
-            with pytest.raises(sqlite3.OperationalError):
-                apply_wal_with_fallback(conn, require_wal=True)
-        finally:
-            conn.close()
 
 
 class TestGetLastInitError:

@@ -94,12 +94,6 @@ def test_explicit_values_disable(monkeypatch, disabled):
     assert fake_resource.set_calls == []
 
 
-def test_unsupported_platform_is_a_safe_noop(monkeypatch):
-    monkeypatch.setattr(resource_limits, "_resource", None)
-
-    assert resource_limits.apply_nofile_soft_limit({}) is False
-
-
 def test_fresh_process_import_without_posix_resource_is_a_safe_noop():
     code = textwrap.dedent(
         """

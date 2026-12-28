@@ -534,6 +534,19 @@ class SessionTranscriptMixin(SessionStoreHost):
             raise TranscriptReadError(session_id)
         return store.messages.tool_attempt_counts(tip, message_uid)
 
+    def set_reply_footer(self, session_id: str, row_id: int, footer: str) -> bool:
+        """Keep the runtime footer on the reply's stored row (display metadata, never replayed to the
+        model). False when that row is not a live row of the session or the store refused."""
+        store = self._persistence_for_session_id(session_id)
+        if not store:
+            return False
+        try:
+            return store.messages.merge_message_display_metadata(
+                session_id, row_id, display_kind=None, display_metadata={"runtime_footer": footer})
+        except Exception:
+            logger.debug("Could not store the runtime footer of row %s", row_id, exc_info=True)
+            return False
+
     def transcript_tail_role(self, session_id: str) -> Optional[str]:
         """Role of the newest live conversation row on the route ``load_transcript`` reads (``None``
         when empty, no DB, or the read fails — the boundary write would fail the same way)."""
@@ -555,7 +568,8 @@ class SessionTranscriptMixin(SessionStoreHost):
         reject_active_turn_lease: bool = False) -> bool:
         """Replace a session's transcript (/retry, /compress). DESTRUCTIVE by default:
         ``active_only=False`` DELETEs every row incl. soft-archived compaction history (pass
-        ``active_only=True`` for sessions that may carry archived rows). True when the write lands
+        ``active_only=True`` for sessions that may carry archived rows: the live rows it drops are marked
+        removed, so an archived or parent copy of a retried message is not shown again). True when the write lands
         or there is no DB, False on failure — callers committing a destructive change on top
         (/compress repointing) must check it. ``reject_active_turn_lease`` is for user-initiated
         rewrites that do not own the cross-process turn lease."""
@@ -580,7 +594,7 @@ class SessionTranscriptMixin(SessionStoreHost):
                 durable = without_projected_orphans(messages)
                 replaced = store.messages.replace_transcript(
                     session_id, [NewMessage.from_live(message) for message in durable],
-                    ReplaceMode.PRESERVE_EXISTING_ARCHIVE if active_only else ReplaceMode.DESTRUCTIVE,
+                    ReplaceMode.ARCHIVE_DROPPED if active_only else ReplaceMode.DESTRUCTIVE,
                     reject_active_turn_lease=reject_active_turn_lease)
             except Exception as e:
                 logger.debug("Failed to rewrite transcript in DB: %s", e)
@@ -749,6 +763,9 @@ class SessionTranscriptMixin(SessionStoreHost):
                 logger.debug("rewind_session: rewind failed: %s", e)
                 return None
             self._clear_dirty_transcript(session_id)
+            # The removed turn may hold the result an "unchanged" stub points at.
+            from agent.tool_guardrails import _reset_read_dedup_caches
+            _reset_read_dedup_caches(session_id, session_id=session_id)
             from agent.checkpoints.undo_hint import undo_span_start
             return {"rewound_count": outcome.rewound_count, "turns_undone": outcome.turns_undone,
                     "target_text": outcome.live_text,

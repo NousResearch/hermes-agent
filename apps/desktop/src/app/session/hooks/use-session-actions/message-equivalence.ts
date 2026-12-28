@@ -14,7 +14,6 @@ import { persistedTurnsEquivalent } from './pending-turn-identity'
 //   attachmentRefs — composer-side metadata; already reconciled in reconcileResumeMessages
 //   serverRowSpan — backend rows the folded message covers; the older-page offset
 //                   accounting reads it, the transcript never paints it
-//   submissionId — a stored prompt's send id; hydration sets it with the compared rowId
 //   submissionIds — a batched prompt row's send ids; set with submissionId
 //   resolvedError — paint-only (error-cards.ts derives it at render); never in session state
 //
@@ -28,12 +27,16 @@ const _chatMessageFieldsExhaustive: {
 const COMPARED_FIELDS = [
   'replyTo',
   'rowId',
+  // A mid-turn bubble learns its send id only from the accepted reply: a refresh must not lose it.
+  'submissionId',
+  'messageUid',
   'persistedTurn',
   'durableComplete',
   'recovered',
   'scheduledReport',
   'asyncResult',
   'asyncResultKind',
+  'legacyProcessNotice',
   'pluginCard',
   'id',
   'role',
@@ -51,6 +54,7 @@ const COMPARED_FIELDS = [
   // The inline resend offer and its payload: a refresh that learns or loses it
   // changes whether the notice is actionable.
   'failedTurnRetry',
+  'runtimeFooter',
   'hidden',
   'branchGroupId',
   'interim',
@@ -70,7 +74,7 @@ const COMPARED_FIELDS = [
   'durationS'
 ] as const
 
-const IGNORED_FIELDS = ['attachmentRefs', 'parts', 'resolvedError', 'serverRowSpan', 'submissionId', 'submissionIds'] as const
+const IGNORED_FIELDS = ['attachmentRefs', 'parts', 'resolvedError', 'serverRowSpan', 'submissionIds'] as const
 
 // Compile-time check: every ChatMessagePart discriminant must be handled by
 // chatPartsEquivalent. If @assistant-ui adds a new part type, this fails tsc.
@@ -199,6 +203,7 @@ const replyTargetsDiffer = (a: ChatMessage, b: ChatMessage) =>
   (a.replyTo?.rowId ?? null) !== (b.replyTo?.rowId ?? null)
 
 const displayDescriptorsDiffer = (a: ChatMessage, b: ChatMessage) =>
+  a.runtimeFooter !== b.runtimeFooter ||
   a.scheduledReport?.title !== b.scheduledReport?.title ||
   a.scheduledReport?.body !== b.scheduledReport?.body ||
   a.scheduledReport?.diagnostics !== b.scheduledReport?.diagnostics ||
@@ -216,6 +221,8 @@ export function chatMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean 
   if (
     a.id !== b.id ||
     a.rowId !== b.rowId ||
+    a.submissionId !== b.submissionId ||
+    a.messageUid !== b.messageUid ||
     !persistedTurnsEquivalent(a.persistedTurn, b.persistedTurn) ||
     a.role !== b.role ||
     a.durableComplete !== b.durableComplete ||

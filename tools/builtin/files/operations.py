@@ -15,6 +15,7 @@ import difflib
 import hashlib
 import json
 import logging
+from dataclasses import dataclass, field
 import secrets
 import time
 from abc import ABC, abstractmethod
@@ -29,10 +30,12 @@ from tools import results as _results
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.binary import has_binary_extension
 from agent.file_safety import get_write_denied_error
+from agent.redaction.cut import CONTEXT_CHARS, CUT_LINE_MARK
 from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
     _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings,
-    _strip_bom, _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination)
+    _strip_bom, _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination,
+    page_chunks, settle_tail, skip_dense_prefix, tail_offset, tail_start)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
@@ -95,6 +98,12 @@ def describe_binary_file(sample: Optional[bytes], file_size: int) -> str:
     else:
         size = f"{file_size} bytes"
     return f"Binary file ({kind}, {size}) — cannot display as text."
+
+
+@dataclass
+class PageResult(ReadResult):
+    """A page some of whose lines were cut: line number -> what followed the shown part."""
+    _cut_lines: dict[int, str] = field(default_factory=dict)
 
 
 class FileOperations(ABC):
@@ -757,7 +766,7 @@ class ShellFileOperations(FileOperations):
         return ShellFileOperations._numbered_page(content, start_line)[0]
 
     @staticmethod
-    def _numbered_page(content: str, start_line: int) -> tuple[str, bool]:
+    def _numbered_page(content: str, start_line: int, cut_lines: Optional[dict[int, str]] = None) -> tuple[str, bool]:
         """Prefix each line with a compact ``<n>|`` gutter, clamping long lines. Not
         fixed-width: padding cost ~16% more tokens per line for no accuracy gain in
         A/B, while dropping numbers regressed line-referencing."""
@@ -767,16 +776,20 @@ class ShellFileOperations(FileOperations):
         # Exactly ONE terminator is dropped, so a genuinely selected trailing
         # blank line in a page keeps its own number.
         lines = content.removesuffix('\n').split('\n')
-        return ShellFileOperations._number_lines(lines, start_line)
+        return ShellFileOperations._number_lines(lines, start_line, cut_lines)
 
     @staticmethod
-    def _number_lines(lines: list[str], start_line: int) -> tuple[str, bool]:
-        """Number a private page list in place, retaining even the last selected blank row."""
+    def _number_lines(lines: list[str], start_line: int,
+                      cut_lines: Optional[dict[int, str]] = None) -> tuple[str, bool]:
+        """Number a private page list in place, retaining even the last selected blank row. *cut_lines*
+        collects what followed each clamped line, so the caller can find a secret the clamp split."""
         max_line_length = _results.get_max_line_length()
         truncated = False
         for index, line in enumerate(lines):
             if len(line) > max_line_length:
-                line = line[:max_line_length] + '... [truncated]'
+                if cut_lines is not None:
+                    cut_lines[index + start_line] = line[max_line_length:max_line_length + CONTEXT_CHARS]
+                line = line[:max_line_length] + CUT_LINE_MARK
                 truncated = True
             lines[index] = f"{index + start_line}|{line}"
         return '\n'.join(lines), truncated
@@ -807,6 +820,7 @@ class ShellFileOperations(FileOperations):
         if self._native_read_enabled():
             error = _native_io.atomic_write(self._native_path(path), content.encode("utf-8", "surrogateescape"))
             return ExecuteResult(stdout=error or "", exit_code=1 if error else 0)
+        size = len(content.encode("utf-8", "surrogateescape"))
         q_path = self._escape_shell_arg(path)
         q_parent = self._escape_shell_arg(os.path.dirname(path) or ".")
         tmpl = self._escape_shell_arg(".hermes-tmp.XXXXXX")
@@ -837,12 +851,15 @@ class ShellFileOperations(FileOperations):
             '|| mktemp "$d/.hermes-tmp.$$.XXXXXX" 2>/dev/null '
             '|| { tmp="$d/.hermes-tmp.$$"; : > "$tmp" && echo "$tmp"; })"; '
             '[ -n "$tmp" ] || { echo "atomic write: could not create temp file" >&2; exit 1; }; '
-            "trap 'rm -f \\\"$tmp\\\"' EXIT; "
+            "trap 'rm -f \"$tmp\"' EXIT; "
             'if [ -e "$t" ]; then '
             'm="$(stat -c%a "$t" 2>/dev/null || stat -f%Lp "$t" 2>/dev/null || true)"; '
             '[ -n "$m" ] && chmod "$m" "$tmp" 2>/dev/null || true; '
             "fi; "
             'cat > "$tmp"; '
+            # A dropped connection looks like the end of the content to `cat`: swap only the whole of it.
+            f'[ "$(wc -c < "$tmp")" -eq {size} ] '
+            '|| { echo "only part of the content arrived; the file was not changed" >&2; exit 1; }; '
             # new file: umask-default perms instead of mktemp's 0600 (#70856). Runs AFTER cat so a
             # write-masking umask can't EACCES the stream; quoted "=rw" so zsh doesn't =word-expand it.
             'if [ ! -e "$t" ]; then chmod "=rw" "$tmp" 2>/dev/null || true; fi; '
@@ -1035,8 +1052,10 @@ class ShellFileOperations(FileOperations):
             hint_parts.append(
                 f"Use offset={end_line + 1} to continue reading "
                 f"(showing {offset}-{end_line} of {total_lines} lines)")
-        numbered, truncated_lines = self._number_lines(page_lines, offset)
-        return ReadResult(
+        cut_lines: dict[int, str] = {}
+        numbered, truncated_lines = self._number_lines(page_lines, offset, cut_lines)
+        return PageResult(
+            _cut_lines=cut_lines,
             content=numbered, total_lines=total_lines,
             file_size=file_size, truncated=truncated, hint=" ".join(hint_parts),
             truncated_lines=True if truncated_lines else None)
@@ -1063,7 +1082,7 @@ class ShellFileOperations(FileOperations):
             return self._read_file_sequential(path, offset, limit)
 
         from tools.results import get_max_line_length
-        line_clamp_bytes = 4 * get_max_line_length() + 1
+        line_clamp_bytes = 4 * get_max_line_length() + 1 + CONTEXT_CHARS
         end_line = offset + limit - 1
         sentinel = _new_sentinel(_READ_SENTINEL_PREFIX)
         probe = self._exec(self._read_probe_cmd(path, offset, end_line, line_clamp_bytes, sentinel))
@@ -1138,7 +1157,28 @@ class ShellFileOperations(FileOperations):
     def _native_path(self, path: str) -> str:
         return self.shell.native_path(path)
 
-    def _read_file_native(self, path: str, offset: int, limit: int) -> ReadResult:
+    @staticmethod
+    def _page_stat(fh, path_stat, tail):
+        # Ordinary reads stream to EOF. Only tails need a boundary tied to the open handle.
+        return path_stat if tail is None else os.fstat(fh.fileno())
+
+    def _native_binary_page(self, path, sample, offset, limit, file_size, tail):
+        if not (has_binary_extension(path) or self._is_likely_binary_bytes(sample)):
+            return None
+        if tail is not None:  # Non-text tails use the ordinary counted path.
+            return ReadResult(is_binary=True)
+        return self._read_binary_file(path, offset, limit, file_size, sample)
+
+    def read_tail(self, path: str, lines: int, limit: int) -> tuple[int, ReadResult]:
+        """Read a bounded native tail when possible, otherwise count and settle as on remote shells."""
+        if self._native_read_enabled():
+            result = self._read_file_native(self._expand_path(path), 1, limit, tail=lines)
+            if result._tail_offset is not None:
+                return result._tail_offset, result
+        offset = tail_offset(self, path, lines, 1)
+        return settle_tail(self, path, lines, offset, limit, self.read_file(path, offset, limit))
+
+    def _read_file_native(self, path: str, offset: int, limit: int, tail: Optional[int] = None) -> ReadResult:
         """``read_file`` without a shell — same contract as the shell path, byte for
         byte. ``os.stat`` is the ``[ -f ]`` guard (a stat, never an open, so FIFOs and
         devices are refused before anything touches them); the first 1000 bytes drive
@@ -1147,7 +1187,9 @@ class ShellFileOperations(FileOperations):
         newline-terminated) then decoded with errors="replace" like the transport.
         One chunked pass counts lines and collects the page, so neither the file nor
         a pathological line is ever held whole. ``path`` is already expanded; any
-        unexpected OSError hands over to the shell path."""
+        unexpected OSError hands over to the shell path. ``tail`` replaces ``offset`` with
+        the last N lines of the bytes present at open; a result without ``_tail_offset``
+        means that tail could not be read here."""
         import stat as _stat
 
         full = path if os.path.isabs(path) else os.path.join(
@@ -1167,7 +1209,7 @@ class ShellFileOperations(FileOperations):
             return self._image_redirect_result(file_size)
 
         from tools.results import get_max_line_length
-        clamp = 4 * get_max_line_length() + 1
+        clamp = 4 * get_max_line_length() + 1 + CONTEXT_CHARS
         end_line = offset + limit - 1
 
         page: list[bytes] = []
@@ -1180,17 +1222,25 @@ class ShellFileOperations(FileOperations):
         try:
             with open(full, "rb") as fh:
                 sample = fh.read(1000)
-                ext_binary = has_binary_extension(path)
-                if ext_binary or self._is_likely_binary_bytes(sample):
-                    return self._read_binary_file(path, offset, limit, file_size, sample)
-                fh.seek(0)
-                while True:
-                    chunk = fh.read(1 << 20)
-                    if not chunk:
-                        break
+                st = self._page_stat(fh, st, tail)
+                file_size = st.st_size
+                binary = self._native_binary_page(path, sample, offset, limit, file_size, tail)
+                if binary is not None:
+                    return binary
+                for prefix, chunk in page_chunks(fh, file_size, tail, sample):
                     digest.update(chunk)
                     last_byte = chunk[-1:]
+                    if prefix:
+                        total_lines += chunk.count(b"\n")
+                        lineno = total_lines + 1
+                        offset, end_line = lineno, lineno + limit - 1
+                        continue
                     pos, n = 0, len(chunk)
+                    if cnt := skip_dense_prefix(chunk, offset - lineno):
+                        total_lines += cnt
+                        lineno += cnt
+                        have_partial = not chunk.endswith(b"\n")
+                        continue
                     while pos < n:
                         if lineno > end_line:
                             # Count the unread suffix in bulk, including the chunk
@@ -1215,6 +1265,8 @@ class ShellFileOperations(FileOperations):
                         pos = nl + 1
         except OSError:
             return self._read_file_sequential(path, offset, limit)
+        except EOFError:  # truncated under the read; fall back to the counted path
+            return ReadResult()
         if have_partial and offset <= lineno <= end_line:
             # ``sed`` prints a final line that lacks a newline; ``cut`` adds one.
             page.append(bytes(kept) + b"\n")
@@ -1224,6 +1276,9 @@ class ShellFileOperations(FileOperations):
             read_output, offset=offset, end_line=end_line, total_lines=total_lines,
             file_size=file_size,
             file_ends_with_newline=(last_byte == b"\n") if file_size else None)
+        if tail is not None and tail_start(result.total_lines, tail, 1) != offset:
+            return ReadResult()  # Line count changed after locating the suffix; retry via the counted path.
+        result._tail_offset = offset if tail is not None else None
         result._snapshot = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, digest.digest())
         return result
 
@@ -1245,7 +1300,7 @@ class ShellFileOperations(FileOperations):
         reaches ``head``/``sed``. A missing path echoes ``MISSING_SENTINEL`` (a compound
         command only reports its last status). Every stage silences stderr: the local
         backend merges stderr into stdout and a stray diagnostic would land inside a
-        segment. The byte clamp is ``4 * max_line_length + 1``; see ``_read_file_sequential``."""
+        segment. The byte clamp is ``4 * max_line_length + 1`` plus the text the redaction check reads; see ``_read_file_sequential``."""
         arg = self._escape_shell_arg(path)
         mark = f"echo {sentinel}"
         return (
@@ -1318,7 +1373,7 @@ class ShellFileOperations(FileOperations):
         # (silent truncation). UTF-8 codepoints are ≤4 bytes, so every over-long
         # line still trips the char clamp, which also drops a boundary-split U+FFFD.
         from tools.results import get_max_line_length
-        line_clamp_bytes = 4 * get_max_line_length() + 1
+        line_clamp_bytes = 4 * get_max_line_length() + 1 + CONTEXT_CHARS
         end_line = offset + limit - 1
         read_result = self._exec(
             f"sed -n '{offset},{end_line}p' {self._escape_shell_arg(path)}"
@@ -1379,8 +1434,10 @@ class ShellFileOperations(FileOperations):
                     f"Note: offset {offset} is beyond the end of the file "
                     f"({total_lines} lines total). Retry with offset <= "
                     f"{total_lines}."))
-        numbered, truncated_lines = self._numbered_page(read_output, offset)
-        return ReadResult(
+        cut_lines: dict[int, str] = {}
+        numbered, truncated_lines = self._numbered_page(read_output, offset, cut_lines)
+        return PageResult(
+            _cut_lines=cut_lines,
             content=numbered, total_lines=total_lines,
             file_size=file_size, truncated=truncated, hint=hint,
             truncated_lines=True if truncated_lines else None)
@@ -1798,7 +1855,7 @@ class ShellFileOperations(FileOperations):
         and a success-shaped no-op stops the model burning turns on re-reads.
         Otherwise attach a best-effort "Did you mean?" snippet to the error."""
         from tools.builtin.files.fuzzy import format_no_match_hint, is_already_applied
-        if is_already_applied(content, old_string, new_string):
+        if is_already_applied(content, old_string, new_string, error):
             return PatchResult(
                 success=True, no_change=True,
                 note=(

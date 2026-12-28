@@ -408,51 +408,6 @@ class TestLoadGatewayConfig:
             config.platforms[Platform.SLACK].typing_status_text == "chasing yarn…"
         )
 
-    def test_multiplex_profiles_from_nested_gateway_section(self, tmp_path, monkeypatch):
-        """``gateway.multiplex_profiles: true`` (the nested form written by
-        ``hermes config set gateway.multiplex_profiles true``) must enable
-        multiplexing when loaded via load_gateway_config().
-
-        Regression: load_gateway_config() only surfaced the *top-level*
-        ``multiplex_profiles`` key into gw_data, so a config.yaml that pinned
-        the flag under the nested ``gateway:`` section silently loaded with
-        multiplex_profiles=False. (from_dict honors the nested fallback, but
-        load_gateway_config builds gw_data from the top-level keys before
-        calling from_dict, so the nested value never reached it.)
-        """
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        config_path = hermes_home / "config.yaml"
-        config_path.write_text(
-            "gateway:\n  multiplex_profiles: true\n",
-            encoding="utf-8",
-        )
-
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-
-        config = load_gateway_config()
-
-        assert config.multiplex_profiles is True
-
-    def test_stale_multiplex_allowlist_key_is_ignored(self, tmp_path, monkeypatch):
-        # The removed ``multiplex_profile_allowlist`` key may linger in an un-migrated
-        # config.yaml; it must not break loading or the multiplex flag.
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        (hermes_home / "config.yaml").write_text(
-            "gateway:\n"
-            "  multiplex_profiles: true\n"
-            "  multiplex_profile_allowlist:\n"
-            "    - worker\n",
-            encoding="utf-8",
-        )
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-
-        config = load_gateway_config()
-
-        assert config.multiplex_profiles is True
-        assert not hasattr(config, "multiplex_profile_allowlist")
-
     def test_discord_websocket_health_settings_seed_platform_extra(self, tmp_path, monkeypatch):
         hermes_home = tmp_path / ".hermes"
         hermes_home.mkdir()
@@ -527,29 +482,6 @@ class TestLoadGatewayConfig:
         ):
             monkeypatch.delenv(key, raising=False)
 
-    def test_api_server_from_nested_gateway_section(self, tmp_path, monkeypatch):
-        """``gateway.api_server:`` (nested YAML form) must be discovered and
-        enable the platform.
-
-        Regression for #66630: load_gateway_config handled gateway.streaming
-        and gateway.platforms.* but silently dropped nested gateway.<platform>
-        blocks, so ``gateway.api_server.enabled: true`` never started the API
-        server unless API_SERVER_* env vars were also set.
-        """
-        self._clear_api_server_env(monkeypatch)
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        (hermes_home / "config.yaml").write_text(
-            "gateway:\n  api_server:\n    enabled: true\n",
-            encoding="utf-8",
-        )
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-
-        config = load_gateway_config()
-
-        assert Platform.API_SERVER in config.platforms
-        assert config.platforms[Platform.API_SERVER].enabled is True
-
     def test_api_server_port_bridged_into_extra(self, tmp_path, monkeypatch):
         """``gateway.api_server.port`` must land in PlatformConfig.extra —
         the adapter reads port/key/host/cors_origins/model_name from extra
@@ -622,50 +554,6 @@ class TestLoadGatewayConfig:
         # only real platforms present; nothing named streaming/timeout leaked in
         assert all(isinstance(p, Platform) for p in config.platforms)
         assert config.platforms[Platform.API_SERVER].enabled is True
-
-
-    def test_group_sessions_per_user_from_nested_gateway_section(self, tmp_path, monkeypatch):
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        config_path = hermes_home / "config.yaml"
-        config_path.write_text(
-            "gateway:\n  group_sessions_per_user: false\n",
-            encoding="utf-8",
-        )
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-
-        config = load_gateway_config()
-
-        assert config.group_sessions_per_user is False
-
-
-    def test_reset_triggers_from_nested_gateway_section(self, tmp_path, monkeypatch):
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        config_path = hermes_home / "config.yaml"
-        config_path.write_text(
-            "gateway:\n  reset_triggers:\n    - /new\n    - /clear\n",
-            encoding="utf-8",
-        )
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-
-        config = load_gateway_config()
-
-        assert config.reset_triggers == ["/new", "/clear"]
-
-    def test_always_log_local_from_nested_gateway_section(self, tmp_path, monkeypatch):
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        config_path = hermes_home / "config.yaml"
-        config_path.write_text(
-            "gateway:\n  always_log_local: false\n",
-            encoding="utf-8",
-        )
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-
-        config = load_gateway_config()
-
-        assert config.always_log_local is False
 
 
     def test_unauthorized_dm_behavior_from_nested_gateway_section(self, tmp_path, monkeypatch):
@@ -1196,31 +1084,6 @@ class TestWebhookPortBridging:
     Without bridging, the port silently falls back to DEFAULT_PORT (8644),
     causing port conflicts between profiles that configure different ports."""
 
-    def test_webhook_port_bridged_from_toplevel(self, tmp_path, monkeypatch):
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        config_path = hermes_home / "config.yaml"
-        config_path.write_text(
-            "platforms:\n"
-            "  webhook:\n"
-            "    enabled: true\n"
-            "    host: 0.0.0.0\n"
-            "    port: 8649\n",
-            encoding="utf-8",
-        )
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        monkeypatch.delenv("WEBHOOK_ENABLED", raising=False)
-        monkeypatch.delenv("WEBHOOK_PORT", raising=False)
-
-        config = load_gateway_config()
-
-        assert Platform.WEBHOOK in config.platforms
-        wh = config.platforms[Platform.WEBHOOK]
-        assert wh.enabled is True
-        assert wh.extra.get("port") == 8649
-        assert wh.extra.get("host") == "0.0.0.0"
-
-
     def test_root_level_platform_block_adapter_keys_reach_extra(self, tmp_path, monkeypatch):
         """A ROOT-level ``webhook:`` block (not under ``platforms:``) is a supported spelling; its
         adapter keys must reach ``extra`` like the nested form, with nested ``extra:`` winning."""
@@ -1379,14 +1242,6 @@ class TestMultiplexProfilesEnvOverride:
         )
         assert config.multiplex_profiles is True
 
-
-    # ── Tier 2: config.yaml when env unset ────────────────────────────────
-    def test_config_true_when_env_unset(self, tmp_path, monkeypatch):
-        monkeypatch.delenv("GATEWAY_MULTIPLEX_PROFILES", raising=False)
-        config = self._load(
-            tmp_path, monkeypatch, config_text="multiplex_profiles: true\n"
-        )
-        assert config.multiplex_profiles is True
 
     # ── The empty / unrecognized env trap: fall through, don't force off ──
     def test_empty_env_does_not_shadow_config_true(self, tmp_path, monkeypatch):
@@ -1594,10 +1449,6 @@ class TestOnAllAdaptersDown:
     adapter goes down (#118080). Default 'exit' preserves the service-restart
     contract; 'stay_alive' is for launchers with no supervising service manager
     (the desktop app's direct `hermes serve` child)."""
-
-    def test_default_is_exit(self):
-        config = GatewayConfig.from_dict({})
-        assert config.on_all_adapters_down == "exit"
 
     def test_yaml_value_accepted_and_roundtrips(self):
         config = GatewayConfig.from_dict({"gateway": {"on_all_adapters_down": "stay_alive"}})

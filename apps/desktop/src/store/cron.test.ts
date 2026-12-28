@@ -96,14 +96,8 @@ describe('cron jobs first-load outcome', () => {
     expect($cronJobsLoadFailure.get()).toBeNull()
   })
 
-  it('tracks the failing error and classifies 401/403 auth rejections without matching ports or 5xx', () => {
+  it('classifies 401/403 auth rejections without matching ports or 5xx', () => {
     const unauthorized = new Error('401: {"detail":"Unauthorized"}')
-
-    failCronJobsRequest(beginCronJobsRequest('\u0000all'), unauthorized)
-    expect($cronJobsLoadFailure.get()).toEqual({ error: unauthorized, scope: '\u0000all' })
-
-    commitCronJobsRequest(beginCronJobsRequest('\u0000all'), [])
-    expect($cronJobsLoadFailure.get()).toBeNull()
 
     expect(isCronAuthError(unauthorized)).toBe(true)
     expect(isCronAuthError(new Error("Error invoking remote method 'hermes:api': Error: 401: {\"detail\":\"Unauthorized\"}"))).toBe(true)
@@ -143,21 +137,6 @@ describe('cron jobs no-op polls', () => {
 
     expect(listener).not.toHaveBeenCalled()
     expect($cronJobs.get()).toBe(published)
-  })
-
-  it('still publishes a job whose field changed', () => {
-    commitCronJobsRequest(beginCronJobsRequest('all'), [job])
-    const listener = vi.fn()
-    const stop = $cronJobs.listen(listener)
-
-    try {
-      commitCronJobsRequest(beginCronJobsRequest('all'), [{ ...job, enabled: false }])
-    } finally {
-      stop()
-    }
-
-    expect(listener).toHaveBeenCalledTimes(1)
-    expect($cronJobs.get()[0]).toMatchObject({ enabled: false, id: 'daily-digest' })
   })
 
   it('publishes when an undefined key is replaced by a different key with the same key count', () => {

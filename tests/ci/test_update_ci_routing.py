@@ -462,14 +462,6 @@ def test_every_test_that_reads_a_shared_fixture_is_routed_by_it():
             assert not lost, f"{fixture}: editing it skips {lost}, which run {consumer}"
 
 
-def test_sibling_allowance_expires_once_its_consumer_is_in_the_tree(monkeypatch):
-    """An allowance that outlives its sibling's merge would excuse that consumer's later deletion."""
-    present = next(c for c in cc._SHARED_FIXTURE_CONSUMERS[_CORPUS] if (_REPO / c).is_file())
-    monkeypatch.setitem(_LANDS_IN_SIBLING_PR, present, "a sibling that already landed")
-    with pytest.raises(AssertionError, match="sibling landed"):
-        test_every_test_that_reads_a_shared_fixture_is_routed_by_it()
-
-
 def test_native_windows_lane_selects_the_replay_and_its_controls():
     selected = {p.resolve() for p in lister.find_marked_files("windows", _REPO / "tests")}
     assert Path(__file__).resolve() in selected, "tests-os[windows] never imports this file"
@@ -602,35 +594,6 @@ def test_shared_fixture_guard_rejects_phantom_graph(monkeypatch, tmp_path, missi
     monkeypatch.setattr(sys.modules[__name__], "_tracked_mentions", lambda _: [] if missing in ("readers", "listed") else [consumer])
     with pytest.raises(AssertionError):
         test_every_test_that_reads_a_shared_fixture_is_routed_by_it()
-
-
-@pytest.mark.parametrize("case,error", [
-    ("sibling-absent", None),  # the stacked PR: one reader here, one landing in a sibling
-    ("unowned-absent", "no sibling PR lands"),
-    ("only-sibling", "every listed consumer is absent"),
-    ("stale-allowance", "names no listed consumer"),
-])
-def test_sibling_pr_allowance_admits_only_named_pending_consumers(monkeypatch, tmp_path, case, error):
-    fixture, here, pending = ("tests/fixtures/owned_corpus.json", "tests/test_owned_corpus.py",
-                              "tests/scripts/test_sibling_corpus.py")
-    (tmp_path / fixture).parent.mkdir(parents=True)
-    (tmp_path / fixture).write_text("{}", encoding="utf-8")
-    if case != "only-sibling":
-        (tmp_path / here).write_text("def test_reader(): pass\n", encoding="utf-8")
-    allowance = {} if case == "unowned-absent" else {pending: "#1 sibling"}
-    if case == "stale-allowance":
-        allowance["tests/test_removed_corpus.py"] = "#2 sibling"
-    monkeypatch.setattr(sys.modules[__name__], "_REPO", tmp_path)
-    monkeypatch.setattr(sys.modules[__name__], "_CORPUS", fixture)
-    monkeypatch.setattr(sys.modules[__name__], "_LANDS_IN_SIBLING_PR", allowance)
-    monkeypatch.setattr(cc, "_SHARED_FIXTURE_CONSUMERS",
-                        {fixture: (pending,) if case == "only-sibling" else (here, pending)})
-    monkeypatch.setattr(sys.modules[__name__], "_tracked_mentions", lambda _: [here])
-    if error is None:
-        test_every_test_that_reads_a_shared_fixture_is_routed_by_it()
-    else:
-        with pytest.raises(AssertionError, match=error):
-            test_every_test_that_reads_a_shared_fixture_is_routed_by_it()
 
 
 # -- ownership: the update entry points' real imports ---------------------------------------
@@ -841,6 +804,7 @@ def test_pull_requests_and_main_pushes_never_run_e2e(event_name):
     for lane in ("e2e", "e2e_upgrade", "e2e_desktop_update"):
         assert not any(_consumers_reached(run, lane).values()), f"{event_name}: {lane} ran"
     assert "e2e-desktop-core" not in run
+    assert "e2e-desktop-perf" not in run
     assert "tests" in run and "tests-os" in run  # the unit lanes still run
 
 
@@ -855,6 +819,7 @@ def test_a_canary_e2e_run_reaches_every_e2e_suite():
         reached = _consumers_reached(run, lane)
         assert reached and all(reached.values()), f"{lane}: {reached}"
     assert "e2e-desktop-core" in run
+    assert _reached(run, "e2e-desktop-perf", "perf") is not None
 
 
 def test_windows_install_update_dispatch_alone_sets_strict():

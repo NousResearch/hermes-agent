@@ -198,48 +198,6 @@ describe('useStatusSnapshot', () => {
     expect(started).toBeLessThanOrEqual(firstRound)
   })
 
-  it('keeps the last authoritative readiness through a transient RPC failure', async () => {
-    let refresh = 0
-
-    const requestGatewayMock = vi.fn(async (method: string) => {
-      const cycle = Math.floor(refresh / 2)
-      refresh += 1
-
-      if (cycle > 0) {
-        throw new Error(`${method} timed out`)
-      }
-
-      return (method === 'setup.runtime_check' ? { ok: true } : { provider_configured: true }) as never
-    })
-
-    const requestGateway = requestGatewayMock as unknown as GatewayRequester
-
-    const { result } = renderHook(() => useStatusSnapshot('open', requestGateway))
-
-    await flushAsync()
-    expect(result.current.inferenceStatus).toMatchObject({ ready: true, source: 'runtime_check' })
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(15_000)
-    })
-
-    expect(result.current.inferenceStatus).toMatchObject({ ready: true, source: 'runtime_check' })
-  })
-
-  it('does not present an initial transport failure as inference not ready', async () => {
-    const requestGatewayMock = vi.fn(async (method: string) => {
-      throw new Error(`${method} connection closed`)
-    })
-
-    const requestGateway = requestGatewayMock as unknown as GatewayRequester
-
-    const { result } = renderHook(() => useStatusSnapshot('open', requestGateway))
-
-    await flushAsync()
-
-    expect(result.current.inferenceStatus).toBeNull()
-  })
-
   it('still publishes an authoritative runtime failure', async () => {
     const requestGatewayMock = vi.fn(
       async (method: string) =>

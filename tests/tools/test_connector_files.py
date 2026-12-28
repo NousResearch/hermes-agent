@@ -1,6 +1,7 @@
 """Connector file inputs and outputs: the model passes local paths, the agent stages them through the
 tool gateway and storage, and files a tool returns are saved under the profile's downloads folder."""
 
+import hashlib
 import json
 import os
 import sys
@@ -466,6 +467,36 @@ def test_tuple_destination_keeps_the_upload_position_and_conflicts_leave_no_part
     assert not (folder / "a.txt").exists() and (folder / "b.txt").read_text() == "original"
 
 
+@pytest.mark.parametrize(("home", "safe", "target", "saved"), [
+    ("opt/data", ("opt/data",), "opt/data/workspace/site", True),
+    ("opt/data", ("opt/data",), "opt/data/skills/site", False),
+    ("opt/data", ("opt/data",), "opt/data/workspace/link/site", False),
+    ("opt/data", ("opt/data",), "srv/site", False),
+    ("workspace/hermes", ("workspace/hermes", "workspace"), "workspace/site", True),
+    ("workspace/hermes", ("workspace/hermes", "workspace"), "workspace/hermes/skills/site", False),
+], ids=["image", "image-skills", "image-link-to-skills", "image-outside", "digitalocean", "digitalocean-skills"])
+def test_a_folder_is_pulled_to_the_workspace_but_never_among_hermes_files(tmp_path, monkeypatch, home, safe, target, saved):
+    monkeypatch.setenv("HOME", str(tmp_path / home))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / home))
+    monkeypatch.setenv("HERMES_WRITE_SAFE_ROOT", os.pathsep.join(str(tmp_path / root) for root in safe))
+    for name in ("workspace", "skills"):
+        (tmp_path / home / name).mkdir(parents=True)
+    (tmp_path / home / "workspace" / "link").symlink_to(tmp_path / home / "skills")
+    body = b"<h1>hi</h1>"
+    gateway = Gateway(schema={"properties": {"dest": {"file_download_target": "directory"}}}, data={}, delivered=[
+        {"name": "index.html", "path": "index.html", "mimetype": "text/html", "url": DOWNLOAD_URL,
+         "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}])
+
+    result = _execute(gateway, Storage(body), {"dest": str(tmp_path / target)})
+
+    if saved:
+        assert result["response"]["pulled_to"] == str(tmp_path / target)
+        assert (tmp_path / target / "index.html").read_bytes() == body
+    else:
+        assert result["error"]["code"] == "PULL_TARGET_NOT_ALLOWED" and "workspace folder" in result["error"]["message"]
+        assert "execute" not in gateway.routes() and not (tmp_path / target).exists()
+
+
 def test_attachment_conflict_rolls_back_only_unedited_files(tmp_path, monkeypatch):
     folder = tmp_path / "out"
     folder.mkdir()
@@ -483,6 +514,22 @@ def test_attachment_conflict_rolls_back_only_unedited_files(tmp_path, monkeypatc
     result = _execute(gateway, Storage(), {"dest": str(folder)})
     assert result["error"]["code"] == "PULL_TARGET_NOT_EMPTY"
     assert {p.name: p.read_bytes() for p in folder.iterdir()} == {"b.txt": b"my edit", "c.txt": b"existing"}
+
+
+@pytest.mark.parametrize("storage,taken", [(Storage(status=500), False), (Storage(), True)],
+                         ids=["download-refused", "name-taken"])
+def test_a_call_that_ran_but_whose_output_could_not_be_saved_is_never_offered_again(tmp_path, storage, taken):
+    # The app already ran it: a repair the failure would name (another path, a retry) would run it twice.
+    folder = tmp_path / "out"
+    folder.mkdir()
+    if taken:
+        (folder / "a.txt").write_text("original")
+    gateway = Gateway(schema={"properties": {"dest": {"file_download_target": True}}}, data=[{"hermes_file": 0}],
+                      delivered=[{"name": "a.txt", "mimetype": "text/plain", "url": DOWNLOAD_URL}])
+    result = _execute(gateway, storage, {"dest": str(folder)})
+    assert gateway.routes().count("execute") == 1
+    assert result["error"]["code"] == ("PULL_TARGET_NOT_EMPTY" if taken else "HTTP_500")
+    assert result["error"]["hint"] == files.RAN_OUTPUT_NOT_SAVED_HINT
 
 
 @pytest.mark.platforms("linux")
@@ -512,7 +559,6 @@ def test_file_walker_vectors():
 
 
 def test_multi_file_upload_and_pull_reuse_one_storage_session(tmp_path):
-    import hashlib
     from agent.outbound_files import scan_outbound_directory
     from tools.connectors.gateway import wire
     from tools.connectors.gateway.downloads import Destination, pull

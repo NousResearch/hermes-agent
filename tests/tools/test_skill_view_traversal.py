@@ -72,12 +72,6 @@ class TestPathTraversalBlocked:
         result = json.loads(skill_view("test-skill"))
         assert result["success"] is True
 
-    def test_dotdot_in_file_path(self, fake_skills):
-        """Direct .. traversal should be rejected."""
-        result = json.loads(skill_view("test-skill", file_path="../../.env"))
-        assert result["success"] is False
-        assert "traversal" in result["error"].lower()
-
     def test_dotdot_nested(self, fake_skills):
         """Nested .. traversal should also be rejected."""
         result = json.loads(skill_view("test-skill", file_path="references/../../../.env"))

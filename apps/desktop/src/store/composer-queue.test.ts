@@ -6,7 +6,6 @@ import {
   $parkedQueueSessions,
   $queuedPromptsBySession,
   clearQueuedPrompts,
-  dequeueQueuedPrompt,
   enqueueQueuedPrompt,
   getFrozenQueuedTransport,
   getQueuedPrompts,
@@ -25,8 +24,9 @@ import {
   simulateComposerQueueReloadForTests,
   unparkQueuedPrompts,
   updateQueuedPrompt,
-  updateQueuedPromptText
+  writeSessionQueue
 } from './composer-queue'
+import { $notifications } from './notifications'
 
 const SESSION_KEY = 'session-abc'
 const QUEUE_STORAGE_KEY = 'hermes.desktop.composerQueue.v1'
@@ -130,15 +130,6 @@ describe('composer queue store', () => {
     expect(revokeObjectURL).not.toHaveBeenCalledWith(newUrl)
   })
 
-  it('queues prompts in FIFO order', () => {
-    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'first' })
-    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'second' })
-
-    expect(dequeueQueuedPrompt(SESSION_KEY)?.text).toBe('first')
-    expect(dequeueQueuedPrompt(SESSION_KEY)?.text).toBe('second')
-    expect(dequeueQueuedPrompt(SESSION_KEY)).toBeNull()
-  })
-
   it('clones attachments when queueing', () => {
     const source = [attachment('a-1')]
     const queued = enqueueQueuedPrompt(SESSION_KEY, { attachments: source, text: 'check clones' })
@@ -146,20 +137,6 @@ describe('composer queue store', () => {
     expect(queued).not.toBeNull()
     expect(getQueuedPrompts(SESSION_KEY)[0]?.attachments[0]).toEqual(source[0])
     expect(getQueuedPrompts(SESSION_KEY)[0]?.attachments[0]).not.toBe(source[0])
-  })
-
-  it('updates and removes queued entries by id', () => {
-    const first = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'draft one' })
-    const second = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'draft two' })
-
-    expect(first).not.toBeNull()
-    expect(second).not.toBeNull()
-
-    expect(updateQueuedPromptText(SESSION_KEY, first!.id, 'draft one edited')).toBe(true)
-    expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.text)).toEqual(['draft one edited', 'draft two'])
-
-    expect(removeQueuedPrompt(SESSION_KEY, first!.id)).toBe(true)
-    expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.text)).toEqual(['draft two'])
   })
 
   it('promotes a queued entry to the front', () => {
@@ -203,15 +180,76 @@ describe('composer queue store', () => {
     expect($queuedPromptsBySession.get()[SESSION_KEY]).toBeUndefined()
     expect(window.localStorage.getItem(QUEUE_STORAGE_KEY)).toBeNull()
   })
+})
 
-  it('persists queue entries into local storage', () => {
-    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'persist me' })
+describe('a queue the app could not save (#168442)', () => {
+  const whileFull = (write: () => void) => {
+    const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError')
+    })
 
-    const raw = window.localStorage.getItem(QUEUE_STORAGE_KEY)
-    expect(raw).toBeTruthy()
+    write()
+    setItem.mockRestore()
+  }
 
-    const parsed = JSON.parse(String(raw)) as Record<string, { text: string }[]>
-    expect(parsed[SESSION_KEY]?.[0]?.text).toBe('persist me')
+  // What another window's successful write leaves here: the stored map, then its storage event.
+  const otherWindowStores = (state: Record<string, unknown>) => {
+    window.localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(state))
+    window.dispatchEvent(new StorageEvent('storage', { key: QUEUE_STORAGE_KEY }))
+  }
+
+  const other = { id: 'other-1', text: 'other window', attachments: [], queuedAt: 1 }
+
+  beforeEach(() => {
+    window.localStorage.removeItem(QUEUE_STORAGE_KEY)
+    simulateComposerQueueReloadForTests()
+    $notifications.set([])
+  })
+
+  it('says a queued message is not saved, and takes that back once it is', () => {
+    whileFull(() => enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'at risk' }))
+    expect($notifications.get().map(n => n.id)).toEqual(['composer-queue-unsaved'])
+
+    enqueueQueuedPrompt('elsewhere', { attachments: [], text: 'room again' })
+    expect($notifications.get()).toEqual([])
+    simulateComposerQueueReloadForTests()
+    expect(getQueuedPrompts(SESSION_KEY).map(e => e.text)).toEqual(['at risk'])
+  })
+
+  it('keeps the unsaved message, and the other window’s, through that window’s write and the next save', () => {
+    whileFull(() => enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'at risk' }))
+    otherWindowStores({ 'other-chat': [other] })
+    expect(getQueuedPrompts(SESSION_KEY).map(e => e.text)).toEqual(['at risk'])
+
+    // Written without its storage event yet: the next save must not drop it.
+    window.localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify({ 'other-chat': [other, { ...other, id: 'other-2' }] }))
+    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'later' })
+    simulateComposerQueueReloadForTests()
+    expect(getQueuedPrompts(SESSION_KEY).map(e => e.text)).toEqual(['at risk', 'later'])
+    expect(getQueuedPrompts('other-chat').map(e => e.id)).toEqual(['other-1', 'other-2'])
+  })
+
+  it('follows the other window in the same chat, and deleting the unsaved message deletes only that', () => {
+    whileFull(() => enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'at risk' }))
+    otherWindowStores({ [SESSION_KEY]: [other, { ...other, id: 'other-2' }] })
+    expect(getQueuedPrompts(SESSION_KEY).map(e => e.text)).toEqual(['at risk', 'other window', 'other window'])
+
+    // The other window sent one of its own: it must not come back from this window's copy.
+    otherWindowStores({ [SESSION_KEY]: [other] })
+    const [unsaved, ...rest] = getQueuedPrompts(SESSION_KEY)
+    expect(rest.map(e => e.id)).toEqual(['other-1'])
+
+    // A delete that cannot be stored either still holds here, and the next save keeps the rest.
+    whileFull(() => removeQueuedPrompt(SESSION_KEY, unsaved!.id))
+    expect(getQueuedPrompts(SESSION_KEY).map(e => e.id)).toEqual(['other-1'])
+    enqueueQueuedPrompt('elsewhere', { attachments: [], text: 'room again' })
+    simulateComposerQueueReloadForTests()
+    expect(getQueuedPrompts(SESSION_KEY).map(e => e.id)).toEqual(['other-1'])
+  })
+
+  it('stays quiet for a message the gateway holds', () => {
+    whileFull(() => writeSessionQueue(SESSION_KEY, [{ ...other, serverStatus: 'queued' }]))
+    expect($notifications.get()).toEqual([])
   })
 })
 
@@ -589,11 +627,6 @@ describe('composer queue terminal payload persistence', () => {
     expect(getFrozenQueuedTransport(first!.id)).toBeUndefined()
     expect(getFrozenQueuedTransport(second!.id)).toBeDefined()
 
-    const dequeued = dequeueQueuedPrompt(SESSION_KEY)
-
-    expect(dequeued?.id).toBe(second!.id)
-    expect(getFrozenQueuedTransport(second!.id)).toBeUndefined()
-
     const third = enqueueQueuedPrompt(SESSION_KEY, {
       attachments: [],
       text: TERMINAL_CHIP_DRAFT,
@@ -603,6 +636,7 @@ describe('composer queue terminal payload persistence', () => {
 
     clearQueuedPrompts(SESSION_KEY)
 
+    expect(getFrozenQueuedTransport(second!.id)).toBeUndefined()
     expect(getFrozenQueuedTransport(third!.id)).toBeUndefined()
     expect(getQueuedPrompts(SESSION_KEY)).toEqual([])
   })

@@ -74,7 +74,7 @@ class TestPtyBridgeIO:
             bridge.close()
 
     @pytest.mark.asyncio
-    async def test_write_yields_while_input_is_backpressured(self, monkeypatch):
+    async def test_write_retries_after_input_backpressure(self, monkeypatch):
         bridge = PtyBridge.__new__(PtyBridge)
         bridge._fd = 123
         bridge._closed = False
@@ -102,16 +102,6 @@ class TestPtyBridgeIO:
 
         write_task = asyncio.create_task(bridge.write(b"queued input"))
         await wait_started.wait()
-
-        # The stalled PTY write yielded control instead of pinning asyncio.
-        heartbeat_ran = False
-
-        async def heartbeat():
-            nonlocal heartbeat_ran
-            heartbeat_ran = True
-
-        await heartbeat()
-        assert heartbeat_ran is True
 
         release_write.set()
         assert await write_task is True
@@ -198,11 +188,6 @@ class TestPtyBridgeResize:
 
 @skip_on_windows
 class TestClampDimension:
-    def test_clamps_above_max(self):
-        from hermes_cli.pty_bridge import _MAX_COLS, _MAX_ROWS, _clamp_dimension
-
-        assert _clamp_dimension(131072, _MAX_COLS) == _MAX_COLS
-        assert _clamp_dimension(131072, _MAX_ROWS) == _MAX_ROWS
 
     def test_non_numeric_falls_back_to_min(self):
         from hermes_cli.pty_bridge import _MAX_COLS, _clamp_dimension

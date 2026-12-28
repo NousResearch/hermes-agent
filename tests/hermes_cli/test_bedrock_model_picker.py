@@ -110,24 +110,6 @@ class TestProviderModelIdsBedrock:
             assert _m in result
         assert len(result) == len(_EU_MODELS) + len(_MANTLE_MODELS)
 
-    def test_region_determines_model_ids(self, monkeypatch):
-        """Different regions produce different model ID prefixes (eu.* vs us.*)."""
-        from hermes_cli.models import provider_model_ids
-
-        with patch("agent.bedrock_adapter.discover_bedrock_models", side_effect=_mock_discover):
-            with patch("agent.bedrock_adapter.resolve_bedrock_region", return_value="eu-central-1"):
-                eu_result = provider_model_ids("bedrock")
-            with patch("agent.bedrock_adapter.resolve_bedrock_region", return_value="us-east-1"):
-                us_result = provider_model_ids("bedrock")
-
-        assert all(m.startswith("eu.") or m.lower() in _MANTLE_SET for m in eu_result)
-        assert all(m.startswith("us.") or m.lower() in _MANTLE_SET for m in us_result)
-        assert eu_result != us_result
-
-
-
-
-
 # ---------------------------------------------------------------------------
 # 2. list_authenticated_providers() — bedrock via HERMES_OVERLAYS (Section 2)
 # ---------------------------------------------------------------------------

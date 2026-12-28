@@ -3,7 +3,6 @@ import path from 'node:path'
 
 import { test } from 'vitest'
 
-import { createSourcePythonBackend } from './source-backend'
 import { resolveSourcePython } from './source-python'
 
 const ROOT: string = path.join(path.sep, 'checkout')
@@ -24,13 +23,6 @@ test('a checkout with no virtualenv resolves to no interpreter, never a PATH Pyt
   // lacking its selected dependencies (updater/checkout-source.ts).
   assert.equal(resolveSourcePython(root, { fileExists, isWindows: false }), null)
   assert.equal(resolveSourcePython(root, { fileExists, isWindows: true }), null)
-})
-
-test('a virtualenv-less checkout yields no source backend, so the ladder moves on', (): void => {
-  const { root, fileExists } = checkout()
-  const python: string | null = resolveSourcePython(root, { fileExists, isWindows: false })
-
-  assert.equal(createSourcePythonBackend(root, python, ['serve']), null)
 })
 
 test('the checkout virtualenv is preferred over the flat venv, on both layouts', (): void => {

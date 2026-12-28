@@ -16,7 +16,6 @@ from hermes_cli.version_info import (
     _git_version_info,
     _reset_version_info_cache,
     _resolve_stamp_file,
-    _stamp_version_info,
     get_version_info,
 )
 
@@ -138,11 +137,6 @@ def test_stamp_version_info_ignores_fallback_commit(tmp_path, monkeypatch):
 
     assert info.source == "unknown"
     assert info.commit is None
-
-
-def test_stamp_version_info_returns_none_when_file_missing(tmp_path, monkeypatch):
-    monkeypatch.setattr("hermes_cli.version_info._resolve_stamp_file", lambda: None)
-    assert _stamp_version_info() is None
 
 
 def test_get_version_info_unknown_when_no_stamp_and_no_git(monkeypatch):

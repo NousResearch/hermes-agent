@@ -104,15 +104,34 @@ export function setAgentChatOrder(owner: AgentSidebarOwner, order: AgentChatOrde
   $portalAgentChatOrder.set({ ...$portalAgentChatOrder.get(), [agentSidebarKey(owner)]: order })
 }
 
-/** Redesign-only: the agents whose card lists every chat past its cap, keyed by `agentSidebarKey`. */
-export const $portalAgentShowAll = persistentAtom<Record<string, boolean>>(
-  'hermes.desktop.portalSidebar.agentShowAll.v1',
+/** How far one agent's list is opened: the chats past its cap, and the page window
+ *  (`$sessionsLimit`) those chats were loaded with, so a relaunch can load them again. */
+export interface AgentChatExpansion {
+  extra: number
+  window: number
+}
+
+const isPositive = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0
+
+/** Redesign-only: where Show more / Load more left each agent's list, keyed by `agentSidebarKey`.
+ *  Show less drops the entry. */
+export const $portalAgentChatExpansion = persistentAtom<Record<string, AgentChatExpansion>>(
+  'hermes.desktop.portalSidebar.agentChatExpansion.v1',
   {},
-  booleanRecord
+  Codecs.json(value =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.entries(value).filter(([, entry]) => isPositive(entry?.extra) && isPositive(entry?.window))
+        )
+      : {}
+  )
 )
 
-export function setAgentShowAll(owner: AgentSidebarOwner, showAll: boolean): void {
-  $portalAgentShowAll.set({ ...$portalAgentShowAll.get(), [agentSidebarKey(owner)]: showAll })
+/** Remember an agent's expansion by its `agentSidebarKey`; no extra chats forgets it. */
+export function setAgentChatExpansion(key: string, extra: number, window: number): void {
+  const { [key]: _previous, ...rest } = $portalAgentChatExpansion.get()
+  $portalAgentChatExpansion.set(extra > 0 ? { ...rest, [key]: { extra, window } } : rest)
 }
 
 /** Move one agent's entry of a keyed preference to `to`, or drop it when `to` is absent. */
@@ -131,7 +150,7 @@ function rekeyAgentEntry<T>($record: WritableAtom<Record<string, T>>, from: stri
 function rekeyAgentEntries(from: string, to?: string): void {
   rekeyAgentEntry($sidebarAgentExpanded, from, to)
   rekeyAgentEntry($portalAgentChatOrder, from, to)
-  rekeyAgentEntry($portalAgentShowAll, from, to)
+  rekeyAgentEntry($portalAgentChatExpansion, from, to)
 
   if (to === undefined) {
     dropPortalProjectOrder(from)

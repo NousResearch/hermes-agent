@@ -132,7 +132,8 @@ def has_running_goal(authority, ref):
     from hermes_cli.goals import GoalState
     store = authority_persistence(authority)
     try:
-        raw = store.state_meta.get('goal:' + store.lineage.tip(physical_target(authority, ref)))
+        # get_many: a pooled read. get() waits for the store's writer, and Stop and corrections must not.
+        raw, = store.state_meta.get_many(('goal:' + store.lineage.tip(physical_target(authority, ref)),))
         return bool(raw and GoalState.from_json(raw).status == 'active')
     except (PersistenceError, KeyError, ValueError):
         # An unavailable binding must not stop a live agent receiving ordinary user input.
@@ -149,7 +150,7 @@ def _pause_current_goal(authority, ref, interrupted_at):
     store = authority_persistence(authority)
     for _ in range(3):
         key = 'goal:' + store.lineage.tip(physical_target(authority, ref))
-        raw = store.state_meta.get(key)
+        raw, = store.state_meta.get_many((key,))  # pooled read, see has_running_goal; replace() compares
         if not raw:
             return None
         state = GoalState.from_json(raw)

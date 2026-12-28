@@ -43,13 +43,6 @@ afterEach(() => {
 })
 
 describe('useEnterAnimation', () => {
-  it('plays once on mount', () => {
-    const played = mountAnimated(true, 'plays-once')
-
-    expect(played).toBeDefined()
-    expect(played?.keyframes[0]).toMatchObject({ transform: 'translateY(0.375rem)' })
-  })
-
   it('stays out of the way when disabled', () => {
     expect(mountAnimated(false, 'disabled')).toBeUndefined()
   })

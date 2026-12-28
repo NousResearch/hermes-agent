@@ -18,12 +18,15 @@ left-core migration, so credentials added to a served profile after boot are pic
 
 from __future__ import annotations
 
+import functools
 import logging
+import re
 from pathlib import Path
 from typing import Callable
 
 logger = logging.getLogger(__name__)
 
+_PLATFORM_CATEGORY = re.compile(rb"""^category:\s*["']?platform\b""", re.MULTILINE)
 _attempted: dict[str, str] = {}  # home key -> settings fingerprint last tried
 
 
@@ -95,6 +98,44 @@ def pending_entries(home: Path, *, _catalog: list | None = None) -> list:
                   and not _plugins_listed(home, plugin_identity(entry.name))[1]]
     served = _served_env(home) | _left_core_env() if candidates else set()
     return [entry for entry in candidates if not set(entry.capabilities.requires_env) <= served]
+
+
+@functools.lru_cache(maxsize=1)
+def _shipped_platforms() -> tuple:
+    """The shipped catalog's platform entries. Only files that say so are parsed: the whole catalog is
+    thousands of YAML files, seconds on the first start after an update. The checkout under a running
+    gateway is the one it booted from, so one read serves every home."""
+    from hermes_cli.plugin_catalog import _read_yaml, entry_from_mapping, get_catalog_dir
+    entries = []
+    for path in sorted(get_catalog_dir().glob("*.yaml")):
+        try:
+            if not _PLATFORM_CATEGORY.search(path.read_bytes()):
+                continue
+        except OSError:
+            continue
+        data = _read_yaml(path)
+        entry = entry_from_mapping(data, str(path)) if data is not None else None
+        if entry is not None and entry.category == "platform":
+            entries.append(entry)
+    return tuple(entries)
+
+
+def install_due_on_disk(home: Path) -> bool:
+    """Whether the catalog already on disk (shipped, or *home*'s last download while it may still be served)
+    names a platform plugin Hermes would install for *home* now. Never opens a connection: a gateway start
+    asks this before READY and leaves the published catalog for after it. Either copy naming one is enough:
+    the install itself re-reads the live catalog. An error answers True, so the full recovery reports it."""
+    from hermes_cli.default_plugins import _filter_defaults, fetch_allowed
+    from hermes_cli.plugin_catalog import cached_raw_entries, entry_from_mapping
+    try:
+        if not fetch_allowed(home):
+            return False
+        cached = [entry for raw in cached_raw_entries() if raw.get("category") == "platform"
+                  if (entry := entry_from_mapping(raw, "cached catalog")) is not None]
+        return bool(_filter_defaults(pending_entries(home, _catalog=[*_shipped_platforms(), *cached])))
+    except Exception:  # health: allow BLE001 -- the full recovery has its own reporting
+        logger.debug("on-disk catalog check failed for %s", home, exc_info=True)
+        return True
 
 
 def recover_in(home: Path, *, report: Callable[[str], None]) -> list[str]:

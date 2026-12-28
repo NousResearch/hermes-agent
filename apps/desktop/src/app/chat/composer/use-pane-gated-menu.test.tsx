@@ -7,13 +7,14 @@ import { usePaneGatedMenu } from './use-pane-gated-menu'
 
 let viewport: EventTarget
 let field: HTMLTextAreaElement
+const doc = () => globalThis.document
 
 beforeEach(() => {
   vi.useFakeTimers()
   viewport = new EventTarget()
   vi.stubGlobal('visualViewport', viewport)
-  field = document.createElement('textarea')
-  document.body.append(field)
+  field = doc().createElement('textarea')
+  doc().body.append(field)
   field.focus()
 })
 
@@ -29,7 +30,7 @@ it('opens on a phone only once the keyboard has gone, so its rows do not move un
   const { result } = renderHook(() => usePaneGatedMenu())
 
   act(() => result.current.setOpen(true))
-  expect(document.activeElement).not.toBe(field)
+  expect(doc().activeElement).not.toBe(field)
   expect(result.current.open).toBe(false)
 
   // The keyboard slides away over several resizes: still moving, still closed.
@@ -41,7 +42,7 @@ it('opens on a phone only once the keyboard has gone, so its rows do not move un
     expect(result.current.open).toBe(false)
   }
 
-  act(() => vi.advanceTimersByTime(1000))
+  void act(() => vi.advanceTimersByTime(1000))
   expect(result.current.open).toBe(true)
 })
 
@@ -50,5 +51,5 @@ it('opens at once with no keyboard up, and keeps the field focused for the menu 
 
   act(() => result.current.setOpen(true))
   expect(result.current.open).toBe(true)
-  expect(document.activeElement).toBe(field)
+  expect(doc().activeElement).toBe(field)
 })

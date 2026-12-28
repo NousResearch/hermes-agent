@@ -17,7 +17,6 @@ import {
   $messages,
   $messagingSessions,
   $selectedStoredSessionId,
-  $sessionResumeRequest,
   $sessions,
   $unlistedSessionOwnerRows,
   $unreadFinishedSessionIds,
@@ -27,7 +26,7 @@ import {
   sessionPinId
 } from './session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
-import type { SessionOwnerScope } from './session-request-router'
+import type { SessionOwnerRoute, SessionOwnerScope } from './session-request-router'
 // Cycle (session-states imports this module): read these only inside functions.
 import { $focusedSessionState, $sessionTiles } from './session-states'
 import { pageHonorsLatestOrder } from './transcript-tail'
@@ -1175,15 +1174,15 @@ function rehydrateFromDiskOnce(): void {
   }
 }
 
-/** False only when the chat opened as *id* names another owner: a same-id chat of theirs. The focused
- *  tab names its own. In main, the request that opened it does (it is selected before its gateway is),
- *  else its one recorded route. With none of these, any row of that id may be the opened one. */
-export function isOwnedByOpenedChat(row: SessionInfo, id: string): boolean {
-  const request = $sessionResumeRequest.get()
-  const route = (request?.sessionId === id ? request.ownerRoute : undefined) ?? getSessionOwnerHint(id)
-  const owner = focusedTileOwner(id) ?? (route && normalizeProfileKey(route.targetProfile || route.profile))
+/** False only when the chat opened as *id* belongs to someone else: a same-id chat of theirs. The focused
+ *  tab names its own owner. Main's is *route*, else its recorded routes: when those disagree, nothing says
+ *  whose chat it is and none is read. With no route at all, any row of that id may be the opened one. */
+export function isOwnedByOpenedChat(row: SessionInfo, id: string, route?: null | SessionOwnerRoute): boolean {
+  const tile = focusedTileOwner(id)
+  const routes = route ? [route] : getSessionOwnerHints(id)
+  const owners = tile ? [tile] : routes.map(owner => normalizeProfileKey(owner.targetProfile || owner.profile))
 
-  return !owner || owner === profileKeyForRow(row)
+  return owners.every(owner => owner === profileKeyForRow(row))
 }
 
 /** Whether *row* is the chat in front: the focused tab, else the primary selection, of its own profile. */

@@ -7,12 +7,20 @@
  */
 import { computed } from 'nanostores'
 
-import { $routeOverlayOpen, $workspaceIsPage } from '@/app/routes'
+import { $routeOverlayOpen, $workspaceIsPage, routeSessionId, routeSessionOwnerFromHash } from '@/app/routes'
 import { isPaneVisible } from '@/components/pane-shell/tree/store'
 
 import { mainChatShowing, visibleChatStores } from './presence-view'
-import { $cronSessions, $messagingSessions, $selectedStoredSessionId, $sessions, sessionMatchesStoredId } from './session'
+import {
+  $cronSessions,
+  $messagingSessions,
+  $selectedStoredSessionId,
+  $sessionResumeRequest,
+  $sessions,
+  sessionMatchesStoredId
+} from './session'
 import { $focusedStoredSessionId, TILE_PANE_PREFIX } from './session-focus'
+import { $resumeVisit } from './session-resume-visit'
 import { $workingSessionIds } from './session-states'
 import { isFocusedChat, isOwnedByOpenedChat } from './session-unread'
 import { $listedRows, clearUnreadOnOpen, holdOpenReads, keepOpenChatRead } from './session-unread-remote'
@@ -34,6 +42,16 @@ function transcriptShowing(id: null | string): boolean {
   )
 }
 
+/** The owner main opened *id* for, as use-route-resume picks it: the request that opened it, else the
+ *  address. A request outlives its visit, so after Back it can still name another agent's same-id chat. */
+function openedRoute(id: string) {
+  const request = $sessionResumeRequest.get()
+  const current = request?.sessionId === id && request.sequence > $resumeVisit.get().expiredSequence
+  const routed = routeSessionId(window.location.hash.replace(/^#/, '')) === id
+
+  return (current ? request.ownerRoute : undefined) ?? (routed ? routeSessionOwnerFromHash() : undefined)
+}
+
 /** Only a window in front of the user reads for the other devices: a reply that lands while they are
  *  away from this one stays unread on their phone. */
 function readChatsInView(): void {
@@ -52,7 +70,7 @@ function readChatsInView(): void {
     }
 
     if (showing) {
-      void clearUnreadOnOpen(id, row => isOwnedByOpenedChat(row, id))
+      void clearUnreadOnOpen(id, row => isOwnedByOpenedChat(row, id, openedRoute(id)))
     }
   }
 

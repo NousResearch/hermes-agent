@@ -307,3 +307,52 @@ async def test_a_peer_dm_to_bot_chat_is_the_persons_words_and_cron_declares_a_no
         assert len(authority.persistence.admissions.match(session_id=ref.session_id)) == before
     finally:
         authority.runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.parametrize('kind,checkpoint', [
+    ('kanban', False), ('kanban', True), ('delegation', True), ('cron_run', True), ('diagnostic', True),
+])
+def test_fifo_wake_after_restore_reaches_only_the_intended_turn(tmp_path, monkeypatch, kind, checkpoint):
+    import asyncio
+    from gateway.response_filters import display_kind_for_event, persisted_user_metadata_for_event
+    from gateway.run_notifications import _watch_notification_metadata
+    from gateway.session_automation import admit_route_wake, producer_identity
+    from gateway.session_envelope import restore_native
+    from tests.agent.test_astra_oauth_native_compaction import (
+        _checkpoint_history, _native_codex_agent, _offline_responses,
+    )
+
+    async def roundtrip():
+        runner, authority, adapter, source, pins = await _native_owner(tmp_path, monkeypatch, 'human-1')
+        try:
+            if kind == 'kanban':
+                assert await admit_route_wake(runner, adapter, source, 'CURRENT_EVENT', 'kanban-wake')
+            else:
+                producer = dict(type='async_delegation', role=kind, delegation_id='fixture',
+                                task_failure_notice=kind == 'diagnostic')
+                event = MessageEvent(text='CURRENT_EVENT', internal=True, source=source,
+                                     metadata={**pins, **_watch_notification_metadata(producer, source)})
+                await authority.admit_automation(adapter, event, producer_identity(runner, producer))
+            owner = authority.logical_owner(pins['gateway_session_id'])
+            row, = [r for r in authority.persistence.admissions.list(session_id=owner, pending_only=False)
+                    if (r.payload.get('native_text_v1') or {}).get('automation')]
+            return restore_native(row.payload, runner)
+        finally:
+            runner.session_store.close_all_db_handles()
+
+    restored = asyncio.run(roundtrip())
+    agent = _native_codex_agent('gpt-6.3-astra', tmp_path, monkeypatch)
+    requests = _offline_responses(monkeypatch)
+    rows = _checkpoint_history(agent.model)
+    if not checkpoint:
+        rows[-1].pop('codex_reasoning_items')
+    result = agent.run_conversation(restored.text, conversation_history=rows,
+                                    persist_user_display_kind=display_kind_for_event(restored),
+                                    persist_user_display_metadata=persisted_user_metadata_for_event(restored))
+    if kind in ('diagnostic', 'cron_run'):
+        assert result['api_calls'] == 0 and not requests
+    else:
+        assert result['final_response'] == 'OK' and len(requests) == 1
+        wire = requests[0]['input']
+        assert (wire[0].get('type') == 'compaction') is checkpoint
+        assert str(wire).count('CURRENT_EVENT') == 1

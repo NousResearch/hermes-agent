@@ -3,9 +3,7 @@ import { createPortal } from 'react-dom'
 
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
-import { openSettingsSearch } from '@/store/command-palette'
 
-import { useSettingsOwner } from './profile-scope'
 import { rareFieldsCopy } from './rare-fields-copy'
 
 /** Where the line goes on a page that folds its config fields; undefined draws it in place. */
@@ -23,10 +21,9 @@ export function RareFieldsNotePage({ children }: { children: ReactNode }) {
   )
 }
 
-/** The page's last line: how many settings it leaves out, and the search that finds them. */
-export function RareFieldsNote({ count }: { count: number }) {
-  const { locale, t } = useI18n()
-  const owner = useSettingsOwner()
+/** The page's last line: how many settings it leaves out, and the button that shows them. */
+export function RareFieldsNote({ count, onShow }: { count: number; onShow: () => void }) {
+  const copy = rareFieldsCopy(useI18n().locale)
   const slot = useContext(NoteSlotContext)
 
   if (count === 0 || slot === null) {
@@ -38,9 +35,9 @@ export function RareFieldsNote({ count }: { count: number }) {
       className="mt-6 [.global-settings-overview>&]:mt-0 [.agent-settings-body>div>&]:mt-0 flex flex-wrap items-baseline gap-x-2 text-[length:var(--portal-type-meta-size)] text-(--ui-text-tertiary)"
       data-slot="rare-fields-note"
     >
-      {rareFieldsCopy(locale).notShown(count)}
-      <Button onClick={() => openSettingsSearch(owner)} size="inline" type="button" variant="text">
-        {t.settings.search.menuLabel}
+      {copy.notShown(count)}
+      <Button onClick={onShow} size="inline" type="button" variant="text">
+        {copy.show}
       </Button>
     </p>
   )

@@ -252,7 +252,8 @@ function useConfigPageFields({
   scope,
   sectionFields = [],
   subpage,
-  target
+  target,
+  targetPage
 }: {
   activeSectionId: string
   agentLayout?: boolean
@@ -263,6 +264,7 @@ function useConfigPageFields({
   sectionFields?: [string, ConfigFieldSchema][]
   subpage?: string
   target: null | string
+  targetPage: null | string
 }) {
   const owner = useSettingsOwner()
   const activeConnection = useStore($activeConnectionId)
@@ -281,7 +283,8 @@ function useConfigPageFields({
     sectionFields: agentLayout || owner ? undefined : sectionFields,
     sectionId: activeSectionId,
     subpage,
-    target
+    target,
+    targetPage
   })
 }
 
@@ -833,6 +836,7 @@ function ConfigSettingsInner({
     sectionFields: sectionFields.get(activeSectionId),
     subpage,
     target: searchParams.get('field'),
+    targetPage: searchParams.get('page'),
     scope: requestScope
   })
 
@@ -1166,7 +1170,7 @@ function ConfigSettingsInner({
       />
       {activeSectionId === 'voice' && !compactAgent ? <VoiceDesktopRows subpage={subpage} /> : null}
       {showEmptyState ? <EmptyState description={c.emptyDesc} title={c.emptyTitle} /> : renderFields(trailingFields)}
-      <RareFieldsNote count={rare.hiddenCount} />
+      <RareFieldsNote count={rare.hiddenCount} onShow={rare.show} />
     </>
   )
 

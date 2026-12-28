@@ -229,8 +229,6 @@ class _Recovery(OverflowVerdict):
             deferred = _compression_deferred_result(
                 agent, self.messages, self.api_call_count, reason="transient_block",
             )
-        elif not same:
-            agent._overflow_deferral_streak = 0
         if deferred is not None:
             self.compression_attempts -= 1
             agent._persist_session(self.messages, self.conversation_history if same else self.messages)
@@ -580,7 +578,13 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
             reason=FailoverReason.format_error.value,
         )
 
+    from agent.compaction.turn.preflight_flow import cooldown_resend_deferral
+
     new_ctx = _adopt_provider_context_limit(st, error_msg, old_ctx)
+    # Rejected again after a resend on a local fit estimate during a summary cooldown, with no smaller
+    # window stated: wait out the cooldown rather than buy summaries through it or exhaust the turn.
+    if (deferred := cooldown_resend_deferral(agent, st.messages, st.conversation_history, st.api_call_count)):
+        return st.done("return", deferred)
 
     # A rejection the transcript cannot explain (#114644): the request sits far below the window
     # Hermes knows for this model (after adopting any limit the server reported), so compressing

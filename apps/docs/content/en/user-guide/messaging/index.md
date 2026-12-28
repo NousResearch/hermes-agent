@@ -658,7 +658,9 @@ display:
   tool_progress_grouping: accumulate   # accumulate | latest | separate
 ```
 
-With `latest`, a platform that refuses an edit gets no further tool messages in that turn. Add
+With `latest`, a chat whose message cannot be edited (the platform refuses it, or it is a private Slack slash reply)
+gets no further tool messages in that turn. Hints and thinking text still arrive. Slack's native task cards keep
+listing every step. Add
 [`cleanup_progress: true`](#progress-bubble-cleanup-opt-in) to delete the message once the answer has arrived.
 
 An unrecognised `tool_progress` value — a typo, or a mode copied from another tool — is not read as a

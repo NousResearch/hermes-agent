@@ -693,7 +693,7 @@ Connect Hermes to an IRC server. No external dependencies. See [the IRC messagin
 
 ### SimpleX
 
-Connect Hermes to a [SimpleX Chat](https://simplex.chat/) network via a local `simplex-chat` daemon. See [the SimpleX messaging guide](../user-guide/messaging/simplex.md).
+Connect Hermes to a [SimpleX Chat](https://simplex.chat/) network via a local `simplex-chat` daemon. Read by the `simplex` Hermes Labs plugin; see [SimpleX Chat](../user-guide/messaging/simplex.md).
 
 | Variable | Description |
 |----------|-------------|

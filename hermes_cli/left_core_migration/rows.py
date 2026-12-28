@@ -311,6 +311,16 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
                      "WEIXIN_HOME_CHANNEL", "WEIXIN_HOME_CHANNEL_NAME", "WEIXIN_SPLIT_MULTILINE_MESSAGES"),
         platform="weixin", enable_env=("WEIXIN_ACCOUNT_ID", "WEIXIN_TOKEN"), notice=_weixin_notice,
     ),
+    # SimpleX: the daemon URL alone ran the adapter and the standalone sender. No credential: the daemon holds
+    # the SimpleX profile. The strip set is core's (its manifest's names).
+    _labs_platform(
+        "simplex", "SimpleX Chat", cred_sets=((("ws_url", "SIMPLEX_WS_URL"),),),
+        unchanged="SIMPLEX_* settings, platforms.simplex and SIMPLEX_HOME_CHANNEL are unchanged",
+        private_env=("SIMPLEX_WS_URL", "SIMPLEX_ALLOWED_USERS", "SIMPLEX_ALLOW_ALL_USERS", "SIMPLEX_AUTO_ACCEPT",
+                     "SIMPLEX_GROUP_ALLOWED", "SIMPLEX_HOME_CHANNEL", "SIMPLEX_HOME_CHANNEL_NAME",
+                     "HERMES_SIMPLEX_TEXT_BATCH_DELAY"),
+        enable_env=("SIMPLEX_WS_URL",),
+    ),
     LeftCoreFeature(
         # QQ_STT_API_KEY stays on local_env_policy's own short list, as core had it. QQ_* channel ownership
         # stays profile_channels' ``qqbot`` alias prefix: no tool shares it.

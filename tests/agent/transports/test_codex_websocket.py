@@ -152,7 +152,9 @@ def test_a_changed_field_resends_everything_and_a_changed_credential_reconnects(
 
 def test_a_drop_before_any_output_is_answered_over_http_once_and_the_second_ends_the_socket(serve):
     created = answer("lost")[:2]
-    server, _, ask = serve(answer("r1", CALL), [*created, DROP], [DROP])
+    # A refused field comes without ``code``/``param`` on the socket; error recovery needs HTTP's wording.
+    vague = {"type": "error", "status": 400, "error": {"type": "invalid_request_error", "code": None, "message": "bad"}}
+    server, _, ask = serve(answer("r1", CALL), [*created, DROP], [vague])
     ask(USER)
     history = (USER, CALL, RESULT)
     assert ask(*history).output[0].content[0].text == "over http"

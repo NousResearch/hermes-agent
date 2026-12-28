@@ -278,6 +278,7 @@ class AIAgent(
         pass_session_id: bool = False, requested_provider: str | None = None,
         capabilities: dict[str, bool] | None = None, cwd: str | None = None,
         side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
+        withhold_saved_memory: bool = False,
         tool_result_metadata_callback: Optional[Callable[..., dict]] = None,
         *, child_identity: Optional[ChildIdentity] = None,
     ):

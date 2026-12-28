@@ -1,0 +1,254 @@
+"""``privacy.private_memory``: MEMORY.md and USER.md stay in the owner's private chat.
+
+The setting is read from a real config.yaml, the owner rule is the real slash-access policy, and the
+agent-side checks build a real ``AIAgent`` over a real memory store.
+"""
+
+import threading
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from gateway.config import GatewayConfig, Platform, PlatformConfig
+from gateway.session import SessionSource
+from tests.cron.test_cron_memory_contract import _run_job_patches
+from tests.cron.test_scheduler import _run_owned_job
+
+_ON = "privacy:\n  private_memory: true\n"
+_OWNER, _GUEST = "111", "222"
+_NOTE, _PROFILE = "the vault code word is heron", "the owner is called Margarethe"
+
+
+def _source(user=_OWNER, chat_type="dm", platform=Platform.TELEGRAM, chat_id=None, **extra):
+    return SessionSource(platform=platform, user_id=user, chat_id=chat_id or user, chat_type=chat_type, **extra)
+
+
+_WITHHELD = {
+    "guest-dm": _source(_GUEST),
+    "owner-in-group": _source(chat_type="group", chat_id="-100"),
+    "owner-in-thread": _source(chat_type="thread", chat_id="-100", thread_id="7"),
+    "group-dm": _source(shared_session=True),
+}
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    import gateway.run as gateway_run
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path, raising=False)
+    (tmp_path / "memories").mkdir()
+    (tmp_path / "memories" / "MEMORY.md").write_text(_NOTE, encoding="utf-8")
+    (tmp_path / "memories" / "USER.md").write_text(_PROFILE, encoding="utf-8")
+    (tmp_path / "config.yaml").write_text(_ON, encoding="utf-8")
+    return tmp_path
+
+
+@pytest.fixture
+def runner(home):
+    from gateway.run import GatewayRunner
+
+    r = GatewayRunner.__new__(GatewayRunner)
+    r.config = GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(
+        enabled=True, token="tok-TEST", extra={"allow_admin_from": [_OWNER]})})
+    r._agent_cache, r._agent_cache_lock = {}, threading.Lock()
+    r._prefill_messages, r._provider_routing = None, {}
+    r._refresh_fallback_model = lambda: None
+    r._idle_compact_after_for_source = lambda *_: 0
+    r._release_evicted_agent_soft = lambda *_: None
+    return r
+
+
+def _turn_kwargs(runner, source):
+    """The kwargs the real turn path hands ``AIAgent`` for *source*, or None when it reused the cached one."""
+    from gateway.run_turn_runner import TurnRunner
+    from gateway.turn_context import TurnContext
+
+    built = []
+    ctx = TurnContext(session_key="k", session_id="s1", run_generation=1, user_config={}, enabled_toolsets=[],
+                      source=source)
+    ctx.AIAgent = lambda **kwargs: built.append(kwargs) or SimpleNamespace(**kwargs)
+    TurnRunner(runner, ctx)._resolve_turn_agent({"model": "m", "runtime": {}}, "telegram", "", 10, None, {})
+    return built[0] if built else None
+
+
+@pytest.mark.parametrize("name", _WITHHELD)
+def test_a_turn_outside_the_owners_private_chat_withholds_the_memory(runner, name):
+    assert _turn_kwargs(runner, _WITHHELD[name])["withhold_saved_memory"] is True
+
+
+def test_the_owners_private_chat_keeps_the_memory(runner):
+    assert _turn_kwargs(runner, _source())["withhold_saved_memory"] is False
+
+
+def test_a_local_chat_keeps_the_memory(runner):
+    source = _source("op", platform=Platform.LOCAL, chat_id="local-chat")
+    assert _turn_kwargs(runner, source)["withhold_saved_memory"] is False
+
+
+def test_off_by_default(runner, home):
+    (home / "config.yaml").write_text("model: {}\n", encoding="utf-8")
+    assert _turn_kwargs(runner, _WITHHELD["guest-dm"])["withhold_saved_memory"] is False
+
+
+@pytest.mark.parametrize("text", ["privacy: [unterminated\n", 'privacy:\n  private_memory: "false"\n'],
+                         ids=["unreadable", "not-a-boolean"])
+def test_a_setting_that_cannot_be_read_withholds(runner, home, text):
+    (home / "config.yaml").write_text(text, encoding="utf-8")
+    assert _turn_kwargs(runner, _WITHHELD["guest-dm"])["withhold_saved_memory"] is True
+
+
+def test_turning_the_setting_on_replaces_the_cached_agent(runner, home):
+    guest = _WITHHELD["guest-dm"]
+    (home / "config.yaml").write_text("model: {}\n", encoding="utf-8")
+    assert _turn_kwargs(runner, guest)["withhold_saved_memory"] is False
+    assert _turn_kwargs(runner, guest) is None  # unchanged setting: the cached agent is reused
+    (home / "config.yaml").write_text(_ON, encoding="utf-8")
+    assert _turn_kwargs(runner, guest)["withhold_saved_memory"] is True
+
+
+def test_a_room_turn_from_another_gateway_withholds(home, runner):
+    from gateway.owner_privacy import withholds_saved_memory
+    from gateway.platforms import api_server_room_dispatch
+    from gateway.session_api_turn import api_execution
+
+    api = _source("api", platform=Platform.API_SERVER, chat_id="api-chat")
+    assert withholds_saved_memory(runner, api) is False  # the API key holder's own request
+    token = api_execution.set({"settings": {"room_dispatch": {"room_id": "r"}}})
+    try:
+        assert withholds_saved_memory(runner, api) is True
+    finally:
+        api_execution.reset(token)
+    assert api_server_room_dispatch.withholds_saved_memory({"room_id": "r"}) is True
+    assert api_server_room_dispatch.withholds_saved_memory(None) is False
+
+
+@pytest.mark.parametrize("room,withheld", [({"room_id": "r"}, True), (None, False)], ids=["room", "own-request"])
+def test_the_api_server_hands_the_answer_to_its_agent(home, monkeypatch, room, withheld):
+    from tests.gateway.test_api_server import _make_routing_adapter, _patch_create_agent_runtime
+
+    built = {}
+    _patch_create_agent_runtime(monkeypatch, {}, lambda **kwargs: built.update(kwargs) or SimpleNamespace(**kwargs))
+    adapter = _make_routing_adapter({"alias": {"model": "global/model"}})
+    monkeypatch.setattr(adapter, "_ensure_store", lambda: None)
+    monkeypatch.setattr(adapter, "_session_model_override_for", lambda *_: None)
+    policy = room and {"enabled_toolsets": ["memory"], "max_iterations": 3}
+    with patch("gateway.hosted_room_execution_policy.RoomExecutionPolicy.from_mapping",
+               lambda mapping: SimpleNamespace(**mapping)):
+        adapter._create_agent(session_id="s1", route=adapter._resolve_route("alias"), room_dispatch=room,
+                              room_execution_policy=policy)
+    assert built["withhold_saved_memory"] is withheld
+
+
+@pytest.mark.parametrize("source,withheld", [(_source(), False), (_WITHHELD["guest-dm"], True)],
+                         ids=["owner-dm", "guest-dm"])
+def test_a_refine_without_a_resident_agent_follows_its_chat(runner, source, withheld):
+    from gateway.session_cold_review import cold_review_parent
+
+    runner._resolve_turn_toolsets = lambda *_: (["memory"], [])
+    runner._resolve_session_service_tier = lambda **_: None
+    runner._resolve_session_reasoning_config = lambda **_: None
+    runner._resolve_session_agent_runtime = lambda **_: ("m", {"api_key": "test-key"})
+    runner._resolve_turn_agent_config = lambda _text, model, runtime, **_: {"model": model, "runtime": runtime}
+    with patch("run_agent.AIAgent") as built, cold_review_parent(runner, source, "k", "s1"):
+        pass
+    assert built.call_args.kwargs["withhold_saved_memory"] is withheld
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source,withheld", [(_source(), False), (_WITHHELD["owner-in-group"], True)],
+                         ids=["owner-dm", "group"])
+async def test_a_background_task_follows_its_chat(home, source, withheld):
+    from tests.gateway.test_background_command import _make_runner
+
+    bg = _make_runner()
+    bg.config = GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="tok-TEST")})
+    adapter = AsyncMock()
+    adapter.toolsets_for_source = MagicMock(return_value=None)
+    adapter.extract_media = adapter.extract_images = lambda text: ([], text)
+    bg.adapters[Platform.TELEGRAM] = adapter
+    agent = MagicMock()
+    agent.run_conversation.return_value = {"final_response": "done", "messages": []}
+    with patch("gateway.run._resolve_runtime_agent_kwargs", return_value={"api_key": "test-key"}), \
+            patch("run_agent.AIAgent", return_value=agent) as built:
+        await bg._run_background_task("look around", source, "bg_test")
+    assert built.call_args.kwargs["withhold_saved_memory"] is withheld
+
+
+def _agent(**kwargs):
+    from run_agent import AIAgent
+
+    return AIAgent(model="m", api_key="test-key", base_url="https://example.invalid/v1", quiet_mode=True,
+                   enabled_toolsets=["memory", "file"], skip_context_files=True, **kwargs)
+
+
+def test_a_withheld_agent_has_neither_the_files_nor_the_tool(home):
+    from agent.conversation_loop import _stored_prompt_matches_runtime
+
+    owner, guest = _agent(), _agent(withhold_saved_memory=True)
+    try:
+        shown, withheld = owner._build_system_prompt(), guest._build_system_prompt()
+        assert _NOTE in shown and _PROFILE in shown and "memory" in owner.valid_tool_names
+        assert _NOTE not in withheld and _PROFILE not in withheld
+        assert "memory" not in guest.valid_tool_names and "read_file" in guest.valid_tool_names
+        assert guest._memory_store is None
+        # A prompt stored before the setting applied is rebuilt, never sent again; its own is reused.
+        assert _stored_prompt_matches_runtime(owner, shown)
+        assert not _stored_prompt_matches_runtime(guest, shown)
+        assert _stored_prompt_matches_runtime(guest, withheld)
+    finally:
+        owner.close()
+        guest.close()
+
+
+def test_the_review_of_a_withheld_chat_withholds_too(home):
+    from agent.background_review import _fork_init_kwargs
+
+    guest = _agent(withhold_saved_memory=True)
+    try:
+        assert _fork_init_kwargs(guest, {}, True, 3)["withhold_saved_memory"] is True
+    finally:
+        guest.close()
+
+
+def _job(chat_id):
+    return {"id": "job", "name": "n", "prompt": "hi", "origin": {"platform": "telegram", "chat_id": chat_id}}
+
+
+def _job_withholds(runner, job, sources):
+    from cron.job_args import withholds_saved_memory
+    from gateway import session_cron
+
+    runner.session_store = SimpleNamespace(list_sessions=lambda: [
+        SimpleNamespace(origin=source, transport_profile=None) for source in sources])
+    token = session_cron.bind_execution(SimpleNamespace(runner=runner), "s", "job", "e")
+    try:
+        return withholds_saved_memory(job)
+    finally:
+        session_cron._execution.reset(token)
+
+
+@pytest.mark.parametrize("chat_id,known,withheld", [
+    (_OWNER, [_source()], False),
+    (_GUEST, [_source(), _source(_GUEST)], True),
+    ("-100", [_source(), _WITHHELD["owner-in-group"]], True),
+    ("999", [_source()], True),
+    (_OWNER, [_source(), _source("system:cron", chat_id=_OWNER)], False),
+], ids=["owner-dm", "guest-dm", "group", "unknown-chat", "owner-dm-with-system-lane"])
+def test_a_job_follows_the_chat_it_was_made_in(runner, chat_id, known, withheld):
+    assert _job_withholds(runner, _job(chat_id), known) is withheld
+
+
+def test_the_owners_own_jobs_and_the_default_keep_the_memory(runner, home):
+    assert _job_withholds(runner, {"id": "job", "prompt": "hi"}, []) is False
+    (home / "config.yaml").write_text("model: {}\n", encoding="utf-8")
+    assert _job_withholds(runner, _job("999"), []) is False
+
+
+@pytest.mark.parametrize("withheld", [True, False])
+def test_the_scheduler_hands_the_answer_to_the_jobs_agent(tmp_path, withheld):
+    with _run_job_patches(tmp_path) as (db, built), \
+            patch("cron.job_args.withholds_saved_memory", return_value=withheld):
+        _run_owned_job({"id": "job", "name": "n", "prompt": "hi", "model": "m"}, tmp_path, db)
+    assert built.call_args.kwargs["withhold_saved_memory"] is withheld

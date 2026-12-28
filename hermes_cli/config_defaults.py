@@ -1013,9 +1013,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "public_url": "",
     },
 
-    # redact_pii: hash user IDs and strip phone numbers from LLM context. private_account_usage: gateway
-    # /usage and /billing show account plan, spend and resets only in the owner's private chat (else a DM invite).
-    "privacy": {"redact_pii": False, "private_account_usage": False},
+    # redact_pii: hash user IDs and strip phone numbers from LLM context. Gateway, only in the owner's private chat:
+    # private_account_usage: /usage and /billing plan, spend and resets (else a DM invite). private_memory: MEMORY.md and USER.md.
+    "privacy": {"redact_pii": False, "private_account_usage": False, "private_memory": False},
     # Text-to-speech. Each provider accepts an optional `max_text_length:` override for the
     # per-request input-character cap; omit to use the provider's documented limit (OpenAI 4096, xAI
     # 15000, MiniMax 10000, ElevenLabs 5k-40k model-aware, Gemini 32000, Edge 5000, Mistral 4000,

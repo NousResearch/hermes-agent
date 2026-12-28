@@ -142,6 +142,13 @@ def stage_memory_note(agent: Any, prompt: Any, messages: list[Any]) -> None:
     agent._memory_note = _HEAD + lines if lines else ""
 
 
+def prompt_shows_withheld_memory(agent: Any, prompt: str) -> bool:
+    """Whether a stored prompt predates ``privacy.private_memory`` applying to this chat, so it is not reused."""
+    from tools.memory_tool_store import entries_in_prompt
+    return getattr(agent, "withhold_saved_memory", False) is True and any(
+        entries_in_prompt(prompt, target) != [] for target in _LABELS)
+
+
 def without_memory_note(text: str) -> str:
     return _NOTE_RE.sub("", text) if _HEAD in text else text
 

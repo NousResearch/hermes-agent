@@ -110,6 +110,31 @@ def _origin_from_env(
     }
 
 
+def withholds_saved_memory(job: dict[str, Any]) -> bool:
+    """Whether the job's run must not carry MEMORY.md / USER.md (``privacy.private_memory``). A job follows the
+    chat it was made in, so nobody gets by schedule what their own chat withholds. One without a messaging
+    origin (CLI, app, API) is the owner's own; a chat the gateway no longer knows proves nothing: withheld."""
+    from cron.scheduler_delivery import _resolve_origin
+    from gateway.owner_privacy import privacy_setting_on
+    from gateway.session_cron import current_execution
+
+    origin = _resolve_origin(job)
+    if origin is None or str(origin["platform"]).lower() == "local" or not privacy_setting_on("private_memory"):
+        return False
+    execution = current_execution()
+    if execution is None:
+        return True
+    runner = execution[0].runner
+    chat = (str(origin["platform"]).lower(), str(origin["chat_id"]))
+    sources = [
+        runner._restored_source(entry) for entry in runner.session_store.list_sessions()
+        if entry.origin is not None and entry.origin.platform is not None
+        and (entry.origin.platform.value, str(entry.origin.chat_id)) == chat
+        # A lane Hermes opened itself (a handoff, a cron thread) names no person.
+        and not str(entry.origin.user_id or "").startswith("system:")]
+    return not sources or not all(runner._is_private_owner_chat(source) for source in sources)
+
+
 def _local_delivery_notice(job: dict[str, Any], user_deliver: Optional[str]) -> Optional[str]:
     """Notice when a created job won't deliver anywhere: CLI/TUI sessions have no capturable
     origin, so deliver='origin' (or omitted) saves output but never delivers it. None when the

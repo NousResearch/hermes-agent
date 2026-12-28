@@ -465,6 +465,17 @@ def read(path: Path | None = None) -> dict | None:
 UNOWNED = {"pid": 0, "ct": None}
 
 
+_TRANSIENT_LISTENER_KEYS = (
+    "swap_committed",
+    "pre_update_runtime",
+    "kept_isolated_owners",
+    "kept_live_isolated",
+    "listener_switch_results",
+    "target_root",
+)
+_TRANSIENT_TOKEN_KEYS = ("resume_deferred", "resume_deferred_keys", *_TRANSIENT_LISTENER_KEYS)
+
+
 def write(token: dict, *, owner: dict | None = None, path: Path | None = None) -> None:
     """Persist *token*. The owner of the same pause is kept; another pause's orphaned set is merged
     into *token* (in place, so this run's resume brings it back); a live one refuses."""
@@ -480,7 +491,8 @@ def write(token: dict, *, owner: dict | None = None, path: Path | None = None) -
             merge_into(token, drop_never_stopped(dict(existing["token"])))
         if owner is None:
             owner = existing["owner"] if same and existing is not None else identity()
-        _atomic_write(path, {"schema": 1, "owner": owner, "install_root": str(install_root()), "token": token})
+        persisted = {key: value for key, value in token.items() if key not in _TRANSIENT_LISTENER_KEYS}
+        _atomic_write(path, {"schema": 1, "owner": owner, "install_root": str(install_root()), "token": persisted})
 
 
 def mark_stop_requested(token: dict, pids, markers: dict | None = None) -> None:
@@ -579,8 +591,8 @@ def sync(token: dict) -> None:
     try:
         if token.get("resume_needed") or token.get("resume_deferred"):
             owed = {**token, "resume_needed": True}
-            owed.pop("resume_deferred", None)
-            owed.pop("resume_deferred_keys", None)
+            for key in _TRANSIENT_TOKEN_KEYS:
+                owed.pop(key, None)
             write(owed)
         else:
             discharge(token)
@@ -1022,8 +1034,18 @@ def _resume_fenced(claim_path: Path, body: dict) -> None:
         # A live consumer may have checkpointed after claim() returned its snapshot.
         body = read(claim_path) or body
         token = drop_never_stopped(dict(body["token"]))
+        live_pids = _live_pids(token)
         draining = split_draining(token)
+    iso_draining = [
+        entry for entry in [*(draining.get("posix_units") or []), *(draining.get("unmapped") or [])]
+        if isinstance(entry, dict) and entry.get("_isolated_owner") and str(entry.get("pid")) in live_pids
+    ]
     _hold_backing_off(token, draining)
+    if iso_draining:
+        from hermes_cli.update_listener_switch import format_listener_switch_status, make_deferred_listener_result
+        for entry in iso_draining:
+            res = make_deferred_listener_result(entry, reason="startup recovery does not perform automatic listener switching")
+            print(format_listener_switch_status(res), file=sys.stderr)
     attempted = _relaunch_keys(token)
     token.pop("resume_deferred", None)
     token.pop("resume_deferred_keys", None)
@@ -1116,7 +1138,7 @@ def _hand_back(claim_path: Path, body: dict, token: dict, draining: dict) -> Non
     with suppress(OSError), _mutex():
         if owed:
             kept = {key: value for key, value in token.items()
-                    if key not in ("recovery", "resume_deferred", "resume_deferred_keys")}
+                    if key != "recovery" and key not in _TRANSIENT_TOKEN_KEYS}
             _atomic_write(claim_path, {**body, "token": {**kept, "resume_needed": True}, "claimer": UNOWNED})
         else:
             _retire(record_path(), [(claim_path, read(claim_path) or body)])

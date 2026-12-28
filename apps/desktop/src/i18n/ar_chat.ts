@@ -1,3 +1,4 @@
+import { arReviewContext } from './ar_review_context'
 import type { TranslationOverrides } from './define-locale'
 
 export const arChat = {
@@ -8,6 +9,7 @@ export const arChat = {
     switchProfileFailed: profile => `تعذّر التبديل إلى ${profile}`,
     willSendTo: profile => `سيُرسل إلى ${profile}`,
     placeholderStarting: 'جار بدء Hermes...',
+    placeholderPreparingPlugins: 'جارٍ تجهيز الإضافات بعد التحديث (بضع دقائق)…',
     placeholderReconnecting: 'جار إعادة الاتصال...',
     placeholderFollowUp: 'اكتب متابعة...',
     useSuggestion: 'استخدام الاقتراح',
@@ -174,6 +176,8 @@ export const arChat = {
     urlHintPre: 'سيقرأ Hermes الرابط ضمن السياق.',
     attach: 'إرفاق',
     queued: count => `${count} في الطابور`,
+    queuedAutomatic: count => `${count} تلقائي`,
+    queueAutomaticNote: 'تلقائي، ليس منك',
     attachmentOnly: 'إرفاق فقط',
     emptyTurn: 'اكتب رسالة أو أرفق ملفا.',
     attachments: count => `${count} مرفق`,
@@ -190,6 +194,9 @@ export const arChat = {
     queueDelete: 'حذف من الطابور',
     queueStuckTitle: 'لم تُرسل الرسالة في قائمة الانتظار',
     queueStuckBody: 'ظل دور في قائمة الانتظار يفشل في الإرسال. ما زال في قائمة الانتظار — حاول إرساله مرة أخرى.',
+    queueUnsavedTitle: 'لم تُحفظ الرسالة في قائمة الانتظار',
+    queueUnsavedBody:
+      'تعذّر على Hermes حفظ رسالتك المنتظرة على هذا الجهاز. ستُرسل رغم ذلك، لكن أبقِ Hermes مفتوحًا حتى تُرسل وإلا ستُفقد الرسالة.',
     queueDroppedTitle: 'تم إسقاط عنصر قائمة الانتظار',
     queueDroppedBody:
       'أُسقط هذا العنصر في الخلفية لأن جلسته تعذّر استئنافها بعد محاولات متكررة. بقية قائمة الانتظار لم تتأثر.',
@@ -378,7 +385,12 @@ export const arChat = {
       revert: 'تراجع',
       revertAll: 'التراجع عن الكل',
       revertConfirm: 'هل تريد تجاهل التغييرات على هذا الملف واستعادته إلى الحالة المُودعة؟ لا يمكن التراجع عن هذا.',
+      revertFolderConfirm: 'هذا المجلد جديد بالكامل. هل تريد حذفه مع كل محتوياته؟ لا يمكن التراجع عن هذا.',
       revertAllConfirm: 'هل تريد تجاهل كل التغييرات واستعادة الملفات إلى الحالة المُودعة؟ لا يمكن التراجع عن هذا.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `عدد التغييرات التي سيتم تجاهلها: ${count}${newFolders > 0 ? `، بما فيها مجلدات جديدة بكل محتوياتها: ${newFolders}` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `يتم عرض ${shown} من أصل ${total} من التغييرات. تشمل الإجراءات الجماعية والإيداع أيضًا التغييرات غير المعروضة.`,
       staged: 'مُدرَج',
       noChanges: 'لا توجد تغييرات',
       notRepo: 'ليس مستودع git',
@@ -389,6 +401,7 @@ export const arChat = {
       pinnedTo: title => `مثبّت على ${title}`,
       pinnedToOtherChat: 'مثبّت على محادثة أخرى',
       readOnlyScope: 'عرض للقراءة فقط — التخزين المؤقت والاستعادة والإيداع تنطبق على غير المُودَع',
+      ...arReviewContext,
       commit: 'إيداع',
       commitAndPush: 'إيداع ودفع',
       commitPlaceholder: shortcut => `رسالة (${shortcut} للإيداع)`,

@@ -303,10 +303,8 @@ def normalize_model_response(
             response=response,
         )
         if _codex_result is CODEX_FALLBACK_ACTIVATED:
-            # The failover rewrote the Model:/Provider: identity on the cached system prompt;
-            # rebind it so the next iteration's request is rebuilt with the new identity.
-            from agent.conversation_loop import _sync_failover_system_message
-            active_system_prompt = _sync_failover_system_message(agent, api_messages, active_system_prompt)
+            # ``prepare_iteration`` rebinds ``active_system_prompt`` on the next iteration
+            # once it observes the mid-turn route transition.
             return _verdict("continue")
         if _codex_result is not None:
             return _verdict("return", _codex_result)

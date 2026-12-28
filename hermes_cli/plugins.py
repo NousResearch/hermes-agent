@@ -29,6 +29,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, 
 from hermes_constants import (
     PROFILE_ID_RE, get_hermes_home, get_process_hermes_home, hermes_home_key, named_profile_is_deleted,
 )
+from home_retirement import on_retire, retire
 from registration_lifecycle import replacement_coordinator
 from utils import env_var_enabled
 from hermes_cli.commands import registered_command_key
@@ -50,11 +51,10 @@ from hermes_cli.plugins_discovery import (
 )
 from hermes_cli.plugins_loader import (
     PluginHomeMoved, PluginLoaderMixin, _BARE_MODULE_SCOPE, _MODULE_NAMESPACE_LOCK, _NS_PARENT, _evict_modules,
-    _plugin_home_scope, _serialized_replacement, in_plugin_load_worker,
+    _plugin_home_scope, _serialized_replacement, evict_home_modules, in_plugin_load_worker,
 )
 from hermes_cli.plugins_dispatch import (
-    DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS, HERMES_EVENT_NAMESPACE, MAX_SYSTEM_PROMPT_SECTION_CHARS,
-    MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS, PLUGIN_SECTIONS_END, PLUGIN_SECTIONS_START,
+    HERMES_EVENT_NAMESPACE, PLUGIN_SECTIONS_END, PLUGIN_SECTIONS_START,
     SYSTEM_PROMPT_SECTION_POSITIONS, _EVENT_EMIT_DEPTH_CAP, _EVENT_PENDING_CAP,
     _HOOK_CALLBACK_TIMEOUT_SECS, _HOOK_TIMEOUT_SUPPRESSION_SECONDS, _MAX_HOOK_CALLBACK_TIMEOUT_SECS,
     _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE, PluginDispatchMixin, PluginSystemPromptSection,
@@ -997,6 +997,45 @@ def get_plugin_manager() -> PluginManager:
     return manager
 
 
+def shutdown_plugin_host_for_home(home: Path) -> int:
+    """Stop the plugin host process of ``home``'s plugin manager in this process; returns how many stopped.
+
+    The host runs with the profile home as its working directory (``PluginHost.ensure_started``), and
+    Windows cannot remove a directory that is some process's working directory, so deleting a profile
+    stops it first (#159497). Its manager keeps its plugins; the host only comes back on the next call
+    into a hosted plugin.
+    """
+    key = hermes_home_key(home)
+    stopped = 0
+    for manager in _known_plugin_managers():
+        host = getattr(manager, "_plugin_host_instance", None)
+        if getattr(manager, "scope_key", None) == key and host is not None and host.pid is not None:
+            host.shutdown()
+            stopped += 1
+    return stopped
+
+
+@on_retire
+def _drop_plugin_manager(home_key: str) -> None:
+    """A retired home's manager: out of the cache first, so whoever asks next gets a new one, then torn down."""
+    global _plugin_manager
+    with _plugin_process.manager_lock:
+        manager = _plugin_managers_by_home.pop(home_key, None)
+        if _plugin_manager is not None and _plugin_manager is manager:
+            _plugin_manager = None
+    if manager is not None:
+        manager.finalize()
+    evict_home_modules(home_key)
+
+
+def retire_removed_homes() -> None:
+    """Retire the homes whose directory is gone and that nobody served, so no unserve told us: the Kanban
+    dispatcher, a profile picker or a cron tick for another gateway's profile loaded their plugins."""
+    for manager in _known_plugin_managers():
+        if manager._saw_home and not os.path.isdir(manager.home_path):
+            retire(manager.scope_key)
+
+
 def _reset_plugin_managers_for_tests() -> None:
     """Test-only: drop every cached manager and its submodules for a fully clean slate."""
     global _plugin_manager, _published_gateway_message_injector, _published_tui_message_injector
@@ -1228,9 +1267,11 @@ async def ainvoke_hook(hook_name: str, **kwargs: Any) -> list[Any]:
     return await manager.ainvoke_hook(hook_name, **kwargs)
 
 
-def render_system_prompt_sections(session_info: Mapping[str, Any]) -> list[RenderedPluginSystemPromptSection]:
+def render_system_prompt_sections(
+    session_info: Mapping[str, Any], context_length: Optional[int] = None,
+) -> list[RenderedPluginSystemPromptSection]:
     """Render plugin prompt sections after idempotent plugin discovery."""
-    return _ensure_plugins_discovered().render_system_prompt_sections(session_info)
+    return _ensure_plugins_discovered().render_system_prompt_sections(session_info, context_length)
 
 
 def invoke_middleware(kind: str, **kwargs: Any) -> list[Any]:

@@ -394,6 +394,18 @@ class TestLengthContinuationAssembly:
             f"Existing answer. {repeated} New inbound details remain visible."
         )
 
+    @pytest.mark.parametrize("sent, rest", [
+        ("The report explains in detail why an ind", "ex speeds up lookups."),
+        ("```python\nresult = compute_total(rows, curr", "ency)\nprint(result)\n```"),
+        ("```python\nresult = compute_total(rows, currency)", "\nprint(result)\n```"),
+    ])
+    def test_resent_tail_keeps_the_text_after_the_cut_unchanged(self, sent, rest):
+        resent = sent[-36:] + rest
+
+        assert _join_truncated_parts([(sent, True), (resent, False)]) == sent + rest
+        # After an output-limit stop the repeat may be deliberate: both copies stay, on separate lines.
+        assert _join_truncated_parts([(sent, False), (resent, False)]) == f"{sent}\n{resent}"
+
 
 # ── Integration: live conversation loop ───────────────────────────────────
 

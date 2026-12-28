@@ -134,7 +134,7 @@ async def recover_probe(runner, adapter, source, peer):
     chats = {'recover-chat': safe_source.chat_id, 'blocked': source.chat_id}
     assert chats['recover-chat'] != chats['blocked']
     assert all(d['chat_id'] in chats.values() for d in adapter.deliveries), adapter.deliveries
-    assert not any('restarted before it finished' in d['content'] for d in adapter.deliveries
+    assert not any('interrupted before Hermes finished it' in d['content'] for d in adapter.deliveries
                    if d['chat_id'] == chats['recover-chat']), adapter.deliveries
     assert not any('LOCAL_ACK' in d['content'] and 'RECOVER' in d['content'] for d in adapter.deliveries
                    if d['chat_id'] == chats['blocked']), adapter.deliveries
@@ -143,7 +143,7 @@ async def recover_probe(runner, adapter, source, peer):
         assert any(d['chat_id'] == chats['recover-chat'] and 'LOCAL_ACK' in d['content'] for d in adapter.deliveries)
     if follower_pending:
         assert [d for d in adapter.deliveries if d['chat_id'] == chats['blocked']
-                and 'restarted before it finished' in d['content']], adapter.deliveries
+                and 'interrupted before Hermes finished it' in d['content']], adapter.deliveries
     evidence = {'safe': safe, 'blocked': blocked, 'model_calls': len(peer.requests),
                 'deliveries': adapter.deliveries, 'recovery': recovered}
     Path(os.environ['HERMES_HOME'], 'recovery-receipt.json').write_text(json.dumps(evidence, indent=2))

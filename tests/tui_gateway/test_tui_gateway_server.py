@@ -799,7 +799,7 @@ def test_prompt_submit_golden_transcript_matches_flag_off_and_on(monkeypatch):
         class _FakeSupervisor:
             def submit_turn(self, frame, *, on_complete=None):
                 sid = frame["sid"]
-                server._emit("message.start", sid)
+                server._emit("message.start", sid, {"user_text": frame["text"]})
                 server._emit("message.delta", sid, {"text": "hi"})
                 server._emit("message.complete", sid, {"text": "hi", "usage": usage, "status": "complete"})
                 server._emit("session.info", sid, dict(fixed_info))
@@ -2784,7 +2784,7 @@ def test_history_to_messages_types_the_failed_turn_boundary_for_resume():
 
 
 def test_history_to_messages_drops_pure_compaction_scaffolding():
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         HISTORICAL_TASK_HEADING,
         SUMMARY_PREFIX,
         _SUMMARY_END_MARKER,
@@ -2805,7 +2805,7 @@ def test_history_to_messages_drops_pure_compaction_scaffolding():
 
 
 def test_history_to_messages_preserves_live_ask_without_compaction_scaffolding():
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         HISTORICAL_TASK_HEADING,
         SUMMARY_PREFIX,
         _SUMMARY_END_MARKER,
@@ -2831,7 +2831,7 @@ def test_history_to_messages_preserves_live_ask_without_compaction_scaffolding()
 
 
 def test_history_to_messages_unwraps_merged_assistant_carrier():
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         HISTORICAL_TASK_HEADING,
         SUMMARY_PREFIX,
         _MERGED_PRIOR_CONTEXT_HEADER,

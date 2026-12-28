@@ -34,7 +34,7 @@ vi.mock('@/store/goals', async importOriginal => {
   }
 })
 
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { JsonRpcGatewayError, requestTimedOutText } from '@hermes/shared'
 
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
 import { useChatAgentScope } from '@/app/chat/use-chat-agent-scope'
@@ -46,6 +46,7 @@ import { $goalsBySession } from '@/store/goals'
 import { setLiveWorkRosterRoutes } from '@/store/live-work-roster'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
+  $busy,
   $gatewayState,
   $selectedStoredSessionId,
   $sessionResumeRequest,
@@ -207,6 +208,7 @@ describe('ComposerStatusStack session-control UI', () => {
     $goalsBySession.set({})
     $sessionControlBySession.set({})
     $todosBySession.set({})
+    $busy.set(false)
     $sessionStates.set({})
     setSelectedStoredSessionId(null)
     setSessions([])
@@ -630,6 +632,17 @@ describe('ComposerStatusStack session-control UI', () => {
   })
 
   // 13. action rejection produces alert/live feedback
+  it('raises no alert about a late control read while the turn runs, and one if it is still failing after', () => {
+    const error = requestTimedOutText(30, 'session.control.read')
+    $sessionControlBySession.set({ [SID]: { capability: 'unknown', error, loading: false, pendingAction: null, snapshot: null } })
+    $busy.set(true)
+    renderStack()
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    act(() => $busy.set(false))
+    expect(screen.getByRole('alert').textContent).toContain(error)
+  })
+
   it('displays an alert role when action rejects', async () => {
     mockRunSessionControlAction.mockRejectedValue(new Error('Gateway rejected mutation'))
 

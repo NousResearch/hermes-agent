@@ -117,6 +117,27 @@ describe('__runDeadSessionPrunePass', () => {
     expect(getSessionMock).not.toHaveBeenCalled()
   })
 
+  it('keeps what the active profile owns when the gateway launched on another profile', async () => {
+    $activeGatewayProfile.set('work')
+    $sessions.set([row('unrelated')])
+    $pinnedSessionIds.set(['work-chat'])
+    stashSessionDraft('work-chat', 'half a thought', [])
+    // An unscoped lookup reads the launch profile, not the active one.
+    getSessionMock.mockImplementation(async (id, profileName) => {
+      if (profileName === 'work') {
+        return row(id, { profile: 'work' })
+      }
+
+      throw notFound()
+    })
+
+    await __runDeadSessionPrunePass()
+
+    expect($pinnedSessionIds.get()).toEqual(['work-chat'])
+    expect(takeSessionDraft('work-chat').text).toBe('half a thought')
+    clearSessionDraft('work-chat')
+  })
+
   it('defers on non-404 probe failures instead of dropping, and retries later', async () => {
     $sessions.set([row('unrelated')])
     $pinnedSessionIds.set(['flaky-pin'])
@@ -192,6 +213,23 @@ describe('__runDeadSessionPrunePass', () => {
     expect(getSessionMock).toHaveBeenCalledWith('rowless-pin', undefined)
     // Covered pins are alive (their rows exist) — only the rowless pin dies.
     expect($pinnedSessionIds.get()).toEqual(['covered', 'root-covered'])
+  })
+
+  it.each([undefined, 'work'])('defers when the profile list empties during the %s lookup', async during => {
+    $sessions.set([row('unrelated')])
+    $pinnedSessionIds.set(['kept-pin'])
+    // A connection change without a cached list clears it and does not reset the sweep.
+    getSessionMock.mockImplementation(async (_id, profileName) => {
+      if (profileName === during) {
+        $profiles.set([])
+      }
+
+      throw notFound()
+    })
+
+    await __runDeadSessionPrunePass()
+
+    expect($pinnedSessionIds.get()).toEqual(['kept-pin'])
   })
 
   it('defers when the profile list is not loaded yet', async () => {

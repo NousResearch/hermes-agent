@@ -37,6 +37,18 @@ describe('per-shell wording', () => {
     expect(resolveTranslations('en', 'redesign').sidebar.nav.artifacts).toBe('Library')
   })
 
+  it('never says the real-profile switch copies the default browser: the user may have picked another', () => {
+    for (const locale of Object.keys(TRANSLATIONS) as (keyof typeof TRANSLATIONS)[]) {
+      for (const shell of ['classic', 'redesign'] as const) {
+        const copy = resolveTranslations(locale, shell).settings.toolsets.browserRealProfile
+
+        expect([copy.description, copy.enabledMessage, copy.prompt.body].join(' '), `${locale} ${shell}`).not.toMatch(
+          /default|standardbrowser|standard-browser|predeterminado|par défaut|既定|默认|預設|по умолчанию|الافتراضي/i
+        )
+      }
+    }
+  })
+
   it('re-resolves the runtime translator when the shell flips', () => {
     providePortalPresentation(portal)
 

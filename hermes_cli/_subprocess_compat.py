@@ -26,6 +26,7 @@ __all__ = [
     "NO_LAZY_FETCH_ENV",
     "UPLOAD_PACK_ARGS",
     "WorkspaceGit",
+    "agent_job_prefix",
     "bounded_git_probe",
     "bounded_probe_run",
     "expose_pm_git",
@@ -232,6 +233,36 @@ def windows_hide_flags() -> int:
     Stdio is inherited, so ``capture_output=True`` works.
     """
     return _CREATE_NO_WINDOW if IS_WINDOWS else 0
+
+
+_AGENT_JOB_NICE = 10
+
+
+def agent_job_prefix(command: str = "", *, program: str = "") -> list[str]:
+    """argv prefix running an agent's own command (terminal, execute_code, cron script) at a lower
+    CPU priority than the Hermes process that started it, so a busy build cannot keep that process
+    from answering chats. It is a share, not a cap: an idle core is still used in full.
+
+    ``nice`` execs in place (same pid, exit code, stdio) and the whole process tree inherits it.
+    Not ``preexec_fn``, unsafe in a threaded process. Not ``SCHED_IDLE``: a job holding the
+    state.db write lock would then be descheduled for long. Hermes's own processes are never
+    lowered, nor is a shell ``command`` that starts a Hermes server: it serves every chat, and an
+    unprivileged process can never raise its own priority again. Empty on Windows, without
+    ``nice``, and for a missing ``program``, so that the spawn itself fails and names it.
+    """
+    if IS_WINDOWS:
+        return []
+    from hermes_platform.resolver import locate_command  # health: allow PLC0415 -- this module stays dependency-free for the update bootstrap
+
+    if program and not locate_command(program).command:
+        return []
+    if command:
+        from hermes_cli.server_commands import starts_hermes_server  # health: allow PLC0415 -- this module stays dependency-free for the update bootstrap
+
+        if starts_hermes_server(command):
+            return []
+    nice = locate_command("nice", known_dirs=("/usr/bin", "/bin")).command
+    return [*nice, "-n", str(_AGENT_JOB_NICE)] if nice else []
 
 
 
@@ -1061,8 +1092,25 @@ def posix_is_zombie(pid: int) -> bool:
     return False
 
 
+def _win32_pid_listed(kernel32, pid: int) -> bool:
+    """Whether *pid* is on the system process list (EnumProcesses); True when it cannot be read."""
+    import ctypes
+    from ctypes import wintypes
+
+    size = 1024
+    while True:
+        pids, needed = (wintypes.DWORD * size)(), wintypes.DWORD()
+        if not kernel32.K32EnumProcesses(pids, ctypes.sizeof(pids), ctypes.byref(needed)):
+            return True  # unknown is not dead: keep the ACCESS_DENIED verdict
+        count = needed.value // ctypes.sizeof(wintypes.DWORD)
+        if count < size:
+            return pid in pids[:count]
+        size *= 2  # a full buffer may be truncated: retry with a larger one
+
+
 def win32_pid_exists(pid: int) -> bool:
-    """psutil-free Windows liveness probe via OpenProcess/WaitForSingleObject."""
+    """psutil-free Windows liveness probe via OpenProcess/WaitForSingleObject (EnumProcesses when
+    OpenProcess is denied)."""
     try:
         import ctypes
         kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
@@ -1074,9 +1122,12 @@ def win32_pid_exists(pid: int) -> bool:
         WAIT_TIMEOUT, ERROR_ACCESS_DENIED = 0x00000102, 5
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, False, pid)
         if not handle:
-            # ERROR_INVALID_PARAMETER (87): PID definitely gone. ACCESS_DENIED: exists
-            # but owned by another user/session. Any other error: conservative False.
-            return kernel32.GetLastError() == ERROR_ACCESS_DENIED
+            # ERROR_INVALID_PARAMETER (87): PID definitely gone. ACCESS_DENIED: a process we may
+            # not open -- one running under another user/session, or an exited one that another
+            # process still holds a handle to (its PID stays taken, so a stale gateway record can
+            # name it after a reboot, #159631). Only a running one is on the process list. Any
+            # other error: conservative False.
+            return kernel32.GetLastError() == ERROR_ACCESS_DENIED and _win32_pid_listed(kernel32, pid)
         try:
             # WAIT_TIMEOUT = still running; anything else = gone.
             return kernel32.WaitForSingleObject(handle, 0) == WAIT_TIMEOUT

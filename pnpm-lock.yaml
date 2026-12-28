@@ -6,6 +6,7 @@ settings:
 
 overrides:
   '@electron/osx-sign>isbinaryfile': 5.0.7
+  electron>@electron-internal/extract-zip: 1.0.8
   app-builder-lib>semver@~7.7.3: 7.8.6
   electron-updater>semver@~7.7.3: 7.8.6
   glob@^10: 14.0.7
@@ -158,6 +159,9 @@ importers:
       '@assistant-ui/react-streamdown':
         specifier: 0.3.23
         version: 0.3.23(@assistant-ui/react@0.14.29(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)))(@streamdown/code@1.1.1(react@19.3.1))(@streamdown/math@1.0.4(react@19.3.1)(supports-color@11.0.0))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@11.0.0)
+      '@assistant-ui/tap':
+        specifier: 0.9.8
+        version: 0.9.8(@types/react@19.3.3)(react@19.3.1)
       '@audiowave/react':
         specifier: 0.6.2
         version: 0.6.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -1178,8 +1182,8 @@ packages:
     peerDependencies:
       react: '>=16.8.0'
 
-  '@electron-internal/extract-zip@1.0.11':
-    resolution: {integrity: sha512-CJnEAEpghOV29cBCQCLUptZOwW4ttzFuSvGsRHwSbbSb03C/mo5crmt8Q3dpS1AC2L/KtYS3I1R+DSAHaUzZjA==}
+  '@electron-internal/extract-zip@1.0.8':
+    resolution: {integrity: sha512-8iajeLFbzNwM0m3AsQZSZgYREWglAImyGvvFSWU34FgMW8sHlzdwj9QKvv9dgN7jMP591EFUF/sLOC3Jl9YIjQ==}
     engines: {node: '>=22.12.0'}
 
   '@electron/asar@3.4.1':
@@ -7461,7 +7465,7 @@ snapshots:
       react: 19.3.1
       tslib: 2.9.1
 
-  '@electron-internal/extract-zip@1.0.11': {}
+  '@electron-internal/extract-zip@1.0.8': {}
 
   '@electron/asar@3.4.1':
     dependencies:
@@ -10558,7 +10562,7 @@ snapshots:
 
   electron@44.12.1(supports-color@11.0.0):
     dependencies:
-      '@electron-internal/extract-zip': 1.0.11
+      '@electron-internal/extract-zip': 1.0.8
       '@electron/get': 5.1.0(supports-color@11.0.0)
       '@types/node': 24.19.4
     transitivePeerDependencies:

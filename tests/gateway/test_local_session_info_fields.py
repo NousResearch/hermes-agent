@@ -374,3 +374,32 @@ async def test_title_republish_racing_a_model_pick_never_repaints_the_old_model(
         release.set()
         await owner.close()
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_session_info_names_the_model_the_next_turn_starts_on_after_a_fallback(tmp_path, monkeypatch):
+    """#174389: the backup that answered one turn was reported as the chat's model, so Desktop marked it
+    selected and picking it did nothing while every turn still started on the failing primary. Only while a
+    cooldown keeps the backup answering is the backup the next turn's model."""
+    import hermes_time
+    from gateway.session_contract import SessionRef
+    from gateway.session_local import local_session_info
+    from gateway.session_local_inventory import agent_inventory
+    from tests.gateway.test_surface_admission import _authority
+    from tui_gateway.server import _live_session_identity
+
+    async def answer(event):
+        return 'ok'
+    authority = await _authority(tmp_path, monkeypatch, answer)
+    agent = SimpleNamespace(model='backup', provider='openrouter', base_url='', api_mode='chat_completions',
+                            _fallback_activated=True, _provider_fallback_active=True, _rate_limited_until=0,
+                            _primary_runtime={'model': 'picked', 'provider': 'anthropic', 'base_url': ''})
+    authority.runner._cached_agent_for = lambda route: agent
+
+    def shown():
+        info = {**agent_inventory(agent), **local_session_info(authority, SessionRef('p', 's'))}
+        assert _live_session_identity({'agent': agent}) == (info['model'], info['provider'])
+        return info['model'], info['provider']
+    assert shown() == ('picked', 'anthropic')
+    agent._rate_limited_until = hermes_time.deadline_clock() + 60
+    assert shown() == ('backup', 'openrouter')

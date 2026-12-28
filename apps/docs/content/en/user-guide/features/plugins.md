@@ -205,6 +205,9 @@ plugins:
   # stuck thread is abandoned. Default 10; set 0 to disable; values above 600
   # are clamped.
   load_timeout_seconds: 10
+  # Optional: characters all plugin system-prompt sections share in one prompt.
+  # Default 0: the limit a context file such as AGENTS.md gets for the session's model.
+  system_prompt_sections_max_chars: 0
 ```
 
 Three ways to flip state:
@@ -494,7 +497,7 @@ command to run. In Desktop, expand **Details** to see why the update paused and 
 or choose **Open the Plugins tab** to view that agent’s plugins. Neither action installs the update. Both routes
 use the update security scan, and an unattended update never accepts a widened
 `verified` or `community` catalog pin, a widened inactive `tier: official` catalog
-pin, or a widened Git update (new tools, hooks, capabilities), new capabilities, or a caution scan verdict on a Git update: those
+pin, or a widened Git update (new tools, hooks, capabilities, required environment variables or MCP server launches), new capabilities, or a caution scan verdict on a Git update: those
 wait for you to run the update yourself. (A catalog re-pin accepts a caution
 verdict, because a reviewer read that pin when it was admitted to the catalog.)
 Catalog re-pins for active `tier: official` installs skip the widening prompt
@@ -523,6 +526,14 @@ before applying plugin updates. It runs on the gateway's housekeeping thread, so
 never delays starting a session, and an offline check costs one warning.
 Code the scheduled check updates loads in new sessions; a running session keeps
 the code it already imported. The setting is per agent.
+
+**Desktop connected to Hermes on another computer.** A plugin's page runs in the app, so Desktop keeps
+its own copy. When the plugin is updated on the other computer, from its terminal, by auto-update or from
+Desktop, the app fetches the same commit from the plugin's repository the next time it connects, within an
+hour while connected, or right after an update you start in the app. For a private repository, Git on the
+computer running Desktop needs a stored sign-in, for example from `gh auth login` followed by
+`gh auth setup-git`. If the page cannot be fetched, the app keeps the old one and says why. Pages follow
+the agent they were installed for; another agent on a different version does not change them.
 
 The same switch and an "Update all" action are on every surface:
 
@@ -648,13 +659,30 @@ granted, `hermes plugins update` surfaces the additions and asks again. New
 capabilities stay off until you consent — a plugin update can never silently
 widen its access. Catalog re-pins go one step further: when the new pin adds
 tools, hooks, Python dependencies, host capabilities, a provider sign-in
-(`requires_auth`), a new or changed OAuth client (`oauth:`) or a Desktop UI half the installed version did not have, the CLI shows the delta and asks `y/N` before
+(`requires_auth`), a new or changed OAuth client (`oauth:`), a newly required
+environment variable (`requires_env`), a new or changed MCP server launch, or a Desktop UI half the installed version did not have, the CLI shows the delta and asks `y/N` before
 anything moves, and the Desktop / dashboard **Update** button opens the same
 confirmation. Declining (or a non-interactive session) leaves the plugin at
 the old pin. Active `tier: official` catalog installs skip this widening prompt
 and new Python-dependency prompts; disabled or inactive `tier: official`
 installs (like `verified`, `community`, and Git updates) still prompt, and new
 host capabilities still stay ungranted in the separate grant store until you consent.
+
+An MCP server launch is one line per server in a portable plugin's `mcp.json`:
+the command and arguments (or the remote URL), its working directory, the
+names of the environment variables or headers it sets, and whether it asks
+before writes (`trust: untrusted`). A new server, any change to that line, or a
+dropped `trust: untrusted` counts as new. Values are never shown, since they are
+often secrets, and the same manifest or `mcp.json` with its keys or lists
+in another order changes nothing.
+
+Unattended updates (auto-update, **Update all**, `/plugins update`) hold
+any of these changes for review, for tracked Git installs as well as catalog
+pins (active `tier: official` pins excepted, as above). Naming a tracked Git install (`hermes plugins update NAME`, or that
+plugin's own **Update** button) still applies the update, since you chose that
+source. It now names what the update added, for example
+`⚠ This update adds hooks: on_session_start`, and the Desktop/dashboard update
+result carries the same lines in `warnings`.
 
 **Non-interactive sessions fail closed:** installing or updating without a
 TTY completes the install, but declared capabilities are *not* granted. Run
@@ -1417,7 +1445,7 @@ else:
 
 **Signature:** `ctx.call_mcp(server: str, tool: str, arguments: dict | None = None, timeout: float = 30) -> dict`
 
-Returns a stable envelope: `{"ok": True, "result": ...}` (plus `structuredContent` when the server provides it) or `{"ok": False, "error": "..."}`. Results over ~64 KB are truncated and flagged with `"truncated": True`.
+Returns a stable envelope: `{"ok": True, "result": ...}` (plus `structuredContent` when the server provides it) or `{"ok": False, "error": "..."}`. A JSON result or `structuredContent` always arrives whole and parseable. A text result or error over 100,000 characters is cut with a visible marker and flagged with `"truncated": True`.
 
 ### Security: default-off, per-server allowlist
 

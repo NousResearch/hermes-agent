@@ -156,6 +156,7 @@ def test_every_agent_loop_route_is_refused_before_its_executor(tmp_path, monkeyp
 
     agent = _make_agent(tmp_path)
     agent._memory_manager = provider_tools = _ProviderTools()
+    agent._memory_provider_tool_names = {"provider_recall"}
     agent._todo_store = MagicMock()
     reached = []
     monkeypatch.setattr(catalog, "search", lambda *a, **k: reached.append("catalog") or {})
@@ -178,6 +179,7 @@ def test_a_local_agent_loop_still_reaches_every_executor(tmp_path):
 
     agent = _make_agent(tmp_path)
     agent._memory_manager = provider_tools = _ProviderTools()
+    agent._memory_provider_tool_names = {"provider_recall"}
     messages: list[dict] = []
     with bind_state(_local_scope()):
         te.execute_tool_calls_sequential(agent, SimpleNamespace(tool_calls=[_call("c1", "provider_recall")]),

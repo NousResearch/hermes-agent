@@ -1,8 +1,12 @@
 """What every `Services` adapter shares, and adapters for host facades implemented outside this package."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING, Literal, TypeVar
 from urllib.parse import urlsplit, urlunsplit
+
+from hermes_cli.plugin_host_wire import PluginHostError
 
 if TYPE_CHECKING:
     from hermes_sdk import OAuthResponse, OAuthStatus
@@ -36,6 +40,22 @@ def _rebuilt(cls: type[_Value], value: object) -> _Value:
     if isinstance(value, Mapping):
         return cls(**{str(key): field for key, field in value.items()})
     raise TypeError(f"Expected {cls.__name__}, got {type(value).__name__}")
+
+
+@contextmanager
+def _sdk_error(cls: type[RuntimeError]) -> Iterator[None]:
+    """Raise *cls* for one a host facade raised: across the plugin host it arrives as its name and message."""
+    try:
+        yield
+    except PluginHostError as error:
+        if error.type_name != cls.__name__:
+            raise
+        raise cls(error.remote_message) from None
+
+
+def _names(names: Sequence[str]) -> tuple[str, ...]:
+    """``names`` as a tuple; a bare string is one name, not a sequence of letters."""
+    return (names,) if isinstance(names, str) else tuple(names)
 
 
 def _public_url(url: object) -> str | None:
@@ -91,10 +111,15 @@ class _OAuth:
         self._check = check
 
     def status(self, client: str) -> "OAuthStatus":
+        self._check()
+        return self._status(self._ctx.oauth.status(client))
+
+    @staticmethod
+    def _status(value: object) -> "OAuthStatus":
         from hermes_sdk import OAuthStatus
 
-        self._check()
-        return _rebuilt(OAuthStatus, self._ctx.oauth.status(client))
+        status = _rebuilt(OAuthStatus, value)
+        return replace(status, scopes=tuple(status.scopes))  # the plugin host's wire has no tuples
 
     def request(
         self,
@@ -122,15 +147,16 @@ class _OAuth:
         return _rebuilt(OAuthResponse, answer)
 
     def sign_in(
-        self, client: str, *, open_browser: bool = True, timeout: float | None = None
+        self, client: str, *, open_browser: bool = True, timeout: float | None = None,
+        redirect_uri: str | None = None, scopes: Sequence[str] | None = None,
     ) -> "OAuthStatus":
-        from hermes_sdk import OAuthStatus
-
         self._check()
-        status = self._ctx.oauth.sign_in(
-            client, open_browser=open_browser, timeout=timeout
-        )
-        return _rebuilt(OAuthStatus, status)
+        if isinstance(scopes, str):
+            raise TypeError("Pass scopes as a sequence, not one string")
+        return self._status(self._ctx.oauth.sign_in(
+            client, open_browser=open_browser, timeout=timeout, redirect_uri=redirect_uri,
+            scopes=None if scopes is None else list(scopes),
+        ))
 
     def sign_out(self, client: str) -> bool:
         self._check()
@@ -172,6 +198,10 @@ class _Media:
     ) -> "Attachment":
         self._check()
         return self._ctx.media.save_inbound(data, filename=filename, mime_type=mime_type, kind=kind)
+
+    def max_inbound_bytes(self) -> int:
+        self._check()
+        return self._ctx.media.max_inbound_bytes()
 
     def accepts_images(self) -> bool:
         self._check()

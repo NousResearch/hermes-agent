@@ -217,7 +217,6 @@ export const uk: Translations = {
 
   models: {
     modelsUsed: "Використано моделей",
-    estimatedCost: "Орієнт. вартість",
     tokens: "токени",
     sessions: "сесії",
     avgPerSession: "сер./сесію",
@@ -799,6 +798,12 @@ export const uk: Translations = {
       "шлях робочої області (необов'язково, виводиться з виконавця, якщо порожньо)",
     logTruncated: "(показано останні 100 KB — повний журнал у ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `Попередній вхід у ${name} досі використовується.`,
+    keep: "Залишити",
+    signOut: "Вийти",
+    signedOut: (name: string) => `Виконано вихід із ${name}.`,
   },
   channelsCatalog: {
     title: "Доступно для встановлення",

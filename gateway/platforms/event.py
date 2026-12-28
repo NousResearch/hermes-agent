@@ -195,9 +195,12 @@ class MessageEvent:
     # producer will not retry, so a restart drain runs this event instead of refusing it at the
     # drain gate or discarding it as a queued follow-up (#138123).
     _admitted_before_drain: bool = field(default=False, init=False, repr=False, compare=False)
+    # ``(authority, ref, row)`` of the claim this event executes (gateway/session_claim_return.py).
+    _drain_claim: Optional[tuple] = field(default=None, init=False, repr=False, compare=False)
     # A drained admission's admitting raw message, for its adapter's per-row reply scope
     # (``session_ingress._adapter_turn``); process-local, None for any row without one.
     _admission_raw: Any = field(default=None, init=False, repr=False, compare=False)
+    _admission_id: Optional[str] = field(default=None, init=False, repr=False, compare=False)
     # Distinguish restored native input from viewer and synthetic turns without a raw message.
     _restored_native_input: bool = field(default=False, init=False, repr=False, compare=False)
     # Run-owned final presentation snapshot; never deserialized from ingress metadata.
@@ -425,6 +428,11 @@ class MessageEvent:
         when the payload is prefixed with one or more media refs.
         """
         return _ATTACHMENT_REF_RE.sub("", (self.text or "").lstrip()).lstrip()
+
+    def replace_command(self, prompt: str) -> None:
+        """Send *prompt* in place of the typed command, keeping the attachment refs ahead of it."""
+        text = (self.text or "").lstrip()
+        self.text = text[:len(text) - len(self._command_text())] + prompt
 
     def is_command(self) -> bool:
         """Check if this is a command message (e.g., /new, /reset)."""

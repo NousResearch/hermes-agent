@@ -770,7 +770,8 @@ def setup(tasks: BackgroundTasks):
 - It raises `RuntimeError` when the plugin is not active in that profile. A captured object raises it too
   once the plugin is reloaded or disabled there.
 - A portable `plugin.json` package has no `requires_env`. Its `config_schema` entries with `type: secret`
-  declare the variables it may read, and the ones marked `required: true` are the ones it may save.
+  declare the variables it may read and save. An entry with `required: true` counts as `requires_env`, so no
+  other plugin may change that variable. Any other entry counts as `optional_env` and claims nothing.
 - `services.reconcile_platforms()` has the running gateway start, restart or stop the plugin's own
   platforms after a settings change, and no other platform. It does nothing when no gateway serves the
   profile. In an `async def` handler it returns at once and applies the change in the background.

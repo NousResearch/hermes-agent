@@ -396,9 +396,18 @@ def _add_args(repo_root: str, dest: Path, branch: Optional[str], head: str, env)
     return [*base, "--detach", str(dest), head], True
 
 
-def restore_archive(repo_root: str, name: str, target=None) -> dict:
-    """Recreate the archived tree at its original path (or *target*); raises ArchiveError."""
+def restore_archive(repo_root: str, name: str, target=None, *, require_branch: Optional[str] = None,
+                    require_sha: Optional[str] = None) -> dict:
+    """Recreate an archive. A continuation requires its exact recorded ref, snapshot, path and branch."""
     arc = find_archive(repo_root, name)
+    if require_branch is not None:
+        if arc is None or arc.ref != name:
+            raise ArchiveError("worktree was deleted and no archive matches its recorded ref")
+        if arc.sha != require_sha:  # a ref name is free again once its archive expired or was deleted
+            raise ArchiveError("that ref now holds a different snapshot than the one recorded")
+        if (not require_branch or arc.meta.get("branch") != require_branch or not target
+                or os.path.realpath(arc.meta.get("path") or "") != os.path.realpath(target)):
+            raise ArchiveError("archive does not match the recorded worktree path and branch")
     if arc is None:
         raise ArchiveError(f"no archive named {name}")
     meta = arc.meta
@@ -409,6 +418,8 @@ def restore_archive(repo_root: str, name: str, target=None) -> dict:
         raise ArchiveError(f"{dest} already exists; pass a different path")
     env = _env(repo_root)
     args, detached = _add_args(repo_root, dest, meta.get("branch"), head, env)
+    if detached and require_branch and meta.get("branch"):
+        raise ArchiveError(f"branch {meta['branch']} moved since the archive or is checked out in another worktree")
     dest.parent.mkdir(parents=True, exist_ok=True)
     _ok(args, repo_root, env)
     wenv = _env(dest)

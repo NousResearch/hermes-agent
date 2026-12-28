@@ -1077,8 +1077,9 @@ def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
         return tool_error(guard.get("message") or "browser_exec blocked by approval guard.",
                           user_summary=guard.get("user_summary"), **policy_stop_fields(guard)), None
     if guard.get("user_approved"):  # a stale interrupt from the approval wait must not kill the approved run
-        if not clear_current_thread_interrupt():  # an explicit stop is not stale
-            return tool_error(_STOPPED_BEFORE_START), None
+        clear_current_thread_interrupt()
+    if hard_stop_pending():  # an explicit stop is not stale, whatever approved the code
+        return tool_error(_STOPPED_BEFORE_START), None
     # Configured decisions that review nothing (YOLO, mode off, cron/unattended policy, a session grant) stay as
     # they were: no pin.
     reviewed = shown is not None and (guard.get("user_approved") or guard.get("smart_approved"))

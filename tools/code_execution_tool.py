@@ -26,7 +26,7 @@ from collections.abc import Set as AbstractSet
 from typing import Any, Dict, List, Optional, Tuple
 
 from terminal_backends.credential_files import to_agent_visible_cache_path
-from tools.context import propagate_context_to_thread, script_stop_scope
+from tools.context import hard_stop_pending, propagate_context_to_thread, script_stop_scope
 from tools.registry import registry, tool_error
 from tools.results import POLICY_STOP_KEY
 
@@ -802,10 +802,11 @@ def execute_code(
     # An explicit stop is not stale: do not start.
     if _guard.get("user_approved"):
         from tools.context import clear_current_thread_interrupt
-        if not clear_current_thread_interrupt():
-            return json.dumps({"status": "interrupted", "output": _format_interrupted_output(""),
-                               "error": "The code did not run: a stop was requested before it started.",
-                               "tool_calls_made": 0, "duration_seconds": 0}, ensure_ascii=False)
+        clear_current_thread_interrupt()
+    if hard_stop_pending():
+        return json.dumps({"status": "interrupted", "output": _format_interrupted_output(""),
+                           "error": "The code did not run: a stop was requested before it started.",
+                           "tool_calls_made": 0, "duration_seconds": 0}, ensure_ascii=False)
     from hermes_cli.observability.shared_metrics_loop import record_execution_backend
     from terminal_backends.hosted_scope import hosted_scope
     # A hosted agent's code runs only in its sandbox, never in a kernel on this host.

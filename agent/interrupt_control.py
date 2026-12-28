@@ -497,9 +497,22 @@ def _reset_interrupt_flags(agent, *, preserve_redirect: bool) -> None:
 
 def _clear_interrupt_signals(agent) -> None:
     agent._interrupt_thread_signal_pending = False
-    if agent._execution_thread_id is not None:
-        _set_interrupt(False, agent._execution_thread_id)
+    tid = agent._execution_thread_id  # read once: a closing turn unbinds it
+    if tid is not None:
+        _set_interrupt(False, tid)
     _ic_signal_tool_workers(agent, False)
+
+
+def unbind_execution_thread(agent) -> None:
+    """The turn on this thread is over: pooled threads run other agents next, so a later interrupt of
+    *agent* must not land here, nor its unread one stay. The agent keeps a pending request itself."""
+    tid = threading.get_ident()
+    with _ic_lock(agent, "_pending_redirect_lock"):
+        if agent._execution_thread_id != tid:  # never bound, or its next turn already runs elsewhere
+            return
+        agent._execution_thread_id = None
+        if agent._interrupt_requested:
+            _set_interrupt(False, tid)
 
 
 def _drop_pending_steers(agent) -> None:
@@ -603,8 +616,9 @@ class InterruptControlMixin:
         # is registered here so this cross-thread interrupt can still shut the sockets.
         _ic_abort_active_request(self, "interrupt_abort", "Failed to abort active inline request")
         # Scope the tool interrupt to this agent's execution thread so other in-process agents are unaffected.
-        if self._execution_thread_id is not None:
-            _set_interrupt(True, self._execution_thread_id, reason=tool_interrupt_reason, hard=hard_cancel)
+        execution_tid = self._execution_thread_id  # read once: a closing turn unbinds it
+        if execution_tid is not None:
+            _set_interrupt(True, execution_tid, reason=tool_interrupt_reason, hard=hard_cancel)
             self._interrupt_thread_signal_pending = False
         else:
             # Interrupt arrived before run_conversation bound the execution thread: defer the tool-level

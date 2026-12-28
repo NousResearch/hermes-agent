@@ -1572,8 +1572,9 @@ def _run_foreground(
     # the next attempt (rc 130). An explicit stop is not stale: do not start.
     if clear_interrupt:
         from tools.context import clear_current_thread_interrupt
-        if not clear_current_thread_interrupt():
-            return _stopped_before_start()
+        clear_current_thread_interrupt()
+    if hard_stop_pending():
+        return _stopped_before_start()
 
     for retry_count in range(max_retries + 1):
         try:
@@ -1781,7 +1782,7 @@ def terminal_tool(
                 background, notify_on_complete, watch_patterns = True, True, None
             if background:
                 # A detached process never polls the interrupt, so this is its last check.
-                if verdict.approved_run and hard_stop_pending():
+                if hard_stop_pending():
                     raise _Rejected(_stopped_before_start())
                 result = spawn_background_process(
                     command=command, env=env, env_type=env_type, effective_task_id=effective_task_id,

@@ -621,7 +621,7 @@ _RECLAIM_END_REASONS = frozenset({"idle_timeout", "lru_evict", "ws_orphan_reap"}
 def _announce_session_reclaimed(session: dict, end_reason: str) -> None:
     """Tell connected clients a session was reclaimed out from under them. Broadcast, not session-targeted: reap
     paths run on timer threads with no contextvar binding and no live transport, so ``_emit`` would hit stdio."""
-    if end_reason not in _RECLAIM_END_REASONS:
+    if end_reason not in _RECLAIM_END_REASONS or session.get("_parent_reclaimed"):
         return
     try:
         _broadcast_global_event("session.reclaimed", {
@@ -674,7 +674,13 @@ def _teardown_session(session: dict | None, *, end_reason: str = "tui_close") ->
         with contextlib.suppress(Exception):
             supervisor = _compute_host_supervisor
             if supervisor is not None and supervisor.is_running():
-                supervisor.control(str(session.get("_sid") or ""), route_name="session.close", wait=False)
+                from hermes_constants import get_hermes_home
+                supervisor.control(
+                    str(session.get("_sid") or ""), route_name="session.reclaim", wait=False, start_if_needed=False,
+                    payload={"expected_session_key": session.get("session_key"),
+                             "expected_profile_home": str(session.get("profile_home") or get_hermes_home()),
+                             "expected_auth_user_id": _session_auth_user_id(session),
+                             "end_reason": end_reason})
     _finalize_session(session, end_reason=end_reason)
     _announce_session_reclaimed(session, end_reason)
     with contextlib.suppress(Exception):
@@ -1233,7 +1239,7 @@ def _close_sessions_for_transport(transport, *, end_reason: str = "ws_disconnect
                 if _session_has_live_transport(current, excluding=transport):
                     continue
             if current.get("close_on_disconnect") and not (
-                    not current.get("running") and _session_review_keeps_alive(current)):
+                    _WS_ORPHAN_REAP_GRACE_S > 0 and not current.get("running") and _session_review_keeps_alive(current)):
                 claimed_for_teardown = _pop_session_by_id(sid)
             else:
                 # Point at the drop sentinel (NOT real stdio) so _ws_session_is_orphaned recognizes it; standalone

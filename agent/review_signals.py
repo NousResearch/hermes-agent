@@ -202,6 +202,8 @@ def _make_refund(owner, key, total, agent):
                     live._iters_since_skill = _count(live._iters_since_skill) + total
             else:
                 from persistence_assembly import open_persistence
+                if not owner.profile_dir.is_dir():
+                    return  # do not recreate a removed profile on a late refund
                 # A retired conversation's count must not come back after deletion.
                 with open_persistence(owner) as store:
                     if key.startswith(SKILL_COUNT_PREFIX) and store.sessions.get(key[len(SKILL_COUNT_PREFIX):]) is None:

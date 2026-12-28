@@ -51,6 +51,62 @@ def test_orphan_and_lru_keep_review_but_timeout_is_bounded(monkeypatch, isolated
     timers[-1].callback()
     assert sid not in server._sessions and retired == [sid]
     if isolated:
-        assert controls == [((sid,), {"route_name": "session.close", "wait": False})]
+        from hermes_constants import get_hermes_home
+        assert controls == [((sid,), {"route_name": "session.reclaim", "wait": False, "start_if_needed": False,
+            "payload": {"expected_session_key": sid, "expected_profile_home": str(get_hermes_home()),
+                        "expected_auth_user_id": None, "end_reason": "ws_orphan_reap"}})]
     else:
         assert not controls
+
+
+def test_reclaim_control_does_not_start_dead_compute_host(monkeypatch, tmp_path):
+    from tui_gateway.host_supervisor import HostSupervisor
+    supervisor = HostSupervisor(registry_path=tmp_path / "host.json", autostart=False)
+    def unexpected_start():
+        pytest.fail("reclaim must not start a child")
+    monkeypatch.setattr(supervisor, "start", unexpected_start)
+    assert supervisor.control("gone", route_name="session.reclaim", wait=False, start_if_needed=False) == {
+        "status": "not_running"
+    }
+
+
+@pytest.mark.parametrize("case", ["owned", "busy", "foreign-key", "foreign-profile", "foreign-auth", "bad-reason", "missing-owner", "missing-child-auth", "missing-session"])
+def test_isolated_reap_control_claims_only_matching_idle_child(case, tmp_path):
+    from tui_gateway.compute_host import ComputeHost
+    called = []
+    session = {"history_lock": threading.Lock(), "session_key": "chat", "profile_home": str(tmp_path),
+               "auth_user_id": "owner", "running": case == "busy"}
+    sessions = {"old": session} if case != "missing-session" else {}
+    def pop(sid):
+        claimed = sessions.pop(sid, None)
+        if claimed is not None:
+            claimed["_closing"] = True
+        return claimed
+    def teardown(claimed, *, end_reason):
+        called.append((claimed, end_reason))
+    server = SimpleNamespace(_session_resume_lock=threading.RLock(), _sessions_lock=threading.RLock(),
+                             _sessions=sessions, _pop_session_by_id=pop, _teardown_popped_session=teardown)
+    frame = {"sid": "old", "route_name": "session.reclaim", "request_id": "close1",
+             "expected_session_key": "chat", "expected_profile_home": str(tmp_path),
+             "expected_auth_user_id": "owner", "end_reason": "ws_orphan_reap"}
+    if case == "foreign-key": frame["expected_session_key"] = "other"
+    if case == "foreign-profile": frame["expected_profile_home"] = str(tmp_path / "other")
+    if case == "foreign-auth": frame["expected_auth_user_id"] = "other"
+    if case == "bad-reason": frame["end_reason"] = "tui_close"
+    if case == "missing-owner": del frame["expected_auth_user_id"]
+    if case == "missing-child-auth": del session["auth_user_id"]
+    host = object.__new__(ComputeHost)
+    ack = host._control_ack(server, frame, session)
+    if case == "owned":
+        assert ack == {"result": {"reclaimed": True}} and called == [(session, "ws_orphan_reap")]
+        assert sessions == {} and session["_parent_reclaimed"] and session["_closing"]
+    else:
+        assert "error" in ack and called == []
+        assert sessions == ({} if case == "missing-session" else {"old": session})
+
+
+def test_reclaim_route_is_not_a_public_gateway_rpc():
+    from tui_gateway import server
+    from tui_gateway.host_supervisor import MUTATOR_ROUTE_TABLE
+    assert MUTATOR_ROUTE_TABLE["session.reclaim"] == "idle-gated"
+    assert "session.reclaim" not in server._methods

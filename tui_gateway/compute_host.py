@@ -248,6 +248,9 @@ class ComputeHost:
                 if queued_gen is not None and current_gen != int(queued_gen):
                     self._reply("turn.end", sid, request_id, interrupted=True, ended_ns=now_ns())
                     return
+                if session.get("_closing"):
+                    self._reply("turn.error", sid, request_id, message="session no longer owned")
+                    return
                 if session.get("running"):
                     self._reply("turn.error", sid, request_id, message="session busy")
                     return
@@ -485,6 +488,8 @@ class ComputeHost:
         sid = str(frame.get("sid") or "")
         route_name = str(frame.get("route_name") or "")
         command = str(frame.get("command") or "")
+        if route_name == "session.reclaim":
+            return self._reclaim_session(server, frame, session)
         if route_name in {"session.save", "session.compress"}:
             params = {"session_id": sid}
             if route_name == "session.compress":
@@ -512,6 +517,40 @@ class ComputeHost:
                 ack = {"output": output, **_history_meta(session), "messages": messages}
         ack["session_info"] = server._session_info(session.get("agent"), session)
         return ack
+
+    def _reclaim_session(self, server: Any, frame: dict[str, Any], session: dict) -> dict:
+        """Internal parent-only idle-owner teardown, never an externally routed RPC."""
+        from hermes_constants import get_hermes_home, hermes_home_key
+        sid = frame.get("sid")
+        key = frame.get("expected_session_key")
+        profile = frame.get("expected_profile_home")
+        reason = frame.get("end_reason")
+        if (not isinstance(sid, str) or not sid or not isinstance(key, str) or not key
+                or not isinstance(profile, str) or not profile or "expected_auth_user_id" not in frame
+                or reason not in {"ws_orphan_reap", "idle_timeout", "lru_evict"}):
+            return {"error": "invalid reclaim owner"}
+        # Fence admission under the same lock _run_real_turn uses; do not nest
+        # registry and history locks (notification and teardown paths use both).
+        with session["history_lock"]:
+            if (server._sessions.get(sid) is not session or session.get("_closing") or session.get("session_key") != key
+                    or hermes_home_key(session.get("profile_home") or get_hermes_home()) != hermes_home_key(profile)
+                    or "auth_user_id" not in session
+                    or str(session.get("auth_user_id") or "") != str(frame["expected_auth_user_id"] or "")):
+                return {"error": "session owner changed"}
+            if session.get("running"):
+                return {"error": "session busy"}
+            session["_closing"] = True
+        with server._session_resume_lock, server._sessions_lock:
+            if server._sessions.get(sid) is not session:
+                return {"error": "session owner changed"}
+            claimed = server._pop_session_by_id(sid)
+            if claimed is not session:
+                return {"error": "session owner changed"}
+            # Parent announces the reclaim. Preserve automatic lifecycle semantics in child,
+            # notably Desktop's durable conversation row and the existing lease guards.
+            session["_parent_reclaimed"] = True
+        server._teardown_popped_session(session, end_reason=reason)
+        return {"result": {"reclaimed": True}}
 
     def _live_turns(self) -> list[concurrent.futures.Future]:
         with self._turn_futures_lock:

@@ -59,6 +59,14 @@ def test_normalize_query_folds_case_and_whitespace():
     assert normalize_query("  Weather  in\tVegas ") == "weather in vegas"
 
 
+def test_a_capital_search_operator_is_not_the_small_word():
+    memo = SearchMemo()
+    memo.store("brave", "cats OR dogs", 10, _ok_response(3))
+
+    assert memo.lookup("brave", "cats or dogs", 10) is None
+    assert memo.lookup("brave", " Cats OR  Dogs", 10) == _ok_response(3)
+
+
 def test_slice_search_response_trims_to_requested_limit():
     sliced = slice_search_response(_ok_response(10), 3)
     assert len(sliced["data"]["web"]) == 3

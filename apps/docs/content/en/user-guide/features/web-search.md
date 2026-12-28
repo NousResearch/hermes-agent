@@ -76,7 +76,7 @@ Repeat web calls within a short window are served from cache instead of the paid
 
 | Call | Cache | Scope |
 |------|-------|-------|
-| `web_search` — same query (case/whitespace-insensitive), same provider | In-memory memo | Per process |
+| `web_search` — same query (case/whitespace-insensitive, except that the operators `AND`, `OR` and `NOT` differ from the small words), same provider | In-memory memo | Per process |
 | `web_extract` — same URL, same format, same provider | Full text stored under `~/.hermes/cache/web/` | Shared across CLI, gateway, cron, and subagent processes |
 
 Concurrent identical searches (a parallel subagent fan-out firing the same query at once) are **coalesced into a single backend request** — the first caller pays; the rest share the response. Requested search limits are bucketed up to 10/20/50/100 so near-identical requests (`limit=5` vs `limit=8`) share one entry, with each caller receiving its requested count.

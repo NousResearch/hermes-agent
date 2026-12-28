@@ -1084,13 +1084,10 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     # strips Anthropic thinking blocks and resends the same encrypted item forever.
     if status == 400 and (c.code == "thinking_signature_invalid" or "thinking_signature_invalid" in msg):
         return _V_INVALID_ENCRYPTED
-    # Anthropic thinking-block 400s (signature mismatch after transcript mutation, or a sealed blob
-    # the upstream cannot open). Not gated on provider — OpenRouter proxies Anthropic errors.
-    if status == 400 and _is_anthropic_thinking_rejection(msg):
-        return _v(_R.thinking_signature)
-    # OpenRouter (404): the replayed encrypted reasoning belongs to an endpoint this request can no longer
-    # reach (/model switch, openrouter/auto, changed routing). Every resend of that history is refused.
-    if "encrypted payloads can only be replayed to the endpoint" in msg:
+    # Replayed reasoning the upstream cannot open: an Anthropic thinking block (400, also proxied by OpenRouter),
+    # or OpenRouter's 404 once /model, openrouter/auto or changed routing left the endpoint that sealed it.
+    if (status == 400 and _is_anthropic_thinking_rejection(msg)) or (
+            "encrypted payloads can only be replayed to the endpoint" in msg):
         return _v(_R.thinking_signature)
     # Anthropic long-context tier gate (429 "extra usage" + "long context").
     if status == 429 and "extra usage" in msg and "long context" in msg:
@@ -1110,8 +1107,7 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     ) or ("invalid json schema" in msg and "regex lookaround" in msg and "not supported" in msg)
     if status == 400 and grammar_hit and _NO_USER_QUERY_SIGNAL not in msg:
         return _v(_R.llama_cpp_grammar_pattern)
-    # xAI Grok entitlement as an SSE ``type=error`` frame: no status, matches no
-    # pattern list, would otherwise burn max_retries as ``unknown``.
+    # xAI Grok entitlement as a status-less SSE ``type=error`` frame; ``unknown`` would burn max_retries.
     if "do not have an active grok subscription" in msg or ("out of available resources" in msg and "grok" in msg):
         return _V_AUTH_FALLBACK
     return None

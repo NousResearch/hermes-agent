@@ -228,7 +228,7 @@ def drop_rejected_details(agent: Any, api_messages: Any) -> int:
     if getattr(agent, "api_mode", None) == "chat_completions":
         current = {fingerprint for message in api_messages for fingerprint in _sealed_details(message)}
         if current:
-            from agent.compaction.usage_anchor import set_usage_anchor
+            from agent.compaction.context_accounting import set_usage_anchor
             set_usage_anchor(agent, None)
             rejected = _rejected(agent)
             rejected.update(current)

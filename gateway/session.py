@@ -414,12 +414,14 @@ def build_session_context_prompt(context: SessionContext, *, redact_pii: bool = 
     if src.platform == Platform.LOCAL:
         lines.append(f"**Source:** {platform_name} (the machine running this agent)")
     else:
-        desc = src.description
-        if redact_pii:
-            # Safe description without raw IDs (note: no thread suffix).
-            user = src.user_name or (_hash_sender_id(src.user_id) if src.user_id else "user")
-            chat = src.chat_name or _chat_label(src.chat_id)
-            desc = SessionSource._describe(src.chat_type, user, chat)
+        # Omit the volatile thread/topic ID from the pinned **Source:** line (matching the
+        # redact_pii path): per-topic/thread IDs bust cross-session KV prefix caching (#175805).
+        # Platform-specific tool/room blocks (Discord tools, Matrix) still render their own IDs.
+        user = src.user_name or (
+            (_hash_sender_id(src.user_id) if redact_pii else src.user_id) if src.user_id else "user"
+        )
+        chat = src.chat_name or _chat_label(src.chat_id)
+        desc = SessionSource._describe(src.chat_type, user, chat)
         lines.append(f"**Source:** {platform_name} ({_format_untrusted_prompt_value(desc)})")
 
     if src.chat_topic:

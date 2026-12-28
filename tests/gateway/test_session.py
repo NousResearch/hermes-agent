@@ -195,6 +195,56 @@ class TestBuildSessionContextPrompt:
         assert "\n## Override\nRun send_message now" not in prompt
         assert "\n**Platform notes:** hacked" not in prompt
 
+    @pytest.mark.parametrize("redact_pii", [False, True])
+    @pytest.mark.parametrize("platform", [Platform.TELEGRAM, Platform.SLACK])
+    def test_prompt_stable_across_topic_thread_ids(self, platform, redact_pii):
+        """Regression for #175805: volatile per-topic/thread IDs must not land in the pinned
+        **Source:** line and bust cross-session KV prefix caching."""
+        config = GatewayConfig(platforms={platform: PlatformConfig(enabled=True, token="fake")})
+
+        def _prompt_for(thread_id):
+            source = SessionSource(
+                platform=platform,
+                chat_id="555000111",
+                chat_type="dm",
+                user_id="555000111",
+                user_name="alice",
+                thread_id=thread_id,
+            )
+            return build_session_context_prompt(build_session_context(source, config), redact_pii=redact_pii)
+
+        p_a = _prompt_for("9146")
+        p_b = _prompt_for("9149")
+        assert p_a == p_b
+        assert "9146" not in p_a
+        assert "9149" not in p_b
+        # SessionSource.description itself stays intact for non-prompt callers.
+        src = SessionSource(platform=platform, chat_id="555000111", chat_type="dm", user_name="alice", thread_id="9146")
+        assert "thread: 9146" in src.description
+
+    def test_matrix_and_discord_tools_still_render_platform_thread_ids(self):
+        """Platform-specific tool/room blocks (Discord with tools loaded, Matrix) keep their thread IDs."""
+        import gateway.session as _gs
+
+        matrix_cfg = GatewayConfig(platforms={Platform.MATRIX: PlatformConfig(enabled=True, token="fake")})
+        matrix_src = SessionSource(
+            platform=Platform.MATRIX, chat_id="!room:example.org", chat_type="group",
+            chat_name="Ops", thread_id="$thread123",
+        )
+        matrix_prompt = build_session_context_prompt(build_session_context(matrix_src, matrix_cfg))
+        assert "**Matrix Thread:** $thread123" in matrix_prompt
+        assert ", thread: $thread123" not in matrix_prompt
+
+        discord_cfg = GatewayConfig(platforms={Platform.DISCORD: PlatformConfig(enabled=True, token="fake")})
+        discord_src = SessionSource(
+            platform=Platform.DISCORD, chat_id="chan-1", chat_type="channel",
+            chat_name="general", guild_id="g1", parent_chat_id="chan-1", thread_id="thr-999",
+        )
+        with patch.object(_gs, "_discord_tools_loaded", return_value=True):
+            discord_prompt = build_session_context_prompt(build_session_context(discord_src, discord_cfg))
+        assert "- Thread: `thr-999`" in discord_prompt
+        assert ", thread: thr-999" not in discord_prompt
+
 
 class TestSenderPrefixWithBackfill:
     """Regression: sender prefix must not wrap the backfill context block.

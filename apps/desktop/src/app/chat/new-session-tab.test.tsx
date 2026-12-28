@@ -12,9 +12,9 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { clearSessionDraft, freshDraftScope } from '@/store/composer'
 import { $defaultProfileRoute, setDefaultProfile } from '@/store/default-profile'
 import { requestGatewayForAgent } from '@/store/gateway'
+import { $pendingPortalProjectForNewChat, armPortalProjectNewChat } from '@/store/portal-projects'
 import { $activeGatewayProfile, $newChatConnectionId, $newChatProfile, $newChatRoute } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
-import { $projectTree } from '@/store/project-tree'
 import * as session from '@/store/session'
 import * as states from '@/store/session-states'
 
@@ -249,6 +249,22 @@ describe('the registered New session "+" action (#145594)', () => {
   })
 })
 
+describe('the tab-strip "+" after the window moved on from a picked agent (#170832)', () => {
+  it('opens on the agent of the chat in main, not the one picked earlier', async () => {
+    // No saved default: only the earlier pick could name another agent.
+    $defaultProfileRoute.set(null)
+    session.$selectedStoredSessionId.set('chat-on-old-host')
+    $newChatProfile.set(NEW.profile)
+    $newChatConnectionId.set(NEW.connectionId)
+    vi.mocked(requestGatewayForAgent).mockResolvedValueOnce({ session_id: 'rt', stored_session_id: 'draft', info: {} })
+
+    mountPlus()()
+    await flush()
+
+    expect(creates()[0].slice(0, 2)).toEqual([OLD.connectionId, OLD.profile])
+  })
+})
+
 describe('an agent card "+" that stacks a tab', () => {
   it('opens one tab for clicks made while session.create is pending, and shows it working', async () => {
     const releases = holdCreates()
@@ -288,7 +304,7 @@ describe('an agent card "+" that stacks a tab', () => {
     expect(creates().map(call => call[1])).toEqual([NEW.profile, NEW.profile, OLD.profile])
   })
 
-  it('never latches a project "+": each click carries its own armed project claim', async () => {
+  it('never latches a project "+" that has no armed claim to hand on', async () => {
     holdCreates()
     const openNewSessionTile = mountPlusActions()
     const project = { claimPendingProject: true, profile: NEW.profile, route: NEW }
@@ -321,29 +337,57 @@ describe('an agent card "+" that stacks a tab', () => {
     expect(states.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['draft-1'])
   })
 
-  it('keeps blank drafts scoped to their own project', async () => {
-    const atlas = '/work/atlas'
-    const beta = '/work/beta'
-    $projectTree.set([
-      { id: 'p_atlas', label: 'Atlas', path: atlas, repos: [], sessionCount: 0 },
-      { id: 'p_beta', label: 'Beta', path: beta, repos: [], sessionCount: 0 }
-    ])
-    vi.mocked(requestGatewayForAgent).mockImplementation(async (_c, _p, _m, params) => ({
-      session_id: `rt-${String((params as { cwd?: string }).cwd)}`,
-      stored_session_id: `draft-${String((params as { cwd?: string }).cwd)}`,
-      info: {}
-    }))
-    const plusAtlas = mountAgentPlus({ cwd: atlas, profile: NEW.profile, route: NEW })
-    const plusBeta = mountAgentPlus({ cwd: beta, profile: NEW.profile, route: NEW })
+  it('goes back only to the blank tab of the same agent and the same folder', async () => {
+    let n = 0
+    vi.mocked(requestGatewayForAgent).mockImplementation(async () => {
+      n += 1
 
-    plusAtlas()
-    await flush()
-    plusBeta()
-    await flush()
-    plusAtlas()
-    await flush()
+      return { session_id: `rt-${n}`, stored_session_id: `draft-${n}`, info: {} }
+    })
 
+    // Neither folder is in this window's project tree, as on another machine.
+    const atlas = mountAgentPlus({ cwd: '/work/atlas', profile: NEW.profile, route: NEW })
+    const beta = mountAgentPlus({ cwd: '/work/beta', profile: NEW.profile, route: NEW })
+    const oldAtlas = mountAgentPlus({ cwd: '/work/atlas', profile: OLD.profile, route: OLD })
+    const home = mountAgentPlus({ profile: NEW.profile, route: NEW })
+
+    for (const plus of [atlas, beta, oldAtlas, home, atlas, beta, oldAtlas, home]) {
+      plus()
+      await flush()
+    }
+
+    expect(creates()).toHaveLength(4)
+  })
+
+  it("a project's repeated \"+\" goes back to its blank tab and leaves no phantom New chat behind", async () => {
+    const releases = holdCreates()
+    const openNewSessionTile = mountPlusActions()
+    const target = { claimPendingProject: true, profile: NEW.profile, route: NEW }
+
+    const click = async (projectId: string) => {
+      armPortalProjectNewChat(NEW, projectId, [])
+      openNewSessionTabFor(openNewSessionTile, target)
+      await flush()
+    }
+
+    const release = async () => {
+      await act(async () => releases.splice(0).forEach(answer => answer()))
+      await flush()
+    }
+
+    await click('atlas')
+    await click('atlas')
+    expect(creates()).toHaveLength(1)
+    await release()
+    expect($pendingPortalProjectForNewChat.get()).toBeNull()
+
+    await click('atlas')
+    expect(creates()).toHaveLength(1)
+    expect($pendingPortalProjectForNewChat.get()).toBeNull()
+
+    // Another folderless project of the same agent is not the same place.
+    await click('beta')
+    await release()
     expect(creates()).toHaveLength(2)
-    expect(states.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual([`draft-${atlas}`, `draft-${beta}`])
   })
 })

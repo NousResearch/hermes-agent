@@ -1000,7 +1000,17 @@ def _chat_messages_to_responses_input(
     if not native_compaction_eligible:
         return items
     from agent.compaction.native_compaction import prune_pre_checkpoint_items
-    return prune_pre_checkpoint_items(items, item_sources=item_sources)
+    pruned = prune_pre_checkpoint_items(items, item_sources=item_sources)
+    return _typed_checkpoint_messages(pruned) if typed_text_only else pruned
+
+
+def _typed_checkpoint_messages(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    # Pruning can synthesize a plain-text summary after Codex wire conversion.
+    for index, item in enumerate(items):
+        if item.get("type") == "message" and isinstance(item.get("content"), str):
+            part = {"type": _text_type_for(item["role"]), "text": item["content"]}
+            items[index] = {**item, "content": [part]}
+    return items
 
 
 class ResponsesRouteFlags(NamedTuple):

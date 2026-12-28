@@ -220,6 +220,8 @@ class TestPrunePreCheckpointItemsSummaryBudget:
     def test_ambiguous_boundaries_are_dropped(self):
         quoted = _standalone_summary_content("quote " + _SUMMARY_END_MARKER + "x" * 4000)
         tail = _standalone_summary_content("x" * 4000) + "\n\nREQUEST " + _MERGED_SUMMARY_DELIMITER
+        late_quote = _standalone_summary_content("x" * 4000 + _SUMMARY_END_MARKER + " quoted history")
+        assert self._prune(late_quote) == [self.checkpoint]
         assert self._prune(quoted) == [self.checkpoint]
         assert self._prune(tail) == [self.checkpoint]
 
@@ -374,6 +376,41 @@ class TestChatMessagesToResponsesInputSummaryCarrierLoss:
     replayed checkpoint — not a hand-built Responses item passed straight
     to the pruner.
     """
+
+    @pytest.mark.parametrize("role,kind", [("user", "input_text"), ("assistant", "output_text")])
+    @pytest.mark.parametrize("oversized", [False, True])
+    @pytest.mark.parametrize("codex", [False, True])
+    def test_checkpoint_summary_wire_shape(self, role, kind, oversized, codex):
+        from agent.transports.codex import ResponsesApiTransport
+
+        transport = ResponsesApiTransport()
+        body = "ACTIVE_TASK" + ("x" * (5 * RETAINED_SUMMARY_TOKEN_BUDGET) if oversized else "")
+        text = _standalone_summary_content(body)
+        messages = [
+            {"role": "user", "content": "OLD_ASK"},
+            {"role": role, "content": text, COMPRESSED_SUMMARY_METADATA_KEY: True},
+            _checkpoint_message(),
+            {"role": "user", "content": "[ASYNC DELEGATION BATCH COMPLETE — deleg_test]"},
+        ]
+        for tail in ([], [{"role": "user", "content": "NEW_ASK"}]):
+            rows = messages + tail
+            kwargs = transport.build_kwargs(
+                model="gpt-5.5", messages=rows, tools=[], is_codex_backend=codex,
+                context_management=[{"type": "compaction", "compact_threshold": 100000}],
+            )
+            wire = transport.preflight_kwargs(kwargs, sanitize_harmony_tokens=True)
+            checkpoint, old, summary, *rest = wire["input"]
+            assert wire["context_management"] and checkpoint["type"] == "compaction"
+            assert _extract_item_text(old) == "OLD_ASK"
+            assert _extract_item_text(rest[-1]) == rows[-1]["content"]
+            kept = _extract_item_text(summary)
+            assert summary["role"] == role
+            assert summary["content"] == ([{"type": kind, "text": kept}] if codex else kept)
+            if oversized:
+                assert "ACTIVE_TASK" in kept and "chars omitted here" in kept
+                assert kept.endswith(_SUMMARY_END_MARKER)
+            else:
+                assert kept == text
 
     def test_oversized_source_survives_checkpoint_replay(self):
         from agent.codex_responses_adapter import _chat_messages_to_responses_input

@@ -321,7 +321,7 @@ def _elide_summary_to_budget(text: str, budget_tokens: int) -> Optional[str]:
     if not prefix:
         return None
     body, marker, live_tail = head[len(prefix):].partition(_SUMMARY_END_MARKER)
-    if not marker:
+    if not marker or marker in live_tail:
         return None
     body = body.removeprefix("\n").rstrip()
 
@@ -341,11 +341,6 @@ def _elide_summary_to_budget(text: str, budget_tokens: int) -> Optional[str]:
             low = mid
         else:
             high = mid - 1
-    # Omitted-count digit transitions can shorten the marker (1,000 -> 999).
-    for _ in range(4):
-        if low >= len(body) or _approx_tokens(render(low + 1)) > budget_tokens:
-            break
-        low += 1
     candidate = render(low)
     if _approx_tokens(candidate) > budget_tokens or classify_summary_content(candidate) != "standalone":
         return None

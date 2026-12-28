@@ -908,6 +908,53 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
     expect(filterPortalSessions(merged, ['idle'], {}).map(r => r.id)).toEqual(['idle-home'])
   })
 
+  it('lists the newest running chat of an auto-detected repository on another machine as Working', async () => {
+    const remoteOwner = { connectionId: 'remote-b', profile: 'default' }
+    const row = (id: string, extra: Partial<SessionInfo>) => makeSession(id, 1_700_000_500, { cwd: '/auto/repo', ...extra })
+
+    gatewayMock.requestGatewayForAgent.mockImplementation(async (_conn: unknown, _prof: unknown, method: string) =>
+      method === 'projects.tree'
+        ? {
+            projects: [
+              {
+                hasMore: false,
+                id: '/auto/repo',
+                isAuto: true,
+                label: 'auto',
+                nextCursor: null,
+                // The page's own rows, never on the shelf. An older gateway flags a live turn with is_active alone.
+                previewSessions: [
+                  row('running', { is_active: true, is_running: true }),
+                  row('older-gateway', { is_active: true }),
+                  row('finished', { is_active: false })
+                ],
+                repos: [],
+                sessionCount: 3,
+                sessionIds: ['running', 'older-gateway', 'finished'],
+                shelfSessions: []
+              }
+            ]
+          }
+        : { projects: [] }
+    )
+
+    await syncPortalAgentProjects(remoteOwner)
+
+    // The chat list only says each was active in the last five minutes.
+    const shelf = Object.values($portalNonExplicitShelfSessions.get()).flat()
+    const loaded = ['running', 'older-gateway', 'finished'].map(id =>
+      row(id, { connection_id: 'remote-b', is_active: true, profile: 'default' })
+    )
+    const merged = mergeSidebarCandidateRows(
+      [shelf, loaded],
+      [shelf],
+      item => sessionRowKey(item),
+      item => sessionOwnerKey(item, item.id, 'local')
+    )
+
+    expect(filterPortalSessions(merged, ['working'], {}).map(item => item.id)).toEqual(['running', 'older-gateway'])
+  })
+
   it('blocks pin-hint bleed across non-foreground, null-descriptor, and mismatched-socket scopes (A6)', async () => {
     $pinnedSessionIds.set(['local-pin-secret'])
     gatewayMock.requestGatewayForAgent.mockResolvedValue({ projects: [] })

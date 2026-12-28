@@ -177,6 +177,8 @@ async def test_interactive_skills_on_a_messaging_session_are_refused_not_admitte
 
 @pytest.mark.asyncio
 async def test_a_trusted_project_skill_on_a_handed_off_session_names_the_owning_chat(owner, monkeypatch):
+    """The chat resolves skills in its own workspace (terminal.cwd), not the launch cwd the local
+    receipt recorded: a trusted project skill in the chat's workspace names the chat."""
     from gateway.config import Platform
     from gateway.session import SessionSource
 
@@ -189,13 +191,14 @@ async def test_a_trusted_project_skill_on_a_handed_off_session_names_the_owning_
     (owner.home / 'config.yaml').write_text(
         'model: {default: fake-model, provider: custom, base_url: "http://127.0.0.1:9/v1"}\n'
         'gateway: {multiplex_profiles: false}\n'
-        f"skills: {{trusted_project_dirs: ['{repo}']}}\n")
+        f"skills: {{trusted_project_dirs: ['{repo}']}}\n"
+        f"terminal: {{cwd: '{repo}'}}\n")
     elsewhere = owner.workdir / 'elsewhere'
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
 
     created = await owner.dispatch('session.create', request_id='project-skill', source='cli',
-                                   cwd=str(repo), toolsets=[])
+                                   cwd=str(elsewhere), toolsets=[])
     assert 'result' in created, created
     sid = created['result']['session_id']
     handed = owner.authority.register(SessionSource(

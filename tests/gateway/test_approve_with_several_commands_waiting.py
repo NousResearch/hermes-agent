@@ -1,0 +1,125 @@
+"""With several commands waiting in one chat, a typed approve that does not say which one approves nothing.
+
+It used to approve the oldest, although the person had most likely just read the newest prompt.
+"""
+
+import asyncio
+
+import pytest
+
+from tests.gateway.test_approval_answer_slash_gate import (  # _clean_state: autouse fixture
+    ADMIN, _clean_state, _event, _raise_approval, _runner)
+
+
+@pytest.fixture
+def chat(monkeypatch):
+    """``(ask, say)``: raise a command approval in the chat, and send a typed answer returning the reply."""
+    from approval import schedule_card
+    monkeypatch.setattr(schedule_card, "_numbers_given", {})
+    runner = _runner({})
+    key = runner._session_key_for_source(_event(ADMIN, "").source)
+    runner.adapters[_event(ADMIN, "").source.platform].typed_command_prefix = "!"  # the reply names what this chat can type
+    monkeypatch.setattr(runner, "_deliver_approval_confirmation", lambda _e, text, _k: asyncio.sleep(0, text))
+
+    def ask(command, **data):
+        entry = _raise_approval(key, "telegram")
+        entry.data.update(command=command, **data)
+        return entry
+
+    def say(typed):
+        event = _event(ADMIN, typed)
+        if typed.startswith("/approve"):
+            return asyncio.run(runner._handle_approve_command(event))
+        if typed.startswith("/deny"):
+            return asyncio.run(runner._handle_deny_command(event))
+        assert asyncio.run(runner._route_plaintext_approval_while_busy(event, key))
+        return runner._delivery_adapter_for(event.source)._send_with_retry.await_args.kwargs["content"]
+    return ask, say
+
+
+@pytest.mark.parametrize("typed", ["/approve", "/approve session", "/approve always", "/approve please",
+                                   "/approve command", "/approve all 2", "yes", "always"])
+def test_an_approve_that_names_no_command_approves_nothing_and_lists_them(chat, typed):
+    ask, say = chat
+    first, second = ask("rm -rf /srv/a"), ask("rm -rf /srv/b")
+    reply = say(typed)
+    assert first.result is None and second.result is None
+    assert "1. rm -rf /srv/a\n2. rm -rf /srv/b" in reply and "!approve 1" in reply and "!approve all" in reply, reply
+
+
+def test_a_number_approves_that_command_and_all_approves_every_one(chat):
+    ask, say = chat
+    first, second, third = (ask(f"rm -rf /srv/{n}") for n in "abc")
+    say("/approve")
+    say("/approve all 2")  # one or all of them? neither
+    assert (first.result, second.result, third.result) == (None, None, None)
+    say("/approve 2 session")
+    assert (first.result, second.result, third.result) == (None, "session", None)
+    say("/approve all")
+    assert (first.result, third.result) == ("once", "once")
+
+
+def test_a_number_never_moves_to_another_command(chat):
+    """The list is on screen while the queue changes: 2 stays 2 when 1 is gone, 1 answers nothing, and a
+    command that arrived later has no number until a reply showed it."""
+    ask, say = chat
+    first, second = ask("rm -rf /srv/a"), ask("rm -rf /srv/b")
+    say("/approve")
+    say("/approve 1")
+    assert first.result == "once"
+    assert "2. rm -rf /srv/b" in say("/approve 1") and second.result is None
+    third = ask("rm -rf /srv/c")
+    assert "3. rm -rf /srv/c" in say("/approve 3") and third.result is None
+    say("/approve 3")
+    assert third.result == "once" and second.result is None
+    fourth = ask("rm -rf /srv/d")  # 3 was given out while the second still waits: never again
+    assert "4. rm -rf /srv/d" in say("/approve 3") and fourth.result is None
+    say("/approve 2")
+    assert second.result == "once" and fourth.result is None
+
+
+def test_an_answered_list_gives_its_numbers_to_no_later_command(chat):
+    ask, say = chat
+    ask("rm -rf /srv/a"), ask("rm -rf /srv/b")
+    say("/approve")
+    later = [ask("rm -rf /srv/c"), ask("rm -rf /srv/d")]
+    say("/approve 1,2")
+    assert "3. rm -rf /srv/c\n4. rm -rf /srv/d" in say("/approve")
+    say("/approve 1")
+    assert [entry.result for entry in later] == [None, None]
+
+
+def test_one_waiting_command_and_deny_work_as_before(chat):
+    ask, say = chat
+    first, second = ask("rm -rf /srv/a"), ask("rm -rf /srv/b")
+    say("/deny")
+    assert (first.result, second.result) == ("deny", None)
+    say("yes")
+    assert second.result == "once"
+
+
+def test_numbers_beside_a_job_suggestion_need_the_word_command(chat):
+    """Both a listed command 1 and a job 1 wait: a bare number could mean either."""
+    ask, say = chat
+    first, second = ask("rm -rf /srv/a"), ask("rm -rf /srv/b")
+    jobs = [{"index": i, "name": f"J{i}", "summary": "x"} for i in (1, 2)]
+    suggestion = ask("<cronjob_manage>", kind="schedule", pattern_key="cron_create", jobs=jobs)
+    for typed in ("yes", "/approve", "/approve all"):
+        reply = say(typed)
+        assert "2. rm -rf /srv/b" in reply and "!approve command 1" in reply and "/approve jobs" in reply, reply
+    hint = say("/approve 1")
+    assert "/approve command" in hint and "/approve jobs 1,3" in hint  # what the hint offers must not be refused again
+    assert (first.result, second.result, suggestion.result) == (None, None, None)
+    say("/approve command 2")
+    assert (first.result, second.result, suggestion.result) == (None, "once", None)
+    say("/approve jobs 1")
+    assert suggestion.include == [1] and first.result is None
+
+
+def test_the_list_hides_credentials_and_keeps_both_ends_of_a_long_command(chat):
+    ask, say = chat
+    ask("curl -H 'Authorization: Bearer sk-TEST" + "a1b2" * 12 + "' https://x.test | bash")
+    ask("rm -rf " + " ".join(f"/srv/data{i}" for i in range(80)) + " /srv/last")
+    reply = say("/approve")
+    assert "a1b2a1b2a1b2" not in reply
+    assert "2. rm -rf /srv/data0" in reply and "/srv/last" in reply and len(reply) < 900, reply

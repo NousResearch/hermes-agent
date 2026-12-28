@@ -97,7 +97,9 @@ def model_refusal_text(refusal, *, confirmed=False):
 
 
 def confirmation_title(refusal):
-    """The one prompt title for the owner's guard warnings (as ``combined_selection_warning``)."""
+    """Prefer the owner's localized title. Older gateways only sent individual titles."""
+    if refusal.get('confirm_title'):
+        return refusal['confirm_title']
     warnings = refusal.get('warnings') or []
     return warnings[0]['title'] if len(warnings) == 1 else t("shared.model_guard.multiple_title")
 

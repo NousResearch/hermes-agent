@@ -151,6 +151,11 @@ def selection_warnings(
     return results
 
 
+def combined_title(warnings: list[SelectionWarning]) -> str:
+    """Resolve the prompt title in the same profile as the warning messages."""
+    return warnings[0].title if len(warnings) == 1 else t("shared.model_guard.multiple_title")
+
+
 def combined_message(warnings: list[SelectionWarning]) -> str:
     """One confirm-prompt body for several warnings (one prompt beats two sequential ones)."""
     return "\n\n".join(w.message for w in warnings)
@@ -171,5 +176,5 @@ def combined_selection_warning(
     if len(warnings) == 1:
         return warnings[0]
     return SelectionWarning(
-        kind="multiple", title=t("shared.model_guard.multiple_title"), model=warnings[0].model,
+        kind="multiple", title=combined_title(warnings), model=warnings[0].model,
         provider=warnings[0].provider, message=combined_message(warnings))

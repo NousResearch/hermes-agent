@@ -5,7 +5,6 @@ import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { WorkspacePageHeaderHostContext } from '@/app/contrib/workspace-page-header'
 import { $workspaceIsPage } from '@/app/routes'
 import { $openSheet, closeOpenSheet } from '@/app/shell/shell-sheet'
-import { TITLEBAR_DRAG_HANDLE_WIDTH } from '@/app/shell/titlebar'
 import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
@@ -134,12 +133,14 @@ it('reserves a fixed window-drag handle between the tab strip and the bar tools'
     const strip = container.querySelector<HTMLElement>('[data-zone-tabstrip]')!
     const tools = container.querySelector<HTMLElement>('[data-slot="portal-chat-bar-tools"]')!
 
-    // Classic's HADESK-280 handle lives outside the scrolling tablist; Portal gets the same
-    // fixed square so a bar full of tabs can never leave only padding and tab gaps to grab.
+    // Classic's 48px square lives in the header; Portal replaces it with a CSS-sized reserve the
+    // container query can drop, so a narrow panel no longer overflows.
     expect(handle).not.toBeNull()
     expect(handle!.closest('[role="tablist"]')).toBeNull()
-    expect(handle!.style.minWidth).toBe(`${TITLEBAR_DRAG_HANDLE_WIDTH}px`)
+    expect(handle!.style.minWidth).toBe('')
+    expect(handle!.className).toContain('portal-header-drag-handle')
     expect(handle!.className).toContain('[-webkit-app-region:drag]')
+    expect(bar.querySelectorAll('[data-window-drag-handle="portal"]')).toHaveLength(1)
 
     // The bar is the drag band and the handle sits between its tabs and its controls; both keep
     // their own carve-out, so the pointer still gets the tab and button on click and drag.
@@ -151,6 +152,58 @@ it('reserves a fixed window-drag handle between the tab strip and the bar tools'
     expect(screen.getByRole('tab', { name: /My chat/ }).className).toContain('[-webkit-app-region:no-drag]')
     expect(strip.compareDocumentPosition(handle!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(handle!.compareDocumentPosition(tools!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  } finally {
+    dispose()
+  }
+})
+
+it('puts a side panel\'s drag reserve before its trailing + and ⋯', () => {
+  const dispose = panes()
+  const disposeOverview = registry.register({
+    area: 'panes',
+    data: { placement: 'right' },
+    id: OVERVIEW_PANE_ID,
+    render: () => null,
+    title: 'Overview'
+  })
+  $shellChoice.set(true)
+  setInterfaceMode('advanced')
+
+  const side = group([OVERVIEW_PANE_ID], { active: OVERVIEW_PANE_ID, id: 'grp-side' })
+  $layoutTree.set(split('row', [group(['workspace'], { id: 'grp-main' }), side]))
+
+  try {
+    const { container } = renderZone(side)
+    const bar = container.querySelector<HTMLElement>('[data-panel-header]')!
+    const handles = bar.querySelectorAll<HTMLElement>('[data-window-drag-handle="portal"]')
+    const strip = container.querySelector<HTMLElement>('[data-zone-tabstrip]')!
+    const tools = container.querySelector<HTMLElement>('[data-slot="portal-panel-tools"]')!
+
+    // The square is a strip slot, outside the scroller, and it must come BEFORE the panel's buttons:
+    // a reserve after them left a dead 48px hole at the bar's trailing edge.
+    expect(handles).toHaveLength(1)
+    expect(handles[0]!.closest('[role="tablist"]')).toBeNull()
+    expect(strip.contains(handles[0]!)).toBe(true)
+    expect(handles[0]!.compareDocumentPosition(tools) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(tools!.compareDocumentPosition(handles[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeFalsy()
+    expect(container.querySelector('[data-slot="portal-panel-add-tool"]')).not.toBeNull()
+    expect(container.querySelector('[data-slot="portal-panel-more-tool"]')).not.toBeNull()
+  } finally {
+    $layoutTree.set(null)
+    disposeOverview()
+    dispose()
+  }
+})
+
+it('Classic mode renders no Portal drag reserve', () => {
+  const dispose = panes()
+  $shellChoice.set(false)
+  setInterfaceMode('advanced')
+
+  try {
+    const { container } = renderZone()
+
+    expect(container.querySelector('[data-window-drag-handle="portal"]')).toBeNull()
   } finally {
     dispose()
   }

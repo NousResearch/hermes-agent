@@ -238,6 +238,7 @@ describe('TreeGroup', () => {
       expect(fixed.length).toBe(1)
       // HADESK-280's reserved width is unchanged: the Portal drag reserve must not leak into Classic.
       expect(fixed[0]!.style.width).toBe(`${TITLEBAR_DRAG_HANDLE_WIDTH}px`)
+      expect(handles.filter(handle => handle.dataset.windowDragHandle === 'portal')).toHaveLength(0)
     })
 
     // The strip is the drag container (data-window-drag); styles.css carves the

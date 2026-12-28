@@ -337,6 +337,9 @@ export const PaneTabLabel = React.forwardRef<HTMLElement, PaneTabLabelProps>(fun
 interface PaneTabStripProps extends React.ComponentProps<'div'> {
   /** The scrolling tab list — receives `role="tablist"`. */
   children: React.ReactNode
+  /** Non-scrolling drag square just outside the scroller, before `trailing` (the zone's
+   *  `HeaderDragReserve`): never inside the tablist, never after the zone's trailing actions. */
+  dragReserve?: React.ReactNode
   /** Ref on the scroller itself, for `useActiveTabVisible`. */
   listRef?: React.Ref<HTMLDivElement>
   /** Non-scrolling trailing chrome pinned to the right (the minimize chevron). */
@@ -502,7 +505,7 @@ function useTabStripOverflow(scrollerRef: React.RefObject<HTMLDivElement | null>
 }
 
 export const PaneTabStrip = React.forwardRef<HTMLDivElement, PaneTabStripProps>(function PaneTabStrip(
-  { children, className, listRef, trailing, titlebar = false, ...props },
+  { children, className, dragReserve, listRef, trailing, titlebar = false, ...props },
   ref
 ) {
   const scrollerRef = React.useRef<HTMLDivElement | null>(null)
@@ -566,6 +569,7 @@ export const PaneTabStrip = React.forwardRef<HTMLDivElement, PaneTabStripProps>(
           <Codicon aria-hidden name="chevron-right" size="0.75rem" />
         </button>
       ) : null}
+      {dragReserve}
       {trailing}
     </div>
   )

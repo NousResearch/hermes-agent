@@ -40,11 +40,29 @@
   overflow: clip;
 }
 
-/* A zone's header is the 48px chat bar or a tab row; the zone itself paints the panel surface. */
+/* A zone header is the 48px chat bar or a tab row; the zone itself paints the surface. `container`
+   makes the header the inline-size query container for its own drag square: the content box already
+   excludes the wide trailing padding reserved for Windows/Linux window controls, so a narrow side
+   panel or split pane can hide the reserve instead of overflowing it (HADESK-1367). */
 :root[data-shell='portal'] [data-tree-group] > [data-panel-header] {
+  container: portal-panel-header / inline-size;
   gap: 0.25rem;
   padding-inline: 0.5rem;
   background-color: transparent;
+}
+
+/* The header's reserved drag square: the width lives here, not in an inline style, so the container
+   query below can drop it when the bar is too narrow. */
+:root[data-shell='portal'] .portal-header-drag-handle {
+  min-inline-size: 3rem;
+}
+
+/* An inline-size under 18rem is a 280px side panel or a narrow right split once the WCO padding is
+   booked: no room left for the 48px square beside the tablist. */
+@container portal-panel-header (max-width: 18rem) {
+  .portal-header-drag-handle {
+    display: none;
+  }
 }
 
 /* The header's reserved window-drag square (HeaderDragReserve, HADESK-1367) keeps the window

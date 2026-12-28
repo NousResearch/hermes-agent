@@ -784,6 +784,25 @@ class TestWireInvariant:
         }
         assert views == {"rest": sent, "resume": [sent], "api_server": sent, "timeline": [" ".join(sent.split())]}
 
+    def test_classic_cli_transcripts_show_a_multimodal_turn_without_its_injected_context(self, wire_env, capsys):
+        """#119190 in the classic CLI: the resume recap and ``/history`` show what the user sent, and
+        the history the next request is built from still carries the injected context."""
+        from cli import HermesCLI
+        from hermes_cli.cli_agent_setup_mixin import _collect_resume_entries
+        _, _, db, sid = wire_env
+        shell = HermesCLI.__new__(HermesCLI)
+        shell.conversation_history = self._stored_multimodal_turn(wire_env)
+        resumed = [m.as_openai_message() for m in db.messages.read_resume_conversations(sid).display]
+
+        recap = [text for role, text in _collect_resume_entries(resumed, {}, str)[0] if role == "user"]
+        capsys.readouterr()
+        shell.show_history()
+        history = capsys.readouterr().out
+
+        assert recap == ["what is this\n[screenshot]"]
+        assert "what is this\n[screenshot]\n" in history and "PLUGIN-CTX" not in history
+        assert "PLUGIN-CTX" in shell.conversation_history[0]["content"]
+
 
 # ---------------------------------------------------------------------------
 # Sidecar edge cases: re-anchoring, in-place compaction backfill, override

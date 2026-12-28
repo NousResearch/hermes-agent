@@ -1,3 +1,4 @@
+import { markReaderJump } from '@/components/assistant-ui/thread/use-thread-resize-pin'
 import { prefersReducedMotion } from '@/hooks/use-media-query'
 import type { ReplyTarget } from '@/store/reply-target'
 
@@ -55,6 +56,8 @@ export function jumpToReplyTarget(
 
   window.clearTimeout(highlightTimer)
 
+  // A chat parked at the end would read this scroll as layout and pull back (#175897).
+  markReaderJump(element)
   element.scrollIntoView?.({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' })
   element.removeAttribute(HIGHLIGHT_ATTR)
   // Restart the CSS animation when the same node is jumped to twice.

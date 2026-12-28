@@ -49,6 +49,23 @@ export function markReaderInput(scroller: Element | null | undefined, direction:
   }
 }
 
+/** The scroller `useThreadResizePin` keeps at the end of the transcript. */
+const TRANSCRIPT_VIEWPORT = '[data-slot="aui_thread-viewport"]'
+
+/**
+ * Record that code is about to scroll the transcript holding *target* up on the
+ * reader's behalf (Find in page, a reply-quote click). Without it the pin reads
+ * the move as layout and snaps back to the end. `up` only: a jump that needs no
+ * scroll must not arm a release for a later downward move. Returns whether *target* is in a
+ * transcript; outside one there is nothing to record.
+ */
+export function markReaderJump(target: Element): boolean {
+  const viewport = target.closest(TRANSCRIPT_VIEWPORT)
+  markReaderInput(viewport, 'up')
+
+  return viewport !== null
+}
+
 /** Whether fresh reader input for *scroller* explains a move *toward* (`up`/`down`). */
 function readerMoved(scroller: Element, toward: 'down' | 'up'): boolean {
   const input = readerInput.get(scroller)

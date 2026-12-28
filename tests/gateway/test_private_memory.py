@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig
+from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
 from tests.cron.test_cron_memory_contract import _run_job_patches
 from tests.cron.test_scheduler import _run_owned_job
@@ -176,6 +177,41 @@ async def test_a_background_task_follows_its_chat(home, source, withheld):
     assert built.call_args.kwargs["withhold_saved_memory"] is withheld
 
 
+@pytest.mark.parametrize("source,cached,kept", [
+    (_WITHHELD["guest-dm"], False, False), (_WITHHELD["guest-dm"], True, True), (_source(), False, True),
+], ids=["guest-from-before", "guest-current", "owner"])
+def test_a_command_does_not_use_an_agent_from_before_the_setting(runner, source, cached, kept):
+    """/refine, /review and /btw fork the resident agent, prompt and memory included."""
+    agent = SimpleNamespace(withhold_saved_memory=cached)
+    runner._running_agents = {}
+    runner._session_key_for_source = lambda _source: "k"
+    runner._agent_cache["k"] = (agent, "sig")
+    found = runner._idle_cached_agent_or_error(SimpleNamespace(source=source), "refine")[1]
+    assert (found is agent) is kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config,forks", [(_ON, False), ("model: {}\n", True)], ids=["on", "off"])
+async def test_a_side_question_forks_an_older_agent_only_while_the_setting_is_off(runner, home, config, forks):
+    (home / "config.yaml").write_text(config, encoding="utf-8")
+    store = AsyncMock()
+    store.get_or_create_session.return_value = SimpleNamespace(session_id="s1")
+    store.load_transcript.return_value = [{"role": "user", "content": "hi"}]
+    runner.session_store = store._store = MagicMock()
+    runner._async_session_store, runner._background_tasks = store, set()
+    runner._resolve_session_agent_runtime = lambda **_: ("m", {"api_key": "test-key"})
+    runner._reply_metadata = lambda _event: None
+    runner._delivery_adapter_for = lambda _source: None
+    runner._session_key_for_source = lambda _source: "k"
+    agent = SimpleNamespace(withhold_saved_memory=False)
+    runner._agent_cache["k"] = (agent, "sig")
+    with patch("agent.side_question.answer_side_question", return_value="ok") as answer:
+        await runner._handle_btw_command(MessageEvent(text="/btw what?", source=_WITHHELD["guest-dm"]))
+        for task in list(runner._background_tasks):
+            await task
+    assert answer.call_args.kwargs["parent_agent"] is (agent if forks else None)
+
+
 def _agent(**kwargs):
     from run_agent import AIAgent
 
@@ -238,6 +274,22 @@ def _job_withholds(runner, job, sources):
 ], ids=["owner-dm", "guest-dm", "group", "unknown-chat", "owner-dm-with-system-lane"])
 def test_a_job_follows_the_chat_it_was_made_in(runner, chat_id, known, withheld):
     assert _job_withholds(runner, _job(chat_id), known) is withheld
+
+
+def test_a_job_ignores_the_same_chat_with_another_profiles_bot(runner, home):
+    """Two bots of one gateway can serve the same user; only the job's own profile decides."""
+    from gateway.profile_routing import ProfileRouteRejected
+
+    other, retired = _source(_GUEST, chat_id=_OWNER, profile="other"), _source(chat_id=_OWNER, profile="retired")
+
+    def scope_key(source):
+        if source.profile == "retired":
+            raise ProfileRouteRejected("retired", "retired")
+        return home / "elsewhere" if source.profile else home
+
+    runner._profile_scope_key_for_source = scope_key
+    assert _job_withholds(runner, _job(_OWNER), [_source(), other, retired]) is False
+    assert _job_withholds(runner, _job(_OWNER), [other]) is True
 
 
 def test_the_owners_own_jobs_and_the_default_keep_the_memory(runner, home):

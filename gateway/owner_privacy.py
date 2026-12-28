@@ -52,3 +52,12 @@ def withholds_saved_memory(runner: Any, source: Any) -> bool:
     if execution is not None and execution["settings"].get("room_dispatch") is not None:
         return True
     return not runner._is_private_owner_chat(source)
+
+
+def forkable_agent(runner: Any, source: Any, session_key: str) -> Any:
+    """The cached agent a command may fork, else None: one built before ``privacy.private_memory`` applied
+    to this chat still carries the owner's memory, and only the next turn replaces it."""
+    agent = runner._cached_agent_for(session_key)
+    if agent is None or getattr(agent, "withhold_saved_memory", False) is True:
+        return agent
+    return None if withholds_saved_memory(runner, source) else agent

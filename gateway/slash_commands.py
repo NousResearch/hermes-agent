@@ -26,6 +26,7 @@ from agent.i18n import t
 from gateway.agents_listing import record_bg_run, record_job
 from gateway.chat_mute import any_mutes, clear_chat_mute, event_muted, format_remaining, parse_mute_duration, set_chat_mute
 from gateway.config import HomeChannel, Platform, PlatformConfig, persist_home_channel
+from gateway.owner_privacy import forkable_agent
 from gateway.platforms.base import BasePlatformAdapter, EphemeralReply, is_schedule_kind
 from gateway.platforms.base_exec_approval import code_fence
 from gateway.platforms.event import MessageEvent, TextReply
@@ -1270,7 +1271,7 @@ class GatewaySlashCommandsMixin(
         # against the warm provider prefix cache, giving FULL context at cache-read prices. With no
         # cached agent the cache is cold anyway — answer_side_question's digest fallback handles it.
         try:
-            parent_agent = self._cached_agent_for(self._session_key_for_source(source))
+            parent_agent = forkable_agent(self, source, self._session_key_for_source(source))
         except Exception:
             parent_agent = None
         _thread_metadata = self._reply_metadata(event)

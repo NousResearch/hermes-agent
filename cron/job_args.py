@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Union
 from cron.jobs import effective_job_state
 
 import hermes_time
+from hermes_constants import hermes_home_key
 
 # Logger parity with the origin module.
 logger = logging.getLogger("tools.cronjob_tools")
@@ -132,7 +133,18 @@ def withholds_saved_memory(job: dict[str, Any]) -> bool:
         and (entry.origin.platform.value, str(entry.origin.chat_id)) == chat
         # A lane Hermes opened itself (a handoff, a cron thread) names no person.
         and not str(entry.origin.user_id or "").startswith("system:")]
-    return not sources or not all(runner._is_private_owner_chat(source) for source in sources)
+    own = [source for source in sources if _served_by_this_profile(runner, source)]
+    return not own or not all(runner._is_private_owner_chat(source) for source in own)
+
+
+def _served_by_this_profile(runner: Any, source: Any) -> bool:
+    """Another profile's bot may serve the same chat under its own admin list; it says nothing about this job."""
+    from gateway.profile_routing import ProfileRouteRejected
+    try:
+        home = runner._profile_scope_key_for_source(source)
+    except ProfileRouteRejected:  # a session left by a profile this gateway no longer serves
+        return False
+    return home is None or hermes_home_key(home) == hermes_home_key()
 
 
 def _local_delivery_notice(job: dict[str, Any], user_deliver: Optional[str]) -> Optional[str]:

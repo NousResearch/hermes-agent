@@ -339,7 +339,8 @@ class GatewayStatusCommandsMixin:
         agent = self._running_agents.get(session_key)
         is_running = agent is not None and agent is not _AGENT_PENDING_SENTINEL
         # Pending /queue follow-ups (slot + overflow).
-        adapter = self.adapters.get(source.platform) if source else None
+        # A secondary profile's chat queues on its own adapter, never the primary's.
+        adapter = self._adapters_for_profile(source.profile).get(source.platform) if source else None
         queue_depth = self._queue_depth(session_key, adapter=adapter)
         title, session_row, db_total_tokens, persisted_route = await self._status_session_db_facts(
             session_entry.session_id
@@ -401,7 +402,7 @@ class GatewayStatusCommandsMixin:
         if source.platform == Platform.TELEGRAM:  # the only platform whose turns record a network wait
             lines += await asyncio.to_thread(self._status_wait_lines, session_entry.session_id)
         if source.platform == Platform.MATRIX:
-            scope = getattr(self.adapters.get(Platform.MATRIX), "_matrix_session_scope",
+            scope = getattr(self._adapters_for_profile(source.profile).get(Platform.MATRIX), "_matrix_session_scope",
                             os.getenv("MATRIX_SESSION_SCOPE", "auto"))
             lines += [
                 "",
@@ -413,7 +414,8 @@ class GatewayStatusCommandsMixin:
                 t("gateway.status.matrix_scope_key",
                   session_key=self._redact_matrix_session_key(session_key)),
             ]
-        lines += ["", t("gateway.status.platforms", platforms=', '.join(p.value for p in self.adapters))]
+        lines += ["", t("gateway.status.platforms", platforms=', '.join(
+            p.value for p in self._adapters_for_profile(source.profile)))]
         lines += await asyncio.to_thread(self._status_account_usage_lines, source, fields["provider"])
         lines += await asyncio.to_thread(self._status_egress_lines, source)
         return "\n".join(lines)

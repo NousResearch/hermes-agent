@@ -10,12 +10,24 @@ from __future__ import annotations
 import asyncio
 
 
-def _toolsets(authority, policy):
+def _enabled_toolsets(authority, policy, source):
+    """A local session's frozen toolsets; a messaging-owned one's are what its chat's next turn
+    enables (``_resolve_enabled_toolsets_for_source``), read in the owning profile's config."""
+    if policy is not None:
+        return list(policy.current_toolsets(policy.config(authority, secrets=False)))
+    if source is None:
+        return []
+    from gateway.run import _load_gateway_config, _platform_config_key
+    return list(authority.runner._resolve_enabled_toolsets_for_source(
+        _load_gateway_config(), source, _platform_config_key(source.platform)))
+
+
+def _toolsets(authority, policy, source):
     from hermes_cli.cli_info_lines import toolsets_lines
-    return toolsets_lines(list(policy.current_toolsets(policy.config(authority, secrets=False))) if policy else [])
+    return toolsets_lines(_enabled_toolsets(authority, policy, source))
 
 
-def _platforms(authority, policy):
+def _platforms(authority, policy, source):
     from hermes_cli.cli_info_lines import platforms_lines
     return platforms_lines()
 
@@ -38,4 +50,4 @@ async def run_info_read(authority, live, name) -> dict:
     """Render *name* off the owner loop, in the owning profile; None policy = no frozen route."""
     from gateway.session_policy import policy_for_source
     policy = policy_for_source(authority.runner, live.source)
-    return await owner_lines(authority, lambda: READS[name](authority, policy))
+    return await owner_lines(authority, lambda: READS[name](authority, policy, live.source))

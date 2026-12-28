@@ -331,3 +331,17 @@ async def test_diff_on_a_handed_off_session_names_the_chat_instead_of_reading_th
     assert detail.startswith('/diff') and detail.endswith(
         'runs in the telegram chat that owns this session, not from this viewer'), reply
     assert str(repo_b) not in detail and owner.adapter.sent == []
+
+
+@pytest.mark.asyncio
+async def test_toolsets_on_a_messaging_session_marks_what_its_chat_enables(owner):
+    (owner.home / 'config.yaml').write_text(
+        'model: {default: fake-model, provider: custom, base_url: "http://127.0.0.1:9/v1"}\n'
+        'gateway: {multiplex_profiles: false}\n'
+        'platform_toolsets: {telegram: [web]}\n')
+    ref = _telegram(owner, chat_id='toolsets-chat')
+    reply = await owner.dispatch('slash.exec', session_id=ref.session_id, command='toolsets')
+    output = reply['result']['output']
+    marked = {line.split()[1] for line in output.splitlines() if line.strip().startswith('(*)')}
+    assert 'web' in marked, output
+    assert 'terminal' not in marked, output

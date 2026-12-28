@@ -285,14 +285,21 @@ def _remove_mcp_server(name: str) -> bool:
     return True
 
 
+def changed_mcp_servers(servers: dict[str, dict]) -> dict[str, dict]:
+    """The entries of *servers* that differ from what config.yaml already holds."""
+    saved = _get_mcp_servers()
+    return {name: cfg for name, cfg in servers.items() if name not in saved or saved[name] != cfg}
+
+
 def _replace_mcp_servers(servers: dict[str, dict]) -> tuple[bool, list[str]]:
     """Replace the WHOLE ``mcp_servers`` map in config.yaml.
 
-    Every entry is validated up front; any suspicious entry rejects the whole save (``(False,
-    issues)``) so a bad paste can't be partially applied. An empty map removes the key entirely.
+    Every new or changed entry is validated up front; any suspicious one rejects the whole save
+    (``(False, issues)``) so a bad paste can't be partially applied. An entry saved as it already is
+    must not block a change to another. An empty map removes the key entirely.
     """
     issues: list[str] = []
-    for name, cfg in servers.items():
+    for name, cfg in changed_mcp_servers(servers).items():
         if not isinstance(cfg, dict):
             issues.append(f"Server '{name}': expected an object")
             continue

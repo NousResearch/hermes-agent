@@ -158,7 +158,7 @@ async def replace_mcp_servers(body: MCPServersReplace, profile: Optional[str] = 
     """Replace the entire ``mcp_servers`` map (the mcp.json editor's save) —
     the deep-merging ``/api/config`` can never delete a key or drop an
     ``enabled: false``, so removals wouldn't persist through it."""
-    from hermes_cli.mcp_config import _replace_mcp_servers
+    from hermes_cli.mcp_config import _replace_mcp_servers, changed_mcp_servers
 
     def _run():
         with config_write_scope(body.profile or profile):
@@ -166,7 +166,7 @@ async def replace_mcp_servers(body: MCPServersReplace, profile: Optional[str] = 
             from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
 
             _servers, plugins = server_configs_with_sources({})
-            for name in body.servers:
+            for name in changed_mcp_servers(body.servers):
                 if plugin := plugins.get(name):
                     return False, [f"Server '{name}' is provided by plugin '{plugin}' and cannot be modified"]
             return _replace_mcp_servers(body.servers)

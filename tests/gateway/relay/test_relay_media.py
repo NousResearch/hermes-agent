@@ -550,8 +550,9 @@ async def test_malformed_url_does_not_abort_later_attachments(monkeypatch):
     adapter._media_client = RelayMediaClient("https://conn.example", "gw1", "sec")
     event = _make_event(["https://[::1/relay/media/x", "https://conn.example/relay/media/good"])
     await adapter._localize_inbound_media(event)
-    bad, local = event.media_urls[0], Path(event.media_urls[1])
-    assert bad == "https://[::1/relay/media/x"  # not a re-host of ours: kept like any public URL
+    assert len(event.media_urls) == 1  # what cannot be parsed cannot be judged public: dropped with the note
+    assert event.text.endswith("[The user sent an attachment (file) that could not be retrieved.]")
+    local = Path(event.media_urls[0])
     assert local.is_file()
     local.unlink()
 

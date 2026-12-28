@@ -1,4 +1,5 @@
 """Localize Relay attachments while preserving their parallel metadata."""
+import asyncio
 import logging
 from typing import Optional
 
@@ -13,12 +14,35 @@ def _is_web_url(url: str) -> bool:
     return url.lower().startswith(("http://", "https://"))
 
 
+async def _may_stay_a_url(url: str) -> bool:
+    """With no client nothing is fetched, so the address check runs here."""
+    from utils.url_safety import UrlVerdict, check_url  # here: a gateway updated in place holds the old module
+    return _is_web_url(url) and await asyncio.to_thread(check_url, url) is not UrlVerdict.BLOCKED
+
+
+def _keep_media(event, kept: list[tuple[str, str, str, Optional[bool]]]) -> None:
+    """Make *kept* the event's attachments and say in the text how many were dropped."""
+    missing = len(event.media_urls) - len(kept)
+    legacy_unflagged = not getattr(event, "media_text_inlined", None)
+    event.media_urls, event.media_types, event.media_filenames, event.media_text_inlined = (
+        [entry[i] for entry in kept] for i in range(4))
+    if legacy_unflagged:
+        # [] and [None, ...] mean the same, but the admission payload stores the list verbatim:
+        # keep [] so a retry of a delivery committed before per-file flags still matches.
+        event.media_text_inlined = []
+    if missing:
+        # Same wording as native admission; no untrusted URL/name/MIME/error text.
+        note = "[The user sent an attachment (file) that could not be retrieved.]"
+        event.text = "\n".join(filter(None, [event.text, *([note] * missing)]))
+
+
 async def localize_inbound_media(event, get_media_client) -> None:
     """Download connector re-hosted attachments to local temp paths — every NATIVE
     adapter presents inbound media as LOCAL FILE PATHS (vision/file tools consume
     paths). Best-effort per entry: a failed download drops that entry (leaving a
-    content-free note in the text), never the message; with no client only re-host
-    URLs are dropped (they'd 401 downstream)."""
+    content-free note in the text), never the message. A public URL that merely failed
+    stays as a URL; one on a non-public address is dropped. With no client nothing is fetched and
+    re-host URLs are dropped (they'd 401 downstream)."""
     try:
         urls = list(getattr(event, "media_urls", None) or [])
         if not urls:
@@ -35,26 +59,19 @@ async def localize_inbound_media(event, get_media_client) -> None:
             if client is None:
                 # No connector origin to classify against: drop anything that could be
                 # a re-host (it would 401 downstream) rather than guess.
-                if "/relay/media/" not in url and _is_web_url(url):
+                if "/relay/media/" not in url and await _may_stay_a_url(url):
                     localized.append((url, mime, name, inlined))
                 continue
             # The path is a random temp name; the original name rides beside it.
-            got = await client.download_with_name(url, suggested_name=name or None)
+            try:
+                got = await client.download_with_name(url, suggested_name=name or None)
+            except ValueError:  # MediaAddressRefused: the turn must not be pointed at it either
+                continue
             if got:
                 localized.append((got[0], mime, got[1], inlined))
             elif not client.is_relay_media_url(url) and _is_web_url(url):
                 # A public URL still has value as a URL; a dead re-host does not.
                 localized.append((url, mime, name, inlined))
-        legacy_unflagged = not getattr(event, "media_text_inlined", None)
-        event.media_urls, event.media_types, event.media_filenames, event.media_text_inlined = (
-            [entry[i] for entry in localized] for i in range(4))
-        if legacy_unflagged:
-            # [] and [None, ...] mean the same, but the admission payload stores the list verbatim:
-            # keep [] so a retry of a delivery committed before per-file flags still matches.
-            event.media_text_inlined = []
-        if missing := len(urls) - len(localized):
-            # Same wording as native admission; no untrusted URL/name/MIME/error text.
-            note = "[The user sent an attachment (file) that could not be retrieved.]"
-            event.text = "\n".join(filter(None, [event.text, *([note] * missing)]))
+        _keep_media(event, localized)
     except Exception:
         logger.debug("relay inbound media localization failed", exc_info=True)

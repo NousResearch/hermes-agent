@@ -13,9 +13,11 @@ from pathlib import Path
 
 import pytest
 
+from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.relay.adapter_inbound_media import localize_inbound_media
 from gateway.relay.media import RelayMediaClient
+from gateway.session import SessionSource
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from utils import url_safety
 
@@ -112,9 +114,11 @@ async def test_the_address_is_checked_again_when_the_connection_opens(internal, 
 
 
 @pytest.mark.asyncio
-async def test_a_redirect_to_an_internal_address_is_not_followed(proxy):
-    proxy.routes["http://cdn.example/a.png"] = (302, {"Location": "http://127.0.0.1:9/internal"}, b"")
+async def test_a_redirect_to_an_internal_address_is_not_followed(internal, proxy):
+    target = f"http://127.0.0.1:{internal.server_port}/internal"
+    proxy.routes["http://cdn.example/a.png"] = (302, {"Location": target}, b"")
     assert await _client().download("http://cdn.example/a.png") is None
+    assert internal.seen == []
     assert [path for path, _headers in proxy.seen] == ["http://cdn.example/a.png"]
 
 
@@ -162,3 +166,64 @@ async def test_the_wire_cannot_name_a_file_on_this_host(tmp_path, with_client, f
                          media_types=["text/plain"])
     await localize_inbound_media(event, lambda: _client() if with_client else None)
     assert event.media_urls == [] and event.text == f"look\n{NOTE}"
+
+
+def _event(*urls, **source):
+    return MessageEvent(text="look", media_urls=list(urls), media_types=["image/png"] * len(urls),
+                        source=SessionSource(platform=Platform.TELEGRAM, chat_id="c1", chat_type="dm", **source))
+
+
+async def _localized(*urls, client=True) -> MessageEvent:
+    event = _event(*urls)
+    await localize_inbound_media(event, lambda: _client() if client else None)
+    return event
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", ["address", "redirect", "dialed-address"])
+async def test_a_refused_url_leaves_the_turn_with_a_note(request, monkeypatch, refusal):
+    server = request.getfixturevalue("proxy" if refusal == "redirect" else "internal")
+    url = f"http://127.0.0.1:{server.server_port}/x.png"
+    if refusal == "redirect":
+        url = "http://cdn.example/a.png"
+        server.routes[url] = (302, {"Location": "http://127.0.0.1:9/internal"}, b"")
+    elif refusal == "dialed-address":
+        url = f"http://cdn.example:{server.server_port}/x.png"
+        answers = iter(["93.184.216.34"])
+        monkeypatch.setattr(url_safety, "_getaddrinfo", lambda _host, port=None: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (next(answers, "127.0.0.1"), port or 0))])
+    event = await _localized(url)
+    assert (event.media_urls, event.media_types, event.text) == ([], [], f"look\n{NOTE}")
+
+
+@pytest.mark.asyncio
+async def test_a_public_url_that_merely_failed_stays_in_the_turn(proxy):
+    proxy.routes["http://cdn.example/a.png"] = (404, {}, b"gone")
+    event = await _localized("http://cdn.example/a.png")
+    assert (event.media_urls, event.text) == (["http://cdn.example/a.png"], "look")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", [True, False])
+async def test_a_name_dns_does_not_answer_for_is_a_failure_not_a_refusal(internal, monkeypatch, client):
+    """A host whose resolver is down; an address literal needs no DNS, so it stays refused."""
+    def down(_host, _port=None):
+        raise socket.gaierror("no DNS")
+
+    monkeypatch.setattr(url_safety, "_getaddrinfo", down)
+    event = await _localized("https://cdn.example/a.png", "http://10.0.0.1/b.png", client=client)
+    assert (event.media_urls, event.text) == (["https://cdn.example/a.png"], f"look\n{NOTE}")
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_that_fails_only_at_connect_is_a_failure_too(internal, monkeypatch):
+    answers = iter(["93.184.216.34"])
+
+    def resolve(_host, port=None):
+        if address := next(answers, None):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port or 0))]
+        raise socket.gaierror("no DNS")
+
+    monkeypatch.setattr(url_safety, "_getaddrinfo", resolve)
+    event = await _localized("http://cdn.example/a.png")
+    assert (event.media_urls, event.text) == (["http://cdn.example/a.png"], "look")

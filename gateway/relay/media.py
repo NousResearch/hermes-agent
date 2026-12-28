@@ -21,6 +21,7 @@ import json
 import logging
 import mimetypes
 import os
+import socket
 import tempfile
 import urllib.error
 import urllib.parse
@@ -32,7 +33,8 @@ from gateway.platforms.base_log_safety import safe_url_for_log
 from gateway.platforms.event import clean_attachment_filename
 from gateway.relay.auth import make_upgrade_token
 from hermes_cli.urllib_security import open_credentialed_url, require_tls_or_loopback
-from utils.url_safety import create_ssrf_safe_client, is_safe_url, redirect_target_from_response
+from utils.url_safety import (
+    SSRFConnectionBlocked, UrlVerdict, check_url, create_ssrf_safe_client, redirect_target_from_response)
 
 logger = logging.getLogger(__name__)
 
@@ -72,11 +74,23 @@ def media_base_url(relay_dial_url: str) -> str:
     return require_tls_or_loopback(raw)
 
 
+class MediaAddressRefused(ValueError):
+    """A pass-through URL, a redirect from it or the address it dials is not public. Unlike a failed
+    download, the URL must not reach the turn either."""
+
+
+def _require_public(url: str) -> None:
+    verdict = check_url(url)
+    if verdict is UrlVerdict.BLOCKED:
+        raise MediaAddressRefused(f"not an http(s) URL on a public address: {safe_url_for_log(url)}")
+    if verdict is UrlVerdict.UNRESOLVED:
+        raise OSError(f"host did not resolve: {safe_url_for_log(url)}")
+
+
 def _refuse_unsafe_redirect(response: Any) -> None:
     """httpx ``response`` hook: a public URL must not lead to an internal address."""
-    target = redirect_target_from_response(response)
-    if target and not is_safe_url(target):
-        raise ValueError(f"redirect to a non-public address: {safe_url_for_log(target)}")
+    if target := redirect_target_from_response(response):
+        _require_public(target)
 
 
 class _PublicReply:
@@ -106,14 +120,17 @@ def _open_public_url(url: str, *, headers: dict[str, str], timeout: float) -> It
     """
     import httpx
 
-    if not is_safe_url(url):
-        raise ValueError("not an http(s) URL on a public address")
+    _require_public(url)
     try:
         with create_ssrf_safe_client(
-            timeout=timeout, follow_redirects=True, event_hooks={"response": [_refuse_unsafe_redirect]}
+            timeout=timeout, follow_redirects=True, event_hooks={"response": [_refuse_unsafe_redirect]},
         ) as client, client.stream("GET", url, headers={**headers, "Accept-Encoding": "identity"}) as response:
             response.raise_for_status()
             yield _PublicReply(response)
+    except SSRFConnectionBlocked as exc:
+        if isinstance(exc.__context__, socket.gaierror):  # not __cause__: httpcore re-raises "from None"
+            raise OSError(str(exc)) from exc
+        raise MediaAddressRefused(str(exc)) from exc
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise OSError(f"{type(exc).__name__}: {exc}") from exc
 
@@ -274,7 +291,10 @@ class RelayMediaClient:
 
     async def download(self, url: str, *, suggested_name: Optional[str] = None) -> Optional[str]:
         """GET an attachment to a local temp file; return its path or None on any failure."""
-        result = await self.download_with_name(url, suggested_name=suggested_name)
+        try:
+            result = await self.download_with_name(url, suggested_name=suggested_name)
+        except MediaAddressRefused:
+            return None
         return result[0] if result else None
 
     async def download_with_name(
@@ -287,7 +307,8 @@ class RelayMediaClient:
         The file is always a random ``relay_media_*`` temp name (the name only picks the
         extension), so identical names never collide.
         The bearer is presented only for connector re-host URLs; public URLs
-        (e.g. a Discord CDN pass-through) are fetched without it.
+        (e.g. a Discord CDN pass-through) are fetched without it, and one that is not on a
+        public address raises ``MediaAddressRefused``.
         """
         if not url:
             return None
@@ -336,6 +357,9 @@ class RelayMediaClient:
                     with os.fdopen(fd, "wb") as fh:
                         fh.write(data)
                     return tmp_path, name
+            except MediaAddressRefused as exc:
+                logger.warning("relay media download refused: %s", exc)
+                raise
             except (urllib.error.URLError, http.client.HTTPException, ValueError, OSError) as exc:
                 logger.warning("relay media download failed for %s: %s", url, exc)
                 return None

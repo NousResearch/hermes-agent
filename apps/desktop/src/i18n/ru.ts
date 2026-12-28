@@ -1260,6 +1260,7 @@ export const ruOverrides = {
       updateAllConfirmDesc:
         'Hermes обновится и перезапустится на каждом из них. Текущие ходы остановятся, пока он не вернётся.',
       updateSkippedCloud: 'Управляется Hermes Cloud',
+      updateSkippedRunningWork: 'Пока не обновлено: здесь ещё выполняется работа',
       updateSkippedTargetChanged: 'Не обновлено: подключение теперь указывает на другой адрес, а не на подтверждённый',
       updateUpToDate: 'Актуально',
       updateAvailableShort: 'Доступно обновление',
@@ -3384,7 +3385,12 @@ export const ruOverrides = {
       revertAll: 'Отменить всё',
       revertConfirm:
         'Сбросить изменения в этом файле и вернуть его в закоммиченное состояние? Это действие необратимо.',
+      revertFolderConfirm: 'Вся эта папка новая. Удалить её со всем содержимым? Это действие необратимо.',
       revertAllConfirm: 'Сбросить все изменения и вернуть файлы в закоммиченное состояние? Это действие необратимо.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `Будет сброшено изменений: ${count}${newFolders > 0 ? `, в том числе новых папок со всем содержимым: ${newFolders}` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `Показано изменений: ${shown} из ${total}. Общие действия и коммит затрагивают и непоказанные изменения.`,
       staged: 'В индексе',
       noChanges: 'Изменений нет',
       notRepo: 'Не git-репозиторий',
@@ -4104,6 +4110,11 @@ export const ruOverrides = {
   },
   assistant: {
     thread: {
+      errorProviderMissing: {
+        title: 'ИИ-провайдер ещё не подключён',
+        body: 'Подключите его и отправьте сообщение ещё раз.',
+        action: 'Подключить провайдера'
+      },
       errorSwitchToModel: (model: string, note?: string) =>
         note ? `Переключиться на ${model} (${note})` : `Переключиться на ${model}`,
       errorSwitchModelFailed: 'Не удалось переключить модель',
@@ -4320,7 +4331,8 @@ export const ruOverrides = {
         ran: 'Выполнено',
         running: 'Выполняется',
         ranCode: 'Код выполнен',
-        runningCode: 'Скриптинг'
+        runningCode: 'Скриптинг',
+        blocked: 'Заблокировано'
       },
       prefixes: {
         browser: 'Браузер',

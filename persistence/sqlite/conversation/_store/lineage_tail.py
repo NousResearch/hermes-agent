@@ -209,8 +209,8 @@ def read_lineage_tail_page(
         first_ids: dict[int, int] = {}
         sort_positions: dict[int, int] = {}
         members: dict = {}
-        deduped = _dedupe_display_generations(holder, suffix.rows, drop_removed=display, first_ids=first_ids,
-                                              sort_positions=sort_positions, members=members)
+        deduped = _dedupe_display_generations(holder, suffix.rows, drop_removed=display, drop_model_only=display,
+                                              first_ids=first_ids, sort_positions=sort_positions, members=members)
         reach = _reach(suffix, since, members)
         tail = [row for row in deduped if sort_positions[row["id"]] > reach]
         # Only a message before the reach can hold a durable id at or below it, and the slicer stops at the

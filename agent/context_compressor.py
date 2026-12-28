@@ -1788,21 +1788,27 @@ class ContextCompressor(
             or self._feasibility_skip(telemetry, turns_to_summarize, compress_start, compress_end)
         )
         summary = None  # pre-LLM summary skip (feasibility or benched model): no LLM call; Phase 4 inserts the deterministic fallback
-        if prepared:
-            # The pass ran this window through _generate_summary; adopt its result as an inline call would.
-            summary = self._adopt_prepared_summary(prepared)
-        elif not feasibility_skip:
-            summary = self._summarize_window(
-                messages, turns_to_summarize, scan, focus_topic, memory_context, bypass_cooldown,
-            )
-            if not summary and self._abort_on_summary_failure(
-                telemetry, compress_end - compress_start, scan.previous_summary_before,
-            ):
-                return canonical_messages
-        if not summary:
-            summary = self._fallback_summary_for_window(
-                telemetry, turns_to_summarize, compress_end - compress_start, feasibility_skip,
-            )
+        # The row _finalize_compressed restates after the summary: the summary sections must not quote it too.
+        self._restated_inflight_row = self._task_for_restatement(
+            canonical_messages, self._find_inflight_user_task(canonical_messages))
+        try:
+            if prepared:
+                # The pass ran this window through _generate_summary; adopt its result as an inline call would.
+                summary = self._adopt_prepared_summary(prepared)
+            elif not feasibility_skip:
+                summary = self._summarize_window(
+                    messages, turns_to_summarize, scan, focus_topic, memory_context, bypass_cooldown,
+                )
+                if not summary and self._abort_on_summary_failure(
+                    telemetry, compress_end - compress_start, scan.previous_summary_before,
+                ):
+                    return canonical_messages
+            if not summary:
+                summary = self._fallback_summary_for_window(
+                    telemetry, turns_to_summarize, compress_end - compress_start, feasibility_skip,
+                )
+        finally:
+            self._restated_inflight_row = None
         # Phase 4: the summary exists, so archive what the compaction drops or shortens, then assemble.
         messages, pruned_count = self._commit_window(canonical_messages, plan, pruned_count, compress_start, compress_end)
         compressed = self._assemble_with_archive_list(messages, compress_start, compress_end, scan, summary)

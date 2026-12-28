@@ -1250,13 +1250,20 @@ export function applyRewindOptimistic(
 // Branch visibility (assistant-ui hides non-active branches)
 // ---------------------------------------------------------------------------
 
-/** Sync each assistant branch message's `hidden` to what the thread renders. */
+/**
+ * Sync each assistant branch message's `hidden` to what the thread renders.
+ *
+ * Switching an earlier turn's answer hands back a path that ends at that turn,
+ * so a later turn's answers are absent from it. That says nothing about the
+ * later turn: only a group the path shows a member of changes its selection.
+ */
 export function applyBranchVisibility(state: ClientSessionState, next: readonly ThreadMessage[]): ClientSessionState {
   const visibleIds = new Set(next.map(m => m.id))
+  const shownGroups = new Set(state.messages.flatMap(m => (visibleIds.has(m.id) ? (m.branchGroupId ?? []) : [])))
   let changed = false
 
   const messages = state.messages.map(message => {
-    if (message.role !== 'assistant' || !message.branchGroupId) {
+    if (message.role !== 'assistant' || !message.branchGroupId || !shownGroups.has(message.branchGroupId)) {
       return message
     }
 

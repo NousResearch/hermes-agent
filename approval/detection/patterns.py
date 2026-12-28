@@ -34,7 +34,7 @@ from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from approval.detection.quoted_args import unquoted_word_variant
-from approval.detection.quoted_newlines import _mask_quoted_newlines
+from approval.detection.quoted_newlines import _mask_quoted_newlines, with_plain_redirects
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.remote_power import SshRemotePowerMatcher
@@ -1611,7 +1611,7 @@ def _command_detection_variants(
     """
     seen: set[str] = set()
     for source in heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=floors):
-        for text in dict.fromkeys((source, escape_bytes_as_text(source))):
+        for text in with_plain_redirects(dict.fromkeys((source, escape_bytes_as_text(source)))):
             for variant in _single_command_detection_variants(text, eval_depth, capped, floors=floors):
                 if variant not in seen:
                     seen.add(variant)

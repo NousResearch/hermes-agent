@@ -10,11 +10,11 @@ compressor are untouched, so the prompt cache is too.
 At the next automatic threshold compaction ``compress`` takes the completed
 summary if the messages it covers are still the same messages: same session,
 same head boundary, and the same message structure (roles, tool call and result ids) up to that boundary, each
-message vouched for by its durable ``message_uid``. The text of a persisted
-message is not compared: plugins rewrite text in place, and a summary written
-before such a rewrite still summarises the same messages. Only a message that
-has no uid on one side (caller-supplied history that is never persisted) is
-compared by text, since nothing else can tell it from a different message. A summary no smaller than the
+message vouched for by its durable ``message_uid`` where both sides carry one. The normalised text of every
+user and assistant message is compared too, uid or not: a row edited under the same uid (live, or in the
+session store before a saved summary is restored) is no longer the text the summary describes. Tool result
+bodies and tool call arguments are not compared, since the no-LLM prune and archive stubs rewrite them in
+place without changing what was said. A summary no smaller than the
 messages it would replace never splices either (the window it was planned on was smaller than the one
 compaction now sees): the commit would refuse the grown transcript and strike the anti-thrash breaker,
 so the compaction summarises its fresh window inline instead. On a hit the summary replaces
@@ -198,8 +198,8 @@ class _PendingPass:
 
 def _message_identity(msg: Any) -> _Identity:
     """Role, tool call ids/names and tool result ids; the durable ``message_uid`` when the message has
-    been persisted; and a digest of its text for messages no uid vouches for. Tool arguments and result
-    bodies are left out: the no-LLM prune rewrites them in place."""
+    been persisted; and a digest of its text (compared even when a uid vouches for the row). Tool arguments
+    and result bodies are left out: the no-LLM prune rewrites them in place."""
     if not isinstance(msg, dict):
         return "?", None, ""
     from session_rules.turns import sanitize_context, flatten_message_text, message_uid_or_none
@@ -317,6 +317,21 @@ def defer_for_running_prepared(
     tail_cut_fn = getattr(compressor, "_user_leading_tail_cut", None)
     if callable(tail_cut_fn) and tail_cut_fn(working, start, pending.window.compress_end) != pending.window.compress_end:
         return False
+    from agent.compaction.decision import CompactionGuard, CompactionSnapshot, evaluate_compaction_decision
+
+    # The request fits with its reserve (checked above) and a matching pass is running: the shared
+    # verdict owner decides whether that is a benign wait for it (``prepare_bg``) or a sync pass.
+    decision = evaluate_compaction_decision(
+        CompactionSnapshot(
+            prompt_tokens=request_tokens, threshold_tokens=int(getattr(compressor, "threshold_tokens", 0) or 0),
+            context_window=int(getattr(compressor, "context_length", 0) or 0), strategy="prepared",
+            prepared_enabled=True, lock_held=False, turn_fits_window=True, has_pending_prepared=True,
+            is_overflow=provider_overflow, new_messages_since_last_compaction=0,
+        ),
+        CompactionGuard(),
+    )
+    if decision.action != "prepare_bg":
+        return False
 
     agent._deferred_prepared_pass = (session_id, pending)
     return True
@@ -377,11 +392,12 @@ def _mismatch(window: _Window, messages: list[dict[str, Any]], session_id: str, 
         now_structure, now_uid, now_digest = _message_identity(msg)
         if now_structure != structure:
             return _Miss("shape_changed", f"message {idx} changed shape")
-        if uid and now_uid:
-            if uid != now_uid:
-                return _Miss("rewound", f"message {idx} is a different message (rewound or branched)")
-        elif digest != now_digest:
-            return _Miss("text_changed", f"message {idx} changed and has no durable id to vouch for it")
+        if uid and now_uid and uid != now_uid:
+            return _Miss("rewound", f"message {idx} is a different message (rewound or branched)")
+        # A uid names the row, not its text: an edit under the same uid leaves the summary describing old
+        # text. Tool results carry no digest, so stubbing or pruning a result body stays a match.
+        if digest != now_digest:
+            return _Miss("text_changed", f"message {idx} text changed since the summary was written")
     return None
 
 
@@ -741,15 +757,13 @@ class PreparedCompaction:
         return entry, None
 
     def _blocked(self, agent: Any, compressor: Any, origin: str) -> bool:
-        from agent.compaction.modes.native import native_compaction_enabled
+        from agent.compaction.route_plan import route_plan_for_agent
 
-        if not getattr(agent, "compression_enabled", False) or getattr(agent, "_persist_disabled", False):
-            return True  # compression off, or a background-review fork of the live session
-        if (
-            getattr(agent, "api_mode", None) == "codex_app_server"
-            or native_compaction_enabled(agent)
-        ):
-            return True  # another path owns compaction
+        plan = route_plan_for_agent(agent, compressor=compressor)
+        if not plan.prepared_enabled:
+            return True  # compression off, or another path (Codex app-server, server-side) owns compaction
+        if getattr(agent, "_persist_disabled", False):
+            return True  # a background-review fork of the live session
         if self._needs_provider_context or _blocked_for_platform(agent, origin):
             return True
         if (
@@ -759,9 +773,10 @@ class PreparedCompaction:
         ):
             return True  # no real usage yet, summary model benched, or rapid-refill pause active
         tokens = compressor.last_prompt_tokens
-        band_floor = int(compressor.threshold_tokens * (1 - PREPARE_BAND_RATIO))
+        threshold = plan.threshold_tokens
+        band_floor = int(threshold * (1 - PREPARE_BAND_RATIO))
         # A due pass only fills a missed band; never relaunch work declined inside it.
-        if tokens <= 0 or compressor.threshold_tokens <= 0 or (tokens < band_floor) != (origin == "post-tool"):
+        if tokens <= 0 or threshold <= 0 or (tokens < band_floor) != (origin == "post-tool"):
             return True
         now = time.monotonic()
         return now < compressor._summary_failure_cooldown_until or now < self._retry_after

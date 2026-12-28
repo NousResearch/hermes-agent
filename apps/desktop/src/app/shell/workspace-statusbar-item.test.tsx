@@ -1,11 +1,14 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PortalStatusBarItems } from '@/app/redesign/portal-status-bar'
 import { StatusbarControls } from '@/app/shell/statusbar-controls'
 import { useWorkspaceStatusbarItem } from '@/app/shell/workspace-statusbar-item'
+import { group } from '@/components/pane-shell/tree/model'
+import { $activeTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
 import type * as DesktopFs from '@/lib/desktop-fs'
+import { $overviewContributions, publishOverviewContribution } from '@/store/overview-contributions'
 import { $projectTree, $startWorkSessionRequest } from '@/store/projects'
 import { $gatewayState } from '@/store/session'
 
@@ -134,6 +137,51 @@ describe('useWorkspaceStatusbarItem', () => {
 
     await waitFor(() => expect(changeSessionCwd).toHaveBeenCalledWith('/work/docs-site', undefined))
     expect(setActiveProject).toHaveBeenCalledWith('proj-2')
+  })
+
+  it("sets the group chat's own folder with one in front, never the private chat's behind it", async () => {
+    const room = 'plugin-workspace:hermes-bots:group:atlas'
+    const privateChange = vi.fn(async () => {})
+    const change = vi.fn(async (_cwd: string) => {})
+    const previousTree = $layoutTree.get()
+    const front = (active: string) => $layoutTree.set(group(['workspace', room], { active, id: 'main' }))
+
+    front(room)
+    $activeTreeGroup.set('main')
+    render(<WorkspaceBarHarness changeSessionCwd={privateChange} currentCwd="/work/private" portal />)
+
+    // Its folder has not loaded (or its gateway is older): the menu shows, and names no private chat.
+    pressAndRelease(screen.getByRole('button', { name: 'No workspace' }))
+    const locked = await screen.findByRole('menuitem', { name: 'Change working directory' })
+    expect(locked.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+
+    act(() =>
+      publishOverviewContribution({
+        key: 'local:default:room-1',
+        paneId: room,
+        render: () => null,
+        workspace: { busy: false, change, connectionId: 'local', cwd: '/work/game', profile: 'default' }
+      })
+    )
+    pressAndRelease(screen.getByRole('button', { name: 'game' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Docs Site' }))
+    expect(change).toHaveBeenLastCalledWith('/work/docs-site')
+
+    selectDesktopPaths.mockResolvedValueOnce(['/work/picked'])
+    pressAndRelease(screen.getByRole('button', { name: 'game' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Change working directory' }))
+    await waitFor(() => expect(change).toHaveBeenLastCalledWith('/work/picked'))
+    expect(privateChange).not.toHaveBeenCalled()
+    expect(setActiveProject).not.toHaveBeenCalled()
+
+    act(() => front('workspace'))
+    expect(screen.getByRole('button', { name: 'private' })).toBeTruthy()
+
+    cleanup()
+    $overviewContributions.set({})
+    $activeTreeGroup.set(null)
+    $layoutTree.set(previousTree)
   })
 
   it('offers Home from a folder chat and starts a detached Home session', async () => {

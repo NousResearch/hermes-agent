@@ -127,6 +127,32 @@ describe('subagent store', () => {
     expect(listFor('live').map(item => item.id)).toEqual(['sa-1'])
   })
 
+  it('counts a split failure once across live events, repeated snapshots and turn pruning', () => {
+    const task = { goal: 'Audit billing', status: 'error', task_index: 0 }
+    const live = { ...task, delegation_id: 'deleg_abcd1234', subagent_id: 'sa-0', summary: 'Live failure' }
+    const failure = { ...task, delegation_id: 'deleg_abcd1234-1', error: 'Stored failure' }
+    const failures = [failure, { ...failure, task_index: 1 }, { ...failure, delegation_id: 'deleg_1234abcd-1' }]
+
+    upsertSubagent('owner', live, true, 'subagent.complete')
+    reconcileSubagentSnapshot('owner', [], failures)
+    const first = listFor('owner')
+    expect(failedSubagentCount(first)).toBe(3)
+    expect(first[0]).toMatchObject({ id: 'sa-0', summary: 'Live failure' })
+    reconcileSubagentSnapshot('owner', [], failures)
+    expect(listFor('owner')).toBe(first)
+
+    pruneFinishedSessionSubagents('owner')
+    reconcileSubagentSnapshot('owner', [], failures)
+    expect(listFor('owner')).toEqual([])
+
+    reconcileSubagentSnapshot('snapshot-first', [], [failure])
+    upsertSubagent('snapshot-first', live, true, 'subagent.complete')
+    expect(failedSubagentCount(listFor('snapshot-first'))).toBe(1)
+    pruneFinishedSessionSubagents('snapshot-first')
+    upsertSubagent('snapshot-first', live, true, 'subagent.complete')
+    expect(listFor('snapshot-first')).toEqual([])
+  })
+
   it('builds parent/child trees', () => {
     upsertSubagent('s1', { goal: 'parent', status: 'running', subagent_id: 'p', task_index: 0 })
     upsertSubagent('s1', { goal: 'child', parent_id: 'p', status: 'queued', subagent_id: 'c', task_index: 1 })

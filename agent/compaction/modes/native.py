@@ -93,11 +93,15 @@ def is_codex_compaction_route(agent: Any) -> bool:
 
 
 def native_compaction_enabled(agent: Any) -> bool:
-    """Resolve the policy against the live destination, including model switches and fallbacks."""
-    if getattr(agent, "_native_compaction_rejected", False) is True:
-        return False
-    mode = getattr(agent, "codex_responses_native_compaction", False)
-    return mode is True or (mode == "auto" and is_codex_compaction_route(agent))
+    """Whether config asks for server-side compaction on the live destination (model switches and
+    fallbacks included); ``agent.compaction.route_plan.native_api_requested`` decides."""
+    from agent.compaction.route_plan import native_api_requested
+
+    return native_api_requested(
+        getattr(agent, "codex_responses_native_compaction", False),
+        rejected=getattr(agent, "_native_compaction_rejected", False) is True,
+        codex_route=lambda: is_codex_compaction_route(agent),
+    )
 
 
 def is_native_compaction_model(
@@ -203,17 +207,18 @@ def native_compaction_context_management(agent: Any, *, is_codex_backend: bool, 
 
     Re-check each request so a route switch or provider rejection takes effect next call.
     """
+    from agent.compaction.route_plan import route_plan_for_agent
+
     capabilities = getattr(agent, "runtime_capabilities", None)
     if isinstance(capabilities, dict) and not capabilities.get("native_compaction", False):
         return None
-    # compression.enabled: false disables ALL automatic compaction, native included.
-    if not native_compaction_enabled(agent) or not getattr(agent, "compression_enabled", True):
-        return None
-    # Server-side compaction is a lossy boundary the provider owns (no pre-compress checkpoint
-    # can run first), so the checkpoint-aware compressor stays authoritative. Explicit-True
-    # matches compress_context().
-    if getattr(agent, "compression_checkpoint_required", False) is True:
-        _warn_native_compaction_suppressed_by_checkpoint_gate()
+    # The route plan owns eligibility: compression.enabled: false disables ALL automatic compaction,
+    # native included, and checkpoint_required keeps the checkpoint-aware compressor authoritative
+    # (server-side compaction is a lossy boundary no pre-compress checkpoint can precede).
+    plan = route_plan_for_agent(agent)
+    if plan.strategy != "native_api":
+        if plan.native_requested and plan.strategy == "local":
+            _warn_native_compaction_suppressed_by_checkpoint_gate()
         return None
     if is_xai_responses or (endpoint is not None and not endpoint.native_compaction) or not is_native_compaction_model(
         getattr(agent, "model", None), provider=getattr(agent, "provider", None),
@@ -224,9 +229,8 @@ def native_compaction_context_management(agent: Any, *, is_codex_backend: bool, 
     if not trusted_proxy and not is_direct_openai_route(getattr(agent, "base_url", None), is_codex_backend=is_codex_backend):
         return None
 
-    compressor = getattr(agent, "context_compressor", None)
-    local_trigger = getattr(compressor, "threshold_tokens", None) if compressor is not None else None
-    threshold = resolve_compact_threshold(getattr(agent, "codex_responses_compact_threshold", None), local_trigger)
+    threshold = resolve_compact_threshold(getattr(agent, "codex_responses_compact_threshold", None),
+                                          plan.threshold_tokens)
     return [{"type": "compaction", "compact_threshold": threshold}]
 
 
@@ -907,9 +911,9 @@ def _compress_context_via_codex_app_server(
 
     _sid = getattr(agent, "session_id", None) or "none"
     _tokens = f"{approx_tokens:,}" if approx_tokens else "unknown"
-    auto_mode = str(getattr(agent, "codex_app_server_auto_compaction", "native") or "native").lower()
-    if auto_mode not in {"native", "hermes", "off"}:
-        auto_mode = "native"
+    from agent.compaction.route_plan import codex_app_server_mode
+
+    auto_mode = codex_app_server_mode(getattr(agent, "codex_app_server_auto_compaction", "native"))
     skip_reason: Optional[str] = None
     skip_status, skip_class = "", None
     if not force and auto_mode != "hermes":

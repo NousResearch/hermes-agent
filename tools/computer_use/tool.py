@@ -670,7 +670,8 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
     )
     if result.get("approved"):
         return None
-    return json.dumps({"error": result.get("message") or "denied by user", "action": action})
+    return json.dumps({"error": result.get("message") or "denied by user", "action": action,
+                       **({"policy_stop": True} if result.get("policy_stop") else {})})
 
 def _summarize_action(action: str, args: dict[str, Any]) -> str:
     fg = " [FOREGROUND — briefly raises the window / changes focus]" if args.get("delivery_mode") == "foreground" else ""

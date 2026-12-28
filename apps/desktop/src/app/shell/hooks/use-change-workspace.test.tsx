@@ -46,6 +46,7 @@ function ChangeFolderMenuItem() {
   const item = useChangeWorkspaceItem(moveChat, '/home/agent/app', false, {
     focusedOnOtherGateway: false,
     focusedRuntimeId: null,
+    groupChatInFront: false,
     primaryFocused: true
   })
 

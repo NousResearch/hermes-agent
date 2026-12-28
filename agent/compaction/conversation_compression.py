@@ -463,23 +463,51 @@ def _try_acquire_durable_lock(lease: _CompressionLease, try_acquire: Any, commit
         return False
 
 
+def _lock_holder_on_record(lease: _CompressionLease) -> Any:
+    """The session's recorded compression-lock holder, or None (also when the lookup raises)."""
+    with contextlib.suppress(Exception):
+        return (lease.store.coordination.get_compression_lock_holder(session_id=lease.sid)
+                if lease.store is not None else lease.db.get_compression_lock_holder(lease.sid))
+    return None
+
+
+def _contention_after_lost_claim(lease: _CompressionLease, try_acquire: Any) -> Any:
+    """Tell a healthy race from a broken lock table after a claim that returned False with no holder on record.
+
+    The store reports a write error as "not acquired", so the lost claim alone proves nothing. One re-claim
+    decides: it succeeds when the winner released between our claim and the lookup (released again at once:
+    this pass still sits out, as contention), or another holder shows up. Returns ``True`` / that holder for
+    contention, None for a lock table that cannot be claimed."""
+    with contextlib.suppress(Exception):
+        if try_acquire(lease.sid, lease.holder, ttl_seconds=lease.ttl):
+            with _swallow("compression lock re-claim release failed: %s"):
+                _release_compression_lock(lease)
+            return True
+    return _lock_holder_on_record(lease)
+
+
 def _sit_out_lock_contention(
     agent: Any, lease: _CompressionLease, lifecycle: CompactionLifecycle, system_message: str,
-    approx_tokens: Optional[int], attempt: _Attempt,
+    approx_tokens: Optional[int], attempt: _Attempt, try_acquire: Any = None,
 ) -> tuple[None, str]:
-    """Another path holds the lock: publish the lock-skip signal, warn once, sit out."""
-    existing = None
-    with contextlib.suppress(Exception):
-        existing = (lease.store.coordination.get_compression_lock_holder(session_id=lease.sid)
-                    if lease.store is not None else lease.db.get_compression_lock_holder(lease.sid))
+    """The lock was not won: sit out (fail closed). Publish the lock-skip signal and warn once only for real
+    contention (a holder on record, or a winner that released just before our lookup): a lookup or acquire that
+    raised, or a lock table that cannot be claimed, is a storage error, and consumers defer an overflow turn on
+    contention without limit."""
+    existing = _lock_holder_on_record(lease)
+    if not existing and lease.holder is not None and try_acquire is not None:  # a None holder: the claim raised
+        existing = _contention_after_lost_claim(lease, try_acquire)
+    lease.holder = None  # don't release a lock we don't own
+    if not existing:  # a storage error, not contention (the failing call logged why)
+        return _abort_lease(agent, lifecycle, system_message, attempt, "lock_unavailable", _existing_system_prompt(
+            agent, system_message))
     logger.warning(
         "compression skipped: another path is compressing session=%s "
         "(holder=%s) — returning messages unchanged to avoid session fork", lease.sid, existing,
     )
-    lease.holder = None  # don't release a lock we don't own
     # Distinguish lock-contention no-op from "nothing to compress" so manual
     # /compress can show a clear status instead of "No changes".
-    agent._compression_skipped_due_to_lock = existing or True
+    agent._compression_skipped_due_to_lock = existing
     # Surface to the user once — quiet for downstream auto-compress loops
     if getattr(agent, "_last_compression_lock_warning_sid", None) != lease.sid:
         agent._last_compression_lock_warning_sid = lease.sid
@@ -542,7 +570,7 @@ def _acquire_compression_lease(
         if not _lock_acquired:
             lease.finish_lock_setup()
             return _sit_out_lock_contention(
-                agent, lease, lifecycle, system_message, approx_tokens, attempt
+                agent, lease, lifecycle, system_message, approx_tokens, attempt, _try_acquire_lock,
             )
     if lease.holder is not None:
         agent._active_compression_lock_acquired_at, agent._active_compression_lock_holder = time.monotonic(), lease.holder  # stamped first: a reader of this holder gets a time no earlier than its acquire

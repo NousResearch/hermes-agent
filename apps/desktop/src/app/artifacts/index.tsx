@@ -448,7 +448,7 @@ function ArtifactImageCard({ artifact, failedImage, onImageError, onOpenChat }: 
     let active = true
 
     setSrc('')
-    void artifactImageSrc(artifact.value)
+    void artifactImageSrc(artifact.value, artifact.profile, artifact.sessionId)
       .then(nextSrc => {
         if (active) {
           setSrc(nextSrc)
@@ -463,7 +463,7 @@ function ArtifactImageCard({ artifact, failedImage, onImageError, onOpenChat }: 
     return () => {
       active = false
     }
-  }, [artifact.href, artifact.id, artifact.value, onImageError])
+  }, [artifact.href, artifact.id, artifact.profile, artifact.sessionId, artifact.value, onImageError])
 
   return (
     <article

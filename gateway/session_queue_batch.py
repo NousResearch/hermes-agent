@@ -8,6 +8,7 @@ import asyncio
 from copy import deepcopy
 
 from gateway import session_queue_hold
+from gateway.clarify_queued_input import OWN_TURN
 from gateway.config import Platform
 from gateway.session_completion_notes import _NOTED_PRODUCERS, _producer
 from gateway.session_operator import check_local_input, is_viewer_input
@@ -44,7 +45,7 @@ def _native_key(live, row, authority):
     from types import SimpleNamespace
     from gateway.platforms.base import _reply_anchor_for_event
     anchor = _reply_anchor_for_event(SimpleNamespace(source=live.source, **native['event']))
-    context = {k: v for k, v in native.items() if k not in ('timestamp', 'event')}
+    context = {k: v for k, v in native.items() if k not in ('timestamp', 'event', OWN_TURN)}
     event = {k: v for k, v in native['event'].items() if k not in ('message_id', 'platform_update_id')}
     # Rows an earlier version queued carry no private mark, so the verdict is part of the key as well.
     private = asked_privately(authority.runner._adapter_for_source(live.source), row['payload'])

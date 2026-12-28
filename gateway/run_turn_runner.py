@@ -832,9 +832,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         """Answer the clarify tool's questions (clarify_tool's synchronous contract): one card per
         question, stop at the first the user never answers. The stream/typing re-arm waits for the
         last question — between two cards it only opens a bubble the next boundary closes."""
-        from gateway.run_turn_runner_clarify_delivery import (
-            UNDELIVERED, UNDELIVERED_DECLINED, UNDELIVERED_NO_SURFACE, telegram_followup_waiting,
-        )
+        from gateway.run_turn_runner_clarify_delivery import UNDELIVERED, UNDELIVERED_DECLINED, UNDELIVERED_NO_SURFACE
         from approval.clarify_gateway import CANCELLED, SKIPPED
         if _finite_viewer_turn():
             # `chat -q` / `-z`: the viewer detaches on the first prompt, so nobody can answer.
@@ -846,17 +844,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             # Main's batch panel (classic CLI, Ink TUI) shows every question at once: one request.
             from gateway.session_clarify_batch import ask_clarify_batch
             return ask_clarify_batch(self, questions)
-        if telegram_followup_waiting(self):
-            if (not getattr(self, "_clarify_queue_ack", False) and not self._ctx.mute_notification_reply
-                    and os.getenv("HERMES_GATEWAY_BUSY_ACK_ENABLED", "true").lower() == "true"
-                    and not turn_abandoned(self._ctx) and self._status_live()):
-                self._clarify_queue_ack = True
-                self._send_status_text(t("gateway.busy.queued_head"),
-                                       {**(self._ctx._status_thread_metadata or {}), "_interim_send": True},
-                                       "Queued follow-up notice failed")
-            return {"answers": {}, "outcome": "cancelled",
-                    "notice": "The sender already has a follow-up queued. End this turn so it can run next. "
-                              "Ask again only if the next message leaves the question open."}
+        from gateway.clarify_queued_input import NOTICE, take_waiting_messages
+        if take_waiting_messages(self):
+            return {"answers": {}, "outcome": "cancelled", "notice": NOTICE}
         answers: dict[str, Any] = {}
         reply: dict[str, Any] = {"answers": answers, "outcome": "submitted"}
         last = len(questions) - 1

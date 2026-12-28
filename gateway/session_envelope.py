@@ -268,7 +268,11 @@ async def prepare_native(runner, event):
         except BaseException:
             await abandon_capture(scope)
             raise
-    return _snapshot_native(runner, frozen, provenance, fresh_roles, encoded_source, media)
+    payload = _snapshot_native(runner, frozen, provenance, fresh_roles, encoded_source, media)
+    if getattr(event, '_fifo_only', False):
+        from gateway.clarify_queued_input import OWN_TURN
+        payload['native_text_v1'][OWN_TURN] = True
+    return payload
 
 
 def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_source=None, media=None):

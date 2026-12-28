@@ -324,6 +324,8 @@ def _trajectory_row(buckets: list[_ChartBucket], width: int, reveal: float) -> R
 def _bar_lengths(bucket: _ChartBucket, max_total: int, bar_w: int) -> tuple[int, int, int]:
     """(bar, skill, memory) cell counts; a present kind never rounds to zero."""
     bar_len = max(1, round((bucket.total / max_total) * bar_w)) if bucket.total else 0
+    if bucket.skills and bucket.memories:
+        bar_len = max(2, bar_len)
     skill_len = max(1, round((bucket.skills / bucket.total) * bar_len)) if bucket.skills else 0
     if bucket.memories and skill_len == bar_len > 1:
         skill_len = bar_len - 1

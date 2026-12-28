@@ -164,6 +164,16 @@ async def test_clarify_renders_choices_plus_other_with_positional_ids():
     state = adapter._pending_prompts[action["prompt_id"]]
     assert state["choices"] == ["staging — the safe one", "production"]
 
+    # Accents in decomposed text take no extra columns. Keep the original label and choice.
+    short = "Cafe\u0301" * 10
+    await adapter.send_clarify("c1", "Which?", [short, "production"], "cl-2", "sess:1")
+    assert stub.sent[-1]["options"][0]["label"] == short
+    # A label can still exceed the raw connector cap even though it fits visually.
+    long = "e\u0301" * 40
+    await adapter.send_clarify("c1", "Which?", [long, "production"], "cl-3", "sess:1")
+    assert stub.sent[-1]["options"][0]["label"] == "1"
+    assert long in stub.sent[-1]["content"]
+
 
 @pytest.mark.asyncio
 async def test_clarify_long_choices_go_in_text_with_positional_labels():

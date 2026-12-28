@@ -86,6 +86,14 @@ def test_kanban_show_json_includes_runtime_limit(kanban_home):
     assert bounded["task"]["max_runtime_seconds"] == 2700
     assert uncapped["task"]["max_runtime_seconds"] is None
 
+    # Fractional hours should only lose a genuine fraction of a second.
+    created = json.loads(kc.run_slash('create "fractional" --max-runtime 1.13h --json'))
+    shown = json.loads(kc.run_slash(f"show {created['id']} --json"))
+    assert shown["task"]["max_runtime_seconds"] == 4068
+    assert kc._parse_duration("1.9s") == 1
+    with pytest.raises(ValueError, match="malformed duration"):
+        kc._parse_duration("invalidh")
+
 
 def test_kanban_show_text_renders_graph_with_open_connection(kanban_home):
     with kbc.connect_closing() as conn:

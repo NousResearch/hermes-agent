@@ -156,8 +156,22 @@ def test_horizontal_kept_when_table_fits():
     # Pipe-bordered rendering survives.
     body_rows = [ln for ln in out.split("\n") if ln.strip().startswith("|")]
     assert len(body_rows) == 4
+
+    # Short dividers and a single bordered column still establish a table.
+    for src, cols in (("| A | B |\n| :- | -: |\n| 1 | 22 |", 2), ("| A |\n| --- |\n| Alice |", 1)):
+        rows = realign_markdown_tables(src).splitlines()
+        assert len(rows) == 3 and len({len(row) for row in rows}) == 1
+        assert len(split_table_row(rows[1])) == cols
+    assert not is_table_divider("---")
+    prose = "this | that\n| --- |"
+    assert realign_markdown_tables(prose) == prose
     offsets = [_column_offsets(r) for r in body_rows]
     assert all(o == offsets[0] for o in offsets)
+
+    # A missing-data row made entirely of placeholders is still a row.
+    src = "| Name | Age |\n|------|-----|\n| --- | --- |\n| Bob | 25 |"
+    rendered = realign_markdown_tables(src).splitlines()
+    assert [split_table_row(row) for row in rendered[2:]] == [["---", "---"], ["Bob", "25"]]
 
 
 def test_vertical_fallback_wraps_long_cell_text_with_indent():
@@ -179,6 +193,23 @@ def test_vertical_fallback_wraps_long_cell_text_with_indent():
     # Every line still fits the budget.
     for line in lines:
         assert wcswidth(line) <= 60
+
+    for width in (12, 20, 24):
+        rows = realign_markdown_tables(
+            "Updated timestamp | ID\n--- | ---\n2026-12-27 | 42\n2026-12-28 | 43", width
+        ).splitlines()
+        assert all(wcswidth(line) <= width for line in rows)
+        assert all(value in "\n".join(rows) for value in ("2026-12-27", "2026-12-28", "42", "43"))
+
+    compact = realign_markdown_tables("A|B\n---|---\n1|2", 12).splitlines()
+    assert all(wcswidth(line) <= 12 for line in compact)
+    assert "1" in "".join(compact) and "2" in "".join(compact)
+
+    # The first cluster that crosses the budget must move intact.
+    word = "x" * 15 + "e\u0301" + "y" * 8
+    lines = realign_markdown_tables(f"ID|B\n---|---\n{word}|data", 20).splitlines()
+    assert any("e\u0301" in line for line in lines)
+    assert all(wcswidth(line) <= 20 for line in lines)
 
 
 

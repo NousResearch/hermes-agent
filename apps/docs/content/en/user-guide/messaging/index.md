@@ -550,10 +550,10 @@ platforms:
   slack:
     extra:
       allow_bots: mentions
-      group_user_allowed_commands: [new, approve]   # bots may run these in channels
+      group_user_allowed_commands: [new, approve]   # bots may run these
 ```
 
-A commands list without an admin list limits only bots: people keep full access. Put these lists under the platform's own block, also when the relay delivers its messages. A reaction that answers an approval follows the same rule for accounts in `bot_users`.
+A commands list without an admin list limits only bots: people keep full access. `group_user_allowed_commands` also counts in DMs while `user_allowed_commands` is unset. A `/loop` that repeats a command runs with the permissions of whoever set it. Put these lists under the platform's own block, also when the relay delivers its messages. A reaction that answers an approval follows the same rule for accounts in `bot_users`.
 
 ### Admins vs Regular Users
 

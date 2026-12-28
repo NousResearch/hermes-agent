@@ -11,8 +11,8 @@ import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-
 import { looksBinary } from './looks-binary'
 import { createPluginWsUrlHandler } from './plugin-ws-url'
 const localGatewayDials = createLocalGatewayDials()
-configurePythonGatewayTicketClient(createGatewayTicketResolver(
-  async () => ensureRuntime(await resolveHermesBackend([]), () => undefined), resolveHermesCwd))
+const gatewayTickets = createGatewayTicketResolver(async () => ensureRuntime(await resolveHermesBackend([]), () => undefined), resolveHermesCwd)
+configurePythonGatewayTicketClient(gatewayTickets)
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -10798,6 +10798,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
     // Local WSL backend — paths are bridgeable.
     setWslBridgeProfileState(primaryProfile, true)
 
+    gatewayTickets.reuse(setup.backend)
     // `store-rollback` keeps `ensure --no-replace`'s verdict.
     const running = mode ? null : await attachRunningLocalGateway({ git: resolveGitBinary, hermesHome: HERMES_HOME, installRoot: setup.backend.root, profile: activeProfile }, rememberLog, () => preflightGateway.settleLater(setup.backend, primaryProfile))
 

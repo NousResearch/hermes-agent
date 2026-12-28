@@ -271,17 +271,26 @@ export async function ticketRuntimeFor(backend: ResolvedTicketBackend): Promise<
   throw runtimeUnavailable('Gateway ticket bootstrap requires the installed Hermes Python runtime')
 }
 
+/** Mints through the installed runtime, resolved once per bridge generation. `reuse` hands it the backend a
+ *  start just resolved, so the first ticket does not repeat that start's runtime probes: on a cold Windows
+ *  machine they can outlast the first connection's time limit (#175814). */
 export function createGatewayTicketResolver(resolveBackend: () => Promise<ResolvedTicketBackend>, cwd: () => string) {
   let cached: Promise<{ command: string; env?: NodeJS.ProcessEnv }> | undefined
   let cachedGeneration = -1
+  let started: undefined | { backend: ResolvedTicketBackend; generation: number }
 
-  return async (endpoint: TicketEndpoint, purpose: GatewayTicketPurpose): Promise<string> => {
+  const mint = async (endpoint: TicketEndpoint, purpose: GatewayTicketPurpose): Promise<string> => {
     const generation = bridgeGeneration
 
     if (!cached || cachedGeneration !== generation) {
       cachedGeneration = generation
 
-      const flight = resolveBackend().then(ticketRuntimeFor).catch(error => {
+      const resolved = started?.generation === generation ? Promise.resolve(started.backend) : resolveBackend()
+
+      const flight = resolved.then(ticketRuntimeFor).catch(error => {
+        // Whichever backend that was, the next ticket resolves one afresh.
+        started = undefined
+
         if (cached === flight) { cached = undefined }
         throw error
       })
@@ -295,6 +304,10 @@ export function createGatewayTicketResolver(resolveBackend: () => Promise<Resolv
 
     return mintGatewayTicketWithPython(backend, cwd(), endpoint, purpose)
   }
+
+  return Object.assign(mint, {
+    reuse: (backend: ResolvedTicketBackend): void => { started = { backend, generation: bridgeGeneration } }
+  })
 }
 
 export function mintGatewayTicketWithPython(

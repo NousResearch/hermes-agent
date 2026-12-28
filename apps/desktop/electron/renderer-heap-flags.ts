@@ -53,12 +53,39 @@ export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
 
   const unquote = (raw: string) => raw.trim().replace(/^(['"])(.*)\1$/, '$2')
 
+  // YAML comments run from a `#` at the start or after whitespace, outside quotes,
+  // to the end of the line. The comment Hermes' own writer keeps beside the
+  // documented opt-out must not make the reader drop it.
+  const stripComment = (raw: string) => {
+    let quote = ''
+
+    for (let k = 0; k < raw.length; k += 1) {
+      const ch = raw[k]
+
+      if (quote) {
+        quote = ch === quote ? '' : quote
+      } else if (ch === '"' || ch === "'") {
+        quote = ch
+      } else if (ch === '#' && (k === 0 || /\s/.test(raw[k - 1]))) {
+        return raw.slice(0, k).trimEnd()
+      }
+    }
+
+    return raw
+  }
+
+  const isBlankOrComment = (line: string) => /^\s*(#.*)?$/.test(line)
+
   const blockLines: string[] = []
 
   const splitFlow = (raw: string) => raw.slice(1, -1).split(',').map(unquote).filter(Boolean)
 
   for (let i = start + 1; i < lines.length; i += 1) {
     const line = lines[i]
+
+    if (isBlankOrComment(line)) {
+      continue
+    }
 
     if (/^\S/.test(line)) {
       break // next top-level key
@@ -73,7 +100,7 @@ export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
     }
 
     const [, key, rawValue] = keyed
-    const value = rawValue.replace(/\s+#.*$/, '')
+    const value = stripComment(rawValue)
 
     if (key === 'ssh_path') {
       // YAML double quotes escape backslashes ("C:\\Git\\usr\\bin\\ssh.exe");
@@ -104,13 +131,17 @@ export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
         const items: string[] = []
 
         for (let j = i + 1; j < lines.length; j += 1) {
+          if (isBlankOrComment(lines[j])) {
+            continue
+          }
+
           const item = /^ {4}- (.*)$/.exec(lines[j])
 
           if (!item) {
             break
           }
 
-          items.push(unquote(item[1]))
+          items.push(unquote(stripComment(item[1])))
         }
 
         out.electronFlags = items.filter(Boolean)
@@ -130,7 +161,7 @@ export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
       console.warn(
         '[hermes] config.yaml: desktop.electron_flags / desktop.renderer_max_old_space_mb were ignored — ' +
           'the launch reader supports only two-space-indented keys under a top-level `desktop:` with ' +
-          'four-space `- ` list items (see the Desktop docs). Launching with Chromium defaults.'
+          'four-space `- ` list items (see the Desktop docs). Launching without them.'
       )
     }
   }

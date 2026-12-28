@@ -30,6 +30,7 @@ _EXPORT_REDACT_SUFFIXES = frozenset({
 # config copy (``config.yaml.bak-my-note``) holds config.yaml's secrets under a suffix of its own.
 _EXPORT_REDACT_NAMES = frozenset({".cursorrules"})
 _UNLISTED_TEXT_MAX_BYTES = 1024 * 1024
+_BUNDLED_MANIFEST_RE = re.compile(r"(?:[^:\n]+:(?:[0-9a-f]{32})?\n)*")  # tools.skills_sync's ``name:md5`` lines
 
 
 def copy_unless_vanished(src, dst):
@@ -153,6 +154,10 @@ def scrub_export_secrets(staged: Path) -> None:
             source = path.read_bytes()
             text = source.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
         except (UnicodeDecodeError, OSError):
+            continue
+        # Skill sync compares these hashes to tell a local edit from an upstream update; the text pass
+        # takes ``1password:<md5>`` for a password.
+        if path == staged / "skills" / ".bundled_manifest" and _BUNDLED_MANIFEST_RE.fullmatch(text):
             continue
         masked = _mask_secret_envelopes(text)
         if _is_config_yaml(path):

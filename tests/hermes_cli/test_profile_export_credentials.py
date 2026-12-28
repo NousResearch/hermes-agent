@@ -489,6 +489,23 @@ def test_export_keeps_a_link_with_an_unlisted_name_a_link(tmp_path, monkeypatch)
     assert _OPAQUE.encode() not in scrubbed
 
 
+def test_export_keeps_the_bundled_skill_hashes(tmp_path, monkeypatch):
+    """Skill sync reads a changed hash as a local edit and stops updating the skill. Only the
+    generated ``name:md5`` form is exempt."""
+    profile_dir = _scrubme(tmp_path, monkeypatch)
+    (profile_dir / "skills").mkdir()
+    manifest = profile_dir / "skills" / ".bundled_manifest"
+    generated = b"1password:0c677cb309d51afe6d32c3ddc3ad177f\nairtable:3b1f4e4c0e6aac15f2fd7f55e151bda9\nfrom-v1:\n"
+
+    manifest.write_bytes(generated)
+    files = _exported_files(export_profile("scrubme", str(tmp_path / "a.tar.gz")))
+    assert files["skills/.bundled_manifest"] == generated
+
+    manifest.write_bytes(generated + f"api_key: {_OPAQUE}\n".encode())
+    files = _exported_files(export_profile("scrubme", str(tmp_path / "b.tar.gz")))
+    assert _OPAQUE.encode() not in files["skills/.bundled_manifest"]
+
+
 @pytest.fixture()
 def profile_env(tmp_path, monkeypatch):
     """Point the home folder and HERMES_HOME into tmp_path, as test_profiles.py does."""

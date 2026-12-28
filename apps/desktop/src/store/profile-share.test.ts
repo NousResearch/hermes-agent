@@ -16,7 +16,7 @@ vi.mock('@/store/gateway', async () => {
   }
 })
 vi.mock('@/hermes', () => ({
-  exportProfileArchive: vi.fn(async () => ({ archive: '/tmp/out.tar.gz', ok: true })),
+  getApiRequestConnection: vi.fn<() => null | string>(() => null),
   getProfiles: vi.fn(async () => ({ profiles: [] })),
   importProfileArchive: vi.fn(async () => ({ desktop: null, name: 'imported', ok: true, path: '/tmp/p' })),
   setApiRequestProfile: vi.fn()
@@ -24,12 +24,12 @@ vi.mock('@/hermes', () => ({
 vi.mock('@/lib/query-client', () => ({ invalidateProfileScopedQueries: vi.fn() }))
 vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarmapGraph: vi.fn() }))
 
-const { applyDesktopOverlay, buildDesktopOverlay, exportProfileBundle } = await import('./profile-share')
+const { applyDesktopOverlay, buildDesktopOverlay } = await import('./profile-share')
 const { $profileColors, setProfileColor } = await import('./profile')
 const { modePref, skinPref } = await import('@/themes/context')
 const { $userThemes } = await import('@/themes/user-themes')
 const { $layoutTree } = await import('@/components/pane-shell/tree/store')
-const { exportProfileArchive } = await import('@/hermes')
+const { getApiRequestConnection } = await import('@/hermes')
 
 // isValidTheme only requires background/foreground/primary at runtime; the
 // static type wants the full palette, hence the cast.
@@ -162,7 +162,6 @@ describe('runExportProfileFlow', () => {
       async ({ clickSpy, createObjectUrl, fetchMock }) => {
         await expect(runExportProfileFlow('glam')).resolves.toBe('glam.tar.gz')
 
-        expect(exportProfileArchive).not.toHaveBeenCalled()
         expect(fetchMock).toHaveBeenCalledTimes(1)
         const [url, init] = fetchMock.mock.calls[0] as [URL | string, RequestInit]
         expect(String(url)).toContain('/api/profiles/glam/export/download')
@@ -195,7 +194,6 @@ describe('runExportProfileFlow', () => {
         await expect(runExportProfileFlow('glam')).resolves.toBeNull()
 
         expect(clickSpy).not.toHaveBeenCalled()
-        expect(exportProfileArchive).not.toHaveBeenCalled()
         expect($notifications.get().at(-1)?.kind).toBe('error')
         expect($notifications.get().at(-1)?.message).toContain('hermes profile export glam')
       }
@@ -239,25 +237,45 @@ describe('runExportProfileFlow', () => {
     }
   })
 
-  it('keeps the native selectSavePath export path intact on Electron Desktop', async () => {
+  // #170264: the picked path used to go to whichever gateway was active, and the menu's machine was dropped.
+  it.each([
+    { source: "the menu's machine", selected: 'ssh-1', active: null, reached: 'ssh-1' },
+    { source: "the menu's machine over the active one", selected: 'local', active: 'ssh-1', reached: 'local' },
+    { source: 'the active machine', selected: undefined, active: 'remote-1', reached: 'remote-1' }
+  ])('saves an Electron export from $source and sends no path of this computer', async ({ active, reached, selected }) => {
     const { runExportProfileFlow } = await import('./profile-share')
     const { $notifications } = await import('./notifications')
     $notifications.set([])
-    const selectSavePath = vi.fn(async () => '/tmp/chosen-glam.tar.gz')
-    const downloadArchive = vi.fn()
-    window.hermesDesktop = {
-      profile: { downloadArchive },
-      selectSavePath
-    } as unknown as Window['hermesDesktop']
+    vi.mocked(getApiRequestConnection).mockReturnValue(active)
+    const selectSavePath = vi.fn()
+
+    const downloadArchive = vi.fn(async (..._args: unknown[]) => {
+      expect($notifications.get()).toMatchObject([{ kind: 'info', message: 'glam' }])
+
+      return { filename: 'glam.tar.gz', path: 'C:\\Users\\Example\\agent.tar.gz' }
+    })
+
+    window.hermesDesktop = { profile: { downloadArchive }, selectSavePath } as unknown as Window['hermesDesktop']
 
     try {
-      await expect(runExportProfileFlow('glam')).resolves.toBe('/tmp/out.tar.gz')
-      expect(selectSavePath).toHaveBeenCalledTimes(1)
-      expect(exportProfileArchive).toHaveBeenCalledTimes(1)
-      expect(downloadArchive).not.toHaveBeenCalled()
-      expect($notifications.get().at(-1)?.kind).toBe('success')
-      expect($notifications.get().at(-1)?.message).toBe('/tmp/out.tar.gz')
+      await expect(runExportProfileFlow('glam', { connectionId: selected })).resolves.toBe(
+        'C:\\Users\\Example\\agent.tar.gz'
+      )
+      expect(downloadArchive).toHaveBeenCalledExactlyOnceWith('glam', {
+        connectionId: reached,
+        extraFiles: { 'desktop.json': expect.any(String) },
+        title: expect.any(String)
+      })
+      expect(selectSavePath).not.toHaveBeenCalled()
+      expect($notifications.get()).toMatchObject([
+        { kind: 'success', message: 'C:\\Users\\Example\\agent.tar.gz' }
+      ])
+      downloadArchive.mockResolvedValueOnce(null as never)
+      $notifications.set([])
+      await expect(runExportProfileFlow('glam', { connectionId: selected })).resolves.toBeNull()
+      expect($notifications.get()).toEqual([])
     } finally {
+      vi.mocked(getApiRequestConnection).mockReturnValue(null)
       Reflect.deleteProperty(window, 'hermesDesktop')
       $notifications.set([])
     }
@@ -306,20 +324,5 @@ describe('importProfileBundle', () => {
     await expect(importProfileBundle('/tmp/in.tar.gz')).resolves.toBe('imported')
     expect(window.localStorage.getItem(folderKey('imported'))).toBe('/srv/deleted-imported')
     expect(window.localStorage.getItem(startupKey)).not.toBeNull()
-  })
-})
-
-describe('exportProfileBundle', () => {
-  it('stages desktop.json into the archive through extra_files', async () => {
-    skinPref.assign('glam', 'mono')
-
-    const archive = await exportProfileBundle('glam', '/tmp/glam.tar.gz')
-
-    expect(archive).toBe('/tmp/out.tar.gz')
-    const call = vi.mocked(exportProfileArchive).mock.calls[0]
-    expect(call[0]).toBe('glam')
-    const overlay = JSON.parse(call[1]?.extraFiles?.['desktop.json'] ?? '{}') as ProfileDesktopOverlay
-    expect(overlay.skin).toBe('mono')
-    expect(call[1]?.output).toBe('/tmp/glam.tar.gz')
   })
 })

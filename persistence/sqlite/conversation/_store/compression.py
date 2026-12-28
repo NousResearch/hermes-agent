@@ -585,11 +585,12 @@ def clear_compression_failure_cooldown(holder: StoreHolder, session_id: str) -> 
 
 def _read_session_number(holder: StoreHolder, column: str, session_id: str, cast: type, zero: Any) -> Any:
     """Read one numeric ``sessions`` column clamped at ``zero``; a missing session,
-    NULL, or unparsable value also reads as ``zero``."""
+    NULL, or unparsable value also reads as ``zero``, and so does an infinite one on an integer column
+    (SQLite keeps ``1e999`` as ``Inf``), which ``int()`` refuses with ``OverflowError``."""
     row = holder._read_one(f"SELECT {column} FROM sessions WHERE id = ?", (session_id,)) if session_id else None
     try:
         return zero if row is None else max(zero, cast(row[0] or zero))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return zero
 
 

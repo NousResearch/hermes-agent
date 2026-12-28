@@ -22,6 +22,8 @@
  * never itself fail on a torn install.
  */
 
+import { previousAppImage } from './previous-appimage'
+
 export interface RendererLoadErrorDetails {
   /** Display language for recovery when the renderer cannot load. */
   locale?: string
@@ -47,6 +49,8 @@ export interface RendererLoadErrorDetails {
    * place (harmless: the caller's load-failure policy re-surfaces).
    */
   reloadUrl?: string
+  /** The AppImage this version replaced, while it has never opened. */
+  previousAppImage?: string | null
 }
 
 /**
@@ -150,6 +154,21 @@ function failureDescription(details: RendererLoadErrorDetails, russian: boolean)
   }
 }
 
+function previousAppImageHelp(file: RendererLoadErrorDetails['previousAppImage'], russian: boolean): string {
+  if (file && russian) {
+    return `<p>Предыдущая версия сохранена в <code>${escapeHtml(file)}</code>. Чтобы вернуться к ней, ` +
+      'закройте Hermes и откройте этот файл. Для выхода выберите <b>Quit Hermes</b> в меню значка Hermes ' +
+      'в области уведомлений. Если значка нет, нажмите Alt+F4. Если появится сообщение, что уже установлена ' +
+      'более новая версия, выберите «Продолжить без изменения ссылок» (<b>Continue without changing links</b>).</p>'
+  }
+
+  return file
+    ? `<p>The version you had is still at <code>${escapeHtml(file)}</code>. To go back, quit Hermes and ` +
+        'open that file. To quit, choose <b>Quit Hermes</b> in its tray menu, or press Alt+F4 if it has no tray ' +
+        'icon. If it says a newer version is already installed, choose <b>Continue without changing links</b>.</p>'
+    : ''
+}
+
 /**
  * Build the self-contained error page. Deliberately dependency-free: no
  * stylesheets, no images, no fetch — a data: URL must render from a blank
@@ -232,6 +251,7 @@ export function buildRendererLoadErrorPage(details: RendererLoadErrorDetails = {
   ${url}
   ${missingAssetsList(details.missingAssets, russian)}
   ${repair}
+  ${previousAppImageHelp(details.previousAppImage, russian)}
   <p>${help}</p>
   ${reloadButtonJs(details, russian ? 'Загрузить снова' : 'Reload')}
 </main>
@@ -290,7 +310,7 @@ export async function loadRendererLoadErrorPage(
   win: LoadErrorWindowLike,
   details: RendererLoadErrorDetails = {}
 ): Promise<void> {
-  const url = `${DATA_URL_PREFIX}${encodeURIComponent(buildRendererLoadErrorPage(details))}`
+  const url = `${DATA_URL_PREFIX}${encodeURIComponent(buildRendererLoadErrorPage({ previousAppImage: previousAppImage(), ...details }))}`
 
   if (details.reloadUrl) {
     armMainProcessReload(win, details.reloadUrl)

@@ -78,6 +78,7 @@ def format_user_quotes(heading: str, collected: Sequence[str], opening_only: boo
 def _collect_ghosted_skill_names(turns: list[Message]) -> list[str]:
     """Skills about to be lost in compaction, whatever their size: marked or plain ``skill_view`` stubs, raw
     ``skill_view`` bodies, and skills a ``/skill``, bundle or auto-load turn carried inline."""
+    from agent.compaction.attempt import _request_text_as_typed
     from agent.skill_commands import skills_loaded_by_scaffold
     call_id_to_skill = skill_view_names_by_call_id(turns)
     names: list[str] = []
@@ -86,7 +87,8 @@ def _collect_ghosted_skill_names(turns: list[Message]) -> list[str]:
         text = _content_text_for_contains(content)
         names += _extract_pruned_skill_names(text)
         if msg.get("role") == "user":
-            names += skills_loaded_by_scaffold(text)
+            # A skill turn restated after an earlier compaction still carries its skills.
+            names += skills_loaded_by_scaffold(_request_text_as_typed(text))
         elif msg.get("role") == "tool" and not _skill_view_failed(content) and not is_demoted_stub(text):
             names.append(call_id_to_skill.get(str(msg.get("tool_call_id") or ""), ""))
     return [name for name in dict.fromkeys(names) if name]

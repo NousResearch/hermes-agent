@@ -38,6 +38,17 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 logger = logging.getLogger("gateway.run")
 
 
+def _stopped_before_build(turn: Any) -> bool:
+    ctx, owner = turn._ctx, turn._approval_owner
+    return (turn_abandoned(ctx) or not ctx._run_still_current()
+            or (owner is not None and owner[0].pending_stops.get(owner[1]) == owner[2]))
+
+
+def ready_to_build_agent(turn: Any) -> bool:
+    """Ahead of the build: the boot warm-up, then the profile's MCP servers. False when the turn was stopped."""
+    return turn._runner.wait_for_startup_warmup(lambda: _stopped_before_build(turn)) and wait_for_mcp_servers(turn)
+
+
 def wait_for_mcp_servers(turn: Any) -> bool:
     """The agent's own wait for its profile's MCP servers, ahead of its build: only the turn can show a
     status, or be stopped, while no agent exists. False when it was stopped."""
@@ -53,11 +64,7 @@ def wait_for_mcp_servers(turn: Any) -> bool:
             except Exception:  # health: allow BLE001 -- a status that cannot be shown never costs the turn
                 logger.debug("build status not shown", exc_info=True)
 
-    def stopped() -> bool:
-        return (turn_abandoned(ctx) or not ctx._run_still_current()
-                or (owner is not None and owner[0].pending_stops.get(owner[1]) == owner[2]))
-
-    return wait_for_boot_mcp_discovery(show, stopped)
+    return wait_for_boot_mcp_discovery(show, lambda: _stopped_before_build(turn))
 
 
 def _refresh_local_compaction(agent: Any) -> None:

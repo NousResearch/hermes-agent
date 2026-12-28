@@ -32,6 +32,7 @@ import {
   DesktopFileMissingError,
   desktopFsCacheKey,
   desktopFsRequestRouteKey,
+  desktopFsSessionOwner,
   desktopGitRoot,
   isReadFileErrorResult,
   readDesktopFileText,
@@ -64,7 +65,9 @@ import {
   type PreviewTarget
 } from '@/store/preview'
 import { previewDraft, setPreviewDraft } from '@/store/preview-edit'
+import { previewFileMachine } from '@/store/preview-ownership'
 import { $connection, $currentCwd } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
@@ -423,23 +426,30 @@ function MarkdownImage({ alt, src, ...rest }: ComponentProps<'img'>) {
   )
 }
 
-const PreviewNoteContext = createContext<string | undefined>(undefined)
+const PreviewNoteContext = createContext<{ filePath?: string; sessionId?: string }>({})
 
 const MARKDOWN_LINK_CLASS = 'text-foreground underline underline-offset-2 hover:text-primary'
 
-async function openLinkedNote(target: string, filePath?: string) {
-  const preview = await normalizeOrLocalPreviewTarget(target, noteDirectory(filePath))
+async function openLinkedNote(target: string, filePath?: string, sessionId?: string) {
+  const preview = await normalizeOrLocalPreviewTarget(target, noteDirectory(filePath), sessionId ? { sessionId } : undefined)
 
-  if (preview) {
-    openPreview(preview)
+  if (!preview) {
+    return
   }
+
+  // A pinned note can be another machine's than the chat on screen. What it links to is on the
+  // note's machine too, so it opens for the note's chat, and pinned like the note to be seen here.
+  const focused = $focusedStoredSessionId.get()
+  const away = preview.kind === 'file' && previewFileMachine(sessionId) !== previewFileMachine(focused)
+
+  openPreview(preview, away ? (sessionId ?? null) : focused, undefined, undefined, undefined, away)
 }
 
 // Same doors as chat links: web → ExternalLink (in-app browser, Cmd/Ctrl for
 // native; a blank window is denied by Electron), `#preview/…` → the preview
 // rail, `#fragment` → scroll this note (the hash must never reach the router).
 function MarkdownLink({ children, className, href, node: _node, ...rest }: ComponentProps<'a'> & { node?: unknown }) {
-  const filePath = useContext(PreviewNoteContext)
+  const { filePath, sessionId } = useContext(PreviewNoteContext)
   const raw = href?.trim() ?? ''
   const fileTarget = previewTargetFromMarkdownHref(raw)
   const linkClass = cn(MARKDOWN_LINK_CLASS, className)
@@ -467,7 +477,7 @@ function MarkdownLink({ children, className, href, node: _node, ...rest }: Compo
         event.stopPropagation()
 
         if (fileTarget) {
-          void openLinkedNote(fileTarget, filePath)
+          void openLinkedNote(fileTarget, filePath, sessionId)
 
           return
         }
@@ -509,11 +519,13 @@ const MARKDOWN_COMPONENTS = {
 const PREVIEW_REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), remarkPreviewFileLinks]
 const PREVIEW_REHYPE_PLUGINS = [...Object.values(defaultRehypePlugins), rehypePreviewHeadingIds]
 
-export function MarkdownPreview({ filePath, text }: { filePath?: string; text: string }) {
+export function MarkdownPreview({ filePath, sessionId, text }: { filePath?: string; sessionId?: string; text: string }) {
   const mathText = useMemo(() => normalizeFilePreviewMath(text), [text])
 
+  const note = useMemo(() => ({ filePath, sessionId }), [filePath, sessionId])
+
   return (
-    <PreviewNoteContext.Provider value={filePath}>
+    <PreviewNoteContext.Provider value={note}>
       <div
         className="preview-markdown mx-auto max-w-3xl px-4 py-3 text-sm text-foreground"
         data-preview-markdown=""
@@ -894,7 +906,7 @@ async function runCoordinatedFileSave(options: {
     // Sample the live draft immediately before writing so keystrokes typed
     // during a slow conflict read are included in the saved bytes.
     const writtenDraft = draftRef.current
-    await writeDesktopFileText(filePath, writtenDraft, { sessionId }, current ?? source)
+    await writeDesktopFileText(filePath, writtenDraft, { sessionId }, current ?? source, saveTarget.agentFile)
     requirePathUnchanged()
 
     return { kind: 'saved', writtenDraft }
@@ -1084,11 +1096,13 @@ function buildTextPreviewState(
   }
 }
 
-async function loadOptionalFileDiff(filePath: string): Promise<string> {
+async function loadOptionalFileDiff(filePath: string, sessionId?: string): Promise<string> {
   try {
-    const root = await desktopGitRoot(filePath)
+    // The machine the text was read from: the same path here can be another checkout.
+    const scope = { owner: desktopFsSessionOwner({ sessionId }) }
+    const root = await desktopGitRoot(filePath, scope)
 
-    return root ? await desktopFileDiff(root, filePath) : ''
+    return root ? await desktopFileDiff(root, filePath, scope) : ''
   } catch {
     return ''
   }
@@ -1140,8 +1154,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // hover flag (no state — only the keydown handler reads it).
   const readViewRef = useRef<HTMLDivElement>(null)
   const hoverRef = useRef(false)
-  const connection = useStore($connection)
-  const fsCacheKey = desktopFsCacheKey(connection)
+  const fsCacheKey = desktopFsCacheKey(useStore($connection))
   const filePath = filePathForTarget(target)
   const forcePreview = forcedPath === filePath
   const filePathRef = useRef(filePath)
@@ -1233,7 +1246,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         setState(nextState)
 
         if (!shouldBlock) {
-          const diff = await loadOptionalFileDiff(filePath)
+          const diff = await loadOptionalFileDiff(filePath, sessionId)
 
           if (active && diff.trim()) {
             setState(prev => (prev.text === result.text ? { ...prev, diff } : prev))
@@ -1247,7 +1260,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         const missing = error instanceof DesktopFileMissingError
 
         if (missing) {
-          markPreviewTabMissing(target.url)
+          markPreviewTabMissing(tabId || target.url)
         }
 
         setState({
@@ -1274,6 +1287,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     reloadKey,
     selfReload,
     sessionId,
+    tabId,
     target.dataUrl,
     target.language,
     target.url
@@ -1674,7 +1688,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         {/* Find scope for ⌘F while this preview has focus (#174650). */}
         {mode === 'rendered' ? (
           <PreviewSelectAllScroller className="min-h-0 flex-1 overflow-auto outline-none" findScope="preview">
-            <MarkdownPreview filePath={filePath} text={state.text} />
+            <MarkdownPreview filePath={filePath} sessionId={sessionId} text={state.text} />
           </PreviewSelectAllScroller>
         ) : (
           // Source owns its select-all (with the full windowed buffer); diff

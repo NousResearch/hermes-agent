@@ -233,6 +233,7 @@ function ComposerAboveStrip({
     <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')} data-slot="composer-above">
       {connection?.banner && (
         <ComposerConnectionNotice
+          historySignIn={connection.historySignIn}
           machine={connection.connectionName}
           message={connection.banner}
           onRetry={connection.retry}
@@ -1350,7 +1351,7 @@ export const ChatBar = memo(function ChatBar({
         triggerKeyConsumedRef.current = true
 
         const history = deriveUserHistory(scope.$messages.get(), chatMessageText)
-        const result = browseForward(sessionId, history)
+        const result = browseForward(sessionId, liveComposerDraft(editorRef.current, draftRef.current), history)
 
         if (result !== null) {
           loadIntoComposer(result.text, scope.attachments.$attachments.get())

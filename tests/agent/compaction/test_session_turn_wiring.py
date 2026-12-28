@@ -351,7 +351,7 @@ def test_package_import_and_session_never_load_heavy_engines():
         "c.CompactionSession; c.CompactionPolicy; c.Trigger; c.stated_window; "
         "import agent.compaction.session; "
         "assert 'agent.context_compressor' not in sys.modules, 'context_compressor loaded'; "
-        "assert 'agent.conversation_compression' not in sys.modules, 'conversation_compression loaded'; "
+        "assert 'agent.compaction.conversation_compression' not in sys.modules, 'conversation_compression loaded'; "
         "assert 'agent.compaction.turn.runtime_bridge' not in sys.modules, 'session_host loaded'"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)

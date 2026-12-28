@@ -125,7 +125,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
   const [dragActive, setDragActive] = useState(false)
   const [trigger, setTrigger] = useState<TriggerState | null>(null)
   const [triggerActive, setTriggerActive] = useState(0)
-  // True once the user arrowed to a row, so a refreshed list follows that row (followTriggerPick).
+  // True once the user arrowed or pointed to a row, so a refreshed list follows that row (followTriggerPick).
   const [triggerActiveExplicit, setTriggerActiveExplicit] = useState(false)
   const [triggerItems, setTriggerItems] = useState<readonly Unstable_TriggerItem[]>([])
   // See index.tsx: set in keydown when the open popover consumes a nav/control
@@ -916,7 +916,10 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
               items={triggerItems}
               kind={trigger.kind}
               loading={triggerLoading}
-              onHover={setTriggerActive}
+              onHover={(index, moved) => {
+                setTriggerActive(index)
+                setTriggerActiveExplicit(explicit => explicit || Boolean(moved))
+              }}
               onPick={replaceTriggerWithChip}
               placement={triggerPlacement}
             />

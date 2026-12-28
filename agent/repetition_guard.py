@@ -12,7 +12,10 @@ from __future__ import annotations
 import math
 from collections import Counter
 
-import httpx
+try:
+    from httpx import RemoteProtocolError as _StreamTransportError
+except ImportError:  # minimal/bootstrap installs without httpx: no httpx stream exists to retry
+    _StreamTransportError = ConnectionError
 
 # Below this length the check doesn't run: short truncations trivially
 # contain repeated tokens and are legitimately continued.
@@ -202,7 +205,7 @@ class RunawayStreamWatch:
 TOOL_ARGS_WHITESPACE_LIMIT = 4096
 
 
-class DegenerateToolArgumentsError(httpx.RemoteProtocolError):
+class DegenerateToolArgumentsError(_StreamTransportError):
     """The stream is unusable: a tool call's arguments turned into an endless whitespace run.
     A transport error, so each wire's stream retry reopens the request; the partial call never runs."""
 

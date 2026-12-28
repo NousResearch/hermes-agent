@@ -1,5 +1,6 @@
 """Real HTTP and WS clients share the owner revision and retry receipt."""
 import asyncio
+import contextlib
 import json
 import socket
 from types import SimpleNamespace
@@ -12,9 +13,10 @@ from gateway.session_authority import LiveSession, SessionAuthority
 from gateway.session_controls import AuthorityConnection
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
-from tests.fixtures.storage_read import session_row
-from tests.fixtures.storage_seed import seed_session
+from tests.fixtures.storage_read import session_row, transcript_rows
+from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+from tests.waiting import async_wait_until
 
 
 @pytest.mark.asyncio
@@ -154,6 +156,13 @@ async def test_delete_reports_already_absent_only_for_rows_that_are_gone(tmp_pat
 async def _dashboard(tmp_path, monkeypatch, sid, source='cron', **row):
     """The dashboard router over a composed owner holding one cold routeless row; its actor is the real
     ``_session_mutation_context`` operator, never a native transport."""
+    app, store = _dashboard_app(tmp_path, monkeypatch, sid, source, **row)
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://localhost',
+                               headers={'Authorization': 'Bearer fixture-token'})
+    return client, store
+
+
+def _dashboard_app(tmp_path, monkeypatch, sid, source, **row):
     from hermes_cli.web_routers.sessions import manage_router
     from hermes_cli import web_server as web
     monkeypatch.setattr(web, '_SESSION_TOKEN', 'fixture-token')
@@ -166,9 +175,7 @@ async def _dashboard(tmp_path, monkeypatch, sid, source='cron', **row):
     app.state.session_authority = SessionAuthority(
         SimpleNamespace(_draining=False), profile_id=str(tmp_path), instance_id='owner',
         epoch=store.runtime.begin_epoch(instance_id='owner'), persistence=store)
-    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://localhost',
-                               headers={'Authorization': 'Bearer fixture-token'})
-    return client, store
+    return app, store
 
 
 FENCE = {'request_id': 'r1', 'expected_revision': 0, 'expected_generation': 0}
@@ -197,3 +204,89 @@ async def test_the_dashboard_still_refuses_other_cold_history(tmp_path, monkeypa
         reply = await client.delete('/api/sessions/cron_a', params=FENCE)
     assert reply.status_code == 403 and reply.json()['detail'] == 'permission_denied', reply.text
     assert session_row(store, 'cron_a') is not None
+
+
+@contextlib.asynccontextmanager
+async def _loopback(app):
+    """*app* served by uvicorn on a real loopback socket, and an authenticated client for it."""
+    listener = socket.socket()
+    listener.bind(('127.0.0.1', 0))
+    server = uvicorn.Server(uvicorn.Config(app, lifespan='off', log_level='error'))
+    task = asyncio.create_task(server.serve(sockets=[listener]))
+    try:
+        await async_wait_until(lambda: server.started, timeout=10)
+        async with httpx.AsyncClient(base_url=f'http://127.0.0.1:{listener.getsockname()[1]}',
+                                     headers={'Authorization': 'Bearer fixture-token'}) as client:
+            yield client
+    finally:
+        server.should_exit = True
+        await asyncio.wait_for(task, 10)
+        listener.close()
+
+
+# A pre-routing messaging row: its platform user id, and no session_key, chat_id, origin or binding.
+TELEGRAM_ROW = {'user_id': '100200300'}
+ROUTE_COLUMNS = ('source', 'user_id', 'session_key', 'chat_id', 'origin_json', 'profile_name')
+
+
+@pytest.mark.asyncio
+async def test_the_dashboard_archives_restores_and_pins_an_old_telegram_transcript(tmp_path, monkeypatch):
+    """An old Telegram row the read gate mounts for the operator answered ``permission_denied`` to the
+    sidebar's archive until the chat was opened: the history claim check wanted native proof for a
+    metadata flag that claims nothing. The edits flag the row only; its identity and transcript stay."""
+    app, store = _dashboard_app(tmp_path, monkeypatch, 'tg-old', 'telegram', **TELEGRAM_ROW)
+    seed_messages(store, 'tg-old', {'role': 'user', 'content': 'q'}, {'role': 'assistant', 'content': 'a'})
+    before = session_row(store, 'tg-old')
+    messages = transcript_rows(store, 'tg-old')
+    async with _loopback(app) as client:
+        replies = []
+        for request_id, edit in (('archive', {'archived': True}), ('restore', {'archived': False}),
+                                 ('pin', {'pinned': True})):
+            reply = await client.patch('/api/sessions/tg-old', json={
+                **FENCE, 'request_id': request_id, 'expected_revision': session_row(store, 'tg-old')['runtime_revision'],
+                **edit})
+            replies.append((request_id, reply.status_code, reply.text))
+            assert reply.status_code == 200, replies
+            if request_id == 'archive':
+                assert session_row(store, 'tg-old')['archived'] == 1
+    after = session_row(store, 'tg-old')
+    assert (after['archived'], after['pinned']) == (0, 1)
+    assert {k: after[k] for k in ROUTE_COLUMNS} == {k: before[k] for k in ROUTE_COLUMNS}
+    assert transcript_rows(store, 'tg-old') == messages and len(messages) == 2
+    assert store.bindings.history_binding('tg-old') is None  # nothing was claimed
+
+
+def _login(monkeypatch, tmp_path, capabilities):
+    """A signed-in caller without the operator capability."""
+    import hermes_cli.web_server_sessions as web_sessions
+    from gateway.session_contract import SessionActor
+    real = web_sessions._session_mutation_context
+
+    def context(request, profile):
+        authority, _ = real(request, profile)
+        return authority, SessionActor('basic:alice', str(tmp_path), frozenset(capabilities), 'http')
+    monkeypatch.setattr(web_sessions, '_session_mutation_context', context)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['not-operator', 'foreign-profile-row', 'foreign-import-binding', 'delete'])
+async def test_the_dashboard_still_refuses_other_telegram_history_edits(tmp_path, monkeypatch, case):
+    """Only the operator's own-profile archive and pin of a messaging row nobody else bound pass: a caller
+    without the operator capability, another profile's row, a row another principal's import bound, and a
+    delete (which takes the lineage) keep the claim check's refusal, and the row is left as it was."""
+    row = {**TELEGRAM_ROW, **({'profile_name': 'other-profile'} if case == 'foreign-profile-row' else {})}
+    app, store = _dashboard_app(tmp_path, monkeypatch, 'tg-old', 'telegram', **row)
+    if case == 'not-operator':
+        _login(monkeypatch, tmp_path, {'session:read', 'session:control', 'session:create'})
+    if case == 'foreign-import-binding':
+        from persistence.sqlite.authority._binding_history import BINDING_PREFIX
+        raw_holder(store)._write_sql('INSERT INTO state_meta(key,value) VALUES(?,?)',
+                                     (BINDING_PREFIX + 'tg-old', json.dumps([str(tmp_path), 'uid:999999'])))
+    before = session_row(store, 'tg-old')
+    async with _loopback(app) as client:
+        if case == 'delete':
+            reply = await client.delete('/api/sessions/tg-old', params=FENCE)
+        else:
+            reply = await client.patch('/api/sessions/tg-old', json={**FENCE, 'archived': True})
+    assert reply.status_code == 403 and reply.json()['detail'] == 'permission_denied', reply.text
+    assert session_row(store, 'tg-old') == before

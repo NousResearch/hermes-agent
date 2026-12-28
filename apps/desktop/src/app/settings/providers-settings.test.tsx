@@ -133,6 +133,23 @@ async function renderProvidersSettings() {
 }
 
 describe('ProvidersSettings', () => {
+  it('shows a failed status check as unknown with a retry, never as signed out', async () => {
+    const codex = provider('openai-codex', false, { name: 'OpenAI Codex' })
+    listOAuthProviders.mockResolvedValueOnce({
+      providers: [{ ...codex, status: { check_failed: true, error: 'auth.json: Permission denied', logged_in: false } }]
+    })
+    await renderProvidersSettings()
+
+    expect(await screen.findByText("Couldn't check this sign-in")).toBeTruthy()
+    expect(screen.getByText('auth.json: Permission denied')).toBeTruthy()
+
+    listOAuthProviders.mockResolvedValueOnce({ providers: [{ ...codex, status: { logged_in: true } }] })
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+    expect(await screen.findByText('Connected', { selector: 'span' })).toBeTruthy()
+    expect(screen.queryByText("Couldn't check this sign-in")).toBeNull()
+  })
+
   it('reads and saves API keys for the shared Settings target and reloads when it changes', async () => {
     $activeGatewayProfile.set('profile-a')
     $settingsScopeOverride.set('profile-b')

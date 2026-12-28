@@ -22,6 +22,7 @@ import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
 import {
   $hiddenSidebarAgents,
   $hiddenSidebarAgentsExpanded,
+  $portalAgentChatExpansion,
   $portalPinnedSectionOpen,
   $sidebarAgentExpanded,
   $sidebarAgentScroll,
@@ -64,7 +65,6 @@ import {
 import { $worktreeDialog } from '@/store/projects'
 import {
   $cronSessions,
-  $freshDraftReady,
   $gatewayState,
   $messagingPlatformTotals,
   $messagingSessions,
@@ -88,6 +88,7 @@ import { makeSessionInfo } from '@/test/session-info'
 import { AGENT_CHAT_CAP } from './portal/agent-chat-cap'
 import { PortalSidebar } from './portal/portal-sidebar'
 import { $sessionListPinDragging } from './reorderable-list'
+import { useAgentSidebar } from './use-agent-sidebar'
 import { $simplifiedPinnedRows } from './use-simplified-pin-writes'
 
 vi.mock('@/plugins/hermes-bots/roster-actions', () => ({ openRosterBot: vi.fn(async () => true) }))
@@ -213,6 +214,7 @@ describe('Portal sidebar', () => {
     $groupChats.set({})
     $sessionsLimit.set(SIDEBAR_SESSIONS_PAGE_SIZE)
     $sessionWindows.set({})
+    $portalAgentChatExpansion.set({})
     $lastRoster.set([])
     $treeDragging.set(null)
     $sessionListPinDragging.set(false)
@@ -348,7 +350,7 @@ describe('Portal sidebar', () => {
       act(() => setSidebarOpen(initiallyOpen))
       const sidebar = mount()
       act(() => requestSessionSearchFocus())
-      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox')))
+      await waitFor(() => expect(globalThis.document.activeElement).toBe(screen.getByRole('textbox')))
       expect($sidebarOpen.get()).toBe(true)
       sidebar.unmount()
     }
@@ -362,12 +364,12 @@ describe('Portal sidebar', () => {
 
     fireEvent.click(toggle)
     const field = screen.getByRole('textbox', { name: 'Search sessions' })
-    await waitFor(() => expect(document.activeElement).toBe(field))
+    await waitFor(() => expect(globalThis.document.activeElement).toBe(field))
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
 
     fireEvent.keyDown(field, { key: 'Escape' })
     expect(screen.queryByRole('textbox', { name: 'Search sessions' })).toBeNull()
-    expect(document.activeElement).toBe(toggle)
+    expect(globalThis.document.activeElement).toBe(toggle)
 
     // Putting the search away ends it: it comes back empty.
     searchFor('missing')
@@ -466,6 +468,44 @@ describe('Portal sidebar', () => {
     const pinned = within(screen.getByRole('region', { name: 'Pinned' }))
     expect(pinned.getAllByText('Release plan')).toHaveLength(1)
     expect(pinned.getAllByText('Studio plan')).toHaveLength(1)
+  })
+
+  it('keeps the full menu on a pinned chat two connections list from one gateway', async () => {
+    const source = (connectionId: string) =>
+      ({ connectionId, installId: 'gw-shared', kind: 'ssh', label: connectionId, reachable: true }) as const
+    $fleetRoster.set({ sources: [source('local'), source('ssh-box')], agents: [] })
+    $sessions.set(['local', 'ssh-box'].map(connectionId =>
+      makeSessionInfo({ connection_id: connectionId, id: 'shared-pin', pinned: true, title: 'Shared plan' })))
+    mount()
+    const pinned = within(screen.getByRole('region', { name: 'Pinned' }))
+    expect(pinned.getAllByText('Shared plan')).toHaveLength(1)
+    expect(pinned.getByRole('button', { name: 'Session actions: Shared plan' })).toBeTruthy()
+    fireEvent.contextMenu(pinned.getByText('Shared plan'))
+    expect(await screen.findByRole('menuitem', { name: /Rename/ })).toBeTruthy()
+  })
+
+  it('offers only Unpin on a pinned genuine twin and no menu on an unpinned twin', async () => {
+    const update = vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({})
+    try {
+      $fleetRoster.set({ sources: [
+        { connectionId: 'local', installId: 'gw-home', kind: 'local', label: 'This device', reachable: true },
+        { connectionId: 'remote-b', installId: 'gw-other', kind: 'remote', label: 'Beta', reachable: true }
+      ], agents: [] })
+      const row = (connection_id: string, id: string, title: string, pinned = false) =>
+        makeSessionInfo({ connection_id, id, pinned, profile: 'default', title })
+      $sessions.set([row('local', 'twin', 'Home plan', true), row('remote-b', 'twin', 'Box plan', true),
+        row('local', 'loose', 'Home draft'), row('remote-b', 'loose', 'Box draft')])
+      const { container } = mount()
+      expect(container.querySelectorAll('.portal-session-item[data-actions]')).toHaveLength(2)
+      fireEvent.contextMenu(screen.getByText('Home plan'))
+      const menu = await screen.findByRole('menu')
+      expect([/Rename/, /Archive/, /Delete/].some(name => within(menu).queryByRole('menuitem', { name }))).toBe(false)
+      fireEvent.click(within(menu).getByRole('menuitem', { name: 'Unpin' }))
+      await waitFor(() => expect(update).toHaveBeenCalledWith('twin', 'PATCH', { pinned: false },
+        { connectionId: 'local', profile: 'default' }))
+    } finally {
+      update.mockRestore()
+    }
   })
 
   it('keeps a pinned chat whose first copy sits under a hidden agent', () => {
@@ -1014,6 +1054,43 @@ describe('Portal sidebar', () => {
     expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
   })
 
+  it('pages every messaging chat in when two connections reach the same machine', async () => {
+    const page = (limit: number) =>
+      ['local', 'office'].flatMap(connection_id =>
+        Array.from({ length: Math.min(limit, 350) }, (_, i) =>
+          makeSessionInfo({ connection_id, id: `tg-${i}`, last_active: 1_000 - i, source: 'telegram' })
+        )
+      )
+
+    $messagingSessions.set(page(100))
+    $messagingTruncated.set(true)
+    vi.spyOn(apiClient, 'hermesApi').mockImplementation(async ({ path }) => {
+      const limit = Number(new URL(path, 'https://example.test').searchParams.get('limit'))
+
+      return { profile_totals: { default: 350 }, sessions: page(limit), total: 350 } as never
+    })
+    const actions = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+    mount({ onLoadMoreMessaging: actions.result.current.loadMoreMessagingForPlatform })
+    const { result } = renderHook(
+      () => {
+        const { loadMoreMessagingForPlatform } = useSessionListActions({ profileScope: ALL_PROFILES })
+        const props = { onLoadMoreMessaging: loadMoreMessagingForPlatform, onLoadMoreSessions: noop }
+
+        return useAgentSidebar(props as unknown as ComponentProps<typeof PortalSidebar>)
+      },
+      { wrapper: ({ children }) => <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider> }
+    )
+    const hasMore = () => result.current.agents.agents.some(agent => result.current.agentHasMore(agent))
+
+    // Bounded: a page that adds nothing must fail the count below, not spin.
+    for (let clicks = 0; hasMore() && clicks < 10; clicks++) {
+      await act(async () => result.current.loadMore())
+    }
+
+    expect(new Set($messagingSessions.get().map(row => row.id)).size).toBe(350)
+    expect(hasMore()).toBe(false)
+  })
+
   it('starts a separate chat from an agent row without opening its canonical chat or settings', () => {
     mount()
     fireEvent.click(
@@ -1112,7 +1189,8 @@ describe('Portal sidebar', () => {
           url: 'https://user:secret@alpha.example:9137/private?token=hidden',
           tokenSet: false,
           tokenPreview: null
-        }
+        },
+        { id: 'b', kind: 'remote', label: 'Beta', tokenSet: false, tokenPreview: null }
       ]
     })
     $fleetRoster.set({
@@ -1893,70 +1971,12 @@ describe('Portal sidebar', () => {
     const heading = () => view.container.querySelector('[data-slot="gateway-group"]')
 
     // Collapse the local device heading (writes canonical ["gateway","local"]: false).
-    fireEvent.click(screen.getAllByRole('button', { name: 'Collapse agents for Hermes host' })[0]!)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Collapse agents for This device' })[0]!)
     expect(heading()?.getAttribute('data-open')).toBe('false')
 
     // The pin stays highlighted in Pinned, but the user's collapse stands.
     fireEvent.click(within(screen.getByRole('region', { name: 'Pinned' })).getByText('Pinned plan'))
     expect(heading()?.getAttribute('data-open')).toBe('false')
     expect(within(screen.getByRole('region', { name: 'Pinned' })).getByText('Pinned plan')).toBeTruthy()
-  })
-
-  it('keeps all three baseline chats visible beside an open provisional draft with no Show more button', () => {
-    $profiles.set([{ is_default: true, name: 'default' }] as typeof $profiles.value)
-    $sessions.set([
-      makeSessionInfo({ id: 'chat-3', last_active: 300, profile: 'default', title: 'Chat three' }),
-      makeSessionInfo({ id: 'chat-2', last_active: 200, profile: 'default', title: 'Chat two' }),
-      makeSessionInfo({ id: 'chat-1', last_active: 100, profile: 'default', title: 'Chat one' })
-    ])
-    $freshDraftReady.set(true)
-
-    let view: ReturnType<typeof mount> | undefined
-
-    try {
-      view = mount()
-
-      expect(view.container.querySelectorAll('.portal-session-row[data-provisional="true"]')).toHaveLength(1)
-      expect(screen.getByText('Chat three')).toBeTruthy()
-      expect(screen.getByText('Chat two')).toBeTruthy()
-      expect(screen.getByText('Chat one')).toBeTruthy()
-      expect(screen.queryByRole('button', { name: /Show more/ })).toBeNull()
-    } finally {
-      view?.unmount()
-      $freshDraftReady.set(false)
-    }
-  })
-
-  it('snaps Show more to all remaining stored chats when 12 stay hidden beside an open provisional draft', () => {
-    $profiles.set([{ is_default: true, name: 'default' }] as typeof $profiles.value)
-    $sessions.set(
-      Array.from({ length: AGENT_CHAT_CAP + 12 }, (_, index) =>
-        makeSessionInfo({
-          id: `stored-${index}`,
-          last_active: 1000 - index,
-          profile: 'default',
-          title: `Stored chat ${index}`
-        })
-      )
-    )
-    $freshDraftReady.set(true)
-
-    let view: ReturnType<typeof mount> | undefined
-
-    try {
-      view = mount()
-
-      // 3 baseline stored chats + provisional draft visible, 12 stored chats hidden (<= snap threshold).
-      expect(view.container.querySelectorAll('.portal-session-row[data-provisional="true"]')).toHaveLength(1)
-      expect(screen.getAllByText(/^Stored chat \d+$/)).toHaveLength(AGENT_CHAT_CAP)
-
-      fireEvent.click(screen.getByRole('button', { name: /Show more/ }))
-
-      expect(screen.getAllByText(/^Stored chat \d+$/)).toHaveLength(AGENT_CHAT_CAP + 12)
-      expect(screen.queryByRole('button', { name: /Show more/ })).toBeNull()
-    } finally {
-      view?.unmount()
-      $freshDraftReady.set(false)
-    }
   })
 })

@@ -37,6 +37,7 @@ import {
   tombstoneLifecycleChanged,
   tombstoneRowIds
 } from '@/store/session-removal'
+import { $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
 import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
@@ -382,8 +383,18 @@ function fetchScopeFor(
 /** The listing's message floor: a row needs a message, unless it is a voice-only chat (`_voice_chat`). */
 const belowMessageFloor = (row: SessionInfo) => (row.message_count ?? 0) < 1 && row._voice_chat !== true
 
+/** Its turn is running or just ended, so a row with no message is a first send read before the gateway
+ *  stored it, not an empty draft. A list refresh keeps the same rows (`sessionsToKeep`). */
+const hasLiveTurn = (id: string) => $workingSessionIds.get().includes(id) || getRecentlySettledSessionIds().includes(id)
+
 function shouldRemoveFromSidebar(row: SessionInfo, hidden: boolean): boolean {
-  return Boolean(row.archived || hidden || row.is_internal_child || belowMessageFloor(row) || rowIsTombstoned(row))
+  return Boolean(
+    row.archived ||
+    hidden ||
+    row.is_internal_child ||
+    rowIsTombstoned(row) ||
+    (belowMessageFloor(row) && !hasLiveTurn(row.id))
+  )
 }
 
 function reconcileArchivedForDelta(
@@ -536,6 +547,10 @@ function routePatchedSessionRow(
     const { needsProjectTreeRefresh } = removeSessionEverywhere(owner, row.id, !row.archived, allow)
 
     return { fallbackToFullRefresh: false, needsProjectTreeRefresh, stalePortalProjects: [], touchedArchived }
+  }
+
+  if (belowMessageFloor(row)) {
+    return emptyDeltaPatchResult({ touchedArchived })
   }
 
   const source = normalizeSessionSource(row.source ?? '')

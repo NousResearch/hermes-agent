@@ -283,6 +283,7 @@ def _announce_launch_link(state, host: str, actual_port: int, open_browser: bool
 
     from agent.memory_provider import spawn_context_thread
     from gateway.webapp_listener import _one_use_links_work
+    from hermes_cli.gateway_runtime_discovery import login_session_uid
     from hermes_cli.url_utils import format_url_host
     from hermes_cli.web_routers.webapp import LAUNCH_TICKET_TTL_SECONDS, launch_url
     from hermes_cli.webapp_launcher import _open, _open_privately
@@ -291,6 +292,7 @@ def _announce_launch_link(state, host: str, actual_port: int, open_browser: bool
     origin = f"http://{format_url_host(host if host not in ('0.0.0.0', '::') else '127.0.0.1')}:{actual_port}"
     query = f"?profile={quote(initial_profile)}" if initial_profile else ""
     checked = _one_use_links_work()
+    login_uid = login_session_uid(os.getpid())
     out = _terminal_stdout()
     # Optional output: a closed or failing stream never aborts the start.
     with contextlib.suppress(OSError, ValueError):
@@ -301,9 +303,9 @@ def _announce_launch_link(state, host: str, actual_port: int, open_browser: bool
         else:
             print(f"  Open Hermes with this one-use link (valid for {LAUNCH_TICKET_TTL_SECONDS} seconds; "
                   "run `hermes dashboard` again for a new one):", file=out, flush=True)
-            print(f"  {launch_url(state, origin, query, checked=checked)}", file=out, flush=True)
+            print(f"  {launch_url(state, origin, query, checked=checked, login_uid=login_uid)}", file=out, flush=True)
     if open_browser:
-        url = launch_url(state, origin, query, checked=checked)
+        url = launch_url(state, origin, query, checked=checked, login_uid=login_uid)
         spawn_context_thread(lambda: _open(url) if checked else _open_privately(get_hermes_home(), url),
                              name="dashboard-launch-open").start()
 
@@ -656,6 +658,8 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
         dash_cfg = load_config().get("dashboard") or {}
     except Exception:  # health: allow BLE001 -- same fail-open read as web_server._build_uvicorn_server: a broken config.yaml must not stop the listener
         dash_cfg = {}
+    from tui_gateway import event_replay
+    event_replay.configure(coalesce_deltas=dash_cfg.get("replay_coalesce_deltas") is not False)
 
     # permessage-deflate runs zlib on the event loop for every outbound frame, and the gateway sends
     # one frame per streamed token of every running session: under load it was the largest single
@@ -690,4 +694,5 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
         timeout_graceful_shutdown=timeout_graceful_shutdown,
         lifespan=lifespan,
     )
-    return config, uvicorn.Server(config)
+    from hermes_cli.web_server_idle_loop import quiet_when_idle
+    return config, quiet_when_idle(uvicorn.Server(config))

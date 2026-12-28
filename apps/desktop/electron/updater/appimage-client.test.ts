@@ -122,6 +122,38 @@ describe('AppImage client wiring', () => {
     expect(() => createAppImageStrategy(deps('http://updates.example'), IMAGE, 'arm64')).toThrow('HTTPS')
   })
 
+  it('updates Light from its own feed, with no bundled agent to check or unpack', async () => {
+    packagedResources('https://baked.example/releases/linux/light/canary/')
+    const appDir = fs.mkdtempSync(path.join(os.tmpdir(), 'appimage-light-'))
+    const image = path.join(appDir, 'HermesLight-0.99.0-linux-arm64.AppImage')
+    const info = { version: '0.99.1', files: [], releaseDate: '', path: '', sha512: '' }
+
+    const updater = {
+      on: vi.fn(),
+      removeListener: vi.fn(),
+      setFeedURL: vi.fn(),
+      checkForUpdates: vi.fn(async () => ({ isUpdateAvailable: true, updateInfo: info, versionInfo: info })),
+      downloadUpdate: vi.fn(async () => [path.join(appDir, 'download.AppImage')]),
+      quitAndInstall: vi.fn()
+    }
+
+    // No hermesHome: full Desktop refuses to install without one, and Light has no saved state to check.
+    const light = { ...deps('https://updates.example/', 'canary'), light: true }
+
+    try {
+      const strategy = createAppImageStrategy(light, image, 'arm64', updater as never)
+      expect(updater.setFeedURL).toHaveBeenCalledWith(
+        expect.objectContaining({ url: 'https://updates.example/releases/linux/light/canary/', channel: 'canary' })
+      )
+      await expect(strategy.apply()).resolves.toMatchObject({ ok: true, handedOff: true })
+      expect(updater.quitAndInstall).toHaveBeenCalledOnce()
+      // Unpacking an image that has no payload would log a failure on every update.
+      expect(light.log).not.toHaveBeenCalled()
+    } finally {
+      fs.rmSync(appDir, { recursive: true, force: true })
+    }
+  })
+
   it('fails closed in apply() when hermesHome is missing or download yields != 1 file', async () => {
     packagedResources('https://updates.example/releases/linux/stable/')
     const appDir = fs.mkdtempSync(path.join(os.tmpdir(), 'appimage-writable-'))

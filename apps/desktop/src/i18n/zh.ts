@@ -31,10 +31,12 @@ import { zhPreviewWeb } from './zh_preview_web'
 import { zhProjects } from './zh_projects'
 import { zhPromptCache } from './zh_prompt_cache'
 import { zhReportExport } from './zh_report_export'
+import { zhReviewContext } from './zh_review_context'
 import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
 import { zhUpdateWait } from './zh_update_wait'
+import { zhVersionHistory } from './zh_version_history'
 
 export const zhOverrides = {
   githubPrLink: {
@@ -208,8 +210,14 @@ export const zhOverrides = {
       desktopBootFailed: '桌面启动失败',
       gatewayConnectionLost: '与网关的连接已断开',
       gatewayConnectionLostDetail: 'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
+      machineUpdating: machine => `${machine} 上的 Hermes 正在更新`,
+      machineUpdatingDetail: '更新完成后即可再次打开其中的对话。Hermes 会自动重新连接。',
       gatewaySignInRequired: '需要登录网关',
+      machineSignedOut: machine => `已从 ${machine} 退出登录`,
       ipcBridgeUnavailable: '桌面 IPC 桥不可用。'
+    },
+    causes: {
+      savedState: '此版本的 Hermes 无法读取你保存的部分工作，因此没有启动。'
     },
     failure: {
       title: 'Hermes 无法启动',
@@ -225,6 +233,8 @@ export const zhOverrides = {
       repairHint: '修复会重新运行安装器，在新机器上可能需要几分钟。',
       bundledReinstallHint: '捆绑安装无法从应用内部自修复——重新安装 Hermes Desktop 以恢复其后端。',
       reinstallApp: '重新安装 Hermes Desktop',
+      savedStateGuide: '打开恢复指南',
+      savedStateHint: '如果你最近换回了旧版 Hermes，请重新安装较新的版本。否则，请按照指南恢复更新前的对话。',
       remoteSignInHint: signInLabel =>
         `先退出已保存的远程浏览器会话，然后打开${signInLabel}。也可以使用本地网关切换到随应用提供的后端。`,
       signOutAndSignIn: '退出并重新登录',
@@ -1794,6 +1804,9 @@ export const zhOverrides = {
       authenticatedTitle: '已认证',
       authenticatedMessage: (server, count) => `${server}：${count} 个工具`,
       authenticate: '认证',
+      signInKept: server => `仍在使用之前登录 ${server} 的账户。`,
+      keepSignIn: '保留',
+      signedOut: server => `已退出 ${server}。`,
       noOutput: '暂无输出。',
       deepLinkTitle: '添加 MCP 服务器？',
       deepLinkDescription:
@@ -2060,6 +2073,7 @@ export const zhOverrides = {
     },
     providers: {
       connectAccount: '连接账号',
+      signInCheckFailed: '无法检查此登录状态',
       haveApiKey: '改用 API 密钥？',
       intro: '使用订阅登录，无需复制 API 密钥。Hermes 会在应用中为你完成浏览器登录。',
       connected: '已连接',
@@ -3587,6 +3601,7 @@ export const zhOverrides = {
   },
 
   composer: {
+    imageAttachmentLimit: limit => `一条消息最多可包含 ${limit} 张图片。请移除多余的图片后重新发送。`,
     ...portalComposerCopy.zh,
     message: '消息',
     switchingProfile: profile => `正在切换到 ${profile}…`,
@@ -3594,6 +3609,7 @@ export const zhOverrides = {
     switchProfileFailed: profile => `无法切换到 ${profile}`,
     willSendTo: profile => `将发送给 ${profile}`,
     placeholderStarting: '正在启动 Hermes…',
+    placeholderPreparingPlugins: '正在准备更新后的插件（需要几分钟）…',
     placeholderReconnecting: '正在重新连接 Hermes…',
     placeholderFollowUp: '发送后续消息',
     useSuggestion: '使用建议',
@@ -3823,6 +3839,8 @@ export const zhOverrides = {
     queueResumeTip: '已被停止操作暂停 — 继续发送排队的回合',
     queueStuckTitle: '排队消息未发送',
     queueStuckBody: '排队的对话多次发送失败。它仍在队列中，请重试发送。',
+    queueUnsavedTitle: '排队消息未保存',
+    queueUnsavedBody: 'Hermes 无法在此设备上保存排队的消息。消息仍会发送，但在发送前请保持 Hermes 打开，否则消息会丢失。',
     queueDroppedTitle: '已丢弃排队内容',
     queueDroppedBody: '该后台队列条目因会话多次尝试后仍无法恢复而被丢弃。队列中的其他内容不受影响。',
     terminalSelectionMissingTitle: '无法使用终端选区',
@@ -4021,6 +4039,7 @@ export const zhOverrides = {
       pinnedTo: title => `已固定到 ${title}`,
       pinnedToOtherChat: '已固定到另一个对话',
       readOnlyScope: '只读视图 — 暂存、还原和提交操作仅适用于“未提交”',
+      ...zhReviewContext,
       commit: '提交',
       commitAndPush: '提交并推送',
       commitPlaceholder: shortcut => `信息（${shortcut} 提交）`,
@@ -4686,6 +4705,7 @@ export const zhOverrides = {
     largeBody: (label, size) => `${label} 大小为 ${size}。加载大文件可能需要片刻。`,
     previewAnyway: '仍然预览',
     truncated: '预览已按大小上限截断。',
+    notUtf8: '此文件不是 UTF-8 编码，部分字符无法显示，因此在此处为只读。',
     noInlineTitle: '没有内联预览',
     noInlineBody: mimeType => `${mimeType || '此文件类型'} 仍可作为上下文附件。`,
     edit: '编辑',
@@ -4718,7 +4738,8 @@ export const zhOverrides = {
       sentMessage: count => `已将 ${count} 条日志添加到输入框`
     },
     web: zhPreviewWeb,
-    reportExport: zhReportExport
+    reportExport: zhReportExport,
+    versionHistory: zhVersionHistory
   },
 
   interfaceMode: {

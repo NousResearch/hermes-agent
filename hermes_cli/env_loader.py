@@ -26,6 +26,7 @@ from hermes_cli.dotenv_parser import (
     parse_dotenv_file as _parse_dotenv_file,
     resolve_dotenv_assignments as _resolve_dotenv_assignments,
 )
+from home_retirement import on_retire
 from hermes_constants import hermes_home_key, is_launch_only_env_key
 from hermes_cli.left_core_migration import profile_env_names
 from pm.environments import remember_inherited_path
@@ -455,6 +456,9 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
         _APPLIED_HOMES.discard(home_key)
         _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
         _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
+
+
+on_retire(reset_secret_source_cache)
 
 
 def format_secret_source_suffix(env_var: str) -> str:

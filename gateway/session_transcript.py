@@ -534,6 +534,19 @@ class SessionTranscriptMixin(SessionStoreHost):
             raise TranscriptReadError(session_id)
         return store.messages.tool_attempt_counts(tip, message_uid)
 
+    def set_reply_footer(self, session_id: str, row_id: int, footer: str) -> bool:
+        """Keep the runtime footer on the reply's stored row (display metadata, never replayed to the
+        model). False when that row is not a live row of the session or the store refused."""
+        store = self._persistence_for_session_id(session_id)
+        if not store:
+            return False
+        try:
+            return store.messages.merge_message_display_metadata(
+                session_id, row_id, display_kind=None, display_metadata={"runtime_footer": footer})
+        except Exception:
+            logger.debug("Could not store the runtime footer of row %s", row_id, exc_info=True)
+            return False
+
     def transcript_tail_role(self, session_id: str) -> Optional[str]:
         """Role of the newest live conversation row on the route ``load_transcript`` reads (``None``
         when empty, no DB, or the read fails — the boundary write would fail the same way)."""
@@ -750,6 +763,9 @@ class SessionTranscriptMixin(SessionStoreHost):
                 logger.debug("rewind_session: rewind failed: %s", e)
                 return None
             self._clear_dirty_transcript(session_id)
+            # The removed turn may hold the result an "unchanged" stub points at.
+            from agent.tool_guardrails import _reset_read_dedup_caches
+            _reset_read_dedup_caches(session_id, session_id=session_id)
             from agent.checkpoints.undo_hint import undo_span_start
             return {"rewound_count": outcome.rewound_count, "turns_undone": outcome.turns_undone,
                     "target_text": outcome.live_text,

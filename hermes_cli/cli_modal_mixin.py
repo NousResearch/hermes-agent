@@ -22,6 +22,16 @@ from hermes_cli.cli_approval_panel import approval_panel_layout
 from typing import Any, Optional
 
 _TIMED_OUT = object()  # sentinel returned by _poll_modal_queue when the deadline passes
+_SETTLED = object()  # ... and when its ``settled`` says the prompt was closed without this terminal
+# Approving keys are ignored this long after an approval panel is first drawn (see _approval_key_too_early).
+_APPROVAL_KEY_GRACE_S = 0.5
+
+
+def approval_drawn(state: dict) -> None:
+    """Start the grace window at the panel's first draw: a resize can hold the redraw longer than the
+    whole window, so counting from the request would let a stray key approve an unseen command."""
+    if state.get("shown_at", 0.0) is None:
+        state["shown_at"] = _time.monotonic()
 
 
 def _raise_if_unanswered(result) -> None:
@@ -448,9 +458,10 @@ class CLIModalMixin:
             _ask()
         return result[0]
 
-    def _poll_modal_queue(self, response_queue, deadline_attr, *, refresh=1.0, paint=None):
+    def _poll_modal_queue(self, response_queue, deadline_attr, *, refresh=1.0, paint=None, settled=None):
         """Block until a value lands on ``response_queue`` or ``self.<deadline_attr>`` passes
-        (``None`` deadline = unlimited). Returns the value or ``_TIMED_OUT``.
+        (``None`` deadline = unlimited). Returns the value or ``_TIMED_OUT``, or ``_SETTLED`` once
+        ``settled()`` is true (asked every idle tick).
 
         Repaints every ``refresh`` seconds (``0`` = on every idle tick) so countdown hints stay
         live; ``paint`` defaults to ``_paint_now`` — modal prompts must bypass the ``_invalidate``
@@ -462,6 +473,8 @@ class CLIModalMixin:
             try:
                 return response_queue.get(timeout=1)
             except queue.Empty:
+                if settled is not None and settled():
+                    return _SETTLED
                 deadline = getattr(self, deadline_attr)
                 if deadline is not None and deadline - _time.monotonic() <= 0:
                     return _TIMED_OUT
@@ -1229,7 +1242,7 @@ class CLIModalMixin:
                            allow_session: bool = True,
                            smart_denied: bool = False, why: str | None = None,
                            kind: str = "command",
-                           jobs: list | None = None) -> str:
+                           jobs: list | None = None, optional: bool = False, settled=None) -> str:
         """Dangerous-command approval through the prompt_toolkit UI (agent thread).
 
         ``why`` (which policy asked, what saved choices already cover) is shown under the
@@ -1239,7 +1252,8 @@ class CLIModalMixin:
         commands; ``kind`` picks the card copy (``hermes_cli/cli_approval_kinds.py``). ``jobs`` (a
         batched schedule card) adds per-job toggles; the answer then carries the kept jobs as
         ``include``. ``_approval_lock`` serializes concurrent requests (parallel delegation subtasks)
-        so the shared ``_approval_state`` / ``_approval_deadline`` aren't clobbered.
+        so the shared ``_approval_state`` / ``_approval_deadline`` aren't clobbered. ``optional``: a job
+        suggestion, which a typed message dismisses. ``settled`` (a gateway session) says the card was withdrawn or answered elsewhere: the panel closes, answering nothing.
         """
         from cli import CLI_CONFIG, _DIM, _RST, _cprint
         from hermes_cli.cli_tui_mixin import _approval_panel_rows
@@ -1255,6 +1269,7 @@ class CLIModalMixin:
                 "command": command,
                 "description": f"{description}\n{why}" if why else description,
                 "kind": kind,
+                "optional": optional,
                 "choices": card.choices(self._approval_choices(
                     command,
                     allow_permanent=allow_permanent,
@@ -1262,6 +1277,7 @@ class CLIModalMixin:
                     smart_denied=smart_denied)),
                 "selected": 0,
                 "body_printed": False,
+                "shown_at": None,  # set by the first draw (approval_drawn)
                 "response_queue": response_queue,
                 **({"jobs": batch, "kept": kept} if batch else {})}
             # The job goes to scrollback only when the panel's row budget cuts it (a short pane cuts even one
@@ -1280,12 +1296,14 @@ class CLIModalMixin:
                 _rt_ctrl.notify(t("cli.voice.realtime.approval_spoken"))
             self._paint_now()
 
-            result = self._poll_modal_queue(response_queue, "_approval_deadline")
-            if batch and result is not _TIMED_OUT:
+            result = self._poll_modal_queue(response_queue, "_approval_deadline", settled=settled)
+            if batch and result not in (_TIMED_OUT, _SETTLED):
                 result = batch_answer(result, kept)
             self._approval_state = None
             self._approval_deadline = 0
             self._paint_now()
+            if result is _SETTLED:
+                return "cancelled"
             if result is _TIMED_OUT:
                 _cprint(f"\n{_DIM}  {card.timeout_label(bool(batch))}{_RST}")
                 self._persist_prompt_summary(
@@ -1309,6 +1327,32 @@ class CLIModalMixin:
             choices.append("view")
         return choices
 
+    @staticmethod
+    def _approval_key_too_early(state: dict, choice: str) -> bool:
+        """True when a key would APPROVE a prompt that appeared under the user's fingers.
+
+        An Enter or digit typed for the composer (sending a steer, finishing a line) can land in the
+        approval panel the instant it paints, and the default selection is "once". For the first
+        ``_APPROVAL_KEY_GRACE_S`` only deny and view act; approving keys are swallowed and the user
+        presses again once they have seen the command.
+        """
+        if choice in ("deny", "view"):
+            return False
+        shown_at = state.get("shown_at", 0.0)
+        return shown_at is None or _time.monotonic() - shown_at < _APPROVAL_KEY_GRACE_S
+
+    def _approval_pick(self, idx: int) -> bool:
+        """Move the approval highlight to a digit's choice; False when out of range or too early.
+
+        A swallowed early digit must not move the highlight either: a later deliberate Enter would
+        otherwise commit the stray choice.
+        """
+        state = self._approval_state
+        if not state or idx >= len(state["choices"]) or self._approval_key_too_early(state, state["choices"][idx]):
+            return False
+        state["selected"] = idx
+        return True
+
     def _handle_approval_selection(self) -> None:
         """Process the currently selected dangerous-command approval choice."""
         state = self._approval_state
@@ -1322,6 +1366,8 @@ class CLIModalMixin:
         if not (0 <= selected < len(choices)):
             return
         chosen = choices[selected]
+        if self._approval_key_too_early(state, chosen):
+            return
         if chosen == "view":
             state["show_full"] = True
             new_choices = [choice for choice in choices if choice != "view"]

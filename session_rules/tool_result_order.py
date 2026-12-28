@@ -24,6 +24,7 @@ def drop_stray_tool_results(messages: list[dict]) -> tuple[list[dict], int]:
     """Pass 1: drop tool results not following a known assistant tool call. Consumes the whole
     alias group (call_id/id/response_item_id/composite) so a duplicate keyed on a sibling
     alias is not replayed to strict providers."""
+    from session_rules.plain_batches import plain_run_end
     from session_rules.recovery import (
         _matching_call_indices, _run_ownership, accepted_call_hits, is_projected_orphan, tool_run_end,
     )
@@ -39,6 +40,7 @@ def drop_stray_tool_results(messages: list[dict]) -> tuple[list[dict], int]:
     run_start = 0
     proj_group_assign: dict[int, int] = {}
     matched_tool_groups: set[int] = set()
+    plain_end = 0
     filtered: list[dict] = []
     leading: list[dict] = []
     for msg_idx, msg in enumerate(messages):
@@ -50,12 +52,15 @@ def drop_stray_tool_results(messages: list[dict]) -> tuple[list[dict], int]:
             run_start = msg_idx + 1
             matched_tool_groups = set()
             tcs = (msg.get("tool_calls") or []) if role == "assistant" else []
+            plain_end = plain_run_end(messages, msg_idx) if tcs else 0
+            if plain_end:
+                tcs = []  # its run is kept as it stands; a later tool row finds no call left to answer
             tcs_uids = ordered_tool_call_uids(tcs, msg.get(TOOL_CALL_UIDS)) if tcs else []
             run_end = tool_run_end(messages, run_start) if tcs else run_start
             group_variants, group_uids, group_primary_ids, group_names, _, _, proj_group_assign = (
                 _run_ownership(tcs, tcs_uids, messages[run_start:run_end])
             )
-        elif role == "tool":
+        elif role == "tool" and msg_idx >= plain_end:
             if is_projected_orphan(msg):
                 assigned = proj_group_assign.get(msg_idx - run_start)
                 unmatched = [assigned] if (assigned is not None and assigned not in matched_tool_groups) else []
@@ -80,6 +85,7 @@ def prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]:
     """Pass 2: prune tool_calls not answered in the IMMEDIATELY following tool run (a displaced
     result masks the per-call stub pass and strict providers 400). Payload-empty turns are
     dropped; codex interims exempt."""
+    from session_rules.plain_batches import plain_run_end
     from session_rules.recovery import answered_call_indices
     from session_rules.turns import (
         TOOL_CALL_UIDS, _DB_PERSISTED_MARKER, _is_codex_interim, _msg_has_payload,
@@ -92,7 +98,7 @@ def prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]:
     for i, msg in enumerate(messages):
         if not (
             isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get("tool_calls")
-            and not _is_codex_interim(msg)
+            and not _is_codex_interim(msg) and not plain_run_end(messages, i)
         ):
             pruned.append(msg)
             continue

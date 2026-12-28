@@ -1,6 +1,8 @@
 import { Box, Text, useInput, useStdout, wrapAnsi } from '@hermes/ink'
-import { useEffect, useState } from 'react'
+import { useStore } from '@nanostores/react'
+import { useEffect, useRef, useState } from 'react'
 
+import { $writingPastCard } from '../app/overlayStore.js'
 import { messages } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
 import { approvalInclude } from '../lib/approvalJobs.js'
@@ -108,6 +110,13 @@ type ApprovalKey = {
 type ApprovalAction =
   { kind: 'choose'; choice: ApprovalChoice } | { kind: 'move'; delta: -1 | 1 } | { kind: 'noop' } | { kind: 'page' }
 
+/** How long a prompt must have been on screen before a key may approve it. */
+export const APPROVAL_KEY_GRACE_MS = 500
+
+/** `deny` and `tell` (which answers with a deny) never approve, so they are live from the first frame. */
+const tooEarly = (choice: ApprovalChoice, ageMs: number) =>
+  choice !== 'deny' && choice !== 'tell' && ageMs < APPROVAL_KEY_GRACE_MS
+
 /**
  * Pure key-dispatch for the approval prompt — exported so the regression
  * matrix (Esc, Ctrl+C-equivalent, number keys, Enter, ↑↓) is testable
@@ -119,12 +128,18 @@ type ApprovalAction =
  * for approvals).  Numbers 1..opts.length pick the labelled choice.  Enter
  * confirms the current selection.  ↑/↓ moves the selection within bounds.
  * `v` pages a long command (a no-op when it fits on one page).
+ *
+ * `ageMs` is how long the prompt has been on screen: for the first
+ * APPROVAL_KEY_GRACE_MS an Enter or digit that would APPROVE is dropped (a
+ * keystroke meant for the composer landed on a prompt that just appeared);
+ * deny stays live.
  */
 export function approvalAction(
   ch: string,
   key: ApprovalKey,
   sel: number,
-  opts: readonly ApprovalChoice[] = APPROVAL_OPTS
+  opts: readonly ApprovalChoice[] = APPROVAL_OPTS,
+  ageMs = Infinity
 ): ApprovalAction {
   if (key.escape) {
     return { kind: 'choose', choice: 'deny' }
@@ -133,11 +148,11 @@ export function approvalAction(
   const n = parseInt(ch, 10)
 
   if (n >= 1 && n <= opts.length) {
-    return { kind: 'choose', choice: opts[n - 1]! }
+    return tooEarly(opts[n - 1]!, ageMs) ? { kind: 'noop' } : { kind: 'choose', choice: opts[n - 1]! }
   }
 
   if (key.return) {
-    return { kind: 'choose', choice: opts[sel]! }
+    return tooEarly(opts[sel]!, ageMs) ? { kind: 'noop' } : { kind: 'choose', choice: opts[sel]! }
   }
 
   if (ch === 'v' || ch === 'V') {
@@ -160,14 +175,16 @@ type BatchApprovalAction = ApprovalAction | { kind: 'toggle'; job: number }
 /**
  * Key dispatch for a batched schedule card: the cursor runs over the job rows (`0..jobCount-1`)
  * then the choice rows. Number keys and Space (or Enter on a job row) toggle a job, so choices are
- * picked with ↑/↓ + Enter; Esc still denies and `v` still pages.
+ * picked with ↑/↓ + Enter; Esc still denies and `v` still pages. The cursor starts on the first
+ * choice, so an approving Enter waits out the same `ageMs` window as `approvalAction`.
  */
 export function batchApprovalAction(
   ch: string,
   key: ApprovalKey,
   cursor: number,
   jobCount: number,
-  opts: readonly ApprovalChoice[]
+  opts: readonly ApprovalChoice[],
+  ageMs = Infinity
 ): BatchApprovalAction {
   if (key.escape) {
     return { kind: 'choose', choice: 'deny' }
@@ -184,7 +201,9 @@ export function batchApprovalAction(
   }
 
   if (key.return) {
-    return { kind: 'choose', choice: opts[cursor - jobCount]! }
+    const choice = opts[cursor - jobCount]!
+
+    return tooEarly(choice, ageMs) ? { kind: 'noop' } : { kind: 'choose', choice }
   }
 
   if (ch === 'v' || ch === 'V') {
@@ -270,7 +289,14 @@ function approvalHint(T: ReturnType<typeof useT>, telling: boolean, jobCount: nu
     : `↑/↓ select · Enter confirm · 1-${optCount} quick pick · Esc/Ctrl+C deny`
 }
 
-export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: ApprovalPromptProps) {
+/** Keys that start a message over a job suggestion: any text but a lone digit or `v`, which answer and page it. */
+export const startsMessage = (ch: string, paged: boolean): boolean =>
+  /[^\s\p{Cc}]/u.test(ch) && (ch.length > 1 || !(/\d/.test(ch) || (paged && /v/i.test(ch))))
+
+// An Enter this soon after a message was sent past the card is a second press of the one that sent it.
+const REPEAT_ENTER_MS = 1000
+
+export function ApprovalPrompt({ cols = 80, onChoice, onTell, onType, req, t }: ApprovalPromptProps) {
   const T = useT()
   const jobs = req.jobs ?? []
   // The cursor starts on the first choice; on a batched card the job rows sit above it.
@@ -280,13 +306,26 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
   const [instruction, setInstruction] = useState('')
   const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set(jobs.map(j => j.index)))
   const opts = approvalRows(req)
+  const writing = useStore($writingPastCard)
+  const wroteAt = useRef(-REPEAT_ENTER_MS)
+  // Keys that share a read with the first typed one arrive here before the composer takes the keyboard.
+  const passing = useRef(false)
   const termRows = useStdout().stdout?.rows ?? 24
+  // Mounted once per request (keyed by requestId in appOverlays), so a queued approval replacing
+  // this one starts its own grace window and its own first-choice selection.
+  const [shownAt] = useState(() => Date.now())
 
   useEffect(() => {
     setPage(0)
     setSel(req.jobs?.length ?? 0)
     setKept(new Set(req.jobs?.map(j => j.index)))
   }, [req])
+
+  useEffect(() => {
+    passing.current = false
+
+    return writing ? () => void (wroteAt.current = performance.now()) : undefined
+  }, [writing])
 
   const toggle = (index: number) =>
     setKept(prev => {
@@ -319,9 +358,23 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
       return
     }
 
+    if (req.optional) {
+      if (key.return && (passing.current || performance.now() - wroteAt.current < REPEAT_ENTER_MS)) {
+        return
+      }
+
+      if (!key.ctrl && !key.meta && !key.escape && (passing.current || startsMessage(ch, pages > 1))) {
+        passing.current = true
+
+        return onType?.(ch)
+      }
+    }
+
+    const ageMs = Date.now() - shownAt
+
     const action = jobs.length
-      ? batchApprovalAction(ch, key, sel, jobs.length, opts)
-      : approvalAction(ch, key, sel, opts)
+      ? batchApprovalAction(ch, key, sel, jobs.length, opts, ageMs)
+      : approvalAction(ch, key, sel, opts, ageMs)
 
     if (action.kind === 'toggle') {
       toggle(jobs[action.job]!.index)
@@ -336,7 +389,7 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
     } else if (action.kind === 'page') {
       setPage(p => p + 1)
     }
-  })
+  }, { isActive: !writing })
 
   // Wrap long single-line commands to the panel width instead of clipping the
   // tail (mirrors the CLI approval panel fix — the full command must be
@@ -413,7 +466,7 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
         </Box>
       ) : null}
 
-      <Text color={t.color.muted}>{hint}</Text>
+      {writing ? null : <Text color={t.color.muted}>{hint}</Text>}
     </Box>
   )
 }
@@ -720,6 +773,8 @@ interface ApprovalPromptProps {
   /** `include`: the kept jobs (1-based) when a batched schedule card is allowed. */
   onChoice: (s: string, include?: number[]) => void
   onTell: (instruction: string) => void
+  /** Text typed over a job suggestion, for the composer. */
+  onType?: (text: string) => void
   req: ApprovalReq
   t: Theme
 }

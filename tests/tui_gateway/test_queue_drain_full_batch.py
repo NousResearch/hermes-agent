@@ -62,6 +62,29 @@ def test_one_pop_runs_every_queued_prompt_with_images_as_one_durable_turn(monkey
         db.close()
 
 
+def test_each_queued_prompt_runs_as_the_window_it_was_sent_from(monkeypatch):
+    """HUD and app prompts queued behind one turn run as separate turns, each with its own origin, in either
+    order; a later submit or an accepted steer changes neither."""
+    ran = []
+    monkeypatch.setattr(server, "_run_prompt_submit",
+                        lambda rid, s, sess, text, **kw: ran.append((text, sess.pop("hud_turn", False))))
+    monkeypatch.setattr(server, "_load_busy_input_mode", lambda: "steer")
+    for first, second in (("hud", "desktop"), ("desktop", "hud")):
+        session = {"agent": types.SimpleNamespace(steer=lambda text: True), "session_key": "k", "history": [],
+                   "history_lock": threading.Lock(), "history_version": 0, "running": True, "transport": None,
+                   "attached_images": []}
+        monkeypatch.setitem(server._sessions, "sid", session)
+        ran.clear()
+        for text, surface, queued in (("a", first, True), ("b", first, True), ("c", second, True), ("now", first, False)):
+            reply = server._methods["prompt.submit"](
+                "r", {"session_id": "sid", "text": text, "queued": queued, "surface": surface})
+            assert reply["result"]["status"] == ("queued" if queued else "steered")
+        while session.get("queued_prompt"):
+            session["running"] = False
+            assert server._drain_queued_prompt("d", "sid", session) is True
+        assert ran == [("a\n\nb", first == "hud"), ("c", second == "hud")]
+
+
 def test_batches_split_at_sender_changes_and_stop_restores_the_whole_batch(monkeypatch):
     """[X1, X2, Y1]: a Stop landing while the pop claims X1+X2 restores the queue exactly; the next pop
     runs X1+X2 as X's turn, leaving Y1 queued; the pop after runs Y1 as Y's turn."""

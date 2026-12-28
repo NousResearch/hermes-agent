@@ -22,7 +22,22 @@ const GATEWAY_SESSION_NOT_FOUND_CODE = 4001
  *  without importing the heal module. */
 export const healsByStoredId = new Map<string, number>()
 
-const rebindListeners = new Set<(ids: readonly string[]) => void>()
+export interface SessionRebindInfo {
+  recovered: readonly string[]
+  startedAt: number
+}
+
+const rebindListeners = new Set<(ids: readonly string[], info: SessionRebindInfo) => void>()
+
+let sessionEventClock = 0
+
+/** Monotonic logical clock shared between session rebind dispatch and
+ *  background process refreshes so a seed sent after `session.activate` /
+ *  `session.resume` started can be distinguished from a later rebind without
+ *  wall-clock timers. */
+export function nextSessionClock(): number {
+  return ++sessionEventClock
+}
 
 /** Successful rebinds per session id. A poll issued before the latest one was
  *  answered for the binding it replaced, so its "gone" verdict is stale. */
@@ -35,7 +50,7 @@ export function sessionRebindCount(sid: string): number {
 /** Subscribe to successful `session.resume` / `session.activate` rebinds.
  *  Canonical gateways keep the same session id across reconnects and resumes,
  *  so hooks keyed only on `sessionId` never re-run unless notified here. */
-export function onSessionRebound(listener: (ids: readonly string[]) => void): () => void {
+export function onSessionRebound(listener: (ids: readonly string[], info: SessionRebindInfo) => void): () => void {
   rebindListeners.add(listener)
 
   return () => {
@@ -164,7 +179,8 @@ function reboundSessionIds(method: string, params: Record<string, unknown>, resu
 export function resetBackgroundPollingGuardAfterRebind(
   method: string,
   params: Record<string, unknown>,
-  result: unknown
+  result: unknown,
+  startedAt = 0
 ): void {
   const ids = reboundSessionIds(method, params, result)
 
@@ -172,14 +188,20 @@ export function resetBackgroundPollingGuardAfterRebind(
     return
   }
 
+  const recovered: string[] = []
+
   for (const id of ids) {
-    goneSessions.delete(id)
+    if (goneSessions.delete(id)) {
+      recovered.push(id)
+    }
     healsByStoredId.delete(id)
     rebindsBySession.set(id, sessionRebindCount(id) + 1)
   }
 
+  const info: SessionRebindInfo = { recovered, startedAt }
+
   for (const listener of rebindListeners) {
-    listener(ids)
+    listener(ids, info)
   }
 }
 

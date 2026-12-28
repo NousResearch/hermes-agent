@@ -45,6 +45,7 @@ import type {
 } from './types_plugin_update'
 import type { SidebarProjectsTranslations } from './types_projects'
 import type { PromptCacheCopy } from './types_prompt_cache'
+import type { ReviewContextCopy } from './types_review_context'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
 import type { SharedMetricsTranslations } from './types_shared_metrics'
@@ -52,6 +53,7 @@ import type { ThemePickerCopy } from './types_theme_picker'
 import type { UninstallSectionTranslations } from './types_uninstall_section'
 import type { UpdateChannelCopy } from './types_update_channel'
 import type { UpdateWaitCopy } from './types_update_wait'
+import type { VersionHistoryTranslations } from './types_version_history'
 
 /** The locales compiled into the app (`TRANSLATIONS`). */
 export type BundledLocale = 'en' | 'zh' | 'zh-hant' | 'ja' | 'ar' | 'ru' | 'fr' | 'de' | 'es' | 'it'
@@ -1445,6 +1447,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       authenticatedTitle: string
       authenticatedMessage: (server: string, count: number) => string
       authenticate: string
+      signInKept: (server: string) => string
+      keepSignIn: string
+      signedOut: (server: string) => string
       noOutput: string
       deepLinkTitle: string
       deepLinkDescription: string
@@ -1820,6 +1825,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     }
     providers: {
       connectAccount: string
+      signInCheckFailed: string
       haveApiKey: string
       intro: string
       connected: string
@@ -3196,6 +3202,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     switchProfileFailed: (profile: string) => string
     willSendTo: (profile: string) => string
     placeholderStarting: string
+    placeholderPreparingPlugins: string
     placeholderReconnecting: string
     placeholderFollowUp: string
     /** The key hint after a next-prompt suggestion: accepting fills the draft, never sends. */
@@ -3348,8 +3355,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     queueResumeTip: string
     queueStuckTitle: string
     queueStuckBody: string
+    queueUnsavedTitle: string
+    queueUnsavedBody: string
     queueDroppedTitle: string
     queueDroppedBody: string
+    imageAttachmentLimit: (limit: number) => string
     terminalSelectionMissingTitle: string
     terminalSelectionMissingBody: string
     queuedTerminalSelectionExpiredBody: string
@@ -3552,7 +3562,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       sessionBranchesTitle: string
       mainLane: string
       worktrees: string
-    }
+    } & ReviewContextCopy
   }
 
   updates: {
@@ -4159,6 +4169,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     largeBody: (label: string, size: string) => string
     previewAnyway: string
     truncated: string
+    notUtf8: string
     noInlineTitle: string
     noInlineBody: (mimeType: string) => string
     edit: string
@@ -4281,6 +4292,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       showInFolder: string
       failedTitle: string
     }
+    versionHistory: VersionHistoryTranslations
   }
 
   interfaceMode: {
@@ -4641,7 +4653,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** Delegate card summary: settled children of the call, out of all of them. */
       delegateDone: (done: number, total: number) => string
       delegateRunning: (count: number) => string
-      /** Children not started yet (queued behind the call's running window) or not being watched. */
+      /** Children not started yet or not being watched. */
       delegateWaiting: (count: number) => string
       delegateCancelled: (count: number) => string
       statusError: string

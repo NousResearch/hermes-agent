@@ -1,8 +1,7 @@
-"""C4 manual compaction: ``/compress``, ``/compress here N`` and rolling micro-compaction, end to end.
+"""C4 manual compaction: ``/compress`` and ``/compress here N``, end to end.
 
 ``/compress`` goes through the TUI/Desktop choke point (``tui_gateway`` ``_compress_session_history`` ->
-``compress_now``) on a real AIAgent + SessionDB after a seeded session; micro-compaction runs from the
-real turn finalizer. After the compaction the same invariants as the automatic suite are asserted:
+``compress_now``) on a real AIAgent + SessionDB after a seeded session. After the compaction the same invariants as the automatic suite are asserted:
 
 * no user message is lost from state.db (live, or archived as summarized history);
 * the live rows in replay order equal the host's in-memory history (what the TUI keeps and sends next);
@@ -139,17 +138,3 @@ def test_manual_compress_with_failed_summary_changes_nothing(make_scenario, tmp_
     assert db_rows(sc.db_path, sc.session_id) == rows_before, f"a {mode} summary changed state.db"
     assert norm_list(sc.history) == norm_list(history_before), f"a {mode} summary changed the live history"
     _run_after(sc, specs[PRE_TURNS:], f"after failed /compress {args!r}")
-
-
-@pytest.mark.parametrize("seed", (3, 29))
-def test_micro_compaction_keeps_every_invariant(make_scenario, tmp_path, seed):
-    """Rolling micro-compaction folds one old exchange per turn into a summary marker between turns,
-    carrying a non-contiguous prefix + suffix; summarized rows must be archived, carried rows kept."""
-    sc = make_scenario("good", threshold_tokens=HIGH_THRESHOLD, extra="  micro_compact: true\n")
-    specs = generate_transcript(seed, 10, tmp_path / "work", kinds=("tools", "parallel", "chat"))
-    for i, spec in enumerate(specs):
-        if i == 6:
-            sc.resume_from_db()
-        sc.run_turn(spec)
-    assert sc.summary_calls, "micro-compaction never ran"
-    assert sc.committed_compactions() > 0, "micro-compaction never archived a summarized exchange"

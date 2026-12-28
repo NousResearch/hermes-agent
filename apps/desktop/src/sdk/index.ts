@@ -17,6 +17,7 @@
  *    and the future seam for per-plugin capability grants.
  *  - `ui.*` — the design language, so plugin UI looks native by default.
  */
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
 import { computed, type ReadableAtom } from 'nanostores'
 
 import { capabilityScoped, getApiRequestConnection } from '@/api/client'
@@ -715,7 +716,9 @@ export const host = {
     const registryPayload = await bridge.list()
     const rows = Array.isArray(registryPayload?.connections) ? registryPayload.connections : []
 
-    return rows.map(connection => ({ ...connection, primary: connection.id === registryPayload.primary }))
+    return rows
+      .filter(connection => !isAgentToolsOnlyConnection(connection))
+      .map(connection => ({ ...connection, primary: connection.id === registryPayload.primary }))
   },
 
   /** The union agent roster across every registered connection: one row per
@@ -1597,6 +1600,8 @@ export type { TitlebarTool } from '@/app/shell/titlebar-controls'
 export { MessageTextContent } from '@/components/assistant-ui/markdown-text'
 export { type ToolRecord, ToolRecordRows } from '@/components/assistant-ui/tool/record-rows'
 export { composerInputBacking, composerSurfaceRing } from '@/components/chat/composer-dock'
+/** "File changed on disk": Overwrite or Discard & reload, for a save that found newer text. */
+export { DiskChangedNotice } from '@/components/chat/disk-changed-notice'
 /** The oversized Collapse lettering an empty chat is titled with — core writes
  *  "HERMES AGENT" with it, a `chat.empty` contribution writes its own name. */
 export { Wordmark } from '@/components/chat/wordmark'

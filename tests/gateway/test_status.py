@@ -1742,6 +1742,39 @@ def test_pid_record_names_the_entry_point_under_an_inline_launcher(tmp_path, mon
     assert status._record_looks_like_gateway(record)
 
 
+def test_a_turn_count_update_reads_no_identity_and_a_transition_still_does(tmp_path, monkeypatch):
+    """Every turn's start and end publishes its count on the event loop: the process's own identity is read
+    once, and the profile lookup (three path resolves) only when a state changed."""
+    from agent.monitoring import gateway_health
+    from gateway import status_pid_records
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(status_pid_records, "_own_start_time", None)
+    monkeypatch.setattr(status, "_runtime_status_state", None)
+    monkeypatch.setattr(status, "_runtime_status_state_path", None)
+    reads, profiles, events = [], [], []
+    start = status._get_process_start_time
+    monkeypatch.setattr(status, "_get_process_start_time", lambda pid: reads.append(pid) or start(pid))
+    monkeypatch.setattr(gateway_health, "_safe_profile", lambda: profiles.append(1) or "work")
+    monkeypatch.setattr(gateway_health.emitter, "emit", events.append)
+    status.publish_runtime_status(gateway_state="running")
+    status.publish_runtime_status(platform="telegram", platform_state="connected")
+    assert [(event.name, event.profile) for event in events] == [
+        ("gateway.lifecycle", "work"), ("platform.state_change", "work")]
+    reads.clear()
+    profiles.clear()
+    for count in (1, 0, 1):
+        status.publish_runtime_status(active_agents=count)
+    assert (reads, profiles, len(events)) == ([], [], 2)
+    payload = status._runtime_status_state
+    assert (payload["pid"], payload["start_time"]) == (os.getpid(), start(os.getpid()))
+    assert payload["platforms"]["telegram"]["writer_start_time"] == payload["start_time"]
+
+    forked = os.getpid() + 1
+    monkeypatch.setattr(status.os, "getpid", lambda: forked)  # after a fork: another process, its own start
+    status.publish_runtime_status(active_agents=0)
+    assert reads == [forked] and status._runtime_status_state["pid"] == forked
+
+
 def test_retained_gateway_state_keeps_watchdog_degraded_like_startup_failed():
     """A watchdog-stamped ``degraded`` of a dead process is a current failure under the same rule as
     ``startup_failed`` (#113372): kept while the operator wants the gateway running, ``stopped`` once

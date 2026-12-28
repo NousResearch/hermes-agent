@@ -1,0 +1,19 @@
+name: cantelle
+title: Cantelle
+repo: https://github.com/ethanbnsm/cantelle-plugin
+sha: "d551d01c739c683168e99d28f9041518e48d7739"
+version: "1.0.1"
+description: "What missed follow-ups cost a business, and what to say to the people you follow up with, through Cantelle's free hosted MCP server (Streamable HTTP at https://cantelle.app/mcp, no sign-in, no API key): 23 calculators, each for one industry (hotels, restaurants, HVAC, dental, law firms and more), and one follow-up guide per industry with a timeline, call scripts and the calling rules. Bundles two skills: follow-up-cost-review and follow-up-script. Agent Plugins v1 package: settings, Markdown and pictures, no code. Disclosure — each tool call sends its inputs (business totals, or the industry and the part of the guide wanted) to cantelle.app, run by Cantelle, the publisher, which also sells an AI voice agent. Send business totals only, never a customer's details. The inputs are not stored or logged. The name of the tool used is logged, and the host, Vercel, keeps a technical request log with the IP address; the part Cantelle can read is deleted within 30 days. All 24 tools are read-only. They are served remotely, so they can change without a plugin update. Links in the answers carry utm_source=ai-assistant, so that visits can be counted."
+maintainer: Cantelle
+tier: community
+category: tools
+docs_url: https://cantelle.app/ai-assistants?utm_source=hermes&utm_medium=directory
+requires_hermes: ">=0.21.6"
+readme: true
+image: https://raw.githubusercontent.com/ethanbnsm/cantelle-plugin/d551d01c739c683168e99d28f9041518e48d7739/assets/banner.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -82,6 +82,16 @@ export function newSessionTitle(): string {
   return translateNow('commandCenter.nav.newChat.title')
 }
 
+/** A completion's reply text and its runtime footer: `text` ends with the footer for viewers that do
+ *  not draw it themselves; here it is drawn under the reply, as the stored row's is. */
+export function splitRuntimeFooter(text: string, footer: unknown): { footer?: string; text: string } {
+  if (typeof footer !== 'string' || !footer) {
+    return { text }
+  }
+
+  return { footer, text: text.endsWith(footer) ? text.slice(0, -footer.length).trimEnd() : text }
+}
+
 export function coerceGatewayText(value: unknown): string {
   if (typeof value === 'string') {
     return value
@@ -625,6 +635,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
         ...timelineMeta,
         ...(message.completedAt !== undefined ? { timelineCompletedAt: message.completedAt } : {}),
         ...(message.durationS !== undefined ? { durationS: message.durationS } : {}),
+        ...(message.runtimeFooter ? { runtimeFooter: message.runtimeFooter } : {}),
         // Structured failure layer for the error card (see lib/error-surface).
         ...(message.errorSurface ? { errorSurface: message.errorSurface } : {}),
         // A failure a later reply already got past: painted as a history line, not a card.

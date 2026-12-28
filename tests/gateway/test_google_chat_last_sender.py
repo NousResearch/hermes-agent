@@ -39,9 +39,18 @@ def _group_message(email):
 async def test_only_a_sender_the_gateway_does_not_deny_becomes_the_spaces_uploader(
         tmp_path, guest_verdict, uploads_as):
     adapter = _adapter(tmp_path)
-    verdicts = {OWNER: True, GUEST: guest_verdict}
-    adapter.set_authorization_check(lambda user_id, *_args, **_kwargs: verdicts[user_id])
+    verdicts = {}
+
+    def check(user_id, *_args, **_kwargs):
+        return verdicts.get(user_id)  # unknown until the policy has loaded
+
+    async def load_policy():
+        verdicts.update({OWNER: True, GUEST: guest_verdict})
+
+    check.prepare = load_policy
+    adapter.set_authorization_check(check)
     for sender in (OWNER, GUEST):
+        verdicts.clear()
         await adapter._build_message_event(*_group_message(sender))
     report = tmp_path / "report.pdf"
     report.write_bytes(b"%PDF")

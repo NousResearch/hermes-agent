@@ -304,7 +304,7 @@ class CitationStreamScrubber:
     def _release(self, chunk: str) -> str:
         cleaned = strip_citation_markers(self._prev + chunk)
         out = cleaned[len(self._prev):] if cleaned.startswith(self._prev) else strip_citation_markers(chunk)
-        self._prev = out[-1:] or self._prev
+        self._prev = chunk[-1:] or self._prev  # the original character: whitespace after a token goes with the next one
         return out
 
     def feed(self, text: str) -> str:

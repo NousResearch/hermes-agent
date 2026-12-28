@@ -91,6 +91,13 @@ def _image_error_max_dimension(error: Exception) -> Optional[int]:
             except Exception:
                 pass
     text = " ".join(parts).lower()
+    # DeepSeek: "The image is too large to process: its width and height must each be at most
+    # 4096 pixels." (8192 px normally; the cap drops to 4096 once the request carries 15+ images.)
+    # 8192 falls through this helper's 8000 ceiling on purpose: the caller's 8000 default fits it.
+    match = re.search(r"width and height must each be at most\s+(\d{3,5})\s*pixels?", text)
+    if match:
+        max_dimension = int(match.group(1))
+        return max_dimension if 512 <= max_dimension <= 8000 else None
     # OpenAI Codex Responses reports a tile-patch budget (ceil(w/32)×ceil(h/32))
     # instead of a pixel ceiling. A square image is the worst case for the budget,
     # so a per-side cap of isqrt(limit)*32 px keeps isqrt(limit)² ≤ limit — for the

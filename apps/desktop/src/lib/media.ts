@@ -9,10 +9,11 @@ import {
 } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import { translateNow } from '@/i18n'
-import { profileRunsElsewhere, resolveAgentHostPath } from '@/lib/agent-path'
+import { resolveAgentHostPath } from '@/lib/agent-path'
 import { desktopFsCacheKey, type DesktopFsSessionScope, isReadFileErrorResult, readDesktopFileDataUrl } from '@/lib/desktop-fs'
 import { hostHas } from '@/lib/host-capabilities'
 import { LruCache } from '@/lib/lru-cache'
+import { profileRunsElsewhere } from '@/lib/profile-override'
 import { capitalize } from '@/lib/text'
 import { notify, notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
@@ -453,8 +454,13 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, 
     // that owner's backend before reading the clip from this disk or its gateway.
     const ownedSessionId = session ? sessionId : undefined
 
-    return via?.connectionId?.trim() || isRemoteGateway()
-      ? mediaGatewayStreamUrl(path, via, ownedSessionId)
+    if (via?.connectionId?.trim() || isRemoteGateway()) {
+      return mediaGatewayStreamUrl(path, via, ownedSessionId)
+    }
+
+    // The disk-first URL would play this computer's file at the same path (#174620).
+    return (await profileRunsElsewhere(via?.profile))
+      ? mediaGatewayStreamUrl(path, { ...via, connectionId: LOCAL_CONNECTION_ID }, ownedSessionId)
       : mediaStreamUrl(path, via, ownedSessionId)
   }
 

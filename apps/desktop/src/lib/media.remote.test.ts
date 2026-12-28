@@ -361,6 +361,20 @@ describe('resolveMediaPlaybackSrc', () => {
     expect(api).toHaveBeenCalledOnce()
   })
 
+  it("asks a tile's own remote override for its clip, not this disk, in a window on this computer (#174620)", async () => {
+    const getConnectionConfig = vi.fn(async (profile: string) => ({ mode: profile === 'second' ? 'remote' : 'local' }))
+    vi.stubGlobal('window', { hermesDesktop: { getConnectionConfig } })
+    $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as never)
+    setSessionOwnerResolver(id => (id === 'sess-tile' ? 'second' : 'work'))
+
+    await expect(resolveMediaPlaybackSrc('/srv/clip.mp4', undefined, 'sess-tile')).resolves.toBe(
+      'hermes-media://remote/%2Fsrv%2Fclip.mp4?connectionId=local&profile=second&sessionId=sess-tile'
+    )
+    await expect(resolveMediaPlaybackSrc('/srv/clip.mp4', undefined, 'sess-here')).resolves.toBe(
+      'hermes-media://stream/%2Fsrv%2Fclip.mp4?profile=work&sessionId=sess-here'
+    )
+  })
+
   it('names the owning session on Electron playback of a session-relative clip (#167008)', async () => {
     vi.stubGlobal('window', { hermesDesktop: {} })
     $connection.set({ connectionId: 'vps', mode: 'remote', profile: 'default' } as never)

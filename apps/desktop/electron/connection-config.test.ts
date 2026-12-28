@@ -709,6 +709,10 @@ test('a file request naming a chat names its profile on that profile\'s URL over
 
   assert.equal(pathForRegistryBackendRequest(chatFile, 'second', override), `${chatFile}&profile=second`)
   assert.equal(
+    pathForRegistryBackendRequest(chatFile, 'second', { ...override, remoteProfile: 'main' }),
+    `${chatFile}&profile=main`
+  )
+  assert.equal(
     pathWithGlobalRemoteProfile(chatFile, 'second', { ...routed, profileUrlOverride: true }),
     `${chatFile}&profile=second`
   )

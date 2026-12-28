@@ -11,6 +11,7 @@ import type {
 import { translateNow } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
+import { chatRunsElsewhere } from '@/lib/profile-override'
 import {
   $remoteFsRenameByKey,
   isRemoteFsRenameSupported,
@@ -129,6 +130,11 @@ export function desktopFsSessionOwner(scope?: DesktopFsSessionScope): { connecti
  *  there, so its requests go through that connection even from a local-primary window. */
 function readsThisMachine(route: FsRoute): boolean {
   return !isDesktopFsRemoteMode({ owner: route.owner })
+}
+
+/** `readsThisMachine`, plus the chat whose profile's own saved override sends it to another gateway. */
+async function usesThisDisk(route: FsRoute, scope?: DesktopFsSessionScope): Promise<boolean> {
+  return readsThisMachine(route) && !(await chatRunsElsewhere(scope))
 }
 
 /** Canonical key for the exact filesystem backend + profile that a read, write,
@@ -257,7 +263,7 @@ export async function readDesktopFileText(
   const fullHtml = options === true
   const full = fullHtml || Boolean(typeof options === 'object' && options?.full)
 
-  if (readsThisMachine(route)) {
+  if (await usesThisDisk(route, scope)) {
     const flags = typeof options === 'object' ? options : full ? { full: true } : undefined
     const result = flags ? await bridge().readFileText(path, flags) : await bridge().readFileText(path)
 
@@ -301,7 +307,7 @@ export async function writeDesktopFileText(
   const desktop = bridge()
   const route = fsRoute(scope)
 
-  if (readsThisMachine(route)) {
+  if (await usesThisDisk(route, scope)) {
     if (!desktop.writeTextFile) {
       throw new Error('Saving is not available')
     }
@@ -329,7 +335,7 @@ export async function createRemoteDir(path: string, scope?: DesktopFsSessionScop
 export async function readDesktopFileDataUrl(path: string, scope?: DesktopFsSessionScope): Promise<string> {
   const route = fsRoute(scope)
 
-  if (readsThisMachine(route)) {
+  if (await usesThisDisk(route, scope)) {
     const result = await bridge().readFileDataUrl(path)
 
     if (isReadFileErrorResult(result)) {

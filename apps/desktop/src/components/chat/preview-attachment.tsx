@@ -8,7 +8,7 @@ import { useI18n } from '@/i18n'
 import { resolveAgentHostPath } from '@/lib/agent-path'
 import { openExternalLink } from '@/lib/external-link'
 import { Download, FolderOpen, MonitorPlay } from '@/lib/icons'
-import { fileBelongsHere, type FileOrigin, findLocalFile, isUserDeviceFile } from '@/lib/local-file'
+import { fileBelongsHere, type FileOrigin, findLocalFile, isUserDeviceFile, settledOrigin } from '@/lib/local-file'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { deferNetworkPreview, downloadGatewayMediaFile } from '@/lib/media'
 import { previewName } from '@/lib/preview-targets'
@@ -22,13 +22,19 @@ type LocalTargetState =
   /** `reached`: an agent on another machine put it here, so its gateway cannot preview or download it. */
   { path: string; reached?: boolean; type: 'directory' | 'file' } | { type: 'missing' } | null
 
-async function classifyLocalTarget(rawTarget: string, origin: FileOrigin, sessionId: string): Promise<LocalTargetState> {
+async function classifyLocalTarget(rawTarget: string, from: FileOrigin, sessionId: string): Promise<LocalTargetState> {
   const bridge = window.hermesDesktop
 
   // Only files on this computer are knowable here; another machine's paths keep
   // the gateway-backed actions, unless its agent put the file here itself.
   // As with inline media, defer network shares to an explicit action.
-  if (!bridge?.normalizePreviewTarget || !fileBelongsHere(rawTarget, origin) || deferNetworkPreview(rawTarget)) {
+  if (!bridge?.normalizePreviewTarget || deferNetworkPreview(rawTarget)) {
+    return null
+  }
+
+  const origin = await settledOrigin(from)
+
+  if (!fileBelongsHere(rawTarget, origin)) {
     return null
   }
 

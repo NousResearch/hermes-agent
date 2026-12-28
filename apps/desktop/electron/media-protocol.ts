@@ -185,17 +185,18 @@ export function remoteMediaEndpoint(baseUrl: string, filePath: string, profile?:
 
 /** The gateway requests for a clip, in order. The first names the chat that owns it, for a file only
  *  that chat's Docker sandbox has. A gateway answers 404 for a chat it does not know (a new one, or one
- *  from before the profile's override), so an absolute path is then asked for without the chat. */
+ *  from before the profile's override), so an absolute path is then asked for without the chat. It still
+ *  names the profile: the gateway's default profile can hold another file at that path. */
 function clipEndpoints(connection: MediaRemoteConnection, target: MediaProtocolTarget): string[] {
-  const { filePath, profile, sessionId } = target
-  // Shared backends serve every profile, so the clip names its owner's profile per request.
-  const shared = connection.mode !== 'remote' || connection.sharedRemote || connection.sharedPrimary
-  const endpoint = (named: boolean, chat?: string) =>
-    remoteMediaEndpoint(connection.baseUrl, filePath, named ? profile : undefined, chat)
+  const { filePath, sessionId } = target
+  const override = isUrlOverrideBackend(connection)
+  // Shared backends and an override's gateway serve several profiles, so the clip names its owner's.
+  const named = override || connection.mode !== 'remote' || connection.sharedRemote || connection.sharedPrimary
+  const profile = named ? (override && connection.remoteProfile) || target.profile : undefined
+  const endpoint = (chat?: string) => remoteMediaEndpoint(connection.baseUrl, filePath, profile, chat)
+  const plain = endpoint(ABSOLUTE_PATH_RE.test(filePath) ? undefined : sessionId)
 
-  const plain = endpoint(Boolean(shared), ABSOLUTE_PATH_RE.test(filePath) ? undefined : sessionId)
-
-  return sessionId ? [...new Set([endpoint(shared || isUrlOverrideBackend(connection), sessionId), plain])] : [plain]
+  return sessionId ? [...new Set([endpoint(sessionId), plain])] : [plain]
 }
 
 /** Whether only the local gateway can have a clip this disk does not: a Docker agent's container path

@@ -21,8 +21,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from dataclasses import dataclass
-
 from utils.text import sanitize_display_text
 
 BOT_CHAT_TITLE = "Bot Chat"
@@ -39,12 +37,10 @@ _UNKNOWN_PROFILE_ERROR = "Unknown or unconfigured profile"
 # One synchronous agent turn can legitimately take minutes.
 DM_TIMEOUT_S = 600
 LIST_TIMEOUT_S = 30
-# ``dm --late-reply-wait``: how often the peer's Bot Chat is read for an answer that could not come
-# back on the call, how many of its latest rows, and how much earlier than our send the peer's clock
-# may stamp our message.
+# ``dm --late-reply-wait``: the run's status is polled first after this many seconds, then at twice
+# the previous interval, never more than ``_LATE_REPLY_POLL_S`` apart.
+_LATE_REPLY_FIRST_POLL_S = 0.25
 _LATE_REPLY_POLL_S = 15
-_LATE_REPLY_ROWS = 200
-_LATE_REPLY_CLOCK_SKEW_S = 180
 
 
 def _peer_key_env(name: str) -> str:
@@ -425,91 +421,84 @@ def _final_reply(text: str) -> str:
     return "" if is_intentional_silence_response(text) else strip_trailing_silence_marker(text)
 
 
-def _bot_chat_rows(base: str, key: str, session_id: str) -> list[dict]:
-    """The latest rows of the peer's Bot Chat, read with the same key over its stock transcript API."""
-    query = urllib.parse.urlencode({"order": "latest", "limit": _LATE_REPLY_ROWS})
-    page = _request(f"{base}/api/sessions/{urllib.parse.quote(session_id, safe='')}/messages?{query}", key)
-    rows = page.get("data")
-    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+def _run_status(base: str, key: str, run_id: str, timeout: float) -> dict | None:
+    """``GET /v1/runs/{run_id}``; None unless the status names ``run_id``. The run ID is the only
+    thing tying a reply to the send that started it, so a status for any other run is not ours."""
+    status = _request(f"{base}/v1/runs/{urllib.parse.quote(run_id, safe='')}", key,
+                      timeout=max(1, int(min(timeout, LIST_TIMEOUT_S))))
+    return status if str(status.get("run_id") or "") == run_id else None
 
 
-def _collapse(text: object) -> str:
-    return " ".join(str(text or "").split())
+def _peer_dm_awaited(args, message: str, peer_name: str, profile: str | None, base: str, key: str,
+                     wait_s: float) -> int:
+    """``dm --late-reply-wait``: start the turn with ``POST /v1/runs`` into the peer's Bot Chat and
+    poll ``GET /v1/runs/{run_id}`` until it ends or ``wait_s`` passes after the peer admitted it.
 
-
-def _late_turn_reply(rows: list[dict], message: str, not_before: float) -> str | None:
-    """The answer of the turn ``message`` started, from a page of the peer's transcript; None while
-    that turn is not there yet or still running. The turn starts at the first user row stamped at or
-    after ``not_before`` that holds the whole sent text (DMs often share an opening), runs through its
-    tool rounds, and ends at the first assistant row without tool calls. Past another user row an
-    answer can no longer be attributed to this message: None."""
-    needle = _collapse(message)
-    shown = sorted((row for row in rows if row.get("display_kind") != "hidden"),
-                   key=lambda row: (float(row.get("timestamp") or 0), int(row.get("id") or 0)))
-    start = next((i for i, row in enumerate(shown) if row.get("role") == "user"
-                  and float(row.get("timestamp") or 0) >= not_before and needle in _collapse(row.get("content"))), None)
-    if start is None:
-        return None
-    for row in shown[start + 1:]:
-        if row.get("role") == "user":
-            return None
-        if row.get("role") == "assistant" and not row.get("tool_calls"):
-            return str(row.get("content") or "")
-    return None
-
-
-@dataclass(frozen=True)
-class _LateReplyWait:
-    """``dm --late-reply-wait``: once the reply cannot come back on the call, keep reading the peer's
-    Bot Chat for the answer to ``message`` until ``seconds`` after it was sent (0: do not wait)."""
-
-    seconds: float
-    message: str
-    sent_at: float  # wall clock: the peer stamps its rows with one
-    started: float  # monotonic: bounds the wait
-
-    def answer(self, base: str, key: str, session_id: str) -> str | None:
-        """The answer once it is in the peer's Bot Chat; None when the wait ends first or the peer
-        refuses the read (a 4xx other than 429 does not clear by waiting)."""
-        deadline = self.started + self.seconds
-        not_before = self.sent_at - _LATE_REPLY_CLOCK_SKEW_S
-        while True:
-            reply = None
-            try:
-                reply = _late_turn_reply(_bot_chat_rows(base, key, session_id), self.message, not_before)
-            except urllib.error.HTTPError as exc:
-                if 400 <= exc.code < 500 and exc.code != 429:
-                    return None
-            except (urllib.error.URLError, TimeoutError, OSError, RuntimeError):
-                pass  # the peer may be restarting: read again on the next round
-            if reply is not None:
-                return reply
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return None
-            time.sleep(min(_LATE_REPLY_POLL_S, remaining))
-
-
-def _late_reply(args, late: _LateReplyWait, peer_name: str, profile: str | None, base: str, key: str,
-                session_id: str) -> int | None:
-    """Print the answer of a turn that outlived the call, read from the peer's Bot Chat; None when
-    ``--late-reply-wait`` is off or the answer did not arrive in time (the caller then says where
-    the message is). stdout carries the reply exactly as an answered call does."""
-    if late.seconds <= 0:
-        return None
-    reply = late.answer(base, key, session_id)
-    if reply is None:
-        return None
-    reply = _final_reply(reply)
-    print(f"Peer '{peer_name}' answered in its Bot Chat (session {sanitize_display_text(str(session_id))}) after "
-          "the call stopped waiting; the reply was read from there. Do NOT resend.", file=sys.stderr)
-    return _emit(args, {"peer": peer_name, "profile": profile, "session_id": session_id, "reply": reply,
-                        "late": True}, [reply or "(no reply)"])
-
-
-def _peer_dm(args, message: str, peer_name: str, profile: str | None, base: str, key: str) -> int:
+    The peer issues the run ID and drives that run from the Bot Chat turn's own receipt (also when a
+    Desktop holds the chat live), so the reply printed is the one recorded for this send. Nothing is
+    read from the shared transcript: another turn in the same Bot Chat (an identical resend, a DM
+    with the same opening, the owner typing mid-turn) is a different run and is never taken for this
+    one's answer. A failed or cancelled run is reported as such, not as a reply. When the wait ends
+    first, the message stays where it is, to be answered in the peer's Bot Chat; no reply is guessed.
+    A peer without ``/v1/runs`` gets the plain ``/api/sessions/{id}/chat`` DM."""
     session_id = ""
-    late = _LateReplyWait(float(getattr(args, "late_reply_wait", 0) or 0), message, time.time(), time.monotonic())
+    try:
+        session_id = _ensure_bot_chat(base, key)
+        accepted = _request(
+            f"{base}/v1/runs", key, method="POST",
+            body=_turn_body(message, message_key="input", session_id=session_id),
+            headers={"Idempotency-Key": f"peer-dm-{uuid.uuid4().hex}"})
+    except urllib.error.HTTPError as exc:
+        if session_id and exc.code in (404, 405):
+            return _peer_dm(args, message, peer_name, profile, base, key, late_reply_wait=0)
+        return _peer_failure(peer_name, exc)
+    except (urllib.error.URLError, TimeoutError, OSError, RuntimeError) as exc:
+        return _peer_failure(peer_name, exc)
+    run_id = str(accepted.get("run_id") or "")
+    if not run_id:
+        print(f"Peer '{peer_name}' did not return a run ID.", file=sys.stderr)
+        return 1
+    deadline = time.monotonic() + wait_s
+    interval = _LATE_REPLY_FIRST_POLL_S
+    while True:
+        remaining = deadline - time.monotonic()
+        status = None
+        try:
+            status = _run_status(base, key, run_id, remaining)
+        except urllib.error.HTTPError as exc:
+            if 400 <= exc.code < 500 and exc.code != 429:
+                break  # the run is gone or the read is refused: waiting does not clear it
+        except (urllib.error.URLError, TimeoutError, OSError, RuntimeError):
+            pass  # the peer may be restarting: read again on the next round
+        if status is not None:
+            session_id = str(status.get("session_id") or session_id)
+            state = str(status.get("status") or "")
+            if state == "completed":
+                reply = _final_reply(str(status.get("output") or ""))
+                return _emit(args, {"peer": peer_name, "profile": profile, "session_id": session_id,
+                                    "run_id": run_id, "reply": reply}, [reply or "(no reply)"])
+            if state in ("failed", "cancelled", "interrupted"):
+                detail = sanitize_display_text(str(status.get("error") or status.get("reason") or "no reason given"))
+                print(f"Peer '{peer_name}' run {run_id} {state} without a reply: {detail}. The message is in "
+                      f"its Bot Chat (session {sanitize_display_text(session_id)}).", file=sys.stderr)
+                return 1
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(interval, remaining))
+        interval = min(interval * 2, _LATE_REPLY_POLL_S)
+    return _emit(args, {"peer": peer_name, "profile": profile, "session_id": session_id, "run_id": run_id,
+                        "status": "queued"},
+                 [f"Peer '{peer_name}' took the message (run {run_id}) into its Bot Chat (session {session_id}), "
+                  f"and it is answered there. The reply did not come back within {int(wait_s)}s. Do NOT resend."])
+
+
+def _peer_dm(args, message: str, peer_name: str, profile: str | None, base: str, key: str, *,
+             late_reply_wait: float | None = None) -> int:
+    wait_s = float(getattr(args, "late_reply_wait", 0) or 0) if late_reply_wait is None else late_reply_wait
+    if wait_s > 0:
+        return _peer_dm_awaited(args, message, peer_name, profile, base, key, wait_s)
+    session_id = ""
     try:
         session_id = _ensure_bot_chat(base, key)
         result = _request(
@@ -525,9 +514,6 @@ def _peer_dm(args, message: str, peer_name: str, profile: str | None, base: str,
         # and deliver it twice. urllib raises that timeout bare; one it wraps in URLError hit while
         # connecting or sending, so the request never arrived and "could not reach" is the truth.
         if session_id and isinstance(exc, TimeoutError):
-            answered = _late_reply(args, late, peer_name, profile, base, key, session_id)
-            if answered is not None:
-                return answered
             print(f"Peer '{peer_name}' accepted the message but its turn is still running after "
                   f"{DM_TIMEOUT_S}s: the message is already in its Bot Chat (session "
                   f"{sanitize_display_text(str(session_id))}) "
@@ -539,9 +525,6 @@ def _peer_dm(args, message: str, peer_name: str, profile: str | None, base: str,
         # The peer's Bot Chat is open in its Desktop and that turn outlasted the peer's wait: the
         # message is in the open chat and is answered there, so a resend would run it twice.
         queued_in = result.get("session_id") or session_id
-        answered = _late_reply(args, late, peer_name, profile, base, key, queued_in)
-        if answered is not None:
-            return answered
         return _emit(args, {"peer": peer_name, "profile": profile, "session_id": queued_in,
                             "status": result.get("status") or "queued", "delivery_id": result.get("delivery_id")},
                      [f"Peer '{peer_name}' has its Bot Chat open, so the message went into that chat (session "
@@ -647,10 +630,10 @@ def build_peer_parser(subparsers) -> None:
             if name == "dm":
                 sp.add_argument(
                     "--late-reply-wait", type=_wait_seconds, default=0, metavar="SECONDS",
-                    help="When the reply cannot come back on the call (the peer queued the message into "
-                         "a Bot Chat open in its Desktop, or this call timed out after the peer took it), "
-                         "keep reading that Bot Chat for the answer until SECONDS after sending and print "
-                         "it as the reply (default 0: report where the message is and exit)")
+                    help="Send as a run (POST /v1/runs) and wait up to SECONDS for that run's own reply, "
+                         "also when the peer's Bot Chat answers after the peer's live wait; only the reply "
+                         "recorded under the run ID the peer issued for this send is printed (default 0: "
+                         "one chat call that reports where a queued message is and exits)")
         sp.add_argument("--json", action="store_true", default=False, help="Emit a JSON result")
 
     _remote("dm", "Message an agent on a peer gateway and print its reply", run_id=False)

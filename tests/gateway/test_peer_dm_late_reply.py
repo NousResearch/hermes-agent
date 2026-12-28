@@ -1,14 +1,17 @@
-"""A ``message_agent`` peer DM whose answer outlives the call still reaches the sender.
+"""A ``message_agent`` peer DM whose answer outlives the peer's live wait still reaches the sender,
+and only the answer to that DM.
 
-A peer DM is one ``POST /api/sessions/{id}/chat``. When the peer's Bot Chat answers after the call
-stopped waiting (the peer's live Bot Chat wait ends in a 202 ``queued``, or the sender's own client
-timeout fires after the peer took the message), the answer lands in that Bot Chat. For
-``message_agent`` the delivery runner's stdout is the only way the asking agent hears the answer, so
-the runner's ``hermes peer dm`` reads it back from the peer's transcript, bounded like a local live
-DM. A person's bare ``hermes peer dm`` keeps reporting where the message is and returns at once.
+A person's ``hermes peer dm`` is one ``POST /api/sessions/{id}/chat``; when the peer's Bot Chat answers
+after the peer stopped waiting (a 202 ``queued``), the answer lands in that Bot Chat and the call
+reports where the message is. For ``message_agent`` the delivery runner's stdout is the only way the
+asking agent hears the answer, so the runner's ``hermes peer dm --late-reply-wait`` starts the turn
+through ``POST /v1/runs`` and polls ``GET /v1/runs/{run_id}``: the answer it prints is the one the peer
+recorded under the run ID it issued for this send. Nothing is read from the shared transcript, so
+another turn in the same Bot Chat (an identical resend, a message with the same opening, the owner
+typing mid-turn) can never be reported as this DM's answer.
 
 The peer here is a real API server over aiohttp with a real session authority; only the agent turn
-is faked: it writes its rows into the Bot Chat and keeps the receipt open past the call.
+is faked: it writes rows into the Bot Chat and settles after the peer's live wait has ended.
 """
 from __future__ import annotations
 
@@ -35,12 +38,33 @@ from persistence.conversation.messages import NewMessage
 from tools.message_agent_tool import message_agent_tool
 
 ANSWER = "The disk is 41% full; nothing to do."
-STALE = "An answer to an older copy of the same question."
+OTHER = "An answer to another turn in the same Bot Chat."
+
+
+def _same_text_answered_just_before(text):
+    """An identical copy of the question, sent and answered a minute before ours (a resend, or the
+    owner asking the same thing): inside any clock-skew window a transcript scan could use."""
+    return [('user', text, -60), ('assistant', OTHER, -59)]
+
+
+def _same_opening(text):
+    """Another DM that shares our opening and is answered while ours is still running."""
+    return [('user', text[:40] + ' ... and on production?', 0), ('assistant', OTHER, 0)]
+
+
+def _owner_types_mid_turn(_text):
+    """The peer's owner types into the open Bot Chat before our answer is written."""
+    return [('user', 'also check inodes', 0)]
 
 
 @pytest_asyncio.fixture
 async def peer(tmp_path, monkeypatch, api_store):
-    """A peer gateway whose canonical Bot Chat answers only after the call has stopped waiting."""
+    """A peer gateway whose canonical Bot Chat answers only after the peer's live wait has ended.
+
+    ``turn`` shapes the faked agent turn: ``before`` / ``between`` add other turns' rows before our
+    user row / between it and our answer, ``settle_after_polls``: the receipt settles once the sender
+    has read the still-running run that many times (None: not while the test runs), ``fail`` makes
+    the turn fail instead of answering."""
     from gateway import run
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore
@@ -50,6 +74,8 @@ async def peer(tmp_path, monkeypatch, api_store):
 
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
     monkeypatch.setattr(run, '_load_gateway_config', lambda: {'platform_toolsets': {'cli': []}})
+    # The peer's own live wait ends long before the turn does: the 202 ``queued`` shape on the chat route.
+    monkeypatch.setattr('bots.dm_delivery._LIVE_WAIT_SECONDS', 0.5)
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
     runner = SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
                              _evict_cached_agent=lambda route: None, persistence=api_store(store.persistence))
@@ -64,33 +90,53 @@ async def peer(tmp_path, monkeypatch, api_store):
     from gateway.config import Platform
     runner.adapters[Platform.API_SERVER] = adapter
     runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
-    release = asyncio.Event()
+    turn = SimpleNamespace(before=None, between=None, settle_after_polls=2, fail=None, texts=[], polls=0,
+                           settle=asyncio.Event())
 
     async def execute(authority, ref, row):
         text = row['payload']['text']
+        turn.texts.append(text)
         messages = authority.persistence.messages
-        # An earlier copy of the same question, answered long before this send: not this turn.
-        messages.append(ref.session_id, NewMessage(role='user', content=text, timestamp=time.time() - 3600))
-        messages.append(ref.session_id, NewMessage(role='assistant', content=STALE, timestamp=time.time() - 3599))
+
+        def other(rows):
+            for role, content, offset in rows(text) if rows else ():
+                messages.append(ref.session_id, NewMessage(role=role, content=content, timestamp=time.time() + offset))
+
+        other(turn.before)
         messages.append(ref.session_id, NewMessage(role='user', content=text))
         messages.append(ref.session_id, NewMessage(role='assistant', content='', tool_calls=(
             {'id': 'call_1', 'type': 'function', 'function': {'name': 'terminal', 'arguments': '{"command": "df -h"}'}},)))
         messages.append(ref.session_id, NewMessage(role='tool', content='/dev/sda1 41%', tool_call_id='call_1',
                                                    tool_name='terminal'))
-        messages.append(ref.session_id, NewMessage(role='assistant', content=ANSWER))
-        await release.wait()  # the receipt settles only after the call gave up on it
+        other(turn.between)
+        if turn.fail:
+            messages.append(ref.session_id, NewMessage(role='assistant', content=turn.fail))
+        else:
+            messages.append(ref.session_id, NewMessage(role='assistant', content=ANSWER))
+        await turn.settle.wait()  # the receipt settles only after the peer's live wait, once the sender polled
+        if turn.fail:
+            raise RuntimeError('provider unavailable')
         return ANSWER
 
     monkeypatch.setattr('gateway.session_finite.execute_finite_admission', execute)
+
+    async def get_run(request):
+        turn.polls += 1
+        if turn.settle_after_polls is not None and turn.polls >= turn.settle_after_polls:
+            turn.settle.set()
+        return await adapter._handle_get_run(request)
+
     app = web.Application()
     app.router.add_get("/api/sessions", adapter._handle_list_sessions)
     app.router.add_post("/api/sessions/{session_id}/chat", adapter._handle_session_chat)
     app.router.add_get("/api/sessions/{session_id}/messages", adapter._handle_session_messages)
+    app.router.add_post("/v1/runs", adapter._handle_runs)
+    app.router.add_get("/v1/runs/{run_id}", get_run)
     try:
         async with TestClient(TestServer(app)) as cli:
             peer_mod._peer_add(SimpleNamespace(name='spark', url=str(cli.make_url('')), key='peer-key', note=''))
-            yield SimpleNamespace(home=tmp_path, chat=chat.session_id)
-            release.set()
+            yield SimpleNamespace(home=tmp_path, chat=chat.session_id, turn=turn)
+            turn.settle.set()
     finally:
         adapter._response_store.close()
         adapter._run_idempotency_store.close()
@@ -108,6 +154,8 @@ def _message_agent_runner(home, monkeypatch, tmp_path) -> tuple[list[str], str]:
     monkeypatch.setattr('tools.terminal_tool.terminal_tool', lambda command, **kw: (
         spawned.append(command), json.dumps({'output': 'started', 'session_id': 'proc_1'}))[1])
     monkeypatch.setattr(dm_delivery, '_dm_dir', lambda: tmp_path)
+    # The runner's wait is _LIVE_WAIT_MAX_SECONDS (30 min); bounded here so a regression fails, not hangs.
+    monkeypatch.setattr(dm_delivery, '_LIVE_WAIT_MAX_SECONDS', 20)
     teammate = home / 'profiles' / 'researcher'
     teammate.mkdir(parents=True)
     (teammate / 'profile.yaml').write_text('ui_meta:\n  hermes-bots:\n    shape: cloud\n', encoding='utf-8')
@@ -134,14 +182,8 @@ async def _hermes(argv: list[str], body: str, monkeypatch) -> int:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('call_ends', ['peer-wait-ends-queued', 'client-timeout'])
-async def test_a_message_agent_peer_dm_answered_after_the_call_gives_the_sender_the_answer(
-        peer, monkeypatch, tmp_path, capsys, call_ends):
-    if call_ends == 'peer-wait-ends-queued':
-        monkeypatch.setattr('bots.dm_delivery._LIVE_WAIT_SECONDS', 1.0)
-    else:
-        monkeypatch.setattr('bots.dm_delivery._LIVE_WAIT_SECONDS', 60.0)
-        monkeypatch.setattr(peer_mod, 'DM_TIMEOUT_S', 1.0)
+async def test_a_message_agent_peer_dm_answered_after_the_peer_stopped_waiting_gives_the_sender_the_answer(
+        peer, monkeypatch, tmp_path, capsys):
     argv, body = _message_agent_runner(peer.home, monkeypatch, tmp_path)
 
     code = await _hermes(argv, body, monkeypatch)
@@ -149,13 +191,81 @@ async def test_a_message_agent_peer_dm_answered_after_the_call_gives_the_sender_
 
     assert (code, out.strip()) == (0, ANSWER), err
     assert 'cannot come back' not in out + err
-    assert peer.chat in err and 'Do NOT resend' in err
+    assert len(peer.turn.texts) == 1  # sent once
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('where, rows', [
+    ('before', _same_text_answered_just_before),
+    ('before', _same_opening),
+    ('between', _owner_types_mid_turn),
+], ids=['identical-text-answered-just-before', 'another-dm-with-the-same-opening', 'owner-types-mid-turn'])
+async def test_the_answer_is_the_one_issued_for_this_dms_run_not_another_turn_in_the_bot_chat(
+        peer, monkeypatch, tmp_path, capsys, where, rows):
+    """The cases @whyyagswhy and @kvnloo reproduced against content matching: whatever else is in
+    the shared Bot Chat, the sender gets the reply recorded under its own run ID."""
+    setattr(peer.turn, where, rows)
+    argv, body = _message_agent_runner(peer.home, monkeypatch, tmp_path)
+
+    code = await _hermes(argv, body, monkeypatch)
+    out, err = capsys.readouterr()
+
+    assert (code, out.strip()) == (0, ANSWER), err
+    assert OTHER not in out and '(no reply)' not in out
+
+
+@pytest.mark.asyncio
+async def test_a_peer_turn_that_fails_is_reported_as_failed_not_as_its_reply(peer, monkeypatch, tmp_path, capsys):
+    peer.turn.fail = 'The turn stopped before it finished; partial work may be above.'
+    argv, body = _message_agent_runner(peer.home, monkeypatch, tmp_path)
+
+    code = await _hermes(argv, body, monkeypatch)
+    out, err = capsys.readouterr()
+
+    assert code == 1
+    assert peer.turn.fail not in out
+    assert 'failed' in err and 'run_' in err
+
+
+@pytest.mark.asyncio
+async def test_an_answer_that_does_not_arrive_in_time_is_not_guessed(peer, monkeypatch, capsys):
+    """The wait ends: the sender is told where the message is and not to resend; no reply is printed,
+    though the turn's rows are already in the peer's Bot Chat."""
+    peer.turn.settle_after_polls = None
+
+    code = await _hermes(['peer', 'dm', 'spark', '--late-reply-wait', '1'], 'How full is the disk?', monkeypatch)
+    out, err = capsys.readouterr()
+
+    assert code == 0, err
+    assert ANSWER not in out
+    assert 'run_' in out and peer.chat in out and 'Do NOT resend' in out
+
+
+def test_a_status_for_another_run_id_is_never_taken_as_this_dms_answer(monkeypatch, capsys):
+    """Only a status that names the run ID the peer issued for this send is accepted."""
+    calls = []
+
+    def fake_request(url, key, *, method='GET', body=None, timeout=0, headers=None):
+        calls.append((method, url))
+        if method == 'POST':
+            return {'run_id': 'run_ours', 'status': 'started'}
+        return {'object': 'hermes.run', 'run_id': 'run_someone_else', 'status': 'completed', 'output': OTHER}
+
+    monkeypatch.setattr(peer_mod, '_request', fake_request)
+    monkeypatch.setattr(peer_mod, '_ensure_bot_chat', lambda base, key: 'bot-chat')
+    args = SimpleNamespace(json=False, late_reply_wait=0.05)
+
+    code = peer_mod._peer_dm(args, 'How full is the disk?', 'spark', None, 'http://peer', 'k')
+    out = capsys.readouterr().out
+
+    assert code == 0
+    assert OTHER not in out and 'run_ours' in out and 'Do NOT resend' in out
+    assert any(m == 'GET' and u.endswith('/v1/runs/run_ours') for m, u in calls)
 
 
 @pytest.mark.asyncio
 async def test_a_bare_peer_dm_still_reports_the_queued_message_and_returns(peer, monkeypatch, capsys):
     """A person's ``hermes peer dm`` does not wait past the peer's own live wait."""
-    monkeypatch.setattr('bots.dm_delivery._LIVE_WAIT_SECONDS', 1.0)
 
     code = await _hermes(['peer', 'dm', 'spark'], 'How full is the disk?', monkeypatch)
     out = capsys.readouterr().out
@@ -163,14 +273,3 @@ async def test_a_bare_peer_dm_still_reports_the_queued_message_and_returns(peer,
     # The answer is already in the peer's Bot Chat: only a wait the caller asked for reads it.
     assert code == 0
     assert 'went into that chat' in out and 'Do NOT resend' in out and ANSWER not in out
-
-
-@pytest.mark.parametrize('rows', [
-    [('user', 'x' * 200 + ' on production?'), ('assistant', 'answer for production')],
-    [('user', 'x' * 200 + ' on staging?'), ('user', 'also check inodes')],
-], ids=['another-message-with-the-same-opening', 'another-user-row-before-the-answer'])
-def test_a_late_read_never_reports_what_it_cannot_attribute_to_the_sent_message(rows):
-    page = [{'id': i, 'role': role, 'content': content, 'timestamp': 100.0 + i}
-            for i, (role, content) in enumerate(rows)]
-
-    assert peer_mod._late_turn_reply(page, 'x' * 200 + ' on staging?', 0.0) is None

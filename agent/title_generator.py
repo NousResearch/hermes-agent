@@ -1073,8 +1073,11 @@ class TitleFollowup:
             if not reply.title or reply.needs_context:
                 return
             source = "llm" if final else "derived"
+            title, held = reply.title, _stored_title(session_db, session_id, persistence=persistence)
+            if held and re.fullmatch(re.escape(title) + r" #\d+", held):
+                title = held  # its own numbered name: numbering it again would skip to the next one
             persisted = _persist_session_title(
-                session_db, session_id, reply.title, source=source, persistence=persistence, replace=True)
+                session_db, session_id, title, source=source, persistence=persistence, replace=True)
             if persisted:
                 self._progress_left = 0
                 _notify_title(self._title_callback, persisted, source, "Follow-up title")

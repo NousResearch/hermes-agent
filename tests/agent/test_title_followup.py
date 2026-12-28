@@ -216,6 +216,46 @@ def test_a_screenshot_sent_from_the_app_is_named_from_the_first_look(chat, fake_
     assert chat.stored() == ("Garbled sidebar text", TitleSource.DERIVED)
 
 
+CLIP = {"type": "input_audio", "input_audio": {"data": "AA==", "format": "mp3"}}
+
+
+@pytest.mark.parametrize("content", [
+    [{"type": "text", "text": "fix\n\n[Image attached at: /home/me/shot.png]"}, SCREENSHOT],
+    [{"type": "text", "text": "fix\n\n[Video attached at: /home/me/clip.mp4 | 0m12s]"},
+     {"type": "text", "text": "[Video frames from /home/me/clip.mp4 | 12 frames in order, 1 per second]"}, SCREENSHOT],
+    [{"type": "text", "text": "fix\n\n[Audio attached at: C:\\Users\\me\\rec.mp3 | 0m40s]"}, CLIP],
+], ids=["image", "video", "audio"])
+def test_fix_with_a_file_is_named_from_the_first_look_and_keeps_its_folder_private(chat, fake_llm, content):
+    fake_llm.push_aux(reply("Fix attached file", True), reply("Garbled sidebar text"))
+    chat.user(content)
+    chat.progress("It shows garbled sidebar text.", after_tool=False)
+    assert chat.stored() == ("Garbled sidebar text", TitleSource.DERIVED)
+    for request in fake_llm.aux_requests():
+        asked = request["messages"][-1]["content"]
+        assert "fix" in asked and " attached at: " in asked
+        assert "/home/me" not in asked and "Users" not in asked
+
+
+@pytest.mark.parametrize("note", [
+    "[The user attached an image: shot.png]\n[Examine it with the vision_analyze tool using image_url: /home/me/shot.png]",
+    "[The user attached a video at: /home/me/clip.mp4]",
+    "[The user attached an audio file at: /home/me/rec.mp3]",
+])
+def test_a_file_the_model_cannot_open_directly_is_named_after_a_tool_without_its_folder(chat, fake_llm, note):
+    fake_llm.push_aux(reply("Fix attached file", True), reply("Garbled sidebar text"))
+    chat.user(f"{note}\n\nfix")
+    chat.progress("It shows garbled sidebar text.")
+    assert chat.stored() == ("Garbled sidebar text", TitleSource.DERIVED)
+    assert not any("/home/me" in r["messages"][-1]["content"] for r in fake_llm.aux_requests())
+
+
+def test_a_bare_recording_is_named_from_the_reply(chat, fake_llm):
+    fake_llm.push_aux(reply("Standup recording summary"))
+    chat.user([CLIP])
+    chat.answer("The recording is Monday's standup.")
+    assert chat.stored() == ("Standup recording summary", TitleSource.LLM)
+
+
 @pytest.mark.parametrize("rejected", ["Code changes", "Friendly greeting", "I cannot open that link, " + "so please tell me " * 4])
 def test_a_flagged_opener_is_renamed_even_when_its_own_title_is_rejected(chat, fake_llm, rejected):
     fake_llm.push_aux(reply(rejected, True), reply("Gateway restart"))
@@ -250,6 +290,8 @@ def test_a_held_back_title_request_follows_a_failover_too(chat, fake_llm):
     assert not fake_llm.aux_requests()
     chat.agent.model, chat.agent.provider = "fallback-model", ""
     start_deferred_title_upgrade(chat.agent)
+    wait_for_title_upgrades()
+    assert chat.stored() == ("Discord thread link", TitleSource.DERIVED)
     chat.answer(ANSWER)
     assert chat.stored() == ("Gateway restart", TitleSource.LLM)
 

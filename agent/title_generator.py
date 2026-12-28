@@ -62,6 +62,11 @@ _MAX_PROGRESS_TITLES = 3
 _PASTE_PREVIEW_LABEL = "\n\nPasted content:\n"
 # Footers the @-reference expander appends below the typed text (agent/context_references.py).
 _CONTEXT_FOOTER_RE = re.compile(r"\n+--- (?:Context Warnings|Attached Context) ---\n.*", re.DOTALL)
+# The folder in a generated attachment note (``[Image attached at: /home/me/shot.png]``): the title model needs
+# to know that a file came along and its name, not where it is stored.
+_ATTACHMENT_FOLDER_RE = re.compile(
+    r"(?m)^(\[(?:(?:Image|Audio|Video) attached at: |Video frames from |The user attached (?:an audio file|a video) at: "
+    r"|[^\]\n]*\bimage_url: ))[^\n|]*[/\\]")
 # Cap on the instant derived title; a raw fragment reads worse the longer it runs.
 MAX_DERIVED_TITLE_CHARS = 48
 # Answer-shaped guard: a tiny model sometimes answers instead of titling; longer is rejected, not truncated.
@@ -334,7 +339,8 @@ def _attachment_only_opener(message: str) -> bool:
 
 
 def _summarize_user_message(user_message: str) -> str:
-    """Text worth titling: describe a ``/skill`` invocation (it embeds the whole skill body), then strip wrappers."""
+    """Text worth titling: describe a ``/skill`` invocation (it embeds the whole skill body), then strip wrappers
+    and the folders of attached files."""
     if not user_message:
         return ""
     described = None
@@ -343,7 +349,7 @@ def _summarize_user_message(user_message: str) -> str:
         described = describe_skill_invocation(user_message)
     except Exception:
         logger.debug("Skill-scaffolding summary failed; titling raw", exc_info=True)
-    return strip_control_wrappers(user_message if described is None else described)
+    return _ATTACHMENT_FOLDER_RE.sub(r"\1", strip_control_wrappers(user_message if described is None else described))
 
 
 def build_title_input(user_message: str, title_preview: str | None = None) -> str:

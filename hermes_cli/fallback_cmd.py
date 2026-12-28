@@ -174,11 +174,15 @@ def cmd_fallback_add(args) -> None:
 
     try:
         select_provider_and_model(args=args)
-        # Raw, not ``load_config()``: that expands ``api_key: ${NAME}`` to the secret, which would
-        # then be written into ``fallback_providers`` in plain text instead of as ``key_env: NAME``.
-        new_entry = _extract_fallback_from_model_cfg(read_raw_config().get("model"))
-        # Compared expanded, like the primary and the chain, or an unchanged ``${URL}`` looks like a new endpoint.
-        effective_entry = _extract_fallback_from_model_cfg(load_config().get("model")) or new_entry
+        # Only the key is read raw: ``load_config()`` expands ``api_key: ${NAME}`` to the secret, which would
+        # then be written into ``fallback_providers`` in plain text. The route needs the loaded config, since
+        # a managed ``model.provider`` is not in the user's file.
+        raw_model = read_raw_config().get("model")
+        picked = load_config().get("model")
+        if isinstance(picked, dict):
+            keys = raw_model if isinstance(raw_model, dict) else {}
+            picked = {**picked, **{name: keys.get(name) for name in ("api_key", "key_env", "api_key_env")}}
+        new_entry = _extract_fallback_from_model_cfg(picked)
     except BaseException as picker_error:
         try:
             _restore_primary_route(model_before, active_provider_before)
@@ -197,7 +201,7 @@ def cmd_fallback_add(args) -> None:
         return
 
     from agent.backend_identity import same_deployment
-    new_ident = _identity(effective_entry or new_entry)
+    new_ident = _identity(new_entry)
     primary_entry = _extract_fallback_from_model_cfg(model_before)
     if primary_entry and same_deployment(_identity(primary_entry), new_ident):
         print(f"\n  Selected model matches the current primary ({_format_entry(new_entry)}).")

@@ -346,3 +346,18 @@ def test_onboarding_keeps_a_reachable_url_when_only_the_alternate_path_fails(bod
 
     assert (data["ok"], data["models"], data["resolved_base_url"]) == (True, [], "http://127.0.0.1:8080/v1")
     assert len(seen) == requests
+
+
+@pytest.mark.parametrize("typed", [405, 500])
+def test_onboarding_still_accepts_a_server_that_only_answers_on_the_alternate_path(typed, monkeypatch):
+    import httpx
+
+    import hermes_cli.web_routers.config_env as mod
+    from hermes_cli.web_models import EnvVarUpdate
+
+    monkeypatch.setattr(mod, "_endpoint_probe_client", lambda url, timeout: httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(typed if request.url.path == "/v1/models" else 200, text="OK"))))
+    monkeypatch.setattr(mod, "_require_token", lambda request: None)
+    data = asyncio.run(mod.validate_provider_credential(
+        EnvVarUpdate(key="OPENAI_BASE_URL", value="http://127.0.0.1:8080/v1", api_key=""), request=None))  # type: ignore[arg-type]
+    assert data["ok"] is True

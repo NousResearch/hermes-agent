@@ -151,6 +151,27 @@ class TestAddCommand:
             cmd_fallback_add(types.SimpleNamespace())
         assert not _read_config(isolated_home).get("fallback_providers")
 
+    def test_pick_is_kept_when_the_provider_is_managed(self, isolated_home, monkeypatch):
+        """``save_config`` strips a managed ``model.provider`` from the user's file; the pick still counts."""
+        managed = isolated_home / "managed"
+        managed.mkdir()
+        (managed / "config.yaml").write_text("model:\n  provider: openai\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+        _write_config(isolated_home, {"model": {"default": "gpt-5"}})
+
+        def fake_picker(args=None):
+            from hermes_cli.config import load_config, save_config
+            cfg = load_config()
+            cfg["model"] = {"provider": "openai", "default": "gpt-4o-mini"}
+            save_config(cfg)
+
+        with patch("hermes_cli.main.select_provider_and_model", side_effect=fake_picker), \
+                patch("hermes_cli.main._require_tty"):
+            from hermes_cli.fallback_cmd import cmd_fallback_add
+            cmd_fallback_add(types.SimpleNamespace())
+        assert "provider" not in _read_config(isolated_home)["model"]
+        assert _read_config(isolated_home)["fallback_providers"] == [{"provider": "openai", "model": "gpt-4o-mini"}]
+
     def test_add_appends_new_entry(self, isolated_home):
         _write_config(isolated_home, {
             "model": {"provider": "anthropic", "default": "claude-sonnet-4-6"},

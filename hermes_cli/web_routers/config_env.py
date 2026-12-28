@@ -1269,8 +1269,9 @@ async def _probe_openai_compatible_models(base_url: str, headers: Optional[dict]
     that served the model list is what the caller must PERSIST: the runtime appends
     ``/chat/completions`` to the saved URL verbatim, so a bare host root that only "detected" via
     ``/v1/models`` would 404 every chat (#65488). ``response`` is None when no candidate could be
-    reached at all. ``connectivity`` (onboarding, which then asks for a model name) keeps a success from
-    the URL as typed unless the alternate serves a model list, whatever error the alternate answers."""
+    reached at all. ``connectivity`` (onboarding, which then asks for a model name) takes any success
+    over any error but a refused key at the URL as typed, and that URL over the alternate unless only
+    the alternate lists models."""
     base = base_url.rstrip("/")
     alternate = base[:-3].rstrip("/") if base.lower().endswith("/v1") else base + "/v1"
     resolved, resp = base, None
@@ -1284,10 +1285,11 @@ async def _probe_openai_compatible_models(base_url: str, headers: Optional[dict]
             # Keep the most informative response: a real JSON model list or 401/403 from /v1
             # must not be overwritten by a 200 HTML SPA catch-all on the alternate path.
             rank = _probe_response_rank(candidate_resp)
-            if connectivity and candidate == base and candidate_resp.is_success:
-                if rank >= 4:
+            if connectivity and candidate_resp.is_success:
+                if candidate == base and rank >= 4:
                     return candidate, candidate_resp
-                rank = 4
+                if best_rank != 3:  # a refused key at the URL as typed still wins
+                    rank = max(rank, 4)
             if resp is None or rank > best_rank:
                 resolved, resp, best_rank = candidate, candidate_resp, rank
             if best_rank == 5:

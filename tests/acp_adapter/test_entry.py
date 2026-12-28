@@ -101,3 +101,41 @@ def test_console_script_runs_in_the_selected_profile(tmp_path, flags, profile):
 
     served = [line for line in out.stdout.splitlines() if line.startswith("SERVED ")]
     assert served == [f"SERVED {root / 'profiles' / profile if profile else root}"], out.stdout + out.stderr
+
+
+def test_deleted_sticky_profile_reenters_full_cli(monkeypatch, tmp_path):
+    """A deleted/invalid sticky active_profile falls back to the full CLI's friendly error,
+    not a traceback (regression: live_profile_home() returning None used to raise)."""
+    (tmp_path / "active_profile").write_text("ghost\n", encoding="utf-8")
+    monkeypatch.delitem(sys.modules, "hermes_cli.main", raising=False)
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: tmp_path)
+    monkeypatch.setattr("hermes_cli._startup_fast.live_profile_home", lambda name: None)
+    monkeypatch.setattr(entry, "_setup_logging", lambda: None)
+    monkeypatch.setattr(entry, "_load_env", lambda: None)
+    reentered = []
+    monkeypatch.setattr(entry, "_reenter_full_cli", lambda argv: reentered.append(list(argv)))
+    entry.main([])
+    assert reentered == [[]]
+
+
+def test_missing_acp_package_prints_install_hint(monkeypatch):
+    """A missing acp package prints the install hint instead of a ModuleNotFoundError traceback."""
+    import builtins
+    monkeypatch.setattr(entry, "_setup_logging", lambda: None)
+    monkeypatch.setattr(entry, "_load_env", lambda: None)
+    monkeypatch.setattr(entry, "_apply_sticky_profile_home", lambda: True)
+    monkeypatch.setattr("agent.ssl_verify.install_truststore", lambda: None)
+    hint = []
+    monkeypatch.setattr(entry, "_print_acp_missing_hint", lambda exc: hint.append(exc))
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "acp":
+            raise ImportError("No module named 'acp'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    with pytest.raises(SystemExit) as excinfo:
+        entry.main([])
+    assert excinfo.value.code == 1
+    assert len(hint) == 1

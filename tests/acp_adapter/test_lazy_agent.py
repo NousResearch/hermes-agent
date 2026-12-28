@@ -6,17 +6,22 @@ from unittest.mock import AsyncMock
 
 import acp
 import pytest
+from acp.schema import AuthMethodAgent, TerminalAuthMethod
 
 from acp_adapter.lazy_agent import LazyACPAgent
 
 
-def _controlled_agent(monkeypatch, gate, real=None, error=None):
+def _controlled_agent(monkeypatch, gate, real=None, error=None, auth_methods=None):
     """A LazyACPAgent whose background build blocks on ``gate`` (no real imports)."""
     def build(self):
-        gate.wait(10)
         if error is not None:
+            if not self._auth.done():
+                self._auth.set_exception(error)
             self._future.set_exception(error)
             return
+        # Computed early, exactly like the real _build does before importing gateway_server.
+        self._auth.set_result(auth_methods if auth_methods is not None else [])
+        gate.wait(10)
         with self._lock:
             self._real = real
             self._attach_locked()
@@ -29,14 +34,21 @@ def _controlled_agent(monkeypatch, gate, real=None, error=None):
 @pytest.mark.asyncio
 async def test_initialize_is_immediate_while_real_agent_is_importing(monkeypatch):
     gate = threading.Event()
-    agent = _controlled_agent(monkeypatch, gate, real=SimpleNamespace())
+    auth = [
+        AuthMethodAgent(id="openrouter", name="openrouter runtime credentials", description="d"),
+        TerminalAuthMethod(id="hermes-setup", name="Configure Hermes provider", type="terminal",
+                           args=["--setup"], description="d"),
+    ]
+    agent = _controlled_agent(monkeypatch, gate, real=SimpleNamespace(), auth_methods=auth)
     try:
         response = await asyncio.wait_for(agent.initialize(protocol_version=1), timeout=2)
         assert response.protocol_version == acp.PROTOCOL_VERSION
         assert response.agent_info.name == "hermes-agent"
         assert response.agent_info.version
         assert response.agent_capabilities.load_session is True
-        assert [method.id for method in response.auth_methods] == ["hermes-setup"]
+        # authMethods comes from the background build_auth_methods() (full, incl. the provider),
+        # not a terminal-only static subset — identical to the real agent's answer.
+        assert [m.id for m in response.auth_methods] == ["openrouter", "hermes-setup"]
         assert not agent._future.done()  # answered before the background import finished
     finally:
         gate.set()

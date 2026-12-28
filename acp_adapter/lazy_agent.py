@@ -24,10 +24,9 @@ import acp
 from acp.schema import (
     AgentCapabilities, Implementation, InitializeResponse, PromptCapabilities,
     SessionCapabilities, SessionCloseCapabilities, SessionForkCapabilities,
-    SessionListCapabilities, SessionResumeCapabilities, TerminalAuthMethod,
+    SessionListCapabilities, SessionResumeCapabilities,
 )
 
-from acp_adapter.auth import TERMINAL_SETUP_AUTH_METHOD_ID  # module import is light (typing only)
 from hermes_cli import __version__
 
 logger = logging.getLogger(__name__)
@@ -38,6 +37,9 @@ class LazyACPAgent:
 
     def __init__(self):
         self._future: ThreadFuture = ThreadFuture()
+        # Auth methods are computed on the background thread too, so the shim's initialize
+        # advertises the SAME auth methods as the real agent (not a terminal-only subset).
+        self._auth: ThreadFuture = ThreadFuture()
         self._conn = None
         self._real = None
         self._lock = threading.Lock()
@@ -59,10 +61,14 @@ class LazyACPAgent:
                 # Must stay the FIRST step of this thread's import chain (#58083).
                 from acp_adapter.entry import _warm_memory_provider_import
                 _warm_memory_provider_import(logger)
+            from acp_adapter.auth import build_auth_methods
+            self._auth.set_result(build_auth_methods())
             from acp_adapter.gateway_server import GatewayACPAgent
             agent = GatewayACPAgent()
         except BaseException as exc:  # never leave waiters hanging, incl. on KeyboardInterrupt
             logger.exception("Lazy ACP agent: background initialization failed")
+            if not self._auth.done():
+                self._auth.set_exception(exc)
             self._future.set_exception(exc)
             return
         with self._lock:
@@ -123,14 +129,9 @@ class LazyACPAgent:
                 session_capabilities=SessionCapabilities(
                     close=SessionCloseCapabilities(), fork=SessionForkCapabilities(),
                     list=SessionListCapabilities(), resume=SessionResumeCapabilities())),
-            # Static handshake cannot run detect_provider()'s heavy import chain; the terminal
-            # setup method is always advertised, exactly as acp_adapter.auth.build_auth_methods
-            # does. The provider-specific method appears once the real agent answers (post-ready).
-            auth_methods=[TerminalAuthMethod(
-                id=TERMINAL_SETUP_AUTH_METHOD_ID, name="Configure Hermes provider", type="terminal",
-                args=["--setup"],
-                description=("Open Hermes' interactive model/provider setup in a terminal. "
-                             "Use this when Hermes has not been configured on this machine yet."))])
+            # The background thread already computed the real auth methods (incl. the configured
+            # provider), so this reply is identical to the real agent's, just earlier.
+            auth_methods=await asyncio.wrap_future(self._auth))
 
     # ------------------------------------------------------------------ delegation
 

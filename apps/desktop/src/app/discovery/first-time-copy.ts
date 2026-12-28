@@ -173,10 +173,11 @@ const en: FirstTimeCopy = {
         violet: 'Violet',
         pink: 'Pink',
         red: 'Red',
+        salmon: 'Salmon',
         orange: 'Orange',
         yellow: 'Yellow',
         green: 'Green',
-        cyan: 'Cyan'
+        cyan: 'Cyan',
       },
       artwork: {
         title: 'Make it beautiful',
@@ -336,10 +337,11 @@ const fr: FirstTimeCopy = {
         violet: 'Violet',
         pink: 'Rose',
         red: 'Rouge',
+        salmon: 'Saumon',
         orange: 'Orange',
         yellow: 'Jaune',
         green: 'Vert',
-        cyan: 'Cyan'
+        cyan: 'Cyan',
       },
       artwork: {
         title: 'Rendez-le beau',
@@ -499,10 +501,11 @@ const de: FirstTimeCopy = {
         violet: 'Violett',
         pink: 'Pink',
         red: 'Rot',
+        salmon: 'Lachs',
         orange: 'Orange',
         yellow: 'Gelb',
         green: 'Grün',
-        cyan: 'Cyan'
+        cyan: 'Cyan',
       },
       artwork: {
         title: 'Mach es schön',
@@ -663,10 +666,11 @@ const es: FirstTimeCopy = {
         violet: 'Violeta',
         pink: 'Rosa',
         red: 'Rojo',
+        salmon: 'Salmón',
         orange: 'Naranja',
         yellow: 'Amarillo',
         green: 'Verde',
-        cyan: 'Cian'
+        cyan: 'Cian',
       },
       artwork: {
         title: 'Hazlo bonito',
@@ -826,10 +830,11 @@ const ja: FirstTimeCopy = {
         violet: 'バイオレット',
         pink: 'ピンク',
         red: 'レッド',
+        salmon: 'サーモン',
         orange: 'オレンジ',
         yellow: 'イエロー',
         green: 'グリーン',
-        cyan: 'シアン'
+        cyan: 'シアン',
       },
       artwork: {
         title: '美しく彩る',
@@ -989,10 +994,11 @@ const zh: FirstTimeCopy = {
         violet: '紫色',
         pink: '粉色',
         red: '红色',
+        salmon: '三文鱼',
         orange: '橙色',
         yellow: '黄色',
         green: '绿色',
-        cyan: '青色'
+        cyan: '青色',
       },
       artwork: {
         title: '让它更美',
@@ -1152,10 +1158,11 @@ const zhHant: FirstTimeCopy = {
         violet: '紫色',
         pink: '粉紅色',
         red: '紅色',
+        salmon: '鮭魚',
         orange: '橘色',
         yellow: '黃色',
         green: '綠色',
-        cyan: '青色'
+        cyan: '青色',
       },
       artwork: {
         title: '讓它更美',
@@ -1315,10 +1322,11 @@ const ru: FirstTimeCopy = {
         violet: 'Фиолетовый',
         pink: 'Розовый',
         red: 'Красный',
+        salmon: 'Лосось',
         orange: 'Оранжевый',
         yellow: 'Жёлтый',
         green: 'Зелёный',
-        cyan: 'Голубой'
+        cyan: 'Голубой',
       },
       artwork: {
         title: 'Сделайте красиво',
@@ -1478,10 +1486,11 @@ const ar: FirstTimeCopy = {
         violet: 'بنفسجي',
         pink: 'وردي',
         red: 'أحمر',
+        salmon: 'سلمون',
         orange: 'برتقالي',
         yellow: 'أصفر',
         green: 'أخضر',
-        cyan: 'سماوي'
+        cyan: 'سماوي',
       },
       artwork: {
         title: 'اجعله جميلًا',

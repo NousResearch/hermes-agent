@@ -157,7 +157,12 @@ def _owner_ref(authority, ref, params):
     if params.get('operation') not in _OWNER_AUTHORIZED:
         return ref
     from gateway.session_contract import SessionRef
-    owner = authority_persistence(authority).bindings.lineage_owner(ref.session_id)
+    bindings = authority_persistence(authority).bindings
+    if params.get('operation') == 'delete':
+        # A damaged chat's segment answers for its owner, whose delete takes the whole chat or refuses (#155582).
+        owner = bindings.delete_owner(ref.session_id).owner
+    else:
+        owner = bindings.lineage_owner(ref.session_id)
     if owner == ref.session_id and params.get('operation') == 'delete':
         from gateway.session_route_recovery import messaging_owner_ref
         return messaging_owner_ref(authority, ref)

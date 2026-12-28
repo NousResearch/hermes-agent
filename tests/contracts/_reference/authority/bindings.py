@@ -42,6 +42,7 @@ from .bindings_lineage import (
     LEGACY_PREFIX,
     RECEIPT_PREFIX,
     decode,
+    delete_lineage_owner,
     local_conversation_ids,
     local_lineage_owner,
     local_physical_target,
@@ -375,7 +376,7 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
 
     def delete_owner(self, session_id: SessionId) -> DeleteOwner:
         meta, sessions = self._committed()
-        owner = local_lineage_owner(meta, sessions, str(session_id))
+        owner = delete_lineage_owner(self._backend, self._backend.scope, meta, sessions, str(session_id))
         try:
             receipt = decode(meta[RECEIPT_PREFIX + owner]) if RECEIPT_PREFIX + owner in meta else None
         except (TypeError, ValueError):

@@ -469,10 +469,10 @@ def lineage_owner(holder, session_id):
 
 
 def delete_owner(holder, session_id):
-    """``(owner, principal_id, route)`` in one read: ``local_lineage_owner`` and what its stored receipt names."""
-    from ..conversation._store.local import POLICY_PREFIX, local_lineage_owner
+    """``(owner, principal_id, route)`` in one read: ``delete_lineage_owner`` and what its stored receipt names."""
+    from ..conversation._store.local import POLICY_PREFIX, delete_lineage_owner
     with holder._read_ctx() as conn:
-        owner = local_lineage_owner(conn, session_id)
+        owner = delete_lineage_owner(conn, session_id)
         saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + owner,)).fetchone()
     try:
         receipt = json.loads(saved[0]) if saved else None

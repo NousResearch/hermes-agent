@@ -326,7 +326,7 @@ class SessionBindingRepository(Protocol):
         ...
 
     def delete_owner(self, session_id: SessionId) -> DeleteOwner:
-        """``lineage_owner(session_id)`` with the principal and route its stored receipt names (``DeleteOwner``), in one read."""
+        """The creation id a delete of ``session_id`` answers for, with the principal and route its stored receipt names (``DeleteOwner``), in one read: ``lineage_owner``, except that a segment whose ``chat_id`` names a local root (a row carrying itself as ``chat_id``) that cannot vouch for it answers for that root, so the delete takes the whole chat or refuses: when the root's receipt is gone and the rows' verified lineage (each ``/new`` child naming its parent in ``_reset_from`` and each compression chain step, with the root's ``chat_id``, route and user; forks excluded) holds the segment, and whenever the receipt does not read as a receipt."""
         ...
 
     def conversation_ids(self, session_id: SessionId) -> list[SessionId]:

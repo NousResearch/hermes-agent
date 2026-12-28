@@ -238,8 +238,8 @@ def _fleet(monkeypatch, tmp_path, *, current, labels, located,
     from types import SimpleNamespace
 
     rec = SimpleNamespace(
-        kickstarts=[], drains=[], current_restarts=[], waits=[],
-        locates=[], registered_checks=[], current_verifies=[],
+        kickstarts=[], drains=[], current_restarts=[], restart_kwargs=[], waits=[],
+        locates=[], registered_checks=[], current_verifies=[], force_restarts=[],
     )
 
     plist = tmp_path / f"{current}.plist"
@@ -291,8 +291,15 @@ def _fleet(monkeypatch, tmp_path, *, current, labels, located,
         return (wait_results or {}).get(label, True)
 
     monkeypatch.setattr(gw, "_wait_for_launchd_service_pid", fake_wait)
+    def fake_launchd_restart(**kw):
+        rec.current_restarts.append(current)
+        rec.restart_kwargs.append(kw)
+
+    monkeypatch.setattr(gw, "launchd_restart", fake_launchd_restart)
+    from hermes_cli import update_cmd_force_stop as force_stop
     monkeypatch.setattr(
-        gw, "launchd_restart", lambda: rec.current_restarts.append(current)
+        force_stop, "force_restart_gateway",
+        lambda pid, home, label, wait=True: rec.force_restarts.append((pid, label)) or True,
     )
 
     # The current profile is now verified the same way siblings are: a
@@ -451,6 +458,59 @@ class TestRestartMacosLaunchdGateways:
         assert rec.kickstarts == [f"gui/{UID}/ai.hermes.gateway-dormant"]
         assert restarted == ["ai.hermes.gateway", "ai.hermes.gateway-dormant"]
         assert failed == []
+
+    def test_force_restart_skips_drains_for_current_and_sibling(self, monkeypatch, tmp_path, capsys):
+        """``hermes update --force`` must not fall back to the drain wait on the post-update
+        restart (an already-up-to-date update has no pre-swap pause): every launchd gateway is
+        asked to stop live work at once, including the current profile."""
+        current = "ai.hermes.gateway"
+        sibling = "ai.hermes.gateway-a"
+        rec = _fleet(
+            monkeypatch, tmp_path, current=current, labels=[current, sibling],
+            located={current: (f"gui/{UID}", 100), sibling: (f"gui/{UID}", 200)},
+        )
+        restarted: list[str] = []
+        failed: list[str] = []
+
+        _restart_macos_launchd_gateways(restarted, failed, drain_budget=0.0, force=True)
+
+        assert rec.current_restarts == [current]
+        assert rec.restart_kwargs == [{"force": True}]
+        assert rec.drains == []
+        assert rec.force_restarts == [(200, sibling)]
+        assert restarted == [current, sibling]
+        assert failed == []
+        assert "draining" not in capsys.readouterr().out
+
+    def test_launchd_restart_force_stops_live_work_without_draining(self, monkeypatch, capsys):
+        """The invoking profile's own launchd restart takes the force path instead of SIGUSR1."""
+        from gateway import status
+
+        calls = []
+        monkeypatch.setattr(gw, "get_launchd_label", lambda: "ai.hermes.gateway")
+        monkeypatch.setattr(gw, "_launchd_domain", lambda: f"gui/{UID}")
+        monkeypatch.setattr(gw, "refresh_launchd_plist_if_needed", lambda: True)
+        monkeypatch.setattr(status, "get_running_pid", lambda **kw: 654)
+        monkeypatch.setattr(status, "get_process_start_time", lambda pid: 123)
+        monkeypatch.setattr(gw, "_is_pid_ancestor_of_current_process", lambda pid: False)
+        monkeypatch.setattr(gw, "probe_gateway_loop_liveness", lambda pid, **kw: gw.GATEWAY_LOOP_ALIVE)
+        monkeypatch.setattr(gw, "_graceful_restart_via_sigusr1",
+                            lambda *a, **k: pytest.fail("--force must not request a drain"))
+        monkeypatch.setattr(gw, "_wait_for_launchd_service_pid",
+                            lambda *a, **k: calls.append("spawned") or True)
+        from hermes_cli import update_cmd_force_stop as force_stop
+        monkeypatch.setattr(
+            force_stop, "force_restart_gateway",
+            lambda pid, home, label, wait=True: calls.append(("force", pid, label)) or True,
+        )
+
+        gw.launchd_restart(force=True)
+
+        assert ("force", 654, "Gateway PID 654") in calls
+        assert "spawned" in calls
+        out = capsys.readouterr().out
+        assert "draining" not in out
+        assert "Service restart requested" in out
 
     def test_graceful_drain_with_keepalive_respawn_skips_kickstart(
         self, monkeypatch, tmp_path

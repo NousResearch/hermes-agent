@@ -189,6 +189,19 @@ def restart_left_pending(pid: int, home: Optional[Path] = None, *, start_time: O
     return probe_gateway_loop_liveness(pid, home=home) != GATEWAY_LOOP_WEDGED
 
 
+def _restart_left_pending(pid: int, label: str, pending: set | None, born, *, supervised: bool = True) -> bool:
+    """The drain wait ran out on gateway ``(pid, born)`` still doing live work: leave it running (it
+    holds the restart and takes it at its first idle moment) and count it restart-pending for the
+    fleet matrix and the runtime reconciliation. False when it is gone, replaced, unsignalled or
+    wedged: the caller's escalation stands."""
+    from hermes_cli.update_cmd_fleet import _gateway_home_for_pid
+    if not leave_restart_pending(pid, label, _gateway_home_for_pid(pid), start_time=born, supervised=supervised):
+        return False
+    if pending is not None:
+        pending.add(pid)
+    return True
+
+
 def leave_restart_pending(pid: int, label: str, home: Optional[Path] = None, *, start_time: Optional[int],
                           supervised: bool = True) -> bool:
     """When :func:`restart_left_pending` holds, say so (:func:`report_restart_left_pending`) and return

@@ -218,3 +218,47 @@ def test_recovery_never_starts_a_unit_whose_force_stop_is_still_running(monkeypa
     [claim] = pause_record._claims(pause_record.record_path())
     owed = pause_record.read(claim)["token"]
     assert [u["unit"] for u in owed["posix_units"]] == ["hermes-gateway.service"], "the unit's restart was dropped"
+
+
+def test_force_restart_gateway_asks_control_socket_and_waits(monkeypatch):
+    """The post-update restart uses the same force control verb, then waits for exit."""
+    from gateway import control_socket
+    from hermes_cli import gateway as gw
+
+    calls = []
+    monkeypatch.setattr(force_stop, "_live_work", lambda entry: [])
+    monkeypatch.setattr(
+        control_socket, "query_gateway_control",
+        lambda home, verb, params=None, timeout=None: calls.append((str(home), verb, params))
+        or {"force": True, "pausing": True},
+    )
+    monkeypatch.setattr(
+        gw, "_wait_for_pid_exit",
+        lambda pid, timeout: calls.append(("wait", pid, timeout)) or True,
+    )
+    assert force_stop.force_restart_gateway(4321, "/tmp/home", "svc") is True
+    assert calls == [
+        ("/tmp/home", "pause-for-update", {"force": True}),
+        ("wait", 4321, force_stop.FORCE_KILL_AFTER_S),
+    ]
+
+
+def test_post_update_restart_force_bypasses_the_drain(monkeypatch):
+    """An update with no checkout move still takes the force path when the token says so."""
+    from hermes_cli import gateway as gw
+    from hermes_cli import update_cmd_fleet as fleet
+
+    calls = []
+    monkeypatch.setattr(gw, "_is_pid_ancestor_of_current_process", lambda pid: False)
+    monkeypatch.setattr(gw, "probe_gateway_loop_liveness", lambda pid, **kw: "alive")
+    monkeypatch.setattr(fleet, "_gateway_home_for_pid", lambda pid: "/tmp/home")
+    monkeypatch.setattr(
+        force_stop, "force_restart_gateway",
+        lambda pid, home, label, wait=True: calls.append((pid, str(home), label)) or True,
+    )
+    monkeypatch.setattr(
+        gw, "_graceful_restart_via_sigusr1",
+        lambda *a, **k: pytest.fail("--force must not request a drain"),
+    )
+    assert fleet._drain_or_signal_gateway_for_update(4321, 900.0, "svc", force=True) is True
+    assert calls == [(4321, "/tmp/home", "svc")]

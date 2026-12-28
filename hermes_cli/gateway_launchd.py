@@ -899,9 +899,10 @@ def _wait_for_launchd_service_pid(
     return poll_until(_fresh_pid, max(timeout, 0.5), 0.5)
 
 
-def launchd_restart() -> int | None:
+def launchd_restart(*, force: bool = False) -> int | None:
     """Restart the invoking profile's launchd gateway. Returns the PID left running with its restart
-    pending (live work outlived the drain wait; KeepAlive relaunches it once idle), else None."""
+    pending (live work outlived the drain wait; KeepAlive relaunches it once idle), else None.
+    ``force`` (``hermes update --force``) stops live work at once instead of draining it."""
     gateway_service_owner.refuse_foreign_launchd_plist("restart")
     label = _gw().get_launchd_label()
     domain = _gw()._launchd_domain()
@@ -917,12 +918,18 @@ def launchd_restart() -> int | None:
     # failure instead of stalling the update for 90s.
     refresh_ok = _gw().refresh_launchd_plist_if_needed()
     from gateway.status import get_process_start_time, get_running_pid
+    from hermes_cli.update_cmd_force_stop import force_restart_gateway
+    from hermes_cli.update_cmd_posix_pause import _home_of
     try:
         pid = get_running_pid()
         born = get_process_start_time(pid) if pid is not None else None  # the identity signalled
         if pid is not None and _gw()._request_gateway_self_restart(pid):
             _launchd_ok("✓ Service restart requested")
             return
+        home = None
+        if pid is not None and force:
+            with contextlib.suppress(Exception):
+                home = _home_of(pid)
         if pid is not None and _gw().probe_gateway_loop_liveness(pid) == _gw().GATEWAY_LOOP_WEDGED:
             # Event loop provably dead: it can't process a graceful shutdown, so a full drain wait
             # only stalls the restart (and `hermes update`). Bounded SIGTERM → SIGKILL, ~10s.
@@ -931,26 +938,36 @@ def launchd_restart() -> int | None:
             pid = None
         from hermes_cli.update_cmd_drain_report import leave_restart_pending
         from hermes_cli.update_cmd_posix_pause import is_left_pending
-        if pid is not None and is_left_pending(pid) and leave_restart_pending(pid, f"Gateway PID {pid}", start_time=born):
+        if pid is not None and not force and is_left_pending(pid) and leave_restart_pending(
+                pid, f"Gateway PID {pid}", start_time=born):
             return pid  # the update's pause already waited it out
         if pid is not None:
-            # Graceful in-band restart via SIGUSR1 (mirrors systemd); the budget covers both the idle wait
-            # and the drain. A bare SIGTERM would lose the resume_pending handoff. Announce BEFORE waiting:
-            # surfaces with no other feedback (desktop updater) read silence as "update stuck".
-            wait_budget = _gw()._get_restart_exit_wait_budget()
-            print(f"→ Stopping gateway (PID {pid}) — draining in-flight runs (up to {wait_budget:.0f}s)...")
-            from hermes_cli.update_cmd_drain_report import drain_progress_reporter
-            if _gw()._graceful_restart_via_sigusr1(pid, wait_budget, on_progress=drain_progress_reporter(budget_s=wait_budget)):
-                # KeepAlive revives a planned exit, so do NOT kickstart (-k would kill the replacement) —
-                # but a clean exit doesn't prove supervision, so verify a replacement PID appears first.
-                if _gw()._wait_for_launchd_service_pid(label, pid, timeout=15.0, domain=domain):
-                    _launchd_ok("✓ Service restart requested")
-                    return
-                print("⚠ launchd did not revive the gateway after its graceful exit — forcing restart")
+            if force:
+                if force_restart_gateway(pid, home, f"Gateway PID {pid}"):
+                    if _gw()._wait_for_launchd_service_pid(label, pid, timeout=15.0, domain=domain):
+                        _launchd_ok("✓ Service restart requested")
+                        return
+                    print("⚠ launchd did not revive the gateway after its forced exit — forcing restart")
+                else:
+                    print("⚠ Gateway did not stop at once after --force — forcing launchd restart")
             else:
-                if leave_restart_pending(pid, f"Gateway PID {pid}", start_time=born):
-                    return pid  # the budget bounds the wait, never the work: KeepAlive relaunches it once idle
-                print(f"⚠ Gateway drain timed out after {wait_budget:.0f}s — forcing launchd restart")
+                # Graceful in-band restart via SIGUSR1 (mirrors systemd); the budget covers both the idle wait
+                # and the drain. A bare SIGTERM would lose the resume_pending handoff. Announce BEFORE waiting:
+                # surfaces with no other feedback (desktop updater) read silence as "update stuck".
+                wait_budget = _gw()._get_restart_exit_wait_budget()
+                print(f"→ Stopping gateway (PID {pid}) — draining in-flight runs (up to {wait_budget:.0f}s)...")
+                from hermes_cli.update_cmd_drain_report import drain_progress_reporter
+                if _gw()._graceful_restart_via_sigusr1(pid, wait_budget, on_progress=drain_progress_reporter(budget_s=wait_budget)):
+                    # KeepAlive revives a planned exit, so do NOT kickstart (-k would kill the replacement) —
+                    # but a clean exit doesn't prove supervision, so verify a replacement PID appears first.
+                    if _gw()._wait_for_launchd_service_pid(label, pid, timeout=15.0, domain=domain):
+                        _launchd_ok("✓ Service restart requested")
+                        return
+                    print("⚠ launchd did not revive the gateway after its graceful exit — forcing restart")
+                else:
+                    if leave_restart_pending(pid, f"Gateway PID {pid}", start_time=born):
+                        return pid  # the budget bounds the wait, never the work: KeepAlive relaunches it once idle
+                    print(f"⚠ Gateway drain timed out after {wait_budget:.0f}s — forcing launchd restart")
         # A refresh that refused an unbootable definition kept a registered job: the kickstart below runs it.
         if (not refresh_ok and _gw().get_launchd_plist_path().exists() and not _gw().launchd_plist_is_current()
                 and definition_launcher_failure(_gw().generate_launchd_plist()) is None):

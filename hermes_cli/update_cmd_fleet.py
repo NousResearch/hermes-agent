@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from hermes_cli.update_cmd_common import _best_effort
+from hermes_cli.update_cmd_drain_report import _restart_left_pending
 from hermes_cli.update_host_obligation import PROFILE_MARKER_NAME
 from hermes_cli.update_inventory import _gateway_service_matches_profile
 
@@ -844,7 +845,7 @@ def _warn_incomplete_gateway_fleet_restart(failed_units: list, left_running: Col
 
 
 def _restart_launchd_gateway_after_update(
-    *, supervision_verify: bool = True, self_restart_pending: set | None = None,
+    *, supervision_verify: bool = True, self_restart_pending: set | None = None, force: bool = False,
 ) -> tuple[list, list]:
     """Restart the invoking profile's launchd gateway after an update.
 
@@ -884,7 +885,7 @@ def _restart_launchd_gateway_after_update(
         # and verification-only — the restart itself is never gated on `launchctl list` (#74973).
         old_pid = _launchctl_supervised_pid(current_label) if supervision_verify else None
         try:
-            if (pending_pid := launchd_restart()) is not None:
+            if (pending_pid := (launchd_restart(force=True) if force else launchd_restart())) is not None:
                 if self_restart_pending is not None:
                     self_restart_pending.add(pending_pid)  # the fleet matrix: restart pending, not stale
                 return [], []
@@ -934,7 +935,7 @@ def _restart_launchd_gateway_after_update(
 
 def _restart_macos_launchd_gateways(
     restarted_services: list, failed_or_stale_units: list, drain_budget: float, *, require_supervision: bool = False,
-    self_restart_pending: set | None = None,
+    self_restart_pending: set | None = None, force: bool = False,
 ) -> None:
     """Restart every launchd-managed gateway after an update (macOS).
 
@@ -963,7 +964,7 @@ def _restart_macos_launchd_gateways(
     current_label = get_launchd_label()
     resumed = already_restarted()["labels"]  # paused for the update, restarted on the new code
     _restarted, _failed = ([], []) if current_label in resumed else _restart_launchd_gateway_after_update(
-        supervision_verify=True, self_restart_pending=self_restart_pending)
+        supervision_verify=True, self_restart_pending=self_restart_pending, force=force)
     restarted_services.extend(_restarted)
     failed_or_stale_units.extend(_failed)
 
@@ -995,17 +996,21 @@ def _restart_macos_launchd_gateways(
                 continue  # A profile without an installed job has no restart target.
             graceful_ok = False
             born = _signalled_identity(old_pid) if old_pid else None
-            if old_pid is not None and old_pid > 0 and not is_left_pending(old_pid):
-                print(f"  → {label}: draining (up to {drain_budget:.0f}s)...")
-                from hermes_cli.update_cmd_drain_report import drain_progress_reporter
-                graceful_ok = _graceful_restart_via_sigusr1(
-                    old_pid, drain_timeout=drain_budget,
-                    on_progress=drain_progress_reporter(_gateway_home_for_pid(old_pid), budget_s=drain_budget))
+            if old_pid is not None and old_pid > 0 and not (not force and is_left_pending(old_pid)):
+                if force:
+                    from hermes_cli.update_cmd_force_stop import force_restart_gateway
+                    graceful_ok = force_restart_gateway(old_pid, None, label)
+                else:
+                    print(f"  → {label}: draining (up to {drain_budget:.0f}s)...")
+                    from hermes_cli.update_cmd_drain_report import drain_progress_reporter
+                    graceful_ok = _graceful_restart_via_sigusr1(
+                        old_pid, drain_timeout=drain_budget,
+                        on_progress=drain_progress_reporter(_gateway_home_for_pid(old_pid), budget_s=drain_budget))
             if graceful_ok and _wait_for_launchd_service_pid(label, old_pid=old_pid, timeout=10.0, domain=domain):
                 # KeepAlive already respawned it on new code — a kickstart would kill it.
                 restarted_services.append(label)
                 continue
-            if not graceful_ok and old_pid and _restart_left_pending(old_pid, label, self_restart_pending, born):
+            if not force and not graceful_ok and old_pid and _restart_left_pending(old_pid, label, self_restart_pending, born):
                 continue
             try:
                 _launchd_kickstart(label, domain)
@@ -1138,7 +1143,7 @@ def _warn_gateway_restart_phase_aborted(exc: BaseException, pids) -> None:
 
 
 def _drain_or_signal_gateway_for_update(
-    pid: int, drain_budget: float, label: str, *, self_restart_pending: set | None = None,
+    pid: int, drain_budget: float, label: str, *, self_restart_pending: set | None = None, force: bool = False,
 ) -> bool:
     """Three-way triage (shared by systemd and bare-process paths) for handing a
     running gateway over to new code. Returns True when signalled/stopped.
@@ -1182,8 +1187,11 @@ def _drain_or_signal_gateway_for_update(
         _escalate_wedged_gateway(pid)
         return True
     from hermes_cli.update_cmd_posix_pause import is_left_pending
-    if is_left_pending(pid):
+    if not force and is_left_pending(pid):
         return False  # the pre-swap pause already waited it out; its restart is pending (caller reports it)
+    if force:
+        from hermes_cli.update_cmd_force_stop import force_restart_gateway
+        return force_restart_gateway(pid, _gateway_home_for_pid(pid), label)
     print(f"  → {label}: draining (up to {drain_budget:.0f}s)...")
     from hermes_cli.update_cmd_drain_report import drain_progress_reporter
     return _graceful_restart_via_sigusr1(
@@ -1196,19 +1204,6 @@ def _signalled_identity(pid: int):
     after the wait (a PID recycled during it is not the gateway that holds the restart)."""
     from gateway.status import get_process_start_time
     return get_process_start_time(pid)
-
-
-def _restart_left_pending(pid: int, label: str, pending: set | None, born, *, supervised: bool = True) -> bool:
-    """The drain wait ran out on gateway ``(pid, born)`` still doing live work: leave it running (it
-    holds the restart and takes it at its first idle moment) and count it restart-pending for the
-    fleet matrix and the runtime reconciliation. False when it is gone, replaced, unsignalled or
-    wedged: the caller's escalation stands."""
-    from hermes_cli.update_cmd_drain_report import leave_restart_pending
-    if not leave_restart_pending(pid, label, _gateway_home_for_pid(pid), start_time=born, supervised=supervised):
-        return False
-    if pending is not None:
-        pending.add(pid)
-    return True
 
 
 def _gateway_home_for_pid(pid: int):
@@ -1301,7 +1296,7 @@ def _repair_unit_without_fatal_exit_park(svc_name: str, scope: str) -> None:
 def _restart_one_systemd_gateway_unit(
     svc_name: str, *, scope: str, scope_cmd: list, drain_budget: float, _manage_cmd_cache: dict,
     restarted_services: list, failed_or_stale_units: list, self_restart_pending: set | None = None,
-    left_running: set | None = None,
+    left_running: set | None = None, force: bool = False,
 ) -> None:
     """Restart one active systemd gateway/serve unit: graceful SIGUSR1 drain, then forced restart.
 
@@ -1340,8 +1335,9 @@ def _restart_one_systemd_gateway_unit(
     # Three-way triage (ancestor / wedged / graceful drain).
     _born = _signalled_identity(_main_pid) if _main_pid > 0 else None
     _graceful_ok = _main_pid > 0 and _drain_or_signal_gateway_for_update(
-        _main_pid, drain_budget, svc_name, self_restart_pending=self_restart_pending)
-    if not _graceful_ok and _main_pid > 0 and _restart_left_pending(_main_pid, svc_name, self_restart_pending, _born):
+        _main_pid, drain_budget, svc_name, self_restart_pending=self_restart_pending, force=force)
+    if not force and not _graceful_ok and _main_pid > 0 and _restart_left_pending(
+            _main_pid, svc_name, self_restart_pending, _born):
         return
 
     if _graceful_ok:
@@ -1419,7 +1415,7 @@ def _restart_one_systemd_gateway_unit(
 
 def _restart_systemd_gateway_units(
     restarted_services, failed_or_stale_units, restarted_scoped_units, drain_budget, self_restart_pending=None,
-    left_running=None,
+    left_running=None, force=False,
 ):
     """Restart every active hermes-gateway*/hermes-serve* systemd unit (user + system).
 
@@ -1502,6 +1498,7 @@ def _restart_systemd_gateway_units(
                 failed_or_stale_units=failed_or_stale_units,
                 self_restart_pending=self_restart_pending,
                 left_running=left_running,
+                force=force,
             )
         except subprocess.TimeoutExpired as exc:
             _on_unit_timeout(svc_name, exc)
@@ -1615,7 +1612,7 @@ def _process_start_times(pids) -> dict:
     return {pid: get_process_start_time(pid) for pid in pids or ()}
 
 
-def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None:
+def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget, *, force: bool = False) -> None:
     """Drain/stop every manual (non-service) gateway and print the restart summary.
 
     Mutates ``out`` in place; raises so the caller's abort recovery fires.
@@ -1666,9 +1663,10 @@ def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None
         # full-budget wait reads as a hung update.
         born = _signalled_identity(pid)
         if not _drain_or_signal_gateway_for_update(
-                pid, _drain_budget, proc.profile, self_restart_pending=out.self_restart_pending_pids):
-            if _restart_left_pending(pid, proc.profile, out.self_restart_pending_pids, born,
-                                     supervised=restart_mode == "external-supervisor"):
+                pid, _drain_budget, proc.profile, self_restart_pending=out.self_restart_pending_pids,
+                force=force):
+            if not force and _restart_left_pending(pid, proc.profile, out.self_restart_pending_pids, born,
+                                                   supervised=restart_mode == "external-supervisor"):
                 continue
             with suppress(ProcessLookupError, PermissionError):
                 os.kill(pid, _signal.SIGTERM)
@@ -1822,7 +1820,7 @@ def _gateway_drain_budget() -> float:
         return 45.0
 
 
-def _restart_gateway_fleet_after_update(_pre_update_plan, gateway_mode: bool):
+def _restart_gateway_fleet_after_update(_pre_update_plan, gateway_mode: bool, *, force: bool = False):
     """Restart every running gateway (systemd, launchd, manual) onto the pulled code.
 
     Never raises: a phase abort runs fresh-child recovery and fails closed unless
@@ -1877,9 +1875,10 @@ def _restart_gateway_fleet_after_update(_pre_update_plan, gateway_mode: bool):
         out.idle_on_demand_pids = _idle_on_demand_gateways(out.pre_restart_gateway_pids)
         out.idle_on_demand_started = _process_start_times(out.idle_on_demand_pids)
 
+        force_kw = {"force": True} if force else {}
         _restart_systemd_gateway_units(
             out.restarted_services, out.failed_or_stale_units, restarted_scoped_units, _drain_budget,
-            out.self_restart_pending_pids, out.left_running_units,
+            out.self_restart_pending_pids, out.left_running_units, **force_kw,
         )
 
         # macOS: EVERY ai.hermes.gateway* LaunchAgent (systemd parity).
@@ -1887,10 +1886,10 @@ def _restart_gateway_fleet_after_update(_pre_update_plan, gateway_mode: bool):
             with suppress(FileNotFoundError, ImportError):
                 _restart_macos_launchd_gateways(
                     out.restarted_services, out.failed_or_stale_units, _drain_budget,
-                    self_restart_pending=out.self_restart_pending_pids,
+                    self_restart_pending=out.self_restart_pending_pids, **force_kw,
                 )
 
-        _restart_manual_gateways(out, _drain_budget)
+        _restart_manual_gateways(out, _drain_budget, **force_kw)
 
         if out.failed_or_stale_units:
             # Owed restart (C3): verification records the follow-up; the /update marker stays committed.

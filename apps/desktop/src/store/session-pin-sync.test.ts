@@ -37,6 +37,8 @@ import {
   tombstoneSessions
 } from '@/store/session-removal'
 
+import { createSessionMutationClient } from '../../../shared/src/session-http-mutations'
+
 import { readPinIntents, updatePinIntent, withoutPinIntent } from './pinned-sessions'
 import {
   $unconfirmedPinWrites,
@@ -988,6 +990,42 @@ describe('watchSessionPins remote pull', () => {
       patch.mockImplementation(() => Promise.resolve({ ok: true }))
       updatePinIntent('gone', null)
       updatePinIntent('cold', null)
+    }
+  })
+
+  it('settles an unpin of a chat the mutation snapshot says is gone', async () => {
+    // #155582: a chat deleted after its unpin was journaled fails the shared client's snapshot check
+    // before any PATCH. Unclassified, that unpin re-read the snapshot on every list refresh.
+    vi.useFakeTimers()
+
+    try {
+      const mutate = createSessionMutationClient()
+      const send = vi.fn(() => Promise.resolve({ ok: true }))
+      patch.mockImplementation(id =>
+        mutate(
+          JSON.stringify([null, id, { pinned: false }]),
+          () => Promise.resolve({ exists: false, runtime_generation: null, runtime_revision: 0, session_id: id }),
+          send
+        )
+      )
+
+      $sessions.set([row('deleted', { pinned: true })])
+      withoutPinIntent(() => $pinnedSessionIds.set(['deleted']))
+      patch.mockClear()
+      unpinSession('deleted')
+
+      for (let i = 0; i < 360; i += 1) {
+        $sessions.set([]) // one hour of list refreshes after the chat was deleted
+        await vi.advanceTimersByTimeAsync(10_000)
+      }
+
+      expect(send).not.toHaveBeenCalled()
+      expect(patch.mock.calls.filter(call => call[0] === 'deleted')).toHaveLength(1)
+      expect(readPinIntents().deleted).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+      patch.mockImplementation(() => Promise.resolve({ ok: true }))
+      updatePinIntent('deleted', null)
     }
   })
 

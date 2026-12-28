@@ -37,10 +37,13 @@ import {
   closeSecondaryGateways,
   configureGatewayRegistry,
   setPrimaryGateway,
-  setPrimaryGatewayConnection
+  setPrimaryGatewayConnection,
+  setPrimaryGatewayConnectionId
 } from './gateway'
 import {
   $activeGatewayProfile,
+  $newChatConnectionId,
+  $newChatProfile,
   $newChatRoute,
   $showAllProfiles,
   ensureGatewayAgent,
@@ -208,4 +211,29 @@ it('does not let a superseded dial clear a newer explicit draft', async () => {
   await first
   expect($newChatRoute.get()).toEqual(route)
   expect(resolveNewChatOwnerRoute()).toEqual(route)
+})
+
+it('pins a fresh draft to the registry source while the window route has not settled', () => {
+  // A boot, a primary apply or an SSH reconnect reseeds the primary route; the
+  // window is still attached to the registry source, and a null owner here made
+  // session creation (and every prompt in it) fall through the LEGACY profile
+  // door onto THIS machine's pool (HADESK-1362).
+  $newChatRoute.set(null)
+  $newChatProfile.set(null)
+  $newChatConnectionId.set(null)
+  setPrimaryGatewayConnectionId(null, null)
+
+  expect(activeGatewayConnectionId()).toBeNull()
+  expect(resolveNewChatOwnerRoute()).toEqual({ connectionId: 'homelab', profile: 'default' })
+})
+
+it('keeps the legacy profile door while a This-device registry primary is attached', () => {
+  setConnectionsRegistry({ ...registry, primary: 'local' })
+  $newChatRoute.set(null)
+  $newChatProfile.set(null)
+  $newChatConnectionId.set(null)
+  setPrimaryGatewayConnectionId(null, null)
+
+  expect(activeGatewayConnectionId()).toBeNull()
+  expect(resolveNewChatOwnerRoute()).toBeNull()
 })

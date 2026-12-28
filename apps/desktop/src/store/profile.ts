@@ -20,7 +20,7 @@ import {
   storedStringRecord
 } from '@/lib/storage'
 import { withTimeout } from '@/lib/with-timeout'
-import { registryConnectionKind } from '@/store/connection-registry-state'
+import { $connectionsRegistry, registryConnectionKind } from '@/store/connection-registry-state'
 import { beginProfilePick } from '@/store/default-profile'
 import {
   $freshSessionServed,
@@ -565,6 +565,23 @@ export function ambientNewChatProfile(): string {
 }
 
 /**
+ * The registry source the window is attached to while its ACTIVE route has not
+ * settled yet (boot, an apply/primary swap, an SSH reconnect that reseeded the
+ * primary route). `activeGatewayConnectionId()` answers null in that window, and
+ * a null owner is the LEGACY profile door: the chat — and every prompt typed in
+ * it — is then created on this machine's own pool even though the window belongs
+ * to another machine (HADESK-1362). The registry primary is exactly the source
+ * the window is dialing, so pin that instead. Null keeps the legacy door for a
+ * This-device primary (nothing to pin) and while the registry is still loading
+ * (the boot restore publishes the route itself).
+ */
+function unsettledPrimaryConnectionId(): null | string {
+  const primary = String($connectionsRegistry.get()?.primary ?? '').trim()
+
+  return primary && primary !== LOCAL_CONNECTION_ID ? primary : null
+}
+
+/**
  * The EXACT owner route the next new chat is created on, or null for the
  * legacy ambient path. An explicit agent route ($newChatRoute) wins; else,
  * whenever a registry source is live, the (connection, profile) pair is
@@ -592,7 +609,7 @@ export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute
       ? ($newChatConnectionId.get() ?? profilePickConnectionId(intentProfile))
       : switchingTo
         ? switchingTo.connectionId
-        : activeGatewayConnectionId()) ?? ''
+        : (activeGatewayConnectionId() ?? unsettledPrimaryConnectionId())) ?? ''
   ).trim()
 
   if (!connectionId) {

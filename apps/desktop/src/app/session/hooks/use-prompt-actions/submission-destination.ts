@@ -1,5 +1,6 @@
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
+import { unresolvedSessionOwnerError } from '@/store/session-owner-resolution'
 import {
   requestForSessionProfile,
   type SessionOwnerScope,
@@ -41,9 +42,20 @@ export function connectionAuthorityKey(connection = $connection.get()): string |
   )
 }
 
-/** Capture before preprocessing, not when the prepared payload finally sends.
- * Unknown legacy owners may use the existing dispatcher only while its ambient
- * connection/profile is unchanged; a write must never fall to a new socket. */
+/** Capture a submission's routing decision up front. A known owner pins its own
+ *  socket. A session whose owner is UNKNOWN is REFUSED here instead of riding
+ *  the ambient gateway: "active" is presentation state with no routing
+ *  authority, and an ambient send names no connection — after an SSH/remote
+ *  socket was evicted, dropped, or re-homed (store/gateway's
+ *  restoreActiveToPrimaryIfEvicted) the ambient route IS this machine's pool, so
+ *  the prompt executed on the LOCAL host while its chat lived on the remote one
+ *  (HADESK-1362). The refusal rejects the send inside the composer's own error
+ *  path, so it reaches the user as a failed send with a Retry, never as a turn
+ *  on another machine.
+ *
+ *  A fresh draft (no session yet) is the one legitimate ambient case: there is
+ *  nothing to misroute, and the create it performs publishes the chat's exact
+ *  owner — which `destinationAfterCreate` then pins. */
 export function captureSubmissionDestination(
   sessionId: string | null | undefined,
   request: GatewayRequest,
@@ -57,6 +69,12 @@ export function captureSubmissionDestination(
 
   const knownOwner = restoredOwner ? restoredOwner.owner : knownOwnerForSession(sessionId)
   const owner = knownOwner && typeof knownOwner === 'object' ? Object.freeze({ ...knownOwner }) : knownOwner
+
+  // Only the entry rung refuses: a `restoredOwner` caller re-captures the route a
+  // create just published, and must keep that create's destination when the
+  // owner did not publish (the new session demonstrably lives on the socket that
+  // minted it).
+  const refusal = restoredOwner ? null : unresolvedSessionOwnerError(owner, { method: 'prompt.submit', sessionId })
 
   const connectionAuthority = connectionAuthorityKey()
   const profile = $activeGatewayProfile.get()
@@ -89,10 +107,15 @@ export function captureSubmissionDestination(
     source,
     connectionAuthority,
     connectionMode: connection?.mode,
-    requestGateway: <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) =>
-      typeof owner === 'object' && owner !== null
+    requestGateway: <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => {
+      if (refusal) {
+        return Promise.reject(refusal)
+      }
+
+      return typeof owner === 'object' && owner !== null
         ? requestForSessionProfile<T>(owner, guardedRequest, method, params, timeoutMs)
         : guardedRequest<T>(method, params, timeoutMs)
+    }
   })
 
   capturedRequests.set(destination.requestGateway, destination)

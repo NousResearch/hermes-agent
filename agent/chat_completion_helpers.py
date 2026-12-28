@@ -2786,8 +2786,8 @@ class _StreamingCall(StreamingWaitMonitor):
             if diag.get("first_chunk_at") is None:
                 diag["first_chunk_at"] = self.last_chunk_time["t"]
                 api_timing_mark(self.agent, "first_chunk")
-            # Delta-length estimate: ~3x cheaper than repr() per chunk.
-            diag["bytes"] = int(diag.get("bytes", 0)) + _estimate_chunk_bytes(chunk)
+            diag["bytes"] = int(diag.get("bytes", 0)) + _estimate_chunk_bytes(chunk)  # ~3x cheaper than repr()
+            self.agent._note_reasoning_start(chunk)
 
     def _take_chunk(self, diag, chunk, llamacpp: bool) -> bool:
         """Count a real chunk; a llama-server prompt-progress chunk (True) is liveness, no first token."""

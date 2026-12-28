@@ -17,6 +17,68 @@ ORDERED_REPLAY_SIDECARS = {
     ),
 }
 
+# Reasoning an assistant row replays beside its text: parallel fields, and thinking blocks in the ordered sidecars.
+_REASONING_REPLAY_KEYS = ("reasoning", "reasoning_content", "reasoning_details", "codex_reasoning_items")
+_ORDERED_THINKING_BLOCKS = {
+    "anthropic_content_blocks": lambda b: b.get("type") in ("thinking", "redacted_thinking"),
+    "bedrock_content_blocks": lambda b: "reasoningContent" in b,
+}
+
+
+def _drop_reasoning(msg: dict[str, Any]) -> None:
+    # A Codex message id minted beside encrypted reasoning is bound to it: once the reasoning goes, every
+    # item's id goes too, or the Responses converter replays it alone (HTTP 400, #97427).
+    items = msg.get("codex_message_items")
+    if isinstance(items, list) and any(isinstance(r, dict) and r.get("encrypted_content")
+                                       for r in msg.get("codex_reasoning_items") or []):
+        msg["codex_message_items"] = [{k: v for k, v in item.items() if k != "id"} if isinstance(item, dict)
+                                      else item for item in items]
+    for key in _REASONING_REPLAY_KEYS:
+        msg.pop(key, None)
+    for key, is_thinking in _ORDERED_THINKING_BLOCKS.items():
+        if isinstance(blocks := msg.get(key), list):
+            msg[key] = [b for b in blocks if not (isinstance(b, dict) and is_thinking(b))]
+
+
+def drop_replayed_reasoning(msg: dict[str, Any]) -> None:
+    """Drop the reasoning an assistant reply row would replay. Once compaction text joins the row, its signed
+    thinking replays beside text it was not produced for, and the provider reads that pairing as reasoning
+    extraction and refuses every later turn (#152513). A row with tool calls keeps its thinking: an in-flight
+    tool loop must send it back, in order (``without_closed_summary_reasoning`` drops it once the loop closes).
+    Other roles carry none."""
+    if msg.get("role") == "assistant" and not msg.get("tool_calls"):
+        _drop_reasoning(msg)
+
+
+def _in_flight_tool_loop_start(messages: list[Any]) -> int:
+    """Index after the last user row that opens a turn. A user row after a tool result (a steer) joins that
+    result on the wire and continues the loop, so it does not count."""
+    for i in range(len(messages) - 1, -1, -1):
+        if not (isinstance(messages[i], dict) and messages[i].get("role") == "user"):
+            continue
+        prior = next((m.get("role") for m in reversed(messages[:i]) if isinstance(m, dict) and m.get("role") != "user"), None)
+        if prior != "tool":
+            return i + 1
+    return 0
+
+
+def without_closed_summary_reasoning(messages: list[Any]) -> list[Any]:
+    """*messages* for a signed-thinking (Claude) request: every assistant row that carries a compaction summary and
+    sits before the in-flight tool loop goes out as a copy without its reasoning, wherever it is stored (rows a
+    current build merged, or an older build kept). Its thinking was minted for other text, so the provider reads
+    it as reasoning extraction and refuses the request (#152513). Rows inside the open loop keep it: the API
+    requires the loop's thinking back. Stored history is never changed."""
+    from session_rules.turns import _SUMMARY_END_MARKER, _content_text_for_contains
+
+    loop_start = _in_flight_tool_loop_start(messages)
+    out = list(messages)
+    for i, msg in enumerate(messages[:loop_start]):
+        if (isinstance(msg, dict) and msg.get("role") == "assistant"
+                and _SUMMARY_END_MARKER in _content_text_for_contains(msg.get("content"))):
+            out[i] = dict(msg)
+            _drop_reasoning(out[i])
+    return out
+
 
 def resync_ordered_sidecar(blocks: list[Any], text: str, spec: tuple) -> list[Any]:
     """*blocks* with every text block replaced by one block of *text*, at the first text block's

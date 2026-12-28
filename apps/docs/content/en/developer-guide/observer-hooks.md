@@ -149,8 +149,14 @@ These hooks frame the user turn, not individual provider API attempts:
 
 | Hook | When it fires |
 | --- | --- |
+| `pre_turn` | Once per user turn, after the primary runtime restoration check and before prompt construction. |
 | `pre_llm_call` | Before the tool loop begins for a user turn. |
 | `post_llm_call` | After the turn completes with final assistant output. |
+
+`pre_turn` gives in-process plugins the live `agent`, `user_message`, and the `task_id`
+passed to the turn loop. If `task_id` is `None`, Hermes generates the ID for later hooks after
+`pre_turn` runs. A plugin can select a route on the agent for the first request.
+Hermes ignores callback returns, so an observer cannot replace the turn's result.
 
 Common `pre_llm_call` fields include `session_id`, `turn_id`,
 `user_message`, `conversation_history`, `is_first_turn`, `model`, `platform`,

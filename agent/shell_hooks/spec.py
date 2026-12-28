@@ -103,9 +103,8 @@ def _parse_hooks(hooks_cfg: Any) -> tuple[list[ShellHookSpec], bool]:
     for event_name, entries in hooks_cfg.items():
         if event_name in ("output_spill", "outbound"):  # reserved non-event sub-sections under `hooks:`
             continue
-        if event_name in SHELL_UNSUPPORTED_HOOKS:  # _parse_response has no channel for these directives — refuse loudly
-            logger.warning("hook event %r is Python-plugin-only: shell hooks cannot return its directive, "
-                           "so this registration is refused rather than silently ignored", event_name)
+        if event_name in SHELL_UNSUPPORTED_HOOKS:
+            logger.warning("hook event %r is Python-plugin-only: shell registration refused", event_name)
             continue  # well-formed and deliberate: refused, but not a typo that should suspend removal
         if event_name not in VALID_HOOKS:
             suggestion = difflib.get_close_matches(str(event_name), VALID_HOOKS, n=1, cutoff=0.6)

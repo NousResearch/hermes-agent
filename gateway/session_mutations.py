@@ -80,8 +80,15 @@ def _authorize_control(authority, actor, ref, params, owner=None):
         if not cold_history:
             operation = params.get('operation')
             if operation in {'delete', 'archive', 'sidebar'}:
+                from gateway.session_local_recovery import LocalSessionGone, _ReceiptRefused
                 # The read gate mounts a cold row first, so the checks below see what it is.
-                authority.authorize(actor, ref, 'session:read')
+                try:
+                    authority.authorize(actor, ref, 'session:read')
+                except _ReceiptRefused as exc:
+                    if operation != 'delete' or isinstance(exc, LocalSessionGone):
+                        raise
+                    _require_unopenable_owner(authority, actor, ref)
+                    return False
             from gateway.session_history_mount import is_history_mount
             if operation == 'delete':
                 from gateway.session_history_mount import require_history_leaf
@@ -91,6 +98,18 @@ def _authorize_control(authority, actor, ref, params, owner=None):
                 # archiving or pinning it flags that lineage's rows only.
                 authority.authorize(actor, ref, 'session:control')
     return cold_history
+
+
+def _require_unopenable_owner(authority, actor, ref):
+    """A local chat whose stored receipt no longer opens (a legacy binding without its receipt, a row that no longer
+    matches it) stays deletable by the owner of its stored row, as an opened chat is by its source's user (#155582):
+    nothing can repair it, so delete is the one way out. The delete write still runs every ledger fence."""
+    from gateway.owner_identity import same_owner
+    row = authority_persistence(authority).sessions.get(ref.session_id)
+    if row is None:
+        raise AuthorityRefusal('not_found')
+    if not same_owner(row.user_id, actor.subject) and 'session:operator' not in actor.capabilities:
+        raise AuthorityRefusal('permission_denied')
 
 
 def _owner_ref(authority, ref, params):

@@ -376,3 +376,39 @@ async def test_a_paused_loop_scan_never_tries_a_refused_receipt(tmp_path, monkey
     assert caplog.text.count('receipt refused') == 0
     assert load_loop(sid).status != 'cleared'  # refused is not deleted: the loop waits out the pause
     assert sid not in authority.sessions  # a paused scan restores nothing
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', [case for case in _REFUSED if case != 'marker_aged_out'])  # that row is gone already
+async def test_its_owner_can_delete_a_local_chat_that_no_longer_opens(tmp_path, monkeypatch, case):
+    """#155582: a chat whose receipt is refused could not be removed (503 storage_unavailable on every delete), so
+    the client kept it and retried forever. Its row's owner deletes it; anyone else and any other edit stay refused,
+    and a receipt too damaged to name the chat's segments still refuses (bounded, not a crash)."""
+    from dataclasses import replace
+    from gateway.session_mutations import mutate_session
+    _runner, authority, ref, _source, _repair = await _edited_chat(tmp_path, monkeypatch, case)
+    sid, store = ref.session_id, authority.persistence
+    owner = replace(_row_owner(authority, ref), capabilities=frozenset({'session:read', 'session:control'}))
+
+    def edit(actor, operation, payload, request_id):
+        return mutate_session(authority, actor, ref, {
+            'session_id': sid, 'request_id': request_id, 'expected_revision': store.sessions.get(sid).runtime_revision,
+            'expected_generation': 0, 'operation': operation, 'payload': payload})
+    with pytest.raises(AuthorityRefusal, match='storage_unavailable'):
+        await edit(owner, 'rename', {'title': 'still broken'}, 'rename')
+    with pytest.raises(AuthorityRefusal, match='permission_denied'):
+        await edit(replace(owner, subject='someone-else'), 'delete', {}, 'stranger')
+    assert store.sessions.get(sid) is not None
+    if case == 'unreadable_receipt':  # its lineage is unreadable, so what a delete would take is unknown
+        with pytest.raises(AuthorityRefusal, match='storage_unavailable'):
+            await edit(owner, 'delete', {}, 'delete')
+        assert store.sessions.get(sid) is not None
+        return
+    result = await edit(owner, 'delete', {}, 'delete')
+    assert result['deleted_ids'] == [sid] and store.sessions.get(sid) is None
+
+
+def _row_owner(authority, ref):
+    from gateway.session_contract import SessionActor
+    row = authority.persistence.sessions.get(ref.session_id)
+    return SessionActor(row.user_id, authority.profile_id, frozenset({'session:read'}), 'fixture')

@@ -105,3 +105,14 @@ def test_the_provider_variable_picks_between_two_keys_and_is_not_written_over(se
     assert detected_key_route()[0] == "deepseek"
     assert adopt_key_only_model() == ""
     assert not load_config()["model"].get("provider")
+
+
+def test_a_launch_that_names_a_provider_saves_nothing(seeded_home, monkeypatch):
+    from hermes_cli.config import load_config
+    from hermes_cli.key_only_route import adopt_and_tell
+
+    monkeypatch.setenv("OPENAI_API_KEY", "placeholder-not-a-real-key")
+    adopt_and_tell(Namespace(model=None, provider="deepseek"))
+    assert not load_config()["model"].get("default")
+    adopt_and_tell(Namespace(model=None, provider=None))
+    assert load_config()["model"]["default"]

@@ -105,6 +105,10 @@ def adopt_key_only_model() -> str:
         return ""
 
 
-def adopt_and_tell() -> None:
+def adopt_and_tell(args) -> None:
+    """:func:`adopt_key_only_model` for a terminal launch, unless its flags name a route: those are for
+    that launch only, and may be for another key than the one auto-detection would save."""
+    if any(getattr(args, name, None) for name in ("model", "provider", "base_url", "api_key")):
+        return
     if line := adopt_key_only_model():
         print(line, file=sys.stderr)

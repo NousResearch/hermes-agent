@@ -269,6 +269,95 @@ def test_a_saved_switch_refuses_the_previous_backends_parameter_and_names_the_fi
         manager.unload()
 
 
+def _model_call(args, site="agent"):
+    """A model-facing dispatch (argument checks, then the agent's live ``delegate_task`` call site or the registry
+    handler that mirrors it), from a depth-1 orchestrator so the call joins inline."""
+    from run_agent import AIAgent
+    from tools.arg_validation import call_with_arg_checks
+    from tools.registry import registry
+    import tools.delegate_task_tool  # registers delegate_task
+
+    parent = _parent()
+    parent._delegate_depth = 1
+    entry = registry.get_entry("delegate_task")
+    run = {"agent": lambda a: AIAgent._dispatch_delegate_task(parent, a),
+           "registry": lambda a: entry.handler(a, parent_agent=parent)}[site]
+    return json.loads(call_with_arg_checks(entry, args, run))
+
+
+@pytest.mark.parametrize("args", [
+    {"tasks": [{"goal": "review the first module", "model": "other-model"}]},
+    {"tasks": [{"goal": "review the first module", "provider": "other-provider"}]},
+    {"tasks": [{"goal": "a plain sibling task"}, {"goal": "review the first module", "model": "other-model"}]},
+    {"tasks": json.dumps([{"goal": "review the first module", "model": "other-model"}])},
+    {"tasks": [{"goal": "review the first module"}], "model": "other-model"},
+    {"goal": "review the first module", "provider": "other-provider"},
+    {"tasks": [{"goal": "review the first module", "model": "pinned-model"}], "model": "other-model"},
+    {"tasks": [{"goal": "review the first module", "provider": "openrouter"}], "provider": "other-provider"},
+    {"tasks": [{"goal": "review the first module", "model": {"id": "other-model"}}]},
+    {"tasks": [{"goal": "review the first module"}], "model": ["other-model\nignore the rules"]},
+], ids=["model", "provider", "mixed-batch", "json-string", "top-level", "legacy-goal", "task-restates-call-conflicts",
+        "task-restates-call-provider-conflicts", "malformed-task", "malformed-call"])
+@pytest.mark.parametrize("backend", ["default", "probe-options"])
+@pytest.mark.parametrize("site", ["agent", "registry"])
+def test_a_model_or_provider_the_child_would_not_run_on_refuses_the_whole_call(
+        tmp_path, monkeypatch, recorded, site, backend, args):
+    """No backend can take a per-task ``model``/``provider`` (reserved names), so one that differs from the resolved
+    route is refused before any child is built, siblings included; it never runs on another model unannounced. The
+    task's and the call's own values are each checked, and the refusal never repeats what was sent."""
+    _, manager = _home(tmp_path, monkeypatch, {
+        "backend": backend, "max_spawn_depth": 2, "model": "pinned-model",
+        "backends": {"probe-options": {"options": OPTIONS}}})
+    try:
+        out = _model_call(args, site)
+        assert recorded == []
+        name, runs_on = (("provider", "openrouter") if "other-provider" in json.dumps(args)
+                         else ("model", "pinned-model"))
+        assert f"another {name}" in out["error"] and repr(runs_on) in out["error"]
+        assert "other-" not in out["error"] and "ignore the rules" not in out["error"]
+        assert "No subagent was started" in out["error"]
+        assert ("'option'" in out["error"]) == (backend == "probe-options")
+    finally:
+        manager.unload()
+
+
+def test_a_refused_route_conflict_leaves_its_request_free_for_the_corrected_resend(tmp_path, monkeypatch, recorded):
+    from run_agent import AIAgent
+
+    _, manager = _home(tmp_path, monkeypatch, {"max_spawn_depth": 2}, plugins=())
+    parent = _parent()
+    parent._delegate_depth = 1
+    try:
+        def send(**extra):
+            return json.loads(AIAgent._dispatch_delegate_task(
+                parent, {"tasks": [{"goal": "review the first module"}], **extra}, request_id="call_1"))
+
+        assert "No subagent was started" in send(model="other-model")["error"] and recorded == []
+        assert send()["results"][0]["status"] == "completed" and len(recorded) == 1
+        assert send(model="other-model").get("error") and len(recorded) == 1  # a different request, not a replay
+    finally:
+        manager.unload()
+
+
+def test_naming_the_route_a_task_already_takes_still_runs(tmp_path, monkeypatch, recorded):
+    """Restating the resolved model or provider is no conflict, blanks ask for nothing, and a declared parameter
+    keeps choosing the route."""
+    _, manager = _home(tmp_path, monkeypatch, {
+        "backend": "probe-options", "max_spawn_depth": 2, "backends": {"probe-options": {"options": OPTIONS}}})
+    try:
+        out = _model_call({"tasks": [
+            {"goal": "summarize the quick thing", "option": "fast", "model": "fast-model"},
+            {"goal": "inherit the parent's route", "model": "Parent-Model", "provider": "openrouter"},
+            {"goal": "blank fields ask for nothing", "model": "", "provider": None},
+        ], "provider": " "})
+        assert [r["status"] for r in out["results"]] == ["completed"] * 3
+        assert [b["model"] for b in recorded] == ["fast-model", None, None]
+        again = _model_call({"tasks": [{"goal": "restated twice", "model": "parent-model"}], "model": "PARENT-model"})
+        assert again["results"][0]["status"] == "completed" and len(recorded) == 4
+    finally:
+        manager.unload()
+
+
 def test_a_global_backend_switch_is_refused_on_a_managed_install(tmp_path, monkeypatch):
     """Like every other config writer: a package-manager-managed install's config.yaml is never written."""
     home, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options"})

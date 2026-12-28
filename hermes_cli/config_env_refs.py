@@ -118,6 +118,63 @@ def _expand_env_vars(obj):
     return obj
 
 
+def _coerce_ref_text(text: str, default: Any) -> Any:
+    """*text* (what a whole-value ref resolved to) in the type of the setting whose default is
+    *default*, as ``hermes config set`` would store it. Text ``config set`` would refuse stays text."""
+    from hermes_cli.config_set_scalars import parse_setting_text
+    from hermes_yaml import YAMLError
+
+    try:
+        value = parse_setting_text(text, default)
+    except YAMLError:
+        return text
+    kind = next((k for k in (dict, list) if isinstance(default, k)), None)
+    return value if kind is None or isinstance(value, kind) else text
+
+
+def _type_whole_refs(raw: dict, expanded: dict, defaults: dict) -> None:
+    for key, value in raw.items():
+        if key not in defaults:
+            continue
+        default = defaults[key]
+        if isinstance(value, dict):
+            if isinstance(default, dict):
+                _type_whole_refs(value, expanded[key], default)
+        elif (isinstance(value, str) and expanded[key] != value and _ENV_REF_RE.fullmatch(value)
+                and not isinstance(default, str) and not (isinstance(default, dict) and default)):
+            expanded[key] = _coerce_ref_text(expanded[key], default)
+
+
+def expand_config_refs(config: Any) -> Any:
+    """:func:`_expand_env_vars` for a WHOLE config mapping (dotted paths line up with
+    ``DEFAULT_CONFIG``): a setting whose entire value is one resolved ref also takes the setting's
+    type, so ``checkpoints.enabled: ${X}`` with ``X=false`` is off, not the truthy string "false".
+    String settings, paths without a default, sections, mixed text and unresolved refs stay text."""
+    expanded = _expand_env_vars(config)
+    if isinstance(config, dict) and _has_whole_ref(config):  # a malformed root is the caller's to refuse
+        from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+        _type_whole_refs(config, expanded, DEFAULT_CONFIG)
+    return expanded
+
+
+def _has_whole_ref(node: dict) -> bool:
+    return any(_has_whole_ref(v) if isinstance(v, dict) else isinstance(v, str) and _ENV_REF_RE.fullmatch(v)
+               for v in node.values())
+
+
+def typed_ref_unchanged(current: Any, raw: Any, loaded: Any) -> bool:
+    """Whether the non-string *current* is still the typed value of the whole-value ref *raw*: what
+    the last load gave (*loaded*), or what the ref gives now. ``save_config`` then keeps the ref."""
+    if isinstance(current, str) or not isinstance(raw, str) or not _ENV_REF_RE.fullmatch(raw):
+        return False
+    text = _expand_env_vars(raw)
+    now = text if text == raw else _coerce_ref_text(text, current)
+    # A missing *loaded* is None too, so None only counts through *now*. True is not 1; 1.0 is 1.
+    return any(isinstance(seen, bool) == isinstance(current, bool) and seen == current
+               for seen in (now, *(() if loaded is None else (loaded,))))
+
+
 def env_snapshot_current(snapshot: Mapping[str, Any]) -> bool:
     """Whether every ``${VAR}`` recorded in *snapshot* still resolves to the same value."""
     return all(_env_ref_lookup(k) == v for k, v in snapshot.items())

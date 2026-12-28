@@ -71,7 +71,7 @@ Hermes already ships these for plugin authors:
 ## Portable Agent Plugins v1 packages
 
 Hermes can also install and load directory packages that target the Agent
-Plugins v1.0.0 format. This is a compatibility adapter for the portable
+Plugins v1.0.0 or v1.1.0 format. This is a compatibility adapter for the portable
 components Hermes already owns. It does not replace native `plugin.yaml` plus
 `register(ctx)` plugins.
 
@@ -125,6 +125,16 @@ comes from the user's shell or agent `.env`; when the variable is unset (or
 empty), the entry is treated as if it weren't there: the server doesn't get the
 literal `${NAME}`, and `NAME` keeps whatever value the server would have without
 that line (usually unset). Optional variables are safe to forward.
+
+A v1.1.0 package may add `displayName`, `privacyPolicyUrl` and
+`termsOfServiceUrl` to `plugin.json`, and an `extensions` object to an
+`mcp.json` server. `mcp.json` must declare the same version as `plugin.json`.
+Hermes reads its own settings only from `plugin.json`, so a
+`com.nousresearch.hermes` block inside `mcp.json` is reported and ignored.
+Hermes does not run v1.1.0 portable hooks: a package with a `hooks.json` still
+installs and its skills and MCP servers load, with a warning that any check or
+guard its hooks provide is not active. To run hooks in Hermes, use
+[Hermes hooks](../../user-guide/features/hooks.md).
 
 The current portable subset supports stdio and Streamable HTTP MCP entries.
 Portable `streamable-http` entries are routed through Hermes' existing native
@@ -241,7 +251,7 @@ approval handling are unchanged.
 The [rendered specification](https://agent-plugins.org/specification) currently
 labels v1.0.0 a Working Draft, while the
 [versioned specification repository](https://github.com/agentplugins/agent-plugins-spec/blob/main/spec/1.0.0.md)
-records it as Published. Hermes keys behavior on the canonical v1.0.0 schema
+records it as Published. Hermes keys behavior on the canonical v1.0.0 and v1.1.0 schema
 identifiers and normative text, not either mutable status label. This is an
 explicit supported subset, not a claim of full Agent Plugins conformance.
 

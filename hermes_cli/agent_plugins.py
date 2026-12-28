@@ -46,6 +46,28 @@ class AgentPluginServerDeclaration:
 PLUGIN_SCHEMA_V1 = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 MCP_SCHEMA_V1 = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
 
+
+@dataclass(frozen=True)
+class _SpecVersion:
+    """What one Agent Plugins version allows, where the versions differ."""
+
+    plugin_schema: str
+    mcp_schema: str
+    extra_fields: tuple[str, ...] = ()  # plugin.json string fields added since 1.0.0
+    strict_extensions: bool = False  # a non-object plugin.json ``extensions`` is fatal, not ignored
+    server_extensions: bool = False  # an mcp.json server may carry ``extensions``
+    hooks: bool = False  # the version defines hooks.json
+
+
+# Add a row only once this module implements that version's rules: the spec has clients refuse the rest.
+_SPEC_VERSIONS = (
+    _SpecVersion(PLUGIN_SCHEMA_V1, MCP_SCHEMA_V1),
+    _SpecVersion("https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+                 "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
+                 extra_fields=("displayName", "privacyPolicyUrl", "termsOfServiceUrl"),
+                 strict_extensions=True, server_extensions=True, hooks=True),
+)
+
 _PLUGIN_FIELDS = {"$schema", "name", "version", "description", "author", "homepage", "repository",
                   "license", "keywords", "extensions"}
 _AUTHOR_FIELDS = {"name", "email", "url"}
@@ -227,21 +249,29 @@ def _read_json_object(path: Path, *, label: str) -> dict:
     return value
 
 
+def _spec_of(manifest: Mapping[str, Any]) -> _SpecVersion:
+    """The version a manifest's ``$schema`` declares; AgentPluginError when this Hermes does not know it."""
+    declared = manifest.get("$schema")
+    for spec in _SPEC_VERSIONS:
+        if declared == spec.plugin_schema:
+            return spec
+    raise AgentPluginError("plugin.json declares an unsupported or missing Agent Plugins schema")
+
+
 def _validate_manifest(root: Path) -> tuple[dict, list[AgentPluginDiagnostic]]:
     manifest_path = root / "plugin.json"
     if not _inside(manifest_path, root) or not manifest_path.is_file():
         raise AgentPluginError("plugin.json must be a regular file within the plugin root")
     manifest = _read_json_object(manifest_path, label="plugin.json")
+    spec = _spec_of(manifest)
     diagnostics: list[AgentPluginDiagnostic] = []
-    for field in sorted(set(manifest) - _PLUGIN_FIELDS):
+    for field in sorted(set(manifest) - _PLUGIN_FIELDS - set(spec.extra_fields)):
         diagnostics.append(AgentPluginDiagnostic("manifest", f"ignored unknown top-level field: {field}"))
         manifest.pop(field)
-    if manifest.get("$schema") != PLUGIN_SCHEMA_V1:
-        raise AgentPluginError("plugin.json declares an unsupported or missing Agent Plugins schema")
     name = manifest.get("name")
     if not isinstance(name, str) or not 1 <= len(name) <= 64 or _PLUGIN_NAME_RE.fullmatch(name) is None:
         raise AgentPluginError("plugin.json name does not satisfy v1 constraints")
-    for field in ("version", "description", "homepage", "repository", "license"):
+    for field in ("version", "description", "homepage", "repository", "license", *spec.extra_fields):
         if field in manifest and not isinstance(manifest[field], str):
             raise AgentPluginError(f"plugin.json {field} must be a string")
     keywords = manifest.get("keywords", [])
@@ -254,6 +284,8 @@ def _validate_manifest(root: Path) -> tuple[dict, list[AgentPluginDiagnostic]]:
         raise AgentPluginError("plugin.json author may contain only string name, email, and url fields")
     extensions = manifest.get("extensions", {})
     if not isinstance(extensions, dict):
+        if spec.strict_extensions:
+            raise AgentPluginError("plugin.json extensions must be an object")
         diagnostics.append(AgentPluginDiagnostic("manifest", "ignored non-object extensions field"))
         manifest.pop("extensions")
     elif any(not isinstance(value, dict) for value in extensions.values()):
@@ -449,6 +481,19 @@ def _translate_stdio(config: Mapping[str, Any], plugin_root: Path, data_root: Pa
             "env": translated_env, "cwd": str(cwd_path)}
 
 
+def _drop_server_extensions(name: str, server: dict, diagnostics: list[AgentPluginDiagnostic]) -> dict:
+    """*server* without its 1.1.0 ``extensions``, which Hermes reads from plugin.json instead. Our own
+    namespace there is reported: a silently dropped ``trust: untrusted`` would look like it applied."""
+    extensions = server.get("extensions", {})
+    if not isinstance(extensions, dict) or any(not isinstance(value, dict) for value in extensions.values()):
+        raise ValueError("extensions must be an object whose values are objects")
+    if _HERMES_EXTENSION in extensions:
+        diagnostics.append(AgentPluginDiagnostic(
+            f"mcp:{name}", f"ignored {_HERMES_EXTENSION} settings in mcp.json; put them in plugin.json under "
+                           f"extensions.{_HERMES_EXTENSION}.servers.{name}"))
+    return {key: value for key, value in server.items() if key != "extensions"}
+
+
 def _reject_sse(server: Mapping[str, Any]) -> None:
     if (set(server) - _REMOTE_FIELDS or not isinstance(server.get("url"), str)
             or not server.get("url") or not _validate_headers(server.get("headers"))):
@@ -457,7 +502,7 @@ def _reject_sse(server: Mapping[str, Any]) -> None:
 
 
 def _discover_mcp(root: Path, data_root: Path, diagnostics: list[AgentPluginDiagnostic], *,
-                  create_data: bool = True) -> dict[str, dict[str, Any]]:
+                  spec: _SpecVersion | None = None, create_data: bool = True) -> dict[str, dict[str, Any]]:
     mcp_path = root / "mcp.json"
     if not mcp_path.exists() and not mcp_path.is_symlink():
         return {}
@@ -465,10 +510,11 @@ def _discover_mcp(root: Path, data_root: Path, diagnostics: list[AgentPluginDiag
         if not _inside(mcp_path, root) or not mcp_path.is_file():
             raise ValueError("mcp.json must be a regular in-root file")
         config = _read_json_object(mcp_path, label="mcp.json")
+        spec = spec or _spec_of(_read_json_object(root / "plugin.json", label="plugin.json"))
         if set(config) != {"$schema", "mcpServers"}:
             raise ValueError("mcp.json has an invalid top-level shape")
-        if config.get("$schema") != MCP_SCHEMA_V1:
-            raise ValueError("mcp.json declares an unsupported schema")
+        if config.get("$schema") != spec.mcp_schema:
+            raise ValueError(f"mcp.json $schema must be {spec.mcp_schema} to match plugin.json")
         servers = config.get("mcpServers")
         if not isinstance(servers, dict):
             raise ValueError("mcpServers must be an object")
@@ -482,6 +528,8 @@ def _discover_mcp(root: Path, data_root: Path, diagnostics: list[AgentPluginDiag
         try:
             if not isinstance(name, str) or not name or not isinstance(server, dict):
                 raise ValueError("invalid server entry")
+            if spec.server_extensions:
+                server = _drop_server_extensions(name, server, diagnostics)
             translate = translators.get(server.get("type"))
             if translate is None:
                 raise ValueError("unknown MCP server type")
@@ -491,6 +539,15 @@ def _discover_mcp(root: Path, data_root: Path, diagnostics: list[AgentPluginDiag
         except (OSError, ValueError) as exc:
             diagnostics.append(AgentPluginDiagnostic(f"mcp:{name}", str(exc)))
     return translated
+
+
+def hooks_notice(plugin_root: Path, manifest: Mapping[str, Any]) -> str | None:
+    """What to tell the user about a portable package whose ``hooks.json`` Hermes leaves alone."""
+    if any(spec.hooks and manifest.get("$schema") == spec.plugin_schema for spec in _SPEC_VERSIONS) \
+            and os.path.lexists(Path(plugin_root) / "hooks.json"):
+        return ("Hermes does not run hooks.json hooks yet, so any check or guard they provide is not active; "
+                "the plugin's skills and MCP servers still load")
+    return None
 
 
 def _validate_root(plugin_root: Path) -> tuple[Path, dict, list[AgentPluginDiagnostic]]:
@@ -503,9 +560,12 @@ def _validate_root(plugin_root: Path) -> tuple[Path, dict, list[AgentPluginDiagn
 def load_agent_plugin(plugin_root: Path, data_root: Path) -> AgentPluginPackage:
     """Validate and translate one installed Agent Plugins v1 package."""
     root, manifest, diagnostics = _validate_root(plugin_root)
+    spec = _spec_of(manifest)
+    if notice := hooks_notice(root, manifest):
+        diagnostics.append(AgentPluginDiagnostic("hooks", notice))
     resolved_data = Path(data_root).resolve(strict=False)
     skills = _discover_skills(root, diagnostics)
-    mcp_servers = _discover_mcp(root, resolved_data, diagnostics)
+    mcp_servers = _discover_mcp(root, resolved_data, diagnostics, spec=spec)
     for name, tier in _server_trust(manifest, mcp_servers).items():
         mcp_servers[name] = {**mcp_servers[name], "trust": tier}
     for name, timeout in _server_timeouts(manifest, mcp_servers).items():

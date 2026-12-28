@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.conversation_compression import CompressionCommitFence
+from agent.compaction.conversation_compression import CompressionCommitFence
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import session_row
 from tests.fixtures.storage_seed import seed_session
@@ -116,7 +116,7 @@ def test_refused_candidate_from_mutating_engine_returns_original_transcript(
             db.messages, "compact", wraps=db.messages.compact
         ) as compact:
             # A caller-owned fence selects the direct path that gateway session hygiene uses.
-            with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
+            with caplog.at_level(logging.INFO, logger="agent.compaction.conversation_compression"):
                 returned, _sp = agent._compress_context(
                     messages, "sys", approx_tokens=120_000, commit_fence=CompressionCommitFence()
                 )

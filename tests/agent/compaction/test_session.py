@@ -242,7 +242,7 @@ def test_lazy_package_import_keeps_heavy_engines_unloaded():
         "from agent.compaction import CompactionSession, CompactionOutcome, CompactionReport, CompactionPolicy; "
         "import agent.compaction.session; "
         "assert 'agent.context_compressor' not in sys.modules; "
-        "assert 'agent.conversation_compression' not in sys.modules; "
+        "assert 'agent.compaction.conversation_compression' not in sys.modules; "
         "s = CompactionSession(CompactionPolicy.from_config(None)); s.reset(); "
         "assert CompactionOutcome.COMPACTED == 'compacted'; "
         "assert 'agent.context_compressor' not in sys.modules"

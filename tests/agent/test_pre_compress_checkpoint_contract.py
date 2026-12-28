@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     _direct_messages_for_pre_compress_memory,
     _pre_compress_memory_context,
 )
@@ -467,7 +467,7 @@ def test_startup_warns_when_checkpoint_required_cannot_pass(caplog, manager, exp
     """Regression for #106870: the fail-closed gate is right, but with the flag armed and
     no checkpoint-capable provider every compression will block, and that is knowable at
     init. The warning must name the config key, the active provider and the way out."""
-    with caplog.at_level(logging.WARNING, logger="agent.conversation_compression"):
+    with caplog.at_level(logging.WARNING, logger="agent.compaction.conversation_compression"):
         _warn_checkpoint_required_without_capable_provider(_armed_agent(manager))
 
     text = _warn_text(caplog)
@@ -481,7 +481,7 @@ def test_startup_is_silent_when_gate_off_or_provider_capable(caplog):
     capable.add_provider(_CheckpointProvider("archiver"))
     off = SimpleNamespace(compression_checkpoint_required=False, _memory_manager=_legacy_manager())
 
-    with caplog.at_level(logging.WARNING, logger="agent.conversation_compression"):
+    with caplog.at_level(logging.WARNING, logger="agent.compaction.conversation_compression"):
         _warn_checkpoint_required_without_capable_provider(_armed_agent(capable))
         _warn_checkpoint_required_without_capable_provider(off)
 

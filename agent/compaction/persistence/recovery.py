@@ -10,20 +10,20 @@ from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
     from agent.compaction.persistence.locks import _CompressionLease
-    from agent.conversation_compression import _Attempt
+    from agent.compaction.conversation_compression import _Attempt
 
 
 # --- conversation_compression_recovery ------------------------------------------------------------
-# Read-side recovery for sessions an older build already rotated, for ``agent.conversation_compression``.
+# Read-side recovery for sessions an older build already rotated, for ``agent.compaction.conversation_compression``.
 #
 # Compaction no longer publishes continuation sessions, but a ``state.db`` written by an older release (or a
 # mixed-version worker that still sends ``compression.publish``) can hold a parent ended with
 # ``end_reason='compression'``. An agent still bound to such a parent must move onto the live continuation before it
 # builds context or compacts, or reopen the parent when it is an orphan (no continuation, no live compression lease).
 # Nothing here creates a session. Split from the facade (FILE_LINES cap), which re-exports every name; names tests
-# patch on ``agent.conversation_compression`` are read through :func:`_facade` at call time.
+# patch on ``agent.compaction.conversation_compression`` are read through :func:`_facade` at call time.
 
-logger = logging.getLogger("agent.conversation_compression")
+logger = logging.getLogger("agent.compaction.conversation_compression")
 
 # Polls of a parent whose lease is still held (an older writer mid-publication) before giving up: ~1s.
 _LEASED_PARENT_POLLS = 20
@@ -32,7 +32,7 @@ _LEASED_PARENT_POLL_SECONDS = 0.05
 
 def _facade():
     """The facade module, imported lazily: it imports this module at load time."""
-    import agent.conversation_compression as facade
+    import agent.compaction.conversation_compression as facade
     return facade
 
 

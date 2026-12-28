@@ -98,9 +98,11 @@ test('an answer to a question that already closed says so; a skip does not', asy
     expect($notifications.get()).toEqual([])
 
     await owner.client.request('clarify.lock', lock)
-    await vi.waitFor(() => expect($notifications.get().map(item => item.message)).toEqual([
-      'This question had already closed, so Hermes may not have used your answer. Send it as a message if it still matters.'
-    ]))
+    await vi.waitFor(() =>
+      expect($notifications.get().map(item => item.message)).toEqual([
+        'This question had already closed, so Hermes may not have used your answer. Send it as a message if it still matters.'
+      ])
+    )
   } finally {
     await owner.stop()
   }

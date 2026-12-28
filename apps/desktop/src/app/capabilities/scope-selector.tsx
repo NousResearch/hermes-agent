@@ -9,8 +9,9 @@ import { getProfiles, type ProfileScope, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { activeGatewayConnectionId } from '@/store/gateway'
-import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
+import { $activeGatewayProfile, normalizeProfileKey, profileLabel } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
+import type { ProfileInfo } from '@/types/hermes'
 
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
 
@@ -22,6 +23,10 @@ interface ScopeOption {
   label: string
   value: string
 }
+
+/** A name the user gave the agent; the host's own machine name is not one. */
+const configuredName = (profile: ProfileInfo) =>
+  Boolean(profile.bot_title?.trim() || (!profile.display_name_from_machine && profile.display_name?.trim()))
 
 export interface CapabilityScope {
   /** Which profile's Skills/Tools/MCP config every tab reads and writes — and
@@ -168,7 +173,7 @@ export function useCapabilityScope({
 
     return (profilesData?.profiles ?? []).map(p => ({
       key: p.name,
-      label: p.is_default ? 'Hermes (default)' : p.name,
+      label: p.is_default && !configuredName(p) ? 'Hermes (default)' : profileLabel(p),
       value: p.name
     }))
   }, [multiConnection, profilesData, rosterData])

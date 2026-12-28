@@ -239,6 +239,8 @@ async def test_cron_result_for_a_local_origin_without_its_owner_is_an_error(tmp_
 
 
 _REFUSED = ['marker_aged_out', 'row_without_receipt', 'legacy_marker_only', 'identity_mismatch', 'unreadable_receipt']
+# Stored receipts too damaged to name the chat's segments: not JSON, or JSON that is not a receipt.
+_UNREADABLE = {'unreadable_receipt': '{', 'empty_object_receipt': '{}', 'array_receipt': '[]'}
 
 
 async def _edited_chat(tmp_path, monkeypatch, case):
@@ -271,7 +273,8 @@ async def _edited_chat(tmp_path, monkeypatch, case):
             'legacy_marker_only': [drop, ('INSERT INTO state_meta(key,value) VALUES(?,?)',
                                           ('gateway.local_legacy.v1:' + sid, '{}'))],
             'identity_mismatch': [('UPDATE sessions SET session_key=? WHERE id=?', ('agent:main:local:dm:other', sid))],
-            'unreadable_receipt': [('UPDATE state_meta SET value=? WHERE key=?', ('{', policy))]}[case.removeprefix('open_')])
+            **{name: [('UPDATE state_meta SET value=? WHERE key=?', (value, policy))]
+               for name, value in _UNREADABLE.items()}}[case.removeprefix('open_')])
     return runner, authority, ref, source, lambda: write(
         drop, ('INSERT INTO state_meta(key,value) VALUES(?,?)', (policy, saved)),
         ('UPDATE sessions SET session_key=? WHERE id=?', (key, sid)))
@@ -379,11 +382,12 @@ async def test_a_paused_loop_scan_never_tries_a_refused_receipt(tmp_path, monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('case', [case for case in _REFUSED if case != 'marker_aged_out'])  # that row is gone already
+@pytest.mark.parametrize('case', [*(case for case in _REFUSED if case != 'marker_aged_out'),  # that row is gone already
+                                  'empty_object_receipt', 'array_receipt'])
 async def test_its_owner_can_delete_a_local_chat_that_no_longer_opens(tmp_path, monkeypatch, case):
     """#155582: a chat whose receipt is refused could not be removed (503 storage_unavailable on every delete), so
     the client kept it and retried forever. Its row's owner deletes it; anyone else and any other edit stay refused,
-    and a receipt too damaged to name the chat's segments still refuses (bounded, not a crash)."""
+    and a receipt too damaged to name the chat's segments (`{`, `{}`, `[]`) still refuses (bounded, not a crash)."""
     from dataclasses import replace
     from gateway.session_mutations import mutate_session
     _runner, authority, ref, _source, _repair = await _edited_chat(tmp_path, monkeypatch, case)
@@ -399,7 +403,7 @@ async def test_its_owner_can_delete_a_local_chat_that_no_longer_opens(tmp_path, 
     with pytest.raises(AuthorityRefusal, match='permission_denied'):
         await edit(replace(owner, subject='someone-else'), 'delete', {}, 'stranger')
     assert store.sessions.get(sid) is not None
-    if case == 'unreadable_receipt':  # its lineage is unreadable, so what a delete would take is unknown
+    if case in _UNREADABLE:  # its lineage is unreadable, so what a delete would take is unknown
         with pytest.raises(AuthorityRefusal, match='storage_unavailable'):
             await edit(owner, 'delete', {}, 'delete')
         assert store.sessions.get(sid) is not None

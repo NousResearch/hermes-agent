@@ -150,12 +150,19 @@ def delete_targets(conn, session_id, rule=None):
     saved = conn.execute('SELECT value FROM state_meta WHERE key=?',
                          (POLICY_PREFIX + owner,)).fetchone()
     if saved is not None:
+        # A receipt that does not decode to its shape (bad JSON, `{}`, `[]`, missing or mistyped
+        # fields) leaves its lineage unknown, so which segments go with it is unknown too.
         try:
             receipt = json.loads(saved[0])
-        except ValueError as exc:  # its lineage is unknown, so which segments go with it is too
+            if not isinstance(receipt, dict):
+                raise TypeError('local receipt is not an object')
+            validate_local_lineage(conn, receipt)
+            lineage = receipt.get('lineage', [session_id])
+        except AuthorityRefusal:
+            raise
+        except (KeyError, TypeError, ValueError) as exc:
             raise AuthorityRefusal('storage_unavailable') from exc
-        validate_local_lineage(conn, receipt)
-        targets.update(receipt.get('lineage', [session_id]))
+        targets.update(lineage)
     # Canonical admissions bind to the compression root for every producer, not only
     # local receipts: every physical continuation of a target goes with it, or the next
     # message on the route re-admits the "deleted" conversation through the surviving child.

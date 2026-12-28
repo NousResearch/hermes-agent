@@ -300,3 +300,88 @@ def test_previous_recovery_keeps_its_original_session():
     row = {"role": "assistant", "content": old, COMPRESSED_SUMMARY_METADATA_KEY: True}
     result = render_history([], "after", [row])
     assert "session_id='before'" in result and "session_id='after'" in result
+
+
+def test_compaction_metadata_stays_local_across_restart_and_checkpoint(monkeypatch, tmp_path):
+    from contextlib import closing
+
+    from agent.compaction.continuity import _BEGIN, _END, _LEGACY, _NOTE
+    from agent.compaction.modes.native import _extract_item_text
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.agent.test_native_compaction_summary_retention import _checkpoint_message, _wire
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    prompts = []
+
+    def summarize(self, messages, *args):
+        prompts.append(str(messages))
+        return "Short report."
+
+    monkeypatch.setattr(ContextCompressor, "_call_summary_llm", summarize)
+    rows = history()
+    for cycle in range(2):
+        rows = compressor().compress(rows, force=True)
+        scope = profile_scope(home=tmp_path / str(cycle))
+        with closing(open_persistence(scope)) as db:
+            seed_session(db, "local-session", "cli")
+            seed_messages(db, "local-session", *rows)
+        with closing(open_persistence(scope)) as db:
+            rows = conversation(db, "local-session")
+        for checkpoint in ([], [_checkpoint_message()]):
+            items = _wire(rows + checkpoint + [{"role": "user", "content": "Fresh input"}])
+            assert "compaction_quotes" not in str(items) and "compaction_quotes" not in prompts[-1]
+            text = "\n".join(_extract_item_text(item) or "" for item in items)
+            assert text.count(ASK) == text.count("session_search(") == 1
+            assert text.index("No changes to tags.") < text.index(ASK) < text.index(_SUMMARY_END_MARKER)
+            assert text.endswith("Fresh input") and "REFERENCE ONLY" in text
+            for marker in (_BEGIN, _END, _NOTE, _LEGACY, "[Quote "):
+                assert marker not in text and marker not in prompts[-1]
+        rows += tail()
+    assert len(prompts) == 2 and "Never upload the archive." not in prompts[-1]
+
+
+def test_user_markers_and_repeated_words_are_not_local_metadata(monkeypatch):
+    from agent.compaction.continuity import _BEGIN, _END, _NOTE
+
+    monkeypatch.setattr(ContextCompressor, "_call_summary_llm", lambda *a: "Short report.")
+    literal = f"Keep [Quote -] {_BEGIN} {_END} {_NOTE} intact."
+    rows = history(literal)
+    rows[:0] = [dict(rows[0], message_uid="different"), {"role": "assistant", "content": "ok"}]
+    first = compressor().compress(rows, force=True)
+    assert carrier(first).count(literal) == 2
+    second = compressor().compress(first + tail(), force=True)
+    assert carrier(second).count(literal) == 2
+
+
+@pytest.mark.parametrize("after", ["", "\n\nArchived tool output (exact originals; read_file a path to recover one):\n- cache/pruned/log.txt"])
+def test_single_snapshot_source_and_legacy_footer_are_not_repeated(monkeypatch, after):
+    from agent.compaction.skills import _build_recovery_footer
+    from agent.context_compressor import SUMMARY_PREFIX
+
+    monkeypatch.setattr(ContextCompressor, "_call_summary_llm", lambda *a: "Short report.")
+    rows = history()
+    rows[-4] = {"role": "user", "content": "Verify the manifest. Do not publish."}
+    old = {
+        "role": "assistant",
+        COMPRESSED_SUMMARY_METADATA_KEY: True,
+        "content": (f"{SUMMARY_PREFIX}\nEarlier report.\n\n{_LEAN_USER_MESSAGES_HEADING}\n> old ban"
+                    + _build_recovery_footer("local-session", 2) + after + "\n\n" + _SUMMARY_END_MARKER),
+    }
+    text = carrier(compressor().compress([old] + rows, force=True))
+    assert text.count("session_id='local-session'") == 1
+    assert text.count("Verify the manifest. Do not publish.") == 1
+    assert "old ban" in text and "incomplete" in text
+    assert not after or "cache/pruned/log.txt" in text
+
+
+def test_stale_identities_cannot_suppress_a_different_quote(monkeypatch):
+    calls = []
+    monkeypatch.setattr(ContextCompressor, "_call_summary_llm", lambda *a: calls.append(1) or "Short report.")
+    rows = compressor().compress(history(), force=True)
+    summary = next(row for row in rows if row.get(COMPRESSED_SUMMARY_METADATA_KEY))
+    ids = summary["display_metadata"]["compaction_quotes"]["ids"]
+    ids[0] = ids[-1]
+    before = deepcopy(rows + tail())
+    assert compressor().compress(rows + tail(), force=True) == before
+    assert calls == [1]

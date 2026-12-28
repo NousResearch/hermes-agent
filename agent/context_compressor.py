@@ -67,7 +67,7 @@ from agent.compaction.skills import (
     _build_verbatim_user_section, _collect_ghosted_skill_names, _collect_protected_skill_names,
     _reinject_pruned_skill_markers, _skill_view_call_sites, _synthetic_user_row, skill_view_names_by_call_id,
 )
-from agent.compaction.continuity import CannotPreserve, HistoryPlan, plan_history, without_history
+from agent.compaction.continuity import CannotPreserve, HistoryPlan, plan_history
 from agent.compaction.summary import (
     _TERMINAL_SUMMARY_FAILURES, _TRUNCATED_SUMMARY_MARKER, _classify_summary_failure,
     _is_hygiene_preagent_only_cooldown, _is_refusal_response, _is_summary_access_or_quota_error, _is_summary_refusal,
@@ -1815,7 +1815,7 @@ class ContextCompressor(
         # Prepared summaries may have been made before a same-identity edit. Never
         # trust the model or a cached quote block over the current source rows.
         if getattr(self, "tail_mode", "lean") == "lean":
-            prose = without_history(summary)
+            prose = history.prose(self, summary, scan.turns_to_summarize)
             if prose != summary or scan.summary_indices:
                 self._previous_summary = self._strip_summary_prefix(prose) + history.block
             summary = prose + history.block

@@ -141,6 +141,7 @@ class TestExpansionUnderProfileScope:
 @pytest.mark.parametrize("load", [load_config, load_user_config_effective])
 @pytest.mark.parametrize(("section", "key", "value", "text", "expected"), [
     ("checkpoints", "enabled", "${X}", "false", False),
+    ("checkpoints", "enabled", "${X}", "1", True),
     ("checkpoints", "max_snapshots", "${env:X}", "7", 7),
     ("compression", "threshold", "${X}", "0.35", 0.35),
     ("approvals", "deny", "${X}", '["*curl*"]', ["*curl*"]),

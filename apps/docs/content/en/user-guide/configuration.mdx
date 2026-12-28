@@ -227,7 +227,7 @@ delegation:
 
 Multiple references in a single value work: `url: "${HOST}:${PORT}"`. If a referenced variable is not set, the placeholder is kept verbatim (`${UNDEFINED_VAR}` stays as-is) and a warning is logged. Bare `$VAR` is not expanded.
 
-When a reference is the whole value of a setting, it takes that setting's type: with `MY_CHECKPOINTS=false`, `checkpoints.enabled: ${MY_CHECKPOINTS}` is off. Numbers work the same way, and a list or mapping is written as JSON (`MY_DENY='["*curl*"]'`). Text the setting cannot hold stays text.
+When a reference is the whole value of a setting, it takes that setting's type: with `MY_CHECKPOINTS=false`, `checkpoints.enabled: ${MY_CHECKPOINTS}` is off. Numbers work the same way, and a list is written as JSON (`MY_DENY='["*curl*"]'`). Inside a mapping such as `providers`, reference the single values. Text the setting cannot hold stays text.
 
 Under a [multiplexed multi-agent gateway](./multi-profile-gateways.md), references in an agent's `config.yaml` resolve against **that agent's** `.env` (its secret scope), not the shared process environment — a `${MATRIX_ACCESS_TOKEN}` in agent B stays unresolved (kept verbatim, warning logged) unless B defines the variable itself. This holds wherever B's config is loaded inside the multiplexer: routed gateway turns, B's adapter startup, and B's cron jobs. Single-agent runs are unchanged. See [What is isolated per agent](./multi-profile-gateways.md#what-is-isolated-per-profile) for the full list.
 

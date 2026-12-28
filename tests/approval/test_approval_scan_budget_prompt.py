@@ -82,6 +82,12 @@ def test_teknium_175_script_completes_within_scan_budget(prefix):
     assert detect_dangerous_command(prefix + TEKNIUM_175) == (False, None, None)
 
 
+def test_naming_ssh_does_not_run_a_script_out_of_the_hardline_scan():
+    # ssh text gets the escape-stripped reading of the whole script on top of the shell's.
+    script = "\n".join(['"$PY" build.py; ssh win true', *BEAR_800[:420], "doas $(echo reboot)"])
+    assert detect_hardline_command(script) == (True, "system shutdown/reboot")
+
+
 @pytest.mark.parametrize("command", [TEKNIUM_280, GREP_500], ids=["teknium-280-lines", "grep-500"])
 def test_ordinary_scripts_over_the_budget_are_not_hard_blocked(command, manual_cli):
     assert detect_hardline_command(command) == (False, None)

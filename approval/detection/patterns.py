@@ -1506,6 +1506,16 @@ def _deobfuscate_shell_word(word: str) -> str:
 
 
 def _iter_shell_command_starts(command: str):
+    """Real (quote-aware) command-start offsets of *command*. Every pass walks the same few texts again:
+    memoized per detection call, so a second reading of a long script does not run out the scan budget."""
+    return iter(_parser_budget.memo(_shell_command_starts, command))
+
+
+def _shell_command_starts(command: str) -> tuple[int, ...]:
+    return tuple(_walk_shell_command_starts(command))
+
+
+def _walk_shell_command_starts(command: str):
     starts = [0]
 
     def scan(start: int, end: int) -> None:

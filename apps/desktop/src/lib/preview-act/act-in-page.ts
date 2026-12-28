@@ -26,6 +26,8 @@
 
 import { secretKit } from '../preview-secret'
 
+import { dropdownKit } from './dropdown'
+import type { DropdownKit } from './dropdown'
 import { identityKit } from './identity'
 import type { IdentityKit } from './identity'
 import { namingKit } from './naming'
@@ -54,17 +56,24 @@ export type {
 
 /** Everything the core needs that it cannot define for itself. */
 export interface ActKit {
+  dropdown: DropdownKit
   identity: IdentityKit
   naming: NamingKit
   visibility: VisibilityKit
 }
 
 /** Assemble the kits for one document. Used in-process; the guest page gets
- *  the same three factories through `actEngineSource`. */
+ *  the same factories through `actEngineSource`. */
 export function buildActKit(doc: Document): ActKit {
-  const naming = namingKit(doc, secretKit())
+  const secrets = secretKit()
+  const naming = namingKit(doc, secrets)
 
-  return { identity: identityKit(naming), naming, visibility: visibilityKit(doc, doc.defaultView) }
+  return {
+    dropdown: dropdownKit(secrets),
+    identity: identityKit(naming),
+    naming,
+    visibility: visibilityKit(doc, doc.defaultView)
+  }
 }
 
 /** Run one action against `doc`, resolving refs through `holder`. */
@@ -178,6 +187,7 @@ export function actInPageCore(
         entry.value = value
       }
 
+      kit.dropdown.list(el, entry)
       nodes.push(el)
       elements.push(entry)
     }
@@ -248,6 +258,7 @@ export function actInPageCore(
       bound.label = entry.label
       bound.name = entry.label || entry.value || ''
       bound.off = !!entry.disabled
+      bound.options = kit.dropdown.keyOf(entry.options)
       bound.value = entry.value || ''
       changed.push(moved)
     }
@@ -267,6 +278,7 @@ export function actInPageCore(
         label: entry.label,
         name: entry.label || entry.value || '',
         off: !!entry.disabled,
+        options: kit.dropdown.keyOf(entry.options),
         path: anchorOf(el),
         ref: '',
         role: entry.role,
@@ -301,6 +313,7 @@ export function actInPageCore(
         best.label = now.label
         best.name = now.name
         best.off = now.off
+        best.options = now.options
         best.path = now.path
         best.stable = now.stable
         best.value = now.value
@@ -434,6 +447,36 @@ export function actInPageCore(
     return { clientX: Math.round(rect.left + rect.width / 2), clientY: Math.round(rect.top + rect.height / 2) }
   }
 
+  /** Press Enter in a control and submit the form it belongs to. */
+  const submitFrom = (el: HTMLElement) => {
+    // Synthetic KeyboardEvent — keyCode and which are read-only on
+    // constructed events (always 0) unless set via defineProperty.
+    // Many React input components (DeepSeek, ChatZhipu, Kimi) still
+    // check keyCode === 13 for Enter; 0 means the event never reaches
+    // the submit handler (#98048).
+    const enter = {
+      bubbles: true,
+      cancelable: true,
+      code: 'Enter',
+      key: 'Enter',
+      keyCode: 13,
+      which: 13
+    } as KeyboardEventInit
+
+    el.dispatchEvent(new KeyboardEvent('keydown', enter))
+    el.dispatchEvent(new KeyboardEvent('keyup', enter))
+
+    const form = (el as HTMLInputElement).form
+
+    if (form) {
+      if (form.requestSubmit) {
+        form.requestSubmit()
+      } else {
+        form.submit()
+      }
+    }
+  }
+
   if (action.kind === 'elements') {
     const looked = survey(Math.max(1, Math.min(action.max || maxElements, maxElements)))
     const empty = !looked.delta && !(looked.elements || []).length
@@ -553,6 +596,7 @@ export function actInPageCore(
 
   if (action.kind === 'type') {
     const text = action.text ?? ''
+    let acted = 'typed into ' + describe(el)
 
     const editable = el.isContentEditable || (el.getAttribute('contenteditable') ?? 'false') !== 'false'
 
@@ -588,44 +632,28 @@ export function actInPageCore(
         ;(el as HTMLInputElement).value = text
       }
     } else if (el.tagName === 'SELECT') {
-      return fail(describe(el) + ' is a dropdown — click it and click the option you want.')
+      const picked = kit.dropdown.choose(el, text)
+
+      if ('error' in picked) {
+        return fail(picked.error)
+      }
+
+      acted = 'chose "' + picked.label + '" in ' + describe(el)
     } else {
       return fail(describe(el) + ' is not a text field.')
     }
 
-    el.dispatchEvent(new InputEvent('input', { data: text, inputType: 'insertText', bubbles: true }))
-    el.dispatchEvent(new Event('change', { bubbles: true }))
-
-    if (action.submit) {
-      // Synthetic KeyboardEvent — keyCode and which are read-only on
-      // constructed events (always 0) unless set via defineProperty.
-      // Many React input components (DeepSeek, ChatZhipu, Kimi) still
-      // check keyCode === 13 for Enter; 0 means the event never reaches
-      // the submit handler (#98048).
-      const enter = {
-        bubbles: true,
-        cancelable: true,
-        code: 'Enter',
-        key: 'Enter',
-        keyCode: 13,
-        which: 13
-      } as KeyboardEventInit
-
-      el.dispatchEvent(new KeyboardEvent('keydown', enter))
-      el.dispatchEvent(new KeyboardEvent('keyup', enter))
-
-      const form = (el as HTMLInputElement).form
-
-      if (form) {
-        if (form.requestSubmit) {
-          form.requestSubmit()
-        } else {
-          form.submit()
-        }
-      }
+    // A dropdown has already told the page, and only if the choice moved.
+    if (el.tagName !== 'SELECT') {
+      el.dispatchEvent(new InputEvent('input', { data: text, inputType: 'insertText', bubbles: true }))
+      el.dispatchEvent(new Event('change', { bubbles: true }))
     }
 
-    return answer({ acted: 'typed into ' + describe(el) + (action.submit ? ' and submitted' : ''), success: true })
+    if (action.submit) {
+      submitFrom(el)
+    }
+
+    return answer({ acted: acted + (action.submit ? ' and submitted' : ''), success: true })
   }
 
   if (action.kind === 'press') {
@@ -662,15 +690,17 @@ export function actInPageCore(
 
 /** The engine as one injectable expression: `function (doc, holder, action)`.
  *
- *  The five factories are stringified together so the core's `kit` is built
+ *  The factories are stringified together so the core's `kit` is built
  *  inside the guest page, out of sources that travelled with it. This is the
  *  ONLY supported way to get the engine's source — taking `.toString()` of any
  *  one piece yields a function whose helpers are not defined, which fails at
  *  call time rather than at injection. */
 export function actEngineSource(): string {
   return `(function (doc, holder, action) {
-  var naming = (${namingKit.toString()})(doc, (${secretKit.toString()})());
+  var secrets = (${secretKit.toString()})();
+  var naming = (${namingKit.toString()})(doc, secrets);
   var kit = {
+    dropdown: (${dropdownKit.toString()})(secrets),
     naming: naming,
     identity: (${identityKit.toString()})(naming),
     visibility: (${visibilityKit.toString()})(doc, doc.defaultView)

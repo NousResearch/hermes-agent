@@ -1,6 +1,6 @@
 """The execute_code kernel's PATH carries the runtimes Hermes manages for itself.
 
-``tools/environments/local.py`` gives the terminal subshell a completed PATH
+``terminal_backends/local.py`` gives the terminal subshell a completed PATH
 (``_append_missing_sane_path_entries``): the pm store's dirs, ``$HERMES_HOME/bin``
 and ``~/.local/bin``. The kernel child went without it, so on an install whose
 only ``uv`` is the managed one, ``subprocess.run(["uv", ...])`` inside a cell
@@ -23,7 +23,7 @@ def _child_env():
     return _build_child_env(
         rpc_endpoint="sock",
         rpc_token="tok",
-        tmpdir="/tmp/hermes-test",
+        tmpdir="hermes-test",
         child_python=sys.executable,
     )
 

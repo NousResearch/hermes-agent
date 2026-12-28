@@ -247,3 +247,29 @@ async def test_only_the_copies_a_handoff_made_become_attachments(host_file, monk
     for number in (1, 2):
         await chat.say(f"/kanban attach-rm {number}", MEMBER)
     assert host_file.read_text(encoding="utf-8") == "HOST-FILE"
+
+
+@pytest.mark.asyncio
+async def test_a_result_is_judged_by_the_writer_of_the_text_that_was_read(host_file, monkeypatch):
+    """An admin's correction that lands while the notifier reads the card does not vouch for the
+    member's text it already holds."""
+    chat = _Chat(monkeypatch, GATED)
+    card = await chat.new_card(MEMBER)
+    await chat.say(f"/kanban complete {card} --result 'See {host_file}'", MEMBER)
+    chat.adapter.files.clear()
+    get_task, corrected = kb.get_task, []
+
+    def corrected_right_after(conn, task_id):
+        task = get_task(conn, task_id)
+        if not corrected:
+            corrected.append(task.result)
+            with kbc.connect_closing() as other:
+                assert kb.edit_task(other, card, result="corrected")
+        return task
+
+    with monkeypatch.context() as patch:
+        patch.setattr(kb, "get_task", corrected_right_after)
+        assert await chat.tick()
+
+    assert str(host_file) in corrected[0]
+    assert chat.adapter.files == []

@@ -336,8 +336,7 @@ class _Collector:
         )
         if not events:
             return None
-        task = self.kb.get_task(conn, sub["task_id"])
-        result_files = bool(task and task.result) and _kbn().result_names_deliverables(conn, sub["task_id"])
+        task, result_files = _kbn().task_and_result_files(conn, sub["task_id"])
         logger.debug("kanban notifier: claimed %d event(s) for %s on board %s cursor %s→%s",
                      len(events), sub["task_id"], slug, old_cursor, cursor)
         return {"sub": sub, "old_cursor": old_cursor, "cursor": cursor, "events": events, "task": task,

@@ -416,6 +416,18 @@ def result_names_deliverables(conn: sqlite3.Connection, task_id: str) -> bool:
     return False
 
 
+def task_and_result_files(conn: sqlite3.Connection, task_id: str) -> tuple[Any, bool]:
+    """The card, and whether files its result names may be sent (:func:`result_names_deliverables`), read
+    from one snapshot: a result written in between would vouch for the text read before it."""
+    conn.execute("BEGIN")
+    try:
+        task = _kb.get_task(conn, task_id)
+        return task, bool(task and task.result) and result_names_deliverables(conn, task_id)
+    finally:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+
+
 def _cas_cursor(conn: sqlite3.Connection, key: tuple, new_cursor: int, expected: int) -> sqlite3.Cursor:
     """Move ``last_event_id`` only if it still equals ``expected``."""
     return conn.execute(

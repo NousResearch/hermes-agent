@@ -1,5 +1,6 @@
 import { createElement, memo, type ReactNode } from 'react'
 
+import { isChunkLoadError } from '@/components/chat/shiki-chunk-boundary'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -41,12 +42,15 @@ export const ContribRender = memo(function ContribRender({ render }: ContribRend
 export function ContribBoundary({ children, id, variant = 'pane' }: ContribBoundaryProps) {
   return (
     <ErrorBoundary
-      fallback={({ error, reset }) =>
-        variant === 'chip' ? (
+      fallback={({ error, reset }) => {
+        // A rejected `React.lazy` import stays rejected: only a page reload can fetch it again.
+        const retry = isChunkLoadError(error) ? () => window.location.reload() : reset
+
+        return variant === 'chip' ? (
           <Tip label={`${id}: ${error.message}`}>
             <button
               className="inline-flex items-center gap-1 rounded px-1.5 text-[0.6875rem] text-destructive transition-colors hover:bg-(--chrome-action-hover)"
-              onClick={reset}
+              onClick={retry}
               type="button"
             >
               <Codicon name="warning" size="0.7rem" />
@@ -56,14 +60,14 @@ export function ContribBoundary({ children, id, variant = 'pane' }: ContribBound
         ) : (
           <div className="grid h-full place-items-center p-6">
             <ErrorState description={error.message} title={`“${id}” failed to render`}>
-              <Button className="justify-self-center" onClick={reset} size="sm" variant="outline">
+              <Button className="justify-self-center" onClick={retry} size="sm" variant="outline">
                 <Codicon name="refresh" size="0.8rem" />
                 Retry
               </Button>
             </ErrorState>
           </div>
         )
-      }
+      }}
       label={`contrib:${id}`}
     >
       {children}

@@ -1,49 +1,56 @@
+import type { ConfigFieldSchema } from '@/types/hermes'
+
 import { resolveAgentSettingsSection } from '../agent-settings/settings-routes'
 import { SETTINGS_ROUTE } from '../routes'
 
 import { configSubpageForField } from './config-subpages'
-import { SECTIONS } from './constants'
+import { ENUM_OPTIONS, FREE_INPUT_KEYS, SECTIONS } from './constants'
 
 /**
  * What `::setting{key="…"}` may draw in a chat reply. The key is model output, and a page or file the
  * agent read can talk it into any key, so this fails safe: a live control only for the keys listed
  * here, a link to the Settings page for every other key that page has, nothing for the rest.
+ *
+ * A key belongs here only when it is a switch, a number, or a choice from a fixed list the app ships,
+ * and its value can never be a path, an address, a command or a credential, nor pick or start a
+ * service. Typed text and anything naming a provider, an engine or a model stay on their page.
  */
-
-/** Pages whose switches, choices and numbers may be changed from the chat. */
-const CONTROL_SECTIONS: ReadonlySet<string> = new Set(['chat', 'memory', 'voice'])
-
-/** Single keys of the other pages: limits and sizes, never what the agent is allowed to do. */
 const CONTROL_KEYS: ReadonlySet<string> = new Set([
-  'agent.api_max_retries',
-  'agent.max_turns',
+  'auxiliary.compression.timeout',
   'checkpoints.max_snapshots',
+  'compression.codex_gpt55_autoraise',
+  'compression.enabled',
+  'compression.protect_last_n',
+  'compression.target_ratio',
+  'compression.threshold',
   'delegation.child_timeout_seconds',
   'delegation.max_concurrent_children',
-  'delegation.max_iterations',
   'delegation.reasoning_effort',
   'desktop.repo_scan_enabled',
+  'display.show_reasoning',
   'file_read_max_chars',
+  'memory.memory_char_limit',
+  'memory.memory_enabled',
+  'memory.user_char_limit',
+  'memory.user_profile_enabled',
+  'stt.echo_transcripts',
+  'stt.gemini.mode',
   'terminal.timeout',
+  'timezone',
   'tool_output.max_bytes',
   'tool_output.max_line_length',
-  'tool_output.max_lines'
+  'tool_output.max_lines',
+  'tts.neutts.device',
+  'tts.xai.bit_rate',
+  'tts.xai.optimize_streaming_latency',
+  'tts.xai.sample_rate',
+  'tts.xai.speed',
+  // Uses the speech provider already chosen in Settings; it cannot pick one.
+  'voice.auto_tts',
+  'voice.concise_responses',
+  'voice.greeting',
+  'voice.max_recording_seconds'
 ])
-
-/** Rows of those pages that need their page: they start a sign-in, a setup step or a plugin. */
-const PAGE_ONLY_KEYS: ReadonlySet<string> = new Set([
-  'context.engine',
-  'memory.provider',
-  'stt.provider',
-  'voice.client_direct',
-  'voice.voice_chat_mode'
-])
-
-const SAFETY_KEY = /^(?:approvals|security|hooks|command_allowlist)(?:\.|$)/
-
-// Holds a credential, an address or something that gets run, whichever page a later key lands on.
-const SENSITIVE_NAME =
-  /(?:^|[._])(?:api|auth|command|credentials?|cwd|endpoint|env|exec|executable|host|key|keys|password|path|paths|private|roots|secret|token|uri|url|urls)(?:[._]|$)|_image$/
 
 export interface SettingPlace {
   /** The Settings section that holds it (`config:<section>`). */
@@ -63,15 +70,26 @@ export function settingPlace(key: string): SettingPlace | null {
   return /^(?:approvals|security)\./.test(key) ? { section: 'safety' } : null
 }
 
-/** Whether a key may be a live control in a chat reply at all (its schema still has a say). */
+/** Whether a key may be a live control in a chat reply at all (`fitsChat` still has a say). */
 export function chatMayChangeSetting(key: string): boolean {
-  if (SAFETY_KEY.test(key) || SENSITIVE_NAME.test(key) || PAGE_ONLY_KEYS.has(key)) {
+  return CONTROL_KEYS.has(key)
+}
+
+/** Whether the machine's own field for an allowed key is a switch, a number or a fixed choice. A value
+ *  the shipped list does not have was typed into the file by hand, so that row stays on its page. */
+export function fitsChat(key: string, field: ConfigFieldSchema, value: unknown): boolean {
+  if (!chatMayChangeSetting(key) || FREE_INPUT_KEYS.has(key)) {
     return false
   }
 
-  const section = settingPlace(key)?.section
+  if (field.type === 'boolean' || field.type === 'number') {
+    return true
+  }
 
-  return section !== undefined && (CONTROL_SECTIONS.has(section) || CONTROL_KEYS.has(key))
+  // Time zone names are a fixed list too, sent by the machine because it is too long to ship here.
+  const zones = key === 'timezone' && field.type === 'select' ? ['', ...(field.options ?? [])] : []
+
+  return (ENUM_OPTIONS[key] ?? zones).map(String).includes(String(value ?? ''))
 }
 
 /** The link that opens a key's row in Settings: *owner*'s own page when it is known, else the app's. */

@@ -139,11 +139,11 @@ Two theming rules that hold even without loading the reference: **you apply skin
 
 ## Show a setting in the chat (Desktop and Webapp only)
 
-When the user asks where a setting is, or you just changed one with `hermes config set`, put the real control in your reply instead of describing menus: `::setting{key="display.show_reasoning"}` alone on its own line, a blank line before it. The app draws its own label, current value, switch and an Open in Settings link, so the user can check or undo it with one click.
+When the user asks where a setting is, or you just changed one with `hermes config set`, put the real control in your reply instead of describing menus: `::setting{key="display.show_reasoning"}` alone on its own line, a blank line before it. The app draws its own label, current value, control and an Open in Settings link.
 
-- One line per setting, at most three, with the exact `config.yaml` key: `voice.auto_tts` (read replies aloud), `memory.memory_char_limit` and `memory.user_char_limit` (how much is remembered), `memory.memory_enabled`, `compression.threshold`, `agent.max_turns`.
+- One line per setting, at most three, with the exact `config.yaml` key: `voice.auto_tts` (read replies aloud), `memory.memory_char_limit` and `memory.user_char_limit` (how much is remembered), `memory.memory_enabled`, `compression.threshold`.
 - Showing it changes nothing. Asked to change it? Run `hermes config set` first, then show it. In Desktop, `voice.auto_tts` also draws the app's own read-aloud switch, which only the user can flip: say so.
-- Approvals, security, credentials and paths show as a link to their Settings page, never as a control.
+- Only everyday switches, numbers and fixed choices become a control. Approvals, security, credentials, paths, typed text, and any provider, engine, model or voice show as a link to their Settings page: say "open it here", not "flip it here".
 - Only when your instructions mention `::preview`; in the CLI, TUI and messaging apps the line prints as raw text.
 
 ## Spawning Additional Hermes Instances

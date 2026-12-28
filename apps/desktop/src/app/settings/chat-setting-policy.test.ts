@@ -1,21 +1,29 @@
 import { describe, expect, it } from 'vitest'
 
 import { chatMayChangeSetting, settingHref, settingPlace } from './chat-setting-policy'
-import { SECTIONS } from './constants'
+import { FREE_INPUT_KEYS, SECTIONS } from './constants'
 
 const allKeys = SECTIONS.flatMap(section => section.keys)
 
 describe('chat setting policy', () => {
-  it('never offers a control for what the agent may do, run, reach or sign in with', () => {
+  it('links every field that takes typed text and every provider, engine or model', () => {
+    const linked = allKeys.filter(
+      key => FREE_INPUT_KEYS.has(key) || /provider|engine|backend|model|voice_chat_mode/.test(key)
+    )
+
+    expect(linked).toEqual(expect.arrayContaining(['tts.piper.voice', 'tts.provider', 'stt.provider']))
+    expect(linked.filter(chatMayChangeSetting)).toEqual([])
+  })
+
+  it('links what the agent may do, run, reach or sign in with', () => {
     const guarded = allKeys.filter(key =>
-      /^(approvals|security|hooks|browser)\.|allowlist|toolsets|backend|_image$|cwd|env_|roots|paths|url|key|token|secret|code_execution|checkpoints\.enabled|\.provider$|fallback|voice\.client_direct/.test(
+      /^(approvals|security|hooks|browser)\.|allowlist|toolsets|_image$|cwd|env_|roots|paths|url|key|token|secret|code_execution|checkpoints\.enabled|fallback|voice\.client_direct/.test(
         key
       )
     )
 
     expect(guarded.length).toBeGreaterThan(15)
-    // The spoken-voice provider is a plain choice on its page; the rest of the match is off limits.
-    expect(guarded.filter(chatMayChangeSetting)).toEqual(['tts.provider'])
+    expect(guarded.filter(chatMayChangeSetting)).toEqual([])
   })
 
   it('offers no control for a key Settings does not have, however it is spelled', () => {
@@ -32,12 +40,6 @@ describe('chat setting policy', () => {
       '__proto__'
     ]) {
       expect(chatMayChangeSetting(key), key).toBe(false)
-    }
-  })
-
-  it('still offers the everyday ones', () => {
-    for (const key of ['display.show_reasoning', 'voice.auto_tts', 'memory.memory_char_limit', 'agent.max_turns']) {
-      expect(chatMayChangeSetting(key), key).toBe(true)
     }
   })
 

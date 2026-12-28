@@ -7,18 +7,18 @@ import { type TranscriptOwner, useTranscriptOwner } from '@/app/chat/use-transcr
 import { hermesConfigCacheWriter, hermesConfigKey, useHermesConfigRecord } from '@/app/hooks/use-config-record'
 import { useAutosaveTimer } from '@/app/hooks/use-save-on-leave'
 import { PageCard } from '@/app/redesign/page-section'
-import { chatMayChangeSetting, settingHref, type SettingPlace, settingPlace } from '@/app/settings/chat-setting-policy'
+import {
+  chatMayChangeSetting,
+  fitsChat,
+  settingHref,
+  type SettingPlace,
+  settingPlace
+} from '@/app/settings/chat-setting-policy'
 import { newConfigDraft, sameConfigValue, saveDraftSnapshot } from '@/app/settings/config-draft'
 import { ConfigField } from '@/app/settings/config-field'
-import { FIELD_LABELS } from '@/app/settings/constants'
+import { ENUM_OPTIONS, FIELD_LABELS } from '@/app/settings/constants'
 import { fieldCopyForSchemaKey } from '@/app/settings/field-copy'
-import {
-  configFieldValue,
-  enumOptionsFor,
-  schemaSelectOptions,
-  setConfigField,
-  voiceFieldVisible
-} from '@/app/settings/helpers'
+import { configFieldValue, setConfigField, voiceFieldVisible } from '@/app/settings/helpers'
 import { SettingsCard } from '@/app/settings/settings-card'
 import { VoiceDesktopRows } from '@/app/settings/voice-desktop-rows'
 import { Button } from '@/components/ui/button'
@@ -93,14 +93,6 @@ function SettingLink({ owner, place, bare = false }: SettingLinkProps) {
   )
 }
 
-/** Free text (instructions, a name) belongs on its page; a switch, a choice or a number fits a reply. */
-function pickableOptions(key: string, schema: ConfigFieldSchema, config: HermesConfigRecord) {
-  const value = configFieldValue(config, key)
-  const options = enumOptionsFor(key, value, config, undefined, schema.options)
-
-  return { options, pickable: Boolean(options ?? schemaSelectOptions(key, schema, value)) }
-}
-
 interface SettingControlProps {
   owner: TranscriptOwner
   place: SettingPlace
@@ -137,9 +129,8 @@ function SettingControl({ owner, place, settingKey }: SettingControlProps) {
   }
 
   const field = schema.fields[settingKey]
-  const { options, pickable } = field ? pickableOptions(settingKey, field, config) : {}
 
-  if (!field || !(pickable || field.type === 'boolean' || field.type === 'number')) {
+  if (!field || !fitsChat(settingKey, field, configFieldValue(config, settingKey))) {
     return <SettingLink owner={owner} place={place} />
   }
 
@@ -166,7 +157,7 @@ function SettingControl({ owner, place, settingKey }: SettingControlProps) {
                 <SettingLink bare owner={owner} place={place} />
               )
             }
-            enumOptions={options}
+            enumOptions={ENUM_OPTIONS[settingKey]}
             onChange={change}
             schema={field}
             schemaKey={settingKey}

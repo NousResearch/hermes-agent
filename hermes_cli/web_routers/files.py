@@ -1218,6 +1218,14 @@ def _fs_list_entries(target: Path) -> list[dict[str, Any]]:
     return entries
 
 
+def _windows_drives() -> list[str]:
+    """The drive roots (``C:\\``) of a Windows host, none elsewhere. Only their letters are read: opening
+    a mapped drive whose server is gone can stall for a minute."""
+    if sys.platform == "win32":
+        return os.listdrives()
+    return []
+
+
 @router.get("/api/fs/list")
 async def fs_list(path: str, request: Request, profile: Optional[str] = None):
     backend = await asyncio.to_thread(_fs_backend, profile)
@@ -1231,6 +1239,9 @@ async def fs_list(path: str, request: Request, profile: Optional[str] = None):
         return listing
     target = _agent_fs_path(path, profile_home=_fs_profile_home(profile))
     await asyncio.to_thread(_hosted_fs_read_guard, target, request)
+    # Windows has no folder above its drives, so ``/`` lists them (``Path("/")`` is the current drive's root).
+    if path.strip() == "/" and (drives := await asyncio.to_thread(_windows_drives)):
+        return {"entries": [{"name": drive, "path": drive, "isDirectory": True} for drive in drives]}
     try:
         # The scan stats every entry (a network share answers in seconds): off the event loop.
         return {"entries": await asyncio.to_thread(_fs_list_entries, target)}

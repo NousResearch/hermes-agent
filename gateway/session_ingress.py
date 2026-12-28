@@ -16,6 +16,7 @@ from hermes_cli.observability.shared_metrics_busy import (
     busy_turn_started, note_busy_admitted, note_busy_parked, settle_busy_arrival)
 from gateway.session_persistence import authority_persistence
 from gateway.session_private_reply import bind_later_lane
+from gateway.session_worker_return import claimed_execution
 from agent.stream_diag import claimed_turn_trace
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.core.errors import AuthorityRefusal
@@ -439,6 +440,7 @@ async def _execute_claimed(authority, ref, row):
     captured = {}
     result_token = execution_result.set(captured)
     token = executing_admission.set(True)
+    claim_token = claimed_execution.set((authority, ref.session_id, row['generation'], []))
     # This drain, not the handler's unwind, releases the turn's crash marker (see below).
     event._turn_marker_handoff = True
     handed = False
@@ -502,6 +504,7 @@ async def _execute_claimed(authority, ref, row):
             _take_post_delivery(authority, row['admission_id'], event, route)
         if not handed:
             await _release_turn_marker(authority, event)
+        claimed_execution.reset(claim_token)
         executing_admission.reset(token)
         execution_result.reset(result_token)
         api_execution.reset(api_token)

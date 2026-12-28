@@ -1260,6 +1260,7 @@ export const ruOverrides = {
       updateAllConfirmDesc:
         'Hermes обновится и перезапустится на каждом из них. Текущие ходы остановятся, пока он не вернётся.',
       updateSkippedCloud: 'Управляется Hermes Cloud',
+      updateSkippedRunningWork: 'Пока не обновлено: здесь ещё выполняется работа',
       updateSkippedTargetChanged: 'Не обновлено: подключение теперь указывает на другой адрес, а не на подтверждённый',
       updateUpToDate: 'Актуально',
       updateAvailableShort: 'Доступно обновление',
@@ -4330,7 +4331,8 @@ export const ruOverrides = {
         ran: 'Выполнено',
         running: 'Выполняется',
         ranCode: 'Код выполнен',
-        runningCode: 'Скриптинг'
+        runningCode: 'Скриптинг',
+        blocked: 'Заблокировано'
       },
       prefixes: {
         browser: 'Браузер',

@@ -739,6 +739,7 @@ import {
   reportFailedMacUpdate
 } from './updater/relaunch'
 import { startUpdateRelaunchWaiter } from './updater/relaunch-waiter'
+import { localUpdateAllRow, runningWorkRefusal } from './updater/running-work'
 import { preflightStateDb } from './updater/state-db-preflight'
 import { filenameFromUrl } from './url-filename'
 import { registerUserDeviceIpc } from './user-device/ipc'
@@ -3318,7 +3319,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
 
     if (appInstallerMod) {
       const payload: PayloadInfo | null = isLightVariant() ? null : requireBundledPayload(mechanism)
-      const handoff = payload ? packageUpdateHandoff(payload) : { teardown: teardownBundledBackend, restore: () => restoreBundledBackend() }
+      const handoff = payload ? packageUpdateHandoff(payload) : { activeWork: undefined, teardown: teardownBundledBackend, restore: () => restoreBundledBackend() }
 
       return appInstallerMod.createAppInstallerStrategy(
         {
@@ -3329,7 +3330,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
           feedBaseUrl: resolveDesktopFeedBaseUrl(), identityName: PRODUCT_IDENTITY.msixAppIdWithOrg,
           appVersion: INSTALL_STAMP?.channelBuild?.windowsVersion ?? app.getVersion(),
           log: rememberLog, teardownBundledBackend: handoff.teardown, restoreBundledBackend: handoff.restore,
-          emitUpdateProgress
+          emitUpdateProgress, activeWork: handoff.activeWork
         },
         target
       )
@@ -4133,7 +4134,7 @@ const declinedRestartForUnsavedEdits = (action: UnsavedEditsAction = 'update') =
 //
 // Detection (checkUpdates / commit changelog / "N behind") stays in the UI;
 // only this apply action changed.
-async function applyUpdates(): Promise<UpdaterApplyResultWire> {
+async function applyUpdates(opts?: { confirmActiveWork?: boolean }): Promise<UpdaterApplyResultWire> {
   return updateOperation.apply(async (): Promise<UpdaterApplyResultWire> => {
     const declined = await declinedRestartForUnsavedEdits()
 
@@ -4159,7 +4160,8 @@ async function applyUpdates(): Promise<UpdaterApplyResultWire> {
 
       const packaged: UpdaterStrategy | null = await resolvePackagedUpdateStrategy()
       const strategy: UpdaterStrategy = packaged ?? (await resolveCheckoutUpdateStrategy())
-      const result: UpdaterApplyResultWire = await desktopMetrics.trackUpdateApply(packaged, strategy)
+      const refusal = await runningWorkRefusal(strategy, opts?.confirmActiveWork === true)
+      const result: UpdaterApplyResultWire = refusal ?? (await desktopMetrics.trackUpdateApply(packaged, strategy, opts))
       handedOff = result.handedOff === true
 
       return result
@@ -13779,9 +13781,7 @@ ipcMain.handle('hermes:connections:update-all', async (_event, payload) => {
         if (connection.kind === 'local') {
           // The app-managed runtime updates through the same pipeline as the
           // Settings → Updates button (marker + venv gate + relaunch flow).
-          const result: any = await applyUpdates()
-
-          return { ...base, ok: result?.ok !== false, detail: result?.message || 'update started' }
+          return localUpdateAllRow(base, await applyUpdates())
         }
 
         if (connection.kind === 'ssh') {
@@ -15738,7 +15738,7 @@ ipcMain.handle(
 )
 
 ipcMain.handle('hermes:updates:apply', async (_event, payload) =>
-  applyUpdates().catch(error => ({
+  applyUpdates(payload).catch(error => ({
     ok: false,
     error: 'apply-failed',
     message: error?.message || String(error)

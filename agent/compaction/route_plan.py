@@ -194,8 +194,13 @@ def adopt_plan_trigger(engine: Any, plan: RouteCompactionPlan) -> None:
         return
     try:
         engine.threshold_tokens = plan.threshold_tokens
-    except (AttributeError, TypeError):  # a read-only trigger: the engine keeps deciding by its own
-        logger.debug("context engine trigger above its window is read-only; left at its own value")
+    except Exception:  # best effort: a read-only or hosted trigger keeps deciding by its own value
+        # A hosted plugin proxy reports a refused write as its own host error (a RuntimeError),
+        # not AttributeError; no refusal may fail the turn that resolves the plan.
+        logger.debug(
+            "context engine trigger above its window could not be lowered; left at its own value",
+            exc_info=True,
+        )
 
 
 def route_plan_for_agent(agent: Any, *, compressor: Any = None) -> RouteCompactionPlan:

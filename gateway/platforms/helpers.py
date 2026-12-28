@@ -630,16 +630,27 @@ def split_markdown_table_row(line: str) -> list[str]:
     return split_table_row(line)
 
 
+def split_table_line_breaks(rows: list[list[str]]) -> list[list[str]]:
+    """Table *rows* (header first, raw cells, equal lengths) with each ``<br>`` in a body cell turned
+    into a further row under it. The header stays one row, since a divider must follow it."""
+    from agent.markdown_tables import cell_rows, split_cell_lines
+    header, *body = [[split_cell_lines(cell) for cell in row] for row in rows]
+    return [[" ".join(lines) for lines in header], *(row for cells in body for row in cell_rows(cells))]
+
+
 def _render_table_block(table_block: list[str]) -> str:
     """Render a GFM table as bold-heading + bullet groups (same alignment logic as Telegram's
     renderer: without a row-label column the full row is data and the heading bullet is skipped)."""
-    headers = split_markdown_table_row(table_block[0]) if len(table_block) >= 3 else []
+    from agent.markdown_tables import split_cell_lines
+    headers = ([" ".join(split_cell_lines(cell)) for cell in split_markdown_table_row(table_block[0])]
+               if len(table_block) >= 3 else [])
     if len(headers) < 2:
         return "\n".join(table_block)
     has_row_label_col = len(split_markdown_table_row(table_block[2])) == len(headers) + 1
     rendered_groups: list[str] = []
     for index, row in enumerate(table_block[2:], start=1):
-        cells = split_markdown_table_row(row)
+        # <br> has no meaning on a chat platform: a cell's further lines sit under its bullet.
+        cells = ["\n  ".join(split_cell_lines(cell)) for cell in split_markdown_table_row(row)]
         if has_row_label_col:
             heading = cells[0] if cells and cells[0] else f"Row {index}"
             data_cells = cells[1:]
@@ -649,7 +660,8 @@ def _render_table_block(table_block: list[str]) -> str:
         data_cells = (data_cells + [""] * len(headers))[: len(headers)]
         bullets = [f"• {header}: {value}" for header, value in zip(headers, data_cells)
                    if has_row_label_col or value != heading]
-        rendered_groups.append("\n".join([f"**{heading}**", *bullets]))
+        title = " ".join(heading.split("\n  "))
+        rendered_groups.append("\n".join([f"**{title}**", *bullets]))
     return "\n\n".join(rendered_groups)
 
 
@@ -659,13 +671,12 @@ def convert_table_to_bullets(text: str) -> str:
         return text
     lines = text.split('\n')
     out: list[str] = []
-    in_fence = False
+    opener = None
     i = 0
     while i < len(lines):
         line = lines[i]
-        is_fence_line = line.lstrip().startswith('```')
-        in_fence ^= is_fence_line
-        if not (in_fence or is_fence_line) and '|' in line and i + 1 < len(lines) \
+        was_open, opener = opener, fence_step(line.lstrip(), opener)
+        if was_open is None and opener is None and '|' in line and i + 1 < len(lines) \
                 and TABLE_SEPARATOR_RE.match(lines[i + 1]):
             j = i + 2
             while j < len(lines) and is_table_row(lines[j]):
@@ -869,9 +880,51 @@ def compile_mention_patterns(raw, *, log_prefix: str, platform_label: str | None
 # now a plugin) and plugin adapters such as Weixin (``greedy_pack_blocks``).
 
 
+def is_fence_delimiter(line: str) -> bool:
+    """True when *line* opens or closes a ``` fence. CommonMark forbids a backtick after the
+    fence run, so ```pip install x``` alone on a line is inline code, not an opener."""
+    return line.startswith('```') and '`' not in line.lstrip('`')
+
+
+_FENCE_RUN_RE = re.compile(r"`{3,}")
+
+
+def fence_step(line: str, opener: Optional[str]) -> Optional[str]:
+    """Fence state after *line*: the open fence (backtick run + language tag) or None outside one.
+    Only a backtick run at least as long as the opener's closes it, so a ```bash line inside a ````markdown block
+    is content. Text after the closing run is allowed (a model's "``` done", our cursor or "(1/2)" marker)."""
+    run = _FENCE_RUN_RE.match(line)
+    if not run:
+        return opener
+    if opener is None:
+        return run.group() + (line[run.end():].split() or [""])[0] if is_fence_delimiter(line) else None
+    return None if len(run.group()) >= len(fence_run(opener)) and is_fence_delimiter(line) else opener
+
+
+def fence_run(opener: str) -> str:
+    """The backtick run of an open fence from :func:`fence_step` (what closes it)."""
+    return opener[:len(opener) - len(opener.lstrip('`'))]
+
+
+def fence_opener_after(text: str, opener: Optional[str] = None) -> Optional[str]:
+    """Open fence (see :func:`fence_step`) after walking *text* from state *opener*."""
+    for line in text.split("\n"):
+        opener = fence_step(line.strip(), opener)
+    return opener
+
+
+def longest_fence_run(text: str) -> int:
+    """Length of the longest line-leading backtick run in *text* (at least 3): the most a chunk
+    of it needs to close a fence, so split budgets reserve this much."""
+    return max((len(m.group(1)) for m in re.finditer(r"^[ \t]*(`{3,})", text, re.MULTILINE)), default=3)
+
+
 def text_has_unclosed_fence(text: str) -> bool:
     """Return True when *text* ends inside an unclosed ``` code fence."""
-    return sum(line.startswith('```') for line in text.split('\n')) % 2 == 1
+    opener = None
+    for line in text.split('\n'):
+        opener = fence_step(line, opener)
+    return opener is not None
 
 
 def text_ends_with_table_row(text: str) -> bool:
@@ -881,7 +934,7 @@ def text_ends_with_table_row(text: str) -> bool:
 
 def is_fence_atom(text: str) -> bool:
     """True when an atomic block is a code block (starts with ```)."""
-    return text.lstrip().startswith('```')
+    return is_fence_delimiter(text.lstrip().split('\n', 1)[0])
 
 
 def _is_pipe_row(line: str) -> bool:
@@ -931,7 +984,7 @@ def split_markdown_atoms(text: str) -> list[str]:
     (consecutive ``|...|`` lines) and paragraphs. Blank lines belong to no atom."""
     atoms: list[str] = []
     current_lines: list[str] = []
-    in_fence = False
+    opener = None
 
     def _flush_current() -> None:
         if current_lines:
@@ -941,14 +994,14 @@ def split_markdown_atoms(text: str) -> list[str]:
             current_lines.clear()
 
     for line in text.split('\n'):
-        if in_fence:
+        if opener is not None:
             current_lines.append(line)
-            if line.startswith('```'):
-                in_fence = False
+            opener = fence_step(line, opener)
+            if opener is None:
                 _flush_current()
-        elif line.startswith('```'):
+        elif (opened := fence_step(line, None)) is not None:
             _flush_current()
-            in_fence = True
+            opener = opened
             current_lines.append(line)
         elif line.strip() == '':
             _flush_current()
@@ -993,12 +1046,11 @@ def balance_fences_across_chunks(chunks: list[str]) -> list[str]:
     if len(chunks) <= 1:
         return chunks
     out: list[str] = []
-    carry_lang = None
+    carry: Optional[str] = None
     for chunk in chunks:
-        body = f"```{carry_lang}\n{chunk}" if carry_lang is not None else chunk
-        in_code, lang = fence_state_after(chunk, carry_lang is not None, carry_lang or "")
-        carry_lang = lang if in_code else None
-        out.append(body + "\n```" if in_code else body)
+        body = f"{carry}\n{chunk}" if carry is not None else chunk
+        carry = fence_opener_after(chunk, carry)
+        out.append(f"{body}\n{fence_run(carry)}" if carry is not None else body)
     return out
 
 
@@ -1065,13 +1117,10 @@ def table_header_to_repeat(chunk: str, rest: str, max_units: int, len_fn=len):
 
 
 def fence_state_after(text: str, in_code: bool = False, lang: str = "") -> tuple[bool, str]:
-    """Walk ``text`` line by line toggling on ``` lines; return the final (in_code, lang)."""
-    for line in text.split("\n"):
-        stripped = line.strip()
-        if stripped.startswith("```"):
-            tag = stripped[3:].split()
-            in_code, lang = (False, "") if in_code else (True, tag[0] if tag else "")
-    return in_code, lang
+    """Final ``(in_code, lang)`` after walking ``text`` (:func:`fence_step` rules; a carried-in
+    fence is a plain ```)."""
+    opener = fence_opener_after(text, f"```{lang}" if in_code else None)
+    return (False, "") if opener is None else (True, opener[len(fence_run(opener)):])
 
 
 def greedy_pack_blocks(blocks, max_length, len_fn=None, sep="\n\n", overflow=None):
@@ -1174,8 +1223,9 @@ def _chunk_newline_preferred(text, limit, len_fn):
     """Stream-consumer-derived newline-preferred splitting (no balancing)."""
     if len_fn(text) <= limit:
         return [text]
-    # Reserve headroom for fence markers a balancing pass may add.
-    split_limit = max(limit - 16, limit // 2, 1) if "```" in text else limit
+    # Reserve headroom for the fence markers a balancing pass may add: an opener and a closer run,
+    # plus 10 for their newlines and the language tag.
+    split_limit = max(limit - 10 - 2 * longest_fence_run(text), limit // 2, 1) if "```" in text else limit
     chunks: list[str] = []
     remaining = text
     while len_fn(remaining) > split_limit:

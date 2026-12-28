@@ -72,7 +72,7 @@ async def test_a_messaging_resume_snapshot_carries_the_status_bar_usage(monkeypa
 
     monkeypatch.setattr(session_usage, 'snapshot_usage', snapshot)
 
-    info = await conn._resume_local_info(ref, live, None, live_reconnect=False)
+    info = await conn._resume_local_info(ref, live, None, live_reconnect=False, inventory_may_follow=True)
 
     assert info['usage'] == {'calls': 2, 'cache_hit_pct': 9}
     assert info['model'] == 'fake-model' and seen['agent'] is agent

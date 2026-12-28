@@ -26,19 +26,32 @@ it('Esc in the model picker inside Sessions goes back to the new-session draft, 
   const stdout = Object.assign(new PassThrough(), { columns: 100, isTTY: false, rows: 40 })
   let output = ''
   stdout.on('data', chunk => (output += chunk.toString()))
-  const provider = { authenticated: true, is_current: true, models: ['qwen/qwen3-max'], name: 'Nous Portal', slug: 'nous', total_models: 1 }
+  const provider = {
+    authenticated: true,
+    is_current: true,
+    models: ['qwen/qwen3-max'],
+    name: 'Nous Portal',
+    slug: 'nous',
+    total_models: 1
+  }
   const gw = {
     isCanonical: true,
     off: vi.fn(),
     on: vi.fn(),
-    request: vi.fn(async (method: string) => (method === 'model.options' ? { model: 'qwen/qwen3-max', providers: [provider] } : { sessions: [] }))
+    request: vi.fn(async (method: string) =>
+      method === 'model.options' ? { model: 'qwen/qwen3-max', providers: [provider] } : { sessions: [] }
+    )
   }
   const close = vi.fn(() => patchOverlayState({ sessions: false }))
 
   function Harness() {
     useInputHandlers({
       actions: { countPrompts: () => 0, openBacktrack: vi.fn(), sys: vi.fn() },
-      composer: { actions: { clearIn: vi.fn() }, refs: {}, state: { completions: [], input: '', inputBuf: [], queueEditIdx: null, tokens: [] } },
+      composer: {
+        actions: { clearIn: vi.fn() },
+        refs: {},
+        state: { completions: [], input: '', inputBuf: [], queueEditIdx: null, tokens: [] }
+      },
       gateway: { gw },
       terminal: { hasSelection: false, stdout },
       voice: { recordKey: 'ctrl+b' },
@@ -47,12 +60,27 @@ it('Esc in the model picker inside Sessions goes back to the new-session draft, 
 
     return (
       <ActiveSessionSwitcher
-        {...({ currentSessionId: null, gw, onCancel: close, onClose: vi.fn(), onNew: vi.fn(), onNewPrompt: vi.fn(), onResume: vi.fn(), onSelect: vi.fn(), t: DEFAULT_THEME } as any)}
+        {...({
+          currentSessionId: null,
+          gw,
+          onCancel: close,
+          onClose: vi.fn(),
+          onNew: vi.fn(),
+          onNewPrompt: vi.fn(),
+          onResume: vi.fn(),
+          onSelect: vi.fn(),
+          t: DEFAULT_THEME
+        } as any)}
       />
     )
   }
 
-  const instance = renderSync(<Harness />, { exitOnCtrlC: false, patchConsole: false, stdin: stdin as any, stdout: stdout as any })
+  const instance = renderSync(<Harness />, {
+    exitOnCtrlC: false,
+    patchConsole: false,
+    stdin: stdin as any,
+    stdout: stdout as any
+  })
   unmount = () => instance.unmount()
 
   const press = async (keys: string) => {

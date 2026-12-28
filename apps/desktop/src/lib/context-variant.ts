@@ -11,5 +11,7 @@ export function contextBudgetLabel(tokens?: number | null): string {
 export function contextPickBase(model: string): null | string {
   const trimmed = model.trim()
 
-  return trimmed.toLowerCase().endsWith(CONTEXT_VARIANT_SUFFIX) ? trimmed.slice(0, -CONTEXT_VARIANT_SUFFIX.length) : null
+  return trimmed.toLowerCase().endsWith(CONTEXT_VARIANT_SUFFIX)
+    ? trimmed.slice(0, -CONTEXT_VARIANT_SUFFIX.length)
+    : null
 }

@@ -22,7 +22,8 @@ export const enBackupTransfer: BackupTransferTranslations = {
   signInHelp: 'Use the Nous account your cloud agents belong to.',
   signIn: 'Sign in',
   allowAccessTitle: 'Allow access to your Hermes Cloud machines',
-  allowAccessHelp: 'You are signed in to Nous Portal. Allow this Hermes to open your Hermes Cloud machines once, and they show here.',
+  allowAccessHelp:
+    'You are signed in to Nous Portal. Allow this Hermes to open your Hermes Cloud machines once, and they show here.',
   allowAccess: 'Allow access to your Hermes Cloud machines',
   signInWebappHelp: 'Sign in to Nous Portal under Settings ▸ Providers, then come back here.',
   openProviders: 'Open Providers',
@@ -71,7 +72,8 @@ export const enBackupTransfer: BackupTransferTranslations = {
   undoneHelp: agent => `The agents this transfer added to ${agent} are removed. Nothing else there changed.`,
   startAgain: 'Start again',
   errorTitle: 'The transfer stopped',
-  sourceChanged: 'The source address changed or could not be verified. Start again to confirm the source before transferring.',
+  sourceChanged:
+    'The source address changed or could not be verified. Start again to confirm the source before transferring.',
   partialHelp: agent => `Some agents may already be on ${agent}. Undo removes the ones this transfer added.`,
   retry: 'Retry'
 }

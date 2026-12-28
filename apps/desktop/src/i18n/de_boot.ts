@@ -37,7 +37,8 @@ export const deBoot = {
       reconnectNow: 'Jetzt neu verbinden',
       connectionSettings: 'Verbindungseinstellungen',
       machineUpdating: machine => `Hermes auf ${machine} wird aktualisiert`,
-      machineUpdatingDetail: 'Die Chats dort öffnen sich wieder, sobald das Update fertig ist. Hermes verbindet sich von selbst neu.',
+      machineUpdatingDetail:
+        'Die Chats dort öffnen sich wieder, sobald das Update fertig ist. Hermes verbindet sich von selbst neu.',
       gatewaySignInRequired: 'Gateway-Sign-in erforderlich',
       gatewaySignInRequiredDetail:
         'Melden Sie sich erneut an, um die Verbindung wiederherzustellen. Ihre Chats und Einstellungen sind sicher.',

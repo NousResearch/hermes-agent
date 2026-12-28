@@ -51,19 +51,41 @@ _CHECKOUT_HEURISTICS = (
 # loyalty boxes, which sit on the same checkout page as the (often iframed, so unseen) payment fields.
 # Wording that one of these words directly qualifies ("gift card number", "discount card code", "gift
 # card PIN or security code") is not a card match, unless a payment card is named as the alternative
-# right before it ("credit card or gift card number"; a "payment" id prefix or "store credit" is not
-# one). Only the words right before the match count, and only within one attribute: a gift-card ORDER
+# right beside it ("credit card or gift card number"; a "payment" id prefix or "store credit" is not
+# one). Only the words beside the match count, and only within one attribute: a gift-card ORDER
 # names "gift" in every real card field's id, and an id ending in "gift" says nothing about the label.
-_OTHER_CARD_KIND = r"\b(?:gift|loyalty|rewards?|coupon|promo|voucher|discount)\s*"
-_RE_OTHER_CARD_QUALIFIER = re.compile(_OTHER_CARD_KIND + r"(?:cards?\s*)?"
-                                      r"(?:pin\s*(?:(?:or|and)\s*)?|(?:or|and)\s*store\s*credit\s*)?$")
-# An attribute that names the box itself another card ("Gift card", "giftCardNumber") rules out every card
-# value, whatever the other attributes say. The name has to end there or go on with a card value: an id
-# such as "gift-card-order-cvv" names the page.
-_RE_OTHER_CARD_NAME = re.compile(_OTHER_CARD_KIND + r"cards?\s*(?:(?:(?:or|and)\s*)*store\s*credit\s*)?"
-                                 r"(?:$|num|no\b|code|pin\b|security|cvv|cvc|csc|expir|exp\b)")
+_OTHER_CARD = r"e?(?:gift|loyalty|rewards?|coupon|promo|voucher|discount)\s*"
+_CARDS = r"card(?:s|\s+s\b)?\s*"  # "card", "cards", "card(s)"
+_RE_OTHER_CARD_QUALIFIER = re.compile(
+    rf"\b{_OTHER_CARD}(?:{_CARDS}(?:\d+\b\s*)?)?(?:optional\s*)?"
+    r"(?:pin\s*(?:(?:or|and)\s*)?|(?:or|and)\s*store\s*credit\s*)?$")
+# An attribute that names the box itself another card ("Gift card (optional)", "txtGiftCardNumber", "Gift
+# card or voucher") rules out every card value, whatever the other attributes say. After the name and words
+# that only describe the box, it has to end or go on with a card value: an id such as "gift-card-order-cvv"
+# or "gift-card-details-cvv" names the page. The repeat is bounded: the page chooses the text.
+_RE_OTHER_CARD_NAME = re.compile(
+    rf"\b{_OTHER_CARD}{_CARDS}(?:{_OTHER_CARD}(?:{_CARDS})?|store\s*credit\s*"
+    r"|(?:or|and|input|field|box|entry|id|\d+)\b\s*){0,8}"
+    r"(?:(?:details?\s*)?(?:$|optional\b)|num|no\b|code|pin\b|security|cvv|cvc|csc|expir|exp\b)")
 _RE_PAYMENT_CARD_ALTERNATIVE = re.compile(
-    r"(?<!store )\b(?:credit|debit|visa|mastercard|amex|(?:payment|bank)\s*cards?)\s*(?:cards?\s*)?(?:(?:or|and)\s*)*$")
+    r"(?<!store )\b(?:credit|debit|visa|mastercard|amex|(?:payment|bank)(?=\s*card))\s*"
+    r"(?:cards?\s*(?:(?:number|no)\s*)?)?(?:(?:or|and)\s*)*$")
+# A visible wording that offers a payment card or another card. It outranks a field name or id that mentions
+# only the other card, so it has to name the payment card in full: "credit" alone may be a shop credit, and a
+# "Visa gift card" is a gift card.
+_PAYMENT_CARD = r"(?<!store )\b(?:(?:credit|payment|bank)\s*cards?|(?:debit|visa|mastercard|amex)(?:\s*cards?)?)"
+_RE_PAYMENT_CARD_OFFERED = re.compile(
+    rf"{_PAYMENT_CARD}\s*(?:(?:number|no)\s*)?(?:(?:or|and)\s*)+{_OTHER_CARD}"
+    rf"|\b{_OTHER_CARD}(?:{_CARDS})?(?:(?:number|no)\s*)?(?:(?:or|and)\s*)+{_PAYMENT_CARD}")
+# The same offer right after the gift-card wording ("Gift card number or credit card number"). The conjunction
+# may have been a slash, so "card" has to follow: "Gift card number (Visa or Mastercard)" is a gift card.
+_RE_PAYMENT_CARD_NEXT = re.compile(
+    rf"{_OTHER_CARD}{_CARDS}(?:number|no)\s*(?:(?:or|and)\s*)*"
+    r"(?:credit|debit|payment|bank|visa|mastercard|amex)\s*cards?\b")
+# How much text around a match can qualify it. The page chooses the text, and rescanning all of it for every
+# match would take quadratic time.
+_WORDING_REACH = 160
+_RE_CAMEL_CASE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])")
 
 _EXCLUDED_AUTOCOMPLETE = {"new-password", "one-time-code"}
 
@@ -211,35 +233,63 @@ def select_password_fill(
 def classify_checkout_control(control: LoginControl) -> Optional[ClassifiedLoginControl]:
     """Classify one control as a payment/address fill target (autocomplete token exact match 100,
     label/name heuristic 70), or None. Without a declared token, password/email inputs are never
-    checkout targets. Unless a payment card is named as the alternative, a control is no target for any
-    card token when an attribute names it another kind of card, nor for a token whose wording is
-    qualified that way."""
+    checkout targets, nor is a control for a card value that belongs to another kind of card."""
     tokens = [t for t in control.autocomplete.lower().split() if t]
     for token in PAYMENT_AUTOFILL_TOKENS + ADDRESS_AUTOFILL_TOKENS:
         if token in tokens:
             return ClassifiedLoginControl(control, 100, "country-name" if token == "country" else token)
     if control.type in ("password", "email"):
         return None
-    texts = [text for text in map(_normalize_text, control.texts or (control.name, control.label)) if text]
-    searchable = " ".join(texts)
-    starts = list(itertools.accumulate((len(text) + 1 for text in texts), initial=0))
-    other_card = any(_names_another_card(text, _RE_OTHER_CARD_NAME) for text in texts)
+    attributes = [text for text in control.texts or (control.name, control.label) if _normalize_text(text)]
+    searchable = _normalize_text(" ".join(attributes))
     for pattern, token in _CHECKOUT_HEURISTICS:
-        if other_card and token in PAYMENT_AUTOFILL_TOKENS:
+        if not pattern.search(searchable):
             continue
-        # What precedes each match inside the attribute it begins in (wording may run over two).
-        before = [searchable[max(s for s in starts if s <= m.start()):m.start()] for m in pattern.finditer(searchable)]
-        if token in PAYMENT_AUTOFILL_TOKENS and any(_names_another_card(b, _RE_OTHER_CARD_QUALIFIER) for b in before):
+        if token in PAYMENT_AUTOFILL_TOKENS and _is_for_another_card(attributes, pattern, token):
             continue
-        if before:
-            return ClassifiedLoginControl(control, 70, token)
+        return ClassifiedLoginControl(control, 70, token)
     return None
 
 
-def _names_another_card(text: str, pattern: re.Pattern[str]) -> bool:
-    """Whether ``pattern`` finds a gift, loyalty or coupon card in one attribute's text with no payment
-    card named as the alternative right before it."""
-    return any(not _RE_PAYMENT_CARD_ALTERNATIVE.search(text[:m.start()]) for m in pattern.finditer(text))
+def _is_for_another_card(attributes: list[str], pattern: re.Pattern[str], token: str) -> bool:
+    """Whether the attributes say that the value ``pattern`` words belongs to a gift, loyalty or coupon card:
+    one of them names the box such a card, or qualifies the wording that way."""
+    # The other card's name may sit inside a camelCase word ("txtGiftCardNumber", "eGift"); the payment
+    # wording is also read unsplit, as the heuristics spell it ("ccnumber").
+    split = [_normalize_text(_RE_CAMEL_CASE.sub(" ", text)) for text in attributes]
+    # A label offering both cards makes the box a card number field whatever its name or id says.
+    offered = token == "cc-number" and any(map(_offers_a_payment_card, attributes))
+    counts = [not (offered and _is_identifier(text)) for text in attributes]
+    if any(_names_another_card(text, _RE_OTHER_CARD_NAME, token) for text in itertools.compress(split, counts)):
+        return True
+    for texts in (split, [_normalize_text(text) for text in attributes]):
+        joined = " ".join(texts)
+        starts = list(itertools.accumulate((len(text) + 1 for text in texts[:-1]), initial=0))
+        for match in pattern.finditer(joined):
+            # What precedes the match inside the attribute it begins in (wording may run over two).
+            start, count = max(pair for pair in zip(starts, counts) if pair[0] <= match.start())
+            start = max(start, match.start() - _WORDING_REACH)
+            nearby = joined[start:match.start() + _WORDING_REACH]
+            if count and _names_another_card(nearby, _RE_OTHER_CARD_QUALIFIER, token, match.start() - start):
+                return True
+    return False
+
+
+def _is_identifier(text: str) -> bool:
+    return len(text.split()) == 1
+
+
+def _offers_a_payment_card(text: str) -> bool:
+    return not _is_identifier(text) and bool(
+        _RE_PAYMENT_CARD_OFFERED.search(_normalize_text(re.sub(r"[/&,|]", " or ", text))))
+
+
+def _names_another_card(text: str, pattern: re.Pattern[str], token: str, end: Optional[int] = None) -> bool:
+    """Whether ``pattern`` finds a gift, loyalty or coupon card in ``text`` (up to ``end``) with no payment card
+    named as the alternative right before it or, for the card number, right after it."""
+    return any(not _RE_PAYMENT_CARD_ALTERNATIVE.search(text[max(0, m.start() - _WORDING_REACH):m.start()])
+               and not (token == "cc-number" and _RE_PAYMENT_CARD_NEXT.match(text, m.start()))
+               for m in pattern.finditer(text, 0, len(text) if end is None else end))
 
 
 def select_checkout_fills(classified: list[ClassifiedLoginControl], secret: dict[str, str],

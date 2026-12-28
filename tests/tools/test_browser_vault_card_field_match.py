@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from unittest.mock import patch
 
 import pytest
 
 from agent.vault_backends.local import LocalLoginBackend
+from agent.vault_login_classifier import LoginControl, classify_checkout_control
 from agent.vault_store import VaultStore, normalize_origin
 
 _SHOP = "https://shop.example"
@@ -265,3 +267,101 @@ def test_an_id_naming_the_gift_card_page_or_a_label_offering_both_cards_still_fi
     out, page, _ = fill_card([_input(0, **attributes)])
     assert out["success"] is True and out["fields"] == ["cc-number"], out
     assert page.writes == [{0: _CARD["card_number"]}]
+
+
+@pytest.mark.parametrize("attributes", [
+    {"name": "giftCardNumber", "label": "Credit card or gift card number"},
+    {"id": "gift_card", "label": "Credit card or gift card number"},
+    {"id": "txtGiftCardNumber", "label": "Credit card / gift card number"},
+    {"name": "gift-card-number", "label": "Gift card or credit card number"},
+    {"name": "gift_card", "label": "Visa or gift card", "placeholder": "Card number"},
+    {"label": "Credit card number or gift card number"},
+    {"label": "Debit card no. / gift card number"},
+    {"label": "Gift card number or credit card number"},
+    {"name": "giftCardNumber", "label": "Gift card number / debit card number"},
+])
+def test_a_label_that_offers_a_payment_card_outranks_a_gift_card_name_or_id(fill_card, attributes):
+    """One box for both kinds of card: the shop's own name for it may mention only the gift card."""
+    out, page, _ = fill_card([_input(0, **attributes)])
+    assert out["success"] is True and out["fields"] == ["cc-number"], out
+    assert page.writes == [{0: _CARD["card_number"]}]
+
+
+@pytest.mark.parametrize("attributes", [
+    {"name": "gift_card", "label": "Credit card or gift card", "placeholder": "CVV"},
+    {"name": "giftCardNumber", "label": "Store credit or gift card", "placeholder": "Card number"},
+    {"name": "giftCardNumber", "label": "Apply credit or gift card", "placeholder": "Card number"},
+    {"name": "giftCardNumber", "label": "Visa gift card", "placeholder": "Card number"},
+    {"label": "Pay by credit card or gift card", "placeholder": "Gift card number"},
+    {"label": "Gift card no. or credit card", "placeholder": "CVV"},
+    {"label": "Gift card number or store credit"},
+    {"label": "Gift card number (Visa or Mastercard)"},
+])
+def test_an_offer_of_a_payment_card_lifts_only_the_name_and_only_for_the_card_number(fill_card, attributes):
+    """The security code stays out of a box named a gift card, a shop credit or a branded gift card is no
+    payment card, and visible wording that asks for the gift card's number still decides."""
+    out, page, backend = fill_card([_input(0, **attributes)])
+    assert out["success"] is False, out
+    assert backend.resolved == 0
+    assert page.writes == []
+
+
+@pytest.mark.parametrize("placeholder", ["Card number", "CVV"])
+@pytest.mark.parametrize("attributes", [
+    {"id": "applyGiftCardNumber"}, {"id": "txtGiftCardNumber"}, {"id": "eGiftCardNumber"},
+    {"id": "egiftcard_number"}, {"id": "inpLoyaltyCardNumber"}, {"id": "giftCardInput"},
+    {"id": "gift-card-field"}, {"id": "giftCardBox"}, {"id": "giftCardEntry"}, {"id": "gift_card_id"},
+    {"id": "gift_card_1"}, {"id": "giftCard1"},
+    {"label": "Gift card or voucher"}, {"label": "Gift card / promo code"}, {"label": "Gift card (optional)"},
+    {"label": "Gift card (optional), if you have one"}, {"label": "Gift card(s)"}, {"label": "Gift card details"},
+    {"label": "Gift certificate or gift card #1"}, {"label": "Gift card & loyalty card"},
+])
+def test_a_gift_card_name_is_read_inside_an_id_and_with_ordinary_words_after_it(fill_card, attributes, placeholder):
+    out, page, backend = fill_card([_input(0, **attributes, placeholder=placeholder)])
+    assert out["success"] is False, out
+    assert backend.resolved == 0
+    assert page.writes == []
+
+
+@pytest.mark.parametrize("label", [
+    "eGift card number", "eGift card security code", "MyRewards card number", "Gift card(s) security code",
+    "Gift card (optional) security code", "Gift (optional) security code", "Gift card #1 card number",
+    "Gift ccNumber",
+])
+def test_a_single_gift_card_label_is_recognised_in_its_usual_spellings(fill_card, label):
+    out, page, backend = fill_card([_input(0, label=label)])
+    assert out["success"] is False, out
+    assert backend.resolved == 0
+    assert page.writes == []
+
+
+def test_ids_that_name_the_gift_card_order_page_in_camel_case_still_fill(fill_card):
+    out, page, _ = fill_card([
+        _input(0, id="gift-card-details-card-number", label="Card number"),
+        _input(1, id="giftCardOrderExpiry", label="Expiry (MM/YY)"),
+        _input(2, id="giftCardOrderCvv", label="CVV"),
+    ])
+    assert out["success"] is True and out["fields"] == ["cc-csc", "cc-exp", "cc-number"], out
+    assert page.writes == [{0: _CARD["card_number"], 1: "07/29", 2: _CARD["cvc"]}]
+
+
+def test_ids_that_name_the_gift_card_details_page_still_fill(fill_card):
+    out, page, _ = fill_card([
+        _input(0, id="gift-card-details-number", label="Card number"),
+        _input(1, id="gift-card-details-expiry", label="Expiry (MM/YY)"),
+        _input(2, id="gift-card-details-cvv", label="CVV"),
+    ])
+    assert out["success"] is True and out["fields"] == ["cc-csc", "cc-exp", "cc-number"], out
+    assert page.writes == [{0: _CARD["card_number"], 1: "07/29", 2: _CARD["cvc"]}]
+
+
+@pytest.mark.parametrize("wording", ["Card number ", "Credit gift card number "])
+def test_a_very_long_label_is_classified_without_rescanning_it_for_every_match(wording):
+    """The page chooses the text. Eight times the text may not cost anything near 64 times the time."""
+    def seconds(repeats):
+        control = LoginControl.from_dict({"type": "text", "texts": [wording * repeats]})
+        start = time.process_time()
+        assert classify_checkout_control(control).token == "cc-number"
+        return time.process_time() - start
+
+    assert min(seconds(4000) for _ in range(3)) < 24 * min(seconds(500) for _ in range(3))

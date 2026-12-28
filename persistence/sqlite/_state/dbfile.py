@@ -644,9 +644,8 @@ def _connect_tracked_db(path, tracking_path=None, **kwargs):
     EXCLUSIVE).  The ONLY tolerated fallback is the helper being absent (scaffold/embed installs
     without hermes_cli); a real connection failure must propagate — a silent untracked retry
     would disable the guard for that connection."""
-    # The writer mutex and read-pool leases serialize callers, but a cursor can
-    # outlive either. Don't let the next thread reuse its prepared statement
-    # on Windows (CPython #160699, Hermes #178060).
+    # CPython can hand one cached statement to two threads (CPython #160699), the likely cause of the
+    # gateway dying inside sqlite3.dll on Windows (#178060). Without the cache no statement is shared.
     if os_family() == "win32" and not kwargs.get("check_same_thread", True):
         kwargs["cached_statements"] = 0
     try:

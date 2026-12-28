@@ -156,13 +156,18 @@ def check_<platform>_requirements() -> bool:
   gateway; the advisory lint (`scripts/check_profile_scope_patterns.py`, pattern P32) flags both
 - Dispatch inbound messages with `await self.handle_message(event)`. Its return value
   remains `None`. After a normal return, read `event.gateway_status` on the same event.
-  `ACK` means the gateway took ownership (including scheduling a background task).
-  `DROP` is a terminal refusal before admission. Record `event.gateway_drop_reason`
-  and retire the input without reporting delivery. `RETRY` retains the input when
-  no handoff was confirmed. This is a process-local signal, not a turn outcome.
-  Pollers that need to wait for a busy FIFO commit behind a pending media capture
-  can set `wait_for_gateway_admission = True`. Serial burst readers return before
-  a buffered burst commits and must not interpret that early return as a final disposition.
+  `ACK` means the gateway took ownership: the input was admitted to the session FIFO, a
+  command was handled, or a follow-up was queued behind the turn. `DROP` is a terminal
+  refusal before admission (including a busy burst `/stop` discarded, for every waiter of
+  that burst): record `event.gateway_drop_reason` and retire the input without reporting
+  delivery. `RETRY` retains the input — the authority refused it (e.g. `queue_full`) and
+  nothing ran, so offering the same message again is safe. This is a process-local
+  signal, not a turn outcome.
+  A transport that retires an input on `ACK` (webhook/polling) sets
+  `wait_for_gateway_admission = True`: idle and busy input then settle on the authority's
+  admission verdict (a busy commit behind a pending media capture included), not on the
+  moment a background task exists. Serial burst readers return before a buffered burst
+  commits and must not interpret that early return as a final disposition.
 - Hold inbound in your own buffer before `handle_message` (an album, a photo burst)? Define
   `holds_unadmitted_input()` returning True while anything is buffered: a gateway restarting
   itself when idle (the container's dependency-generation restart) waits on it, so an update the

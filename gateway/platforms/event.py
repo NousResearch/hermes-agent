@@ -239,25 +239,41 @@ class MessageEvent:
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
     _stop_revoked_confirm_keys: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
 
+    def _gateway_root_event(self) -> "MessageEvent":
+        """The event the transport holds. A plugin ``pre_gateway_dispatch`` rewrite is a
+        ``dataclasses.replace`` copy whose ``_rewritten_from`` names the event the adapter kept."""
+        event = self
+        while (previous := getattr(event, "_rewritten_from", None)) is not None:
+            event = previous
+        return event
+
+    def _gateway_record(self, attr: str, value) -> None:
+        """Record the disposition on this event and on the transport's event, so a poller reading
+        the event it handed to ``handle_message`` sees a verdict recorded on a rewrite."""
+        setattr(self, attr, value)
+        root = self._gateway_root_event()
+        if root is not self:
+            setattr(root, attr, value)
+
     def _gateway_drop(self, reason: str):
         """Record a terminal pre-admission refusal; callers return its implicit None."""
-        self._gateway_drop_reason = reason
+        self._gateway_record("_gateway_drop_reason", reason)
 
     def _gateway_accept(self, result=None):
         """Record accepted admission and return the caller's early-exit result."""
-        self._gateway_accepted = True
+        self._gateway_record("_gateway_accepted", True)
         return result
 
     def _gateway_refuse(self, reason: str) -> bool:
         """Record a terminal refusal and return True for a handled-drop exit."""
-        self._gateway_drop_reason = reason
+        self._gateway_drop(reason)
         return True
 
     def _gateway_accept_or_drop(self, accepted: bool, drop_reason: str) -> None:
         if accepted:
-            self._gateway_accepted = True
+            self._gateway_record("_gateway_accepted", True)
         else:
-            self._gateway_drop_reason = drop_reason
+            self._gateway_record("_gateway_drop_reason", drop_reason)
 
     @property
     def gateway_status(self) -> str:

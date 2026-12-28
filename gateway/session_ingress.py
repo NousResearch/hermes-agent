@@ -29,11 +29,11 @@ viewer_turn: ContextVar = ContextVar('viewer_turn', default=None)
 # The live session of the executing admission, whoever submitted it (a viewer, a teammate bot, a relay).
 admitted_live: ContextVar = ContextVar('admitted_live', default=None)
 # Set by a busy-path caller that must be released once its input is durably queued.
-busy_acceptance = ContextVar('busy_acceptance', default=None)
+busy_acceptance: ContextVar[asyncio.Future | None] = ContextVar('busy_acceptance', default=None)
 # Set beside it by a caller that must also know when the row is durably committed (a busy burst's
 # commit task, which command barriers and /restart wait on): ``busy_acceptance`` may already resolve
 # once the input's FIFO position is fixed behind an earlier input of its chat still capturing.
-busy_commit = ContextVar('busy_commit', default=None)
+busy_commit: ContextVar[asyncio.Future | None] = ContextVar('busy_commit', default=None)
 # ``_validate_native`` clauses about the message's own content, safe to name to the sender's chat.
 _CONTENT_CLAUSES = frozenset({
     'text', 'auto_skill', 'channel_prompt', 'channel_context', 'reply_expected',
@@ -61,10 +61,10 @@ async def admit_message(authority, event):
             committed.set_result(None)  # the row is durable (any status): a barrier may go on
     except AuthorityRefusal as exc:
         if exc.reason == 'stale_generation' and exc.field == 'route':
-            event._gateway_drop_reason = "stale_generation"
+            event._gateway_drop("stale_generation")
             return None  # a later /stop or /new of the chat fenced it, as main cancels a queued row
         if exc.reason == 'invalid_params' and exc.field:
-            event._gateway_drop_reason = "invalid_params"
+            event._gateway_drop("invalid_params")
             # Refused before commit (_validate_native): a refusal notice instead of a generic turn error.
             # The reply reaches the whole chat, so only content clauses are named; trust and provenance
             # clauses (and any new one) stay generic, and gateway.log keeps the clause (``_refuse``).
@@ -78,7 +78,7 @@ async def admit_message(authority, event):
             from agent.i18n import t
             return t('gateway.busy.drain_rejected_new_work', action=runner._status_action_gerund())
         if exc.reason == 'admission_conflict' and exc.field == ADMITTED_REQUEST_CONFLICT['field']:
-            event._gateway_drop_reason = "admission_conflict"
+            event._gateway_drop("admission_conflict")
             # The provider id is already admitted with other content (a redelivery of the same message
             # resolves to its row in ``reconcile_native_retry``): the earlier message is the one that runs.
             logger.warning('Native message %s refused: its id is already admitted with other content',

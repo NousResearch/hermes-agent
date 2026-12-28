@@ -1356,6 +1356,7 @@ class GatewayInboundMixin(
             await asyncio.to_thread(hand_prepared_voice_to_turn, event)
         burst_epoch = getattr(event, "_burst_stop_epoch", None)
         if burst_epoch is not None and burst_epoch != self._route_stop_epoch(_quick_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            event._gateway_drop("stale_generation")  # fenced by an accepted /stop or /new
             return True, None  # held at /new, flushed during confirmation, fenced before admission
         note_busy_admitting(event)
         notice = pending_setup_busy_notice(self, _quick_key, source) if busy else None

@@ -1,6 +1,8 @@
 import { hermesApiAs, type OwnerScope, ownerScoped, type ResolvedOwner } from '@/api/client'
 import { getApiRequestConnection, getApiRequestProfile, hermesApi } from '@/hermes'
 
+import type { VoiceAcksConfig } from './voice-acks'
+
 /**
  * Client-direct voice: call the active profile's STT/TTS providers straight
  * from the desktop, cutting the audio relay hop through the gateway.
@@ -59,6 +61,8 @@ interface RelayConfig {
 }
 
 export interface VoiceClientConfig {
+  /** Voice Chat filler lines + cadence (`voice.acks`); absent on older backends. */
+  acks?: VoiceAcksConfig
   /** `streaming`: the host serves live dictation over /api/audio/transcribe-stream (stt.streaming).
    *  `streaming_conversation`: the same wire serves Voice Chat turns (voice.streaming_stt). */
   stt: (DirectSttConfig | RelayConfig) & {
@@ -133,7 +137,11 @@ async function loadVoiceClientConfig(
         return null
       }
 
-      const config: VoiceClientConfig = { stt: response.stt, tts: response.tts }
+      const config: VoiceClientConfig = {
+        stt: response.stt,
+        tts: response.tts,
+        ...(response.acks ? { acks: response.acks } : {})
+      }
       cached = { key, at: Date.now(), config }
 
       return config

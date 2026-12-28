@@ -34,6 +34,22 @@ export const VOICE_PROGRESS_EVERY_MS = 10_000
 /** A turn this long without a spoken line (and no reply text) gets one, whatever its tools did. */
 export const VOICE_PROGRESS_QUIET_MS = 12_000
 
+/** The four cadences above, as a value a call can override (`voice.acks` in config.yaml). */
+export interface VoiceAckTiming {
+  ackDelayMs: number
+  progressEveryMs: number
+  progressQuietMs: number
+  progressToolMs: number
+}
+
+/** The built-in cadence: what a call runs with when `voice.acks` sets nothing. */
+export const VOICE_ACK_TIMING: VoiceAckTiming = {
+  ackDelayMs: VOICE_ACK_DELAY_MS,
+  progressEveryMs: VOICE_PROGRESS_EVERY_MS,
+  progressQuietMs: VOICE_PROGRESS_QUIET_MS,
+  progressToolMs: VOICE_PROGRESS_TOOL_MS
+}
+
 // First match wins: local file and shell tools before the generic search/fetch words.
 const TOOL_ACK_KINDS: ReadonlyArray<readonly [RegExp, VoiceAckKind]> = [
   [/^(web|browser)/, 'web'],
@@ -63,6 +79,9 @@ export interface VoiceAckGateOptions {
   speakProgress: (kind: VoiceProgressKind, later: boolean) => Promise<unknown>
   /** Speak the short line that confirms words joined the running turn ("Got it."). */
   speakSteer: () => Promise<unknown>
+  /** Cadence overrides (`voice.acks`); omitted fields keep the built-in timings above. A function
+   *  is read at each check, so settings that arrive after the gate is built still apply. */
+  timing?: Partial<VoiceAckTiming> | (() => Partial<VoiceAckTiming> | undefined)
 }
 
 export interface VoiceAckGate {
@@ -87,8 +106,13 @@ export function createVoiceAckGate({
   onPhase,
   speak,
   speakProgress,
-  speakSteer
+  speakSteer,
+  timing: timingOverride
 }: VoiceAckGateOptions): VoiceAckGate {
+  const timingNow = (): VoiceAckTiming => ({
+    ...VOICE_ACK_TIMING,
+    ...(typeof timingOverride === 'function' ? timingOverride() : timingOverride)
+  })
   let phase: VoiceAckPhase = 'idle'
   let timer: null | number = null
   let armedAt = 0
@@ -154,6 +178,7 @@ export function createVoiceAckGate({
 
   /** Watching after the acknowledgement: time the running tool, say its line when due. */
   const watchProgress = () => {
+    const timing = timingNow()
     const tool = activeTool()
     const now = performance.now()
 
@@ -168,14 +193,14 @@ export function createVoiceAckGate({
       return false
     }
 
-    const longTool = tool !== null && now - toolSince >= VOICE_PROGRESS_TOOL_MS
-    const longQuiet = now - lastLineAt >= VOICE_PROGRESS_QUIET_MS
+    const longTool = tool !== null && now - toolSince >= timing.progressToolMs
+    const longQuiet = now - lastLineAt >= timing.progressQuietMs
 
     if (
       phase === 'played' &&
       !progressPlaying &&
       (longTool || longQuiet) &&
-      (lastProgressAt === 0 || now - lastProgressAt >= VOICE_PROGRESS_EVERY_MS)
+      (lastProgressAt === 0 || now - lastProgressAt >= timing.progressEveryMs)
     ) {
       lastProgressAt = now
       const kind = voiceProgressKind(tool ?? lastTool)
@@ -210,7 +235,7 @@ export function createVoiceAckGate({
 
     const tool = activeTool()
 
-    if (tool || performance.now() - armedAt >= VOICE_ACK_DELAY_MS) {
+    if (tool || performance.now() - armedAt >= timingNow().ackDelayMs) {
       lastLineAt = performance.now()
       fire(voiceAckKind(tool))
     }

@@ -7,6 +7,15 @@ import { IncrementalSpeechSentenceBuffer } from '@/lib/speech-text'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
 import { startThinkingSound, stopThinkingSound } from '@/lib/thinking-sound'
 import { cachedVoiceAck, warmVoiceAcks } from '@/lib/voice-ack-cache'
+import {
+  $voiceAcks,
+  voiceAckCopy,
+  voiceAckLines,
+  voiceAckTiming,
+  voiceAcksEnabled,
+  voiceProgressCopy,
+  voiceSteerCopy
+} from '@/lib/voice-acks'
 import { audibleSpeechBetween } from '@/lib/voice-audible-speech'
 import { monitorSpeechDuringPlayback } from '@/lib/voice-barge-in'
 import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
@@ -177,17 +186,6 @@ async function whileBusy(busy: { current: boolean }, timeoutMs: number): Promise
   }
 }
 
-type VoiceCopy = ReturnType<typeof useI18n>['t']['notifications']['voice']
-
-/** The progress lines said while a long tool runs, by kind: its first line and the one after it. */
-const voiceProgressCopy = (voiceCopy: VoiceCopy) =>
-  ({
-    code: [voiceCopy.progressCode, voiceCopy.progressCodeLater],
-    default: [voiceCopy.progressDefault, voiceCopy.progressDefaultLater],
-    read: [voiceCopy.progressRead, voiceCopy.progressReadLater],
-    search: [voiceCopy.progressSearch, voiceCopy.progressSearchLater]
-  }) as const
-
 /** Play a cached acknowledgement line; once its audio starts, mark the turn's timing and show
  *  the line where it was bound when it began (`show`). */
 function speakVoiceAck(
@@ -349,20 +347,25 @@ export function useVoiceConversation({
   // (lib/voice-acknowledgement.ts). Played through the normal playback layer,
   // so barge-in and the echo guard see it like reply audio.
   // The lines are pre-synthesized at start() and played from memory (lib/voice-ack-cache.ts).
-  const ackCopy = () => ({ code: voiceCopy.ackCode, default: voiceCopy.ackDefault, web: voiceCopy.ackWeb })
+  // `voice.acks` (overrides from config.yaml) applies to every line the gate speaks; absent config
+  // leaves the renderer's localized copy. Read through the atom so a late-arriving config applies
+  // on the next line without a re-render.
+  const acks = () => $voiceAcks.get()
+  const ackCopy = () => voiceAckCopy(voiceCopy, acks())
 
-  const progressCopy = () => voiceProgressCopy(voiceCopy)
+  const progressCopy = () => voiceProgressCopy(voiceCopy, acks())
 
-  // Every cached line: the acknowledgements, the long-tool progress lines and the steer confirm.
-  const ackLines = () => [...Object.values(ackCopy()), ...Object.values(progressCopy()).flat(), voiceCopy.ackSteer]
+  // Every line the call may say: the acknowledgements, the long-tool progress lines and the steer confirm.
+  const ackLines = () => voiceAckLines(voiceCopy, acks())
 
   const { gate: ackGate, $phase: $ackPhase } = useVoiceAcknowledgement({
     activeTool: () => activeToolLabel?.() ?? null,
     copy: ackCopy,
     progressCopy,
-    steerCopy: () => voiceCopy.ackSteer,
+    steerCopy: () => voiceSteerCopy(voiceCopy, acks()),
     hasReplyText: () => responseIdRef.current !== null || pendingResponse() !== null,
-    speak: text => speakVoiceAck(text, ownerRef.current, ackLines(), timing, beginSpokenLine?.() ?? null)
+    speak: text => speakVoiceAck(text, ownerRef.current, ackLines(), timing, beginSpokenLine?.() ?? null),
+    timing: () => voiceAckTiming(acks())
   })
 
   const beforeMicOpenRef = useRef(beforeMicOpen)
@@ -649,8 +652,8 @@ export function useVoiceConversation({
 
           if (live()) {
             setStatus('thinking')
-            // A call that cannot speak never speaks, not even the ack.
-            ackGate.arm(conversationRef.current?.speaks === false)
+            // A call that cannot speak (or has voice.acks disabled) never speaks, not even the ack.
+            ackGate.arm(conversationRef.current?.speaks === false || !voiceAcksEnabled($voiceAcks.get()))
           }
         } catch (error) {
           if (!live()) {
@@ -1036,8 +1039,8 @@ export function useVoiceConversation({
 
         if (live()) {
           setStatus('thinking')
-          // A call that cannot speak never speaks, not even the ack.
-          ackGate.arm(conversationRef.current?.speaks === false)
+          // A call that cannot speak (or has voice.acks disabled) never speaks, not even the ack.
+          ackGate.arm(conversationRef.current?.speaks === false || !voiceAcksEnabled($voiceAcks.get()))
         }
       } catch (error) {
         if (live()) {
@@ -1477,11 +1480,28 @@ export function useVoiceConversation({
     // A fresh conversation: its owner is resolved now and kept to the end.
     // Replacing the ref also fences any continuation of a previous one.
     const owner = resolveOwnerNow(pinned ?? ownerRef.current)
-    conversationRef.current = { owner, speaks: true, warmup: Promise.resolve() }
+    const conversation = { owner, speaks: true, warmup: Promise.resolve() }
+    conversationRef.current = conversation
     stopPendingRef.current = false
     listener.probeStreaming(owner)
     whenCallCannotSpeak(conversationRef)
-    void warmVoiceAcks([voiceCopy.ackCode, voiceCopy.ackDefault, voiceCopy.ackWeb], owner, { fresh: true })
+    // voice.acks (filler-line wording + cadence) arrives with the voice config: start from the
+    // localized copy, then adopt the profile's overrides and warm their lines once they land.
+    $voiceAcks.set(undefined)
+    void warmVoiceAcks(voiceAckLines(voiceCopy), owner, { fresh: true })
+    void fetchVoiceClientConfigFor(owner)
+      .then(config => {
+        if (conversationRef.current !== conversation) {
+          return
+        }
+
+        $voiceAcks.set(config?.acks)
+
+        if (config?.acks) {
+          void warmVoiceAcks(voiceAckLines(voiceCopy, config.acks), owner, { fresh: true })
+        }
+      })
+      .catch(() => undefined)
 
     pendingStartRef.current = true
     await startListening()
@@ -1492,10 +1512,8 @@ export function useVoiceConversation({
     onFatalError,
     onTranscribeAudio,
     startListening,
-    voiceCopy.ackCode,
-    voiceCopy.ackDefault,
-    voiceCopy.ackWeb,
     voiceCopy.configureSpeechToText,
+    voiceCopy,
     voiceCopy.unavailable
   ])
 

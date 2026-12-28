@@ -18,8 +18,15 @@ let speak: ReturnType<typeof vi.fn<(kind: VoiceAckKind) => Promise<unknown>>>
 let speakProgress: ReturnType<typeof vi.fn<(kind: VoiceProgressKind, later: boolean) => Promise<unknown>>>
 let speakSteer: ReturnType<typeof vi.fn<() => Promise<unknown>>>
 
-function gate() {
-  return createVoiceAckGate({ activeTool: () => tool, hasReplyText: () => replyText, speak, speakProgress, speakSteer })
+function gate(timing?: Parameters<typeof createVoiceAckGate>[0]['timing']) {
+  return createVoiceAckGate({
+    activeTool: () => tool,
+    hasReplyText: () => replyText,
+    speak,
+    speakProgress,
+    speakSteer,
+    timing
+  })
 }
 
 beforeEach(() => {
@@ -186,6 +193,32 @@ describe('voice acknowledgement', () => {
 
     expect(speakSteer).not.toHaveBeenCalled()
     expect(speakProgress).not.toHaveBeenCalled()
+  })
+
+  it('waits the configured delay for the acknowledgement (voice.acks)', async () => {
+    const ack = gate({ ackDelayMs: 2_000 })
+    ack.arm()
+    await vi.advanceTimersByTimeAsync(VOICE_ACK_DELAY_MS + 100)
+    expect(speak).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(1_300)
+    expect(speak).toHaveBeenCalledExactlyOnceWith('default')
+  })
+
+  it('takes the progress cadence from the timing override, including a function read per check', async () => {
+    let cadence = { progressEveryMs: 25_000, progressQuietMs: 12_000, progressToolMs: 4_000 }
+    const ack = gate(() => cadence)
+    ack.arm()
+    tool = 'terminal'
+    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(VOICE_PROGRESS_TOOL_MS + 100)
+    expect(speakProgress).toHaveBeenCalledOnce()
+
+    // A narrower interval plus the same tool still running: the second line waits for the override.
+    cadence = { progressEveryMs: 60_000, progressQuietMs: 12_000, progressToolMs: 4_000 }
+    await vi.advanceTimersByTimeAsync(25_100)
+    expect(speakProgress).toHaveBeenCalledOnce()
+    expect(speakProgress).toHaveBeenCalledWith('code', false)
   })
 
   it('maps tools to acknowledgement kinds', () => {

@@ -52,10 +52,7 @@ export function ConnectionsCategoryDetail({
     <div className="conn-page" data-conn-mode={mode} data-owns-header="true">
       <div className="conn-page-head">
         <PageBreadcrumb
-          items={[
-            { label: copy.page.title, onClick: onBack },
-            { label: copy.categories[category].name }
-          ]}
+          items={[{ label: copy.page.title, onClick: onBack }, { label: copy.categories[category].name }]}
           label={copy.page.title}
         />
         <header className="conn-header">

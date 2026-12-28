@@ -24,18 +24,8 @@ type ChatPluginCardEvent = 'declined' | 'install_clicked' | 'offered'
 
 /** Count `event` once for `sessionKey`, and only while collection is on. The latch is taken after
  *  the gate is read, so an opted-out session is never spent by a later opt-in. */
-function note(
-  sessions: Set<string>,
-  sessionKey: string,
-  event: ChatPluginCardEvent,
-  via: DesktopActionVia
-): void {
-  if (
-    !sessionKey ||
-    sessions.has(sessionKey) ||
-    !desktopMetricsEnabled() ||
-    !$recordsIaMetrics.get()
-  ) {
+function note(sessions: Set<string>, sessionKey: string, event: ChatPluginCardEvent, via: DesktopActionVia): void {
+  if (!sessionKey || sessions.has(sessionKey) || !desktopMetricsEnabled() || !$recordsIaMetrics.get()) {
     return
   }
 

@@ -440,10 +440,11 @@ describe('StatusRule perf read-outs (cache hit / latency / tps)', () => {
     expect(rendered).toContain('↓ 50 t/s')
   })
 
-  it('prefers the live streaming rate while a turn runs', () => {
+  it('prefers the live streaming delta rate while a turn runs', () => {
     const element = StatusRule({ ...baseProps, busy: true, cols: 160, liveTps: 12.4, usage: perfUsage })
 
-    expect(textContent(element)).toContain('↓ 12 t/s')
+    // Live sampling counts streamed deltas, not tokens, so it is labelled d/s.
+    expect(textContent(element)).toContain('↓ 12 d/s')
   })
 
   it('falls back to the server average once the turn is over', () => {

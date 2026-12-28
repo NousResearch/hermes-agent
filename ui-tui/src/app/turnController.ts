@@ -209,8 +209,9 @@ class TurnController {
   private streamTimer: Timer = null
   private liveTpsDecayTimer: Timer = null
   private streamDelay = STREAM_IDLE_BATCH_MS
-  // Live t/s over streamed deltas; the server's usage.avg_tps only updates when
-  // an API call completes, so this fills the gap while tokens are arriving.
+  // Live delta rate (d/s) over streamed deltas; the server's usage.avg_tps only
+  // updates when an API call completes, so this fills the gap while output is
+  // still arriving. It is not a token count (providers send no per-delta tokens).
   private streamTps = createStreamTpsCounter()
 
   // ── Credits notice machinery (Strategy B) ───────────────────────────
@@ -894,11 +895,12 @@ class TurnController {
    * Feed the live throughput counter from a streamed delta.
    *
    * Reasoning and content are separate event streams (`reasoning.delta` /
-   * `message.delta`) that run back to back inside one turn, and both are billed
-   * output tokens. Sampling only the content stream leaves the status-bar rate
+   * `message.delta`) that run back to back inside one turn, and both are
+   * streamed output. Sampling only the content stream leaves the status-bar rate
    * frozen at the previous call's average for the whole thinking phase, which is
    * where most of the wall-clock time goes on a reasoning model. One shared
-   * counter (reset at turn start) covers both phases as a single continuous rate.
+   * counter (reset at turn start) covers both phases as a single continuous
+   * delta rate; see `streamTps.ts` for why it is deltas/s rather than tokens/s.
    */
   private sampleLiveTps(now: number = Date.now()) {
     const liveTps = this.streamTps.accumulate(now)
@@ -1000,8 +1002,8 @@ class TurnController {
       return
     }
 
-    // Sample before the visibility gate: reasoning tokens are billed output
-    // whether or not `display.show_reasoning` renders them.
+    // Sample before the visibility gate: reasoning deltas represent billed
+    // output whether or not `display.show_reasoning` renders them.
     this.sampleLiveTps()
 
     if (!force && !getUiState().showReasoning) {

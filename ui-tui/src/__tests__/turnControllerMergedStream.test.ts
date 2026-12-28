@@ -5,10 +5,10 @@ import { getTurnState, resetTurnState } from '../app/turnStore.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 
 // Contract for the merge of v1.1.1 and origin/main into pr/112370-streaming-tps:
-// both sides rewrite the same two places of turnController — content-delta t/s
-// sampling vs the first-delta immediate paint (recordMessageDelta), and the
-// live-tps reset vs $turnOutcome.set(null) (startMessage). The existing suites
-// pin one side each; these three cases pin both at once.
+// both sides rewrite the same two places of turnController — content-delta
+// throughput sampling vs the first-delta immediate paint (recordMessageDelta),
+// and the live-tps reset vs $turnOutcome.set(null) (startMessage). The existing
+// suites pin one side each; these three cases pin both at once.
 describe('turnController merged stream contract', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -22,7 +22,7 @@ describe('turnController merged stream contract', () => {
     vi.useRealTimers()
   })
 
-  it('recordMessageDelta feeds the live t/s counter', () => {
+  it('recordMessageDelta feeds the live delta-rate counter', () => {
     turnController.startMessage()
 
     for (let i = 1; i <= 20; i++) {
@@ -30,8 +30,8 @@ describe('turnController merged stream contract', () => {
       turnController.recordMessageDelta({ text: 'x' })
     }
 
-    // 20 deltas in the 2 s window -> 20 / 2 = 10 t/s.
-    expect(getUiState().liveTps, 'content deltas must be sampled into liveTps').toBe(10)
+    // 20 deltas over 0.95 s elapsed (50 ms to 1000 ms) -> 20 / 0.95 = 21.1 d/s.
+    expect(getUiState().liveTps, 'content deltas must be sampled into liveTps').toBe(21.1)
   })
 
   it('paints the first visible content delta immediately', () => {
@@ -41,7 +41,7 @@ describe('turnController merged stream contract', () => {
     expect(getTurnState().streaming, 'first visible delta paints without waiting for a timer').toBe('Hel')
   })
 
-  it('startMessage clears the live t/s and the previous turn outcome', async () => {
+  it('startMessage clears the live delta rate and the previous turn outcome', async () => {
     // Imported here so the file still loads on the pre-merge branch, where
     // ../lib/programStatus.js does not exist yet.
     const { $turnOutcome } = await import('../lib/programStatus.js')

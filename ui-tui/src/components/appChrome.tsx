@@ -746,8 +746,11 @@ export function StatusRule({
   const showLatency = segs.latency && ok('latency') && !!latencyText && fits(SEP + stringWidth(latencyText))
   // Prefer live streaming throughput while a turn runs: it moves with every
   // delta. Fall back to the server's per-call rolling average when idle.
-  const tpsValue = busy && typeof liveTps === 'number' ? liveTps : usage.avg_tps
-  const tpsText = typeof tpsValue === 'number' ? `↓ ${Math.round(tpsValue)} t/s` : ''
+  // liveTps counts deltas, not tokens (streams carry no per-chunk token
+  // count), so label it d/s; the server average is real tokens/s.
+  const liveTpsShown = busy && typeof liveTps === 'number'
+  const tpsValue = liveTpsShown ? liveTps : usage.avg_tps
+  const tpsText = typeof tpsValue === 'number' ? `↓ ${Math.round(tpsValue)} ${liveTpsShown ? 'd/s' : 't/s'}` : ''
   const showTps = segs.tps && ok('tps') && !!tpsText && fits(SEP + stringWidth(tpsText))
   // Session token totals, same convention as the classic CLI: ↑ input sent to
   // the model, ↓ output it produced. Self-hides before the first billed turn.
@@ -1070,7 +1073,7 @@ interface StatusRuleProps {
   bgCount: number
   lastTurnEndedAt?: null | number
   liveSessionCount: number
-  // Client-side instantaneous t/s while streaming; null when idle.
+  // Client-side instantaneous delta rate (d/s) while streaming; null when idle.
   liveTps?: null | number
   busy: boolean
   // Context compaction in progress — FaceTicker freezes on "compacting".

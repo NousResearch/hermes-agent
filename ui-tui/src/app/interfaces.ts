@@ -364,9 +364,10 @@ export interface UiState {
   focusView: boolean
   info: null | SessionInfo
   liveSessionCount: number
-  // Instantaneous streaming throughput, measured client-side while tokens
-  // arrive (null when idle). The status bar prefers it over usage.avg_tps,
-  // which only moves when an API call completes.
+  // Instantaneous streaming rate, measured client-side in deltas/s while output
+  // arrives (null when idle). Provider streams carry no per-chunk token count,
+  // so this is a delta-rate proxy, not tokens; the status bar labels it d/s and
+  // prefers it over usage.avg_tps (real tokens/s, but only updates per call).
   liveTps: null | number
   inlineDiffs: boolean
   // `display.inline_images` isn't off: transcript rows draw (and reserve rows for) their images.

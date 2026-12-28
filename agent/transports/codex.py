@@ -19,6 +19,7 @@ from agent.reasoning_effort import (
     # per-model — "max" availability varies; "minimal"/"ultra" clamp to a listed level.
     codex_supported_efforts,
 )
+from agent.compaction.replay import request_budget
 from agent.message_metadata import data_use_requirement
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall
@@ -892,6 +893,7 @@ class ResponsesApiTransport(ProviderTransport):
             current_issuer_model=self._last_issuer_model,
             native_compaction_eligible=_native_compaction_active(kwargs.get("context_management")),
             client_video_read=kwargs.get("client_video_read") is True,
+            replay_budget=kwargs.get("replay_budget"),
         )
 
     def convert_tools(self, tools: Optional[list[dict[str, Any]]]) -> Any:
@@ -971,6 +973,7 @@ class ResponsesApiTransport(ProviderTransport):
         client_video_read = (
             not is_codex_backend and _is_openai_api_origin(params.get("base_url")) and model_reads_video(wire_model)
         )
+        budget = request_budget(native_compaction_active, payload_messages, params, instructions, response_tools)
         kwargs: dict[str, Any] = {
             # ``-900k`` picker variants are Hermes-side aliases; the backend knows only the base slug.
             "model": wire_model,
@@ -979,7 +982,7 @@ class ResponsesApiTransport(ProviderTransport):
                 payload_messages, is_xai_responses=is_xai_responses, endpoint=endpoint,
                 replay_encrypted_reasoning=replay_encrypted_reasoning, base_url=params.get("base_url"),
                 is_codex_backend=is_codex_backend, context_management=context_management, model=wire_model,
-                client_video_read=client_video_read,
+                client_video_read=client_video_read, replay_budget=budget,
             ),
             "store": False,
         }

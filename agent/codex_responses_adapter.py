@@ -13,6 +13,7 @@ import uuid
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, TypeGuard
 
+from agent.compaction.replay import ReplayBlocked, ReplayBudget, has_checkpoint
 from agent.message_sanitization import coerce_tool_name, deterministic_call_id
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
 from hermes_cli.route_identity import normalize_route_base_url
@@ -855,7 +856,7 @@ def _chat_messages_to_responses_input(
     messages: list[dict[str, Any]], *, is_xai_responses: bool = False, drop_replay_item_ids: bool = False,
     replay_encrypted_reasoning: bool = True, current_issuer_kind: Optional[str] = None,
     current_issuer_model: Optional[str] = None, native_compaction_eligible: bool = False,
-    client_video_read: bool = False,
+    client_video_read: bool = False, replay_budget: ReplayBudget | None = None,
 ) -> list[dict[str, Any]]:
     """Convert internal chat-style messages to Responses input items.
 
@@ -1000,7 +1001,8 @@ def _chat_messages_to_responses_input(
     if not native_compaction_eligible:
         return items
     from agent.compaction.modes.native import prune_pre_checkpoint_items
-    return prune_pre_checkpoint_items(items, item_sources=item_sources)
+    return prune_pre_checkpoint_items(items, item_sources=item_sources, replay_budget=replay_budget,
+                                      typed_text_only=typed_text_only)
 
 
 class ResponsesRouteFlags(NamedTuple):
@@ -1077,6 +1079,8 @@ def native_responses_replay_items(
             for msg in messages:
                 substitute_api_content(msg)
         return _chat_messages_to_responses_input(messages, **route._asdict(), native_compaction_eligible=True)
+    except ReplayBlocked:
+        raise
     except Exception:
         logger.debug(
             "native Responses replay conversion failed; using the generic fallback",
@@ -1105,11 +1109,43 @@ def estimate_native_responses_preflight_tokens(
     session that overstates the wire by several times and fires local compression against history the main
     request will never send (#96155).
     """
-    items = native_responses_replay_items(native_replay_route(agent), messages)
-    if items is None:
-        return None
+    from agent.compaction.modes.native import native_compaction_context_management
+    from agent.fast_mode import effective_request_overrides
     from agent.model_metadata import estimate_request_tokens_rough
-    return estimate_request_tokens_rough(items, system_prompt=system_prompt or "", tools=tools)
+
+    if getattr(agent, "api_mode", None) != "codex_responses" or not isinstance(messages, list):
+        return None
+    route = classify_responses_route(agent)
+    management = native_compaction_context_management(agent, **route._asdict())
+    if not management:
+        return None
+    if not has_checkpoint(messages):
+        items = native_responses_replay_items(native_replay_route(agent), messages)
+        if items is None:
+            return None
+        return estimate_request_tokens_rough(items, system_prompt=system_prompt or "", tools=tools)
+
+    # Use a fresh transport: estimating must not change the live transport's
+    # issuer stamps, tool aliases, or reasoning mode for response decoding.
+    from agent.transports.codex import ResponsesApiTransport
+    from agent.turn_context import substitute_api_content
+
+    transport = ResponsesApiTransport()
+    rows = [dict(m) for m in messages]
+    for row in rows:
+        substitute_api_content(row)
+    kwargs = transport.build_kwargs(
+        model=agent.model, messages=rows, tools=tools, instructions=system_prompt,
+        context_management=management, is_codex_backend=route.is_codex_backend,
+        is_xai_responses=route.is_xai_responses, base_url=getattr(agent, "base_url", None),
+        provider=getattr(agent, "provider", None), request_overrides=effective_request_overrides(agent),
+        context_length=getattr(getattr(agent, "context_compressor", None), "context_length", None),
+        max_tokens=getattr(agent, "max_tokens", None),
+        replay_encrypted_reasoning=bool(getattr(agent, "_codex_reasoning_replay_enabled", True)),
+    )
+    wire = transport.preflight_kwargs(kwargs, sanitize_harmony_tokens=route.is_codex_backend,
+                                      drop_replay_item_ids=not route.endpoint.replay_item_ids)
+    return estimate_request_tokens_rough(wire["input"], system_prompt=wire.get("instructions", ""), tools=wire.get("tools"))
 
 
 # --- Input preflight / validation --------------------------------------------

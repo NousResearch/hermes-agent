@@ -1417,11 +1417,10 @@ def _build_bedrock_kwargs(agent, api_messages, tools_for_api, reasoning_config):
 
 def _build_codex_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides, cache_scope_id):
     from agent.compaction.modes.native import native_compaction_context_management
-    is_codex_backend, is_xai_responses, endpoint = classify_responses_route(agent)
-    context_management = native_compaction_context_management(agent, is_codex_backend=is_codex_backend,
-        is_xai_responses=is_xai_responses, endpoint=endpoint)
+    route = classify_responses_route(agent)
+    context_management = native_compaction_context_management(agent, **route._asdict())
     # xAI's /responses 400s on ``pattern``/``format`` keywords and ``enum`` values containing ``/`` (#27197).
-    if is_xai_responses:  # Copy first: tools_for_api aliases agent.tools (#27907).
+    if route.is_xai_responses:  # Copy first: tools_for_api aliases agent.tools (#27907).
         try:
             import copy as _copy
             from tools.schema_sanitizer import strip_pattern_and_format, strip_slash_enum
@@ -1437,9 +1436,10 @@ def _build_codex_kwargs(agent, api_messages, tools_for_api, reasoning_config, re
         cache_scope_id=cache_scope_id, base_url=agent.base_url, provider=getattr(agent, "provider", None),
         max_tokens=ephemeral_out if ephemeral_out is not None else agent.max_tokens,
         timeout=agent._resolved_api_call_timeout(), request_overrides=request_overrides,
-        is_codex_backend=is_codex_backend, is_xai_responses=is_xai_responses,
-        profile_reasoning=agent._endpoint_reasoning_payload() if endpoint.profile_reasoning else None,
+        is_codex_backend=route.is_codex_backend, is_xai_responses=route.is_xai_responses,
+        profile_reasoning=agent._endpoint_reasoning_payload() if route.endpoint.profile_reasoning else None,
         replay_encrypted_reasoning=bool(getattr(agent, "_codex_reasoning_replay_enabled", True)),
+        context_length=getattr(getattr(agent, "context_compressor", None), "context_length", None),
         context_management=context_management, text_verbosity=getattr(agent, "text_verbosity", None))
     return apply_codex_persistent_turn(kwargs, agent)
 

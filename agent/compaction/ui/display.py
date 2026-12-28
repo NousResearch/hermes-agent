@@ -688,7 +688,11 @@ def _categories(system_prompt: str, skills: str, tools: Sequence[dict], messages
     # A checkpoint on disk need not survive the current request's issuer and model checks.
     # Project only the estimate: a usage anchor must still match the original priced prefix.
     if replay and any(has_compaction_checkpoint(m.get("codex_reasoning_items")) for m in messages):
-        items = native_responses_replay_items(replay, messages)
+        from agent.compaction.replay import ReplayBlocked
+        try:
+            items = native_responses_replay_items(replay, messages)
+        except ReplayBlocked:
+            items = None  # Display the durable footprint, never an unsafe partial projection.
         if items is not None and has_compaction_checkpoint(items):
             messages = items
     builtin_tools, mcp_tools, subagent_tools = _split_tools(tools)

@@ -24,6 +24,8 @@ import threading
 from typing import Any, Callable, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
+from agent.compaction import replay
+
 logger = logging.getLogger(__name__)
 # Codex app-server compaction logs under the facade's logger name so log consumers keep one source.
 _codex_logger = logging.getLogger("agent.conversation_compression")
@@ -350,45 +352,17 @@ def prune_pre_checkpoint_items(
     retained_user_token_budget: int = RETAINED_USER_MESSAGE_TOKEN_BUDGET,
     retained_summary_token_budget: int = RETAINED_SUMMARY_TOKEN_BUDGET,
     enable_summary_retention: bool = True, item_sources: Optional[list[Any]] = None,
+    replay_budget: replay.ReplayBudget | None = None, typed_text_only: bool = False,
 ) -> list[dict[str, Any]]:
-    """Restructure Responses input around the newest compaction checkpoint.
+    """Move retained context behind the newest usable checkpoint run.
 
-    The server drops every input item preceding a replayed ``compaction`` item, erasing the
-    user's plaintext asks and any local-compression summary. Rebuild as::
-
-        [checkpoint run] + [retained user & summary messages (newest-first budget)] + [post]
-
-    - The NEWEST contiguous run of checkpoints wins; relative order is preserved.
-    - User messages are kept verbatim within ``retained_user_token_budget``; the boundary
-      message keeps its head (delegated brief: tail) when it only partially fits (strings or text-only typed
-      ``input_text`` parts, preserving part metadata). An oversized unsupported/mixed-content
-      boundary stops older user retention rather than substituting an older ask. A recognized
-      image-only user message is retained whole at one-token cost.
-    - Summaries are retained whole within ``retained_summary_token_budget``, never sliced
-      (framing would corrupt) and never duplicated.
-    - ``item_sources`` (parallel to ``items``) is the raw chat message each item came from.
-      Conversion can be lossy for summaries (merge-into-tail carrier → typed
-      ``function_call_output``; assistant carrier shadowed by a stale replay), so a source
-      that is itself a canonical summary carrier is read from the SOURCE and retained as a
-      synthesized ``role="assistant"`` message.
-    - ``enable_summary_retention`` is a test override, not a config surface.
-
-    The server drops every input item that precedes a replayed ``compaction`` item (live-verified Aug 2026),
-    so sending pre-checkpoint history is dead weight AND silently erases the user's plaintext asks —
-    including any local-compression summary the agent already produced, which previously vanished here
-    because it carries ``role="assistant"``, not ``"user"`` (#90975).
-    A summary is never byte/character-sliced: Hermes summaries carry structural framing (handoff prefix, end
-    marker, merge-into-tail delimiters) that a blind slice can corrupt, so one that doesn't fit whole is
-    dropped instead. A summary already retained once (identical text) is never duplicated, so repeated
-    checkpoints stay idempotent. - ``enable_summary_retention`` is a function-level override (used by tests
-    and callers that need the pre-#90975 behavior back); it is not wired to a user-facing config surface.
-    Without ``item_sources`` (default), retention only sees what survived conversion, matching pre-#90976
-    behavior (#90976).
+    Transport plans reserve the post-run payload and protect complete live rows.
+    Read handoffs from source rows, not lossy converted items. The unbudgeted
+    user-only helper retains its historical boundary truncation semantics.
     """
     if not isinstance(items, list) or not items:
         return items
     from session_rules.checkpoints import is_usable_checkpoint
-    from session_rules.turns import flatten_message_text
 
     last_cp = max((i for i, item in enumerate(items) if is_usable_checkpoint(item)), default=None)
     if last_cp is None:
@@ -399,55 +373,22 @@ def prune_pre_checkpoint_items(
 
     pre = items[:first_cp]
     has_sources = isinstance(item_sources, list) and len(item_sources) == len(items)
-    pre_sources: list[Any] = item_sources[:first_cp] if has_sources else [None] * len(pre)
-    brief = _delegated_brief(pre, pre_sources)
-
+    sources = [source if isinstance(source, dict) else item for item, source in zip(items, item_sources)] if has_sources else items
+    if enable_summary_retention and (replay_budget or any(replay.carrier(row) for row in sources[:last_cp + 1])):
+        budget = replay_budget or replay.ReplayBudget(128_000, retained_summary_token_budget, retained_user_token_budget, typed_text_only)
+        return replay.project(items, sources, first_cp, last_cp, budget, check_action=replay_budget is not None)
+    brief = _delegated_brief(pre, sources[:first_cp])
     retained_reversed: list[dict[str, Any]] = []
     user_remaining = max(0, int(retained_user_token_budget))
-    summary_remaining = max(0, int(retained_summary_token_budget))
-    seen_summary_texts: set = set()
-
-    def _retain_summary(text: Optional[str], retained_item: dict[str, Any]) -> None:
-        """Retain a summary whole when it fits the budget and is not a duplicate (never sliced)."""
-        nonlocal summary_remaining
-        if not text or summary_remaining <= 0 or text in seen_summary_texts:
-            return
-        cost = _approx_tokens(text)
-        if cost <= summary_remaining:
-            seen_summary_texts.add(text)
-            retained_reversed.append(retained_item)
-            summary_remaining -= cost
-
-    for item, source in zip(reversed(pre), reversed(pre_sources)):
-        if not isinstance(item, dict):
-            continue
-        # Source-based detection sees past a lossy conversion; it only fires
-        # when the source itself is a provenance-tagged summary carrier.
-        # Canonical source-based summary detection: reads the ORIGINAL chat message's own content, so it
-        # sees past a lossy conversion (a typed `function_call_output` wrapper, or a stale exact-replay
-        # message) that erased the summary from `item` itself (#90976).
-        if enable_summary_retention and isinstance(source, dict) and _is_summary_item(source):
-            text = flatten_message_text(source.get("content"))
-            _src_role = source.get("role")
-            _retain_summary(text if text.strip() else None,
-                            {"type": "message", "role": _src_role if _src_role in ("user", "assistant") else "assistant",
-                             "content": text})
-            continue
-        # Typed non-message items never carry role=user or a summary flag.
-        if "type" in item and item.get("type") != "message":
-            continue
-        is_summary = enable_summary_retention and _is_summary_item(item)
-        is_user = item.get("role") == "user"
-        if not is_user and not is_summary:
+    for item in reversed(pre):
+        if not isinstance(item, dict) or item.get("type", "message") != "message" or item.get("role") != "user":
             continue
         text = _extract_item_text(item)
         if text is None:
-            if not (is_user and _has_retainable_image_content(item)):
+            if not _has_retainable_image_content(item):
                 continue
             text = ""
-        if is_summary:
-            _retain_summary(text, item)
-        elif user_remaining > 0:
+        if user_remaining > 0:
             content = item.get("content")
             parts_cost = _input_text_parts_cost(content)
             cost = parts_cost if parts_cost is not None else _approx_tokens(text)
@@ -470,8 +411,6 @@ def prune_pre_checkpoint_items(
                 user_remaining = 0
 
     result = items[first_cp : last_cp + 1] + list(reversed(retained_reversed)) + items[last_cp + 1 :]
-    logger.debug("Pruned pre-checkpoint items: %d input -> %d retained (user_rem=%d, summary_rem=%d)",
-                 len(items), len(result), user_remaining, summary_remaining)
     return result
 
 

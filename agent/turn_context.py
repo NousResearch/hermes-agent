@@ -17,6 +17,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from agent.compaction.replay import has_checkpoint, mark_replay_source
 from agent.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
 from agent.request_tool_rows import tool_call_projection
@@ -1886,18 +1887,15 @@ def build_api_messages(
     canonical_messages = alias_duplicate_occurrence_wire_ids(canonical_messages)
 
     api_messages, project_tool_calls = [], tool_call_projection(agent)
-    # Only the Responses converter needs the root boundary. Mark its wire copy, not durable
-    # history or unrelated transports: later user-role nudges must not renew a task deadline.
+    # The Responses converter needs the turn boundary; keep provenance off the durable rows.
     root = len(canonical_messages) - (len(messages) - split) if has_current else len(canonical_messages)
+    codex = _str_attr(agent, "api_mode") == "codex_responses"
+    replay = codex and has_checkpoint(canonical_messages)
     for idx, msg in enumerate(canonical_messages):
         # Structural clone, NOT msg.copy(): in-place transforms below must not reach
         # persisted history via nested containers; see _clone_message_for_send.
         api_msg = _clone_message_for_send(msg)
-        # api_content is bookkeeping (exact bytes sent), never a provider field — pop
-        # it from EVERY outgoing copy. Persistence/display fields (display_*, _row_id,
-        # timestamp) are local bookkeeping: strict OpenAI backends reject unknown keys
-        # and only chat-completions strips underscore keys. The token estimator drops
-        # the same set, so it never prices bytes the provider never receives.
+        # Strip storage/display metadata before sending. Only projected content is billable.
         _api_content = api_msg.pop("api_content", None)
         for key in PERSISTENCE_ONLY_MESSAGE_FIELDS:
             api_msg.pop(key, None)
@@ -1945,8 +1943,8 @@ def build_api_messages(
         # Strip length-continuation marks; some transports keep underscore keys.
         api_msg.pop("_length_continuation_fragment", None)
         api_msg.pop("_length_continuation_nudge", None)
-        if idx > root and msg.get("role") == "user" and _str_attr(agent, "api_mode") == "codex_responses":
-            api_msg["_turn_continuation"] = True
+        if codex and msg.get("role") == "user":
+            mark_replay_source(api_msg, msg, idx, root, replay)
         # Strip Codex Responses fields (call_id, response_item_id): strict providers
         # reject unknown fields. New dicts keep the internal list intact for Codex.
         project_tool_calls(api_msg)

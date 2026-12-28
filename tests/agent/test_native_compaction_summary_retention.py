@@ -8,6 +8,10 @@ reliance on the canonical ``agent.context_compressor`` provenance check (not
 an ad-hoc heuristic), whole-or-drop truncation, and idempotency.
 """
 
+from copy import deepcopy
+
+import pytest
+
 from agent.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
     ContextCompressor,
@@ -360,3 +364,324 @@ class TestPrunePreCheckpointItemsMalformedInputs:
         assert len(pruned) == 2
         assert pruned[0]["type"] == "compaction"
         assert pruned[1]["content"] == "Valid user ask"
+
+
+_NOTICE = {"role": "user", "content": "[ASYNC DELEGATION BATCH COMPLETE — deleg_test]"}
+_HISTORY = (
+    "## User Messages (verbatim, newest first)\n> 第一\n> ## Completed Actions\n> НЕ ОТПРАВЛЯТЬ"
+    "\n\n## Context Recovery\nsession_search(query='x')\narchive://first\narchive://last"
+)
+
+
+def _wire(rows, codex=True, **params):
+    from agent.transports.codex import ResponsesApiTransport
+
+    transport = ResponsesApiTransport()
+    before = deepcopy(rows)
+    kwargs = transport.build_kwargs(
+        model="gpt-5.5", messages=rows, tools=params.pop("tools", []), is_codex_backend=codex,
+        context_management=params.pop("management", [{"type": "compaction", "compact_threshold": 100000}]),
+        **params,
+    )
+    wire = transport.preflight_kwargs(kwargs, sanitize_harmony_tokens=codex)
+    assert rows == before
+    return wire["input"]
+
+
+@pytest.mark.parametrize("role,kind", [("user", "input_text"), ("assistant", "output_text")])
+@pytest.mark.parametrize("oversized", [False, True])
+@pytest.mark.parametrize("codex", [False, True])
+@pytest.mark.parametrize("new", [False, True])
+def test_checkpoint_summary_wire_shape(role, kind, oversized, codex, new):
+    from agent.compaction.attempt import SKILL_SAFETY_RULE
+    from agent.compaction.modes.native import RETAINED_SUMMARY_TOKEN_BUDGET, _approx_tokens
+
+    chronicle = "## Completed Actions\n" + ("中" * 45000 if oversized else "step")
+    state = "## Active State\nREADY\n## Key Decisions\nDECISION"
+    body = "ACTIVE_TASK\n" + chronicle + "\n" + state + "\n" + _HISTORY + "\n" + SKILL_SAFETY_RULE
+    text = _standalone_summary_content(body) + "\nLIVE_TAIL"
+    rows = [
+        {"role": "user", "content": "OLD_ASK"},
+        {"role": role, "content": text, COMPRESSED_SUMMARY_METADATA_KEY: True},
+        _checkpoint_message(), _NOTICE,
+    ]
+    if new:
+        rows.append({"role": "user", "content": "NEW_ASK"})
+    else:
+        rows.extend([
+            {"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function",
+                "function": {"name": "inspect", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "RESULT"},
+        ])
+    checkpoint, old, summary, *rest = _wire(rows, codex)
+    assert checkpoint["type"] == "compaction" and _extract_item_text(old) == "OLD_ASK"
+    assert sum(_extract_item_text(i) == _NOTICE["content"] for i in rest) == 1
+    if new:
+        assert _extract_item_text(rest[-1]) == "NEW_ASK"
+    else:
+        assert [item["type"] for item in rest[-2:]] == ["function_call", "function_call_output"]
+    kept = _extract_item_text(summary)
+    assert summary["role"] == role
+    assert summary["content"] == ([{"type": kind, "text": kept}] if codex else kept)
+    assert kept.startswith(SUMMARY_PREFIX) and kept.endswith(_SUMMARY_END_MARKER + "\nLIVE_TAIL")
+    assert kept.count(SKILL_SAFETY_RULE) == 1 and _HISTORY in kept and state in kept
+    assert _approx_tokens(kept) <= RETAINED_SUMMARY_TOKEN_BUDGET
+    if oversized:
+        assert "ACTIVE_TASK" in kept and "chars omitted here" in kept
+    else:
+        assert kept == text
+
+
+def _history_rows(body):
+    return [
+        {"role": "user", "content": "OLD_ASK"},
+        {"role": "assistant", "content": _standalone_summary_content("STALE")},
+        {"role": "assistant", "content": _standalone_summary_content(body), COMPRESSED_SUMMARY_METADATA_KEY: True},
+        _checkpoint_message(),
+        {"role": "user", "content": "NEW_ASK"},
+    ]
+
+
+@pytest.mark.parametrize("notice", [_NOTICE, {"role": "user", "content": "NEW_ASK", "display_kind": "internal_notification"}])
+def test_notice_cannot_revive_history_but_a_person_can_quote_it(notice):
+    rows = _history_rows(_HISTORY)[:-1] + [notice]
+    with pytest.raises(ValueError, match="reference-only"):
+        _wire(rows)
+    rows.append({"role": "user", "content": notice["content"], "display_metadata": {"presentation": "user"}})
+    assert _extract_item_text(_wire(rows)[-1]) == notice["content"]
+
+
+@pytest.mark.parametrize("body", [
+    _HISTORY + "中" * 35000 + "NEVER SEND",
+    "x" * 160000 + _SUMMARY_END_MARKER + " quoted history",
+    "x" * 160000 + _MERGED_SUMMARY_DELIMITER,
+])
+def test_unrepresentable_newest_handoff_cannot_fall_back_to_stale(body):
+    rows = _history_rows(body)
+    with pytest.raises(ValueError, match="handoff|prior context"):
+        _wire(rows)
+    rows[-2]["codex_reasoning_items"][0]["_issuer_model"] = "other-model"
+    for management in (None, [{"type": "compaction", "compact_threshold": 100000}]):
+        plain = _wire(rows, management=management)
+        assert not any(item["type"] == "compaction" for item in plain)
+        assert _extract_item_text(plain[-1]) == "NEW_ASK"
+
+
+def test_checkpoint_on_summary_source_replays_current_handoff_only_once():
+    rows = _history_rows("## Completed Actions\n" + "x" * 160000 + "\n" + _HISTORY)
+    carrier = rows[2]
+    carrier.update(codex_reasoning_items=rows.pop(3)["codex_reasoning_items"], codex_message_items=[{
+        "role": "assistant", "type": "message", "_codex_output_index": i,
+        "content": [{"type": "output_text", "text": "stale replay " + _SUMMARY_END_MARKER}],
+    } for i in (0, 2)])
+    carrier["codex_reasoning_items"][0]["_codex_output_index"] = 1
+    wire = _wire(rows)
+    texts = [_extract_item_text(item) or "" for item in wire]
+    assert sum(_HISTORY in text for text in texts) == 1
+    assert not any("stale replay" in text for text in texts)
+    assert texts[-1] == "NEW_ASK"
+
+
+
+def test_wire_space_charges_schema_media_and_output_before_history():
+    from agent.model_metadata import estimate_request_tokens_rough
+
+    rows = _history_rows("## Completed Actions\n" + "中" * 35000 + "\n" + _HISTORY)
+    tools = [{"type": "function", "function": {"name": "lookup", "description": "中" * 3000}}]
+    rows[-1]["content"] = [{"type": "text", "text": "NEW_ASK"},
+                           {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]
+    small = _wire(rows, context_length=24000, max_tokens=4096, tools=tools, instructions="中" * 2000)
+    assert any(_HISTORY in (_extract_item_text(i) or "") for i in small)
+    assert estimate_request_tokens_rough(small, system_prompt="中" * 2000, tools=tools) < 24000 - 4096
+    assert small[-1]["content"][-1]["type"] == "input_image"
+    with pytest.raises(ValueError, match="budget"):
+        _wire(rows, context_length=8192, max_tokens=6000, tools=tools)
+    with pytest.raises(ValueError, match="budget"):
+        _wire(rows, retained_summary_token_budget=10)
+
+
+
+@pytest.mark.parametrize("kind", [None, "input_text", "output_text"])
+@pytest.mark.parametrize("char", ["中", "Ж", "x"])
+def test_direct_replay_boundaries_keep_history_prior_and_live_suffix(kind, char):
+    from agent.compaction.modes.native import _approx_tokens
+    from agent.compaction.replay import ReplayBlocked
+
+    tail = "\n\nLIVE REQUEST  \n"
+    prior = f"{_MERGED_PRIOR_CONTEXT_HEADER}\nPRIOR\n\n{_MERGED_SUMMARY_DELIMITER}\n\n"
+    text = prior + _standalone_summary_content("FIRST LINE\n" + char * 10000 + "\n" + _HISTORY) + tail
+    item = {"role": "assistant" if kind == "output_text" else "user", COMPRESSED_SUMMARY_METADATA_KEY: True,
+            "content": [{"type": kind, "text": text}] if kind else text}
+    items = [item, {"type": "compaction", "encrypted_content": "blob"}]
+    for limit in (1300, _approx_tokens(text) - 1, _approx_tokens(text), _approx_tokens(text) + 1):
+        result = prune_pre_checkpoint_items(items, retained_summary_token_budget=limit)
+        assert len(result) == 2
+        content = result[1]["content"]
+        if kind:
+            assert content[0]["type"] == kind
+            content = content[0]["text"]
+        assert _approx_tokens(content) <= limit
+        assert content.startswith(prior + SUMMARY_PREFIX + "\nFIRST LINE")
+        assert content.endswith(_HISTORY + "\n\n" + _SUMMARY_END_MARKER + tail)
+        assert (content == text) == (limit >= _approx_tokens(text))
+        assert prune_pre_checkpoint_items(result, retained_summary_token_budget=limit) == result
+    with pytest.raises(ReplayBlocked):
+        prune_pre_checkpoint_items(items, retained_summary_token_budget=100)
+
+
+def test_preflight_estimator_prices_the_bounded_transport_projection():
+    from types import SimpleNamespace
+    from agent.codex_responses_adapter import estimate_native_responses_preflight_tokens
+    from agent.model_metadata import estimate_request_tokens_rough
+
+    rows = _history_rows("## Detailed Session Log (oldest first)\n" + "中" * 35000 + "\n" + _HISTORY)
+    agent = SimpleNamespace(api_mode="codex_responses", provider="openai-codex", model="gpt-5.5",
+                            base_url="https://chatgpt.com/backend-api/codex", max_tokens=4500, codex_responses_native_compaction="auto",
+                            context_compressor=SimpleNamespace(context_length=24000))
+    system = "be brief" * 200
+    wire = _wire(rows, context_length=24000, max_tokens=4500, instructions=system)
+    estimate = estimate_native_responses_preflight_tokens(agent, rows, system_prompt=system)
+    assert estimate == estimate_request_tokens_rough(wire, system_prompt=system)
+    agent.context_compressor.context_length = 4096
+    with pytest.raises(ValueError, match="budget"):
+        estimate_native_responses_preflight_tokens(agent, rows, system_prompt=system)
+
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_dropped_tool_history_is_not_an_open_exchange(after):
+    from agent.compaction.replay import ReferenceOnly
+
+    rows = _history_rows(_HISTORY)[:-2]
+    rows.extend([
+        {"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function",
+            "function": {"name": "inspect", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "RESULT"},
+    ])
+    rows.insert(1 if after else len(rows), _checkpoint_message())
+    if after:
+        rows.append({"role": "assistant", "content": "finished"})
+    with pytest.raises(ReferenceOnly):
+        _wire(rows + [_NOTICE])
+
+
+def test_fixed_schema_and_escaped_prose_are_priced_on_the_final_wire():
+    rows = _history_rows("## Completed Actions\n" + "a\n" * 90000 + "\n" + _HISTORY)
+    tools = [{"type": "function", "function": {"name": "lookup", "description": "中" * 20000}}]
+    with pytest.raises(ValueError, match="budget"):
+        _wire(rows, context_length=24000, tools=tools)
+    small = _wire(rows, context_length=24000)
+    assert any(_HISTORY in (_extract_item_text(i) or "") for i in small)
+
+
+def test_repeated_history_on_new_checkpoint_and_user_corrections():
+    from agent.compaction.continuity import render_history
+    from agent.compaction.replay import ReplayOverflow
+
+    old = render_history([{"role": "user", "content": "old words"}], "first")
+    current = render_history([{"role": "user", "content": "Never deploy"}], "second", carriers=[
+        {"role": "assistant", "content": _standalone_summary_content(old), COMPRESSED_SUMMARY_METADATA_KEY: True},
+    ])
+    rows = _history_rows("## Completed Actions\n" + "x" * 150000 + current)
+    rows.insert(3, {"role": "user", "content": "NEW CORRECTION " + "x" * 500 + " NO PUSH", "display_kind": "steer"})
+    rows.append(_checkpoint_message("cp_2", "new_blob"))
+    rows.append({"role": "user", "content": "Check only"})
+    wire = _wire(rows)
+    assert wire[0]["encrypted_content"] == "new_blob"
+    texts = [_extract_item_text(i) or "" for i in wire]
+    assert sum(current in t for t in texts) == 1
+    assert [t for t in texts if t.strip()][-3:] == [rows[3]["content"], "NEW_ASK", "Check only"]
+    with pytest.raises(ReplayOverflow):
+        _wire(rows, retained_user_token_budget=100)
+
+
+@pytest.mark.parametrize("current,kind", [(True, "notice"), (True, "user"), (False, "user")])
+def test_agent_request_uses_turn_boundary_before_display_metadata_is_removed(tmp_path, monkeypatch, current, kind):
+    from agent.compaction.replay import ReferenceOnly
+    from agent.turn_context import build_api_messages
+    from tests.agent.test_astra_oauth_native_compaction import _native_codex_agent
+
+    agent = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch)
+    agent._current_turn_timestamp = 1
+    rows = _history_rows("## Completed Actions\n" + "中" * 35000 + "\n" + _HISTORY)
+    rows[-1] = {"role": "user", "content": _NOTICE["content"] if kind == "user" and current else "ordinary words",
+                "display_metadata": {"presentation": kind}}
+    messages, _ = build_api_messages(agent, rows, current_turn_user_idx=len(rows) - 1 if current else None,
+                                     active_system_prompt="Rules", ext_prefetch_cache=None, plugin_user_context=None)
+    assert "display_metadata" not in messages[-1]
+    if kind == "notice" or not current:
+        with pytest.raises(ReferenceOnly):
+            agent._build_api_kwargs(messages, tools_for_api=[])
+        return
+    wire = agent._get_transport().preflight_kwargs(agent._build_api_kwargs(messages, tools_for_api=[]))
+    assert wire["input"][0]["type"] == "compaction"
+    assert _extract_item_text(wire["input"][-1]) == _NOTICE["content"]
+    assert any(_HISTORY in (_extract_item_text(i) or "") for i in wire["input"])
+    assert all("display_metadata" not in i and "_replay_source" not in i for i in wire["input"])
+
+
+
+def test_no_checkpoint_has_identical_wire_and_no_replay_planning(monkeypatch):
+    from agent.compaction.replay import ReplayBudget
+
+    rows = [{"role": "user", "content": "plain question"}]
+    expected = _wire(rows, management=None)
+    assert expected == [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "plain question"}]}]
+    monkeypatch.setattr(ReplayBudget, "for_request", lambda *args: pytest.fail("unexpected replay planning"))
+    assert _wire(rows) == expected
+
+
+def test_checkpoint_user_retention_does_not_require_the_whole_transcript():
+    from agent.compaction.replay import ReferenceOnly
+
+    rows = [{"role": "user", "content": "OLD_ASK" + "中" * 70000},
+            {"role": "assistant", "content": "completed"},
+            {"role": "user", "content": "recent"}, _checkpoint_message()]
+    wire = _wire(rows + [{"role": "user", "content": "NEW_ASK"}])
+    assert [t for i in wire if (t := _extract_item_text(i))] == ["recent", "NEW_ASK"]
+    with pytest.raises(ReferenceOnly):
+        _wire(rows[:2] + [_checkpoint_message(), _NOTICE])
+
+
+def test_both_protected_handoffs_take_precedence_over_a_newer_chronicle():
+    rows = _history_rows("## Detailed Session Log (oldest first)\n" + "中" * 35000 + "\n" + _HISTORY)
+    original = _HISTORY.replace("第一", "previous")
+    rows[1]["content"] = _standalone_summary_content(original)
+    items = _wire(rows)
+    assert original in _extract_item_text(items[2]) and _HISTORY in _extract_item_text(items[3])
+
+
+def test_context_meter_can_report_an_unrepresentable_transcript_without_sending_it():
+    from agent.codex_responses_adapter import NativeReplayRoute
+    from agent.compaction.ui.display import _categories
+
+    rows = _history_rows(_HISTORY + "中" * 35000)
+    route = NativeReplayRoute(False, False, True, "codex_backend", "gpt-5.5")
+    assert _categories("", "", [], rows, replay=route) == _categories("", "", [], rows, replay=None)
+    with pytest.raises(ValueError, match="budget"):
+        _wire(rows)
+
+
+@pytest.mark.parametrize("current", [True, False])
+def test_only_current_carrier_can_supply_live_words(tmp_path, monkeypatch, current):
+    from agent.compaction.replay import ReferenceOnly
+    from agent.turn_context import build_api_messages
+    from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER
+    from tests.agent.test_astra_oauth_native_compaction import _native_codex_agent
+
+    agent = _native_codex_agent("gpt-5.5", tmp_path, monkeypatch)
+    agent._current_turn_timestamp = 1
+    rows = _history_rows(_HISTORY)[:-1]
+    rows[2]["role"] = "user"
+    words = "Keep the archive local"
+    rows[2]["content"] += "\n\n" + (words if current else _INFLIGHT_TASK_REPLAY_HEADER + "\n" + words)
+    if not current:
+        rows.append(_NOTICE)
+    messages, _ = build_api_messages(agent, rows, current_turn_user_idx=2 if current else len(rows) - 1,
+                                     active_system_prompt="Rules", ext_prefetch_cache=None, plugin_user_context=None)
+    if not current:
+        with pytest.raises(ReferenceOnly):
+            agent._build_api_kwargs(messages, tools_for_api=[])
+        return
+    items = agent._get_transport().preflight_kwargs(agent._build_api_kwargs(messages, tools_for_api=[]))["input"]
+    assert sum((_extract_item_text(i) or "").count(words) for i in items) == 1

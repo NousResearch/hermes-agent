@@ -1110,36 +1110,30 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 
 /* ── Zone tab strips ──────────────────────────────────────────────────────────────────────── */
 
-/* Multi-tab strip: quiet transparent inactive tabs over the band, and the active tab on the surface
-   OF THE PANE IT OPENS. --ui-chat-surface-background is the bridge's role for that pane (tokens/
-   bridge.css: the chat stage, a page body, a page's own surface), so the open tab reads as a piece of
-   the pane below rather than a tile lying on it — and in light mode it can never be the darker,
-   recessed chip an ink fill makes of it (the band and the pane are the SAME surface here: light
-   #f9f9f9, dark #0e0e1b), which was the reported inversion. The pane's fill alone cannot separate
-   the two, so the selection is carried by the one brand rule in the tab's own last pixel row
-   (HADESK-88) plus a control rim; both are AA-exempt contrast-wise only as texture — the rule is the
-   indicator and clears 3:1 in both modes (portal-tab-surface.test.ts). */
+/* Multi-tab strip: quiet transparent inactive tabs over the header band, and a lifted active pill
+   that stays lighter than the surrounding band in both modes (HADESK-1364). In dark mode, 10%
+   light ink lifts cleanly over the stage, side panes, artwork, and Window Glass without punching
+   an opaque cutout. In light mode, --portal-surface-elevated (#ffffff) lifts above both the
+   #f9f9f9 conversation veil and the #fcfcfc new-chat landing veil instead of darkening like an
+   ink-10 chip. */
 :root[data-shell='portal'] [data-tree-group] > [data-panel-header] [data-zone-tabstrip] {
   --pane-tab-strip-bg: transparent;
-  --pane-tab-active-bg: var(--ui-chat-surface-background);
+  --pane-tab-active-bg: var(--portal-nav-fill-selected);
   align-items: center;
   gap: 0.25rem;
   padding-inline: 0;
   background-color: transparent;
 }
 
-/* A side tool pane's surface is its panel fill, not the root's chat surface: these zones paint
-   themselves with --portal-sidebar-panel-background (portal-artwork.css), so their strip's open tab
-   sits on it too, under Glass and artwork alike. */
-:root[data-shell='portal']
-  [data-tree-group]:is(
-    [data-zone-pane='files'],
-    [data-zone-pane='review'],
-    [data-zone-pane^='preview-tile']
-  )
+:root[data-shell='portal']:not(.dark) [data-tree-group] > [data-panel-header] [data-zone-tabstrip] {
+  --pane-tab-active-bg: var(--portal-surface-elevated);
+}
+
+:root[data-shell='portal']:not(.dark)[data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+  [data-tree-group]
   > [data-panel-header]
   [data-zone-tabstrip] {
-  --pane-tab-active-bg: var(--portal-sidebar-panel-background);
+  --pane-tab-active-bg: color-mix(in srgb, var(--portal-surface-elevated) 82%, transparent);
 }
 
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tablist'] {
@@ -1273,24 +1267,24 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   color: var(--portal-nav-ink-active);
 }
 
-/* The open tab wears its pane's own surface, one crisp control rim, and the brand rule that names it
-   as the open one. One inset box-shadow carries both so no layer stacks on the hover wash (the
-   idle tab's only hover paint): the rim's 3:1 job is the rule's, never a doubled tint. */
+/* Lifted active tab pill: crisp perimeter hairline and soft elevation shadow keep the selected
+   tab unmistakably elevated above transparent inactive tabs without clipping an underline inside
+   the rounded pill. */
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-active='true'] {
   background-color: var(--pane-tab-active-bg);
   box-shadow:
-    inset 0 0 0 1px var(--portal-stroke-control),
-    inset 0 -2px 0 var(--portal-text-brand);
+    inset 0 0 0 1px var(--portal-stroke-floating-menu),
+    0 1px 2px var(--portal-raw-shadow-8);
   color: var(--portal-nav-ink-active);
   font-weight: var(--portal-weight-medium);
 }
 
-/* Hovering the open tab keeps it the open tab: no wash, no second box, the same rim and rule. */
+/* Hovering the active tab keeps its lifted state without adding a darkening hover wash. */
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-active='true']:hover {
   background-color: var(--pane-tab-active-bg);
   box-shadow:
-    inset 0 0 0 1px var(--portal-stroke-control),
-    inset 0 -2px 0 var(--portal-text-brand);
+    inset 0 0 0 1px var(--portal-stroke-floating-menu),
+    0 1px 2px var(--portal-raw-shadow-8);
   color: var(--portal-nav-ink-active);
 }
 

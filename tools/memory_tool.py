@@ -89,6 +89,8 @@ def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[
     try:
         from approval import write_approval as wa
     except Exception:
+        logger.error("approval.write_approval could not be loaded; refusing the memory write", exc_info=True)
+        FAILURE_CLASS.set("gate_refused")
         return tool_error("Memory write refused: the write-approval module could not be loaded, so Hermes cannot tell "
                           "whether this write needs approval. Nothing was saved.", success=False)
     decision = wa.evaluate_gate(wa.MEMORY, inline_summary=summary, inline_detail=detail)

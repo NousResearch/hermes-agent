@@ -271,7 +271,9 @@ def test_an_interrupted_discovery_leaves_no_interrupt_on_its_thread_ident(monkey
     def discovery_ends_first(active, *args, **kwargs):
         if active:
             release.set()
-            thread.join(0.5)
+            if not mcp_startup._mcp_discovery_lock.locked():  # held, the discovery cannot leave its slot
+                thread.join(10)
+                assert not thread.is_alive()
         set_interrupt(active, *args, **kwargs)
 
     if ends == "as the interrupt lands":

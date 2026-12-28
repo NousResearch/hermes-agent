@@ -214,8 +214,52 @@ describe('intentScript', () => {
 
     const reply = (data: unknown, source: unknown = parent) => listeners.message?.forEach(fn => fn({ data, source }))
 
-    return { posted, reply, send: win.hermes!.send, win }
+    const click = (prompt: string) =>
+      listeners.click?.forEach(fn => fn({ target: { closest: () => ({ getAttribute: () => prompt }) } }))
+
+    return { click, posted, reply, send: win.hermes!.send, win }
   }
+
+  // A declarative button has no script to read a `throttled` ack, so answering
+  // two questions within a second used to lose the second one without a trace.
+  it('delivers every button answered within the throttle window, a double-click once', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const { click, posted, reply } = mountFrame()
+      const delivered: string[] = []
+      let acceptedAt = 0
+      let seen = 0
+
+      // The renderer's real gate answers each posted intent.
+      const answer = async () => {
+        while (seen < posted.length) {
+          const decision = evaluateIntent(posted[seen++], 'tok', Date.now(), acceptedAt)!
+
+          if (decision.kind === 'accept') {
+            acceptedAt = Date.now()
+            delivered.push(decision.prompt)
+          }
+
+          reply(intentAckMessage('tok', decision.id!, decision.kind === 'accept' ? { ok: true } : decision.ack))
+          await vi.advanceTimersByTimeAsync(0)
+        }
+      }
+
+      for (const prompt of ['sign: move it', 'sign: move it', 'email: send it', 'gate: keep it shut']) {
+        click(prompt)
+        await answer()
+        await vi.advanceTimersByTimeAsync(150)
+      }
+
+      await vi.advanceTimersByTimeAsync(INTENT_THROTTLE_MS)
+      await answer()
+
+      expect(delivered).toEqual(['sign: move it', 'email: send it\ngate: keep it shut'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('posts the full prompt, never a truncated one', () => {
     const { posted, send } = mountFrame()

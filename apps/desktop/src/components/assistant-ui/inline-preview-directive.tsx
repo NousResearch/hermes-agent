@@ -108,7 +108,10 @@ export type IntentAck = { ok: true } | { error: IntentError; maxLength?: number;
  *  ack back, so `send()` returns a Promise of an `IntentAck` — a widget can
  *  show "saved" only when it was. Also wires `data-hermes-send` so
  *  declarative HTML works with zero script:
- *  `<button data-hermes-send="get-price eth">ETH</button>`. */
+ *  `<button data-hermes-send="get-price eth">ETH</button>`. Such a button has
+ *  no script to read the ack, so its clicks wait out the throttle here: a
+ *  reader answering several questions in a row loses none, and the answers
+ *  that waited go as one message. A double-click still counts once. */
 export function intentScript(token: string): string {
   return (
     '<script>(function(){var t=' +
@@ -131,9 +134,20 @@ export function intentScript(token: string): string {
     'window.hermes={send:send,maxLength:' +
     String(MAX_INTENT_LENGTH) +
     '};' +
+    'var q=[],busy=false,last="",lastAt=0;' +
+    'function pump(){if(busy||!q.length)return;' +
+    'var p=q[0],k=1;while(k<q.length&&p.length+1+q[k].length<=' +
+    String(MAX_INTENT_LENGTH) +
+    ')p+="\\n"+q[k++];' +
+    'busy=true;send(p).then(function(a){' +
+    'if(a.error==="throttled"){setTimeout(function(){busy=false;pump()},a.retryAfterMs);return}' +
+    'q.splice(0,k);busy=false;pump()})}' +
     'addEventListener("click",function(e){var el=e.target&&e.target.closest?' +
-    'e.target.closest("[data-hermes-send]"):null;' +
-    'if(el)send(el.getAttribute("data-hermes-send")||"")},true)})()</script>'
+    'e.target.closest("[data-hermes-send]"):null;if(!el)return;' +
+    'var p=(el.getAttribute("data-hermes-send")||"").trim(),now=Date.now();' +
+    'if(!p||(p===last&&now-lastAt<' +
+    String(INTENT_THROTTLE_MS) +
+    '))return;last=p;lastAt=now;q.push(p);pump()},true)})()</script>'
   )
 }
 

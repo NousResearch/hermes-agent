@@ -13,10 +13,12 @@ import * as profile from '@/store/profile'
 import { $selectedStoredSessionId, $sessions } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
+import { $workspaceAgents, publishWorkspaceAgent } from '@/store/workspace-agent'
 import { stubMenuDomApis } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { SimplifiedNewSession } from '../chat/sidebar/simplified-new-session'
+import { $routeOverlayOpen } from '../routes'
 import { SettingsPageSearchResults } from '../settings/settings-page-search'
 
 const LOCAL = { connectionId: 'local', profile: 'default' }
@@ -57,6 +59,8 @@ afterEach(() => {
   vi.restoreAllMocks()
   noteActiveTreeGroup(null)
   $layoutTree.set(null)
+  $workspaceAgents.set({})
+  $routeOverlayOpen.set(false)
   $selectedStoredSessionId.set(null)
   $sessions.set([])
   $fleetRoster.set(null)
@@ -83,14 +87,20 @@ function ask() {
   return $hermesQuestions.get().at(-1)?.owner
 }
 
-it('goes to this device from a group chat opened after a remote chat', () => {
-  $selectedStoredSessionId.set('remote-chat')
+it.each([
+  { chat: 'remote-chat', host: LOCAL },
+  { chat: 'scout-chat', host: REMOTE }
+])('goes to the machine of the group chat in front, where New chat goes, not to $chat', ({ chat, host }) => {
+  $selectedStoredSessionId.set(chat)
+  publishWorkspaceAgent(GROUP_PANE, host)
   const main = { ...group(['workspace', GROUP_PANE]), active: GROUP_PANE }
   $layoutTree.set(split('row', [group(['sessions']), main]))
   act(() => noteActiveTreeGroup(main.id))
   show('/')
+  expect(ask()).toEqual(host)
 
-  expect(ask()).toEqual(LOCAL)
+  act(() => void requestSimplifiedNewSession())
+  expect(profile.newSessionInAgent).toHaveBeenCalledExactlyOnceWith(host)
 })
 
 it.each([
@@ -116,6 +126,8 @@ it('goes where New chat goes from Settings', () => {
 
 it('goes where New chat goes from Settings opened over a group chat', () => {
   $selectedStoredSessionId.set('remote-chat')
+  publishWorkspaceAgent(GROUP_PANE, LOCAL)
+  $routeOverlayOpen.set(true)
   const main = { ...group(['workspace', GROUP_PANE]), active: GROUP_PANE }
   $layoutTree.set(split('row', [group(['sessions']), main]))
   act(() => noteActiveTreeGroup(main.id))

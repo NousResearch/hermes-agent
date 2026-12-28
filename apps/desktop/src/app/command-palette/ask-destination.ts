@@ -9,10 +9,10 @@ import type { AskOwner } from '@/store/ask-hermes'
 import { $hasMultipleConnections } from '@/store/connections'
 import { $focusedAgentOwner } from '@/store/focused-agent'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
-import { $pluginWorkspaceInFront } from '@/store/session-focus'
 import { $newSessionAgent, type NewSessionAgent } from '@/store/simplified-new-session'
 
 import { agentMachine } from '../agent-settings/landing'
+import { $frontWorkspaceAgent } from '../chat/sidebar/simplified-new-session-model'
 import { agentKey, agentRowKey, type SimplifiedAgent, useSimplifiedAgents } from '../chat/sidebar/use-simplified-agents'
 import { useRouteOverlayActive } from '../hooks/use-route-overlay-active'
 import { $workspaceIsPage, SETTINGS_ROUTE } from '../routes'
@@ -45,8 +45,7 @@ export interface AskDestination {
 
 /**
  * Who a question asked now goes to: the agent whose chat or page is on screen, else the agent New chat
- * starts from this screen. A group chat has no agent of its own, and New chat still follows the chat viewed
- * before it, which can be on another machine: there it is this device's active agent.
+ * starts from this screen. In front of a group chat both use the agent that chat names for its machine.
  */
 export function useAskDestination(): AskDestination {
   const { agents, owner: windowConnection } = useSimplifiedAgents(NO_SESSIONS)
@@ -54,7 +53,7 @@ export function useAskDestination(): AskDestination {
   const chatOwner = useStore($focusedAgentOwner)
   const newChatAgent = useStore($newSessionAgent)
   const severalMachines = useStore($hasMultipleConnections)
-  const inGroup = useStore($pluginWorkspaceInFront)
+  const workspaceAgent = useStore($frontWorkspaceAgent)
   const workspacePage = useStore($workspaceIsPage)
   const { pathname, search } = useLocation()
   const onPage = useRouteOverlayActive() || workspacePage
@@ -71,21 +70,16 @@ export function useAskDestination(): AskDestination {
     )
   }
 
-  const activeLocal = () => {
-    const local = agents.filter(isLocal)
-    const active = agentKey({ connectionId: windowConnection, profile: activeProfile })
-
-    return (
-      local.find(agent => agentKey(agent) === active) ?? local.find(agent => agent.profile === 'default') ?? local[0]
-    )
-  }
-
   const params = new URLSearchParams(pathname === SETTINGS_ROUTE ? search : '')
   const pageProfile = params.get('agentProfile')
 
   const agent =
     (pageProfile && listed(agents, { connectionId: params.get('connection') || windowConnection, profile: pageProfile })) ||
-    (inGroup && !onPage ? activeLocal() : !onPage && chatOwner && listed(agents, chatOwner)) || newChatAgent || plain()
+    // New chat puts this first too. The published route is the target; the roster only names it.
+    (workspaceAgent && { ...listed(agents, workspaceAgent), ...workspaceAgent }) ||
+    (!onPage && chatOwner && listed(agents, chatOwner)) ||
+    newChatAgent ||
+    plain()
 
   const { connectionId, profile, targetProfile } = agent
 

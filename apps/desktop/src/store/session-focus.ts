@@ -99,14 +99,6 @@ export const $frontContentPane = computed(
   }
 )
 
-/** A group chat, or another plugin's workspace, is the content in front. `$focusedStoredSessionId`
- *  still names the chat viewed before it. */
-export const $pluginWorkspaceInFront = computed([$lastApprovalContentPane, $layoutTree], (last, tree) => {
-  const front = tree && last && findGroupOfPane(tree, last) ? last : tree && findGroupOfPane(tree, 'workspace')?.active
-
-  return isApprovalContentPane(front ?? undefined) && !isChatPane(front ?? undefined)
-})
-
 export const $focusedTreePaneId = computed(
   [$activeTreeGroup, $layoutTree, $workspaceMode, $lastContentPane],
   (groupId, tree, workspaceMode, lastContentPane) => {

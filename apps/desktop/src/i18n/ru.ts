@@ -1262,6 +1262,7 @@ export const ruOverrides = {
       updateAllConfirmDesc:
         'Hermes обновится и перезапустится на каждом из них. Текущие ходы остановятся, пока он не вернётся.',
       updateSkippedCloud: 'Управляется Hermes Cloud',
+      updateSkippedRunningWork: 'Пока не обновлено: здесь ещё выполняется работа',
       updateSkippedTargetChanged: 'Не обновлено: подключение теперь указывает на другой адрес, а не на подтверждённый',
       updateUpToDate: 'Актуально',
       updateAvailableShort: 'Доступно обновление',
@@ -1514,6 +1515,7 @@ export const ruOverrides = {
     model: ruModelSettings,
     providers: {
       connectAccount: 'Подключить аккаунт',
+      signInCheckFailed: 'Не удалось проверить этот вход',
       haveApiKey: 'Ввести API-ключ вместо этого?',
       intro:
         'Войдите по подписке — копировать API-ключ не нужно. Hermes проведёт вход в браузере прямо здесь, в приложении.',
@@ -2026,7 +2028,7 @@ export const ruOverrides = {
     sectionEntries: {
       sessions: { title: 'Панель сеансов', detail: 'Поиск, закрепление и управление сеансами' },
       system: { title: 'Системная панель', detail: 'Статус шлюза, журналы и диагностика' },
-      usage: { title: 'Панель использования', detail: 'Токены, стоимость и активность навыков' }
+      usage: { title: 'Панель использования', detail: 'Токены и активность навыков' }
     },
     providerNavigate: 'Перейти',
     providerSessions: 'Сеансы',
@@ -2062,8 +2064,6 @@ export const ruOverrides = {
     statSessions: 'Сеансы',
     statApiCalls: 'Вызовы API',
     statTokens: 'Токены вход/выход',
-    statCost: 'Оценка стоимости',
-    actualCost: cost => `фактически ${cost}`,
     loadingUsage: 'Загрузка использования...',
     noUsage: period => `Нет использования за последние ${period} ${RU_NOUN(period, 'день', 'дня', 'дней')}.`,
     retry: 'Повторить',
@@ -2803,7 +2803,6 @@ export const ruOverrides = {
       updated: 'Обновление',
       created: 'Создано',
       tokens: 'Токены',
-      cost: 'Стоимость',
       manual: 'Вручную',
       preview: 'Превью',
       pr: 'PR',
@@ -2963,6 +2962,7 @@ export const ruOverrides = {
     switchProfileFailed: profile => `Не удалось переключиться на ${profile}`,
     willSendTo: profile => `Будет отправлено в ${profile}`,
     placeholderStarting: 'Запуск Hermes...',
+    placeholderPreparingPlugins: 'Подготовка плагинов после обновления (минуты)…',
     placeholderReconnecting: 'Переподключение к Hermes…',
     placeholderFollowUp: 'Отправить продолжение',
     useSuggestion: 'Использовать подсказку',
@@ -3384,7 +3384,12 @@ export const ruOverrides = {
       revertAll: 'Отменить всё',
       revertConfirm:
         'Сбросить изменения в этом файле и вернуть его в закоммиченное состояние? Это действие необратимо.',
+      revertFolderConfirm: 'Вся эта папка новая. Удалить её со всем содержимым? Это действие необратимо.',
       revertAllConfirm: 'Сбросить все изменения и вернуть файлы в закоммиченное состояние? Это действие необратимо.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `Будет сброшено изменений: ${count}${newFolders > 0 ? `, в том числе новых папок со всем содержимым: ${newFolders}` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `Показано изменений: ${shown} из ${total}. Общие действия и коммит затрагивают и непоказанные изменения.`,
       staged: 'В индексе',
       noChanges: 'Изменений нет',
       notRepo: 'Не git-репозиторий',
@@ -4104,6 +4109,11 @@ export const ruOverrides = {
   },
   assistant: {
     thread: {
+      errorProviderMissing: {
+        title: 'ИИ-провайдер ещё не подключён',
+        body: 'Подключите его и отправьте сообщение ещё раз.',
+        action: 'Подключить провайдера'
+      },
       errorSwitchToModel: (model: string, note?: string) =>
         note ? `Переключиться на ${model} (${note})` : `Переключиться на ${model}`,
       errorSwitchModelFailed: 'Не удалось переключить модель',
@@ -4133,7 +4143,6 @@ export const ruOverrides = {
       loadingResponse: 'Hermes загружает ответ',
       waitingForModel: model => `Ожидание ${model}`,
       waitingForResponse: 'Ожидание ответа',
-      waitingFirstToken: model => `Ожидание ${model} · первый токен`,
       waitingSlowModel: model => `Ожидание ${model} · дольше обычного`,
       waitingSlowResponse: 'Дольше обычного',
       stillThinking: 'Всё ещё думает',
@@ -4320,7 +4329,8 @@ export const ruOverrides = {
         ran: 'Выполнено',
         running: 'Выполняется',
         ranCode: 'Код выполнен',
-        runningCode: 'Скриптинг'
+        runningCode: 'Скриптинг',
+        blocked: 'Заблокировано'
       },
       prefixes: {
         browser: 'Браузер',

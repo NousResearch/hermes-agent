@@ -118,6 +118,18 @@ def sealed_service_launcher(repo_root: Path) -> Path | None:
     return launcher if launcher is not None and launcher.is_file() else None
 
 
+def service_tool_stores(repo_root: Path, home: Path) -> tuple[Path, ...]:
+    """The PM stores a service definition for *home* takes its tools from, in lookup order.
+
+    A macOS bundle ships its tools inside the app. *home*'s own store may still hold the records of
+    a git install the app replaced, which no app update rewrites, so the app's store comes first.
+    """
+    own = Path(home) / "tools"
+    if sealed_service_launcher(repo_root) is None:
+        return (own,)
+    return (store_root(repo_root, honor_runtime_override=False), own)
+
+
 def publishes_service_launcher(repo_root: Path) -> bool:
     """Whether service definitions run a store launcher this install must publish first."""
     return (sealed_service_launcher(repo_root) is None

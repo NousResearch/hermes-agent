@@ -234,6 +234,26 @@ def test_independent_stores_at_the_same_path_own_distinct_remote_serves(tmp_path
     assert facade.ownership_id(root, "box") == first
 
 
+@pytest.mark.parametrize("answer,noted", [("HERMES_ABSENT", True), ("HERMES_PRESENT", None), ("garbled", None)])
+def test_a_dial_that_finds_no_launcher_notes_only_a_machine_without_hermes(tmp_path, monkeypatch, answer, noted):
+    from hermes_cli.machine_notes import with_notes
+
+    row = {"id": "hass", "kind": "ssh", "label": "hass", "host": "hass.lan", "user": "me", "agentExec": True}
+
+    def no_launcher(*_a, **_kw):
+        raise SshReachError("hermes-not-found", "Hermes is not installed on the remote")
+
+    monkeypatch.setattr(facade, "connect", no_launcher)
+    monkeypatch.setattr(facade, "resolve_ssh_binary", lambda **_kw: "/usr/bin/ssh")
+    monkeypatch.setattr(SshConnection, "open", lambda self: None)
+    monkeypatch.setattr(SshConnection, "close", lambda self: None)
+    monkeypatch.setattr(SshConnection, "exec", lambda self, *_a, **_kw: f"motd\n{answer}\n")
+
+    with pytest.raises(SshReachError):
+        facade._bootstrap(row, tmp_path, None)
+    assert with_notes([row], tmp_path)[0].get("agentToolsOnly") is noted
+
+
 def test_unknown_connection_has_no_status_and_nothing_to_disconnect():
     assert facade.tunnel_status("never-opened") is None
     assert facade.disconnect("never-opened") is False

@@ -4,7 +4,8 @@ Main's HermesCLI read its status bar (context, ``◷`` latency, ``t/s``, the spi
 ``/usage`` and the exit summary straight off the in-process agent's ``session_*`` counters,
 ``context_compressor`` and ``get_rate_limit_state()``. On the session authority the agent lives in
 the gateway, so the same numbers are projected here: published as ``session.usage`` after every API
-call and at turn end of a local-viewer turn, and returned by the ``session.stats`` verb.
+call and at turn end of every turn a session owns (a messaging chat open in Desktop has viewers
+too), and returned by the ``session.stats`` verb.
 """
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ def _context(agent, compressor) -> dict:
     if compressor is None:
         return {"last_prompt_tokens": 0, "context_tokens": 0, "context_length": None,
                 "config_context_length": None, "context_source": None, "compression_count": 0}
-    from agent.compaction.context_breakdown import context_display_source, display_prompt_tokens
+    from agent.compaction.ui.display import context_display_source, display_prompt_tokens
     last = display_prompt_tokens(compressor)
     tokens = last
     with contextlib.suppress(Exception):
@@ -258,7 +259,7 @@ def tui_usage(stats: dict) -> dict:
              "calls": stats.get("api_calls") or 0}
     used, maximum = stats.get("last_prompt_tokens") or 0, stats.get("context_length") or 0
     if used and maximum:
-        # ``agent/compaction/context_breakdown.py::context_usage_fields``: current occupancy, clamped.
+        # ``agent/compaction/ui/display.py::context_usage_fields``: current occupancy, clamped.
         used = min(used, maximum)
         source = stats.get("context_source") or "provider_usage"
         usage.update(context_used=used, context_max=maximum,
@@ -310,6 +311,15 @@ def usage_frame(stats: dict) -> dict:
     return {"usage": tui_usage(stats), **stats}
 
 
+def _live_stats(owner, agent) -> dict:
+    """``usage_stats`` with the session's own compaction count: a messaging turn's agent is never seeded
+    with it (``seed_compression_count``), and its frames must agree with the snapshot a viewer opened on."""
+    stats = usage_stats(agent)
+    if owner is not None:
+        stats["compression_count"] = carried_compression_count(owner[0].sessions.get(owner[1]), agent)
+    return stats
+
+
 def publish_usage(turn, agent, *, record: bool = False) -> None:
     """One ``session.usage`` frame on the viewer's stream; never breaks the turn. At turn end
     (``record``) the same dict rides the captured execution result, so the turn's
@@ -317,7 +327,7 @@ def publish_usage(turn, agent, *, record: bool = False) -> None:
     if agent is None:
         return
     with contextlib.suppress(Exception):
-        stats = usage_stats(agent)
+        stats = _live_stats(turn._approval_owner, agent)
         turn._publish_execution("session.usage", usage_frame(stats))
         if record:
             from gateway.session_results import execution_result
@@ -327,7 +337,7 @@ def publish_usage(turn, agent, *, record: bool = False) -> None:
 
 
 def idle_usage_publisher(owner, agent):
-    """The agent's ``prompt_cache_callback`` for a local viewer's session: one ``session.usage`` frame on the
+    """The agent's ``prompt_cache_callback`` for a session's viewers: one ``session.usage`` frame on the
     session's own stream, which outlives the turn's execution, so a keep-alive between turns moves every
     viewer's live/cold indicator (and the totals it billed) instead of leaving it to go cold at the old end.
     An agent the session no longer runs (``/model``, ``/new`` evicted it mid-refresh) publishes nothing."""
@@ -339,7 +349,7 @@ def idle_usage_publisher(owner, agent):
         from gateway.session_contract import SessionRef
         live = authority.sessions.get(session_id)
         if live is not None and authority.agent(SessionRef(authority.profile_id, session_id)) is agent:
-            live.event_stream.publish(session_id, usage_frame(usage_stats(agent)), event_type="session.usage")
+            live.event_stream.publish(session_id, usage_frame(_live_stats(owner, agent)), event_type="session.usage")
     return publish
 
 
@@ -359,7 +369,7 @@ def publish_compacted_context(runner, session_key, compacted_id, compacting_agen
     evicted, so a snapshot read when the frame lands agrees with it. None without a live session (a
     messaging-only chat); never raises into the compaction."""
     with contextlib.suppress(Exception):
-        from agent.compaction.conversation_compression_manual import estimate_request_tokens
+        from agent.compaction.modes.manual import estimate_request_tokens
         from gateway.session_contract import SessionRef
         from gateway.session_detached import _route_authority
         # The conversation that compacted (its id from before the commit), never the key's current

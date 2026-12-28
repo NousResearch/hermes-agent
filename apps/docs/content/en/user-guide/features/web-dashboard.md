@@ -346,12 +346,12 @@ View agent, gateway, and error log files with filtering and live tailing.
 
 ### Analytics
 
-Usage and cost analytics computed from session history. Select a time period (7, 30, or 90 days) to see:
+Usage analytics computed from session history. Select a time period (7, 30, or 90 days) to see:
 
-- **Summary cards** — total tokens (input/output), cache hit percentage, total estimated or actual cost, and total session count with daily average
-- **Daily token chart** — stacked bar chart showing input and output token usage per day, with hover tooltips showing breakdowns and cost
-- **Daily breakdown table** — date, session count, input tokens, output tokens, cache hit rate, and cost for each day
-- **Per-model breakdown** — table showing each model used, its session count, token usage, and estimated cost
+- **Summary cards** — total tokens (input/output), cache hit percentage, and total session count with daily average
+- **Daily token chart** — stacked bar chart showing input and output token usage per day, with hover tooltips showing breakdowns
+- **Daily breakdown table** — date, session count, input tokens, output tokens, and cache hit rate for each day
+- **Per-model breakdown** — table showing each model used, its session count, and token usage
 
 ### Cron
 

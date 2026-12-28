@@ -10,21 +10,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 // the HugeTextFallback raw-Markdown panel. The block-local ShikiChunkBoundary
 // now degrades just the fence to plain unhighlighted code.
 //
-// The mock resolves to a component that throws the fetch error during render —
+// The mock resolves to a component that throws the load error during render —
 // the same way React surfaces a rejected lazy payload (a rejected import
 // re-throws at render time). Do NOT throw inside the factory itself: a
 // throwing factory leaves rejected promises in the vitest mocker registry,
 // and under CI load one escapes as an "unhandled error during the test run"
 // attributed to whichever sibling test file the worker is running (#94415).
-const { chunkError } = vi.hoisted(() => ({
-  chunkError: new Error(
-    'Failed to fetch dynamically imported module: file:///Applications/Hermes.app/Contents/Resources/app.asar.unpacked/dist/assets/shiki-block-Dcm1B2nM.js'
-  )
-}))
+const failure = vi.hoisted(() => ({ error: new Error() }))
 
 vi.mock('./shiki-block', () => ({
   default: () => {
-    throw chunkError
+    throw failure.error
   }
 }))
 
@@ -57,7 +53,11 @@ const MESSAGE = [
 // boundary), the way the packaged app hit it: prose renders rich, and only the
 // code block degrades to plain text — no HugeTextFallback panel.
 describe('a reply survives a failed shiki-block chunk load (#95995)', () => {
-  it('keeps prose rendered and shows the code block as plain text', async () => {
+  it.each([
+    new TypeError('Failed to fetch dynamically imported module: file:///dist/assets/shiki-block-Dcm1B2nM.js'),
+    new WebAssembly.CompileError('WebAssembly.Module(): Compiling function #3 failed: Wasm SIMD unsupported @+1690')
+  ])('keeps prose rendered and shows the code block as plain text on %s', async error => {
+    failure.error = error
     // React 19 reports boundary-caught errors through console.error in dev —
     // silence that; what matters is what the boundary logged and rendered.
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -93,11 +93,7 @@ describe('a reply survives a failed shiki-block chunk load (#95995)', () => {
   })
 
   it('re-throws a genuine render error so markdown-render still catches it', () => {
-    // Same mock, different error: only the chunk-load failure class is ours to
-    // degrade. A real render bug must keep its trip to the message-level
-    // boundary (logged with a component stack, HugeTextFallback if it throws
-    // again), exactly as before this boundary existed.
-    chunkError.message = 'grammar tokenizer exploded'
+    failure.error = new Error('grammar tokenizer exploded')
 
     const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
 
@@ -105,8 +101,6 @@ describe('a reply survives a failed shiki-block chunk load (#95995)', () => {
       expect(() => render(<LazyShiki code="const a = 1" language="typescript" />)).toThrow('grammar tokenizer exploded')
     } finally {
       spy.mockRestore()
-      chunkError.message =
-        'Failed to fetch dynamically imported module: file:///Applications/Hermes.app/Contents/Resources/app.asar.unpacked/dist/assets/shiki-block-Dcm1B2nM.js'
     }
   })
 })

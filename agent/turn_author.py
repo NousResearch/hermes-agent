@@ -106,12 +106,3 @@ def a2a_key(author: Optional[dict[str, Any]]) -> Optional[str]:
     if not isinstance(author, dict) or not author.get("is_bot") or not author.get("id"):
         return None
     return f"a2a:{author['id']}"
-
-
-def hook_sender_id(agent: Any) -> str:
-    """The messaging user hooks report for ``agent``'s turn, ``""`` for nobody. A delegated child has no gateway
-    identity of its own: it reports the sender it inherited at spawn. ``_sender_unknown``: a gateway wake in a
-    shared chat runs as its last speaker, who did not ask for it."""
-    if getattr(agent, "_sender_unknown", False) is True:
-        return ""
-    return getattr(agent, "_user_id", "") or getattr(agent, "_inherited_sender_id", "") or ""

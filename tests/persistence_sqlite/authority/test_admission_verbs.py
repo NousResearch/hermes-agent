@@ -10,6 +10,7 @@ import json
 
 import pytest
 
+from persistence.core.errors import AuthorityRefusal
 from tests.persistence_sqlite.authority._support import counted_transactions, dump
 from tests.persistence_sqlite.authority._admission_support import (
     EPOCH, admit, assert_rolls_back, begin_epoch, claim, register, settle, steer,
@@ -248,3 +249,23 @@ def test_every_read_is_one_read_context(seeded, verb):
         _READS[verb](store.admissions, v)
     assert counts == {"write": 0, "read": 1}
     assert dump(path) == before
+
+
+# ── unreadable rows ────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("column", ["payload_json", "lineage_json"])
+def test_an_unreadable_admission_row_is_refused(seeded, column):
+    """A corrupt column is the store's refusal for every verb that decodes it, never a JSON error (#177888)."""
+    _path, store, v = seeded(_running)
+    row = v["claimed"]
+    store.holder()._execute_write(lambda conn: conn.execute(
+        f"UPDATE session_admissions SET {column}='{{bad' WHERE admission_id=?", (row["admission_id"],)))
+    verbs = [lambda: store.admissions.settle(epoch=EPOCH, admission_id=row["admission_id"], result=_RESULT,
+                                             generation=row["generation"], outcome="completed")]
+    if column == "payload_json":
+        verbs += [lambda: store.admissions.get(admission_id=row["admission_id"]),
+                  lambda: store.admissions.list(session_id="s1")]
+    for verb in verbs:
+        with pytest.raises(AuthorityRefusal, match="storage_unavailable"):
+            verb()

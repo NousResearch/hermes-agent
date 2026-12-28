@@ -435,29 +435,12 @@ def _changed_rows(messages: list[dict[str, Any]], pruned: list[dict[str, Any]]) 
 
 
 def tool_calls_by_result_index(messages: list[dict[str, Any]]) -> dict[int, tuple[str, str]]:
-    """``result index -> (tool_name, raw_arguments)`` for every ``tool`` row, paired with the NEAREST preceding
-    assistant call carrying its id. ``tool_call_id`` is not unique (llama.cpp reuses one constant id, other
-    providers restart ``call_0`` each turn), so an id-keyed map labels an old result with whichever call
-    reused the id last. A result with no preceding matching call is absent."""
-    from session_rules.turns import tool_call_id_variants, tool_result_id_variants
+    """``result index -> (tool_name, raw_arguments)`` for every paired ``tool`` row, by the one pairing rule
+    (``session_rules.tool_result_pairing.calls_for_rows``: nearest preceding call carrying the id). A result
+    with no preceding matching call is absent."""
+    from session_rules.tool_result_pairing import UNPAIRED, calls_for_rows
 
-    latest: dict[str, tuple[str, str]] = {}
-    out: dict[int, tuple[str, str]] = {}
-    for idx, msg in enumerate(messages):
-        if not isinstance(msg, dict):
-            continue
-        if msg.get("role") == "assistant":
-            for tc in msg.get("tool_calls") or ():
-                fn = tc.get("function") if isinstance(tc, dict) else getattr(tc, "function", None)
-                name = (fn.get("name") if isinstance(fn, dict) else getattr(fn, "name", None)) or "unknown"
-                args = (fn.get("arguments") if isinstance(fn, dict) else getattr(fn, "arguments", None)) or ""
-                for variant in tool_call_id_variants(tc):
-                    latest[variant] = (str(name), args if isinstance(args, str) else json.dumps(args, default=str))
-        elif msg.get("role") == "tool":
-            match = next((latest[v] for v in tool_result_id_variants(msg.get("tool_call_id")) if v in latest), None)
-            if match is not None:
-                out[idx] = match
-    return out
+    return {idx: call for idx, call in enumerate(calls_for_rows(messages)) if call is not UNPAIRED}
 
 
 def carries_signed_reasoning(message: Any) -> bool:

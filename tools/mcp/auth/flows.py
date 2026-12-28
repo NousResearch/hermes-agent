@@ -390,9 +390,11 @@ class _OAuthCallbackHandler(BaseHTTPRequestHandler):
     result_lock: threading.Lock
 
 
-def _make_callback_handler() -> tuple[type[_OAuthCallbackHandler], dict]:
+def _make_callback_handler(expected_state: str | None = None) -> tuple[type[_OAuthCallbackHandler], dict]:
     """Fresh ``(HandlerClass, result_dict)`` per flow so concurrent flows don't stomp on each other. The
-    flow's writers share ``HandlerClass.result_lock``."""
+    flow's writers share ``HandlerClass.result_lock``. With *expected_state*, a callback carrying any
+    other state answers 400 and leaves the one-shot result unclaimed, so a stray or forged redirect
+    cannot end the login before the real one arrives."""
     result: dict[str, Any] = {"auth_code": None, "state": None, "error": None, "iss": None}
 
     class _Handler(_OAuthCallbackHandler):
@@ -409,6 +411,13 @@ def _make_callback_handler() -> tuple[type[_OAuthCallbackHandler], dict]:
                 body = render_oauth_callback_page(
                     heading="Not found.",
                     subtitle="Return to Hermes Agent to continue.",
+                    status="error",
+                )
+            elif _state_mismatch(expected_state, parsed["state"]):
+                status = 400
+                body = render_oauth_callback_page(
+                    heading="This sign-in link is for a different or expired login.",
+                    subtitle="Return to Hermes Agent and finish the sign-in it is waiting for.",
                     status="error",
                 )
             elif not _claim_result(result, self.result_lock, auth_code=parsed["code"], state=parsed["state"],
@@ -692,7 +701,7 @@ def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float
             "OAuth callback requires an interactive session but none is available (non-interactive/background "
             "context); skipping browser authorization without binding a callback listener.")
         flow_state = expected_state.get("expected") if expected_state else None
-        handler_cls, result = _make_callback_handler()
+        handler_cls, result = _make_callback_handler(flow_state)
         server = _start_callback_server(port, handler_cls)
         # serve_forever/shutdown, not a bare handle_request thread: a thread parked in handle_request's
         # select() keeps the listening socket alive past server_close() (the kernel holds the file for

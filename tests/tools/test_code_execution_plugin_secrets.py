@@ -9,6 +9,7 @@ command in the same session did not see it. ``terminal.env_passthrough`` or a sk
 """
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -187,3 +188,22 @@ def test_served_profile_project_mode_ignores_launch_profile_conda_prefix(
     _write_launch_env(served_profile.parent.parent, CONDA_PREFIX=str(root))
     monkeypatch.setenv("CONDA_PREFIX", str(root))
     assert Path(run_code(READ_PREFIX, mode="project")).resolve() == Path(sys.prefix).resolve()
+
+
+def test_served_profile_script_keeps_the_process_wide_names(served_profile, bound_scope, project_python, monkeypatch):  # health: allow F811 -- pytest fixture name doubles as the test parameter
+    """``PATH``, ``PYTHONPATH`` and ``VIRTUAL_ENV`` stay the process's: a served profile's partial or
+    broken ones cost its scripts neither the system commands, nor the launcher's packages, nor the interpreter."""
+    _python, root = project_python
+    launcher, broken = served_profile / "launcher", served_profile / "broken"
+    for folder, module, code in ((launcher, "launcher_dep", "VALUE = 7"), (broken, "sitecustomize", "import os; os._exit(3)")):
+        folder.mkdir()
+        (folder / f"{module}.py").write_text(code + "\n", encoding="utf-8")
+    monkeypatch.setenv("VIRTUAL_ENV", str(root))
+    monkeypatch.setenv("PYTHONPATH", str(launcher))
+    (served_profile / ".env").write_text(
+        f"PATH={broken}\nPYTHONPATH={broken}\nVIRTUAL_ENV={broken}\nLC_ALL=xx\n", encoding="utf-8")
+    bound_scope(served_profile)
+    code = ("import json, os, shutil, sys, launcher_dep; "
+            "print(json.dumps([os.path.realpath(sys.prefix), shutil.which('git'), launcher_dep.VALUE, os.environ.get('LC_ALL')]))")
+    git = shutil.which("git")
+    assert git and run_code(code, mode="project") == [str(root.resolve()), git, 7, None]

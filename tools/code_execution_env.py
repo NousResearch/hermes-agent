@@ -15,6 +15,7 @@ from typing import Dict
 from agent.runtime_cwd import process_cwd, scope_terminal_cwd
 from agent.session_client_env import tool_env, toolchain_environ
 from agent.turn_lineage import mark_turn_child_env
+from hermes_cli.profile_env import is_global_env
 from pm.user_facing import git_path_for_children
 from session_rules.local_create import is_secret_env_name
 from terminal_backends.local_env_policy import (
@@ -141,8 +142,15 @@ def _session_environ() -> dict[str, str]:
     base. The process environment is the LAUNCH profile's; for another served profile its ``.env``
     values are dropped and, under multiplex, that profile's own take their place, or a name the scrub
     admits by prefix (and ``CONDA_PREFIX``) would be the launch profile's. The script's and
-    the probe's scrub still filters every value."""
-    return toolchain_environ(routed_terminal_base())
+    the probe's scrub still filters every value. Process-wide names (``PATH``, ``PYTHONPATH``...) stay
+    the process's: the terminal completes a profile's partial ``PATH`` afterwards, a script does not,
+    and the launcher's ``PYTHONPATH`` carries the packages Hermes's own interpreter runs with."""
+    def process_wide(name: str) -> bool:
+        return is_global_env(name) and not name.startswith("TERMINAL_")  # those are the launch profile's settings
+
+    return toolchain_environ({name: os.environ[name] if process_wide(name) else value
+                              for name, value in routed_terminal_base().items()
+                              if name in os.environ or not process_wide(name)})
 
 
 def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,

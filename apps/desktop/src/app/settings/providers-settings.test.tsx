@@ -52,6 +52,10 @@ vi.mock('./local-models-settings', () => ({
   LocalModelsSettings: () => <div data-testid="local-models-pane" />
 }))
 
+vi.mock('./custom-endpoints-settings', () => ({
+  CustomEndpointsSettings: () => <div data-testid="endpoints-pane" />
+}))
+
 // Load once at module scope so no test's 15s budget pays the heavy transform
 // + import (the first-test timeout flake under CI load).
 const { ProvidersSettings } = await import('./providers-settings')
@@ -413,6 +417,86 @@ describe('ProvidersSettings', () => {
       expect(tabs).toEqual(['Accounts', 'API keys', 'Custom Endpoints', 'Local Models'])
       fireEvent.click(screen.getByRole('tab', { name: 'API keys' }))
       expect(onViewChange).toHaveBeenCalledWith('keys')
+    } finally {
+      $localModelsEnabled.set(false)
+    }
+  })
+
+  it.each([false, true])('opens independent panes without credential reads (Portal %s)', async redesign => {
+    $shellChoice.set(redesign)
+    $localModelsEnabled.set(true)
+    getEnvVars.mockImplementation(() => new Promise(() => {}))
+    listOAuthProviders.mockImplementation(() => new Promise(() => {}))
+    const props = { onClose: vi.fn(), onViewChange: vi.fn(), showViewSwitcher: true }
+
+    try {
+      const { rerender } = render(<ProvidersSettings {...props} view="local" />)
+
+      expect(screen.getByTestId('local-models-pane')).toBeTruthy()
+      rerender(<ProvidersSettings {...props} view="custom-endpoints" />)
+      expect(screen.getByTestId('endpoints-pane')).toBeTruthy()
+      expect(getEnvVars).not.toHaveBeenCalled()
+      expect(listOAuthProviders).not.toHaveBeenCalled()
+
+      rerender(<ProvidersSettings {...props} view="keys" />)
+      expect(getEnvVars).toHaveBeenCalledTimes(1)
+      expect(listOAuthProviders).toHaveBeenCalledTimes(1)
+      rerender(<ProvidersSettings {...props} view="local" />)
+      expect(screen.getByTestId('local-models-pane')).toBeTruthy()
+    } finally {
+      $localModelsEnabled.set(false)
+    }
+  })
+
+  it('keeps the launch gate on an independent Local Models deep link', () => {
+    $localModelsEnabled.set(false)
+    render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="local" />)
+    expect(screen.queryByTestId('local-models-pane')).toBeNull()
+    expect(getEnvVars).not.toHaveBeenCalled()
+    expect(listOAuthProviders).not.toHaveBeenCalled()
+  })
+
+  it('preserves a draft across independent panes but never carries it to another owner', async () => {
+    const key = keyVar({ provider: 'widget', provider_label: 'Widget' })
+    getEnvVars.mockResolvedValue({ WIDGET_API_KEY: key })
+    const a = { connectionId: 'local', profile: 'first' }
+    const b = { connectionId: 'other', profile: 'first' }
+    const page = (owner: typeof a, view: 'custom-endpoints' | 'keys') => (
+      <SettingsOwnerContext.Provider value={owner}>
+        <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view={view} />
+      </SettingsOwnerContext.Provider>
+    )
+    const { container, rerender } = render(page(a, 'keys'))
+    const field = () => container.querySelector<HTMLInputElement>('input[type="password"]')!
+    await screen.findByText('Widget')
+    fireEvent.focus(field())
+    fireEvent.change(field(), { target: { value: 'sample' } })
+    rerender(page(a, 'custom-endpoints'))
+    rerender(page(a, 'keys'))
+    expect(field().value).toBe('sample')
+    expect(getEnvVars).toHaveBeenCalledTimes(1)
+    rerender(page(b, 'custom-endpoints'))
+    expect(getEnvVars).toHaveBeenCalledTimes(1)
+    rerender(page(b, 'keys'))
+    await screen.findByText('Widget')
+    expect(getEnvVars).toHaveBeenLastCalledWith(b)
+    expect(listOAuthProviders).toHaveBeenLastCalledWith(b)
+    expect(field().value).not.toBe('sample')
+    expect(setEnvVar).not.toHaveBeenCalled()
+  })
+
+  it('lets the reader leave pending Accounts for an independent pane', () => {
+    $shellChoice.set(true)
+    $localModelsEnabled.set(true)
+    getEnvVars.mockImplementation(() => new Promise(() => {}))
+    listOAuthProviders.mockImplementation(() => new Promise(() => {}))
+    const onViewChange = vi.fn()
+
+    try {
+      render(<ProvidersSettings onClose={vi.fn()} onViewChange={onViewChange} showViewSwitcher view="accounts" />)
+      fireEvent.click(screen.getByRole('tab', { name: 'Local Models' }))
+      expect(onViewChange).toHaveBeenCalledWith('local')
+      expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
     } finally {
       $localModelsEnabled.set(false)
     }

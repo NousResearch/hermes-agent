@@ -50,7 +50,7 @@ export function SettingsCategoryHeading({ count, icon: Icon, title }: CategoryHe
 // primary/default backend", which is never what a settings page means.
 export function useEnvCredentials(
   requestedProfile?: string,
-  { onCredentialsChanged }: UseEnvCredentialsOptions = {}
+  { enabled = true, onCredentialsChanged }: UseEnvCredentialsOptions = {}
 ): UseEnvCredentials {
   const profile = useSettingsRequestScope(requestedProfile)
   const { t } = useI18n()
@@ -98,6 +98,10 @@ export function useEnvCredentials(
     setRevealed({})
     setDrafts(new Set())
 
+    if (!enabled) {
+      return
+    }
+
     void (async () => {
       try {
         const next = await getEnvVars(profile)
@@ -106,7 +110,9 @@ export function useEnvCredentials(
           setVars(next)
         }
       } catch (err) {
-        notifyError(err, t.settings.keys.failedLoad)
+        if (!cancelled) {
+          notifyError(err, t.settings.keys.failedLoad)
+        }
       }
     })()
 
@@ -115,7 +121,7 @@ export function useEnvCredentials(
       token.closed = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload per target profile; copy is stable
-  }, [profile])
+  }, [enabled, profile])
 
   function patchVar(key: string, patch: Partial<Pick<EnvVarInfo, 'is_set' | 'redacted_value'>>) {
     setVars(c => (c ? { ...c, [key]: { ...c[key], ...patch } } : c))
@@ -353,6 +359,8 @@ interface CategoryHeadingProps {
 }
 
 interface UseEnvCredentialsOptions {
+  /** Independent provider sub-pages can defer this request until a credential view is opened. */
+  enabled?: boolean
   /** Re-read state that derives from env credentials (provider/account cards) after a write. */
   onCredentialsChanged?: () => Promise<void> | void
 }

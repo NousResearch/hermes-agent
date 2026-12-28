@@ -3621,8 +3621,8 @@ class _StreamingCall(StreamingWaitMonitor):
             # Same error either way, and the router can't cancel this probe once its watchdog gives up.
             return False
         status = _extract_status_code(e)
-        if status is None or status < 500 or self.deltas_were_sent["yes"]:
-            return False
+        if status is None or status < 500 or status in {504, 524} or self.deltas_were_sent["yes"]:
+            return False  # a 504/524 already says the gateway timed out; a re-send only waits again
         if getattr(self.agent, "api_mode", "") not in ("", "chat_completions"):
             return False  # replay handles chat-completions shapes only
         now = time.monotonic()

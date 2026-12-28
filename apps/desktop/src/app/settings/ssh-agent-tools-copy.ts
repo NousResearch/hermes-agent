@@ -102,7 +102,7 @@ const ar: SshAgentToolsCopy = {
   toolOnlyBadge: 'أدوات الوكيل فقط'
 }
 
-const COPY: Record<BundledLocale, SshAgentToolsCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: { en: SshAgentToolsCopy } & Partial<Record<BundledLocale, SshAgentToolsCopy>> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const sshAgentToolsCopy = redesignCopy('sshAgentTools', COPY)
 

@@ -86,7 +86,7 @@ const copy = {
     copyPath: 'نسخ مسار مجلد الوكيل',
     defaultUnavailable: 'تعيين وكيل افتراضي غير متاح لهذا الجهاز في هذا التطبيق.'
   }
-} satisfies Record<BundledLocale, Record<string, string>>
+} satisfies { en: Record<string, string> } & Partial<Record<BundledLocale, Record<string, string>>>
 
 export const overviewActionsCopy = redesignCopy('overviewActions', copy)
 

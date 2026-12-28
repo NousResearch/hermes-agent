@@ -331,10 +331,10 @@ export function PortalPanelAddToolMenu({ groupId, shownPanes }: { groupId: strin
 
   return (
     <DropdownMenu>
-      <Tip label="Open in this panel" placement="toolbar">
+      <Tip label={t('openInThisPanel')} placement="toolbar">
         <DropdownMenuTrigger asChild>
           <Button
-            aria-label="Open in this panel"
+            aria-label={t('openInThisPanel')}
             className={cn('portal-panel-add-tool [-webkit-app-region:no-drag]', PANEL_TOOL_HIT_TARGET)}
             data-slot="portal-panel-add-tool"
             onPointerDown={event => event.stopPropagation()}
@@ -347,7 +347,7 @@ export function PortalPanelAddToolMenu({ groupId, shownPanes }: { groupId: strin
         </DropdownMenuTrigger>
       </Tip>
       <DropdownMenuContent align="end" className="portal-panel-add-menu" sideOffset={6}>
-        <DropdownMenuLabel className="normal-case tracking-normal">Open in this panel</DropdownMenuLabel>
+        <DropdownMenuLabel className="normal-case tracking-normal">{t('openInThisPanel')}</DropdownMenuLabel>
         {tools.map(tool => (
           <DropdownMenuItem key={tool.id} onSelect={tool.onSelect}>
             <Codicon name={tool.icon} size="0.875rem" />

@@ -16,7 +16,7 @@ export interface PortalBranchCopy {
   untitledChat: string
 }
 
-const COPY: Record<BundledLocale, PortalBranchCopy> = {
+const COPY: { en: PortalBranchCopy } & Partial<Record<BundledLocale, PortalBranchCopy>> = {
   en: {
     moreBranches: count => (count === 1 ? '1 more branch' : `${count} more branches`),
     branchOf: parentTitle => `branch of ${parentTitle}`,

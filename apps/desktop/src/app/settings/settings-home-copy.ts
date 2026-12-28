@@ -46,7 +46,7 @@ export interface SettingsHomeCopy {
   rows: Record<SettingsHomeRowId, string>
 }
 
-const COPY: Record<BundledLocale, SettingsHomeCopy> = {
+const COPY: { en: SettingsHomeCopy } & Partial<Record<BundledLocale, SettingsHomeCopy>> = {
   en: {
     description: {
       firstVisit:

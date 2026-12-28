@@ -16,7 +16,7 @@ interface AppearanceOverviewCopy {
   switchToPortal: string
 }
 
-const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
+const COPY: { en: AppearanceOverviewCopy } & Partial<Record<BundledLocale, AppearanceOverviewCopy>> = {
   en: {
     intro: 'Choose how Hermes looks. Every appearance setting is on this page.',
     reading: 'Reading & display',

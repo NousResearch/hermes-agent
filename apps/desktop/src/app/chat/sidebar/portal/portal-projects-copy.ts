@@ -41,7 +41,7 @@ export interface PortalProjectsCopy {
   importNothing: string
 }
 
-const COPY: Record<BundledLocale, PortalProjectsCopy> = {
+const COPY: { en: PortalProjectsCopy } & Partial<Record<BundledLocale, PortalProjectsCopy>> = {
   en: {
     newChat: 'New chat',
     newChatIn: project => `New chat in ${project}`,

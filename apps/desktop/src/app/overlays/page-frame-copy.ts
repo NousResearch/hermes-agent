@@ -12,7 +12,7 @@ export interface PageFrameCopy {
   webhooksTitle: string
 }
 
-const COPY: Record<BundledLocale, PageFrameCopy> = {
+const COPY: { en: PageFrameCopy } & Partial<Record<BundledLocale, PageFrameCopy>> = {
   en: {
     agentsDescription:
       'Every agent on this device and the machines you connect. Open one to see and change its settings.',
@@ -81,6 +81,14 @@ const COPY: Record<BundledLocale, PageFrameCopy> = {
     messagingDescription: 'تواصل مع وكلائك من تطبيقات الدردشة التي تستخدمها، واختر من يمكنه مراسلتهم.',
     schedulesDescription: 'مهام ينفّذها وكلاؤك وفق جدول زمني. غيّر ما تفعله المهمة من إعدادات وكيلها.',
     webhooksTitle: 'خطافات الويب'
+  },
+  tr: {
+    agentsDescription:
+      'Bu cihazdaki ve bağladığınız makinelerdeki tüm ajanlar. Ayarlarını görmek ve değiştirmek için birini açın.',
+    libraryDescription: 'Ajanlarınızın oluşturduğu veya kaydettiği resimler, dosyalar ve bağlantılar; hepsi tek yerde.',
+    messagingDescription: 'Zaten kullandığınız sohbet uygulamalarından ajanlarınıza ulaşın ve onlarla konuşabilecek olanları seçin.',
+    schedulesDescription: 'Ajanlarınızın programlı olarak çalıştırdığı görevler. Bir rutinin ne yaptığını ajan ayarlarından değiştirin.',
+    webhooksTitle: 'Webhook'
   }
 }
 

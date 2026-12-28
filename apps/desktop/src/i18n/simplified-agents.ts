@@ -323,4 +323,36 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
       other: 'سبب آخر'
     }
   }
+  tr: {
+    title: 'Yeniden tasarlanmış arayüz',
+    description:
+      'Yeni gezinmeyi, kenar çubuğunu ve sohbet düzenini kullanın. Kapatınca klasik arayüze dönülür.',
+    chats: 'Sohbetler',
+    agents: 'Ajanlar',
+    settings: 'Ajan ayarları',
+    library: 'Kitaplık',
+    hideChats: 'Sohbetleri gizle',
+    showChats: 'Sohbetleri göster',
+    hidePanel: 'Paneli gizle',
+    showPanel: 'Paneli göster',
+    noChats: 'Henüz sohbet yok',
+    chatCount: n => (n === 1 ? '1 sohbet' : `${n} sohbet`),
+    chatCountAtLeast: n => `${n}+ sohbet`,
+    showAllChats: n => `Tümünü göster (${n})`,
+    showMoreChats: 'Daha fazla göster',
+    switchBackToClassic: 'Klasik görünüme dön',
+    showFewerChats: 'Daha az göster',
+    clearSearchToCollapse: 'Sohbetleri daraltmak için aramayı temizleyin',
+    feedbackTitle: 'Neden geri döndünüz? (isteğe bağlı)',
+    feedbackPlaceholder: 'Bir sebep seçin',
+    feedbackThanks: 'Görüşleriniz için teşekkür ederiz.',
+    feedbackReasons: {
+      missing_chats: 'Sohbetlerimi bulamadım',
+      hard_to_navigate: 'Gezinmek daha zor oldu',
+      missing_features: 'İhtiyacım olan bir özellik eksikti',
+      prefer_classic: 'Klasik arayüzü tercih ediyorum',
+      performance: 'Yavaş veya hatalıydı',
+      other: 'Başka bir sebep'
+    }
+  }
 }

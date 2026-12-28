@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 
 import { requestComposerInsertAcked } from '@/app/chat/composer/focus'
 import { listTileSessionRow } from '@/app/chat/session-tile-actions'
+import { newSessionSplitTarget } from '@/app/chat/sidebar/simplified-new-session-model'
 import { type AskHermesCopy, useAskHermesCopy } from '@/app/command-palette/ask-hermes-copy'
 import { useRouteOverlayActive } from '@/app/hooks/use-route-overlay-active'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
@@ -31,7 +32,7 @@ async function run(question: HermesQuestion, open: OpenNewSessionTile, copy: Ask
   const text = asQuestion(question.text)
   setWorkspaceScope('sessions')
 
-  const chat = await open('center', { listed: false, ...(owner?.connectionId ? { profile: owner.profile, route: owner } : {}) })
+  const chat = await open('center', { listed: false, ...newSessionSplitTarget(owner) })
   const delegate = sessionTileDelegate()
 
   if (!chat || !delegate) {

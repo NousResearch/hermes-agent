@@ -26,7 +26,7 @@ import { $activeGatewayProfile, $newChatRoute, $profiles, defaultAgentDisplayNam
 import { knownSessionOwner } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
-import { claimSimplifiedNewSession } from '@/store/simplified-new-session'
+import { $newSessionAgent, claimSimplifiedNewSession } from '@/store/simplified-new-session'
 
 import { agentMachine } from '../../agent-settings/landing'
 import { type NewSessionSplitHandler, startNewSessionDrag } from '../new-session-drag'
@@ -176,6 +176,12 @@ export function SimplifiedNewSession({
         ...workspaceAgent
       }
     : (viewed ?? ranked[0])
+
+  useEffect(() => {
+    $newSessionAgent.set(selected ?? null)
+
+    return () => $newSessionAgent.set(null)
+  }, [selected])
 
   const targetLabel = selected ? qualifiedAgentLabel(selected.label, selected.gateway) : c.newSessionIn
 

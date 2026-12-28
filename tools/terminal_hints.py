@@ -266,6 +266,11 @@ _RUNNER_FAILURE = re.compile(
 )
 
 
+def runs_reader(command: str) -> bool:
+    """Whether *command* starts with a program that prints other files' text or exits 1 as an answer."""
+    return _first_token(command) in _READONLY_HEADS | {"egrep", "fgrep", "ack", "diff", "colordiff", "git", "test", "["}
+
+
 def annotate_masked_success(command: str, output: str) -> Optional[str]:
     """Warning note when an exit-0 result likely masks a failure (caller gates on exit 0)."""
     cmd = command or ""

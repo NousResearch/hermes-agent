@@ -1,6 +1,7 @@
 """Failed foreground commands can report a diagnostic lost between head and tail."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -62,6 +63,33 @@ def test_no_extra_field_for_success_visible_or_unrecognized_output(run, command)
     result = run(command)
     assert "full_output_path" in result
     assert "first_failure" not in result
+
+
+@pytest.mark.parametrize("command, shown", [
+    (r"(printf '%2500s\nbuild.c:3: error: missing header\n%2500s\n'; exit 2) | cat", True),
+    (r"(printf '%2500s\nbuild.c:3: error: an old log\n%2500s\n'; exit 0) | cat", False),
+    (r"diff <(printf '%2500s\nerror: a line of the file\n%2500s\n') /dev/null | cat", False),
+])
+def test_a_failure_in_front_of_a_pipe_that_exits_0_is_shown(run, command, shown):
+    result = run(command)
+    assert result["exit_code"] == 0 and "full_output_path" in result
+    assert (result.get("first_failure") == "build.c:3: error: missing header") is shown
+    assert ("first_failure" in result) is shown
+
+
+def test_the_shown_error_does_not_make_the_result_longer(run):
+    line = "build.c:3: error: " + "missing header " * 20
+    log = f"yes 'compiling one more file' | sed 120q; echo '{line}'; yes 'compiling one more file' | sed 120q; "
+    failed, passed = run(log + "false"), run(log + "true")
+    assert failed["first_failure"] == line.strip() and "first_failure" not in passed
+    size = {name: len(json.dumps({k: v for k, v in r.items() if k in ("output", "first_failure")}))
+            for name, r in (("failed", failed), ("passed", passed))}
+    assert size["failed"] <= size["passed"]
+    # Whole lines went, from the head only, and the notice counts them.
+    head, notice, tail = re.split(r"\n\n(\.\.\. \[OUTPUT TRUNCATED[^\n]*)\n\n", failed["output"])
+    assert set(head.split("\n")) == {"compiling one more file"} and passed["output"].endswith(tail)
+    omitted, total = (int(n.replace(",", "")) for n in re.findall(r"[\d,]+(?= chars| total)", notice))
+    assert omitted + len(head) + len(tail) in range(total - 3, total + 1)  # the result is stripped at its ends
 
 
 def test_short_plugin_replacement_does_not_restore_original_failure(run, monkeypatch):

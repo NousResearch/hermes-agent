@@ -18,7 +18,8 @@ from agent.redaction.as_read import strip_codes
 from agent.redaction.cut import SPILL_CAP_NOTICE
 from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.clean_truncation import capped_spill, truncate_middle
-from tools.terminal_hints import failure_lines
+from tools.results import truncation_notice
+from tools.terminal_hints import failure_lines, runs_reader
 from tools.user_device.routes import current_machine_shell
 from utils.text import strip_ansi
 
@@ -215,6 +216,29 @@ def _hidden_failure(redacted: str, preview: str) -> str | None:
     return excerpt if excerpt and excerpt not in preview else None
 
 
+_NOTICE = re.compile(r"\n\n\.\.\. \[OUTPUT TRUNCATED - ([\d,]+) chars omitted out of ([\d,]+) total\] \.\.\.\n\n")
+
+
+def _make_room(output: str, line: str) -> str:
+    """*output* with whole lines dropped before the cut in its middle, so that adding *line* does not make the
+    result longer."""
+    notice = _NOTICE.search(output)
+    if not notice:
+        return output
+    room = len(json.dumps({"first_failure": line}, ensure_ascii=False))
+    end = max(0, notice.start() - room)
+    line_end = output.rfind("\n", max(0, end - 500), end)
+    end = line_end if line_end >= 0 else end
+    omitted, total = (int(count.replace(",", "")) for count in notice.groups())
+    return output[:end] + truncation_notice(omitted + notice.start() - end, total) + output[notice.end():]
+
+
+def _upstream_failed(command: str, pipeline_status: list[int] | None) -> bool:
+    """Whether a command failed in front of a pipe that ended well (``make | tee log``), by the statuses the shell
+    recorded. 141 is a writer whose reader had read enough (``| head``), and a search or a diff exits 1 to answer."""
+    return any(status not in (0, 141) for status in pipeline_status or ()) and not runs_reader(command)
+
+
 def _redact_spill_file(path, total_chars, hide, after="") -> tuple[list[tuple[str, Any]], bool, str]:
     """``(result fields, whether the whole output holds no secret, the redacted text)``. The spill handle
     lets the model read the omitted middle instead of
@@ -338,13 +362,15 @@ def finalize_foreground_result(
 
     exit_note = _interpret_exit_code(command, returncode)
     first_failure = None
-    if returncode and not exit_note:
+    if (returncode or _upstream_failed(command, result.get("pipeline_status"))) and not exit_note:
         with _quiet("hidden terminal failure"):
             if spill:
                 first_failure = _hidden_failure(spill, output)
             elif len(transformed) <= 1_000_000:
                 # Bound the extra full-text redaction for unbounded plugin results.
                 first_failure = _hidden_failure(hide(strip_codes(transformed, hide)), output)
+            if first_failure:
+                output = _make_room(output, first_failure)
     failure_hint = _failure_hint(command, returncode, output, exit_note)
     # cwd echo when the command changed directory (gated on the observation
     # flag so an interrupted command can't echo another session's cwd).

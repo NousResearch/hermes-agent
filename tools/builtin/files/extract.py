@@ -19,8 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Generator, Optional
 from xml.etree import ElementTree as ET
 
-from tools.builtin.files.binary import MIDI_EXTENSIONS
-from tools.builtin.files.midi import MidiParseError, extract_midi_bytes, extract_midi_file
+from tools.builtin.files.binary import MAX_MIDI_BYTES, MIDI_EXTENSIONS
 
 __all__ = ["EXTRACTABLE_EXTENSIONS", "ExtractionError", "extract_document_bytes",
            "extract_document_text", "is_extractable_document"]
@@ -129,10 +128,7 @@ def extract_document_bytes(data: bytes, path: str) -> str:
     _check_size(len(data), MAX_DOCUMENT_BYTES)
     ext = _extension(path)
     if ext in MIDI_EXTENSIONS:
-        try:
-            return extract_midi_bytes(data)
-        except MidiParseError as exc:
-            raise ExtractionError(str(exc)) from exc
+        return _extract_midi(data)
     if ext in ANYDOC_EXTENSIONS:
         return _extract_anydoc_bytes(data, path)
     if ext not in EXTRACTABLE_EXTENSIONS:
@@ -661,10 +657,16 @@ def _sqlite_cell(value: Any) -> str:
     return text if len(text) <= _SQLITE_CELL_CHARS else text[:_SQLITE_CELL_CHARS - 1] + "…"
 
 
-def _extract_midi(path: str) -> str:
-    """Render a Standard MIDI File (.mid / .midi) as tempo/track/note Markdown via stdlib."""
+def _extract_midi(source: str | bytes) -> str:
+    """Render a local score or bytes from the active file backend."""
+    # health: allow PLC0415 -- read_file loads extract on ordinary text reads; defer the score parser until MIDI
+    from tools.builtin.files.midi import MidiParseError, format_midi_text, parse_midi_bytes
+
     try:
-        return extract_midi_file(path)
+        if isinstance(source, str):
+            with open(source, "rb") as fh:
+                source = fh.read(MAX_MIDI_BYTES + 1)
+        return format_midi_text(parse_midi_bytes(source))
     except (MidiParseError, OSError) as exc:
         raise ExtractionError(str(exc)) from exc
 

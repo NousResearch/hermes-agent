@@ -953,15 +953,3 @@ def format_midi_text(parsed: ParsedMidi) -> str:
             )
 
     return "\n".join(out)
-
-
-def extract_midi_bytes(data: bytes) -> str:
-    """Parse raw SMF bytes and return formatted Markdown (raises MidiParseError on invalid input)."""
-    return format_midi_text(parse_midi_bytes(data))
-
-
-def extract_midi_file(path: str) -> str:
-    """Read and extract a local ``.mid`` / ``.midi`` file."""
-    with open(path, "rb") as fh:
-        data = fh.read(MAX_MIDI_BYTES + 1)
-    return extract_midi_bytes(data)

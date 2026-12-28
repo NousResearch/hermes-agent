@@ -77,6 +77,7 @@ import {
   wakingDial
 } from '@/store/gateway-socket-entry'
 import { noteGatewaySocketState } from '@/store/gateway-socket-states'
+import { askSshHome, backgroundReadProfile } from '@/store/gateway-ssh-home'
 import {
   cancelTurnLeaseRelease,
   hasTurnLeaseForScope,
@@ -1057,6 +1058,19 @@ export async function requestGatewayForAgent<T>(
   }
 
   params = pinStopBeforeLookup(method, params, key, scope)
+
+  // Before the primary lookup: on an SSH machine even asking main for an agent's route attaches it.
+  const home =
+    spawnPriority === 'background' && !isOpen(g.secondaries.get(scope)?.gateway ?? null)
+      ? await askSshHome(connectionId, key, method, params, (agent, named) =>
+          requestGatewayForAgent<T>(connectionId, agent, method, named, timeoutMs, signal, { spawnPriority, onServed })
+        )
+      : null
+
+  if (home) {
+    return home.result
+  }
+
   await refreshServedAgent(connectionId, key, spawnPriority)
 
   if (await probePrimaryRider(connectionId, key, scope, spawnPriority)) {
@@ -1142,6 +1156,15 @@ function foregroundPinned(entry: Secondary): boolean {
 
 /** The bot relay holds a lease on this socket (retainGatewayForRelay); a kept route is not a lease. */
 const relayLeased = (entry: Secondary): boolean => entry.relayRetainCount > 0
+
+/** Only the relay's pin holds this never-opened entry, and its machine's default agent answers for it. */
+const relayPinOnly = (entry: Secondary): boolean =>
+  relayLeased(entry) &&
+  entry.lastOpenedAt === 0 &&
+  entry.activeRequests === 0 &&
+  g.activeKey !== entry.scope &&
+  !foregroundPinned(entry) &&
+  backgroundReadProfile(entry.connectionId, entry.profile) !== entry.profile
 
 /** Pinned open against idle dispose: a relay lease or a kept route (gateway-kept-routes). Edits use relayLeased. */
 function pinnedOpen(entry: Secondary): boolean {
@@ -1867,6 +1890,12 @@ export function reconnectSecondaryGateways({ forceOpenSockets = false }: { force
     // nudge would queue a background spawn for the slot the retirement just freed; so does a Cloud
     // machine whose dial met a real failure (stopped). The next click re-arms either.
     if (g.reauthFailures.has(entry.scope) || cloudDialFailure(entry.connectionId)) {
+      continue
+    }
+
+    // The bot relay pins every agent, but an SSH agent nobody opened is answered by its machine's
+    // default agent (gateway-ssh-home): dialing it here would attach every agent on each wake.
+    if (relayPinOnly(entry)) {
       continue
     }
 

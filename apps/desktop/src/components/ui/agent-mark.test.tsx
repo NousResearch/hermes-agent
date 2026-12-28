@@ -30,7 +30,9 @@ it('draws a bot as the redesign’s circular artwork orb with its mask, index, i
   $profileColors.set({ research: '#00f279' })
   render(badge())
 
-  const orb = screen.getByTestId('badge').querySelector('[data-bot-face="research"] > [data-slot="agent-orb"]') as HTMLElement
+  const orb = screen
+    .getByTestId('badge')
+    .querySelector('[data-bot-face="research"] > [data-slot="agent-orb"]') as HTMLElement
 
   expect(orb).not.toBeNull()
   expect(orb.querySelector('svg[data-bot-face], svg[data-hb-math]')).toBeNull()
@@ -45,7 +47,9 @@ it('renders a custom uploaded photo cleanly inside the circular orb in redesign'
   $shellChoice.set(true)
   render(badge({ image: 'data:image/png;base64,iVBORw0KGgo=' }))
 
-  const orb = screen.getByTestId('badge').querySelector('[data-bot-face="research"] > [data-slot="agent-orb"]') as HTMLElement
+  const orb = screen
+    .getByTestId('badge')
+    .querySelector('[data-bot-face="research"] > [data-slot="agent-orb"]') as HTMLElement
   const img = orb.querySelector('img')
 
   expect(img).not.toBeNull()

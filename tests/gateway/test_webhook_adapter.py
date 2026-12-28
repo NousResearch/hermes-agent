@@ -338,29 +338,6 @@ class TestEventFilter:
     """Tests for event type filtering in _handle_webhook."""
 
     @pytest.mark.asyncio
-    async def test_event_filter_accepts_matching(self):
-        """Matching event type passes through."""
-        routes = {
-            "gh": {
-                "secret": _INSECURE_NO_AUTH,
-                "events": ["pull_request"],
-                "prompt": "PR: {action}",
-            }
-        }
-        adapter = _make_adapter(routes=routes)
-        # Stub handle_message to avoid running the agent
-        adapter.handle_message = AsyncMock()
-
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            resp = await cli.post(
-                "/webhooks/gh",
-                json={"action": "opened"},
-                headers={"X-GitHub-Event": "pull_request"},
-            )
-            assert resp.status == 202
-
-    @pytest.mark.asyncio
     async def test_github_event_header_accepts_a_non_object_body(self):
         adapter = _make_adapter(routes={"ci": {
             "secret": "secret", "signature": "github", "events": ["push"], "prompt": "Process push"}})
@@ -373,31 +350,36 @@ class TestEventFilter:
             assert resp.status == 202
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("field", ["event_type", "type"])
-    async def test_an_unsigned_event_header_does_not_replace_the_signed_event_type(self, field):
+    @pytest.mark.parametrize(("payload", "headers"), [
+        ({"event_type": "comment"}, ("X-GitHub-Event", "X-GitLab-Event")),
+        ({"type": "comment"}, ("X-GitHub-Event", "X-GitLab-Event")),
+        ({"object_kind": "note", "event_type": "comment"}, ("X-GitHub-Event",)),  # not GitLab's own header
+    ])
+    async def test_an_unsigned_event_header_does_not_replace_the_signed_event_type(self, payload, headers):
         """Generic V2 signs the timestamp and body only. A header naming another event is whatever a
         replayer of that signed request adds to it, so the body's own ``event_type`` decides."""
         adapter = _make_adapter(routes={"ci": {
             "secret": "secret", "signature": "generic", "events": ["deploy"], "prompt": "{event_type}"}})
         adapter.handle_message = AsyncMock()
-        body = json.dumps({field: "comment"}).encode()
+        body = json.dumps(payload).encode()
         timestamp = str(int(time.time()))
         signed = {"Content-Type": "application/json", "X-Webhook-Timestamp": timestamp,
                   "X-Webhook-Signature-V2": _generic_v2_signature(body, "secret", timestamp)}
 
         async with TestClient(TestServer(_create_app(adapter))) as cli:
-            for header in ("X-GitHub-Event", "X-GitLab-Event"):
+            for header in headers:
                 resp = await cli.post("/webhooks/ci", data=body, headers={**signed, header: "deploy"})
                 assert (resp.status, await resp.json()) == (200, {"status": "ignored", "event": "comment"})
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("header", "event", "payload"), [
         ("X-GitHub-Event", "push", {"action": "opened"}),
+        ("X-GitHub-Event", "issues", {"action": "typed", "type": {"id": 1, "name": "Bug"}}),
         ("X-GitLab-Event", "Merge Request Hook", {"object_kind": "merge_request", "event_type": "merge_request"}),
     ])
     async def test_a_relayed_provider_delivery_still_takes_its_event_from_the_header(self, header, event, payload):
         """A forwarder that re-signs GitHub or GitLab deliveries keeps working: GitHub's body names no
-        event, and GitLab's names it in another spelling than the header the route lists."""
+        event (an object under ``type`` is not one), and GitLab's spells it differently from the header."""
         adapter = _make_adapter(routes={"ci": {
             "secret": "secret", "signature": "generic", "events": [event], "prompt": "{event_type}"}})
         adapter.handle_message = AsyncMock()

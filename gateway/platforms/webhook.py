@@ -256,14 +256,18 @@ def _event_type(family: Optional[str], headers, payload) -> str:
     """The delivery's event name. GitHub and GitLab name it in a header (GitLab also under a Standard
     Webhooks signature), so the header comes first. Generic V2 is this adapter's own scheme and signs
     only the timestamp and body: there the body's ``event_type``/``type`` comes first, because a header
-    is what a replayer of that signed request can add to get past the route's ``events:``. A GitLab body
-    (``object_kind``) relayed under V2 keeps the header: its ``event_type`` is another spelling of the event
-    (``merge_request`` for ``Merge Request Hook``), and routes list the header's."""
-    declared = headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
-    signed = (payload.get("event_type", "") or payload.get("type", "")) if isinstance(payload, dict) else ""
-    relayed_gitlab = isinstance(payload, dict) and "object_kind" in payload
-    first, second = (signed, declared) if family == "v2" and not relayed_gitlab else (declared, signed)
-    return first or second or "unknown"
+    is what a replayer of that signed request can add to get past the route's ``events:``.
+
+    A relay may re-sign a provider's delivery with V2, and its route lists the provider's header names:
+    an object there is not an event name (``type`` in GitHub's ``issues``), and a GitLab body
+    (``object_kind``) spells its event differently (``merge_request`` for ``Merge Request Hook``)."""
+    gitlab = headers.get("X-GitLab-Event", "")
+    declared = headers.get("X-GitHub-Event", "") or gitlab
+    body = payload if isinstance(payload, dict) else {}
+    named = body.get("event_type", "") or body.get("type", "")
+    if family != "v2" or isinstance(named, (dict, list)):
+        return declared or named or "unknown"
+    return ("object_kind" in body and gitlab) or named or declared or "unknown"
 
 
 class WebhookAdapter(BasePlatformAdapter):

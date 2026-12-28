@@ -217,7 +217,9 @@ class Resolution:
     unmatched: tuple[str, ...] = ()
 
 
-def _anchors(words: set[str], services: set[Service]) -> set[str]:
+def _anchors(words: set[str], services: set[Service], entries: list[CatalogEntry]) -> set[str]:
+    """Names of the services the query names, taking those words out of ``words``. The non-Latin part of a name can be
+    an ordinary word (支付, 搜索): it names nothing when another service's tool uses it or covers the Latin words."""
     aliases: dict[tuple[str, ...], set[str]] = {}
     for service in services:
         for parts in service.aliases():
@@ -232,6 +234,13 @@ def _anchors(words: set[str], services: set[Service]) -> set[str]:
                     aliases.setdefault((first, second), set()).update(labels)
     for parts in sorted(aliases, key=lambda p: (-len(p), p)):
         if words.issuperset(parts):
+            if not "".join(parts).isascii():
+                others = [e.fields.keys() for e in entries if e.service not in aliases[parts]]
+                if any(fields >= set(map(_stem, parts)) for fields in others):
+                    continue
+                latin = {_stem(w) for w in words - _STOP if w.isascii()} - _ACTIONS.keys()
+                if latin and any(fields >= latin for fields in others):
+                    aliases[parts] = set()
             names.update(aliases[parts])
             words.difference_update(parts)
     return names
@@ -246,16 +255,17 @@ class _Term:
     known: bool
 
 
-def _terms(words: set[str], frequencies: Counter[str], size: int) -> list[_Term]:
+def _terms(words: set[str], query: str, frequencies: Counter[str], size: int) -> list[_Term]:
     terms = {}
-    # 客户订单 also yields 户订, which no tool carries: an unknown pair that joins its neighbours, one of them known,
-    # is a seam between words, not a missing word.
-    pairs = {w for w in words if len(w) == 2 and _CJK_RUN_RE.fullmatch(w)}
-    known = {w for w in pairs if frequencies[w]}
-    ends, starts, known_ends, known_starts = ({w[i] for w in group} for group in (pairs, known) for i in (-1, 0))
-    words = words - {w for w in pairs - known if w[0] in ends and w[1] in starts
-                     and (w[0] in known_ends or w[1] in known_starts)}
-    for word in sorted(words - _STOP):
+    # 客户订单 also yields 户订, which no tool carries: an unknown pair inside a run, next to a known one, is a seam
+    # between words, not a missing word (unless the query also has it by itself or at the end of a run).
+    seams, wanted = set(), set()
+    for run in _CJK_RUN_RE.findall(query):
+        pairs = [run[i:i + 2] for i in range(len(run) - 1)]
+        for i, pair in enumerate(pairs):
+            seam = 0 < i < len(pairs) - 1 and not frequencies[pair] and (frequencies[pairs[i - 1]] or frequencies[pairs[i + 1]])
+            (seams if seam else wanted).add(pair)
+    for word in sorted(words - _STOP - (seams - wanted)):
         stem = _stem(word)
         options = _ACTIONS.get(stem, frozenset({stem}))
         count = max(frequencies[t] for t in options)
@@ -299,9 +309,9 @@ def _corpus_stats(catalog: list[CatalogEntry]) -> Counter[str]:
     return Counter(t for entry in catalog for t in entry.fields)
 
 
-def _rank(pool: list[CatalogEntry], words: set[str], anchored: bool,
+def _rank(pool: list[CatalogEntry], words: set[str], query: str, anchored: bool,
           stats: Counter[str] | None = None) -> list[Match]:
-    terms = _terms(words, stats or _corpus_stats(pool), len(pool))
+    terms = _terms(words, query, stats or _corpus_stats(pool), len(pool))
     if not terms and not anchored:
         return []
     personal = "my" in words and any(t.stem in _ACTIONS["list"] for t in terms)
@@ -344,7 +354,7 @@ def resolve_search(catalog: list[CatalogEntry], query: str, limit: int, *,
     words = set(_words(query))
     mixed = any(w.isascii() for w in words) and not query.isascii()
     services = services | {Service(e.service) for e in catalog if e.service}
-    anchors = _anchors(words, services)
+    anchors = _anchors(words, services, [*catalog, *loaded])
     if mixed:  # "gmail 发邮件" against English-only tools: words no tool carries must not outvote the ones it does
         carried = stats or _corpus_stats(catalog)
         words = {w for w in words if w.isascii() or carried[_stem(w)]}
@@ -358,12 +368,12 @@ def resolve_search(catalog: list[CatalogEntry], query: str, limit: int, *,
             return Resolution("not_connected", apps=tuple(sorted(anchors)))
     vendor = [Match(e) for e in pool if e.semantic]
     local = [e for e in pool if not e.semantic]
-    ranked = _rank(local, words, bool(anchors), None if anchors else stats)
+    ranked = _rank(local, words, query, bool(anchors), None if anchors else stats)
     strong = [h for h in ranked if h.tier == "strong"]
     partial = [h for h in ranked if h.tier == "partial"][:3]
     if not (exact or strong or vendor or anchors):
         stems, query_tokens = set(map(_stem, words - _STOP)), set(_tokenize(query))
-        direct_hits = [h.entry.name for h in _rank(loaded, words, False)
+        direct_hits = [h.entry.name for h in _rank(loaded, words, query, False)
                        if (h.tier == "strong" and _states_purpose(h.entry, stems))
                        or set(_tokenize(h.entry.name)) <= query_tokens]
         if direct_hits:

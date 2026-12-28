@@ -1070,12 +1070,15 @@ class TestNonLatinRetrieval:
             _td("docker_ps", "List docker containers"),
             _td("page_images", "تحويل ملفات الـPDF إلى صور"),
             _td("train_near", "最寄り駅を検索"),
+            _td("get_message", "获取会话的消息"),
         ])
 
     @pytest.mark.parametrize("query,outcome,name,unmatched", [
         ("订单", "found", "crm_history", ()),
         ("客户订单", "found", "crm_history", ()),  # 户订 is a seam, not a word
         ("删除订单", "partial", "crm_history", ("删除",)),  # the missing intent word stays visible
+        ("获取 取消 消息", "partial", "get_message", ("取消",)),  # a word by itself is no seam, though 获取 and 消息 meet in it
+        ("取消获取消息", "partial", "get_message", ("取消",)),
         ("メッセージを投稿", "found", "chat_post", ()),
         ("회의 예약", "found", "room_book", ()),
         ("ПОГОДА прогноз", "found", "weather_week", ()),
@@ -1093,3 +1096,10 @@ class TestNonLatinRetrieval:
         for query in ("wechat send", "微信 发送", "微信"):
             result = resolve_search([], query, 5, loaded=[], services=services)
             assert (result.outcome, result.apps) == ("not_connected", ("wechat",))
+
+    @pytest.mark.parametrize("connected", [True, False])
+    @pytest.mark.parametrize("description", ["Create an invoice", "Create an invoice 创建支付账单"])
+    def test_an_ordinary_word_in_a_service_name_does_not_hide_other_tools(self, connected, description):
+        services = {Service("wechatpay", "WeChat 支付", connected=connected)}
+        result = resolve_search(build_catalog([_td("invoice_create", description)]), "invoice 支付", 5, loaded=[], services=services)
+        assert (result.outcome, [h.entry.name for h in result.hits]) == ("found", ["invoice_create"])

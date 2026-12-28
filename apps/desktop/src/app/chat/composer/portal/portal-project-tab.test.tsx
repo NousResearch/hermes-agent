@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { SessionViewProvider } from '@/app/chat/session-view'
 import { I18nProvider } from '@/i18n'
 import { resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { setInterfaceMode } from '@/store/interface-mode'
@@ -12,14 +14,24 @@ import {
   clearPendingPortalProjectNewChat,
   deletePortalProject,
   type PortalProject,
+  recordPortalBackendProjectSupport,
   releasePendingPortalProjectForFolder
 } from '@/store/portal-projects'
+import { patchLoadedSessionProjectId } from '@/store/portal-projects-sync'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $messages, setCurrentCwd, setNewChatWorkspaceTarget } from '@/store/session'
 
+import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '../scope'
+
+import { applyDraftProject } from './draft-project'
 import { PortalProjectTab } from './portal-project-tab'
 
-const gateway = vi.hoisted(() => ({ request: vi.fn(), pick: vi.fn() }))
+const gateway = vi.hoisted(() => ({ file: vi.fn(), pick: vi.fn(), request: vi.fn() }))
+
+vi.mock('@/api/sessions', async original => ({
+  ...(await original<object>()),
+  setSessionProjectMembershipRemote: gateway.file
+}))
 
 vi.mock('@/store/gateway', async original => ({
   ...(await original<object>()),
@@ -82,6 +94,7 @@ beforeEach(() => {
     )
   )
   gateway.pick.mockReset()
+  gateway.file.mockReset().mockResolvedValue({ project_id: '' })
 })
 
 afterEach(() => {
@@ -206,4 +219,38 @@ it('forgets the chosen project when it is deleted, or another project’s folder
   await pick('Docs')
   act(() => deletePortalProject(OWNER, 'p_docs'))
   expect($pendingPortalProjectForNewChat.get()).toBeNull()
+})
+
+const mountTab = (storedId: string) =>
+  render(
+    <I18nProvider configClient={null} initialLocale="en">
+      <SessionViewProvider
+        value={{ $cwd: atom('/home/me'), $messagesEmpty: atom(true), $runtimeId: atom('rt'), $storedId: atom(storedId) } as never}
+      >
+        <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, profile: 'default', target: `tile:${storedId}` }}>
+          <PortalProjectTab busy={false} disabled={false} loading={false} />
+        </ComposerScopeProvider>
+      </SessionViewProvider>
+    </I18nProvider>
+  )
+
+it('shows the project an unsent tab was created in, and No project takes it out', async () => {
+  recordPortalBackendProjectSupport(OWNER, true)
+  // The sidebar's New chat in a project: filed by its create, and in no session list until it is sent.
+  patchLoadedSessionProjectId(OWNER, 'tab-1', 'p_docs')
+  mountTab('tab-1')
+  expect(tab()!.textContent).toContain('Docs')
+
+  openMenu()
+  fireEvent.click(screen.getByText('No project'))
+  await waitFor(() => expect(gateway.file).toHaveBeenCalledWith('tab-1', { state: 'detached' }, expect.anything()))
+  await waitFor(() => expect(tab()!.textContent).not.toContain('Docs'))
+})
+
+it('leaves an unsent tab in the subfolder chosen when an older gateway files by folder', async () => {
+  recordPortalBackendProjectSupport(OWNER, false)
+  await applyDraftProject({ owner: OWNER, runtimeId: 'rt', storedId: 'tab-2' }, ROWS[0], '/work/shop/api')
+
+  const moves = gateway.request.mock.calls.filter(call => call[2] === 'session.workspace.move')
+  expect(moves.at(-1)![3]).toMatchObject({ cwd: '/work/shop/api', session_key: 'tab-2' })
 })

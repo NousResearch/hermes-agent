@@ -8,13 +8,16 @@ import hermes_yaml as yaml
 import pytest
 
 
-@pytest.mark.parametrize(("saved", "kept"), [(400, None), (250, 250), (5000, 5000)])
-def test_only_the_old_default_message_limit_is_dropped(tmp_path, saved, kept):
+@pytest.mark.parametrize(("saved", "enabled", "kept"), [
+    (400, True, None), (250, True, 250), (5000, True, 5000),
+    (400, False, 400),  # compression off: the limit is the only cap on what a turn sends
+])
+def test_only_the_old_default_message_limit_is_dropped(tmp_path, saved, enabled, kept):
     from tests.migration_helpers import run_migrations
 
     config = tmp_path / "config.yaml"
     config.write_text(yaml.safe_dump(
-        {"_config_version": 63, "compression": {"hygiene_hard_message_limit": saved, "threshold": 0.5}}), encoding="utf-8")
+        {"_config_version": 63, "compression": {"enabled": enabled, "hygiene_hard_message_limit": saved, "threshold": 0.5}}), encoding="utf-8")
     with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}, clear=False):
         run_migrations(63, {"env_added": [], "config_added": [], "warnings": []}, quiet=True)
     section = yaml.safe_load(config.read_text(encoding="utf-8"))["compression"]

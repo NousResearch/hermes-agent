@@ -1326,6 +1326,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
     # threshold. Drop only that exact value; any other limit is the user's.
     (64, _rewrite_stale_default(
         section="compression", key="hygiene_hard_message_limit", old=400, new=None,
+        # With compression off this number is the only cap on what a turn sends: keep it.
+        extra_guard=lambda raw: str(raw.get("enabled", True)).lower() in {"true", "1", "yes"},
         added="removed compression.hygiene_hard_message_limit: 400 (the old default)",
         message=(
             "  ✓ Long chats are no longer compacted at 400 messages (the old default of "

@@ -622,13 +622,21 @@ class GatewayStatusCommandsMixin:
         return await _quiet(lambda: asyncio.to_thread(_resolve))
 
     async def _handle_agents_command(self, event: MessageEvent) -> str:
-        """Handle /agents command - list active agents and running tasks."""
+        """Handle /agents [--all] - list active agents and running tasks.
+
+        Shows only the caller's own session, the same boundary as ``/resume``; ``--all`` lists every chat
+        and needs a configured admin. The gateway's async jobs record no owner, so only ``--all`` counts them.
+        """
         from gateway.run import _AGENT_PENDING_SENTINEL
         from terminal_backends.process_registry import format_uptime_short, process_registry
         now = time.time()
         current_session_key = self._session_key_for_source(event.source)
+        wants_all = "--all" in event.get_command_args().split()
+        show_all = wants_all and self._resume_caller_is_admin(event.source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         agent_rows: list[dict] = []
         for session_key, agent in (getattr(self, "_running_agents", {}) or {}).items():
+            if not show_all and session_key != current_session_key:
+                continue
             pending = agent is _AGENT_PENDING_SENTINEL
             _started_state = self._peek_session_state(session_key)
             agent_rows.append({
@@ -639,24 +647,29 @@ class GatewayStatusCommandsMixin:
                 "model": "" if pending else str(getattr(agent, "model", "") or ""),
             })
         agent_rows.sort(key=lambda row: row["elapsed"], reverse=True)
-        procs = _quiet_sync(process_registry.list_sessions, [])
+        procs = _quiet_sync(lambda: process_registry.list_sessions(
+            session_key=None if show_all else current_session_key), [])
         running_processes = [p for p in procs if p.get("status") == "running"]
         background_tasks = [task for task in (getattr(self, "_background_tasks", set()) or set())
-                            if hasattr(task, "done") and not task.done()]
+                            if hasattr(task, "done") and not task.done()] if show_all else []
 
         # Background (async) delegations — delegate_task(background=true).
         # Live per-child activity comes from the registry's progress sampler (#51690): api calls, current
         # tool, seconds since last activity.
         from agent.subagents.background import list_async_delegations
         delegations = [d for d in _quiet_sync(list_async_delegations, [])
-                       if d.get("status") in ("running", "stalling", "finalizing")]
+                       if d.get("status") in ("running", "stalling", "finalizing")
+                       and (show_all or d.get("session_key") == current_session_key)]
 
         def _agent_row(idx_row):
             idx, row = idx_row
             current = t("gateway.agents.this_chat") if row["session_key"] == current_session_key else ""
             sid = f" · `{row['session_id']}`" if row["session_id"] else ""
             model = f" · `{row['model']}`" if row["model"] else ""
-            return [f"{idx}. `{row['session_key']}` · {row['state']} · "
+            # A Matrix key names the room: fingerprinted as in /status, wherever the reply goes.
+            key = row["session_key"]
+            key = self._redact_matrix_session_key(key) if key.split(":")[2:3] == ["matrix"] else key
+            return [f"{idx}. `{key}` · {row['state']} · "
                     f"{format_uptime_short(row['elapsed'])}{sid}{model}{current}"]
 
         def _proc_row(proc):
@@ -668,12 +681,15 @@ class GatewayStatusCommandsMixin:
         lines += _capped_rows(list(enumerate(agent_rows, 1)), _agent_row)
         lines += ["", t("gateway.agents.running_processes", count=len(running_processes))]
         lines += _capped_rows(running_processes, _proc_row)
-        lines += ["", t("gateway.agents.async_jobs", count=len(background_tasks))]
+        if show_all:
+            lines += ["", t("gateway.agents.async_jobs", count=len(background_tasks))]
         if delegations:
             lines += ["", t("gateway.agents.background_delegations", count=len(delegations))]
             lines += _capped_rows(delegations, _agents_delegation_lines)
         if not (agent_rows or running_processes or background_tasks or delegations):
             lines += ["", t("gateway.agents.none")]
+        if wants_all and not show_all:
+            lines += ["", t("gateway.resume.all_requires_admin")]
         return "\n".join(lines)
 
     async def _handle_topup_command(self, event: MessageEvent) -> str:

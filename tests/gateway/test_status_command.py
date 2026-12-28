@@ -434,7 +434,8 @@ async def test_agents_command_reports_active_agents_and_processes(monkeypatch):
     runner._background_tasks = set()
 
     class _FakeRegistry:
-        def list_sessions(self):
+        def list_sessions(self, session_key=None):
+            assert session_key == build_session_key(_make_source())
             return [
                 {
                     "session_id": "proc-1",

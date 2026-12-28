@@ -93,6 +93,9 @@ _SU_VALUE_SHORT = frozenset("sgGwu")
 _SU_VALUE_LONG = frozenset({"--shell", "--group", "--supp-group", "--whitelist-environment", "--user"})
 _SU_COMMAND_LONG = frozenset({"--command", "--session-command"})
 
+# watch (procps): options that take a separate value.
+_WATCH_VALUE_OPTIONS = frozenset({"-n", "--interval", "-q", "--equexit", "-s", "--shotsdir"})
+
 _MAX_CARRIER_DEPTH = 3
 
 
@@ -270,8 +273,19 @@ def strip_wrapper_prefixes(command: str) -> str:
     return _splice(command, edits)
 
 
+def _watch_command_payload(args: list[str]) -> str | None:
+    """What ``watch`` hands to ``sh -c``: its words from the first non-option on, joined by spaces."""
+    index = 0
+    while index < len(args) and args[index].startswith("-"):
+        if args[index] == "--":
+            index += 1
+            break
+        index += 2 if args[index] in _WATCH_VALUE_OPTIONS else 1
+    return " ".join(args[index:]) or None
+
+
 def _su_command_payload(args: list[str]) -> str | None:
-    """The ``-c`` / ``--command`` string of a ``su`` / ``runuser`` argv (getopt permutes, so it may
+    """The ``-c`` / ``--command`` string of a ``su`` / ``runuser`` / ``sg`` argv (getopt permutes, so it may
     follow the user name), or None."""
     index = 0
     while index < len(args):
@@ -297,7 +311,7 @@ def _su_command_payload(args: list[str]) -> str | None:
 
 
 def _carried_payloads(command: str):
-    """Literal command strings that env -S, su -c, runuser -c or a shell -c would run."""
+    """Literal command strings that env -S, su -c, runuser -c, sg -c, watch or a shell -c would run."""
     from approval.detection.patterns import (
         _deobfuscate_shell_word_for_detection, _env_split_payload, _execution_flag_findings,
         _iter_shell_command_word_spans, _iter_top_level_shell_segments, _shell_command_segment,
@@ -310,7 +324,7 @@ def _carried_payloads(command: str):
     for segment in _iter_top_level_shell_segments(command, subst="q"):
         for start, _, word in _iter_shell_command_word_spans(segment):
             name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower()
-            if name not in ("env", "su", "runuser"):
+            if name not in ("env", "su", "runuser", "sg", "watch"):
                 continue
             # Bound the carrier at its own command's end: in `echo "$(su -c 'x')"` the `)"` closing
             # the substitution is not su's argv and would leave the tokenizer an unmatched quote.
@@ -318,7 +332,10 @@ def _carried_payloads(command: str):
             tokens = _shell_segment_tokens(_shell_command_segment(segment, start), 0, script=name != "env")
             if not tokens:
                 continue
-            payload = _env_split_payload(tokens) if name == "env" else _su_command_payload(tokens[1:])
+            if name == "env":
+                payload = _env_split_payload(tokens)
+            else:
+                payload = (_watch_command_payload if name == "watch" else _su_command_payload)(tokens[1:])
             if payload:
                 yield payload
 

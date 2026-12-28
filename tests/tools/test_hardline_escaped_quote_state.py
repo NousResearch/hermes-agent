@@ -135,6 +135,10 @@ def test_env_split_string_with_an_escaped_expansion_still_blocks():
 @pytest.mark.parametrize("command", [
     'echo "$(bash -c "reboot")"',
     r'echo "$(bash -c "echo \"a ; b\"; reboot")"',
+    r'sg dialout -c "grep -E \"a|b\" f; rm -rf --no-preserve-root /"',
+    "sg dialout -c 'reboot'",
+    r'watch "echo \"a ; b\"; reboot"',
+    "watch -n 5 reboot",
 ])
 def test_a_carried_script_is_read_to_its_own_end(command):
     assert detect_hardline_command(command)[0] is True
@@ -142,6 +146,10 @@ def test_a_carried_script_is_read_to_its_own_end(command):
 
 @pytest.mark.parametrize("command", [
     'x="$(bash -c "ls -la")"',
+    'watch -n 5 "ls /var/log | grep reboot"',
+    r'watch "journalctl | grep -E \"halt|reboot\""',
+    "watch -n reboot ls",
+    r'sg adm -c "journalctl | grep -E \"halt|reboot\""',
 ])
 def test_a_carried_harmless_script_is_not_flagged(command):
     assert detect_hardline_command(command) == (False, None)

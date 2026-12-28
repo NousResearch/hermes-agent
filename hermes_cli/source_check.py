@@ -723,6 +723,13 @@ def _load_home_dotenv(home: Path) -> None:
 
 
 def main() -> None:
+    # Desktop runs this by path when the install has no launcher, so no entry point applied
+    # hermes_bootstrap's switch: without it, Windows looks for the bare ``git`` in the checkout
+    # before PATH. Set only the switch; the bootstrap's launch work does not belong in a passive check.
+    from hermes_platform.host.facts import os_family
+
+    if os_family() == "win32":
+        os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
     import argparse
     import contextlib
     import sys

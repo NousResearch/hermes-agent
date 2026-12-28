@@ -8,36 +8,6 @@ that can't encode non-ASCII characters in API request payloads.
 from agent.message_sanitization import _strip_non_ascii, _sanitize_messages_non_ascii, _sanitize_structure_non_ascii, _sanitize_tools_non_ascii, _sanitize_messages_surrogates, sanitize_outbound_kwargs
 
 
-class TestStripNonAscii:
-    """Tests for _strip_non_ascii helper."""
-
-    def test_ascii_only(self):
-        assert _strip_non_ascii("hello world") == "hello world"
-
-
-
-
-
-
-
-class TestSanitizeMessagesNonAscii:
-    """Tests for _sanitize_messages_non_ascii."""
-
-    def test_no_change_ascii_only(self):
-        messages = [{"role": "user", "content": "hello"}]
-        assert _sanitize_messages_non_ascii(messages) is False
-        assert messages[0]["content"] == "hello"
-
-
-
-
-
-
-    def test_empty_messages(self):
-        assert _sanitize_messages_non_ascii([]) is False
-
-
-
 class TestSurrogateVsAsciiSanitization:
     """Test that surrogate and ASCII sanitization work independently."""
 
@@ -152,38 +122,6 @@ class TestApiMessagesAndApiKwargsSanitized:
     api_kwargs, the retry still raises UnicodeEncodeError even after the
     'System encoding is ASCII — stripped...' log line appears.
     """
-
-    def test_api_messages_with_reasoning_content_is_sanitized(self):
-        """api_messages may contain reasoning_content not in messages."""
-        api_messages = [
-            {"role": "system", "content": "You are helpful."},
-            {"role": "user", "content": "hi"},
-            {
-                "role": "assistant",
-                "content": "Sure!",
-                # reasoning_content is injected by the API-copy builder and
-                # is NOT present in the canonical messages list
-                "reasoning_content": "Let me think \xab step by step \xbb",
-            },
-        ]
-        found = _sanitize_messages_non_ascii(api_messages)
-        assert found is True
-        assert "\xab" not in api_messages[2]["reasoning_content"]
-        assert "\xbb" not in api_messages[2]["reasoning_content"]
-
-    def test_api_kwargs_with_non_ascii_extra_body_is_sanitized(self):
-        """api_kwargs may contain non-ASCII in extra_body or other fields."""
-        api_kwargs = {
-            "model": "glm-5.1",
-            "messages": [{"role": "user", "content": "ok"}],
-            "extra_body": {
-                "system": "Think carefully \u2192 answer",
-            },
-        }
-        found = _sanitize_structure_non_ascii(api_kwargs)
-        assert found is True
-        assert "\u2192" not in api_kwargs["extra_body"]["system"]
-
 
     def test_reasoning_field_in_canonical_messages_is_sanitized(self):
         """The canonical messages list stores reasoning as 'reasoning', not

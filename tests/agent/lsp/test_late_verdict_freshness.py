@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from agent.lsp import deferred
 from terminal_backends.local import LocalEnvironment
-from tools.file_operations import ShellFileOperations
+from tools.builtin.files.operations import ShellFileOperations
 
 
 def test_late_verdict_dropped_only_when_the_file_changed_outside_the_file_tools(tmp_path):

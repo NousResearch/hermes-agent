@@ -1,13 +1,13 @@
 name: lavish-status
 repo: https://github.com/Senci/hermes-lavish-status
-sha: 50c6ab053ece338a606d5bcdad68f56ae837afa6
-description: "A status-bar badge in Hermes Desktop for Lavish review pages (lavish-axi) that wait on you: a red count of pages that block and an orange count of pages that need a decision, hidden when both are 0 or when the data is stale. The tooltip lists the waiting pages and a click opens the sessions board in your browser. It only reads a summary file, ~/.hermes/lavish-kit/summary.json, that a Lavish status writer keeps fresh (the writer is not part of this plugin); without a fresh file the badge stays hidden. Disclosure — Reads one file, ~/.hermes/lavish-kit/summary.json in your real home directory (outside the plugin's own data), read-only, every 10 seconds through its dashboard route; a click opens the board URL from that file in your browser (http or https only). No writes, network calls, shell commands, background processes, credentials or telemetry."
+sha: d6d37e4a9087f3bffdc89515ffe5cda7a48dfa55
+description: "A status-bar badge in Hermes Desktop for Lavish review pages (lavish-axi) that wait on you: a red count of pages that block and an orange count of pages that need a decision, hidden when both are 0 or when the data is stale. The tooltip lists the waiting pages and a click opens the sessions board in your browser. It only reads a summary file, ~/.hermes/lavish-kit/summary.json, that a Lavish status writer keeps fresh (the writer is not part of this plugin); without a fresh file the badge stays hidden. Disclosure — every 10 seconds, reads ~/.hermes/lavish-kit/summary.json on the machine running the focused agent, outside the plugin's own data. Agents on the same machine and OS account share that file. A badge click opens the board address from that file in your browser (http or https only, and never a loopback address from a remote machine). The program that writes the file is separate. No writes, network calls from the plugin backend, shell commands, stored credentials or telemetry."
 maintainer: Senci
 tier: community
 category: desktop
-requires_hermes: ">=0.21.5"
+requires_hermes: ">=1.0.8"
 docs_url: https://github.com/Senci/hermes-lavish-status
-version: "0.1.4"
+version: "0.1.5"
 image: https://raw.githubusercontent.com/Senci/hermes-lavish-status/50c6ab053ece338a606d5bcdad68f56ae837afa6/docs/assets/cover.jpg
 platforms: []
 capabilities:

@@ -1,11 +1,22 @@
-import { type ReactNode, useMemo } from 'react'
+import { type ReactNode, useCallback, useMemo, useState } from 'react'
 
+import { LightPortalConnect } from '@/components/remote-setup/light-portal-connect'
+import { Button } from '@/components/ui/button'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import type { DesktopRegistryConnection } from '@/global'
+import { hostHas } from '@/lib/host-capabilities'
+import { Loader2 } from '@/lib/icons'
+import { notifyError } from '@/store/notifications'
 
-import type { CloudMachinesSnapshot } from '../../../electron/cloud-machines-types'
+import { cloudMachineLink, type CloudMachinesSnapshot } from '../../../electron/cloud-machines-types'
 
 import { useCloudMachinesCopy } from './cloud-machines-copy'
-import { CloudMachinesSection, type CloudUseMachine, UseMachineAction } from './cloud-machines-panel'
+import {
+  type CloudDisconnectTarget,
+  CloudMachinesSection,
+  type CloudUseMachine,
+  UseMachineAction
+} from './cloud-machines-panel'
 import {
   cloudConnectionOrigins,
   cloudMachinesBridge,
@@ -14,6 +25,7 @@ import {
   useCloudMachines,
   withOwnConnectionIds
 } from './cloud-machines-state'
+import { disconnectSavedConnection } from './disconnect-connection'
 import { ListRow } from './primitives'
 import { SettingsCard } from './settings-card'
 
@@ -56,6 +68,10 @@ export function CloudModePanel({ activeConnectionId, connectingId, connections, 
   const copy = useCloudMachinesCopy()
   const bridge = cloudMachinesBridge()
   const machines = useCloudMachines(bridge)
+  const [disconnectTarget, setDisconnectTarget] = useState<CloudDisconnectTarget | null>(null)
+  const [disconnectingId, setDisconnectingId] = useState<null | string>(null)
+  const canRemove = Boolean(window.hermesDesktop?.connections?.remove)
+  const light = hostHas('gatewayManagement') && window.hermesDesktop?.remoteOnlyBackend
 
   const load = useMemo(
     () =>
@@ -76,11 +92,47 @@ export function CloudModePanel({ activeConnectionId, connectingId, connections, 
     [connections, snapshot]
   )
 
-  const use: CloudUseMachine = { activeConnectionId, connectingId, onUse }
+  const confirmDisconnect = useCallback(async () => {
+    if (!disconnectTarget) {
+      return
+    }
+
+    const target = disconnectTarget
+    setDisconnectingId(target.connectionId)
+
+    try {
+      await disconnectSavedConnection(target.connectionId, { activeConnectionId })
+
+      if (bridge) {
+        try {
+          await bridge.snapshot()
+        } catch {
+          // Connection is already removed; next snapshot poll refreshes the view.
+        }
+      }
+    } catch (err) {
+      notifyError(err, copy.disconnectFailed)
+    } finally {
+      setDisconnectingId(null)
+      setDisconnectTarget(null)
+    }
+  }, [activeConnectionId, bridge, copy.disconnectFailed, disconnectTarget])
+
+  const canDisconnectDiscovered = canRemove && Boolean(snapshot?.canDisconnect)
+  const returnsToLocal = !light && activeConnectionId === disconnectTarget?.connectionId
+
+  const use: CloudUseMachine = {
+    activeConnectionId,
+    connectingId,
+    disconnectingId,
+    onDisconnect: canDisconnectDiscovered ? setDisconnectTarget : undefined,
+    onUse
+  }
 
   return (
     <div className="grid gap-4" data-slot="cloud-mode-panel">
       {pending}
+      {light && !pending && <LightPortalConnect />}
       {handSaved.length > 0 && (
         <SettingsCard classicClassName="mt-5 grid gap-1" className="portal-connection-panel">
           <div className="grid gap-1">
@@ -88,21 +140,63 @@ export function CloudModePanel({ activeConnectionId, connectingId, connections, 
               {copy.page.savedTitle}
             </div>
             <p className="mb-2 text-xs text-muted-foreground">{copy.page.savedDesc}</p>
-            {handSaved.map(connection => (
-              <div data-slot="saved-cloud-gateway" key={connection.id}>
-                <ListRow
-                  action={<UseMachineAction connectionId={connection.id} url={connection.url} use={use} />}
-                  description={connection.url}
-                  title={connection.label}
-                />
-              </div>
-            ))}
+            {handSaved.map(connection => {
+              const linked = Boolean(cloudMachineLink(connection))
+              // Light removes saved links through native registry IPC; it has no local Cloud snapshot.
+              const canDisconnectRow = linked && !light ? canDisconnectDiscovered : canRemove
+
+              return (
+                <div data-slot="saved-cloud-gateway" key={connection.id}>
+                  <ListRow
+                    action={
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        <UseMachineAction connectionId={connection.id} url={connection.url} use={use} />
+                        {canDisconnectRow && (
+                          <Button
+                            disabled={connectingId !== null || disconnectingId !== null}
+                            onClick={() =>
+                              setDisconnectTarget({
+                                connectionId: connection.id,
+                                handSaved: !linked,
+                                label: connection.label
+                              })
+                            }
+                            size="sm"
+                            variant="outline"
+                          >
+                            {disconnectingId === connection.id ? <Loader2 className="animate-spin" /> : null}
+                            {copy.disconnect}
+                          </Button>
+                        )}
+                      </div>
+                    }
+                    description={connection.url}
+                    title={connection.label}
+                  />
+                </div>
+              )
+            })}
           </div>
         </SettingsCard>
       )}
       {bridge && (
         <CloudMachinesSection bridge={bridge} load={load} publish={machines.publish} retry={machines.retry} use={use} />
       )}
+      <ConfirmDialog
+        confirmLabel={copy.disconnect}
+        description={
+          disconnectTarget
+            ? disconnectTarget.handSaved
+              ? copy.disconnectHandSavedDesc(disconnectTarget.label, returnsToLocal)
+              : copy.disconnectConfirmDesc(disconnectTarget.label, returnsToLocal)
+            : ''
+        }
+        destructive
+        onClose={() => setDisconnectTarget(null)}
+        onConfirm={confirmDisconnect}
+        open={disconnectTarget !== null}
+        title={copy.disconnectConfirmTitle}
+      />
     </div>
   )
 }

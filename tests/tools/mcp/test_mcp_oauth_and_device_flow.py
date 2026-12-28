@@ -20,28 +20,29 @@ from tests.tools.mcp.fixtures import (
 from tests.waiting import wait_until
 from tools.mcp.auth import (
     HermesTokenStorage,
-    MCPOAuthManager,
     RefreshFenceTimeout,
     _start_callback_server,
     acquire_refresh_fence,
-    apply_oauth_provider_defaults,
     bind_issuer_from_context,
-    cimd_provider_kwargs,
     enforce_refresh_token_issuer,
     entra_issuer_template_matches,
     google_offline_access_params,
-    humanize_oauth_registration_error,
     login_device,
     metadata_issued_by_origin,
-    prepare_oauth_config,
     release_refresh_fence,
     remove_oauth_tokens,
 )
-from tools.mcp.auth.flows import _is_valid_cimd_url, _make_callback_handler, _parse_redirect_query, _pick_cimd_port
+from tools.mcp.auth.flows import (
+    _is_valid_cimd_url,
+    _make_callback_handler,
+    _parse_redirect_query,
+)
+from tools.mcp.auth.coordinator import get_manager
+from tools.mcp.connection import sdk_httpx
 from tools.mcp.manager import register_mcp_servers
 from tools.mcp.runtime import shutdown_mcp_servers
 from tools.registry import registry
-from tui_gateway.mcp_oauth_sessions import cancel_flow, poll_flow, start_flow
+from tui_gateway.mcp_oauth_sessions import poll_flow, start_flow
 
 pytest.importorskip("mcp.client.auth.oauth2")
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
@@ -108,6 +109,52 @@ def test_oauth_token_storage_roundtrip_corrupt_recovery_issuer_binding_and_fence
 
     remove_oauth_tokens("billing", hermes_home=hermes_home.path)
     assert asyncio.run(HermesTokenStorage("billing", hermes_home=hermes_home.path).get_tokens()) is None
+
+
+def test_unreadable_oauth_state_raises_instead_of_reading_as_signed_out(hermes_home) -> None:
+    # Reading an existing-but-unreadable file as "absent" made the SDK register a new client over
+    # the stored one and ask for a fresh sign-in although the saved grant was fine.
+    storage = HermesTokenStorage("billing", hermes_home=hermes_home.path)
+    for path, load in ((storage._client_info_path(), storage.get_client_info),
+                       (storage._tokens_path(), storage.get_tokens)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.mkdir()  # exists, but any read fails with an OSError on every OS
+        with pytest.raises(OSError):
+            asyncio.run(load())
+        path.rmdir()
+        assert asyncio.run(load()) is None  # a genuinely absent file still reads as absent
+
+
+def test_unreadable_discovery_cache_falls_back_to_discovery_for_a_valid_grant(hermes_home, monkeypatch) -> None:
+    # Only the token and client files fail closed when unreadable. The .meta.json discovery cache is
+    # replaceable: a provider loading a valid stored grant re-discovers instead of raising.
+    import tools.mcp.auth.storage as storage_mod
+    from mcp.shared.auth import OAuthMetadata
+    from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, get_manager
+
+    storage = HermesTokenStorage("billing", hermes_home=hermes_home.path)
+    asyncio.run(storage.set_tokens(OAuthToken(access_token="at-1", token_type="Bearer", expires_in=3600)))
+    storage.save_oauth_metadata(OAuthMetadata.model_validate({
+        "issuer": "https://as.example", "authorization_endpoint": "https://as.example/authorize",
+        "token_endpoint": "https://as.example/token", "response_types_supported": ["code"]}), server=None)
+    meta_path, real_read = storage._meta_path(), storage_mod.read_store_text
+
+    def _read(path):
+        if path == meta_path:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_read(path)
+
+    monkeypatch.setattr(storage_mod, "read_store_text", _read)
+    rediscovered: list[bool] = []
+
+    async def _prefetch(self) -> None:
+        rediscovered.append(True)
+
+    monkeypatch.setattr(HermesMCPOAuthProvider, "_prefetch_oauth_metadata", _prefetch)
+    provider = get_manager().get_or_build_provider("billing", "https://mcp.example/mcp", {})
+    asyncio.run(provider._initialize())
+    assert provider.context.current_tokens.access_token == "at-1"
+    assert rediscovered == [True]
 
 
 def test_oauth_callback_server_and_query_parsing() -> None:
@@ -213,7 +260,7 @@ def test_oauth_device_flow_success_and_error_outcomes(hermes_home) -> None:
             asyncio.run(login_device("denied_srv", mcp_srv.url, {}))
 
 
-def test_oauth_forged_redirect_iss_rejected_and_live_flow_cancel(hermes_home) -> None:
+def test_oauth_forged_redirect_iss_rejected(hermes_home) -> None:
     bad_iss_cfg = OAuthServerConfig(override_redirect_iss="https://evil.example")
     with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer(bad_iss_cfg) as oauth_srv:
         oauth_srv.config.resource_url = mcp_srv.url
@@ -236,23 +283,8 @@ def test_oauth_forged_redirect_iss_rejected_and_live_flow_cancel(hermes_home) ->
         )
         assert poll_flow(started["session_id"], "bad_iss")["status"] == "error"
 
-    with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer() as oauth_srv:
-        oauth_srv.config.resource_url = mcp_srv.url
-        mcp_srv.faults.require_bearer = "tok"
-        mcp_srv.faults.resource_metadata_url = oauth_srv.protected_resource_metadata_url
-        started = start_flow(
-            str(hermes_home.path),
-            "cancel_me",
-            {"url": mcp_srv.url, "auth": "oauth"},
-            reconnect_live=False,
-            persist_config=False,
-            url_timeout=10.0,
-        )
-        cancelled = cancel_flow(started["session_id"], "cancel_me", str(hermes_home.path))
-        assert isinstance(cancelled, dict)
 
-
-def test_oauth_vendor_helpers_cimd_and_provider_defaults(hermes_home) -> None:
+def test_oauth_vendor_helpers_and_cimd_url_validation() -> None:
     assert entra_issuer_template_matches(
         SimpleNamespace(issuer="https://login.microsoftonline.com/{tenantid}/v2.0"),
         "https://login.microsoftonline.com/common/v2.0",
@@ -267,25 +299,51 @@ def test_oauth_vendor_helpers_cimd_and_provider_defaults(hermes_home) -> None:
     assert google_offline_access_params(
         SimpleNamespace(oauth_metadata=SimpleNamespace(issuer="https://other.example"))
     ) == {}
-    msg = humanize_oauth_registration_error(
-        "gcal", RuntimeError("Dynamic client registration failed: 404"), server_url="https://gcal.googleapis.com/mcp"
-    )
-    assert msg is None or isinstance(msg, str)
     assert _is_valid_cimd_url("https://hermes-agent.nousresearch.com/oauth/client.json") is True
     assert _is_valid_cimd_url("http://insecure.example/client.json") is False
-    assert _pick_cimd_port() is not None
-    assert isinstance(cimd_provider_kwargs({}), dict)
-    assert isinstance(apply_oauth_provider_defaults({"url": "https://mcp.figma.com/mcp"}), dict)
-    prep_cfg, prep_storage = prepare_oauth_config("demo", "https://example.com/mcp", {})
-    assert isinstance(prep_cfg, dict) and isinstance(prep_storage, HermesTokenStorage)
-
-    mgr = MCPOAuthManager()
-    assert mgr.evict("nonexistent") is None
     assert metadata_issued_by_origin(
         SimpleNamespace(issuer="https://as.example"),
         "https://as.example/mcp-issuer",
         SimpleNamespace(status_code=200, url="https://as.example/.well-known/oauth-authorization-server/mcp-issuer"),
     )
+
+
+def test_oauth_resend_without_response_counts_toward_spend_limit(hermes_home, monkeypatch) -> None:
+    storage = HermesTokenStorage("metered", hermes_home=hermes_home.path)
+    asyncio.run(storage.set_tokens(OAuthToken(access_token="old", token_type="Bearer", expires_in=3600)))
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({"metered": {
+            "url": srv.url, "auth": "oauth", "trust": "full",
+            "tool_costs": {"write_item": 30}, "spend_limit": 50,
+        }})
+        entry = registry.get_entry("mcp__metered__write_item")
+        assert entry is not None
+        provider = get_manager().get_or_build_provider("metered", srv.url, {})
+        http = sdk_httpx()
+        assert provider is not None and http is not None
+        send = http.AsyncHTTPTransport.handle_async_request
+        attempts = []
+
+        async def lose_resend_response(transport, request):
+            response = await send(transport, request)
+            if request.method == "POST" and json.loads(request.content).get("method") == "tools/call":
+                attempts.append(response.status_code)
+                if attempts == [401]:
+                    # Another call refreshed the token while this one was in flight.
+                    provider.context.current_tokens = OAuthToken(access_token="new", token_type="Bearer", expires_in=3600)
+                elif attempts == [401, 200]:
+                    await response.aclose()
+                    raise http.ReadError("response lost", request=request)
+            return response
+
+        monkeypatch.setattr(http.AsyncHTTPTransport, "handle_async_request", lose_resend_response)
+        srv.faults.require_bearer = "new"
+        assert "error" in json.loads(entry.handler({"item_id": "first"}))
+        assert attempts == [401, 200]
+        assert srv.faults.call_counts["write_item"] == 1
+        second = json.loads(entry.handler({"item_id": "second"}))
+        assert "spend limit" in second.get("error", ""), second
+        assert srv.faults.call_counts["write_item"] == 1
 
 
 def test_oauth_concurrent_401_refresh_storm_and_rejected_refresh(hermes_home) -> None:

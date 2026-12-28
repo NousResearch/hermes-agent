@@ -14,7 +14,6 @@ unclosed brackets, Python None) don't kill the session.
 import json
 
 from agent.chat_completion_helpers import _StreamingCall
-from agent.message_sanitization import _repair_tool_call_arguments
 
 
 def _accumulated(arguments: str) -> dict:
@@ -40,41 +39,6 @@ def test_streamed_mid_string_cut_stays_unrepairable():
     assert truncated is True
     assert calls[0].function.arguments == '{"q": "unterminated string'
 
-
-class TestStreamingAssemblyRepair:
-    """Verify that _repair_tool_call_arguments is applied to streaming tool
-    call arguments before they're assembled into mock_tool_calls.
-
-    These tests verify the REPAIR FUNCTION itself works correctly for the
-    cases that arise during streaming assembly.  Integration tests that
-    exercise the full streaming path are in run_agent.py's streaming tests.
-    """
-
-    # -- Truncation cases (most common streaming failure) --
-
-    def test_truncated_object_no_close_brace(self):
-        """Model stops mid-JSON, common with output length limits."""
-        raw = '{"command": "ls -la", "timeout": 30'
-        result = _repair_tool_call_arguments(raw, "terminal")
-        parsed = json.loads(result)
-        assert parsed["command"] == "ls -la"
-        assert parsed["timeout"] == 30
-
-
-
-    # -- Trailing comma cases (Ollama/GLM common) --
-
-
-
-    # -- Python None from model output --
-
-
-    # -- Empty arguments (some models emit empty string) --
-
-    def test_empty_string(self):
-        assert _repair_tool_call_arguments("", "test") == "{}"
-
-
     # -- Already-valid JSON passes through unchanged --
 
 
@@ -82,5 +46,3 @@ class TestStreamingAssemblyRepair:
 
 
     # -- Real-world GLM-5.1 truncation pattern --
-
-

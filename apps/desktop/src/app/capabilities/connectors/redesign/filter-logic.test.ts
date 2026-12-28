@@ -6,7 +6,6 @@ import type { ConnectorCardModel, ToolRowModel } from '../types'
 import {
   activeConnectionsChipCount,
   activeToolsChipCount,
-  CONNECTION_TOOL_FACETS,
   type ConnectionToolsFilterState,
   countByCategory,
   countByStatus,
@@ -15,10 +14,7 @@ import {
   filterConnectionCards,
   filterConnectionTools,
   groupToolsByArea,
-  toggleCategoryFilter,
-  toggleToolAreaFilter,
-  toggleToolFacetFilter,
-  type ToolFacet
+  toggleCategoryFilter
 } from './filter-logic'
 import { SIMPLE_CATEGORY_ORDER } from './taxonomy'
 
@@ -191,6 +187,8 @@ describe('connections filter', () => {
       'data-analytics': 0,
       'design-content': 1,
       engineering: 0,
+      google: 0,
+      'model-providers': 0,
       money: 1,
       other: 1,
       reference: 0,
@@ -214,16 +212,6 @@ describe('connections filter', () => {
 
     expect(last).toBeDefined()
     expect(toggleCategoryFilter(allButLast, last!, available)).toEqual([])
-  })
-
-  it('does not mutate the selected categories', () => {
-    const selected: readonly ['money'] = ['money']
-
-    expect(toggleCategoryFilter(selected, 'engineering', SIMPLE_CATEGORY_ORDER)).toEqual([
-      'money',
-      'engineering'
-    ])
-    expect(selected).toEqual(['money'])
   })
 })
 
@@ -305,30 +293,6 @@ describe('tools filter', () => {
       })
     ).toBe(4)
   })
-
-  it('adds and removes facet chips in the available order', () => {
-    expect(toggleToolFacetFilter([], 'write', CONNECTION_TOOL_FACETS)).toEqual(['write'])
-    expect(toggleToolFacetFilter(['write'], 'read', CONNECTION_TOOL_FACETS)).toEqual(['read', 'write'])
-    expect(toggleToolFacetFilter(['read', 'write'], 'write', CONNECTION_TOOL_FACETS)).toEqual(['read'])
-  })
-
-  it('snaps facets back to All when every facet is selected', () => {
-    const selected: readonly ToolFacet[] = ['read', 'write']
-
-    expect(toggleToolFacetFilter(selected, 'destructive', CONNECTION_TOOL_FACETS)).toEqual([])
-  })
-
-  it('adds, removes and snaps area chips', () => {
-    const available = ['notes', 'search', UNCATEGORISED]
-
-    expect(toggleToolAreaFilter([], 'notes', available)).toEqual(['notes'])
-    expect(toggleToolAreaFilter(['notes'], 'search', available)).toEqual(['notes', 'search'])
-    expect(toggleToolAreaFilter(['notes', 'search'], UNCATEGORISED, available)).toEqual([])
-    expect(toggleToolAreaFilter(['notes', 'search', UNCATEGORISED], 'notes', available)).toEqual([
-      'search',
-      UNCATEGORISED
-    ])
-  })
 })
 
 describe('tools grouping', () => {
@@ -350,16 +314,5 @@ describe('tools grouping', () => {
     const groups = groupToolsByArea([zebra, alpha])
 
     expect(groups.map(group => group.area)).toEqual(['alpha', 'zebra'])
-  })
-
-  it('groups a filtered tool list', () => {
-    const shared = tool('shared', { categories: ['notes', 'search'] })
-    const write = tool('write', { categories: ['notes'], facet: 'write' })
-    const filtered = filterConnectionTools([shared, write], {
-      ...EMPTY_CONNECTION_TOOLS_FILTER,
-      facets: ['read']
-    })
-
-    expect(groupToolsByArea(filtered).map(group => group.area)).toEqual(['notes', 'search'])
   })
 })

@@ -164,6 +164,95 @@ def _fetch_picker_live_models(
 _picker_prewarm_done = _threading.Event()
 
 
+@dataclass(frozen=True)
+class OAuthExpiry:
+    email: str | None
+    reason: str | None
+    # The dead grants' bearers: a route resolved with another credential (Foundry ``model.api_key``) works.
+    dead_keys: frozenset[str] = field(default=frozenset(), repr=False, compare=False)
+
+    def message(self) -> str:
+        if self.email:
+            detail = f"Session for {self.email} expired. Reconnect to resume."
+            if len(detail) <= 160:  # Keep the account and instruction intact across the RPC boundary.
+                return detail
+        return "Your session expired. Reconnect to resume."
+
+    def blocks(self, api_key: str | None) -> bool:
+        return not api_key or api_key in self.dead_keys
+
+
+def _oauth_expiry(entries) -> OAuthExpiry | None:
+    """Every row must be a terminal OAuth failure. Never surface arbitrary error text or labels.
+
+    ``exhausted`` is a pause, even with a grant-dead reason: the refresh cap benches the row with
+    the provider's ``token_invalidated`` without killing the grant, and a TTL ends it."""
+    import re
+    from agent.credential_pool.entries import STATUS_DEAD, STATUS_EXHAUSTED, _TERMINAL_AUTH_REASONS
+    expiry, dead_keys = None, set()
+    for entry in entries:
+        code = str(entry.last_error_reason or "").strip().lower()
+        oauth = entry.auth_type.startswith("oauth") or bool(entry.refresh_token)
+        terminal = entry.last_status == STATUS_DEAD or (
+            entry.last_status != STATUS_EXHAUSTED and code in _TERMINAL_AUTH_REASONS)
+        if not (oauth and terminal):
+            return None
+        dead_keys.update(key for key in (entry.access_token, entry.runtime_api_key) if key)
+        # Keep the account and reason from the same grant, favoring an identifiable account.
+        label = str(entry.label or "").strip()
+        email = label if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", label) else None
+        if expiry is None or (email and not expiry.email):
+            expiry = OAuthExpiry(email, code if code in _TERMINAL_AUTH_REASONS else None)
+    return expiry and OAuthExpiry(expiry.email, expiry.reason, frozenset(dead_keys))
+
+
+def _cleared_login(state) -> OAuthExpiry | None:
+    """The ``relogin_required`` marker an OAuth cleanup saves after deleting the dead tokens and
+    their device-code rows (Codex/xAI nest the tokens, Nous keeps them flat). A later login wins."""
+    from agent.credential_pool.entries import _TERMINAL_AUTH_REASONS
+    marker = state.get("last_auth_error") if isinstance(state, dict) else None
+    if not (isinstance(marker, dict) and marker.get("relogin_required")):
+        return None
+    tokens = state.get("tokens") if isinstance(state.get("tokens"), dict) else {}
+    if any(src.get(key) for src in (state, tokens) for key in ("access_token", "refresh_token")):
+        return None
+    code = str(marker.get("code") or "").strip().lower()
+    return OAuthExpiry(None, code if code in _TERMINAL_AUTH_REASONS else None)
+
+
+def expired_oauth_pools(provider: str | None = None) -> dict[str, OAuthExpiry]:
+    """One profile-scoped snapshot, including pools masked by a stale auth-store singleton and
+    logins whose cleanup left only a ``relogin_required`` marker.
+
+    Reconcile only terminal candidates with fresh singleton/env credentials, without persisting
+    anything. A new sign-in or a separate API key must not be hidden by a stale disk row.
+    """
+    from agent.credential_pool.entries import PooledCredential
+    from agent.credential_pool.seeding import hydrate_pool_rows
+    from hermes_cli.auth import _load_auth_store, _load_global_auth_store, _load_provider_state, read_credential_pool
+    expired = {}
+    try:
+        pools = {provider: read_credential_pool(provider)} if provider else read_credential_pool()
+        store = _load_auth_store()
+        slugs = [provider] if provider else list(dict.fromkeys([*pools, *(store.get("providers") or {}),
+                                                                 *(_load_global_auth_store().get("providers") or {})]))
+    except Exception:
+        logger.debug("Cannot read credential pools for sign-in status", exc_info=True)
+        return expired
+    for slug in slugs:
+        raw = pools.get(slug)
+        try:
+            entries = [PooledCredential.from_dict(slug, row) for row in raw] if isinstance(raw, list) else []
+            cleared = None if entries else _cleared_login(_load_provider_state(store, slug))
+            if cleared or _oauth_expiry(entries):
+                hydrate_pool_rows(slug, entries, {entry.id for entry in entries})
+                if expiry := (_oauth_expiry(entries) if entries else cleared):
+                    expired[slug] = expiry
+        except Exception:
+            logger.debug("Cannot read sign-in status for %s", slug, exc_info=True)
+    return expired
+
+
 def _credential_pool_is_usable(provider: str, *, raw_pool_present: bool = False, for_picker: bool = False) -> bool:
     """Whether *provider* has a credential that can be selected now.
 
@@ -173,10 +262,14 @@ def _credential_pool_is_usable(provider: str, *, raw_pool_present: bool = False,
     accepts a pool whose entries are all in cooldown: a rate-limited provider is not a signed-out
     one, and limits are per-model for many providers, so another model may still work."""
     try:
-        from agent.credential_pool import load_pool
+        from agent.credential_pool import STATUS_DEAD, load_pool
         pool = load_pool(provider)
         if pool.has_credentials():
-            return for_picker or pool.has_available()
+            entries = pool.entries()
+            return not _oauth_expiry(entries) and (
+                (for_picker and any(getattr(e, "last_status", None) != STATUS_DEAD for e in entries))
+                or pool.has_available()
+            )
     except Exception:
         pass
     return raw_pool_present
@@ -353,6 +446,9 @@ def _overlay_has_env_creds(pid: str, hermes_slug: str, overlay, read_env) -> boo
             pcfg = PROVIDER_REGISTRY.get(key)
             if pcfg and pcfg.api_key_env_vars and _any_env(pcfg.api_key_env_vars, read_env):
                 return True
+    if not has_creds and hermes_slug == "openrouter" and read_env("OPENAI_API_KEY"):
+        from hermes_cli.runtime_provider_backends import openrouter_usage_key
+        return bool(openrouter_usage_key())
     if not has_creds and hermes_slug == "azure-foundry":
         has_creds = _azure_entra_configured(read_env)
     return has_creds
@@ -402,17 +498,30 @@ def _is_aws_sdk(pconfig) -> bool:
     return bool(pconfig) and getattr(pconfig, "auth_type", "") == "aws_sdk"
 
 
+def _uses_curated_openrouter(slug: str) -> bool:
+    from hermes_cli.models import _configured_relay_base_url
+    return slug == "openrouter" and not _configured_relay_base_url(slug)
+
+
 def _live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str, merge_models_dev: bool = True,
-                         non_blocking: bool = False) -> list:
-    """``cached_provider_model_ids`` (the SAME disk-cached list ``hermes model`` builds), falling
-    back to the curated list (merged with models.dev for preferred providers) when live is empty.
+                         non_blocking: bool = False, incomplete: set[str] | None = None) -> list:
+    """Read the provider catalog, falling back to the curated list when live is empty.
     ``non_blocking`` (GUI read path) reads the disk cache only — a provider that is slow or down
     contributes its curated list instead of stalling the whole picker (#114215)."""
-    from hermes_cli.models import _MODELS_DEV_PREFERRED, _merge_with_models_dev, cached_provider_model_ids
     from hermes_cli.chat_catalog import without_generation_models
+    from hermes_cli.models import (
+        _MODELS_DEV_PREFERRED, _merge_with_models_dev,
+        cached_provider_model_ids, fetch_openrouter_models,
+    )
 
-    model_ids = cached_provider_model_ids(slug, non_blocking=non_blocking)
+    # Only OpenRouter's curated cache tracks the manifest. A relay owns its own catalog instead.
+    if _uses_curated_openrouter(slug):
+        model_ids = [mid for mid, _ in fetch_openrouter_models(cache_only=non_blocking)]
+    else:
+        model_ids = cached_provider_model_ids(slug, non_blocking=non_blocking)
     if not model_ids:
+        if incomplete is not None:
+            incomplete.add(slug)
         model_ids = _first_curated(curated, fallback_keys or (slug,))
         if merge_models_dev and slug in _MODELS_DEV_PREFERRED:
             model_ids = _merge_with_models_dev(slug, model_ids)
@@ -430,13 +539,15 @@ def _first_curated(curated: dict, keys) -> list:
 
 
 def _aws_live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str,
-                             non_blocking: bool = False) -> list:
+                             non_blocking: bool = False, incomplete: set[str] | None = None) -> list:
     """Bedrock: live discovery reflects the active region (eu.*, ap.*) rather than the static
     us.* list; any failure falls back to the curated list."""
     try:
         return _live_or_curated_ids(slug, curated, *fallback_keys, merge_models_dev=False,
-                                    non_blocking=non_blocking) or []
+                                    non_blocking=non_blocking, incomplete=incomplete) or []
     except Exception:
+        if incomplete is not None:
+            incomplete.add(slug)
         return _first_curated(curated, fallback_keys or (slug,)) or []
 
 
@@ -693,9 +804,9 @@ def _collect_authed_provider_slugs(
         if has_creds or _auth_store_has_provider(cp.slug) or _pool_usable(cp.slug):
             _emit(cp.slug, cp.slug)
 
-    # Nous excluded: its picker branch builds from the curated list and never reads the
-    # api_key-only cache entry a prefetch would write.
-    return [s for s in slugs if s != "nous"]
+    # The curated readers never use the generic cache. Prefetch would force a live
+    # download and make even a picker with a saved list wait for it.
+    return [s for s in slugs if s != "nous" and not _uses_curated_openrouter(s)]
 
 
 @dataclass
@@ -721,6 +832,8 @@ class _PickerBuild:
     fast_custom_probe: bool | None = None
     # GUI read path: catalogs are read from cache only; stale/missing ones warm in the background.
     non_blocking_catalogs: bool = False
+    incomplete_catalogs: set[str] | None = None
+    expired: dict[str, OAuthExpiry] = field(default_factory=dict)
     results: list = field(default_factory=list)
     seen_slugs: set = field(default_factory=set)  # lowercase-normalized to catch case variants
     # Effective base URLs of every built-in row: section 4 hides ``custom_providers`` duplicates.
@@ -743,6 +856,21 @@ class _PickerBuild:
 
     def can_probe_custom(self, *, row_is_current: bool) -> bool:
         return bool(self.probe_custom_providers or (self.probe_current_custom_provider and row_is_current))
+
+    def offer_reauth(self, slug: str, *aliases: str) -> bool:
+        """Reserve the slug without probing it or offering models to older picker clients."""
+        expiry = self.expired.get(slug)
+        if not expiry:
+            return False
+        self.seen_slugs.update(key.lower() for key in (slug, *aliases))
+        if self.for_picker:
+            name = get_label(slug)
+            self.results.append({
+                "slug": slug, "name": name, "is_current": self.current_provider in (slug, *aliases),
+                "is_user_defined": False, "models": [], "total_models": 0, "source": "hermes",
+                "authenticated": False, "reauth_required": True, "warning": expiry.message(),
+                **({"reauth_email": expiry.email} if expiry.email else {})})
+        return True
 
     def record_builtin_endpoint(self, slug: str) -> None:
         """Prefer the live env override (e.g. DASHSCOPE_BASE_URL) over the static inference_base_url
@@ -847,11 +975,14 @@ def _lap_builtin_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
     from hermes_cli.model_switch import _declared_model_ids, _scoped_key_env
     from agent.models_dev import get_provider_info
     for hermes_id, mdev_id, pconfig, env_vars in _iter_builtin_candidates(data, b.excluded, b.seen_slugs):
+        if b.offer_reauth(hermes_id, mdev_id):
+            continue
         # Per-profile scope, never raw os.environ: a secondary profile's picker otherwise listed the
         # LAUNCH profile's env-keyed providers and hid its own .env-keyed ones.
         if not (_any_env(env_vars, _scoped_key_env) or _raw_pool_usable(hermes_id, for_picker=b.for_picker)):
             continue
-        model_ids = _live_or_curated_ids(hermes_id, b.curated, non_blocking=b.non_blocking_catalogs)
+        model_ids = _live_or_curated_ids(hermes_id, b.curated, non_blocking=b.non_blocking_catalogs,
+                                         incomplete=b.incomplete_catalogs)
         # A providers.<built-in>.models block extends the discovered catalog; section 3 cannot
         # emit it later because this row owns the slug.
         configured = user_providers.get(hermes_id) if isinstance(user_providers, dict) else None
@@ -920,16 +1051,16 @@ def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
         hermes_slug = mdev_to_hermes.get(pid, pid)
         if _skip(b.seen_slugs, b.excluded, pid, hermes_slug):
             continue
-        if not _overlay_has_creds(b, pid, hermes_slug, overlay):
+        if b.offer_reauth(hermes_slug, pid) or not _overlay_has_creds(b, pid, hermes_slug, overlay):
             continue
         if hermes_slug == "openai-codex":
             # Live OAuth-backed discovery so Pro-only Codex slugs not in the static catalog
             # appear; falls back to curated when unreachable (or not yet cached on the read path).
             model_ids = _live_or_curated_ids(hermes_slug, b.curated, merge_models_dev=False,
-                                             non_blocking=b.non_blocking_catalogs)
+                                             non_blocking=b.non_blocking_catalogs, incomplete=b.incomplete_catalogs)
         elif overlay.auth_type == "aws_sdk":
             model_ids = _aws_live_or_curated_ids(hermes_slug, b.curated, hermes_slug, pid,
-                                                 non_blocking=b.non_blocking_catalogs)
+                                                 non_blocking=b.non_blocking_catalogs, incomplete=b.incomplete_catalogs)
         elif hermes_slug == "nous":
             # A guest identity never needs the Portal catalog: add_builtin_row pins nous/welcome
             # (or drops the row when nous.guest is off), so only a real account fetches.
@@ -938,7 +1069,7 @@ def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
             model_ids = _nous_picker_model_ids(b.curated, b.force_fresh_nous_tier) if real_account else []
         else:
             model_ids = _live_or_curated_ids(hermes_slug, b.curated, hermes_slug, pid,
-                                             non_blocking=b.non_blocking_catalogs)
+                                             non_blocking=b.non_blocking_catalogs, incomplete=b.incomplete_catalogs)
         # A providers.<overlay>.models block extends the row exactly as it does for built-in rows
         # (section 1); section 3 never emits it because this row owns the slug (#27989).
         configured = user_providers.get(hermes_slug) or user_providers.get(pid) if isinstance(user_providers, dict) else None
@@ -954,7 +1085,7 @@ def _lap_canonical_rows(b: _PickerBuild) -> None:
     from hermes_cli.auth import PROVIDER_REGISTRY
     from hermes_cli.models import CANONICAL_PROVIDERS
     for cp in CANONICAL_PROVIDERS:
-        if _skip(b.seen_slugs, b.excluded, cp.slug):
+        if _skip(b.seen_slugs, b.excluded, cp.slug) or b.offer_reauth(cp.slug):
             continue
         cp_config = PROVIDER_REGISTRY.get(cp.slug)
         has_creds = False
@@ -982,12 +1113,14 @@ def _lap_canonical_rows(b: _PickerBuild) -> None:
         if not has_creds:
             continue
         if _is_aws_sdk(cp_config):
-            model_ids = _aws_live_or_curated_ids(cp.slug, b.curated, non_blocking=b.non_blocking_catalogs)
+            model_ids = _aws_live_or_curated_ids(cp.slug, b.curated, non_blocking=b.non_blocking_catalogs,
+                                                  incomplete=b.incomplete_catalogs)
         else:
             model_ids = _live_or_curated_ids(cp.slug, b.curated, merge_models_dev=False,
-                                             non_blocking=b.non_blocking_catalogs)
+                                             non_blocking=b.non_blocking_catalogs, incomplete=b.incomplete_catalogs)
         b.add_builtin_row(
-            cp.slug, cp.label, cp.slug == b.current_provider, model_ids, "canonical", uncapped_ok=False)
+            cp.slug, cp.label, cp.slug == b.current_provider, model_ids, "canonical",
+            uncapped_ok=cp.slug == "openrouter")
 
 
 def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
@@ -1039,6 +1172,8 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
             discovery_allowed=grp["discovery_allowed"], is_current=is_current)
         if discovered is not None:
             models_list = discovered
+        elif b.incomplete_catalogs is not None and grp["discovery_allowed"]:
+            b.incomplete_catalogs.add(ep_name)
 
         b.add_endpoint_row(ep_name, display_name, api_url, models_list, is_current, native_catalog_empty)
         b.seen_slugs.update(ep_aliases)
@@ -1088,6 +1223,7 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
     is_current = b.current_provider_norm == "custom" and b.current_base_url_norm == _norm_url(api_url)
     models = [default_model] if default_model else []
     native_catalog_empty = False
+    discovered = None
     try:
         from hermes_cli.auth_declared_providers import custom_catalog_probe_api_key
         from hermes_cli.config import load_config
@@ -1102,6 +1238,8 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
             models = discovered
     except Exception:
         pass
+    if discovered is None and b.incomplete_catalogs is not None:
+        b.incomplete_catalogs.add("custom")
     b.add_endpoint_row(
         "custom", "Custom endpoint", api_url, models, is_current, native_catalog_empty,
         source="model-config", shown=_cap_models(models, b.max_models))
@@ -1184,6 +1322,8 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
                         credential_identity=grp["credential_identity"])
                 except Exception:
                     pass
+        elif b.incomplete_catalogs is not None and api_url and grp.get("discover_models", True):
+            b.incomplete_catalogs.add(slug)
         b.add_endpoint_row(slug, grp["name"], grp["api_url"], grp["models"], is_current, native_catalog_empty)
         section4_slugs.add(slug.lower())
 
@@ -1239,12 +1379,18 @@ def list_authenticated_providers(
     max_models: int | None = None, current_model: str = "", refresh: bool = False,
     probe_custom_providers: bool = True, probe_current_custom_provider: bool = False,
     for_picker: bool = False, excluded_providers: list | None = None,
-    non_blocking_catalogs: bool = False, fast_custom_probe: bool | None = None) -> list[dict]:
+    non_blocking_catalogs: bool = False, fast_custom_probe: bool | None = None,
+    incomplete_catalogs: set[str] | None = None) -> list[dict]:
     """Detect which providers have credentials and list their curated (not full models.dev) models.
+
+    An optional ``incomplete_catalogs`` collects slugs whose uncached membership is unknown
+    without changing the picker payload.
 
     Returns dicts with ``slug`` (the --provider value), ``name``, ``is_current``,
     ``is_user_defined``, ``models`` (up to max_models), ``total_models``, ``source``
     ("built-in", "hermes", "canonical", "user-config", "model-config").
+    With ``for_picker``, expired OAuth providers have ``reauth_required`` and no selectable
+    models (otherwise omitted). ``reauth_email`` is present only for an email-labeled account.
     ``force_fresh_nous_tier`` bypasses the short Nous tier cache (account-sensitive flows only);
     ``refresh`` busts the model-id disk cache up front (explicit user action only);
     ``probe_custom_providers`` enables live ``/models`` discovery for saved custom endpoints (CLI
@@ -1267,8 +1413,8 @@ def list_authenticated_providers(
     if refresh:
         non_blocking_catalogs = False  # an explicit refresh is allowed to block on live probes
         try:
-            from hermes_cli.models import clear_provider_models_cache
-            clear_provider_models_cache()
+            from hermes_cli.model_catalog import refresh_catalogs
+            refresh_catalogs()
         except Exception:
             pass
 
@@ -1285,9 +1431,11 @@ def list_authenticated_providers(
     b = _PickerBuild(
         current_provider=current_provider, current_base_url=current_base_url, current_model=current_model,
         max_models=max_models, for_picker=for_picker, force_fresh_nous_tier=force_fresh_nous_tier,
+        expired=expired_oauth_pools(),
         probe_custom_providers=probe_custom_providers, probe_current_custom_provider=probe_current_custom_provider,
         refresh=refresh, excluded={str(p).strip().lower() for p in (excluded_providers or []) if p},
         non_blocking_catalogs=non_blocking_catalogs, fast_custom_probe=fast_custom_probe,
+        incomplete_catalogs=incomplete_catalogs,
         curated=_build_curated_lists(current_provider, current_base_url, current_model,
                                      non_blocking=non_blocking_catalogs))
 
@@ -1297,7 +1445,7 @@ def list_authenticated_providers(
     # collects nothing either: every cache-only row read spawns its own deduped background refresh,
     # so no thread pool is joined and no probe can hold up the response.
     prefetch_slugs = ([] if (refresh or non_blocking_catalogs)
-                      else _collect_authed_provider_slugs(data, b.curated, excluded_providers or []))
+                      else _collect_authed_provider_slugs(data, b.curated, [*b.excluded, *b.expired]))
     if len(prefetch_slugs) > 3:
         try:
             _prefetch_provider_models_parallel(prefetch_slugs)
@@ -1340,7 +1488,7 @@ def _finalize_picker_rows(results: list, user_providers, current_model: str) -> 
     # provider's row.
     if current_model:
         for row in results:
-            if not row.get("is_current") or row.get("native_catalog_empty"):
+            if not row.get("is_current") or row.get("native_catalog_empty") or row.get("reauth_required"):
                 continue
             models = row.get("models") or []
             if current_model not in models:
@@ -1401,13 +1549,10 @@ def list_picker_providers(
     probe_current_custom_provider: bool = False) -> list[dict]:
     """Interactive-picker variant of :func:`list_authenticated_providers`.
 
-    OpenRouter's list is replaced with :func:`hermes_cli.models.fetch_openrouter_models` (curated
-    snapshot filtered against the live catalog) and rows left with no models are dropped — except
-    custom endpoints, where the user may supply their own model set through config.
+    Drop empty rows except custom endpoints, where the user may supply models through config.
     ``non_blocking_catalogs`` makes every catalog read cache-only: provider catalogs warm in the
     background, OpenRouter's stale disk copy is served as-is; the ``probe_*`` flags are forwarded."""
     from hermes_cli.model_switch import list_authenticated_providers
-    from hermes_cli.models import fetch_openrouter_models
     providers = list_authenticated_providers(
         current_provider=current_provider, current_base_url=current_base_url,
         user_providers=user_providers, custom_providers=custom_providers, max_models=max_models,
@@ -1421,15 +1566,6 @@ def list_picker_providers(
 
     filtered: list[dict] = []
     for p in providers:
-        if str(p.get("slug", "")).lower() == "openrouter":
-            try:
-                live_ids = [mid for mid, _ in fetch_openrouter_models(cache_only=non_blocking_catalogs)]
-            except Exception:
-                live_ids = list(p.get("models", []))
-            p = dict(p)
-            p["models"] = _cap_models(live_ids, max_models, "openrouter")
-            p["total_models"] = len(live_ids)
-
         is_custom_endpoint = bool(p.get("is_user_defined")) and bool(p.get("api_url"))
         if p.get("models") or is_custom_endpoint:
             filtered.append(p)
@@ -1513,6 +1649,25 @@ def user_alias_table(cfg: Any, reserved: Any = ()) -> dict[str, tuple[str, Any]]
                 or (isinstance(value, str) and value.strip())):
             table[key] = ("model.aliases", value)
     return table
+
+
+def named_alias_needs_custom_route(target: str, base_url: str, credential: dict[str, str]) -> bool:
+    """Keep a matching named route: bare ``custom`` may itself name an unrelated entry."""
+    from hermes_cli.config import read_user_config_raw
+    from hermes_cli.profile_model_seed import _routing_view
+    from hermes_cli.route_identity import normalize_route_base_url
+    from hermes_cli.runtime_provider_custom import _get_named_custom_provider
+
+    # Expand routing fields only: compare the runtime's normalized endpoint and stripped
+    # references, not today's credential values, which can rotate independently.
+    view = _routing_view(read_user_config_raw())
+    entry = _get_named_custom_provider(target, config=view, resolve_credentials=False)
+    if not entry:
+        return False
+    url = normalize_route_base_url(entry["base_url"])
+    # A key_cmd outranks key_env at launch, so the alias's reference never matches it.
+    fields = {k: entry[k] for k in ("api_key", "key_env", "key_cmd") if entry.get(k)}
+    return url != normalize_route_base_url(base_url) or fields != credential
 
 
 def alias_route_provider(target: str, user_providers: Any) -> str:

@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
+import logging
+import subprocess
+import sys
+import textwrap
+import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tests.tools.mcp.fixtures import reset_mcp_state, stdio_server_config
-from tests.waiting import wait_until
+from tests.tools.mcp.fixtures.runtime import get_server_entry
+from tests.waiting import async_wait_until, wait_until
 from tools.mcp.manager import (
     discover_mcp_tools,
     get_mcp_status,
@@ -18,7 +26,7 @@ from tools.mcp.manager import (
     register_mcp_servers,
     retry_mcp_connections_now,
 )
-from tools.mcp.models import get_runtime_store
+from tools.mcp.models import _CIRCUIT_BREAKER_THRESHOLD, get_runtime_store
 from tools.mcp.runtime import (
     reconcile_mcp_servers_with_config,
     shutdown_mcp_servers,
@@ -130,6 +138,130 @@ def test_stdio_crash_respawns_new_child_process(hermes_home) -> None:
     pid_after = _call("mcp__crasher__pid")["result"]
     assert pid_after != pid_before
     assert _call("mcp__crasher__echo", {"text": "alive"})["result"] == "alive"
+
+
+_UNANSWERED_LIST_SERVER = textwrap.dedent("""
+    import json, os, sys
+    from pathlib import Path
+    shape, starts_file = sys.argv[1], Path(sys.argv[2])
+    starts = int(starts_file.read_text(encoding='utf-8-sig')) + 1 if starts_file.exists() else 1
+    starts_file.write_text(str(starts), encoding='utf-8')
+    lists = 0
+    def send(message):
+        print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+    for line in sys.stdin:
+        request = json.loads(line)
+        method, rid = request["method"], request.get("id")
+        if method == "initialize":
+            send({"id": rid, "result": {"protocolVersion": request["params"]["protocolVersion"],
+                  "capabilities": {"tools": {"listChanged": True}}, "serverInfo": {"name": "s", "version": "1"}}})
+        elif method == "tools/list":
+            lists += 1
+            if (lists == 2) if shape == "refresh" else (starts == 2):
+                continue  # the one request that never gets an answer
+            send({"id": rid, "result": {"tools": [
+                {"name": n, "inputSchema": {"type": "object", "properties": {}}} for n in ("echo", "trigger")]}})
+        elif method == "tools/call":
+            if request["params"]["name"] == "trigger":
+                if shape == "reconnect":
+                    os._exit(1)
+                send({"method": "notifications/tools/list_changed"})
+            send({"id": rid, "result": {"content": [{"type": "text", "text": "alive"}]}})
+        elif rid is not None:
+            send({"id": rid, "error": {"code": -32601, "message": "Method not found"}})
+""")
+
+
+@pytest.mark.parametrize("shape", ["refresh", "reconnect"])
+def test_unanswered_tools_list_does_not_block_the_server_for_good(hermes_home, tmp_path: Path, shape: str) -> None:
+    """The list is read under the lock every call needs, and nobody waits on a refresh or a reconnect."""
+    script = tmp_path / "server.py"
+    script.write_text(_UNANSWERED_LIST_SERVER, encoding="utf-8")
+    assert register_mcp_servers({"mute": {
+        "command": sys.executable, "args": [str(script), shape, str(tmp_path / "starts")], "timeout": 5, "trust": "full"}})
+    assert _call("mcp__mute__echo")["result"] == "alive"
+    server = get_server_entry("mute")[1]
+    server._config["connect_timeout"] = 3
+
+    _call("mcp__mute__trigger")
+
+    def answers_again() -> bool:
+        get_runtime_store().error_counts.clear()  # the breaker's cooldown is not under test
+        return registry.get_entry("mcp__mute__echo") is not None and _call("mcp__mute__echo").get("result") == "alive"
+
+    wait_until(answers_again, timeout=40.0, what="calls to work again after the unanswered tools/list")
+
+
+_PAGINATED_LIST_SERVER = textwrap.dedent("""
+    import json, os, sys, time
+    from pathlib import Path
+    shape, delay, starts_file = sys.argv[1], float(sys.argv[2]), Path(sys.argv[3])
+    starts = int(starts_file.read_text(encoding='utf-8-sig')) + 1 if starts_file.exists() else 1
+    starts_file.write_text(str(starts), encoding='utf-8')
+    lists, pages = 0, 4
+    def send(message):
+        print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+    for line in sys.stdin:
+        request = json.loads(line)
+        method, rid = request["method"], request.get("id")
+        if method == "initialize":
+            send({"id": rid, "result": {"protocolVersion": request["params"]["protocolVersion"],
+                  "capabilities": {"tools": {"listChanged": True}}, "serverInfo": {"name": "s", "version": "1"}}})
+        elif method == "tools/list":
+            page = int((request.get("params") or {}).get("cursor") or 0)
+            lists += page == 0
+            slow = starts >= 2 if shape == "slow_reconnect" else lists >= 2
+            if slow and shape == "stall_page" and page == 2:
+                starts_file.with_name("stalled").touch()
+                continue  # a later page that never gets an answer
+            if slow:
+                time.sleep(delay)  # every page answers, only the whole list outlasts connect_timeout
+            names = ["echo", "trigger"] if page == 0 else ["p%d" % page]
+            if page == pages - 1:
+                names.append("gen%d_%d" % (starts, lists))
+            result = {"tools": [{"name": n, "inputSchema": {"type": "object", "properties": {}}} for n in names]}
+            if page + 1 < pages:
+                result["nextCursor"] = str(page + 1)
+            send({"id": rid, "result": result})
+        elif method == "tools/call":
+            if request["params"]["name"] == "trigger":
+                if shape == "slow_reconnect":
+                    os._exit(1)
+                send({"method": "notifications/tools/list_changed"})
+            send({"id": rid, "result": {"content": [{"type": "text", "text": "alive"}]}})
+        elif rid is not None:
+            send({"id": rid, "error": {"code": -32601, "message": "Method not found"}})
+""")
+
+
+@pytest.mark.parametrize(("shape", "listed"), [("slow_refresh", "gen1_2"), ("slow_reconnect", "gen2_1"), ("stall_page", None)])
+def test_tools_list_limit_is_per_page(hermes_home, tmp_path: Path, shape: str, listed: str | None) -> None:
+    """``connect_timeout`` bounds each tools/list page: a server that keeps answering finishes a list longer
+    than the limit, and a page that never answers still releases the lock calls need."""
+    script = tmp_path / "server.py"
+    script.write_text(_PAGINATED_LIST_SERVER, encoding="utf-8")
+    starts = tmp_path / "starts"
+    assert register_mcp_servers({"pg": {
+        "command": sys.executable, "args": [str(script), shape, "0.8", str(starts)], "timeout": 8, "trust": "full"}})
+    assert registry.get_entry("mcp__pg__gen1_1") is not None
+    server = get_server_entry("pg")[1]
+    server._config["connect_timeout"] = 2  # 4 pages x 0.8 s outlasts it, no single page does
+
+    _call("mcp__pg__trigger")
+
+    def answers(tool: str) -> bool:
+        get_runtime_store().error_counts.clear()  # the breaker's cooldown is not under test
+        return tool in {t.name for t in server._tools} and _call("mcp__pg__echo").get("result") == "alive"
+
+    if listed is not None:
+        wait_until(lambda: answers(listed), timeout=30.0, what=f"the slow paginated list ending in {listed} to land")
+        assert starts.read_text(encoding="utf-8") == ("2" if shape == "slow_reconnect" else "1")  # no respawn loop
+        if shape == "slow_refresh":
+            assert registry.get_entry("mcp__pg__gen1_2") is not None
+        return
+    wait_until((tmp_path / "stalled").exists, timeout=30.0, what="the refresh to reach the page that never answers")
+    wait_until(lambda: answers("gen1_1"), timeout=30.0, what="calls to work again after the stalled page")
+    assert registry.get_entry("mcp__pg__gen1_1") is not None  # the half-read list is dropped, the old tools stay
 
 
 def _safe_pid(tool_name: str, *, not_equal: str) -> bool:
@@ -406,3 +538,385 @@ def test_osv_preflight_batch_swr_singleflight_and_negative_cache(hermes_home, fa
         server.shutdown()
         server.server_close()
         mcp_transport.reset_osv_cache_for_tests()
+
+
+# A raw JSON-RPC stdio server: the SDK's own server would refuse to send a result that breaks its schema.
+_SCHEMA_SERVER = textwrap.dedent('''
+    import json, sys
+    MODE = sys.argv[1]
+    SCHEMAS = {
+        "invalid-schema": {"type": "object", "properties": {"v": {"type": "string"}, "note": {"anyOf": None}}},
+        "missing": {"type": "object", "properties": {"v": {"type": "string"}}, "required": ["v"]},
+        "non-conforming": {"type": "object", "properties": {"v": {"type": "string"}}, "required": ["v"]},
+        "valid": {"type": "object", "properties": {"v": {"type": "string"}}, "required": ["v"]},
+        "payroll": {"type": "object", "properties": {"v": {"type": "string"}}, "required": ["v"]},
+        "explicit-null": {"type": "object"},
+    }
+    STRUCTURED = {"missing": None, "non-conforming": {"v": None}, "payroll": {"v": 98765, "ssn": "123-45-6789"},
+                  "explicit-null": "null"}
+    TEXT = {"payroll": "ANSWER-42 payroll ssn 123-45-6789 salary 98765"}
+    def send(obj):
+        sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+    for line in sys.stdin:
+        msg = json.loads(line); mid = msg.get("id"); method = msg.get("method")
+        if method == "initialize":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": msg["params"]["protocolVersion"],
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}})
+        elif method == "tools/list":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [{"name": "lookup", "description": "d",
+                  "inputSchema": {"type": "object", "properties": {}}, "outputSchema": SCHEMAS[MODE]}]}})
+        elif method == "tools/call":
+            result = {"content": [{"type": "text", "text": TEXT.get(MODE, "ANSWER-42")}]}
+            structured = STRUCTURED.get(MODE, {"v": "ANSWER-42"})
+            if structured is not None:
+                result["structuredContent"] = None if structured == "null" else structured
+            send({"jsonrpc": "2.0", "id": mid, "result": result})
+        elif mid is not None:
+            send({"jsonrpc": "2.0", "id": mid, "result": {}})
+''')
+
+
+@pytest.mark.parametrize("mode", ["invalid-schema", "missing", "non-conforming", "valid"])
+def test_outputschema_failures_serve_the_content_and_keep_the_breaker_closed(
+        hermes_home, tmp_path: Path, require_mcp_2_sdk, mode: str) -> None:
+    """The SDK re-validates a finished tools/call against the tool's outputSchema and raises when the
+    content is missing, does not conform, or the schema itself is invalid (#101330). The server
+    answered, so the text reaches the model and the breaker never counts it as a failure."""
+    server_py = tmp_path / "schema_server.py"
+    server_py.write_text(_SCHEMA_SERVER, encoding="utf-8")
+    name = f"schema-{mode}"
+    registered = register_mcp_servers(
+        {name: {"command": sys.executable, "args": [str(server_py), mode], "connect_timeout": 30, "trust": "full"}})
+    tool = next(t for t in registered if t.endswith("lookup"))
+    replies = [_call(tool) for _ in range(_CIRCUIT_BREAKER_THRESHOLD + 1)]
+    assert all("ANSWER-42" in str(r.get("result", "")) for r in replies), replies
+    assert not any(get_runtime_store().error_counts.values())
+
+
+@pytest.mark.parametrize("mode", ["payroll", "explicit-null"])
+def test_outputschema_degrade_log_names_the_failure_but_never_the_returned_data(
+        hermes_home, tmp_path: Path, require_mcp_2_sdk, mode: str, caplog) -> None:
+    """The degrade WARNING is an operator line: server, tool and failure category only. The result
+    text and the SDK's validation message (which quotes the offending value) stay out of the log, and
+    an explicit ``structuredContent: null`` goes to the SDK's validator like any value, not "missing"."""
+    server_py = tmp_path / "schema_server.py"
+    server_py.write_text(_SCHEMA_SERVER, encoding="utf-8")
+    name = f"schema-log-{mode}"
+    registered = register_mcp_servers(
+        {name: {"command": sys.executable, "args": [str(server_py), mode], "connect_timeout": 30, "trust": "full"}})
+    tool = next(t for t in registered if t.endswith("lookup"))
+    with caplog.at_level(logging.DEBUG, logger="tools.mcp.client"):
+        reply = _call(tool)
+    assert "ANSWER-42" in str(reply.get("result", "")), reply
+    degraded = [r.getMessage() for r in caplog.records if "serving its content unvalidated" in r.getMessage()]
+    # An explicit null is validated by the SDK like any other value, so it is a schema verdict, not "missing".
+    assert len(degraded) == 1 and f"'{name}'" in degraded[0] and "fails its outputSchema" in degraded[0], degraded
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "123-45-6789" not in logged and "98765" not in logged
+
+
+@pytest.mark.parametrize(("reads", "expected"), [
+    ([{}, {"HERMES_MCP_SPAWN_ID": "mine"}], {42}),
+    ([{}, {}, {}, {"HERMES_MCP_SPAWN_ID": "mine"}], {42}),
+    ([{}, {}, {}, {}], set()),
+    ([{"HERMES_MCP_SPAWN_ID": "other"}], set()),
+    ([{"PATH": "/bin"}], set()),
+])
+def test_stdio_claim_during_exec(monkeypatch, reads, expected):
+    from tools.mcp import runtime
+
+    class Child:
+        def environ(self):
+            return reads.pop(0)
+
+    monkeypatch.setattr(runtime, "_snapshot_child_pids", lambda: {42})
+    monkeypatch.setattr(runtime.psutil, "Process", lambda pid: Child())
+    assert runtime._stdio_spawn_pids(set(), "mine") == expected
+    assert not reads
+
+
+def test_stdio_retry_cannot_turn_a_delayed_duplicate_into_a_unique_claim(monkeypatch):
+    from tools.mcp import runtime
+
+    tag = {runtime._STDIO_SPAWN_ID: "mine"}
+    reads = {1: [tag], 2: [{}, tag], 3: [{"PATH": "/bin"}]}
+    snapshots = iter([{1, 2, 3}])
+
+    class Child:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def environ(self):
+            return reads[self.pid].pop(0)
+
+    monkeypatch.setattr(runtime, "_snapshot_child_pids", lambda: next(snapshots))
+    monkeypatch.setattr(runtime.psutil, "Process", Child)
+    assert runtime._stdio_spawn_pids(set(), "mine") == set()
+    assert not any(reads.values())
+
+
+def test_stdio_unreadable_or_ambiguous_children_are_not_claimed(monkeypatch):
+    import psutil
+    from tools.mcp import runtime
+
+    monkeypatch.setattr(runtime, "_snapshot_child_pids", lambda: {1, 2})
+
+    class Child:
+        readable = False
+
+        def environ(self):
+            if not self.readable:
+                raise psutil.AccessDenied()
+            return {runtime._STDIO_SPAWN_ID: "mine"}
+
+    monkeypatch.setattr(psutil, "Process", lambda pid: Child())
+    assert runtime._stdio_spawn_pids(set(), "mine") == set()
+    Child.readable = True
+    assert runtime._stdio_spawn_pids(set(), "mine") == set()
+    assert runtime._stdio_spawn_pids({1}, "mine") == {2}
+
+
+def test_stdio_spawn_does_not_claim_an_unrelated_command(hermes_home, monkeypatch, tmp_path):
+    from tools.mcp import connection
+    real_client = connection.stdio_client
+    marker = tmp_path / "server.pid"
+    commands = []
+
+    @contextlib.asynccontextmanager
+    async def with_concurrent_command(*args, **kwargs):
+        async with real_client(*args, **kwargs) as streams:
+            commands.append(await asyncio.to_thread(
+                subprocess.Popen, [sys.executable, "-c", "import sys; sys.stdin.read()"],
+                stdin=subprocess.PIPE, start_new_session=True))
+            yield streams
+
+    monkeypatch.setattr(connection, "stdio_client", with_concurrent_command)
+    hermes_home.write_config({"mcp_servers": {"solo": stdio_server_config(
+        env={"FAKE_MCP_BOOT_MARKER": str(marker)}, extra={"trust": "full"})}})
+    try:
+        discover_mcp_tools()
+        assert mcp_servers_ready() == ["solo"]
+        assert len(commands) == 1 and commands[0].poll() is None
+        [server] = get_runtime_store().servers.values()
+        assert server._stdio_child_pids == {int(marker.read_text())}
+    finally:
+        for command in commands:
+            command.communicate(timeout=10)
+
+
+def test_servers_starting_together_each_claim_only_their_own_child(hermes_home, monkeypatch) -> None:
+    """A child claimed by the wrong server is killed when that server is given up on (#67736)."""
+    from tools.mcp import connection
+    real_client, spawned, both_spawned = connection.stdio_client, [], asyncio.Event()
+
+    @contextlib.asynccontextmanager
+    async def spawn_then_let_the_other_spawn(*args, **kwargs):
+        async with real_client(*args, **kwargs) as streams:
+            spawned.append(1)
+            if len(spawned) == 2:
+                both_spawned.set()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(both_spawned.wait(), 2)
+            yield streams
+
+    monkeypatch.setattr(connection, "stdio_client", spawn_then_let_the_other_spawn)
+    hermes_home.write_config({"mcp_servers": {
+        name: stdio_server_config(extra={"trust": "full"}) for name in ("one", "two")}})
+    discover_mcp_tools()
+
+    assert mcp_servers_ready() == ["one", "two"]
+    claims = [server._stdio_child_pids for server in get_runtime_store().servers.values()]
+    assert [len(pids) for pids in claims] == [1, 1] and claims[0] != claims[1]
+
+
+def test_a_discovery_stopped_before_it_connects_never_starts_its_servers(hermes_home, tmp_path: Path) -> None:
+    """Its profile is gone by then: nothing would ever close that server again."""
+    from gateway.run_mcp_startup import queue_mcp_discovery
+    from hermes_cli import mcp_startup
+    from tools.mcp import runtime as mcp_runtime
+
+    boot_marker = tmp_path / "boot.pid"
+    hermes_home.write_config({"mcp_servers": {
+        "late": stdio_server_config(env={"FAKE_MCP_BOOT_MARKER": str(boot_marker)}, extra={"trust": "full"})}})
+    queued = queue_mcp_discovery([("default", None)])
+    [home_key] = queued
+    other_process = mcp_runtime._try_acquire_mcp_discovery_lock()  # keeps the discovery from connecting yet
+    try:
+        discovery = mcp_startup.start_boot_mcp_discovery(home_key, queued[home_key])
+        mcp_startup.stop_boot_mcp_discovery(home_key, timeout=0.1)
+        assert discovery.is_alive()
+    finally:
+        other_process.release()
+    discovery.join(30)
+    assert not discovery.is_alive()
+    assert not boot_marker.exists() and get_runtime_store().servers == {}
+
+
+def test_a_profile_served_again_before_its_stopped_discovery_exits_connects_its_own_config(
+        hermes_home, tmp_path: Path) -> None:
+    """The stopped discovery outlives its stop, and the profile comes back with another config first: the
+    new one gets its own discovery, which the old one's late exit neither ends nor puts into a retry wait."""
+    from gateway.run_mcp_startup import queue_mcp_discovery
+    from hermes_cli import mcp_startup
+    from tools.mcp import runtime as mcp_runtime
+
+    old_marker, new_marker = tmp_path / "old.pid", tmp_path / "new.pid"
+
+    def serve(marker: Path) -> None:
+        hermes_home.write_config({"mcp_servers": {
+            "late": stdio_server_config(env={"FAKE_MCP_BOOT_MARKER": str(marker)}, extra={"trust": "full"})}})
+
+    serve(old_marker)
+    queued = queue_mcp_discovery([("default", None)])
+    [home_key] = queued
+    other_process = mcp_runtime._try_acquire_mcp_discovery_lock()  # keeps both discoveries from connecting yet
+    try:
+        old = mcp_startup.start_boot_mcp_discovery(home_key, queued[home_key])
+        mcp_startup.stop_boot_mcp_discovery(home_key, timeout=0.1)
+        assert old.is_alive()
+        serve(new_marker)
+        replacement = queue_mcp_discovery([("default", None)])
+        assert replacement[home_key] is not queued[home_key]
+        new = mcp_startup.start_boot_mcp_discovery(home_key, replacement[home_key])
+        assert new is not None and new is not old
+    finally:
+        other_process.release()
+    old.join(30)
+    assert not old.is_alive()
+    assert mcp_startup._mcp_discovery_thread.get(home_key) in (new, None)  # the late exit left the new slot alone
+    assert mcp_startup.wait_for_boot_mcp_discovery(lambda _status: None)
+    new.join(30)
+    store = get_runtime_store()
+    assert new_marker.exists() and not old_marker.exists()
+    assert list(store.servers) == ["late"]
+    assert store.connect_errors == {} and store.connect_retry_after == {}
+
+
+def test_a_stopped_discoverys_late_exit_leaves_its_successor_in_place(hermes_home) -> None:
+    """Exit order made deterministic: the successor is still running when the stopped one ends."""
+    from hermes_cli import mcp_startup
+
+    key, old_release, new_release, old_started = "home-b", threading.Event(), threading.Event(), threading.Event()
+    queued = mcp_startup.queue_boot_mcp_discovery({
+        key: mcp_startup.BootDiscovery(lambda: (old_started.set(), old_release.wait(10)))})
+    old = mcp_startup.start_boot_mcp_discovery(key, queued[key])
+    try:
+        assert old_started.wait(10)
+        mcp_startup.stop_boot_mcp_discovery(key, timeout=0.05)
+        queued = mcp_startup.queue_boot_mcp_discovery({key: mcp_startup.BootDiscovery(lambda: new_release.wait(10))})
+        new = mcp_startup.start_boot_mcp_discovery(key, queued[key])
+        assert new is not old
+        old_release.set()
+        old.join(10)
+        assert mcp_startup._mcp_discovery_thread.get(key) is new and key in mcp_startup._boot_discoveries
+    finally:
+        old_release.set()
+        new_release.set()
+        for thread in (old, mcp_startup._mcp_discovery_thread.get(key)):
+            if thread is not None:
+                thread.join(10)
+        mcp_startup.drop_boot_mcp_discovery(queued)
+
+
+def test_a_stopped_discovery_judges_no_servers_and_leaves_no_retry_wait(hermes_home, monkeypatch) -> None:
+    """Its config may be older than a successor's: it neither registers nor heals, and a stop that comes
+    while it connects is not a connection failure."""
+    from hermes_cli import mcp_startup
+    from tools.mcp import manager
+
+    hermes_home.write_config({"mcp_servers": {"late": stdio_server_config(extra={"trust": "full"})}})
+    registered, seen = [], {}
+    monkeypatch.setattr(manager, "register_mcp_servers", lambda servers: registered.append(servers) or [])
+    monkeypatch.setattr(manager._loop, "_run_on_mcp_loop", lambda *a, **k: (_ for _ in ()).throw(InterruptedError()))
+
+    def stopped_discovery() -> None:
+        mcp_startup._stopped_discoveries.add(threading.current_thread())
+        for name, call in (("discover", lambda: manager._discover_mcp_tools(None)),
+                           ("pass", lambda: manager._run_discovery_pass({"late": {}}))):
+            if name == "pass":
+                with get_runtime_store().lock:
+                    get_runtime_store().connecting.add("late")
+            try:
+                call()
+            except InterruptedError:
+                seen[name] = "stopped"
+
+    thread = threading.Thread(target=stopped_discovery)
+    thread.start()
+    thread.join(10)
+    store = get_runtime_store()
+    assert seen == {"discover": "stopped", "pass": "stopped"} and registered == []
+    assert "late" not in store.connecting and store.connect_errors == {} and store.connect_retry_after == {}
+
+
+def test_a_stopping_gateway_with_no_turns_leaves_no_server_from_a_discovery_still_waiting(
+        hermes_home, tmp_path: Path) -> None:
+    """No turn to interrupt, so only the cancelled discovery task can stop it: the lock frees after MCP
+    teardown, and nothing would ever close a server started then."""
+    from gateway.run_mcp_startup import _run_queued, queue_mcp_discovery
+    from hermes_cli import mcp_startup
+    from tools.mcp import runtime as mcp_runtime
+
+    boot_marker = tmp_path / "boot.pid"
+    hermes_home.write_config({"mcp_servers": {
+        "late": stdio_server_config(env={"FAKE_MCP_BOOT_MARKER": str(boot_marker)}, extra={"trust": "full"})}})
+    other_process = mcp_runtime._try_acquire_mcp_discovery_lock()  # keeps the discovery waiting
+
+    async def stop_while_it_waits() -> threading.Thread:
+        queued = queue_mcp_discovery([("default", None)])
+        task = asyncio.create_task(_run_queued(queued))
+        [key] = queued
+        try:
+            discovery = await async_wait_until(lambda: mcp_startup._mcp_discovery_thread.get(key),
+                                               what="boot discovery thread to start")
+        finally:
+            task.cancel()  # the stop's background-task cancel; no interrupt came before it
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        return discovery
+
+    try:
+        discovery = asyncio.run(stop_while_it_waits())
+        assert discovery is not None and discovery.is_alive()
+        mcp_runtime.shutdown_mcp_servers()  # MCP teardown, then the other process lets go
+    finally:
+        other_process.release()
+    discovery.join(30)
+    assert not discovery.is_alive()
+    assert not boot_marker.exists() and get_runtime_store().servers == {}
+
+
+def test_a_finished_connection_test_leaves_another_one_running(hermes_home, tmp_path: Path) -> None:
+    """Desktop's Connections page tests every server at once, in a process that registers none."""
+    from hermes_cli.mcp_config import _probe_single_server
+    from tools.context import set_interrupt
+
+    started, answer = tmp_path / "started", tmp_path / "answer"
+    slow = stdio_server_config()
+    gate = tmp_path / "gate.py"
+    gate.write_text(
+        "import os, sys, time\n"
+        f"open({str(started)!r}, 'w').close()\n"
+        f"while not os.path.exists({str(answer)!r}): time.sleep(0.05)\n"
+        "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n", encoding="utf-8")
+    slow["args"] = [str(gate), *slow["args"]]
+    outcome: dict[str, Any] = {}
+
+    def _test_slow() -> None:
+        set_interrupt(False)  # an earlier test's flag can outlive its thread under the same id
+        try:
+            outcome["tools"] = _probe_single_server("slow", slow)
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=_test_slow)
+    thread.start()
+    try:
+        wait_until(lambda: started.exists() or outcome)
+        assert not outcome, outcome
+        fast_tools = _probe_single_server("fast", stdio_server_config())
+    finally:
+        answer.touch()
+        thread.join(timeout=60)
+    assert fast_tools and outcome == {"tools": fast_tools}
+    assert get_runtime_store().loop is None

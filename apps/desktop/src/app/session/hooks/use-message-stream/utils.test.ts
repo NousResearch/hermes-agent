@@ -5,8 +5,6 @@ import type { GatewayEventPayload } from '@/lib/chat-messages'
 import {
   completionErrorText,
   delegateTaskPayloads,
-  hasSessionInfoStatePatch,
-  sessionInfoStatePatch,
   streamFlushFloor,
   toTodoPayload
 } from './utils'
@@ -21,11 +19,6 @@ describe('completionErrorText', () => {
     expect(completionErrorText('here is your answer')).toBeNull()
     expect(completionErrorText('   ')).toBeNull()
   })
-
-  it('believes a gateway that reports the turn complete', () => {
-    expect(completionErrorText('HTTP 200 OK', 'complete')).toBeNull()
-    expect(completionErrorText('HTTP 500 upstream', 'error')).toMatch(/^HTTP 500/)
-  })
 })
 
 describe('toTodoPayload', () => {
@@ -35,15 +28,6 @@ describe('toTodoPayload', () => {
     expect(toTodoPayload(payload({ name: 'todo_list' }))?.tool_id).toBe('todo-live')
     expect(toTodoPayload(payload({ name: 'web_search' }))).toBeUndefined()
     expect(toTodoPayload(undefined)).toBeUndefined()
-  })
-})
-
-describe('sessionInfoStatePatch / hasSessionInfoStatePatch', () => {
-  it('extracts only present runtime fields', () => {
-    const patch = sessionInfoStatePatch(payload({ model: 'gpt', fast: true, branch: 'main' }))
-    expect(patch).toMatchObject({ model: 'gpt', fast: true, branch: 'main' })
-    expect(hasSessionInfoStatePatch(patch)).toBe(true)
-    expect(hasSessionInfoStatePatch(sessionInfoStatePatch(payload({})))).toBe(false)
   })
 })
 
@@ -82,27 +66,9 @@ describe('delegateTaskPayloads', () => {
       expect(spec).toMatchObject({ event_type: 'subagent.complete', status: 'failed' })
     }
   )
-
-  it('maps a successful completion to completed', () => {
-    const [spec] = delegateTaskPayloads(
-      payload({ name: 'delegate_task', result: { status: 'success', summary: 'done' } }),
-      'complete'
-    )
-
-    expect(spec).toMatchObject({ event_type: 'subagent.complete', status: 'completed' })
-  })
 })
 
 describe('streamFlushFloor', () => {
-  it('keeps the responsive floor while visible or while a voice consumer is active', () => {
-    expect(streamFlushFloor(0, false, false)).toBe(40)
-    expect(streamFlushFloor(0, true, true)).toBe(40)
-  })
-
-  it('batches to the ceiling while hidden with no voice consumer', () => {
-    expect(streamFlushFloor(0, true, false)).toBe(250)
-  })
-
   it('still stretches with measured cost and never exceeds the ceiling', () => {
     expect(streamFlushFloor(20, false, false)).toBe(60)
     expect(streamFlushFloor(120, false, false)).toBe(250)

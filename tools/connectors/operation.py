@@ -215,6 +215,15 @@ class ConnectionOperation:
         self._changed(None, self._settled_snapshot)
         return True
 
+    def fail(self, detail: str) -> None:
+        """Settle now because Hermes itself failed, with ``detail`` as every unresolved target's reason."""
+        with self._lock:
+            if self.settled_at is None:
+                for target in self.targets:
+                    if not target.resolved:
+                        target.detail = detail
+        self.settle(SettleReason.interrupt)
+
     def settle_if_all_resolved(self) -> bool:
         return self.all_resolved and self.settle(SettleReason.all_resolved)
 
@@ -258,9 +267,13 @@ class ConnectionOperation:
             # older than this flow ("restart your session to load the tools"), and the model would
             # repeat them after a result that says the tools are callable now.
             target.pop("instructions", None)
-            names = target.get("tools") if target.get("kind") == "mcp" else None
+            server_instructions = target.get("server_instructions")
+            if isinstance(server_instructions, str) and len(server_instructions) > 2000:
+                target["server_instructions"] = server_instructions[:2000] + "…"
+            names = target.pop("tools", None) if target.get("kind") == "mcp" else None
             if not names:
                 continue
+            target["tool_count"] = len(names)
             definitions = registry.get_definitions(set(names), quiet=True)
             listing, _form = build_catalog_listing_with_form(definitions, max_tokens=1500)
             if listing:

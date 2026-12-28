@@ -61,4 +61,62 @@ describe('session rows a Webapp tab lists', () => {
     // A write's echo is not a listing: Electron's main process leaves those untouched too.
     await expect(api({ path: '/api/sessions/a', method: 'PATCH', body: {} })).resolves.not.toHaveProperty('connection_id')
   })
+
+  it('warms saved relayed gateways before building a cold-boot relayed WebSocket URL', async () => {
+    const fetchMock = vi.fn(async (url: URL) => {
+      if (url.pathname.endsWith('/api/gateway-connections')) {
+        return new Response(
+          JSON.stringify({
+            connections: [
+              {
+                id: 'mini',
+                kind: 'remote',
+                label: 'Mini',
+                profile: 'default',
+                url: 'https://mini.example.test'
+              }
+            ],
+            launchMode: 'primary',
+            primary: 'local',
+            version: 2
+          }),
+          { status: 200 }
+        )
+      }
+
+      if (url.pathname.endsWith('/api/relay/mini/api/profiles')) {
+        return new Response(
+          JSON.stringify({
+            profiles: [{ name: 'Reviewer', served: true }]
+          }),
+          { status: 200 }
+        )
+      }
+
+      if (url.pathname.endsWith('/api/webapp/socket-ticket')) {
+        return new Response(JSON.stringify({ ticket: 'relay-ticket' }), { status: 200 })
+      }
+
+      return new Response('{}', { status: 200 })
+    })
+
+    vi.stubGlobal('fetch', fetchMock)
+    win.__HERMES_DASHBOARD_PROFILE__ = 'default'
+    seedWebappSession('served-token')
+    expect(installBrowserDesktopBridge()).toBe(true)
+
+    const result = await win.hermesDesktop!.getGatewayWsUrlFor!({ connectionId: 'mini', profile: 'Reviewer' })
+    expect(result).toMatchObject({ ok: true })
+    const wsUrl = typeof result === 'string' ? result : result.ok ? result.wsUrl : ''
+    expect(wsUrl).toContain('/api/relay/mini/api/ws?')
+    expect(wsUrl).toContain('profile=Reviewer')
+    expect(wsUrl).toContain('relay_ticket=relay-ticket')
+
+    await expect(
+      win.hermesDesktop!.getGatewayWsUrlFor!({ connectionId: 'missing-host', profile: 'Reviewer' })
+    ).resolves.toMatchObject({
+      error: 'No connection with id "missing-host"',
+      ok: false
+    })
+  })
 })

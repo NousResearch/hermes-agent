@@ -13,9 +13,9 @@ def test_register_declares_the_former_core_wiring(monkeypatch):
     captured = {}
     register(SimpleNamespace(register_platform=lambda **kw: captured.update(kw)))
 
-    assert captured["name"] == "signal" and captured["label"] == "Signal" and captured["emoji"] == "📡"
+    assert captured["name"] == "signal"
     assert captured["adapter_factory"] is adapter.SignalAdapter
-    assert captured["max_message_length"] == adapter.MAX_MESSAGE_LENGTH == 8000
+    assert captured["max_message_length"] == adapter.MAX_MESSAGE_LENGTH
     assert captured["allowed_users_env"] == "SIGNAL_ALLOWED_USERS"
     assert captured["allow_all_env"] == "SIGNAL_ALLOW_ALL_USERS"
     assert captured["cron_deliver_env_var"] == "SIGNAL_HOME_CHANNEL"

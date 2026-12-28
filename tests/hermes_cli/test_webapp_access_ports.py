@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from hermes_cli import webapp_access
+from tests.loopback_ports import listen_port
 
 _REAL_PORT_FREE = webapp_access._port_free
 _REAL_LAN_ADDRESS = webapp_access.lan_address
@@ -47,13 +48,6 @@ def machine(monkeypatch, tmp_path):
     monkeypatch.setattr(webapp_access, "lan_address", lambda: "192.168.1.50")
     monkeypatch.setenv("HERMES_HOME", str(solo))
     return {"root": root, "solo": solo, "listening": listening, "probed": probed, "monkeypatch": monkeypatch}
-
-
-def test_port_selection_skips_decimal_string_claims(machine):
-    root = machine["root"]
-    _write(root, "webapp:\n  port: '9122'\n")
-    _write(root / "profiles" / "other", "webapp:\n  port: '9123'\n")
-    assert webapp_access.plan("lan")[1] == 9124
 
 
 def test_port_selection_skips_env_expanded_claims_and_ignores_invalid_claims(machine):
@@ -338,7 +332,5 @@ def test_the_probe_sees_a_port_a_listener_holds():
         held.listen()
         port = held.getsockname()[1]
         assert webapp_access._port_free("127.0.0.1", port) is False
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        free = probe.getsockname()[1]
+    free = listen_port()
     assert webapp_access._port_free("127.0.0.1", free) is True

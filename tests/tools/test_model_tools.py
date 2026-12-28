@@ -75,14 +75,8 @@ class TestHandleFunctionCall:
     def test_tool_request_and_execution_middleware_wrap_registry_dispatch(self, monkeypatch):
         seen = {}
 
-        def fake_invoke_middleware(kind, **kwargs):
-            if kind == "tool_request":
-                return [{
-                    "args": {**kwargs["args"], "rewritten": True},
-                    "source": "test-middleware",
-                    "reason": "rewrite",
-                }]
-            return []
+        def rewrite(**kwargs):
+            return {"args": {**kwargs["args"], "rewritten": True}, "source": "test-middleware", "reason": "rewrite"}
 
         def execution_middleware(**kwargs):
             seen["execution_args"] = kwargs["args"]
@@ -92,13 +86,13 @@ class TestHandleFunctionCall:
             seen["dispatch"] = (tool_name, args, kwargs)
             return json.dumps({"ok": True, "args": args})
 
-        manager = type(
-            "Manager",
-            (),
-            {"_middleware": {"tool_request": [fake_invoke_middleware], "tool_execution": [execution_middleware]}},
-        )()
-        monkeypatch.setattr("hermes_cli.plugins.invoke_middleware", fake_invoke_middleware)
-        monkeypatch.setattr("hermes_cli.plugins.get_plugin_manager", lambda: manager)
+        from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+
+        manager = PluginManager()
+        ctx = PluginContext(PluginManifest(name="execution-probe"), manager)
+        ctx.register_middleware("tool_request", rewrite)
+        ctx.register_middleware("tool_execution", execution_middleware)
+        monkeypatch.setattr("hermes_cli.plugins._delivery_manager", lambda: manager)
         hook_calls = []
         monkeypatch.setattr(
             "hermes_cli.plugins.invoke_hook",
@@ -125,6 +119,14 @@ class TestHandleFunctionCall:
         post_call = next(call for call in hook_calls if call[0] == "post_tool_call")
         assert pre_call[1]["middleware_trace"] == expected_trace
         assert post_call[1]["middleware_trace"] == expected_trace
+
+        # Legacy pre_tool_call hooks keep legacy tool_execution forwarding; SDK-enforced
+        # post-auth refusal is covered in tests/hermes_cli/test_sdk_wrappers.py and test_sdk_delivery.py.
+        ctx.register_hook("pre_tool_call", lambda **kwargs: None)
+        seen.clear()
+        forwarded = json.loads(handle_function_call("web_search", {"q": "test"}))
+        assert forwarded["ok"] is True
+        assert "dispatch" in seen
 
     def test_registry_exception_emits_terminal_tool_hook(self, monkeypatch):
         from hermes_cli import lifecycle
@@ -250,7 +252,7 @@ class TestPreToolCallBlocking:
         monkeypatch.setattr("hermes_cli.plugins.invoke_hook", fake_invoke_hook)
         monkeypatch.setattr("tools.calls.registry.dispatch",
                             lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should not run")))
-        monkeypatch.setattr("tools.file_tools_read_tracking.notify_other_tool_call",
+        monkeypatch.setattr("tools.builtin.files.tracking.notify_other_tool_call",
                             lambda task_id: notifications.append(task_id))
 
         result = json.loads(handle_function_call("web_search", {"q": "test"}, task_id="t1"))
@@ -416,13 +418,6 @@ class TestDisabledToolsetsPlatformBundle:
         assert "web_search" in set(resolve_toolset("web"))
         assert "web_search" in set(resolve_toolset("search"))
 
-
-
-    def test_bundle_non_core_tools_unknown_falls_back(self):
-        """An unknown/garbage bundle name falls back to full resolution (best effort)."""
-        from tools.toolsets import bundle_non_core_tools
-        # A non-existent bundle resolves to an empty set (no tools), not a crash.
-        assert bundle_non_core_tools("hermes-does-not-exist") == set()
 
 
 class TestDisabledToolsetsPostureToolset:

@@ -25,6 +25,7 @@ from typing import Any, Dict, Optional, Set
 from hermes_constants import get_hermes_home
 from utils import atomic_write_text, normalize_proxy_url
 from agent.deadline import clamp_timeout
+from agent.redaction.cut import hidden_tail
 from agent.proxy_bypass import is_loopback_host, should_bypass_proxy
 from agent import runtime_cwd as _runtime_cwd
 from tools.mcp.errors import (
@@ -32,6 +33,7 @@ from tools.mcp.errors import (
     NonMcpEndpointError,
     _apply_identity_header,
     _build_http_ssl_verify,
+    _clear_prior_rpc_status,
     _make_http_rejection_recorder,
     _make_mcp_body_cap_transport,
     _make_redirect_header_stripper,
@@ -134,7 +136,9 @@ def _build_mcp_http_client(
     server_name: str = "",
 ):
     """Build a caller-owned httpx/httpx2 AsyncClient with body-cap, unified SSLContext mTLS,
-    proxy mounts, redirect-header boundary, and optional rejection recorder."""
+    proxy mounts, redirect-header boundary, and optional rejection recorder. It never follows a
+    redirect on its own: the SDK transports follow the same-origin ones themselves, and any other
+    target is a server-chosen address (loopback, cloud metadata) that must not get this server's headers."""
     effective_verify = _build_http_ssl_verify(ssl_verify, client_cert)
     inner_transport = httpx_mod.AsyncHTTPTransport(verify=effective_verify)
     mounts = _mcp_proxy_mounts(httpx_mod, url, effective_verify, None, server_name)
@@ -145,13 +149,16 @@ def _build_mcp_http_client(
         configured_header_names=configured_header_names or set(),
     )
     kwargs: dict = {
-        "follow_redirects": True,
+        "follow_redirects": False,
         "timeout": timeout,
         "transport": _make_mcp_body_cap_transport(httpx_mod, inner_transport),
         **_present(mounts=mounts, headers=headers or None, auth=oauth_auth),
     }
     if rejection_sink is not None:
-        kwargs["event_hooks"] = {"response": [_make_http_rejection_recorder(rejection_sink)]}
+        kwargs["event_hooks"] = {
+            "request": [_clear_prior_rpc_status],
+            "response": [_make_http_rejection_recorder(rejection_sink)],
+        }
     return build_client(**kwargs)
 
 
@@ -894,7 +901,9 @@ _SAFE_ENV_KEYS_CASE_INSENSITIVE = frozenset({
     "LOCALAPPDATA", "NUMBER_OF_PROCESSORS", "OS", "PATHEXT", "PROCESSOR_ARCHITECTURE",
     "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PUBLIC",
     "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERDOMAIN", "USERNAME",
-    "USERPROFILE", "WINDIR"})
+    "USERPROFILE", "WINDIR",
+    # hermes_bootstrap's switch: without it a server's own bare-name spawns search its cwd first.
+    "NODEFAULTCURRENTDIRECTORYINEXEPATH"})
 
 _ENV_VAR_PATTERN = re.compile(r"\$\{([^}]+)\}")
 
@@ -991,9 +1000,14 @@ def _which_with_config_pathext(command: str, path_arg, env: dict):
     if not candidates or any(command.lower().endswith(ext.lower()) for ext in exts):
         candidates = [command]
     directories = str(path_arg or "").split(os.pathsep)
-    if sys.platform == "win32" and os.curdir not in directories:
-        directories.insert(0, os.curdir)  # Windows resolves from the cwd first
+    # Resolver policy (it cannot change the parent's own CreateProcess lookup): search the cwd first
+    # unless the child env carries ``NoDefaultCurrentDirectoryInExePath`` (only the name counts).
+    no_cwd = any(key.upper() == "NODEFAULTCURRENTDIRECTORYINEXEPATH" for key in env)
+    if sys.platform == "win32" and not no_cwd and os.curdir not in directories:
+        directories.insert(0, os.curdir)
     for raw in directories:
+        if not raw and no_cwd:
+            continue  # resolver policy: with the switch an empty component is not the cwd; "." still is
         directory = raw or os.curdir  # POSIX: an empty PATH component means the cwd
         if not os.path.isdir(directory):
             continue
@@ -1273,8 +1287,9 @@ def _packaged_npx_entry(command: str, args: list) -> Optional[tuple]:
         except (subprocess.SubprocessError, OSError) as exc:
             result = subprocess.CompletedProcess(install, 1, "", str(exc))
         if result.returncode != 0 or not manifest.is_file():
+            from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- lazy redactor on error path
             logger.warning("npm install of %s with the packaged node failed: %s", spec,
-                           (result.stderr or result.stdout).strip()[-500:])
+                           hidden_tail((result.stderr or result.stdout).strip(), 500, redact_sensitive_text))
             if not manifest.is_file():
                 return None
     try:

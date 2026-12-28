@@ -253,6 +253,7 @@ def test_root_dock_browser_starts_with_the_same_sandbox_args_as_the_agents_brows
     assert docker_flags and docker_flags <= set(browser.dock_argv("/opt/chrome", "/p/dir"))
     monkeypatch.setattr(launcher, "running_in_docker", lambda: False)
     monkeypatch.setattr(launcher, "apparmor_restricts_unprivileged_userns", lambda: False)
+    monkeypatch.setattr(launcher, "userns_sandbox_blocked", lambda: False)  # the CI runner's own kernel
     assert "--no-sandbox" not in browser.dock_argv("/opt/chrome", "/p/dir")  # seated non-root host: sandboxed
 
 

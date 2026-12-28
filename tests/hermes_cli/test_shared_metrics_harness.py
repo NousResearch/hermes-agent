@@ -41,7 +41,7 @@ def _agent(provider="openrouter", model="anthropic/claude-sonnet", **extra):
 # ---- file edits ------------------------------------------------------------------------------
 
 def test_patch_and_write_file_count_outcome_and_the_strategy_that_landed(direct_runtime, tmp_path):
-    from tools.file_tools import _handle_patch, _handle_write_file
+    from tools.builtin.files.tool import _handle_patch, _handle_write_file
 
     target = tmp_path / "work" / "a.py"
     _handle_write_file({"path": str(target), "content": "def f():\n    return 1\n\nx = 1\nx = 1\n"}, task_id="t")
@@ -69,7 +69,7 @@ def test_patch_and_write_file_count_outcome_and_the_strategy_that_landed(direct_
 
 
 def test_matcher_calls_outside_an_edit_tool_call_are_not_counted(direct_runtime, tmp_path):
-    from tools.fuzzy_match import fuzzy_find_and_replace
+    from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 
     fuzzy_find_and_replace("a = 1\n", "a = 1", "a = 2")  # e.g. a skill patch, internal callers
     assert _rows(tmp_path, contract.FILE_EDIT_METRIC, "outcome") == []

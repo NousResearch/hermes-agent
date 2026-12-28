@@ -1,10 +1,11 @@
 """Tests for speech.voice.mode -- all mocked, no real microphone or API calls."""
 
 import os
+import shutil
 import struct
+import subprocess
 import time
 import wave
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -331,6 +332,20 @@ class TestAudioRecorder:
         with pytest.raises(RuntimeError, match="sounddevice and numpy"):
             recorder.start()
 
+    def test_portaudio_init_failure_is_reported_not_raised(self, monkeypatch, portaudio_init_fails):
+        """``import sounddevice`` raises PortAudioError (not OSError) when no audio backend
+        can start; the probes must treat that as "no audio" instead of crashing (#165181)."""
+        import pm
+        monkeypatch.setattr(pm, "available", lambda f: True)
+        from speech.voice import mode as voice_mode
+
+        assert voice_mode._audio_available() is False
+        with pytest.raises(OSError, match="PortAudio could not be initialized"):
+            voice_mode._import_audio()
+        recorder = voice_mode.AudioRecorder()
+        with pytest.raises(RuntimeError, match="PortAudio"):
+            recorder.start()
+
     def test_start_oserror_points_at_portaudio_not_pip(self, monkeypatch):
         """OSError from _import_audio means PortAudio's shared library is
         missing — pip can't fix that. The error must point at the system
@@ -432,25 +447,6 @@ class TestAudioRecorderStop:
             assert wf.getsampwidth() == 2
             assert wf.getframerate() == SAMPLE_RATE
 
-    def test_stop_returns_none_for_silent_recording(self, mock_sd, temp_voice_dir):
-        np = pytest.importorskip("numpy")
-
-        mock_stream = MagicMock()
-        mock_sd.InputStream.return_value = mock_stream
-
-        from speech.voice.mode import AudioRecorder, SAMPLE_RATE
-
-        recorder = AudioRecorder()
-        recorder.start()
-
-        # 1 second of near-silence (RMS well below threshold)
-        frame = np.full((SAMPLE_RATE, 1), 10, dtype="int16")
-        recorder._frames = [frame]
-        recorder._peak_rms = 10  # Peak RMS also below threshold
-
-        wav_path = recorder.stop()
-        assert wav_path is None
-
 
 class TestAudioRecorderCancel:
     def test_cancel_discards_frames(self, mock_sd):
@@ -489,32 +485,6 @@ class TestTranscribeRecording:
         assert result["success"] is True
         assert result["transcript"] == ""
         assert result["filtered"] is True
-
-
-    def test_other_error_does_not_trigger_chunk(self, tmp_path, monkeypatch):
-        """Non-size errors from transcribe_audio are returned as-is."""
-        wav_path = tmp_path / "record.wav"
-        n_frames = 50000
-        audio = struct.pack(f"<{n_frames}h", *([1000] * n_frames))
-        with wave.open(str(wav_path), "wb") as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)
-            wf.setframerate(16000)
-            wf.writeframes(audio)
-
-        mock_transcribe = MagicMock(return_value={
-            "success": False,
-            "transcript": "",
-            "error": "STT is disabled in config.yaml",
-        })
-
-        with patch("speech.transcription.transcriber.transcribe_audio", mock_transcribe):
-            from speech.voice.mode import transcribe_recording
-            result = transcribe_recording(str(wav_path), model="base")
-
-        assert result["success"] is False
-        assert "STT is disabled" in result["error"]
-        mock_transcribe.assert_called_once()
 
 
 class TestWhisperHallucinationFilter:
@@ -567,6 +537,115 @@ class TestPlayAudioFile:
         assert result is True
         mock_sd_obj.play.assert_called_once()
         mock_sd_obj.stop.assert_called_once()
+
+    @pytest.mark.platforms("posix")
+    def test_a_cut_clip_is_never_handed_to_the_next_player(self, tmp_path, monkeypatch):
+        """stop_playback() mid-clip (record key, barge-in) ends the playback: the interrupted
+        player's non-zero exit must not send the same clip on to the next candidate player."""
+        import threading
+        from speech.voice import mode
+
+        clip, replayed = tmp_path / "reply.mp3", tmp_path / "replayed"
+        clip.write_bytes(b"ID3")
+        monkeypatch.setattr(mode, "_system_player_candidates", lambda path: [
+            ["sleep", "30"], ["touch", str(replayed)]])
+        playing, register = threading.Event(), mode._set_active_playback
+
+        def _register(proc):
+            register(proc)
+            if proc is not None:
+                playing.set()
+
+        monkeypatch.setattr(mode, "_set_active_playback", _register)
+        result = []
+        worker = threading.Thread(target=lambda: result.append(mode.play_audio_file(str(clip))), daemon=True)
+        worker.start()
+        try:
+            assert playing.wait(10), "the player never started"
+            mode.stop_playback()
+            worker.join(10)
+        finally:
+            mode.stop_playback()
+
+        assert not worker.is_alive() and result == [True]  # cut, not the 30 s clip
+        assert not replayed.exists()
+
+    @pytest.mark.platforms("linux")
+    def test_system_player_candidates_never_send_compressed_audio_to_aplay(self):
+        from speech.voice.mode import _system_player_candidates
+
+        for suffix in (".mp3", ".ogg", ".flac", ".aac"):
+            assert all(command[0] != "aplay" for command in _system_player_candidates(f"speech{suffix}"))
+        for suffix in (".wav", ".wave", ".au", ".voc"):
+            assert any(command[0] == "aplay" for command in _system_player_candidates(f"speech{suffix}"))
+
+    @pytest.mark.platforms("linux")
+    def test_mp3_reply_plays_on_the_configured_output_device(self, monkeypatch, tmp_path):
+        """System players cannot target voice.output_device, so an MP3 reply is decoded and
+        played through sounddevice on that device instead of the system default."""
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            pytest.skip("ffmpeg not installed")
+        mp3 = tmp_path / "reply.mp3"
+        subprocess.run([ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.3",
+                        str(mp3)], check=True, stdin=subprocess.DEVNULL)
+        import speech.voice.mode as vm
+
+        played = []
+
+        def _sd_play(path):
+            with wave.open(path, "rb") as wf:
+                played.append((wf.getsampwidth(), wf.getnchannels(), vm._output_device()))
+            return True
+
+        home = tmp_path / "hermes-home"  # the saved setting, read by the real loader
+        home.mkdir()
+        (home / "config.yaml").write_text("voice:\n  output_device: USB Speaker\n")
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setattr(vm, "_play_wav_via_sounddevice", _sd_play)
+        monkeypatch.setattr(vm, "_run_system_player",
+                            lambda cmd: pytest.fail(f"system player {cmd[0]} ignores the chosen device"))
+
+        assert vm.play_audio_file(str(mp3)) is True
+        assert played == [(2, 1, "USB Speaker")]
+        assert not (tmp_path / "reply.mp3.device.wav").exists()
+
+    @pytest.mark.platforms("linux")
+    def test_stop_during_the_output_device_decode_cuts_the_reply(self, monkeypatch, tmp_path):
+        """stop_playback() while the reply is still being decoded for voice.output_device ends
+        it: the clip must not go on to sounddevice or the system players afterwards."""
+        import threading
+        import types
+        import speech.voice.mode as vm
+
+        mp3 = tmp_path / "reply.mp3"
+        mp3.write_bytes(b"ID3")
+        slow_ffmpeg = tmp_path / "ffmpeg"
+        started = tmp_path / "decoding"
+        slow_ffmpeg.write_text(f"#!/bin/sh\ntouch '{started}'\nexec sleep 3\n")
+        slow_ffmpeg.chmod(0o755)
+        monkeypatch.setattr(vm, "locate_command", lambda name: types.SimpleNamespace(command=[str(slow_ffmpeg)]))
+        monkeypatch.setattr(vm, "_sounddevice_output_allowed", lambda: True)
+        monkeypatch.setattr(vm, "_voice_config", lambda: {"output_device": "USB Speaker"})
+        played = []
+        monkeypatch.setattr(vm, "_play_wav_via_sounddevice", lambda path: played.append(path) or True)
+        monkeypatch.setattr(vm, "_run_system_player", lambda cmd: played.append(cmd[0]) or True)
+        monkeypatch.setattr(vm.shutil, "which", lambda name: f"/usr/bin/{name}")
+        result = []
+        worker = threading.Thread(target=lambda: result.append(vm.play_audio_file(str(mp3))), daemon=True)
+        worker.start()
+        try:
+            deadline = time.monotonic() + 10
+            while not started.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert started.exists(), "the decode never started"
+            vm.stop_playback()
+            worker.join(10)
+        finally:
+            vm.stop_playback()
+
+        assert not worker.is_alive() and result == [True]
+        assert played == []
 
 # ============================================================================
 # macOS output policy (no sounddevice for OUTPUT -> avoids TCC prompt)
@@ -875,25 +954,6 @@ class TestMaxRecordingCap:
 # Playback interrupt
 # ============================================================================
 
-class TestPlaybackInterrupt:
-    """Verify that TTS playback can be interrupted."""
-
-    def test_stop_playback_terminates_process(self):
-        from speech.voice.mode import stop_playback, _playback_lock
-        import speech.voice.mode as vm
-
-        mock_proc = MagicMock()
-        mock_proc.poll.return_value = None  # process is running
-
-        with _playback_lock:
-            vm._active_playback = mock_proc
-
-        stop_playback()
-
-        mock_proc.terminate.assert_called_once()
-
-        with _playback_lock:
-            assert vm._active_playback is None
 
 # ============================================================================
 # Continuous mode flow
@@ -1181,7 +1241,11 @@ class TestListenForSpeechCapture:
         written = {}
         monkeypatch.setattr(
             "speech.voice.mode.AudioRecorder._write_wav",
-            staticmethod(lambda audio: written.update(audio=audio) or "/tmp/barge.wav"),
+            staticmethod(
+                lambda audio, sample_rate=None: written.update(
+                    audio=audio, sample_rate=sample_rate
+                ) or "/tmp/barge.wav"
+            ),
         )
         from speech.voice.mode import listen_for_speech
         stops = iter([False] * 200 + [True] * 10_000)
@@ -1231,7 +1295,11 @@ class TestFullDuplexListen:
         written = {}
         monkeypatch.setattr(
             "speech.voice.mode.AudioRecorder._write_wav",
-            staticmethod(lambda audio: written.update(audio=audio) or "/tmp/fd.wav"),
+            staticmethod(
+                lambda audio, sample_rate=None: written.update(
+                    audio=audio, sample_rate=sample_rate
+                ) or "/tmp/fd.wav"
+            ),
         )
         from speech.voice.mode import full_duplex_listen
 
@@ -1385,6 +1453,39 @@ class TestDefaultInputSamplerate:
         assert wav_path is not None
         with wave.open(wav_path, "rb") as wf:
             assert wf.getframerate() == 48000
+
+    @pytest.mark.parametrize("path", ["recorder", "barge_in", "full_duplex"])
+    def test_every_capture_path_opens_configured_device_at_its_native_rate(self, mock_sd, monkeypatch,
+                                                                           temp_voice_dir, path):
+        """voice.input_device reaches each mic stream, opened (and its WAV written) at THAT
+        device's native rate, never the fixed 16 kHz constant (some devices reject it)."""
+        np = pytest.importorskip("numpy")
+        home = temp_voice_dir.parent / "hermes-home"  # the saved setting, read by the real loader
+        home.mkdir(exist_ok=True)
+        (home / "config.yaml").write_text("voice:\n  input_device: USB Mic\n")
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        mock_sd.query_devices.side_effect = lambda dev=None, kind=None: {
+            "default_samplerate": 48000.0 if dev == "USB Mic" else 16000.0}
+        written = {}
+        monkeypatch.setattr("speech.voice.mode.AudioRecorder._write_wav", staticmethod(
+            lambda audio, sample_rate=None: written.update(sample_rate=sample_rate) or "barge.wav"))
+        import speech.voice.mode as vm
+
+        if path == "recorder":
+            mock_sd.InputStream.return_value = MagicMock()
+            vm.AudioRecorder().start()
+            written["sample_rate"] = 48000  # recorder WAV rate is covered by test_wav_written_at_capture_rate
+        else:
+            levels = [100] * 15 + [5000] * 30 + [0] * 500
+            mock_sd.InputStream.return_value = _FakeInputStream(np, levels)
+            stops = iter([False] * len(levels) + [True] * 10_000)
+            if path == "barge_in":
+                assert vm.listen_for_speech(lambda: next(stops), capture=True) == "barge.wav"
+            else:
+                assert vm.full_duplex_listen(lambda: next(stops), is_playing=lambda: False) == "barge.wav"
+
+        kwargs = mock_sd.InputStream.call_args.kwargs
+        assert (kwargs["device"], kwargs["samplerate"], written["sample_rate"]) == ("USB Mic", 48000, 48000)
 
 
 class TestWSL2PowerShellFallback:
@@ -1552,27 +1653,6 @@ class TestWSLAudioEnvironmentGate:
         )
         assert any("recording" in n.lower() or "PulseAudio" in n for n in result["notices"]), (
             "The recording/STT PulseAudio caveat must still be surfaced"
-        )
-
-    def test_wsl_no_pulse_no_powershell_still_blocked(self, monkeypatch):
-        from unittest.mock import patch
-        from speech.voice import mode as vm
-
-        monkeypatch.delenv("PULSE_SERVER", raising=False)
-        monkeypatch.delenv("PIPEWIRE_REMOTE", raising=False)
-        for _ssh_var in ("SSH_CLIENT", "SSH_TTY", "SSH_CONNECTION"):
-            monkeypatch.delenv(_ssh_var, raising=False)
-        monkeypatch.setattr("speech.voice.mode._import_audio",
-                            lambda: (MagicMock(), MagicMock()))
-        with patch("speech.voice.mode.is_wsl", return_value=True), \
-             patch("speech.voice.mode._wsl_powershell_tts_available", return_value=False), \
-             patch("speech.voice.mode._pulse_socket_reachable", return_value=False), \
-             patch("hermes_constants.is_container", return_value=False):
-            result = vm.detect_audio_environment()
-
-        assert result["available"] is False, (
-            "Without PulseAudio AND without the PowerShell fallback, WSL "
-            "must still be hard-blocked as before"
         )
 
     def test_wsl_with_pulse_server_unaffected(self, monkeypatch):

@@ -279,7 +279,7 @@ def test_oauth_provider_status_uses_profile_query(tmp_path, monkeypatch):
 
     def fake_status():
         observed_homes.append(get_hermes_home())
-        return {"logged_in": False, "source": None}
+        return {"logged_in": False, "source": None, "expired": True, "email": "test@gmail.com"}
 
     fake_catalog = ({
         "id": "fake-oauth",
@@ -295,6 +295,8 @@ def test_oauth_provider_status_uses_profile_query(tmp_path, monkeypatch):
 
     assert resp.status_code == 200, resp.text
     assert observed_homes == [profile_home]
+    card = next(p for p in resp.json()["providers"] if p["id"] == "fake-oauth")
+    assert card["status"]["expired"] is True and card["status"]["email"] == "test@gmail.com"
 
 
 def test_oauth_start_stores_profile_for_background_completion(tmp_path, monkeypatch):
@@ -426,7 +428,7 @@ def test_codex_dashboard_worker_stops_polling_after_cancel(tmp_path, monkeypatch
     saved = []
     _make_profile_home(tmp_path, monkeypatch, profile="coder")
     monkeypatch.setattr(httpx, "Client", _Client)
-    monkeypatch.setattr(auth_mod, "_save_codex_tokens", lambda tokens: saved.append(tokens))
+    monkeypatch.setattr(auth_mod, "_save_codex_tokens", lambda tokens, **_kw: saved.append(tokens))
 
     sid, _ = _rt_oauth._new_oauth_session("openai-codex", "device_code", profile="coder")
 
@@ -510,7 +512,7 @@ def test_codex_worker_final_save_is_atomic_with_cancel_delete(tmp_path, monkeypa
     delete_started = threading.Event()
     delete_finished = threading.Event()
 
-    def fake_save(tokens):
+    def fake_save(tokens, **_kw):
         # We are inside the worker's critical section right now (holding
         # _oauth_sessions_lock). Fire a real DELETE from another thread and
         # prove it cannot complete until this section releases the lock.

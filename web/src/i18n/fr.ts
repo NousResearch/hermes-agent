@@ -799,6 +799,12 @@ export const fr: Translations = {
     logTruncated: "(affichage des derniers 100 KB — log complet à ",
     logAt: ")",
   },
+  mcpSignIn: {
+    kept: (name: string) => `Votre connexion précédente à ${name} est toujours utilisée.`,
+    keep: "Conserver",
+    signOut: "Se déconnecter",
+    signedOut: (name: string) => `Déconnecté de ${name}.`,
+  },
   channelsCatalog: {
     title: "Disponible à l’installation",
     hint: "Plateformes de messagerie du catalogue de plugins Hermes. L’installation ajoute et active le plugin, puis ouvre sa configuration.",

@@ -1,3 +1,4 @@
+import { isGatewayReauthRequired } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import type { CronJob } from '@/types/cron'
@@ -27,6 +28,48 @@ export const $cronJobsSnapshotScope = atom('')
 // The scope whose newest list request failed. Kept beside the snapshot because any surface's
 // request may be the one that fails for the scope a view waits on; a new request clears it.
 export const $cronJobsFailedScope = atom('')
+// The newest failed list answer for a scope, kept while a later request for that scope is still
+// in flight (a background poll must not flash "no routines" over a known 401); only a published
+// list, a cache reset or a different scope clears it.
+export const $cronJobsLoadFailure = atom<null | { error: unknown; scope: string }>(null)
+
+const CRON_AUTH_ERROR_RE =
+  /(?:^|\b(?:HTTP|status|Error:)\s*)(401|403)(?::|\s|$)|\bUnauthorized\b|\bsession_expired\b|\bno_cookie\b|\binvalid_or_expired_session\b/i
+
+/** True when a `/api/cron/jobs` failure indicates an expired or rejected session (401/403). */
+export function isCronAuthError(error: unknown): boolean {
+  if (!error) {
+    return false
+  }
+
+  if (isGatewayReauthRequired(error)) {
+    return true
+  }
+
+  if (typeof error === 'object') {
+    const record = error as {
+      isReauthRequired?: unknown
+      needsOauthLogin?: unknown
+      status?: unknown
+      statusCode?: unknown
+    }
+
+    if (
+      record.needsOauthLogin === true ||
+      record.isReauthRequired === true ||
+      record.status === 401 ||
+      record.status === 403 ||
+      record.statusCode === 401 ||
+      record.statusCode === 403
+    ) {
+      return true
+    }
+  }
+
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+
+  return CRON_AUTH_ERROR_RE.test(message)
+}
 
 export function getCronJobsSnapshotScope(): string {
   return $cronJobsSnapshotScope.get()
@@ -46,6 +89,10 @@ export function beginCronJobsRequest(scope: string): CronJobsRequest {
   activateCronJobsScope(scope)
   cronJobsRequestGeneration += 1
   $cronJobsFailedScope.set('')
+
+  if ($cronJobsLoadFailure.get()?.scope !== scope) {
+    $cronJobsLoadFailure.set(null)
+  }
 
   return { generation: cronJobsRequestGeneration, scope }
 }
@@ -69,6 +116,46 @@ export function invalidateCronJobsRequests(): void {
   cronJobsScopeGeneration += 1
 }
 
+function sameCronValue(prev: unknown, next: unknown): boolean {
+  if (prev === next) {
+    return true
+  }
+
+  if (typeof prev !== 'object' || typeof next !== 'object' || prev === null || next === null) {
+    return false
+  }
+
+  if (Array.isArray(prev)) {
+    if (!Array.isArray(next) || prev.length !== next.length) {
+      return false
+    }
+
+    for (let i = 0; i < prev.length; i += 1) {
+      if (!sameCronValue(prev[i], next[i])) {
+        return false
+      }
+    }
+
+    return true
+  }
+
+  if (Array.isArray(next)) {
+    return false
+  }
+
+  const prevKeys = Object.keys(prev)
+  const nextKeys = Object.keys(next)
+
+  return (
+    prevKeys.length === nextKeys.length &&
+    prevKeys.every(
+      key =>
+        Object.hasOwn(next, key) &&
+        sameCronValue((prev as Record<string, unknown>)[key], (next as Record<string, unknown>)[key])
+    )
+  )
+}
+
 export function commitCronJobsRequest(request: CronJobsRequest, jobs: CronJob[]): boolean {
   if (!isCronJobsRequestCurrent(request)) {
     return false
@@ -77,19 +164,32 @@ export function commitCronJobsRequest(request: CronJobsRequest, jobs: CronJob[])
   // Consume the token so neither a duplicate completion nor any older request
   // can publish after this authoritative snapshot.
   cronJobsRequestGeneration += 1
+  $cronJobsFailedScope.set('')
+  $cronJobsLoadFailure.set(null)
   $cronJobsSnapshotScope.set(request.scope)
-  $cronJobs.set(jobs)
+
+  // An idle poll that answers the same jobs must not notify $cronJobs: the
+  // sidebar, splash triggers and routines view subscribe to it, and publishing a
+  // fresh array for identical rows re-rendered all of them every poll.
+  const previous = $cronJobs.get()
+  const unchanged =
+    previous === jobs || (previous.length === jobs.length && previous.every((job, i) => sameCronValue(job, jobs[i])))
+
+  if (!unchanged) {
+    $cronJobs.set(jobs)
+  }
 
   return true
 }
 
 /** Records a failed list request; false when a newer request supersedes it. */
-export function failCronJobsRequest(request: CronJobsRequest): boolean {
+export function failCronJobsRequest(request: CronJobsRequest, error: unknown = null): boolean {
   if (!isCronJobsRequestCurrent(request)) {
     return false
   }
 
   $cronJobsFailedScope.set(request.scope)
+  $cronJobsLoadFailure.set({ error, scope: request.scope })
 
   return true
 }
@@ -97,6 +197,7 @@ export function failCronJobsRequest(request: CronJobsRequest): boolean {
 export const setCronJobs = (jobs: CronJob[]) => {
   cronJobsRequestGeneration += 1
   $cronJobsFailedScope.set('')
+  $cronJobsLoadFailure.set(null)
   $cronJobsSnapshotScope.set('')
   $cronJobs.set(jobs)
 }

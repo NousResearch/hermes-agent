@@ -48,6 +48,9 @@ class _Engine:
     #: (matched phrase, profile name) of the most recent fire. Multi-phrase engines
     #: (sherpa) set this for profile routing; single-phrase engines leave it None.
     last_match: Optional[tuple[str, str]] = None
+    #: Agents' phrases this listener will not answer to (``phrases.UnheardPhrase``: the model
+    #: cannot spell it, or another agent's claim took the keyword); wake.status/start report them.
+    unheard: tuple[Any, ...] = ()
 
     def __init__(self, cfg: dict[str, Any]):
         _ensure_dep(self.feature, cfg)
@@ -85,15 +88,17 @@ class _OpenWakeWordEngine(_Engine):
     feature, section = "wake-openwakeword", "openwakeword"
 
     def _build(self, cfg, sub, ww) -> None:
-        from pyopen_wakeword import OpenWakeWord, OpenWakeWordFeatures
+        from pyopen_wakeword import Model, OpenWakeWord, OpenWakeWordFeatures
 
         model_ref = str(sub.get("model") or ww._BUNDLED_MODEL_NAME).strip()
-        # Default (or explicit "hey_hermes") → the bundled model; a custom path
-        # is used as-is. pyopen-wakeword bundles the shared feature models
+        # Default (or explicit "hey_hermes") → the bundled model; a name the package
+        # ships (hey_jarvis, alexa, ...) → its built-in model; anything else is a path.
+        # pyopen-wakeword bundles the shared feature models
         # (melspectrogram + embedding — byte-identical to the openWakeWord
         # v0.5.1 files) inside its wheel, so there is no download_models step.
         if model_ref.lower() in ww._BUNDLED_MODEL_ALIASES:
             model_ref = ww._bundled_wakeword_path()
+        builtin = next((m for m in Model if m.value == model_ref.lower()), None)
         # pyopen-wakeword returns a 0..1 score per completed window; sensitivity
         # IS the raw threshold a score must clear. Higher = stricter (fewer
         # false fires). Default 0.6 sits above openWakeWord's permissive 0.5
@@ -102,8 +107,32 @@ class _OpenWakeWordEngine(_Engine):
         self._confirm_needed = ww._confirmation_frames(cfg)
         self._confirm_streak = 0
         self._features = OpenWakeWordFeatures.from_builtin()
-        self._model = OpenWakeWord.from_model(model_ref)
+        if builtin is not None:
+            self._model = OpenWakeWord.from_builtin(builtin)
+        else:
+            path = os.path.expanduser(model_ref)
+            self._refuse_unloadable(path)
+            self._model = OpenWakeWord.from_model(path)
         self._labels = [self._model.id]
+
+    def _refuse_unloadable(self, path: str) -> None:
+        """Raise when TFLite cannot run ``path``. pyopen-wakeword ignores every failure TFLite reports for
+        a missing, damaged or wrong-type file, and carrying on segfaults the whole process."""
+        lib = self._features.lib
+        model = lib.TfLiteModelCreateFromFile(str(Path(path).resolve()).encode("utf-8"))
+        interpreter = lib.TfLiteInterpreterCreate(model, None) if model else None
+        usable = bool(interpreter) and lib.TfLiteInterpreterAllocateTensors(interpreter) == 0
+        if interpreter:
+            lib.TfLiteInterpreterDelete(interpreter)
+        if model:
+            lib.TfLiteModelDelete(model)
+        if usable:
+            return
+        self._features.close()
+        problem = "is not a working wake word model" if os.path.exists(path) else "was not found"
+        raise ValueError(
+            f"Wake word model {path!r} {problem}. Set wake_word.openwakeword.model "
+            "to the full path of a .tflite file, or to hey_hermes.")
 
     def process(self, frame) -> bool:
         # frame is a 1-D int16 ndarray; the features pipeline consumes int16
@@ -191,26 +220,39 @@ class _SherpaKwsEngine(_Engine):
             raise RuntimeError(f"sherpa KWS model not found at {d}")
 
         # Phrase set: this profile's phrase plus — with profile routing on — every other
-        # wake-enabled profile's phrase, so ONE listener can wake any profile.
-        phrase = str(ww._get(cfg, "phrase") or "hey hermes").strip()
-        phrase_map: dict[str, str] = {phrase: ww._active_profile_name()}
-        if bool(cfg.get("profile_routing", True)):
-            for prof, p in ww.enrolled_profile_phrases().items():
-                phrase_map.setdefault(p.strip(), prof)
-        phrases = list(phrase_map)
-        tokens = text2token([p.upper() for p in phrases], tokens=str(d / "tokens.txt"), tokens_type="bpe",
-                            bpe_model=str(d / "bpe.model"))
-        # sherpa keyword entries reject spaces in the @display-name; underscore them and
-        # map display → profile for match routing.
+        # wake-enabled profile's phrase, so ONE listener can wake any profile. Tokenized one
+        # phrase at a time: text2token silently skips a text the model cannot spell, so a batch
+        # paired by position handed every later phrase the next one's tokens (the wrong agent).
+        from speech.wake_word.phrases import NoHearablePhrase, UnheardPhrase, wake_display_key, wake_phrase_routes
         self._display_to_profile: dict[str, str] = {}
+        routes = wake_phrase_routes(cfg)
+        unheard: list[UnheardPhrase] = list(routes.taken)
         kw = tempfile.NamedTemporaryFile(mode="w", suffix=".txt", prefix="hermes-kws-", delete=False,
                                          encoding="utf-8")
-        for p, toks in zip(phrases, tokens):
-            display = p.upper().replace(" ", "_")
-            self._display_to_profile[display] = phrase_map[p]
-            kw.write(" ".join(toks) + f" @{display}\n")
+        spelled: dict[str, str] = {}  # token sequence -> the agent whose phrase spells it
+        for phrase, profile in routes.routes.items():
+            toks = text2token([phrase.upper()], tokens=str(d / "tokens.txt"), tokens_type="bpe",
+                              bpe_model=str(d / "bpe.model"))
+            seq = " ".join(toks[0]) if toks and toks[0] else ""
+            if not seq or seq in spelled:
+                lost = (UnheardPhrase(phrase, profile, "taken_by", spelled[seq]) if seq
+                        else UnheardPhrase(phrase, profile, "cannot_spell"))
+                logger.warning("wake word: dropping phrase %r for agent %r: %s", phrase, profile,
+                               f"{lost.taken_by!r} already has the same keyword" if seq
+                               else "the keyword model cannot spell it")
+                unheard.append(lost)
+                continue
+            spelled[seq] = profile
+            # sherpa keyword entries reject spaces in the @display-name; map display → profile.
+            display = wake_display_key(phrase)
+            self._display_to_profile[display] = profile
+            kw.write(f"{seq} @{display}\n")
         kw.close()
         self._keywords_file = kw.name
+        self.unheard = tuple(unheard)
+        if not spelled:
+            os.unlink(kw.name)
+            raise NoHearablePhrase(unheard)
 
         # Shared 0..1 sensitivity → sherpa keywords_threshold. 0.5 lands on sherpa's
         # recommended 0.25; a stricter 0.35 missed ~12% of true positives in live TTS

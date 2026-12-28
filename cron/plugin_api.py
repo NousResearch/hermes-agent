@@ -96,7 +96,7 @@ def ensure_named_job(
     """
     from cron.jobs import _normalize_job_record, load_jobs
     from cron.scheduler import CronSchedulerRegistrationError, create_job_with_scheduler_registration
-    from cron.scheduler_provider import resolve_cron_scheduler
+    from cron.scheduler_provider import effective_cron_scheduler
 
     if not isinstance(name, str) or not name or name != name.strip():
         raise ValueError(
@@ -112,7 +112,7 @@ def ensure_named_job(
             job = matches[0]
             if job.get("enabled", True):
                 try:
-                    resolve_cron_scheduler().register_job(job)
+                    effective_cron_scheduler().register_job(job)
                 except Exception as exc:
                     raise CronSchedulerRegistrationError(job, exc) from exc
             return job
@@ -184,8 +184,8 @@ def agent_scheduling_allowed(*, home: _Optional[str | _Path] = None) -> bool:
     ``home`` reads that profile's config instead of the active one's (``~`` and environment
     variables expanded once) without hydrating that profile's secrets or running its secret sources;
     a ``home`` that is not an existing directory returns ``False``.
-    A profile with no ``config.yaml`` returns ``False`` (cron skips its config then, so a managed
-    overlay alone never enables it). A frozen-policy worker is detached from profile files and
+    A profile with no ``config.yaml`` returns ``False`` even when managed settings enable scheduling.
+    A frozen-policy worker is detached from profile files and
     answers only for its own profile, from its config snapshot; another ``home`` returns ``False``.
     """
     from agent.safe_worker_policy import worker_config_snapshot
@@ -204,7 +204,7 @@ def agent_scheduling_allowed(*, home: _Optional[str | _Path] = None) -> bool:
             from hermes_cli.config_effective import load_user_config_effective
             cfg_path = get_config_path()
             if not config_exists(str(cfg_path)):
-                return False  # same guard cron/scheduler.py applies before reading the config
+                return False  # same scheduling opt-in rule as cron/scheduler.py
             cfg = load_user_config_effective(cfg_path, fail_closed=True)
     except (Exception, ConfigBackendUnavailable):  # unreadable, unparsable, backend down or unbindable
         _logger.debug("cron.allow_agent_scheduling unreadable for %s", home or "the active profile",

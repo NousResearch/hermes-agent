@@ -33,6 +33,8 @@ interface RegistryProfileRouteAgent {
 
 interface RegistryProfileRouteSource {
   [field: string]: unknown
+  /** An SSH machine with no Hermes: there is nothing on it to dial. */
+  agentToolsOnly?: boolean
   id: string
   kind: 'cloud' | 'local' | 'remote' | 'ssh'
   remoteProfile?: string
@@ -43,6 +45,24 @@ interface BuildRegistryProfileRoutesOptions {
   legacyRoutes?: OpaqueProfileRoute[]
   primaryConnectionId?: string
   sources: RegistryProfileRouteSource[]
+}
+
+/** A keyed route read must not dial unrelated sources or silently change owners. */
+export function profileRouteConnections<T extends RegistryProfileRouteSource>(
+  sources: T[],
+  connectionId?: unknown
+): T[] {
+  if (connectionId === undefined) {
+    return sources
+  }
+
+  const source = typeof connectionId === 'string' && sources.find(candidate => candidate.id === connectionId)
+
+  if (!source) {
+    throw new Error('Profile route connection is unavailable')
+  }
+
+  return [source]
 }
 
 interface BuildOpaqueProfileRoutesOptions {
@@ -103,7 +123,7 @@ export function undialedSshRouteSeeds(
   const dialed = new Set(agents.map(agent => agent.connectionId))
 
   return sources
-    .filter(source => source.kind === 'ssh' && !dialed.has(source.id))
+    .filter(source => source.kind === 'ssh' && !source.agentToolsOnly && !dialed.has(source.id))
     .map(source => ({
       connectionId: source.id,
       // remoteProfile is the backend target, not the source-local route. Keep

@@ -2,6 +2,7 @@ import { isGatewayReauthRequired } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
+import { AgentUserDeviceSetting } from '@/app/agent-settings/user-device-setting'
 import { RemoteSetupFields } from '@/components/remote-setup/fields'
 import { useRemoteSetup } from '@/components/remote-setup/use-remote-setup'
 import { Button } from '@/components/ui/button'
@@ -23,13 +24,16 @@ import {
 } from '@/store/connections'
 import { managedUpdatesSupported } from '@/store/managed-updates'
 import { notify, notifyError, readableError } from '@/store/notifications'
+import { $activeGatewayProfile } from '@/store/profile'
 import { requestRoute } from '@/store/recovery-requests'
+import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { CloudModePanel } from './cloud-mode-panel'
 import { CloudSignInPendingRow } from './cloud-sign-in-pending'
 import { ConnectionsRegistrySection } from './connections-registry'
 import { CONTROL_TEXT } from './constants'
+import { GatewayAutostartSetting, useGatewayAutostartShown } from './gateway-autostart-setting'
 import { type GatewayMode, GatewayModeSection } from './gateway-mode-section'
 import { KeychainEncryptionSetting, useKeychainEncryption } from './keychain-encryption-setting'
 import { ManagedUpdatesSection } from './managed-updates-section'
@@ -90,15 +94,18 @@ const EMPTY_STATE: GatewaySettingsState = {
 }
 
 export function normalizeGatewaySettingsState(
-  config: Partial<GatewaySettingsState> | null | undefined
+  config: Partial<GatewaySettingsState> | null | undefined,
+  remoteOnly = false
 ): GatewaySettingsState {
-  if (!config || typeof config !== 'object') {
-    return { ...EMPTY_STATE }
+  const entries = config && typeof config === 'object' ? Object.entries(config) : []
+  const defined = Object.fromEntries(entries.filter(([, value]) => value != null))
+  const state = { ...EMPTY_STATE, ...defined }
+
+  if (remoteOnly && state.mode === 'local') {
+    state.mode = 'cloud'
   }
 
-  const defined = Object.fromEntries(Object.entries(config).filter(([, value]) => value != null))
-
-  return { ...EMPTY_STATE, ...defined }
+  return state
 }
 
 export function savedCloudConnectionUrl(config: Pick<GatewaySettingsState, 'mode' | 'remoteUrl'>): string {
@@ -308,15 +315,19 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
   const keychainEncryption = useKeychainEncryption()
 
   const acceptSavedConfig = (config: GatewaySettingsState): void => {
-    const normalized = normalizeGatewaySettingsState(config)
+    const normalized = normalizeGatewaySettingsState(config, window.hermesDesktop?.remoteOnlyBackend)
+
+    // A saved sign-in can still hold the token of the gateway saved before it, and an env-owned remote
+    // takes its token from the environment: neither is a token for this address.
+    const ownsToken = normalized.remoteAuthMode === 'token' && !normalized.envOverride
 
     setState(normalized)
     remote.reset({
       url: normalized.remoteUrl,
       authMode: normalized.remoteAuthMode,
       oauthConnected: normalized.remoteOauthConnected,
-      tokenSet: normalized.remoteTokenSet,
-      tokenPreview: normalized.remoteTokenPreview
+      tokenSet: ownsToken && normalized.remoteTokenSet,
+      tokenPreview: ownsToken ? normalized.remoteTokenPreview : null
     })
   }
 
@@ -953,6 +964,15 @@ function GatewayDiagnosticsRows({ keychain }: { keychain: ReturnType<typeof useK
   )
 }
 
+/** This computer (HADESK-627): whether agents on another machine may act on this one. The owner is
+ *  the window's own connection — a local one hides the row, as it always has. */
+function ThisComputerSection() {
+  const connection = useStore($connection)
+  const profile = useStore($activeGatewayProfile)
+
+  return <AgentUserDeviceSetting owner={{ connectionId: connection?.connectionId || 'local', profile }} />
+}
+
 interface GatewayPageTailProps {
   keychain: ReturnType<typeof useKeychainEncryption>
   /** A subpage view: only the diagnostics, never the registry editors. */
@@ -964,6 +984,7 @@ function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
   const { t } = useI18n()
   const redesign = usePortalShell()
   const webAccessAvailable = useWebAccessAvailable()
+  const autostartShown = useGatewayAutostartShown()
 
   return redesign ? (
     standalone ? (
@@ -971,39 +992,49 @@ function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
         <GatewayDiagnosticsRows keychain={keychain} />
       </SettingsCard>
     ) : (
-      <>
-        {/* Redesign (856:5142): keychain, diagnostics and managed SSH updates sit under the saved
-          connections' Advanced disclosure. */}
-        <ConnectionsRegistrySection
-          advanced={
-            <>
+      /* Redesign (856:5142, HADESK-627): This computer follows the Machines card and the page closes
+         on Advanced — keychain, diagnostics, managed SSH updates and the fleet-wide update. */
+      <ConnectionsRegistrySection
+        advanced={
+          <>
+            <SettingsCard>
+              <GatewayDiagnosticsRows keychain={keychain} />
+            </SettingsCard>
+            <ManagedUpdatesSection />
+          </>
+        }
+        afterMachines={
+          <>
+            <ThisComputerSection />
+            {/* The hidden rail drops its Web access destination; this keeps the pane one click away. */}
+            {webAccessAvailable && (
               <SettingsCard>
-                <GatewayDiagnosticsRows keychain={keychain} />
+                <SettingsLinkRow
+                  description={t.settings.gateway.webAccess.intro}
+                  onClick={() => requestRoute('/settings?tab=web-access')}
+                  title={t.settings.gateway.webAccess.title}
+                />
               </SettingsCard>
-              <ManagedUpdatesSection />
-            </>
-          }
-          advancedCount={2}
-        />
-        {/* The hidden rail drops its Web access destination; this keeps the pane one click away. */}
-        {webAccessAvailable && (
-          <SettingsCard>
-            <SettingsLinkRow
-              description={t.settings.gateway.webAccess.intro}
-              onClick={() => requestRoute('/settings?tab=web-access')}
-              title={t.settings.gateway.webAccess.title}
-            />
-          </SettingsCard>
-        )}
-      </>
+            )}
+          </>
+        }
+      />
     )
   ) : (
     <>
+      {/* Classic only (the redesign shows it under System); parity with settings-manifest (local active target). */}
+      {autostartShown ? (
+        <div className="mt-5" id={settingElementId(SETTING_IDS.gateway.gatewayAutostart)}>
+          <GatewayAutostartSetting />
+        </div>
+      ) : null}
       <div className="mt-6 grid gap-1">
         <GatewayDiagnosticsRows keychain={keychain} />
       </div>
       {/* Preserve the full legacy page outside subpage navigation, without
         mounting registry editors in connection-only or recovery views. */}
+      {/* Classic has no agent pages: the agent it is talking to gets its row on the primary gateway page. */}
+      <ThisComputerSection />
       {standalone ? null : (
         <>
           <ConnectionsRegistrySection />

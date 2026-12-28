@@ -79,6 +79,7 @@ const CLOUD_AGENT_REGISTRY_VERSION = 2
  */
 export function createCloudAgentRegistry(io: CloudAgentRegistryIo, normalizeBaseUrl: (url: string) => string) {
   let cache: CloudAgentRegistryState | null = null
+  const listeners = new Set<() => void>()
 
   const readBindings = (value: unknown): Record<string, CloudAgentBinding> => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -148,6 +149,9 @@ export function createCloudAgentRegistry(io: CloudAgentRegistryIo, normalizeBase
     } catch {
       // Best-effort: the in-memory map still serves this run.
     }
+    for (const listener of listeners) {
+      listener()
+    }
   }
 
   const keyFor = (url: string): null | string => {
@@ -166,6 +170,12 @@ export function createCloudAgentRegistry(io: CloudAgentRegistryIo, normalizeBase
   }
 
   return {
+    /** Includes silent rediscovery during refresh, not just explicit Portal selections. */
+    onChange(listener: () => void) {
+      listeners.add(listener)
+
+      return () => listeners.delete(listener)
+    },
     /** Routing hint only: the last agent id discovery recorded for this URL. */
     agentIdFor(url: string): null | string {
       return bindingFor(url)?.agentId ?? null
@@ -429,6 +439,14 @@ export function createCloudAgentAuth(deps: CloudAgentAuthDeps) {
     return deps.registry.bindingFor(url)?.agentId === agentId
   }
 
+  /** Binding check for picks made in this session. A sign-out keeps the registry, so the
+   *  binding alone still reads current after the bearers behind it are gone. */
+  function sessionBindings(): (url: string, agentId: string) => boolean {
+    const generation = sessionGeneration
+
+    return (url, agentId) => generation === sessionGeneration && isBindingCurrent(url, agentId)
+  }
+
   function freshAgentIdFor(url: string): null | string {
     const binding = deps.registry.bindingFor(url)
 
@@ -594,6 +612,7 @@ export function createCloudAgentAuth(deps: CloudAgentAuthDeps) {
     reconcileDiscovered,
     confirmedAgentIdFor,
     isBindingCurrent,
+    sessionBindings,
     adoptSessionOrg,
     signIn,
     logout

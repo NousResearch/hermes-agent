@@ -54,12 +54,16 @@ export interface PortalComposerProps {
 export interface PortalConversation {
   active: boolean
   levelStore: ReadableAtom<number>
+  /** The user's mic loudness 0..1 (the strip's waveform); `levelStore` can follow the reply instead. */
+  micLevelStore: ReadableAtom<number>
   muted: boolean
   onEnd: () => void
   onStart: () => void
   onStopTurn: () => void
   onToggleMute: () => void
   status: ConversationStatus
+  /** What the user is saying that is not in the chat yet (display only; '' when nothing is). */
+  wordsStore: ReadableAtom<string>
 }
 
 export interface PortalDictation {

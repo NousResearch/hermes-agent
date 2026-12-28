@@ -17,6 +17,7 @@ import { renderGatewayRooms } from './gateway-group-rooms-test-harness'
 import { $groupChats, $groupChatWorkspace, updateGroupChat } from './group-chat'
 import type * as GroupChatParts from './group-chat-parts'
 import { GroupChatWorkspace } from './group-chat-view'
+import { durableGroupChatMembers } from './group-membership'
 import { scriptedStorage } from './group-test-utils'
 import { translateBots } from './i18n-test-helper'
 import { setPluginCtx } from './shared'
@@ -60,7 +61,10 @@ beforeEach(() => {
 afterEach(() => { cleanup(); setPluginCtx(null); localStorage.clear() })
 
 const box = (row: Element | undefined) => row?.closest('label')?.querySelector('button[role="checkbox"]') as HTMLButtonElement
-const localOnly = () => request.mock.calls.every(call => call[0]?.connectionId === 'local')
+
+/** The dialog asks the picked Bots' machines once they are picked. */
+// eslint-disable-next-line no-restricted-globals -- the dialog is portalled into the live document
+const hostChosen = () => waitFor(() => expect(document.querySelector('[data-group-engine]')?.getAttribute('data-group-engine')).not.toBe('checking'))
 
 async function openDialog(onCreated = vi.fn()) {
   const view = render(<CreateGroupChatDialog onClose={vi.fn()} onCreated={onCreated} open roster={roster} />)
@@ -74,6 +78,7 @@ async function openDialog(onCreated = vi.fn()) {
 async function createWithMini({ rows, onCreated }: Awaited<ReturnType<typeof openDialog>>) {
   fireEvent.click(box(rows[0]))
   fireEvent.click(box(rows[1]))
+  await hostChosen()
   fireEvent.change(screen.getByRole('textbox', { name: 'Group name' }), { target: { value: 'Team' } })
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Create group (2)' })) })
   await waitFor(() => expect(onCreated).toHaveBeenCalledOnce())
@@ -90,6 +95,7 @@ it('seats a named profile from another computer on that gateway, pinned to that 
   fireEvent.click(box(dialog.rows[0]))
   fireEvent.click(box(dialog.baseElement.querySelector('[data-bot-face="coder"]')!))
   expect(dialog.baseElement.querySelector('[data-group-engine="desktop"]')).toBeNull()
+  await hostChosen()
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Create group (2)' })) })
   await waitFor(() => expect(dialog.onCreated).toHaveBeenCalledOnce())
 
@@ -118,15 +124,15 @@ it('seats a Bot from another connection: the room on this gateway, the invitatio
   // Two default Bots: the one from Mac Mini joins under a handle and name that say where it runs.
   expect(create.members).toEqual([
     { member_id: 'default', profile: 'default', handle: 'hermes', target: { kind: 'local', profile: 'default' } },
-    { member_id: 'hermes-mac-mini', profile: 'default', handle: 'hermes-mac-mini', display_name: 'Hermes · Mac Mini',
+    { member_id: 'mac-mini', profile: 'default', handle: 'mac-mini', display_name: 'Hermes · Mac Mini',
       target: { kind: 'peer', peer_id: 'install:3f2a0000000000000000000000000000', installation_id: 'install:3f2a0000000000000000000000000000', profile: 'default',
         capability_digest: MINI.room_link.catalog.catalog_digest } }])
   expect(calls.find(call => call[1] === 'groups.peer.invite')![2]).toEqual({
-    profile: 'default', room_id: create.room_id, member_id: 'hermes-mac-mini', home_install_id: 'install:a18b0000000000000000000000000000',
+    profile: 'default', room_id: create.room_id, member_id: 'mac-mini', home_install_id: 'install:a18b0000000000000000000000000000',
     authority_gateway_id: 'install:a18b0000000000000000000000000000', authority_epoch: 1, ttl_seconds: 86400, status_ttl_seconds: 2592000 })
   // The grant goes only to the endpoint in the catalog the room pinned.
   expect(calls.find(call => call[1] === 'groups.peer.register')![2]).toEqual({
-    profile: 'default', room_id: create.room_id, member_id: 'hermes-mac-mini', target_url: MINI.room_link.catalog.endpoint.url,
+    profile: 'default', room_id: create.room_id, member_id: 'mac-mini', target_url: MINI.room_link.catalog.endpoint.url,
     target_profile: 'default', grant: 'grant-for-linked', catalog: MINI.room_link.catalog })
   expect(Object.values($canonicalGroupBindings.get()).map(binding => binding.roomId)).toEqual([create.room_id])
   expect(notify).not.toHaveBeenCalled()
@@ -146,7 +152,7 @@ it.each([
   // The opened group chat's row says why; one notice names who is missing, so a failed seat is never silent.
   expect(notify.mock.calls).toEqual([[{ kind: 'warning', message: words.createdNotJoined.replace('{names}', 'Hermes · Mac Mini') }]])
   const [binding] = Object.values($canonicalGroupBindings.get())
-  expect(peerJoinText($peerJoinErrors.get()[peerJoinKey(binding, 'hermes-mac-mini')], 'Hermes · Mac Mini', words)).toBe(why.replace('{name}', 'Hermes · Mac Mini'))
+  expect(peerJoinText($peerJoinErrors.get()[peerJoinKey(binding, 'mac-mini')], 'Hermes · Mac Mini', words)).toBe(why.replace('{name}', 'Hermes · Mac Mini'))
   expect(request.mock.calls.some(call => call[1] === 'groups.peer.register')).toBe(registers)
   expect(Object.values($canonicalGroupBindings.get())).toHaveLength(1)
   expect(request.mock.calls.filter(call => call[1] === 'groups.create')).toHaveLength(1)
@@ -156,7 +162,7 @@ it.each([
 
 it.each([
   ['uses classic groups', { driver: false, persistent_process: false }],
-  ['ends with Desktop', { ...HOME, persistent_process: false }]
+  ['ends with Desktop', { ...HOME, persistent_process: false, room_link: { enabled: false } }]
 ])('never makes a Desktop-driven group chat when the owner %s and offers Retry', async (_case, capabilities) => {
   gateways(home(method => method === 'groups.capabilities' ? capabilities : undefined))
   const { baseElement } = render(<CreateGroupChatDialog onClose={vi.fn()} open roster={roster} />)
@@ -165,11 +171,12 @@ it.each([
   const rows = [...baseElement.querySelectorAll('[data-bot-face="default"]')]
   fireEvent.click(box(rows[0]))
   fireEvent.click(box(rows[1]))
+  await hostChosen()
   expect(baseElement.querySelector('[data-group-engine="desktop"]')).toBeNull()
   expect(baseElement.querySelector('[data-group-engine="unavailable"]')).toBeTruthy()
   expect((screen.getByRole('button', { name: 'Create group (2)' }) as HTMLButtonElement).disabled).toBe(true)
   expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
-  expect(localOnly()).toBe(true)
+  expect(request.mock.calls.some(call => call[1] === 'groups.create')).toBe(false)
   expect($groupChats.get()).toEqual({})
 })
 
@@ -183,6 +190,7 @@ it.each([['owner', false], ['lender', false], ['seatable', false], ['owner', tru
     const dialog = await openDialog()
     fireEvent.click(box(dialog.rows[0]))
     fireEvent.click(box(dialog.rows[1]))
+    await hostChosen()
     expect(dialog.baseElement.querySelector(`[data-group-engine="${enabled ? 'unavailable' : 'gateway-peer'}"]`)).toBeTruthy()
     changed = true
 
@@ -226,6 +234,81 @@ it('refuses a roster whose Bots would share a handle or id even after naming the
     .toEqual({ problem: 'duplicateMember' })
   const seated = canonicalGroupRoster(route, [{ name: 'alpha', connectionId: 'local' }, { ...mac, title: 'Reviewer' }], pin)
   expect('roster' in seated && seated.roster[1]).toMatchObject({ member_id: 'hermes', handle: 'hermes', display_name: 'Reviewer · Mac Mini' })
+})
+
+it('keeps a peer machine name distinct from a renamed local member id', () => {
+  const members = durableGroupChatMembers([
+    { name: 'coder', title: 'Alice', connectionId: 'local' },
+    peerRosterRow('mini', 'Coder')
+  ])
+  const result = canonicalGroupRoster(route, members, pin)
+  expect(result).toMatchObject({ roster: [
+    { member_id: 'coder', handle: 'alice' },
+    { profile: 'default', target: { kind: 'peer' } }
+  ] })
+})
+
+it('disambiguates colliding local friendly or machine handles instead of refusing group creation', () => {
+  const onSpark = durableGroupChatMembers([
+    { name: 'default', connectionId: 'local', connectionLabel: 'Spark' },
+    { name: 'spark', connectionId: 'local', connectionLabel: 'Spark' }
+  ])
+  const sparkRoster = canonicalGroupRoster(route, onSpark)
+  expect('roster' in sparkRoster && sparkRoster.roster.map(m => [m.profile, m.handle])).toEqual([
+    ['default', 'hermes'],
+    ['spark', 'spark']
+  ])
+
+  // Non-colliding default on Spark keeps its machine handle.
+  const noCollision = canonicalGroupRoster(
+    route,
+    durableGroupChatMembers([
+      { name: 'default', connectionId: 'local', connectionLabel: 'Spark' },
+      { name: 'research', connectionId: 'local', connectionLabel: 'Spark' }
+    ])
+  )
+  expect('roster' in noCollision && noCollision.roster.map(m => [m.profile, m.handle])).toEqual([
+    ['default', 'spark'],
+    ['research', 'research']
+  ])
+
+  // Two renamed local bots sharing a friendly title fall back to their profile handles.
+  const sameTitle = canonicalGroupRoster(
+    route,
+    durableGroupChatMembers([
+      { name: 'coder', title: 'Helper', connectionId: 'local' },
+      { name: 'writer', title: 'Helper', connectionId: 'local' }
+    ])
+  )
+  expect('roster' in sameTitle && sameTitle.roster.map(m => [m.profile, m.handle])).toEqual([
+    ['coder', 'coder'],
+    ['writer', 'writer']
+  ])
+})
+
+it('avoids colliding with a peer hermes handle when disambiguating a local default collision', () => {
+  const mixedRoster = canonicalGroupRoster(
+    route,
+    [
+      ...durableGroupChatMembers([
+        { name: 'default', connectionId: 'local', connectionLabel: 'Spark' },
+        { name: 'spark', connectionId: 'local', connectionLabel: 'Spark' }
+      ]),
+      peer('box', 'box.example.com')
+    ],
+    pin
+  )
+  expect('roster' in mixedRoster && mixedRoster.roster.map(m => [m.profile, m.handle])).toEqual([
+    ['default', 'default'],
+    ['spark', 'spark'],
+    ['default', 'hermes']
+  ])
+})
+
+it('does not repeat the machine name in peer display_name when the peer already carries it', () => {
+  const sparkPeer = { name: 'default', display_name: 'Spark', handle: 'spark', connectionId: 'spark', connectionLabel: 'Spark', remoteSource: true }
+  const seated = canonicalGroupRoster(route, [{ name: 'alpha', connectionId: 'local' }, sparkPeer], pin)
+  expect('roster' in seated && seated.roster[1]).toMatchObject({ handle: 'spark', display_name: 'Spark' })
 })
 
 it('gives Bots from distinct connections distinct handles, whatever script their connections are named in', () => {
@@ -272,6 +355,10 @@ function lifecycleGateway(older: Array<{ room_id: string; name: string; members:
     return ({
       'groups.create': { room: state.room },
       'groups.list': { rooms: state.ended ? [] : [...older, state.room], next_offset: null },
+      'groups.list_all': {
+        rooms: state.ended ? [] : [...older, state.room].map(room => ({ ...room, profile: 'default' })),
+        next_offset: null
+      },
       'groups.state': { room: { ...state.room, room_id: params.room_id, latest_seq: 0 }, driver_status: {} },
       'groups.log': { events: [] },
       'groups.send': { event: {}, client_event_id: params.event_id, accepted: true, driver_started: true },
@@ -315,9 +402,10 @@ it.each(['header', 'sidebar'].flatMap(entry => ['empty', 'another room', 'peer u
   const view = entry === 'header' ? render(<GroupChatWorkspace group="Team" members={roster} />) : renderGatewayRooms()
 
   if (entry === 'header') {
-    const disband = (await screen.findByRole('button', { name: 'Disband' })) as HTMLButtonElement
-    await waitFor(() => expect(disband.disabled).toBe(false))
-    fireEvent.click(disband)
+    const more = (await screen.findByRole('button', { name: words.moreActions })) as HTMLButtonElement
+    await waitFor(() => expect(more.disabled).toBe(false))
+    fireEvent.keyDown(more, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: words.deleteGroupChat }))
   } else {
     fireEvent.contextMenu(await screen.findByRole('button', { name: 'Team' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Disband' }))
@@ -363,9 +451,14 @@ it('retries a lost create reply with one immutable intent; changing the name or 
   const dialog = await openDialog()
   fireEvent.click(box(dialog.rows[0]))
   fireEvent.click(box(dialog.rows[1]))
+  await hostChosen()
   const name = screen.getByRole('textbox', { name: 'Group name' })
   fireEvent.change(name, { target: { value: 'Team' } })
-  const submit = async () => act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Create group/ })) })
+  const submit = async () => {
+    await hostChosen()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Create group/ })) })
+  }
+
   await submit()
   // #150235: a lost reply says trying again is safe, in the dialog, instead of an error toast.
   expect(screen.getByText(words.createUncertain)).toBeTruthy()
@@ -402,13 +495,15 @@ it.each(['owner', 'lender'])('keeps the draft and a working Retry after a failed
   const dialog = await openDialog()
   fireEvent.click(box(dialog.rows[0]))
   fireEvent.click(box(dialog.rows[1]))
+  await hostChosen()
   const name = screen.getByRole('textbox', { name: 'Group name' })
   fireEvent.change(name, { target: { value: 'Keep this draft' } })
 
   if (failing === 'owner') {
     offline = true
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Create group (2)' })) })
-  } else {expect(screen.getByText('Could not check Mac Mini. Make sure Hermes is running there, then retry.')).toBeTruthy()}
+    await hostChosen()
+  } else {expect(screen.getByText('Can’t reach Mac Mini. Make sure it is on and Hermes is running there, then retry.')).toBeTruthy()}
 
   expect((screen.getByRole('button', { name: 'Create group (2)' }) as HTMLButtonElement).disabled).toBe(true)
   expect(dialog.baseElement.querySelector('[data-group-engine="desktop"]')).toBeNull()

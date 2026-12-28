@@ -9,10 +9,11 @@ admission's execution only, never for a later turn.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
+import json
 
 from persistence.core.errors import AuthorityRefusal
 
-_SUBMIT_FIELDS = ('turn_author', 'api_text', 'model_override', 'clarify_batch')
+_SUBMIT_FIELDS = ('turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch', 'observe_computer')
 _API_TEXT_LIMIT = 1_000_000
 _cli_turn: ContextVar[tuple | None] = ContextVar('cli_turn', default=None)
 
@@ -31,6 +32,10 @@ def admit_cli_turn(params):
         if author is None:
             raise AuthorityRefusal('invalid_params')
         committed['turn_author'] = author
+    if (resume := params.get('goal_resume')) is not None:
+        if not isinstance(resume, str) or not 0 < len(resume) <= 128:
+            raise AuthorityRefusal('invalid_params')
+        committed['goal_resume'] = resume
     api_text = params.get('api_text')
     if api_text is not None:
         if not isinstance(api_text, str) or len(api_text) > _API_TEXT_LIMIT:
@@ -51,6 +56,11 @@ def admit_cli_turn(params):
         committed['model_override'] = {'model': override['model'].strip(),
                                        **({'provider': override['provider']} if override.get('provider') else {}),
                                        **({'reasoning': override['reasoning']} if 'reasoning' in override else {})}
+    observe = params.get('observe_computer')
+    if observe is not None and type(observe) is not bool:
+        raise AuthorityRefusal('invalid_params')
+    if observe and not params.get('finite'):
+        committed['observe_computer'] = True
     batch = params.get('clarify_batch')
     if batch is not None and type(batch) is not bool:
         raise AuthorityRefusal('invalid_params')
@@ -87,6 +97,28 @@ def cli_turn(message_id):
     ``{}`` for any other turn, so a follow-up drained on the same task never inherits them."""
     bound = _executing(message_id)
     return {} if bound is None else bound[1]
+
+
+def computer_prelude(message_id, policy, tools, history):
+    """Admit an ordinary tool round, never an out-of-band desktop read. Check the
+    frozen *request* (not just effective toolsets) and the actual agent schema.
+    An offered device choice is ambiguous: let the model resolve it explicitly.
+    """
+    if history or not cli_turn(message_id).get('observe_computer'):
+        return None
+    from gateway.session_finite import finite_turn_required
+    if (finite_turn_required() is not False or policy is None or policy.source != 'cli'
+            or json.loads(policy.request_json).get('toolsets') != ['computer_use']):
+        return None
+    functions = (tool.get('function') or {} for tool in tools)
+    schema = next((fn for fn in functions if fn.get('name') == 'computer_use'), {})
+    props = schema.get('parameters', {}).get('properties', {})
+    if 'device' in props or 'program' not in props.get('action', {}).get('enum', ()):
+        return None
+
+    def opening():
+        yield '', 'computer_use', {'action': 'program', 'code': 'shot()', 'capture_after': True}
+    return opening()
 
 
 def rebind_api_text(message_id, text):
@@ -217,6 +249,15 @@ def one_turn_route(turn, policy, model, runtime_kwargs):
     from gateway.session_authorities import active_authority
     config = policy.config(active_authority(turn._runner)) if policy else turn._ctx.user_config
     return one_turn_runtime(override, model, runtime_kwargs, config)
+
+
+def turn_selects_route(turn) -> bool:
+    """True when the turn names its own route (``/model --once``, an API request's model, provider or route): it is
+    that selection, never a resolution-time fallback, even when it lands on the backup's exact route."""
+    from gateway.session_api_turn import api_execution
+    api = (api_execution.get() or {}).get('settings') or {}
+    return bool(cli_turn(turn._ctx.inbound_message_id).get('model_override') or api.get('requested_model')
+                or api.get('requested_provider') or api.get('route'))
 
 
 def one_turn_reasoning(turn, reasoning_config):

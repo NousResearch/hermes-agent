@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
-import { useQuery } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useMemo, useState } from 'react'
 import { useLocation } from 'react-router'
 
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -125,6 +125,16 @@ export function useCapabilityScope({
     enabled: !fixedProfile && multiConnection
   })
 
+  // The sidebar's agents follow this event too: an agent created on another machine is offered in both.
+  const queryClient = useQueryClient()
+  useEffect(
+    () =>
+      window.hermesDesktop?.onAgentRosterChanged?.(
+        () => void queryClient.invalidateQueries({ queryKey: ['capabilities-agent-roster'] })
+      ),
+    [queryClient]
+  )
+
   // The redesign reads and writes a roster alias on the profile it serves from; classic keeps
   // addressing the alias by its own name.
   const scopeProfile: ProfileScope = useMemo(
@@ -245,10 +255,14 @@ function servedProfile(selection: ProfileScope, agents: DesktopRosterAgent[] | u
  * >1 option; hidden otherwise to avoid clutter.
  */
 export function CapabilityScopeSelector({
+  align,
   compact = false,
   quiet = false,
   scope
 }: {
+  /** The trigger lives in a right-aligned header cell: anchoring the menu to the trigger's inline
+   *  start keeps it inside the content column once the header stacks (HADESK-624). */
+  align?: 'center' | 'end' | 'start'
   /** In Plugins, the selector belongs only to the Agent column. */
   compact?: boolean
   /** In the redesigned header the trigger names the scope itself; its look is the header's. */
@@ -271,6 +285,7 @@ export function CapabilityScopeSelector({
           aria-label={quiet ? t.skills.configuringProfile : undefined}
           className={quiet ? undefined : cn('text-xs', compact ? 'h-6 min-w-0 w-full px-2 truncate' : 'h-7 w-56')}
         >
+          {quiet && <span aria-hidden className="capability-scope-dot" />}
           {compact ? (
             <span className="min-w-0 truncate" data-slot="compact-select-value">
               <SelectValue />
@@ -279,7 +294,7 @@ export function CapabilityScopeSelector({
             <SelectValue />
           )}
         </SelectTrigger>
-        <SelectContent className={compact ? 'max-w-(--radix-select-content-available-width)' : undefined}>
+        <SelectContent align={align} className={compact ? 'max-w-(--radix-select-content-available-width)' : undefined}>
           {scope.options.map(option => (
             <SelectItem
               className={compact ? '[&>span:last-child]:min-w-0 [&>span:last-child]:truncate' : undefined}

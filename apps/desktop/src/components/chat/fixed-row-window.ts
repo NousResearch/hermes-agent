@@ -1,5 +1,8 @@
 import type { RefObject, UIEvent } from 'react'
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+
+import { registerFindVirtualSource } from '@/lib/find-virtual-source'
 
 export interface LineChunk<T> {
   lines: T[]
@@ -11,6 +14,9 @@ export interface TextLineChunk extends LineChunk<string> {
 }
 
 interface FixedRowWindowOptions {
+  /** Every row's text as it renders. When set, the scroller is registered as a
+   *  find-in-page source so search reaches rows outside the window. */
+  findRows?: readonly string[]
   overscanRows: number
   rowPx: number
   rowsPerChunk: number
@@ -50,6 +56,7 @@ export function chunkTextLines(text: string, perChunk: number): TextLineChunk[] 
 type ChunkWindow = Pick<FixedRowWindow, 'afterRows' | 'beforeRows' | 'endChunk' | 'startChunk'>
 
 export function useFixedRowWindow({
+  findRows,
   overscanRows,
   rowPx,
   rowsPerChunk,
@@ -150,6 +157,31 @@ export function useFixedRowWindow({
       cancelFrame()
     }
   }, [cancelFrame, sync])
+
+  // Find-in-page over the whole backing text (#174650): register the scroller
+  // so the walker can count unmounted rows and scroll a match's row into view.
+  useLayoutEffect(() => {
+    const node = scrollerRef.current
+
+    if (!node || !findRows) {
+      return
+    }
+
+    return registerFindVirtualSource(node, {
+      revealRow: row => {
+        const height = node.clientHeight || 800
+        const top = row * rowPx
+
+        if (top < node.scrollTop || top + rowPx > node.scrollTop + height) {
+          node.scrollTop = Math.max(0, top - Math.floor((height - rowPx) / 2))
+        }
+
+        // Commit now: the walker highlights the row's DOM right after this.
+        flushSync(() => sync(node))
+      },
+      rows: findRows
+    })
+  }, [findRows, rowPx, sync])
 
   return { ...win, onScroll, scrollerRef }
 }

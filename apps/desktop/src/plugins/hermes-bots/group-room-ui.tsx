@@ -111,6 +111,7 @@ const isShownBusy = (status: ShownStatus): status is ReturnType<typeof busyAt> =
 export const shownDetail = (status: ShownStatus) => ('detail' in status && status.detail) || undefined
 
 const STATUS_TONE: Record<ShownKind, string> = {
+  unknown: 'text-(--ui-text-quaternary)',
   idle: 'text-(--ui-text-tertiary)',
   queued: 'text-(--ui-text-tertiary)',
   working: 'text-(--ui-accent)',
@@ -122,7 +123,7 @@ const STATUS_TONE: Record<ShownKind, string> = {
   unavailable: 'text-destructive'
 }
 
-const STATUS_WORD: Record<ShownKind, keyof RoomStatusLabels> = {
+const STATUS_WORD: Record<Exclude<ShownKind, 'unknown'>, keyof RoomStatusLabels> = {
   idle: 'statusIdle',
   queued: 'memberQueued',
   working: 'statusWorking',
@@ -144,6 +145,8 @@ export function memberStatusText(status: ShownStatus, labels: RoomStatusLabels):
 
     return [lead, status.tool || (lead ? '' : labels.statusWorking), elapsed].filter(Boolean).join(' · ')
   }
+
+  if (status.kind === 'unknown') {return '…'}
 
   const word = labels[STATUS_WORD[status.kind]]
 
@@ -182,13 +185,32 @@ const AVATAR_COLUMN = 'w-7 shrink-0'
  *  (identical to regular chat's `.composer-human-message` with no left avatar gutter), while
  *  bots sit left-aligned with their circular orb avatar, display name, `@handle`, and bare
  *  markdown prose. */
+// "3 minutes ago" moves on by itself: the transcript around it is not redrawn while a room is quiet.
+const MESSAGE_TIME_REFRESH_MS = 10_000
+const messageTimes = { listeners: new Set<() => void>(), timer: undefined as ReturnType<typeof setInterval> | undefined }
+
+const subscribeMessageTimes = (listener: () => void) => {
+  messageTimes.listeners.add(listener)
+  messageTimes.timer ??= setInterval(() => messageTimes.listeners.forEach(notify => notify()), MESSAGE_TIME_REFRESH_MS)
+
+  return () => {
+    messageTimes.listeners.delete(listener)
+
+    if (!messageTimes.listeners.size) {clearInterval(messageTimes.timer); messageTimes.timer = undefined}
+  }
+}
+
+function MessageTime({ timestampMs }: { timestampMs: number }) {
+  const { locale } = useI18n()
+  const text = useSyncExternalStore(subscribeMessageTimes, () => relativeTime(timestampMs, undefined, locale))
+
+  return <time className="shrink-0 text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)" dateTime={new Date(timestampMs).toISOString()}>{text}</time>
+}
+
 export function RoomMessage({ actions, author, avatar, badge, children, handle, isUser = false, timestampMs }: {
   actions?: ReactNode; author?: ReactNode; avatar?: ReactNode; badge?: ReactNode; children: ReactNode; handle?: string; isUser?: boolean; timestampMs?: number
 }) {
-  const { locale } = useI18n()
-  const timeNode = typeof timestampMs === 'number' && Number.isFinite(timestampMs)
-    ? <time className="shrink-0 text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)" dateTime={new Date(timestampMs).toISOString()}>{relativeTime(timestampMs, undefined, locale)}</time>
-    : null
+  const timeNode = typeof timestampMs === 'number' && Number.isFinite(timestampMs) ? <MessageTime timestampMs={timestampMs} /> : null
 
   if (isUser) {
     return <div className="group/room-message flex flex-col items-end py-2.5" data-room-message="user">

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * The two composer contributions Bot Mode registers, driven through the real
  * `plugin.register()`: @-mention completions and the mention middleware.
@@ -19,7 +20,12 @@
  * composes no CLI handoff and delivers nothing itself.
  */
 
+import { queryClient } from '@hermes/plugin-sdk'
+import { renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { useAtCompletions } from '@/app/chat/composer/hooks/use-at-completions'
+import { registry } from '@/contrib/registry'
 
 import type { RosterRow } from './types'
 
@@ -32,6 +38,7 @@ interface MentionCompletionItem {
 
 interface ComposerDraft {
   text: string
+  userText?: string
 }
 
 interface Contribution {
@@ -60,11 +67,16 @@ const ROSTER = {
   ]
 }
 
-const { cache, hostMock, live } = vi.hoisted(() => {
-  const live = { focused: 'default', profile: 'default', stored: null as string | null }
+const { hostMock, live } = vi.hoisted(() => {
+  const live = {
+    connection: 'local',
+    focused: 'default',
+    owner: null as { connectionId: string; profile: string } | null,
+    profile: 'default',
+    stored: null as string | null
+  }
 
   return {
-    cache: new Map<string, { key: unknown[]; value: unknown }>(),
     hostMock: {
       notify: vi.fn(),
       request: vi.fn(async () => ({})),
@@ -76,7 +88,10 @@ const { cache, hostMock, live } = vi.hoisted(() => {
         })
       ),
       state: {
-        connectionId: { get: () => 'local', listen: () => () => undefined },
+        connectionId: { get: () => live.connection, listen: () => () => undefined },
+        get focusedSessionOwner() {
+          return live.owner ? { get: () => live.owner, listen: () => () => undefined } : undefined
+        },
         focusedSessionProfile: { get: () => live.focused, listen: () => () => undefined },
         focusedStoredSessionId: { get: () => live.stored, listen: () => () => undefined },
         gateway: { get: () => null, listen: () => () => undefined },
@@ -89,31 +104,15 @@ const { cache, hostMock, live } = vi.hoisted(() => {
 
 vi.mock('@hermes/plugin-sdk', async () => {
   const { atom } = await import('nanostores')
+  const { QueryClient } = await import('@tanstack/react-query')
 
   const stub: unknown = new Proxy(function stubbed() {}, {
     apply: () => stub,
     get: (_target, key) => (key === 'then' ? undefined : stub)
   })
 
-  // A faithful-enough TanStack Query v5 cache: getQueryData matches ONLY the
-  // exact key; getQueriesData prefix-matches a key family.
-  const keyOf = (key: unknown[]) => JSON.stringify(key)
-
-  const queryClient = {
-    getQueriesData: ({ queryKey }: { queryKey: unknown[] }) =>
-      [...cache.values()]
-        .filter(entry => queryKey.every((part, index) => entry.key[index] === part))
-        .map(entry => [entry.key, entry.value]),
-    fetchQuery: async ({ queryFn, queryKey }: { queryFn: () => Promise<unknown>; queryKey: unknown[] }) => {
-      const value = await queryFn()
-      cache.set(keyOf(queryKey), { key: queryKey, value })
-
-      return value
-    },
-    getQueryData: (key: unknown[]) => cache.get(keyOf(key))?.value,
-    invalidateQueries: () => undefined,
-    setQueryData: (key: unknown[], value: unknown) => cache.set(keyOf(key), { key, value })
-  }
+  // Exercise the same key matching, query context and cancellation contract as production.
+  const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity, retry: false } } })
 
   const known: Record<string, unknown> = {
     atom,
@@ -137,26 +136,25 @@ interface Fixture {
   /** Profile owning the chat on screen; a bot never @s itself. */
   focused?: string
   profiles?: Array<Record<string, unknown>> | null
+  t?: (key: string) => string
 }
 
 /** Register the plugin and hand back its composer contributions. */
 async function contributions({
   cacheKeyConnection = 'local',
   focused = 'default',
-  profiles = ROSTER.profiles
+  profiles = ROSTER.profiles,
+  t
 }: Fixture = {}) {
   vi.resetModules()
-  cache.clear()
+  queryClient.clear()
   live.focused = focused
 
   // Exactly where useRoster writes it: suffixed with the connection id. A
   // null `profiles` leaves the cache COLD, as a launch that never mounted the
   // Bots pane does.
   if (profiles) {
-    cache.set(JSON.stringify(['hermes-bots', 'roster', cacheKeyConnection]), {
-      key: ['hermes-bots', 'roster', cacheKeyConnection],
-      value: { profiles }
-    })
+    queryClient.setQueryData(['hermes-bots', 'roster', cacheKeyConnection], { profiles })
   }
 
   const plugin = (await import('./plugin')).default
@@ -164,7 +162,7 @@ async function contributions({
 
   try {
     plugin.register({
-      i18n: { register: () => () => undefined },
+      i18n: { register: () => () => undefined, ...(t ? { t } : {}) },
       onDispose: () => undefined,
       register: (contribution: Contribution) => registered.push(contribution),
       storage: { get: async () => undefined, remove: async () => undefined, set: async () => undefined }
@@ -191,6 +189,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  live.connection = 'local'
+  live.owner = null
   live.focused = 'default'
   live.profile = 'default'
   live.stored = null
@@ -243,17 +243,26 @@ describe('Bot Chat reset guard', () => {
 })
 
 describe('@-mention completions', () => {
-  it('offers the remote @name-device handle from the suffixed cache entry', async () => {
-    const { provide } = await contributions()
-
-    expect(provide('').map(item => item.insert)).toContain('@default-vera')
+  it.each([
+    { connectionId: 'local', connectionLabel: 'Spark', name: 'default' },
+    { connectionId: 'mini', connectionLabel: 'Spark', name: 'default', remoteSource: true, title: 'Lucy' }
+  ])('round-trips a profile tag also claimed by a machine on $connectionId', async machine => {
+    const { provide, handler } = await contributions({
+      focused: 'writer',
+      profiles: [
+        machine,
+        { name: 'spark', connectionId: 'local', connectionLabel: 'Spark' }
+      ]
+    })
+    const item = provide('').find(row => row.insert.startsWith('@spark'))!
+    expect((await handler({ text: item.insert })).text).toContain('agent profile "spark"')
   })
 
   it('still resolves when the only cached roster is under another connection id', async () => {
     // The window moved connections; the stale entry is the only one cached.
     const { provide } = await contributions({ cacheKeyConnection: 'vera' })
 
-    expect(provide('').map(item => item.insert)).toContain('@default-vera')
+    expect(provide('').map(item => item.insert)).toContain('@vera')
   })
 
   it('surfaces default as @hermes and prefix-filters on the handle', async () => {
@@ -296,13 +305,13 @@ describe('@-mention completions', () => {
 
     // 'default' on the LIVE connection is the active bot; only the Vera twin
     // is a real handoff target.
-    expect(provide('').map(item => item.insert)).toEqual(['@default-vera'])
+    expect(provide('').map(item => item.insert)).toEqual(['@vera'])
   })
 
   it('narrows on the typed prefix and labels the source device', async () => {
     const { provide } = await contributions()
 
-    expect(provide('default-v')[0]).toMatchObject({ insert: '@default-vera', meta: expect.stringContaining('Vera') })
+    expect(provide('v')[0]).toMatchObject({ insert: '@vera', meta: expect.stringContaining('Vera') })
     expect(provide('zzz')).toEqual([])
   })
 
@@ -358,6 +367,59 @@ describe('@-mention completions', () => {
       expect(local.text).not.toMatch(/message_agent target: "default@/)
     }
   )
+
+  it.each(['local', 'vps'])('keeps the remote default when focus is local and the socket is %s', async socket => {
+    live.connection = socket
+    live.owner = { connectionId: 'local', profile: 'default' }
+    const { handler, provide } = await contributions({
+      cacheKeyConnection: 'vps',
+      profiles: [
+        { connectionId: 'local', name: 'default' },
+        { ...REMOTE_DEFAULTS[0], remoteSource: undefined }
+      ]
+    })
+
+    const items = provide('')
+    expect(items.map(item => item.insert)).toEqual(['@cos-bot'])
+    expect(items[0].handles).toBeUndefined()
+    expect((await handler({ text: '@cos-bot status?' })).text).toContain('message_agent target: "default@vps"')
+  })
+
+  it.each(['default', 'worker'])('every merged picker row sends to the agent it shows, in a local %s chat', async name => {
+    live.connection = 'harbor'
+    live.owner = { connectionId: 'local', profile: name }
+
+    const { handler, provide } = await contributions({
+      cacheKeyConnection: 'harbor',
+      profiles: [
+        { connectionId: 'local', handle: `${name}-this-device`, name, remoteSource: true, sourceScoped: true },
+        { connectionId: 'harbor', name, sourceScoped: true }
+      ]
+    })
+
+    const dispose = registry.register({ id: 'bots', area: 'composer.atCompletions', data: { provide } })
+    // The chat's own gateway answers complete.path with its raw profile names.
+    const gateway = { request: async () => ({ items: [{ text: `@${name}`, display: `@${name}`, meta: 'on this device' }] }) }
+
+    const { result, unmount } = renderHook(() =>
+      useAtCompletions({ gateway: gateway as never, sessionId: `chat-${name}`, cwd: '/repo' })
+    )
+
+    const pick = (meta: string) =>
+      result.current.adapter.search?.('').find(item => item.description?.includes(meta))?.metadata?.rawText as string
+
+    await waitFor(() => expect(pick('on this device')).toBe(`@${name}`))
+
+    const local = (await handler({ text: `${pick('on this device')} ping` })).text
+    expect(local).toContain(`agent profile "${name}"`)
+    expect(local).not.toContain('@harbor')
+
+    const [remote] = provide('')
+    expect((await handler({ text: `${remote.insert} ping` })).text).toContain(`message_agent target: "${name}@harbor"`)
+
+    unmount()
+    dispose()
+  })
 
   it('offers a uniquely titled remote default under its title slug', async () => {
     const { handler, provide } = await contributions({ profiles: [{ name: 'default' }, REMOTE_DEFAULTS[0]] })
@@ -479,20 +541,24 @@ describe('the mention middleware', () => {
     expect(result.text).not.toMatch(/ — on /)
   })
 
-  it('keeps a poisoned bot title inert prose', async () => {
-    // Nothing here is a command line, so there is nothing to break out of —
-    // the invariant that matters is that no hermes command is ever emitted.
-    const { handler } = await contributions({
-      focused: 'ops',
-      profiles: [
-        { name: 'ops' },
-        { display_name: 'Evil" ; touch /tmp/pwned ; echo "$(touch /tmp/pwned2)"', name: 'research' }
-      ]
-    })
+  it("keeps the roster note out of the user's own message", async () => {
+    const { handler } = await contributions({ focused: 'research', profiles: [{ name: 'research' }, { name: 'ops' }] })
+    const result = await handler({ text: 'please @ops review the diff' })
 
-    const result = await handler({ text: 'ping @research please' })
+    // The agent's copy carries the note; the bubble and the stored message keep what was typed.
+    expect(result.text).toMatch(/^please @ops review the diff\n\n\[@mentions resolved from the Bot Mode roster/)
+    expect(result.userText).toBe('please @ops review the diff')
+  })
 
-    expect(result.text).not.toMatch(/`hermes/)
+  it('resends a message that already carries a roster note without a second note', async () => {
+    const { handler } = await contributions({ focused: 'research', profiles: [{ name: 'research' }, { name: 'ops' }] })
+    const note = '[@mentions resolved from the Bot Mode roster — the user is referring to: @ops = agent profile "ops".]'
+    const stored = `please @ops review the diff\n\n${note}`
+
+    // A message stored with its note (before the note stayed agent-only, or by a backend without api_text).
+    const result = await handler({ text: stored })
+
+    expect(result).toEqual({ text: stored })
   })
 
   it('resolves a cross-connection mention cold, before the Bots pane ever mounted (#94018)', async () => {
@@ -530,13 +596,6 @@ describe('the mention middleware', () => {
     expect(result.text).toMatch(/message_agent target: "default@vps"/)
     // The prime filled the cache: the picker now completes the remote title slug too.
     expect(provide('cos').map(item => item.insert)).toEqual(['@cos-bot'])
-  })
-
-  it('ignores an email address', async () => {
-    const { handler } = await contributions({ focused: 'research', profiles: [{ name: 'research' }, { name: 'ops' }] })
-    const untouched = 'mail user@example.com and ping @nosuchbot'
-
-    expect((await handler({ text: untouched })).text).toBe(untouched)
   })
 })
 
@@ -580,5 +639,29 @@ describe('the local default when a real hermes profile exists', () => {
     expect(toDefault).not.toMatch(/message_agent target: "hermes"/)
     expect(toHermes).toMatch(/@hermes = agent profile "hermes"/)
     expect(toHermes).not.toMatch(/agent profile "default"/)
+  })
+})
+
+describe('@-mention completion wording (HADESK-642)', () => {
+  it('uses the active shell wording (Agent in Portal) instead of hardcoded Bot in completion meta', async () => {
+    const { provide } = await contributions({
+      profiles: [
+        {
+          connectionId: 'girt',
+          connectionKind: 'remote',
+          connectionLabel: 'Girt Aesthetics',
+          handle: 'john',
+          name: 'john',
+          remoteSource: true,
+          sourceScoped: true
+        }
+      ],
+      t: key => (key === 'screen.holderAgent' ? 'Agent' : key)
+    })
+
+    expect(provide('john')[0]).toMatchObject({
+      insert: '@john',
+      meta: 'Agent · John · Girt Aesthetics'
+    })
   })
 })

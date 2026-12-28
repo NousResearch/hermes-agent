@@ -188,24 +188,14 @@ _INTEGRATION = f"pytestmark = [{_GATE}, pytest.mark.integration]\n"
     # pytest rejects a tuple at collection: keep the file so the lane reports it.
     (f"pytestmark = ({_GATE}, pytest.mark.integration)\n", False),
     (f"def helper():\n    pytestmark = [{_GATE}, pytest.mark.integration]\n", False),
-    # pytestmark referenced again in any form: keep the file (fail-open), even
-    # where the mark would survive (``+=``), since the scan does not model it.
+    # pytestmark referenced again in any form: keep the file (fail-open).
     (f"{_INTEGRATION}pytestmark.pop()\n", False),
-    (f"{_INTEGRATION}pytestmark.remove(pytestmark[1])\n", False),
-    (f"{_INTEGRATION}_marks = pytestmark\n_marks.clear()\n", False),
-    (f"{_INTEGRATION}pytestmark += [pytest.mark.slow]\n", False),
     (f"{_INTEGRATION}if not LIVE:\n    pytestmark = [{_GATE}]\n", False),
-    (f"{_INTEGRATION}try:\n    import live_backend\nexcept ImportError:\n    pytestmark = [{_GATE}]\n", False),
-    (f"{_INTEGRATION}pytestmark, X = [{_GATE}], 1\n", False),
-    (f"{_INTEGRATION}*_, pytestmark = 1, [{_GATE}]\n", False),
     (f"{_INTEGRATION}globals()[\"pytestmark\"] = [{_GATE}]\n", False),
-    (f"{_INTEGRATION}import sys\nsetattr(sys.modules[__name__], 'pytestmark', [{_GATE}])\n", False),
-    (f"{_INTEGRATION}del pytestmark\n", False),
     (f"{_INTEGRATION}import sys\nsys.modules[__name__].pytestmark = [{_GATE}]\n", False),
     (f"{_INTEGRATION}from live_marks import pytestmark\n", False),
     (f"{_INTEGRATION}try:\n    import live_backend\nexcept ImportError as pytestmark:\n    pass\n", False),
     (f"{_INTEGRATION}match {{}}:\n    case {{**pytestmark}}:\n        pass\n", False),
-    (f"{_INTEGRATION}def _strip():\n    global pytestmark\n    pytestmark = [{_GATE}]\n_strip()\n", False),
     (f"{_INTEGRATION}from live_marks import LIVE_MARKS as pytestmark\n", False),
     (f"pytestmark = _marks = [{_GATE}, pytest.mark.integration]\n_marks.pop()\n", False),
     (f"pytestmark = [{_GATE}, marks.integration, cfg.marks.integration]\n", False),

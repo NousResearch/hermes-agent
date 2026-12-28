@@ -2,20 +2,14 @@
 the connection, a garbage proof. Mocks of ``ClientSession`` skip exactly the behaviour these pin."""
 
 import asyncio
-import socket
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
+from tests.loopback_ports import listen_port as _free_port
 
 _TOKEN = "listener-test-token-with-plenty-of-entropy-0123"
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 async def _serve(app: web.Application, port: int) -> web.AppRunner:

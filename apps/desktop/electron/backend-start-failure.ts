@@ -29,6 +29,14 @@ export interface BackendStartFailureContext {
    */
   attemptedRemote: boolean
   /**
+   * True when the local canonical gateway had already booted in this process
+   * and is re-attaching after its cached descriptor went stale (e.g. a clean
+   * systemd/launchd restart of `hermes-gateway`). Transient failures while the
+   * external service restarts must stay retryable instead of latching
+   * `backendStartFailure` until app relaunch (#162473).
+   */
+  canonicalReattach?: boolean
+  /**
    * True when the boot that just failed was a supervisor-owned respawn after
    * an unexpected primary exit, not an initial or user-driven start.
    */
@@ -41,13 +49,12 @@ export interface BackendStartFailureContext {
  * failures (they are transient and must stay retryable so recovery paths work
  * without an app restart).
  *
- * A supervisor-owned respawn never latches either: it already has its own
- * bounded crash-loop budget, so a pre-ready child exit must not become a
- * permanent local boot latch before that budget can run. Initial and
- * user-driven starts keep the fail-closed latch.
+ * A supervisor-owned respawn or a post-boot local canonical gateway reattach
+ * never latches either: initial and user-driven starts keep the fail-closed
+ * latch, while a transient failure mid-restart must remain retryable.
  */
 export function shouldLatchBackendStartFailure(context: BackendStartFailureContext): boolean {
-  return !context.attemptedRemote && !context.supervisorRecovery
+  return !context.attemptedRemote && !context.supervisorRecovery && !context.canonicalReattach
 }
 
 export interface RemoteReauthFailureContext {
@@ -240,6 +247,19 @@ export function isRetryableRemoteBootFailure(context: RemoteBootRetryContext): b
   )
 }
 
+/** `gateway ensure`'s reason_code for a gateway that refused saved work it cannot read (session_rules/state_compat.py). */
+export const SAVED_STATE_REFUSED = 'incompatible_saved_state'
+
+/**
+ * Whether a boot ended on that refusal (`reasonCode` from ensureLocalGateway). Only another version
+ * or a restore changes it: a retry repeats the refusal, and each repeat runs into the gateway's own
+ * restart backoff before it answers. Once a gateway was ready in this app (`canonicalReattach`) no
+ * startup screen offers a Retry that clears a latch, so the reconnect stays retryable.
+ */
+export function isSavedStateRefusedBoot(error: unknown, context: { canonicalReattach: boolean }): boolean {
+  return !context.canonicalReattach && (error as { reasonCode?: unknown } | null | undefined)?.reasonCode === SAVED_STATE_REFUSED
+}
+
 export interface BootProgressUpdateLike {
   /** The failure text an error update carries; absent/null on progress updates. */
   error?: unknown
@@ -270,4 +290,16 @@ export function shouldHoldBootProgressForReauth(
   }
 
   return update.error !== latchedMessage
+}
+
+// Main owns Cloud-down classification. Keep structured metadata in boot
+// progress so the renderer need not infer provider state from error text.
+export function cloudBootFailureMetadata(error: unknown) {
+  const failure = error as { isCloudBackendDown?: unknown; statusCode?: unknown } | null
+  const statusCode = failure?.statusCode
+
+  return {
+    isCloudBackendDown: failure?.isCloudBackendDown === true || undefined,
+    statusCode: typeof statusCode === 'number' && Number.isInteger(statusCode) ? statusCode : undefined
+  }
 }

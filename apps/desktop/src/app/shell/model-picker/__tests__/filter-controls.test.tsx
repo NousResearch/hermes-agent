@@ -1,5 +1,5 @@
 import type { ModelOptionProvider } from '@hermes/shared'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { type RefObject, useRef, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -50,19 +50,6 @@ afterEach(() => {
 })
 
 describe('the portal model picker filter row', () => {
-  it('puts the 40px Filter trigger beside the search field, never merged into it', () => {
-    render(<Harness />)
-
-    const search = screen.getByRole('textbox', { name: 'Search models' })
-    const filter = screen.getByRole('button', { name: 'Filter' })
-    const bar = filter.closest('[data-slot="model-picker-filter-bar"]')!
-
-    expect(search.closest('[data-slot="dropdown-menu-search"]')).toBeTruthy()
-    expect(bar).toBeTruthy()
-    expect(bar.compareDocumentPosition(filter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(search.compareDocumentPosition(filter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  })
-
   it('hides All providers when one provider is connected but keeps Filter beside search', () => {
     render(<Harness providers={[{ models: ['solo'], name: 'Solo', slug: 'solo' }]} />)
 
@@ -71,7 +58,7 @@ describe('the portal model picker filter row', () => {
     expect(screen.queryByRole('button', { name: 'All providers' })).toBeNull()
   })
 
-  it('opens on click and keyboard activation, and exposes the exact Figma sections', () => {
+  it('opens on click and keyboard activation, and exposes its sections', () => {
     render(<Harness />)
 
     const filter = screen.getByRole('button', { name: 'Filter' })
@@ -85,8 +72,7 @@ describe('the portal model picker filter row', () => {
     expect(within(menu).getByText('Show')).toBeTruthy()
     expect(within(menu).getByText('Sort by')).toBeTruthy()
     expect(within(menu).getByText('Best for')).toBeTruthy()
-    expect(within(menu).getByRole('checkbox', { name: 'Favorites only' }).className).toContain('mp-option-checkbox')
-    expect(within(menu).getByRole('radio', { name: 'Alphabetical order' }).querySelector('.mp-option-check-icon')).toBeTruthy()
+    expect(within(menu).getByRole('checkbox', { name: 'Favorites only' })).toBeTruthy()
     expect(within(menu).getByRole('radio', { name: 'Most recently used' })).toBeTruthy()
     expect(within(menu).getByRole('radio', { name: 'Alphabetical order' }).getAttribute('aria-checked')).toBe('true')
     expect(within(menu).getByRole('radio', { name: 'Coding tasks' })).toBeTruthy()
@@ -236,17 +222,148 @@ describe('the portal model picker filter row', () => {
     expect(Harness.outerKeyDown).not.toHaveBeenCalled()
   })
 
-  it('keeps the filter menu open while the benchmark help is explored and escaped', () => {
-    render(<Harness />)
+  it('switches to compact <=360px mode with hidden Filter text, accessible Filter models name, Search placeholder, and Providers label', () => {
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      bottom: 40,
+      height: 40,
+      left: 0,
+      right: 358,
+      toJSON: () => ({}),
+      top: 0,
+      width: 358,
+      x: 0,
+      y: 0
+    })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
-    fireEvent.focus(screen.getByRole('button', { name: 'About task rankings' }))
+    try {
+      const { unmount } = render(<Harness initialState={{ ...DEFAULT_MODEL_PICKER_FILTER_STATE, favoritesOnly: true }} />)
 
-    expect(screen.getByRole('dialog', { name: 'About task rankings' })).toBeTruthy()
+      const bar = screen.getByRole('textbox', { name: 'Search models' }).closest('[data-slot="model-picker-filter-bar"]')!
+      const searchInput = screen.getByRole('textbox', { name: 'Search models' }) as HTMLInputElement
+      const filterButton = screen.getByRole('button', { name: 'Filter models' })
+      const providerButton = screen.getByRole('button', { name: 'All providers' })
 
-    fireEvent.keyDown(screen.getByRole('dialog', { name: 'About task rankings' }), { key: 'Escape' })
+      expect(bar.getAttribute('data-compact')).toBe('true')
+      expect(searchInput.placeholder).toBe('Search')
+      expect(filterButton.getAttribute('data-applied')).toBe('true')
+      expect(filterButton.querySelector('svg')).toBeTruthy()
+      expect(filterButton.querySelector('.mp-filter-label')?.textContent).toBe('Filter')
+      expect(providerButton.querySelector('.mp-provider-label')?.textContent).toBe('Providers')
 
-    expect(screen.queryByRole('dialog', { name: 'About task rankings' })).toBeNull()
-    expect(screen.getByRole('dialog', { name: 'Filter models' })).toBeTruthy()
+      fireEvent.click(providerButton)
+      fireEvent.click(screen.getByRole('menuitemradio', { name: 'OpenRouter' }))
+      expect(screen.getByRole('button', { name: 'OpenRouter' }).querySelector('.mp-provider-label')?.textContent).toBe(
+        'OpenRouter'
+      )
+
+      unmount()
+
+      // Single-provider catalogs still omit the provider trigger in compact mode.
+      render(<Harness providers={[{ models: ['solo'], name: 'Solo', slug: 'solo' }]} />)
+      expect(screen.queryByRole('button', { name: 'All providers' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Filter models' })).toBeTruthy()
+    } finally {
+      rectSpy.mockRestore()
+    }
+  })
+
+  it('measures content-box inline size so 361-370px border-box matches @container (max-width: 360px) and keeps Filter accessible', () => {
+    let observedCallback: ResizeObserverCallback | null = null
+    const OriginalResizeObserver = globalThis.ResizeObserver
+
+    class MockResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        observedCallback = callback
+      }
+      disconnect = vi.fn()
+      observe = vi.fn()
+      unobserve = vi.fn()
+    }
+
+    vi.stubGlobal('ResizeObserver', MockResizeObserver)
+
+    try {
+      render(<Harness />)
+
+      // 368px border-box minus 10px container border+padding = 358px content-box (<= 360px).
+      act(() => {
+        observedCallback?.(
+          [
+            {
+              borderBoxSize: [{ blockSize: 40, inlineSize: 368 }],
+              contentBoxSize: [{ blockSize: 40, inlineSize: 358 }],
+              contentRect: { width: 358 }
+            } as unknown as ResizeObserverEntry
+          ],
+          {} as ResizeObserver
+        )
+      })
+
+      const bar = screen.getByRole('textbox', { name: 'Search models' }).closest('[data-slot="model-picker-filter-bar"]')!
+      const searchInput = screen.getByRole('textbox', { name: 'Search models' }) as HTMLInputElement
+      const filterButton = screen.getByRole('button', { name: 'Filter models' })
+      const providerButton = screen.getByRole('button', { name: 'All providers' })
+
+      expect(bar.getAttribute('data-compact')).toBe('true')
+      expect(searchInput.placeholder).toBe('Search')
+      expect(filterButton.getAttribute('aria-label')).toBe('Filter models')
+      expect(providerButton.querySelector('.mp-provider-label')?.textContent).toBe('Providers')
+
+      // Above 360px content-box, full desktop labels and placeholders restore.
+      act(() => {
+        observedCallback?.(
+          [
+            {
+              borderBoxSize: [{ blockSize: 40, inlineSize: 371 }],
+              contentBoxSize: [{ blockSize: 40, inlineSize: 361 }],
+              contentRect: { width: 361 }
+            } as unknown as ResizeObserverEntry
+          ],
+          {} as ResizeObserver
+        )
+      })
+
+      expect(bar.getAttribute('data-compact')).toBeNull()
+      expect(searchInput.placeholder).toBe('Search models')
+      expect(screen.getByRole('button', { name: 'Filter' })).toBeTruthy()
+      expect(providerButton.querySelector('.mp-provider-label')?.textContent).toBe('All providers')
+    } finally {
+      vi.stubGlobal('ResizeObserver', OriginalResizeObserver)
+    }
+  })
+
+  it('converts zoomed screen pixels to layout pixels under Webapp CSS zoom when computing compact mode', () => {
+    const previousScale = window.document.documentElement.style.getPropertyValue('--browser-ui-scale')
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.5')
+
+    // 510 screen px / 1.5 zoom = 340 layout CSS px (<= 360px).
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      bottom: 60,
+      height: 60,
+      left: 0,
+      right: 510,
+      toJSON: () => ({}),
+      top: 0,
+      width: 510,
+      x: 0,
+      y: 0
+    })
+
+    try {
+      render(<Harness />)
+
+      const bar = screen.getByRole('textbox', { name: 'Search models' }).closest('[data-slot="model-picker-filter-bar"]')!
+
+      expect(bar.getAttribute('data-compact')).toBe('true')
+      expect(screen.getByRole('button', { name: 'Filter models' })).toBeTruthy()
+      expect((screen.getByRole('textbox', { name: 'Search models' }) as HTMLInputElement).placeholder).toBe('Search')
+    } finally {
+      rectSpy.mockRestore()
+      if (previousScale) {
+        window.document.documentElement.style.setProperty('--browser-ui-scale', previousScale)
+      } else {
+        window.document.documentElement.style.removeProperty('--browser-ui-scale')
+      }
+    }
   })
 })

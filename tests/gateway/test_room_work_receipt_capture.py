@@ -2,9 +2,9 @@
 import json
 
 from gateway import hosted_room_driver as driver
-from gateway import hosted_room_work_records as work
 from persistence.gateway.hosted_rooms import HostedTaskIdentity, RemoteRunReceipt
 from persistence_assembly import open_persistence, profile_scope
+from session_rules.hosted_rooms import SOURCE_TABLE
 from tests.fixtures.storage_holder import raw_holder
 
 
@@ -20,5 +20,5 @@ def test_remote_receipt_is_captured_without_another_driver_transition(tmp_path):
             task_id='task', execution_generation=1, run_id='run', session_id='session')
         store.hosted_room_peers.upsert_remote_run_receipt(placement='profile', receipt=RemoteRunReceipt(**record))
         with raw_holder(store)._read_ctx() as conn:
-            evidence = json.loads(conn.execute(f"SELECT record_json FROM {work.SOURCE_TABLE} WHERE disposition='current' ORDER BY revision DESC LIMIT 1").fetchone()[0])
+            evidence = json.loads(conn.execute(f"SELECT record_json FROM {SOURCE_TABLE} WHERE disposition='current' ORDER BY revision DESC LIMIT 1").fetchone()[0])
     assert evidence['receipts'] == [record], json.dumps(evidence)

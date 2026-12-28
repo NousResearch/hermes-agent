@@ -84,7 +84,7 @@ def test_restart_phase_records_accepted_self_restart_and_verify_exits_clean(monk
     monkeypatch.setattr(fleet_mod._time, "sleep", lambda s: None)
     cleared = []
     monkeypatch.setattr(fleet_mod, "_clear_fleet_restart_pending_marker", lambda: cleared.append(True))
-    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda: None)
+    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda **_: None)
     restart = fleet_mod._GatewayRestartOutcome(
         incomplete=False, phase_errors=[], pre_restart_gateway_pids=[ancestor], restarted_services=["hermes-gateway"],
         failed_or_stale_units=[], relaunched_profiles=[], externally_supervised_profiles=[], killed_pids=set(),
@@ -123,7 +123,7 @@ def test_a_planned_gateway_left_with_its_restart_pending_is_not_reported_unaccou
     monkeypatch.setattr(update_cmd, "_surviving_pre_update_serve_runtimes", lambda plan: [])
     monkeypatch.setattr(fleet_mod._time, "sleep", lambda s: None)
     monkeypatch.setattr(fleet_mod, "_clear_fleet_restart_pending_marker", lambda: None)
-    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda: None)
+    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda **_: None)
     plan = UpdatePlan()
     plan.runtimes = [RuntimeRecord(kind="gateway", profile="default", pid=busy, supervisor="systemd",
                                    restart_via=_restart_mechanism("systemd", "default"))]

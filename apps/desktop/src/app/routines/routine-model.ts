@@ -1,4 +1,4 @@
-import type { CronJob, SessionInfo } from '@/hermes'
+import type { CronJob, CronRunRow, SessionInfo } from '@/hermes'
 
 import { parseCronDeliveryTargets } from '../cron/cron-job-model'
 import { jobDeliveryFailed, jobLastRunFailed, jobState, jobTitle, nextRunOverdueMs } from '../cron/job-state'
@@ -11,9 +11,9 @@ import { jobRunInFlight } from '../cron/run-control'
 /** Why a routine needs attention (proposal point 3: "Problems first"). */
 export type RoutineIssue = 'delivery' | 'failed' | 'overdue'
 
-export type RoutineGroup = 'attention' | 'finished' | 'paused' | 'scheduled'
+export type RoutineGroup = 'attention' | 'external' | 'finished' | 'paused' | 'scheduled'
 
-export const ROUTINE_GROUPS: readonly RoutineGroup[] = ['attention', 'scheduled', 'paused', 'finished']
+export const ROUTINE_GROUPS: readonly RoutineGroup[] = ['attention', 'scheduled', 'external', 'paused', 'finished']
 
 export type RoutineStatus = 'delivery' | 'failed' | 'finished' | 'on' | 'overdue' | 'paused' | 'running'
 
@@ -63,6 +63,11 @@ export function routineSpent(job: CronJob): boolean {
   return state === 'completed' || (state === 'error' && !RECURRING.has(job.schedule?.kind ?? ''))
 }
 
+/** Whether the next run on show depends on an external scheduler, whatever group the routine is in. */
+export function nextRunIsExternal(job: CronJob): boolean {
+  return Boolean(job.external_scheduler && job.next_run_at) && !resting(job)
+}
+
 export function routineGroup(job: CronJob, nowMs = Date.now()): RoutineGroup {
   if (routineIssue(job, nowMs)) {
     return 'attention'
@@ -72,7 +77,12 @@ export function routineGroup(job: CronJob, nowMs = Date.now()): RoutineGroup {
     return 'finished'
   }
 
-  return routinePaused(job) ? 'paused' : 'scheduled'
+  if (routinePaused(job)) {
+    return 'paused'
+  }
+
+  // Not a problem: it is on, but nothing here knows whether the external scheduler holds the next run.
+  return job.external_scheduler ? 'external' : 'scheduled'
 }
 
 /** Every routine in the panel's order: its groups top to bottom, each by title. */
@@ -99,7 +109,13 @@ export function routineNeedsAttention(job: CronJob, nowMs = Date.now()): boolean
 
 /** The panel's groups, each sorted by title; a group with nothing in it is left out by the caller. */
 export function groupRoutines(jobs: readonly CronJob[], nowMs = Date.now()): Record<RoutineGroup, CronJob[]> {
-  const groups: Record<RoutineGroup, CronJob[]> = { attention: [], finished: [], paused: [], scheduled: [] }
+  const groups: Record<RoutineGroup, CronJob[]> = {
+    attention: [],
+    external: [],
+    finished: [],
+    paused: [],
+    scheduled: []
+  }
 
   for (const job of jobs) {
     groups[routineGroup(job, nowMs)].push(job)
@@ -296,13 +312,32 @@ const EXECUTION_CHIP: Record<string, RunChip> = {
 
 /**
  * A run's outcome chip, only where the backend says so: a run the scheduler still owns is running; a
- * title the backend wrote for the row carries that verdict, for the newest run and every older one
- * alike; otherwise the job's newest ledger attempt names its own execution's verdict. Any other run
- * carries none (never a guessed "Succeeded").
+ * matched terminal outcome belongs to that row, even after a newer attempt. Older backends can
+ * still supply a status title or a matching latest execution; never guess an outcome otherwise.
  */
-export function runChip(run: SessionInfo, job: Pick<CronJob, 'latest_execution'>): null | RunChip {
+export function runChip(run: CronRunRow, job: Pick<CronJob, 'latest_execution'>): null | RunChip {
   if (run.source === 'cron' && run.ended_at == null && run.scheduler_owned) {
     return 'running'
+  }
+
+  const latest = job.latest_execution
+  const sameExecution = latest && run.cron_execution_id && run.cron_execution_id === latest.id ? latest : null
+  const outcome = run.execution_outcome
+
+  if (outcome) {
+    // Delivery can settle after the run. The job may have refreshed before the history query;
+    // do not turn a confirmed delivery failure back into success while either snapshot catches up.
+    const delivery = outcome.delivery_outcome
+    if (
+      outcome.status === 'completed' &&
+      (!delivery || delivery === 'queued') &&
+      sameExecution?.status === 'completed' &&
+      sameExecution.delivery_outcome === 'failed'
+    ) {
+      return 'delivery'
+    }
+
+    return executionChip(outcome)
   }
 
   const output = outputRunStatus(run)
@@ -311,12 +346,10 @@ export function runChip(run: SessionInfo, job: Pick<CronJob, 'latest_execution'>
     return output.chip
   }
 
-  const execution = job.latest_execution
+  return sameExecution ? executionChip(sameExecution) : null
+}
 
-  if (!execution || !run.cron_execution_id || run.cron_execution_id !== execution.id) {
-    return null
-  }
-
+function executionChip(execution: { delivery_outcome?: null | string; status: string }): null | RunChip {
   if (execution.status === 'completed') {
     return execution.delivery_outcome === 'failed' ? 'delivery' : 'succeeded'
   }

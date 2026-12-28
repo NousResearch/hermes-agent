@@ -9,16 +9,9 @@ import type { HermesRepoStatus } from '@/global'
 import { useI18n } from '@/i18n'
 import { desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git'
 import { displayPath, pathLeaf } from '@/lib/display-path'
-import { useSessionSlice } from '@/lib/use-session-slice'
 import { registerRepoStatusCwd, repoStatusForCwd } from '@/store/coding-status'
 import { $pullRequestsByBranch } from '@/store/pull-requests'
-import {
-  $sessionWorktreesBySession,
-  liveSessionBranches,
-  type SessionBranch,
-  sessionBranchPr,
-  sessionGitOwner
-} from '@/store/session-worktrees'
+import { liveSessionBranches, type SessionBranch, sessionBranchPr, sessionGitOwner } from '@/store/session-worktrees'
 
 import { useSessionWorktrees } from './use-session-worktrees'
 
@@ -39,8 +32,7 @@ interface SessionBranchesChipProps {
 export function SessionBranchesChip({ folderBranch, folderPath, sessionId }: SessionBranchesChipProps) {
   const { t } = useI18n()
   const s = t.statusStack.coding
-  useSessionWorktrees(sessionId)
-  const rows = useSessionSlice($sessionWorktreesBySession, sessionId ?? null)
+  const rows = useSessionWorktrees(sessionId)
   const prs = useStore($pullRequestsByBranch)
   // Another gateway's session: its checkouts, PRs and diffs are on that machine.
   const owner = sessionGitOwner(sessionId)

@@ -82,7 +82,6 @@ import {
   $profileColors,
   $profiles,
   $profileScope,
-  type AgentProfileRoute,
   ALL_PROFILES,
   messagingTotalsKey,
   normalizeProfileKey
@@ -131,6 +130,7 @@ import {
 } from '@/store/session'
 import { $sessionDotStateById, sessionStatusBucket } from '@/store/session-dot-state'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
+import { distinctChatCount } from '@/store/session-messaging-pages'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $workingSessionIds } from '@/store/session-states'
@@ -175,6 +175,7 @@ import {
   useGatewayProjectTree,
   useRepoWorktreeMap
 } from './projects'
+import type { NewSessionOwner } from './projects/gateway-project-rows'
 import { WorktreeDialog } from './projects/worktree-dialog'
 import { searchResultToSession } from './search-result-to-session'
 import {
@@ -190,6 +191,7 @@ import { SidebarSessionsSection, VIRTUALIZE_THRESHOLD } from './sessions-section
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
 import { useEnteredProjectSessions } from './use-entered-project-sessions'
 import { useServerSessionSearch } from './use-server-session-search'
+import { mergeWithProjectShelf, useClassicMessagingFilter } from './use-sidebar-messaging'
 
 export { searchResultToSession, stripFtsMarkers } from './search-result-to-session'
 
@@ -274,7 +276,15 @@ export function mergeSearchResults(
     }
 
     const loaded = sessionByAnyId.get(match.session_id)
-    out.set(match.session_id, loaded ?? searchResultToSession(match))
+    // Stored ids are unique only within an owner. A search hit names the profile that served it,
+    // so a loaded row from another profile that happens to share its id is a different chat and
+    // must not stand in for the hit's actions (HADESK-608).
+    const servedProfile = match.profile?.trim()
+    // An omitted profile on the loaded row means `default`, never "any profile": otherwise a hit
+    // served by `research` would render the default profile's same-id chat and its actions.
+    const loadedOwnsHit =
+      !loaded || !servedProfile || normalizeProfileKey(loaded.profile) === normalizeProfileKey(servedProfile)
+    out.set(match.session_id, (loadedOwnsHit ? loaded : undefined) ?? searchResultToSession(match))
   }
 
   // Client-only matches that the server didn't return (e.g. cwd/git-branch
@@ -299,7 +309,7 @@ interface ChatSidebarProps extends React.ComponentProps<typeof Sidebar> {
   onDeleteSession: (sessionId: string, session?: SessionInfo) => void
   onArchiveSession: (sessionId: string, session?: SessionInfo) => void
   onBranchSession: (sessionId: string, profile?: string, session?: SessionInfo) => void
-  onNewSessionInWorkspace: (path: null | string, owner?: AgentProfileRoute) => void
+  onNewSessionInWorkspace: (path: null | string, owner?: NewSessionOwner) => void
   /** Create a brand-new session and open it as a tile. `dir` is the dock edge
    *  (or `center` to stack a tab); `anchor`/`before` optionally pin it to a
    *  specific zone / tab-strip slot, and `cwd` pins it to a project's path —
@@ -309,12 +319,6 @@ interface ChatSidebarProps extends React.ComponentProps<typeof Sidebar> {
   onNewSessionSplit: NewSessionSplitHandler
   onManageCronJob: (jobId: string) => void
   onTriggerCronJob: (jobId: string) => Promise<void>
-}
-
-function mergeWithProjectShelf(sessions: SessionInfo[], projectTree: readonly SidebarProjectTree[]): SessionInfo[] {
-  const shelf = projectTree.flatMap(node => node.shelfSessions ?? [])
-
-  return shelf.length ? [...sessions, ...shelf] : sessions
 }
 
 export function ChatSidebar({
@@ -518,11 +522,13 @@ export function ChatSidebar({
   // Archived rows are excluded from the sessions query, so Archived is a view of
   // its own set rather than a filter over this one — a flat list of archived
   // rows, no project tree, no date or status dividers.
+  const { filterRows, hideMessaging, isHiddenRow, visibleMessagingSessions } = useClassicMessagingFilter(messagingSessions, displayScope)
+
   const scopedSessions = useMemo(() => {
     const pool = showArchived ? archivedSessions : sessions
 
-    return filterSessionsByProfileScope(pool, displayScope)
-  }, [sessions, archivedSessions, showArchived, displayScope])
+    return filterRows(filterSessionsByProfileScope(pool, displayScope))
+  }, [sessions, archivedSessions, showArchived, displayScope, filterRows])
 
   // One predicate for the status/project filters, so the flat list and the
   // project lanes narrow by the same rule. A project lane holds rows the loaded
@@ -592,16 +598,11 @@ export function ChatSidebar({
     [cronSessions, displayScope]
   )
 
-  const visibleMessagingSessions = useMemo(
-    () => filterSessionsByProfileScope(messagingSessions, displayScope),
-    [messagingSessions, displayScope]
-  )
-
   // Index sessions by every id a pin might be stored under — recents, cron,
   // messaging, AND project shelf rows (so pinned chats beyond page 1 resolve).
   const sessionByAnyId = useMemo(
-    () => buildSessionByAnyId(mergeWithProjectShelf(visibleSessions, projectTree), visibleCronSessions, visibleMessagingSessions),
-    [visibleSessions, projectTree, visibleCronSessions, visibleMessagingSessions]
+    () => buildSessionByAnyId(mergeWithProjectShelf(visibleSessions, projectTree, hideMessaging), visibleCronSessions, visibleMessagingSessions),
+    [visibleSessions, projectTree, hideMessaging, visibleCronSessions, visibleMessagingSessions]
   )
 
   // Local pin ids first (hand-picked order), then server-flagged pins the
@@ -613,10 +614,10 @@ export function ChatSidebar({
       resolvePinnedSessions(
         pinnedSessionIds,
         sessionByAnyId,
-        [...mergeWithProjectShelf(visibleSessions, projectTree), ...cronSessions, ...messagingSessions],
+        [...mergeWithProjectShelf(visibleSessions, projectTree, hideMessaging), ...cronSessions, ...visibleMessagingSessions],
         unconfirmedPinWrites
       ),
-    [pinnedSessionIds, sessionByAnyId, visibleSessions, projectTree, cronSessions, messagingSessions, unconfirmedPinWrites]
+    [pinnedSessionIds, sessionByAnyId, visibleSessions, projectTree, hideMessaging, cronSessions, visibleMessagingSessions, unconfirmedPinWrites]
   )
 
   // Every id a pin is reachable under: the raw stored ids, plus BOTH identities
@@ -654,15 +655,15 @@ export function ChatSidebar({
   // anything the active filters exclude, so filtering works the same whether
   // you're looking at the flat list or the lanes.
   const isHiddenFromProjects = useCallback(
-    (session: SessionInfo) => isPinnedSession(session) || (filtersNarrow && !sessionMatchesFilters(session)),
-    [isPinnedSession, filtersNarrow, sessionMatchesFilters]
+    (session: SessionInfo) => isHiddenRow(session) || isPinnedSession(session) || (filtersNarrow && !sessionMatchesFilters(session)),
+    [isHiddenRow, isPinnedSession, filtersNarrow, sessionMatchesFilters]
   )
 
   const { searchPending, serverMatches } = useServerSessionSearch(trimmedQuery, searchScope)
 
   const searchResults = useMemo(
-    () => mergeSearchResults(sortedSessions, trimmedQuery, serverMatches, sessionByAnyId, searchPending),
-    [sortedSessions, trimmedQuery, serverMatches, sessionByAnyId, searchPending]
+    () => filterRows(mergeSearchResults(sortedSessions, trimmedQuery, serverMatches, sessionByAnyId, searchPending)),
+    [filterRows, sortedSessions, trimmedQuery, serverMatches, sessionByAnyId, searchPending]
   )
 
   const unpinnedAgentSessions = useMemo(
@@ -1239,7 +1240,7 @@ export function ChatSidebar({
     // Rows this platform owns that the Pinned section is showing instead. The
     // backend's per-platform total counts them, so discount it or "load more"
     // promises rows that will never appear.
-    const pinnedBySource = new Map<string, number>()
+    const pinnedBySource = new Map<string, SessionInfo[]>()
 
     for (const session of visibleMessagingSessions) {
       const sourceId = normalizeSessionSource(session.source)
@@ -1249,7 +1250,7 @@ export function ChatSidebar({
       }
 
       if (isPinnedSession(session)) {
-        pinnedBySource.set(sourceId, (pinnedBySource.get(sourceId) ?? 0) + 1)
+        pinnedBySource.set(sourceId, [...(pinnedBySource.get(sourceId) ?? []), session])
 
         continue
       }
@@ -1263,14 +1264,14 @@ export function ChatSidebar({
       .map(([sourceId, list]) => {
         const ordered = [...list].sort((a, b) => sessionTime(b) - sessionTime(a))
         const known = messagingPlatformTotals[messagingTotalsKey(messagingProfile, sourceId)]
-        const unpinnedKnown = known == null ? null : Math.max(0, known - (pinnedBySource.get(sourceId) ?? 0))
+        const unpinnedKnown = known == null ? null : Math.max(0, known - distinctChatCount(pinnedBySource.get(sourceId) ?? []))
         const total = Math.max(ordered.length, unpinnedKnown ?? 0)
 
         return {
           // Known exact total → more exist iff total exceeds loaded; otherwise
           // the seed fetch was capped, so assume more until a per-platform load
           // resolves the count.
-          hasMore: unpinnedKnown != null ? unpinnedKnown > ordered.length : messagingTruncated,
+          hasMore: unpinnedKnown != null ? unpinnedKnown > distinctChatCount(ordered) : messagingTruncated,
           label: sessionSourceLabel(sourceId) ?? sourceId,
           sessions: ordered,
           sourceId,

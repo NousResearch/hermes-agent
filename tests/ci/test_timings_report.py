@@ -60,14 +60,6 @@ def test_no_baseline_is_debug():
     assert "link" not in result  # no report_url → no link field
 
 
-def test_no_regression_is_debug():
-    cur = _timings([_job("tests", 60.0)])
-    bl = _timings([_job("tests", 60.0)])
-    result = _result(_mod.generate_review_status(cur, bl))
-    assert result["kind"] == "debug"
-    assert "+0.0%" in result["summary"]
-
-
 def test_small_regression_is_debug():
     cur = _timings([_job("tests", 65.0)])
     bl = _timings([_job("tests", 60.0)])

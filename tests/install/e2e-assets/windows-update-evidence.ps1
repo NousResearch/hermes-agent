@@ -48,6 +48,16 @@ try {
     Set-Content -LiteralPath (Join-Path $OutDir 'processes-error.txt') -Value $err -Encoding UTF8
     Write-Host "  [evidence] matching processes: $err"
 }
+# The packaged app's relaunch waiter (update-relaunch-waiter.ps1) logs each registration attempt,
+# the hand-off to its copy outside the package and the relaunch here; nothing else records them.
+$waiterLog = Join-Path $env:TEMP 'hermes-relaunch-waiter.log'
+if (Test-Path -LiteralPath $waiterLog) {
+    Copy-Item -LiteralPath $waiterLog -Destination (Join-Path $OutDir 'hermes-relaunch-waiter.log')
+    Write-Host "  [evidence] relaunch waiter log:"
+    foreach ($line in @(Get-Content -LiteralPath $waiterLog | Select-Object -Last 30)) { Write-Host "    $line" }
+} else {
+    Write-Host "  [evidence] relaunch waiter log: $waiterLog does not exist"
+}
 # App Installer's own log names the HRESULT behind its dialogs. A bundle it cannot parse
 # leaves that only there, not in the AppX logs. Keep the files it wrote since the leg began.
 $diag = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir'

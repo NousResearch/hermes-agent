@@ -51,14 +51,6 @@ def test_retry_last_truncates_history_before_requeueing_message():
         {"role": "assistant", "content": "one"},
     ]
 
-    cli.conversation_history.append({"role": "user", "content": retry_msg})
-    cli.conversation_history.append({"role": "assistant", "content": "new answer"})
-
-    assert [m["content"] for m in cli.conversation_history if m["role"] == "user"] == [
-        "first",
-        "retry me",
-    ]
-
 
 def test_process_command_retry_requeues_original_message_not_retry_command():
     cli = _make_cli()

@@ -44,6 +44,13 @@ vi.mock('@/hermes', async importOriginal => {
   }
 })
 
+// The everything-flow asks each other machine for its own version (`@/api/system`) and updates
+// only the ones behind; here every machine answers that an update is waiting.
+vi.mock('@/api/system', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  checkHermesUpdate: () => Promise.resolve({ behind: 2, can_apply: true, current_version: '1.0.2', install_method: 'git', update_available: true })
+}))
+
 vi.mock('@/store/gateway-reconnect', () => ({
   reconnectGateway: vi.fn().mockResolvedValue(undefined)
 }))
@@ -145,6 +152,32 @@ describe('backend update wait store (HADESK-425)', () => {
     expect(polls).toBeGreaterThan(260)
     expect($backendUpdateApply.get().stage).toBe('idle')
     expect($backendUpdateWait.get().waitingForIdle).toBe(false)
+  })
+
+  it('stays "updating" through a 15 minute update whose marker a live process holds', async () => {
+    updateHermesMock.mockResolvedValue({ action_id: 'act-long', name: 'hermes-update', ok: true, pid: 100 })
+
+    const status = {
+      action_id: 'act-long',
+      exit_code: null as null | number,
+      lines: ['→ Building the Webapp renderer…'],
+      name: 'hermes-update',
+      pid: null,
+      running: true,
+      update_marker_held: true
+    }
+
+    getActionStatusMock.mockImplementation(async () => status)
+
+    const run = applyBackendUpdate()
+    await vi.advanceTimersByTimeAsync(15 * 60_000)
+
+    expect($backendUpdateApply.get()).toMatchObject({ applying: true, message: '→ Building the Webapp renderer…' })
+
+    Object.assign(status, { exit_code: 0, running: false })
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    expect((await run).ok).toBe(true)
   })
 
   it('cancels a waiting update cleanly without triggering an error state', async () => {
@@ -643,7 +676,7 @@ describe('backend update wait store (HADESK-425)', () => {
 
       expect(res.ok).toBe(true)
       expect(updateHermesMock).toHaveBeenCalledTimes(1)
-      await vi.waitFor(() => expect(updateAll).toHaveBeenCalledWith({ excludeIds: ['local', 'remote-1'] }))
+      await vi.waitFor(() => expect(updateAll).toHaveBeenCalledWith(expect.objectContaining({ excludeIds: ['local', 'remote-1'] })))
     } finally {
       window.hermesDesktop = prevDesktop
     }

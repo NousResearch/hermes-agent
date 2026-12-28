@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
 import { parseAnsi } from '@/lib/ansi'
@@ -143,6 +143,15 @@ it.each(Object.entries(receipts))(
             <Thread />
           </ThreadRuntime>
         )
+
+        // A finished turn folds its work into one line; the edit is behind it.
+        const worked = ui.container.querySelector<HTMLButtonElement>(
+          '[data-slot="aui_turn-work-summary"] [data-slot="disclosure-row-toggle"]'
+        )
+
+        if (worked?.getAttribute('aria-expanded') === 'false') {
+          fireEvent.click(worked)
+        }
 
         await waitFor(() => {
           expect(Boolean(ui.container.querySelector('[data-tool-row][data-file-edit]'))).toBe(receipt.changed)

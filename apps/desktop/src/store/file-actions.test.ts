@@ -11,33 +11,8 @@ import {
   beginInlineRename,
   cancelInlineRename,
   downloadRemoteFile,
-  executeFileRename,
-  shouldOfferLocalReveal,
-  shouldOfferRemoteFileDownload
+  executeFileRename
 } from './file-actions'
-
-describe('shouldOfferRemoteFileDownload', () => {
-  it('is only for files on a remote backend', () => {
-    expect(shouldOfferRemoteFileDownload(false, true)).toBe(true)
-    expect(shouldOfferRemoteFileDownload(true, true)).toBe(false)
-    expect(shouldOfferRemoteFileDownload(false, false)).toBe(false)
-    expect(shouldOfferRemoteFileDownload(true, false)).toBe(false)
-  })
-})
-
-describe('shouldOfferLocalReveal', () => {
-  // The OS file manager can only show what is on this computer (#115167): the
-  // focused row's backend decides; the primary's mode only when it is untagged.
-  it.each([
-    ['', false, true],
-    ['', true, false],
-    ['local', true, true],
-    ['mini', false, false],
-    [undefined, true, false]
-  ])('connection %s with primaryRemote=%s -> %s', (connectionId, primaryRemote, expected) => {
-    expect(shouldOfferLocalReveal(connectionId, primaryRemote)).toBe(expected)
-  })
-})
 
 describe('downloadRemoteFile', () => {
   const saveGatewayFile = vi.fn()
@@ -152,7 +127,7 @@ describe('executeFileRename and inline rename lifecycle', () => {
   })
 
   it('reclassifies previewKind and prepares remote HTML dataUrl without disturbing pooled gateways or POSIX backslash siblings', async () => {
-    const { setPreviewDirty } = await import('./preview-edit')
+    const { previewDraft, setPreviewDraft } = await import('./preview-edit')
     const { $sessions } = await import('./session')
     const { retargetPreviewTabsForRename } = await import('./preview')
 
@@ -365,7 +340,7 @@ describe('executeFileRename and inline rename lifecycle', () => {
         }
       }
     ])
-    setPreviewDirty('file:///work/draft.txt', true)
+    setPreviewDraft('file:/work/draft.txt', { baseline: 'a', draft: 'b', scope: '' })
     try {
       const pending = retargetPreviewTabsForRename('/work/draft.txt', '/work/draft.html', {
         connectionId: 'gw-a',
@@ -379,8 +354,9 @@ describe('executeFileRename and inline rename lifecycle', () => {
         renderMode: 'source',
         transient: true
       })
+      expect(previewDraft('file:/work/draft.txt')?.draft).toBe('b')
     } finally {
-      setPreviewDirty('file:///work/draft.txt', false)
+      setPreviewDraft('file:/work/draft.txt', null)
       $activeSessionId.set(null)
       $sessions.set([])
     }

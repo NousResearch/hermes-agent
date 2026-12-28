@@ -83,10 +83,12 @@ class TestReasoningChoicePicker:
         assert len(adapter.calls) == 1
         call = adapter.calls[0]
         values = [c["value"] for c in call["choices"]]
-        # Full canonical ladder + none + subcommands, in order
+        # Canonical ladder + none + subcommands, in order; GPT-6.3 Astra's ``persistent`` only on its routes
         from hermes_constants import VALID_REASONING_EFFORTS
+        ladder = [lv for lv in VALID_REASONING_EFFORTS if lv != "persistent"]
         assert values[0] == "none"
-        assert values[1:1 + len(VALID_REASONING_EFFORTS)] == list(VALID_REASONING_EFFORTS)
+        assert values[1:1 + len(ladder)] == ladder
+        assert "persistent" not in values
         assert values[-3:] == ["reset", "show", "hide"]
 
 

@@ -284,3 +284,89 @@ it('scrolls a chat the sidebar asks to reveal into the window of a long list', a
   )
   await waitFor(() => expect(rowKeys(container)).toContain(target))
 })
+
+it('preserves scrollTop and mounts rows near the viewport when crossing WINDOW_ROWS_AT while scrolled down', async () => {
+  const { host, scroller } = layOut(() => 200 - scroller.scrollTop)
+  const scrollTo = vi.fn((options: ScrollToOptions) => {
+    scroller.scrollTop = options.top ?? 0
+    scroller.dispatchEvent(new Event('scroll'))
+  })
+  scroller.scrollTo = scrollTo as unknown as typeof scroller.scrollTo
+
+  const allSessions = Array.from({ length: 76 }, (_, i) => makeCwdSession('/w/paged', { last_active: 10_000 - i }))
+  const pageTwoSessions = allSessions.slice(0, 51)
+  const { container, rerender } = mount(pageTwoSessions, { container: host })
+
+  expect(container.querySelector('[data-slot="windowed-rows"]')).toBeNull()
+  expect(rowKeys(container)).toHaveLength(51)
+
+  scroller.scrollTop = 1840
+  rerender(
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <SimplifiedSessionList
+            activeSessionId={null}
+            ambiguousIds={new Set()}
+            onArchiveSession={noop}
+            onBranchSession={noop}
+            onDeleteSession={noop}
+            onResumeSession={noop}
+            onUpdate={noop}
+            pinnedIds={new Set()}
+            sessions={allSessions}
+          />
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
+  )
+
+  await waitFor(() => expect(container.querySelector('[data-slot="windowed-rows"]')).not.toBeNull())
+  expect(scroller.scrollTop).toBe(1840)
+  expect(scrollTo).not.toHaveBeenCalled()
+  await waitFor(() => {
+    const keys = rowKeys(container)
+    expect(keys).toContain(sessionRowKey(allSessions[50]))
+    expect(keys).toContain(sessionRowKey(allSessions[51]))
+    expect(keys).not.toContain(sessionRowKey(allSessions[0]))
+  })
+})
+
+it('preserves scrollTop when a long list mounts below earlier sidebar sections', async () => {
+  const { host, scroller } = layOut(() => 1200 - scroller.scrollTop)
+  const scrollTo = vi.fn((options: ScrollToOptions) => {
+    scroller.scrollTop = options.top ?? 0
+    scroller.dispatchEvent(new Event('scroll'))
+  })
+  scroller.scrollTo = scrollTo as unknown as typeof scroller.scrollTo
+  scroller.scrollTop = 1100
+
+  const sessions = Array.from({ length: 100 }, (_, i) => makeCwdSession('/w/lower', { last_active: 10_000 - i }))
+  const { container } = mount(sessions, { container: host })
+
+  await waitFor(() => expect(container.querySelector('[data-slot="windowed-rows"]')).not.toBeNull())
+  expect(scroller.scrollTop).toBe(1100)
+  expect(scrollTo).not.toHaveBeenCalled()
+  await waitFor(() => expect(rowKeys(container)[0]).toBe(sessionRowKey(sessions[0])))
+})
+
+it('accounts for scrollMargin on the first scrollTo when revealing a chat in a lower windowed list', async () => {
+  const { host, scroller } = layOut(() => 1200 - scroller.scrollTop)
+  const scrollTo = vi.fn((options: ScrollToOptions) => {
+    scroller.scrollTop = options.top ?? 0
+    scroller.dispatchEvent(new Event('scroll'))
+  })
+  scroller.scrollTo = scrollTo as unknown as typeof scroller.scrollTo
+  const sessions = longList()
+  const target = sessionRowKey(sessions[200])
+
+  const { container } = mount(sessions, {
+    container: host,
+    wrapper: ({ children }) => <RevealRowContext.Provider value={{ key: target }}>{children}</RevealRowContext.Provider>
+  })
+
+  await waitFor(() => expect(rowKeys(container)).toContain(target))
+  expect(scroller.scrollTop).toBe(9020)
+  expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 9020 }))
+  expect(scrollTo).not.toHaveBeenCalledWith(expect.objectContaining({ top: 7820 }))
+})

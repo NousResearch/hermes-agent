@@ -76,8 +76,8 @@ export function createBrowserFilesBridge({
   | 'saveGatewayFile'
   | 'saveImageFromUrl'
 > {
-  const fsGet = <T>(route: string, path: string) =>
-    api<T>({ path: queryPath(`/api/fs/${route}`, { path }), profile: currentProfile() })
+  const fsGet = <T>(route: string, path: string, extra?: Record<string, string | undefined>) =>
+    api<T>({ path: queryPath(`/api/fs/${route}`, { ...extra, path }), profile: currentProfile() })
 
   const readDataUrl = async (path: string) => (await fsGet<{ dataUrl: string }>('read-data-url', path)).dataUrl
 
@@ -134,8 +134,12 @@ export function createBrowserFilesBridge({
       fsGet<Awaited<ReturnType<Window['hermesDesktop']['readDir']>>>('list', path),
     readFileDataUrl: readDataUrl,
     readFileDataUrlForAttach: readDataUrl,
-    readFileText: (path: string) =>
-      fsGet<Awaited<ReturnType<Window['hermesDesktop']['readFileText']>>>('read-text', path),
+    readFileText: (path: string, options?: { full?: boolean }) =>
+      fsGet<Awaited<ReturnType<Window['hermesDesktop']['readFileText']>>>(
+        'read-text',
+        path,
+        options?.full ? { full: '1' } : undefined
+      ),
     renamePath: async (path: string, newName: string) => {
       const result = await api<{ ok?: boolean; path?: string }>({
         body: { name: newName, path },

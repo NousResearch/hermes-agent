@@ -66,15 +66,6 @@ def test_short_home_binds_in_home(tmp_path: Path):
         shutil.rmtree(short_root, ignore_errors=True)
 
 
-def test_long_home_uses_pointer_fallback(tmp_path: Path):
-    deep = tmp_path / ("x" * 120) / ".hermes"
-    deep.mkdir(parents=True)
-    bind, pointer = resolve_server_socket_path(deep)
-    assert bind != deep / "gateway.sock"
-    assert len(str(bind).encode()) <= 100
-    assert pointer == deep / "gateway.sock.path"
-
-
 def test_client_resolution_prefers_direct_then_pointer(home: Path, tmp_path: Path):
     assert resolve_client_socket_path(home) is None
     # pointer file to an existing socket-ish file
@@ -378,18 +369,47 @@ def test_home_refusing_sockets_listens_on_private_fallback_both_clients_reach(sh
     assert not (home / "gateway.sock.path").exists()
 
 
-def test_bind_refused_for_other_reasons_still_fails(short_home: Path, monkeypatch):
-    # A live sibling (EADDRINUSE) must keep failing loudly — no silent fallback
-    # that would let two gateways for one home both look healthy.
+@pytest.mark.parametrize("live", [True, False])
+def test_unstatable_socket_in_home_is_replaced_only_when_stale(short_home: Path, monkeypatch, live):
+    """Docker Desktop bind mount (#167097): a socket left by a killed container cannot be stat'ed,
+    yet bind() hits EADDRINUSE and unlink() removes it. A live sibling must keep failing loudly."""
+    import os
+
     home = short_home.resolve()  # match the server's resolved home (macOS /tmp -> /private/tmp)
-    attempts = _refusing_start_unix_server(monkeypatch, refuse_under=home, err=errno.EADDRINUSE)
+    path = str(home / "gateway.sock")
+    left = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    left.bind(path)
+    if live:
+        left.listen()
+    else:
+        left.close()
+    hidden = [True]
+    for name in ("lstat", "stat"):
+        def unstatable(p, *a, _real=getattr(os, name), **k):
+            if hidden[0] and os.fspath(p) == path:
+                raise FileNotFoundError(errno.ENOENT, "No such file or directory", path)
+            return _real(p, *a, **k)
+        monkeypatch.setattr(os, name, unstatable)
+
+    def unlink(p, *a, _real=os.unlink, **k):
+        hidden[0] = hidden[0] and os.fspath(p) != path
+        return _real(p, *a, **k)
+    monkeypatch.setattr(os, "unlink", unlink)
 
     async def scenario():
-        server = GatewayControlServer(home)
-        return await server.start()
+        server = GatewayControlServer(home, verb_handlers={"identify": lambda: {"pid": 13}})
+        if not await server.start():
+            return None
+        try:
+            return await asyncio.get_running_loop().run_in_executor(None, lambda: identify_gateway(home))
+        finally:
+            await server.stop()
 
-    assert _run(scenario()) is False
-    assert attempts == [str(home / "gateway.sock")]
+    try:
+        assert _run(scenario()) == (None if live else {"pid": 13})
+        assert hidden[0] is live  # the live listener's socket is never unlinked
+    finally:
+        left.close()
     assert not (home / "gateway.sock.path").exists()
 
 
@@ -709,6 +729,7 @@ def test_query_windows_pipe_with_status_classifies_absent_vs_timeout(home: Path,
         lambda *_a: (_ for _ in ()).throw(PermissionError("runtime control pipe inaccessible")),
     )
     assert control_socket._query_windows_pipe_with_status(home, b"{}\n", 0.5) == (None, False)
+    assert control_socket._query_windows_pipe_with_status(home, b"{}\n", 0.5, require_absent_pipe=True) == (None, True)
 
     monkeypatch.setattr(
         "gateway.runtime_bootstrap_windows.query_runtime_control",

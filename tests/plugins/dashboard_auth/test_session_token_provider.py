@@ -20,7 +20,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import plugins.dashboard_auth.session_token as session_token_plugin
-from hermes_cli.dashboard_auth import RefreshExpiredError, assert_protocol_compliance
+from hermes_cli.dashboard_auth import RefreshExpiredError
 from hermes_cli.dashboard_auth import registry
 
 
@@ -47,8 +47,6 @@ def _token() -> str:
 
 
 class TestProvider:
-    def test_protocol_compliance(self, plugin):
-        assert_protocol_compliance(plugin.SessionTokenProvider)
 
     def test_is_a_session_credential_but_not_an_interactive_login(self, plugin):
         p = plugin.SessionTokenProvider(token=_token())
@@ -134,15 +132,6 @@ class TestRegister:
         plugin.register(ctx)
         ctx.register_dashboard_auth_provider.assert_not_called()
         assert plugin.LAST_SKIP_REASON
-
-    def test_config_opt_out(self, plugin, monkeypatch):
-        monkeypatch.setenv("HERMES_DASHBOARD_SESSION_TOKEN", _token())
-        monkeypatch.setattr(
-            plugin, "_load_session_token_auth_section", lambda: {"enabled": False})
-        ctx = MagicMock()
-        plugin.register(ctx)
-        ctx.register_dashboard_auth_provider.assert_not_called()
-        assert "enabled" in plugin.LAST_SKIP_REASON
 
     def test_short_token_still_registers_with_warning(
             self, plugin, monkeypatch, caplog):

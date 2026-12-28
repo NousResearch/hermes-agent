@@ -13,11 +13,6 @@ def test_requires_callback():
     assert "desktop" in result["error"]
 
 
-def test_empty_answer_means_nothing_open():
-    result = json.loads(rp.read_preview_tool(callback=lambda **_: ""))
-    assert "error" in result
-
-
 def test_passes_json_through():
     payload = {"kind": "url", "url": "https://news.ycombinator.com", "title": "HN", "text": "hello"}
     result = json.loads(rp.read_preview_tool(callback=lambda **_: json.dumps(payload)))

@@ -1,20 +1,22 @@
 import { useEffect, useState } from 'react'
 
 import { getStatus } from '@/hermes'
-import { type I18nContextValue, useI18n } from '@/i18n'
 import { evaluateRuntimeReadiness, type RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { isSignedOutStatus } from '@/lib/signed-out-status'
-import { $freeTierStatus, refreshFreeTierStatus, setFreeTierRoute } from '@/store/free-tier'
+import { refreshFreeTierStatus, resetFreeTierStatus, setFreeTierRoute } from '@/store/free-tier'
 import { $setupReadyTick } from '@/store/live-sync'
-import { dismissNotification, notify } from '@/store/notifications'
 import { $desktopOnboarding, isLocalRuntimeUnavailable, settleLocalRuntimeNotice } from '@/store/onboarding'
 import { $currentModel } from '@/store/session'
+import { hasMessagingGatewayPlatform, setMessagingGatewayPlatformsEnabled } from '@/store/sidebar-messaging'
 import type { StatusResponse } from '@/types/hermes'
 
 // Statusbar health is ambient chrome, not live data — nothing the user acts on
 // within seconds. 60s + an actively-viewed check keeps traffic low; focus and
-// visibility listeners refresh immediately on return.
+// visibility listeners refresh on return unless the last read is still fresh.
 const REFRESH_MS = 60_000
+// A return (focus + visibilitychange fire together; alt-tab bursts repeat them)
+// within this long of a successful read reuses it instead of re-reading.
+const RETURN_FRESH_MS = 20_000
 
 // Re-check delays while the local model server stays down. Each check of an enabled server asks the
 // backend to boot it and waits up to ~8 s; a server that cannot boot (no staged model, crashing
@@ -33,16 +35,12 @@ export function useStatusSnapshot(
   requestGateway: GatewayRequester,
   gatewayScope: string = ''
 ): { inferenceStatus: RuntimeReadinessResult | null; statusSnapshot: StatusResponse | null } {
-  const { t }: I18nContextValue = useI18n()
-  const warningMessage: string = t.notifications.sharedProfileWarning
   const [statusSnapshot, setStatusSnapshot] = useState<StatusResponse | null>(null)
   const [inferenceStatus, setInferenceStatus] = useState<RuntimeReadinessResult | null>(null)
 
   useEffect(() => {
     let cancelled = false
     let timer: number | undefined
-    let sharedProfileWarning: boolean = false
-    let sharedProfileNoticeId: string | undefined
     // Whether this run has published an authoritative readiness verdict. The
     // tick's callback cannot read the state it belongs to, and the flag's
     // lifetime is exactly this run's — the same run that clears the status on
@@ -51,6 +49,13 @@ export function useStatusSnapshot(
     // Consecutive "local model server down" verdicts, and when the next re-check is due.
     let localDownStreak = 0
     let localRecheckAt = 0
+    let statusReadAt = -Infinity
+    let statusReading = false
+    // Readiness keeps its own clock and one shared in-flight round: a fresh
+    // status (a status-only tick) says nothing about how old the verdict is.
+    let readinessReadAt = -Infinity
+    let readinessReading: Promise<void> | null = null
+    let readinessRerun = false
 
     const resetLocalBackoff = () => {
       localDownStreak = 0
@@ -79,12 +84,13 @@ export function useStatusSnapshot(
     // can keep gatewayState="open" throughout, so clear the previous source's
     // snapshot and start a fresh scoped request explicitly.
     setStatusSnapshot(null)
+    setMessagingGatewayPlatformsEnabled(false)
     publishInferenceStatus(null)
 
     // The free-tier verdict belongs to one profile too. Drop it on a real switch
     // only: a flap on the same scope keeps the last answer (refreshFreeTierStatus).
     if (freeTierScope !== undefined && freeTierScope !== gatewayScope) {
-      $freeTierStatus.set(null)
+      resetFreeTierStatus()
     }
 
     freeTierScope = gatewayScope
@@ -118,11 +124,35 @@ export function useStatusSnapshot(
     // both change only at seams the backend announces (`setup.ready` at boot)
     // or that this window crosses (open, return from another app), so they
     // run once per seam instead of every 60s.
-    const refreshReadiness = async () => {
+    // Returns share a pending round. A change signal (`setup.ready`, OAuth
+    // success) may postdate that round's reads, so it queues one more after it.
+    const refreshReadiness = (change = false): Promise<void> => {
       if (gatewayState !== 'open') {
-        return
+        return Promise.resolve()
       }
 
+      readinessReadAt = Date.now()
+
+      if (readinessReading) {
+        readinessRerun ||= change
+
+        return readinessReading
+      }
+
+      readinessReading = readReadiness().finally(() => {
+        readinessReading = null
+
+        if (readinessRerun && !cancelled) {
+          readinessRerun = false
+
+          return refreshReadiness()
+        }
+      })
+
+      return readinessReading
+    }
+
+    const readReadiness = async () => {
       // The free-tier verdict is a local, zero-network read that writes
       // straight to its own store and swallows its failures — nothing here
       // waits on it or reads the result. Unlike the readiness publish below,
@@ -159,6 +189,8 @@ export function useStatusSnapshot(
         return
       }
 
+      statusReading = true
+
       try {
         // Wait for every leg before scheduling the next refresh. setInterval
         // allowed a slow runtime check to overlap with later polls, which
@@ -166,7 +198,8 @@ export function useStatusSnapshot(
         // race newer healthy results.
         const [statusResult] = await Promise.allSettled([
           getStatus(),
-          readiness ? refreshReadiness() : Promise.resolve()
+          // Only the OAuth-success path forces; it is a change signal.
+          readiness ? refreshReadiness(force) : Promise.resolve()
         ])
 
         if (cancelled) {
@@ -174,45 +207,51 @@ export function useStatusSnapshot(
         }
 
         // A Webapp tab whose access token expired since its last gated request reads the
-        // signed-out body, which omits most of the snapshot and the warning: keep the last one.
+        // signed-out body, which omits most of the snapshot: keep the last one.
         if (statusResult.status === 'fulfilled' && !isSignedOutStatus(statusResult.value)) {
           const next = statusResult.value
+          statusReadAt = Date.now()
           // Preserve reference identity on a no-op: the 60s tick re-reads a
           // usually-unchanged snapshot, and a fresh object for the same content
           // re-renders every consumer for nothing.
           setStatusSnapshot(previous => (JSON.stringify(previous) === JSON.stringify(next) ? previous : next))
-          const warning: boolean = Boolean(statusResult.value.shared_profile_warning)
-
-          // Keep dismissal until the conflict clears. A new overlap can warn again.
-          if (warning !== sharedProfileWarning) {
-            if (sharedProfileNoticeId) {
-              dismissNotification(sharedProfileNoticeId)
-            }
-
-            sharedProfileWarning = warning
-            sharedProfileNoticeId = warning ? notify({ kind: 'warning', message: warningMessage }) : undefined
-          }
+          setMessagingGatewayPlatformsEnabled(hasMessagingGatewayPlatform(next.gateway_platforms))
         }
       } finally {
+        statusReading = false
         scheduleRefresh()
       }
     }
 
     const onReturn = () => {
-      if (isViewed() && !cancelled) {
-        if (timer !== undefined) {
-          window.clearTimeout(timer)
-        }
-
-        void refresh({ readiness: true })
+      if (!isViewed() || cancelled) {
+        return
       }
+
+      // Each half answers the return on its own clock; a read in flight (or one
+      // younger than RETURN_FRESH_MS) already answers it.
+      const now = Date.now()
+
+      if (readinessDue() || now - readinessReadAt >= RETURN_FRESH_MS) {
+        void refreshReadiness()
+      }
+
+      if (statusReading || now - statusReadAt < RETURN_FRESH_MS) {
+        return
+      }
+
+      if (timer !== undefined) {
+        window.clearTimeout(timer)
+      }
+
+      void refresh({ readiness: false })
     }
 
     // `setup.ready` (routed by the gateway-event lifecycle handler for the
     // active source only) says the boot bootstrap just settled the route: one
     // readiness round now, so the chip/strip/onboarding move at once. Rides
     // outside the status tick so it neither resets nor waits on the timer.
-    const unsubscribeSetupReady = $setupReadyTick.listen(() => void refreshReadiness())
+    const unsubscribeSetupReady = $setupReadyTick.listen(() => void refreshReadiness(true))
     // Another model may not be local at all: the next tick asks again instead of waiting out the gap.
     const unsubscribeModel = $currentModel.listen(resetLocalBackoff)
 
@@ -251,15 +290,11 @@ export function useStatusSnapshot(
       document.removeEventListener('visibilitychange', onReturn)
       window.removeEventListener('focus', onReturn)
 
-      if (sharedProfileNoticeId) {
-        dismissNotification(sharedProfileNoticeId)
-      }
-
       if (timer !== undefined) {
         window.clearTimeout(timer)
       }
     }
-  }, [gatewayScope, gatewayState, requestGateway, warningMessage])
+  }, [gatewayScope, gatewayState, requestGateway])
 
   return { inferenceStatus, statusSnapshot }
 }

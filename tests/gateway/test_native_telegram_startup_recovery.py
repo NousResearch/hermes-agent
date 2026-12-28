@@ -143,11 +143,13 @@ def test_telegram_fifo_unknown_and_current_authorization_survive_sigkill(tmp_pat
         env['TELEGRAM_ALLOWED_USERS'] = '101,202'
         for _ in range(2):
             with daemon(root, home, env, barrier=False) as (proc, desc):
-                wait_for(lambda: rows()['SAFE_SECOND']['status'] == 'terminal', diagnostic)
+                wait_for(lambda: rows()['SAFE_SECOND']['status'] == 'terminal'
+                         and rows()['NEVER_REPLAY']['status'] == 'terminal', diagnostic)
                 after = rows()
                 assert after['SAFE_FIRST']['status'] == 'terminal'
-                assert after['BLOCK_STARTED']['status'] == 'unknown'
-                assert after['NEVER_REPLAY']['status'] == 'queued'
+                # The lost chat turn settles at boot and is never re-run; the follower queued behind it runs (#164405).
+                assert after['BLOCK_STARTED']['status'] == 'terminal'
+                assert after['NEVER_REPLAY']['status'] == 'terminal'
                 assert after['REVOKED_FIRST'] == before['REVOKED_FIRST']
                 assert after['REVOKED_SECOND'] == before['REVOKED_SECOND']
                 for text in before:
@@ -159,12 +161,13 @@ def test_telegram_fifo_unknown_and_current_authorization_survive_sigkill(tmp_pat
         with daemon(root, home, env, barrier=False) as (proc, desc):
             wait_for(lambda: rows()['REVOKED_SECOND']['status'] == 'terminal', diagnostic)
             assert rows()['REVOKED_FIRST']['status'] == 'terminal'
-            assert rows()['NEVER_REPLAY']['status'] == 'queued'
+            assert rows()['NEVER_REPLAY']['status'] == 'terminal'
             boots.append({'pid': proc.pid, 'epoch': desc['authority_epoch']})
         texts = [next(m['content'] for m in reversed(r['messages']) if m['role'] == 'user') for r in model.requests]
         markers = ['WARM_HISTORY', 'BLOCK_STARTED', 'SAFE_FIRST', 'SAFE_SECOND', 'REVOKED_FIRST', 'REVOKED_SECOND']
-        observed = [next((marker for marker in markers if marker in text), text) for text in texts]
-        assert observed == markers, observed
+        observed = [next((marker for marker in [*markers, 'NEVER_REPLAY'] if marker in text), text) for text in texts]
+        # BLOCK_STARTED reached the model once (never replayed); the follower ran once, in its own session's order.
+        assert [m for m in observed if m != 'NEVER_REPLAY'] == markers and observed.count('NEVER_REPLAY') == 1, observed
         assert len(set(b['pid'] for b in boots)) == len(boots)
         assert all(b['epoch'] > a['epoch'] for a, b in itertools.pairwise(boots))
         assert 'getUpdates' in bot.calls and bot.sent

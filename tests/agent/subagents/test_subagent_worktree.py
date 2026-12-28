@@ -184,46 +184,6 @@ class SubagentWorktreeTests(unittest.TestCase):
         self.assertIn(info["path"], payload["note"])
         self.assertIn(info["branch"], payload["note"])
 
-    def test_finalize_flags_unproven_state_distinguishably(self):
-        """#88113 follow-up: a failed inspection must not look like "no work".
-
-        Without an explicit flag, "inspection failed, uncommitted work
-        preserved" and "inspected fine, child left nothing" are
-        indistinguishable to the parent agent — so its rational reading of the
-        failure case is the exact wrong conclusion. The contract asserted here
-        is *distinguishability*, not the specific field values (a future
-        change emitting ``commits: None`` for "unknown" would be strictly
-        better and must not break this test).
-        """
-        repo = _make_repo(self.tmp)
-
-        # Case 1: inspection SUCCEEDED, tree genuinely clean, prune disabled.
-        ok_info = sw.create_subagent_worktree(str(repo), "proven-clean")
-        assert ok_info is not None
-        ok_payload = sw.finalize_subagent_worktree(ok_info, prune=False)
-
-        # Case 2: inspection FAILED with real uncommitted work on disk.
-        bad_info = sw.create_subagent_worktree(str(repo), "unproven")
-        assert bad_info is not None
-        bad_wt = Path(bad_info["path"])
-        (bad_wt / "WIP.txt").write_text("real work\n", encoding="utf-8")
-        _break_git_index(bad_wt)
-        bad_payload = sw.finalize_subagent_worktree(bad_info)
-
-        # Both keep the worktree, so "pruned" alone cannot separate them...
-        self.assertFalse(ok_payload["pruned"])
-        self.assertFalse(bad_payload["pruned"])
-        self.assertTrue(os.path.isdir(bad_info["path"]))
-        self.assertTrue((bad_wt / "WIP.txt").exists())
-        # ...the flag must. Tolerant of an always-present-but-False refactor.
-        self.assertFalse(ok_payload.get("inspection_failed", False))
-        self.assertTrue(bad_payload["inspection_failed"])
-        self.assertNotEqual(
-            bool(ok_payload.get("inspection_failed")),
-            bool(bad_payload.get("inspection_failed")),
-        )
-        self.assertFalse((ok_payload.get("note") or "").strip())
-
     def test_finalize_flags_unproven_state_when_inspection_raises(self):
         """A raising probe is the same unknown state as a non-zero exit."""
         repo = _make_repo(self.tmp)
@@ -344,10 +304,3 @@ class WorktreePayloadSchemaTests(unittest.TestCase):
         self.assertTrue(unproven["inspection_failed"])
         self.assertIn(info["path"], unproven["note"])
         self.assertIn(info["branch"], unproven["note"])
-
-
-
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -339,33 +339,6 @@ describe('browser ambient cue deduplication (fallback & restricted environments)
       expect(await pending).toEqual([true, false])
     })
 
-    it('keeps ownership separate from browser AudioContext state (fail-open for single suspended tab and non-blocking for speak:* claims)', async () => {
-      removeWebLocks()
-      removeIndexedDb()
-      vi.stubGlobal('BroadcastChannel', undefined)
-      disableLocalStorage()
-      Object.defineProperty(navigator, 'userActivation', {
-        configurable: true,
-        value: { hasBeenActive: false, isActive: false }
-      })
-      Object.defineProperty(navigator, 'getAutoplayPolicy', {
-        configurable: true,
-        value: (type: string) => (type === 'mediaelement' ? 'allowed' : 'disallowed')
-      })
-      Object.defineProperty(window, 'AudioContext', {
-        configurable: true,
-        value: class SuspendedAudioContext {
-          state: AudioContextState = 'suspended'
-          close = vi.fn(async () => undefined)
-        }
-      })
-
-      const solo = createArbiter({ basePath: '/suspended-solo', now: () => 5_000 })
-
-      expect(await solo.claim('sound:solo-suspended')).toBe(true)
-      expect(await solo.claim('speak:turn:media-allowed')).toBe(true)
-    })
-
     it('always fails open for a single tab when IndexedDB, locks, BroadcastChannel, and localStorage are all unavailable', async () => {
       removeWebLocks()
       removeIndexedDb()

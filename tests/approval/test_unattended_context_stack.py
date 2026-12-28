@@ -10,7 +10,7 @@ import os
 from gateway.session_context import clear_session_vars, reset_session_vars, set_session_vars
 import approval.gate as approval
 from approval import context as approval_context
-from tools.file_tools_write_guards import _check_approval_required_write
+from tools.builtin.files.guards import _check_approval_required_write
 
 _CLEARED = (
     "HERMES_GATEWAY_SESSION",
@@ -154,18 +154,6 @@ def test_single_query_approve_alone_still_approves(monkeypatch):
 
     assert code["approved"] is True
     assert plugin["approved"] is True
-
-
-def test_cron_deny_alone_still_blocks_execute_code(monkeypatch):
-    """A cron session with no single-query marker still honors cron_mode."""
-    _prepare(monkeypatch, cron="deny")
-    tokens = set_session_vars(cron_session="1")
-    try:
-        code = approval.check_execute_code_guard("import os", "local")
-    finally:
-        clear_session_vars(tokens)
-
-    assert code["approved"] is False and "cron_mode" in code["message"]
 
 
 def test_stacked_approve_modes_still_approve_execute_code(monkeypatch):

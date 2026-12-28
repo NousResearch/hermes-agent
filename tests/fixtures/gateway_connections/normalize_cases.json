@@ -274,6 +274,7 @@
           "authMode": "oauth",
           "cloudAccountId": "user-1:org-a",
           "cloudMachineId": "agt_2",
+          "portalAgentId": "stale",
           "autoDiscovered": "yes"
         },
         {
@@ -282,8 +283,51 @@
           "label": "Half link",
           "url": "https://a3.agents.nousresearch.com",
           "authMode": "oauth",
+          "portalAgentId": " agt_3 ",
           "cloudAccountId": "user-1:org-a",
           "autoDiscovered": true
+        },
+        {
+          "id": "self-hosted",
+          "kind": "remote",
+          "label": "Self hosted",
+          "url": "http://box.lan:9119",
+          "authMode": "token",
+          "portalAgentId": "agt_4"
+        }
+      ]
+    },
+    "disconnected-cloud-machines": {
+      "version": 2,
+      "primary": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        }
+      ],
+      "disconnectedCloudMachines": [
+        {
+          "accountId": " user-1:org-a ",
+          "machineId": " agt_1 "
+        },
+        {
+          "accountId": "user-1:org-a",
+          "machineId": "agt_1"
+        },
+        {
+          "accountId": "user-1:org-a",
+          "machineId": ""
+        },
+        {
+          "accountId": 42,
+          "machineId": "agt_2"
+        },
+        "bad",
+        {
+          "accountId": "user-2:org-b",
+          "machineId": "agt_3"
         }
       ]
     }
@@ -797,7 +841,38 @@
           "kind": "cloud",
           "label": "Half link",
           "url": "https://a3.agents.nousresearch.com",
-          "authMode": "oauth"
+          "authMode": "oauth",
+          "portalAgentId": "agt_3"
+        },
+        {
+          "id": "self-hosted",
+          "kind": "remote",
+          "label": "Self hosted",
+          "url": "http://box.lan:9119",
+          "authMode": "token"
+        }
+      ]
+    },
+    "disconnected-cloud-machines": {
+      "version": 2,
+      "primary": "local",
+      "launchMode": "primary",
+      "lastUsed": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        }
+      ],
+      "disconnectedCloudMachines": [
+        {
+          "accountId": "user-1:org-a",
+          "machineId": "agt_1"
+        },
+        {
+          "accountId": "user-2:org-b",
+          "machineId": "agt_3"
         }
       ]
     }

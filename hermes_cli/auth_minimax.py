@@ -244,6 +244,15 @@ def _minimax_oauth_login(*, region: str = "global", open_browser: bool = True, t
     return auth_state
 
 
+def _minimax_token_is_fresh(state: dict[str, Any]) -> bool:
+    """True while the access token outlives the refresh skew; an unreadable expiry counts as expired."""
+    try:
+        expires_at = datetime.fromisoformat(state.get("expires_at", "")).timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return False
+    return (expires_at - time.time()) > MINIMAX_OAUTH_REFRESH_SKEW_SECONDS
+
+
 def _refresh_minimax_oauth_state(
         state: dict[str, Any], *, timeout_seconds: float = 15.0, force: bool = False,
         source_path: Optional[Path] = None) -> dict[str, Any]:
@@ -251,11 +260,7 @@ def _refresh_minimax_oauth_state(
     from hermes_cli.auth import _auth_file_path, _minimax_save_auth_state
     if not state.get("refresh_token"):
         raise _minimax_err("MiniMax OAuth state has no refresh_token; please re-login.", "no_refresh_token", relogin=True)
-    try:
-        expires_at = datetime.fromisoformat(state.get("expires_at", "")).timestamp()
-    except Exception:
-        expires_at = 0.0
-    if not force and (expires_at - time.time()) > MINIMAX_OAUTH_REFRESH_SKEW_SECONDS:
+    if not force and _minimax_token_is_fresh(state):
         return state
 
     probe_atomic_write(source_path or _auth_file_path(), 4096)  # never spend a token it can't save
@@ -316,11 +321,19 @@ def _minimax_fresh_state() -> dict[str, Any]:
     tokens. Re-reading inside the lock makes the second caller see the first caller's
     new expiry and skip its own refresh. The lock timeout outlives the refresh POST so
     a waiter adopts the rotated pair instead of timing out (codex pattern).
+
+    A login that needs no refresh is returned under this profile's lock alone: a profile may be able
+    to read the root's store but not create its lock file.
     """
     from hermes_cli.auth import (
-        AUTH_LOCK_TIMEOUT_SECONDS, _provider_state_transaction, _refresh_minimax_oauth_state)
-    with _provider_state_transaction(
-            "minimax-oauth", max(AUTH_LOCK_TIMEOUT_SECONDS, 15.0 + 5.0)) as (_store, state, source_path):
+        AUTH_LOCK_TIMEOUT_SECONDS, _auth_store_lock, _provider_state_transaction, _refresh_minimax_oauth_state,
+        get_provider_auth_state)
+    lock_timeout = max(AUTH_LOCK_TIMEOUT_SECONDS, 15.0 + 5.0)
+    with _auth_store_lock(lock_timeout):
+        state = get_provider_auth_state("minimax-oauth")
+        if state and state.get("access_token") and state.get("refresh_token") and _minimax_token_is_fresh(state):
+            return state
+    with _provider_state_transaction("minimax-oauth", lock_timeout) as (_store, state, source_path):
         if not state or not state.get("access_token"):
             raise _minimax_err(
                 "Not logged into MiniMax OAuth. Run `hermes model` and select MiniMax (OAuth).",

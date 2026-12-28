@@ -760,6 +760,30 @@ def test_a_refresh_that_cannot_be_saved_does_not_spend_the_token(shared_minimax_
     assert _token_in(profiles[0]) == "tok-r2"
 
 
+def test_a_fresh_shared_token_needs_no_lock_on_the_root(shared_minimax_grant, monkeypatch):
+    """A profile that can read the root's store but not create its lock file keeps using a token that
+    needs no refresh; one that needs a refresh still takes the lock first."""
+    from hermes_cli import auth
+
+    root, profiles, portal = shared_minimax_grant
+    open_lock_file = auth.open_lock_file
+
+    def _root_lock_refused(lock_path, mode):
+        if lock_path.parent == root:
+            raise PermissionError(errno.EACCES, "Permission denied", str(lock_path))
+        return open_lock_file(lock_path, mode)
+
+    monkeypatch.setattr(auth, "open_lock_file", _root_lock_refused)
+    with pytest.raises(PermissionError):
+        _token_in(profiles[0])
+    assert portal.refresh_calls == []
+
+    _minimax_state(root, expires_in=900)
+    assert _token_in(profiles[0]) == "tok1"
+    with _as_profile(profiles[0]):
+        assert resolve_minimax_oauth_runtime_credentials()["api_key"] == "tok1"
+
+
 def test_a_dead_shared_grant_is_cleared_in_the_root(shared_minimax_grant):
     """A refused refresh clears the root's dead pair instead of saving a cleared copy in the
     profile, which would hide the root's next sign-in from that profile."""

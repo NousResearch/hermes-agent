@@ -203,6 +203,9 @@ session with /new.
 
 A parameter no installed backend declares is refused the same way, with "Resend it without ..." first.
 
+`model` and `provider` are reserved, so no backend can declare them. A call naming one that differs from what a task's
+resolved route runs on is refused as a whole, before any subagent starts; restating the resolved value is accepted.
+
 ## Prompt caching
 
 The `delegate_task` definition, including your parameters and description, is built once when a

@@ -22,6 +22,7 @@ from agent.delegation_provider import (
 )
 from hermes_cli.fallback_config import get_fallback_chain
 from agent.subagents.config import _resolve_delegation_credentials
+from tools.delegate_tool_tasks import named_route_fields, names_route
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -358,12 +359,40 @@ def _route_one(provider: DelegationProvider, declared: dict[str, dict[str, Any]]
         raise DelegationRouteError(f"Task {index}: delegation backend '{provider.name}' failed: {exc}") from exc
 
 
+def _route_conflict(task_list: list[dict[str, Any]], routes: list[TaskRoute], requested: Mapping[str, Any],
+                    choices: Mapping[str, Any], parent_agent: Any) -> Optional[str]:
+    """Why the call is refused when a task or the call itself (``requested``) names a ``model``/``provider`` a
+    task's route does not run on, else None. No backend can declare those names, so they never choose a route:
+    running anyway would spend on a model the caller did not ask for. Restating the resolved route is no conflict,
+    and never hides one named beside it. The refusal says what the task runs on, never the value that was sent."""
+    for i, (task, route) in enumerate(zip(task_list, routes)):
+        if route.error:
+            continue  # refused already: it runs on no model at all
+        for name in named_route_fields(requested, task):
+            actual = route.creds.get(name) or getattr(parent_agent, name, None)
+            runs_on = str(actual or "").strip().lower()
+            if all(isinstance(v, str) and v.strip().lower() == runs_on
+                   for v in (task.get(name), requested.get(name)) if names_route(v)):
+                continue
+            if choices:
+                otherwise = f"choose its route with {', '.join(repr(p) for p in choices)}"
+            elif route.backend == "default":
+                otherwise = f"tell the user that delegation.{name} in config.yaml decides it"
+            else:
+                otherwise = f"tell the user that the delegation backend '{route.backend}' decides it"
+            return (f"Task {i} would run on {name} {actual!r}, but this call names another {name}: delegate_task does "
+                    f"not take '{name}'. No subagent was started for any task in this call. To accept that route, "
+                    f"resend without '{name}'; otherwise {otherwise}.")
+    return None
+
+
 def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, Any], parent_agent: Any,
-                        ) -> tuple[list[TaskRoute], Optional[str]]:
+                        requested: Optional[Mapping[str, Any]] = None) -> tuple[list[TaskRoute], Optional[str]]:
     """One :class:`TaskRoute` per task from the backend the session's ``delegate_task`` was built from (else
     ``delegation.backend``), or ``([], error)`` when that backend cannot run (fails closed, never another backend).
-    A task the backend cannot route gets a route with ``error`` set; its siblings are unaffected. Identical routes
-    resolve credentials once per call (the default backend resolves exactly once)."""
+    A task the backend cannot route gets a route with ``error`` set; its siblings are unaffected. A task naming a
+    model or provider its route does not run on (``requested``: the call's own top-level ones) refuses the whole
+    call. Identical routes resolve credentials once per call (the default backend resolves exactly once)."""
     from agent.delegation_backends import pinned_backend
     if pinned := pinned_backend(parent_agent):
         config = {**config, "backend": pinned}
@@ -388,7 +417,8 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
             routes.append(replace(task_route, request=request))
         except ValueError as exc:  # DelegationRouteError, the credential resolver's and the tier check's refusals
             routes.append(TaskRoute({}, {}, backend=provider.name, error=str(exc)))
-    return routes, None
+    conflict = _route_conflict(task_list, routes, requested or {}, declared, parent_agent)
+    return ([], conflict) if conflict else (routes, None)
 
 
 def route_for_config(routing_cfg: dict[str, Any], parent_agent: Any) -> TaskRoute:

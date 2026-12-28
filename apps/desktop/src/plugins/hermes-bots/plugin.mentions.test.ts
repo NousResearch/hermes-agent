@@ -249,10 +249,7 @@ describe('@-mention completions', () => {
   ])('round-trips a profile tag also claimed by a machine on $connectionId', async machine => {
     const { provide, handler } = await contributions({
       focused: 'writer',
-      profiles: [
-        machine,
-        { name: 'spark', connectionId: 'local', connectionLabel: 'Spark' }
-      ]
+      profiles: [machine, { name: 'spark', connectionId: 'local', connectionLabel: 'Spark' }]
     })
     const item = provide('').find(row => row.insert.startsWith('@spark'))!
     expect((await handler({ text: item.insert })).text).toContain('agent profile "spark"')
@@ -385,41 +382,48 @@ describe('@-mention completions', () => {
     expect((await handler({ text: '@cos-bot status?' })).text).toContain('message_agent target: "default@vps"')
   })
 
-  it.each(['default', 'worker'])('every merged picker row sends to the agent it shows, in a local %s chat', async name => {
-    live.connection = 'harbor'
-    live.owner = { connectionId: 'local', profile: name }
+  it.each(['default', 'worker'])(
+    'every merged picker row sends to the agent it shows, in a local %s chat',
+    async name => {
+      live.connection = 'harbor'
+      live.owner = { connectionId: 'local', profile: name }
 
-    const { handler, provide } = await contributions({
-      cacheKeyConnection: 'harbor',
-      profiles: [
-        { connectionId: 'local', handle: `${name}-this-device`, name, remoteSource: true, sourceScoped: true },
-        { connectionId: 'harbor', name, sourceScoped: true }
-      ]
-    })
+      const { handler, provide } = await contributions({
+        cacheKeyConnection: 'harbor',
+        profiles: [
+          { connectionId: 'local', handle: `${name}-this-device`, name, remoteSource: true, sourceScoped: true },
+          { connectionId: 'harbor', name, sourceScoped: true }
+        ]
+      })
 
-    const dispose = registry.register({ id: 'bots', area: 'composer.atCompletions', data: { provide } })
-    // The chat's own gateway answers complete.path with its raw profile names.
-    const gateway = { request: async () => ({ items: [{ text: `@${name}`, display: `@${name}`, meta: 'on this device' }] }) }
+      const dispose = registry.register({ id: 'bots', area: 'composer.atCompletions', data: { provide } })
+      // The chat's own gateway answers complete.path with its raw profile names.
+      const gateway = {
+        request: async () => ({ items: [{ text: `@${name}`, display: `@${name}`, meta: 'on this device' }] })
+      }
 
-    const { result, unmount } = renderHook(() =>
-      useAtCompletions({ gateway: gateway as never, sessionId: `chat-${name}`, cwd: '/repo' })
-    )
+      const { result, unmount } = renderHook(() =>
+        useAtCompletions({ gateway: gateway as never, sessionId: `chat-${name}`, cwd: '/repo' })
+      )
 
-    const pick = (meta: string) =>
-      result.current.adapter.search?.('').find(item => item.description?.includes(meta))?.metadata?.rawText as string
+      const pick = (meta: string) =>
+        result.current.adapter.search?.('').find(item => item.description?.includes(meta))?.metadata?.rawText as string
 
-    await waitFor(() => expect(pick('on this device')).toBe(`@${name}`))
+      await waitFor(() => expect(pick('on this device')).toBe(`@${name}`))
 
-    const local = (await handler({ text: `${pick('on this device')} ping` })).text
-    expect(local).toContain(`agent profile "${name}"`)
-    expect(local).not.toContain('@harbor')
+      const local = (await handler({ text: `${pick('on this device')} ping` })).text
+      expect(local).toContain(`agent profile "${name}"`)
+      expect(local).not.toContain('@harbor')
 
-    const [remote] = provide('')
-    expect((await handler({ text: `${remote.insert} ping` })).text).toContain(`message_agent target: "${name}@harbor"`)
+      const [remote] = provide('')
+      expect((await handler({ text: `${remote.insert} ping` })).text).toContain(
+        `message_agent target: "${name}@harbor"`
+      )
 
-    unmount()
-    dispose()
-  })
+      unmount()
+      dispose()
+    }
+  )
 
   it('offers a uniquely titled remote default under its title slug', async () => {
     const { handler, provide } = await contributions({ profiles: [{ name: 'default' }, REMOTE_DEFAULTS[0]] })

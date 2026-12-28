@@ -222,7 +222,10 @@ describe('a queue the app could not save (#168442)', () => {
     expect(getQueuedPrompts(SESSION_KEY).map(e => e.text)).toEqual(['at risk'])
 
     // Written without its storage event yet: the next save must not drop it.
-    window.localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify({ 'other-chat': [other, { ...other, id: 'other-2' }] }))
+    window.localStorage.setItem(
+      QUEUE_STORAGE_KEY,
+      JSON.stringify({ 'other-chat': [other, { ...other, id: 'other-2' }] })
+    )
     enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'later' })
     simulateComposerQueueReloadForTests()
     expect(getQueuedPrompts(SESSION_KEY).map(e => e.text)).toEqual(['at risk', 'later'])

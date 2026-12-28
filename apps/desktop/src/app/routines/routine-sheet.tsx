@@ -55,14 +55,23 @@ import { ROUTINE_FORM_ID, RoutineSheetFooter } from './routine-sheet-footer'
 import type { RoutineSource } from './routine-source'
 import { RoutineTemplates } from './routine-templates'
 import { useRoutinesCopy } from './routines-copy'
-import { $routineSheet, closeRoutineSheet, refOf, sameRoutine, selectRoutine, type RoutineSheet as SheetState } from './routines-store'
+import {
+  $routineSheet,
+  closeRoutineSheet,
+  refOf,
+  sameRoutine,
+  selectRoutine,
+  type RoutineSheet as SheetState
+} from './routines-store'
 
 /** Where each draft error sends focus: the field that has to change. */
 const ERROR_FIELD: Record<DraftError, string> = { prompt: 'routine-instruction', schedule: 'routine-frequency' }
 
 function focusInvalidField(invalid: DraftError) {
   const field = document.getElementById(ERROR_FIELD[invalid])
-  const control = field?.matches('input, textarea') ? field : field?.querySelector<HTMLElement>('button, input, textarea')
+  const control = field?.matches('input, textarea')
+    ? field
+    : field?.querySelector<HTMLElement>('button, input, textarea')
   control?.focus()
 }
 
@@ -73,7 +82,14 @@ function pausedTarget(source: RoutineSource, profile: string) {
   const connection = $connectionsRegistry.get()?.connections.find(row => row.id === connectionId)
   const override = source.connectionId ? null : $profileRemoteOverrides.get()[profile]?.url
   const key = JSON.stringify([
-    connectionId, connection?.url, connection?.host, connection?.port, connection?.user, override, profile, backend
+    connectionId,
+    connection?.url,
+    connection?.host,
+    connection?.port,
+    connection?.user,
+    override,
+    profile,
+    backend
   ])
 
   return key
@@ -340,7 +356,11 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
           }}
         >
           {agentChoice && (
-            <AgentField locked={Boolean(job || staged)} onChange={profile => set({ profile })} profile={draft.profile} />
+            <AgentField
+              locked={Boolean(job || staged)}
+              onChange={profile => set({ profile })}
+              profile={draft.profile}
+            />
           )}
           {!job && <StartFromField onChange={pickStart} value={start} />}
           {choosing && (
@@ -443,8 +463,18 @@ function RoutineFields({ developer, draft, error, job, set, source }: FieldsProp
         </Field>
       )}
       <ScheduleField invalid={error === 'schedule'} onChange={pick => set({ pick })} pick={draft.pick} />
-      <DeliveryField onChange={deliver => set({ deliver })} profile={draft.profile} source={source} value={draft.deliver} />
-      <AdvancedFields draft={draft} routineId={developer && job ? job.id : undefined} scriptOnly={scriptOnly} set={set} />
+      <DeliveryField
+        onChange={deliver => set({ deliver })}
+        profile={draft.profile}
+        source={source}
+        value={draft.deliver}
+      />
+      <AdvancedFields
+        draft={draft}
+        routineId={developer && job ? job.id : undefined}
+        scriptOnly={scriptOnly}
+        set={set}
+      />
     </>
   )
 }

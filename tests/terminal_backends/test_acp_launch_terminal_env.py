@@ -65,6 +65,26 @@ def test_a_shared_terminal_does_not_carry_the_values_into_the_next_turn(session,
 
 
 @pytest.mark.platforms('posix')
+def test_a_shared_terminal_keeps_the_daemons_values_to_native_buzz_sessions(session, tmp_path):
+    """One profile, one terminal: what a native session's command had is not in the next session's shell."""
+    seen = 'env | grep ^BUZZ_ | sort'
+    native = 'BUZZ_MANAGED_AGENT=1\nBUZZ_OTHER=fixture-daemon\nBUZZ_PRIVATE_KEY=fixture-daemon'
+    set_session_vars(platform='buzz', session_key='native')
+    terminal = LocalEnvironment(cwd=str(tmp_path), timeout=30)
+    try:
+        assert terminal.execute(seen)['output'].strip() == native
+        set_session_vars(platform='acp', session_key='route')
+        with _bound(session):
+            assert terminal.execute(seen)['output'].split() == [f'{k}={v}' for k, v in LAUNCH['env'].items()]
+        set_session_vars(platform='cli', session_key='cli')
+        assert terminal.execute(seen)['output'].strip() == ''
+        set_session_vars(platform='buzz', session_key='native')
+        assert terminal.execute(seen)['output'].strip() == native
+    finally:
+        terminal.cleanup()
+
+
+@pytest.mark.platforms('posix')
 def test_a_sandbox_plugins_commands_get_none(session, tmp_path):
     from tests.terminal_backends.test_plugin_shell import Box
     with _bound(session):

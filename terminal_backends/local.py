@@ -1581,14 +1581,18 @@ class HostEnvShell(BaseEnvironment):
         # spelling the env or the captured shell state holds is excluded: a login profile may
         # export its own spelling.
         folded, registered = self._declared_secret_names()
-        live = {n for n in self._captured_env_names()
+        captured = self._captured_env_names()
+        live = {n for n in captured
                 if n.upper() in folded or _NUMBERED_SIBLING_RE.sub("", n.upper()) in registered}
         declared = (n for n in folded | live if _SHELL_ENV_NAME_RE.fullmatch(n))
         # Even on a single-profile daemon, a terminal snapshot must never retain a
         # private ACP launch value or restore it in a later, uncredentialed turn.
         if (launch := active_launch_env()) is not None:
             self._snapshot_passthrough_names.update(launch["env"])
-        return tuple(sorted({*super()._snapshot_excluded_passthrough_names(), *session_env_names(), *declared}))
+        # Nor the daemon's own values in that namespace, which a native session's command captured:
+        # each command gets those its session may have from its process environment.
+        namespace = (n for n in captured if n.upper().startswith(LAUNCH_ENV_PREFIXES) and _SHELL_ENV_NAME_RE.fullmatch(n))
+        return tuple(sorted({*super()._snapshot_excluded_passthrough_names(), *session_env_names(), *declared, *namespace}))
 
     def _captured_env_names(self) -> set[str]:
         """Every env name the host knows this terminal's commands may get: the process and backend env."""

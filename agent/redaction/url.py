@@ -41,7 +41,8 @@ _HELD_WINDOW = 12
 _MIXED_RUN_RE = re.compile(r"(?<![A-Za-z0-9])(?=[A-Za-z]*[0-9])(?=[0-9]*[A-Za-z])[A-Za-z0-9]{8,}")
 # A letters-only run spelled as camelCase words (``setSocketDescription``): each word after the first is
 # a capital plus lowercase letters with a vowel among them, which random mixed-case letters rarely are.
-_CAMEL_WORDS_RE = re.compile(r"(?:[a-z]{2,})?(?:(?:[AEIOUY]|[A-Z](?=[a-z]*[aeiouy]))[a-z]+)+")
+# The vowel test is one lookahead: as alternatives, a capital vowel matched twice and doubled the work.
+_CAMEL_WORDS_RE = re.compile(r"[a-z]*(?:(?=[AEIOUY]|[A-Z][a-z]*[aeiouy])[A-Z][a-z]+)+")
 # Distinctive on the prefix alone, as in ``redact._is_glued_identifier``.
 _GOOGLE_OAUTH_PREFIXES = ("GOCSPX-", "ya29.", "1//0")
 

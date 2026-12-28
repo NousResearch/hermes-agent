@@ -1,5 +1,6 @@
 """``web_search`` refuses a query carrying an API key before any backend sees it."""
 import json
+import time
 
 import pytest
 
@@ -139,12 +140,13 @@ def test_a_plugin_registered_key_format_is_refused(provider, query):
 
 @pytest.mark.parametrize("query", [
     "sk_" + "setSocketDescription",
+    "sk_" + "xCoordinateTransform",
     "hf_" + "hubDownloadProgress",
     "exa_" + "findSimilarAndContents",
     "openssl sk_" + "CMS_RecipientEncryptedKey_num",
     "linux-sk-" + "hynix-m15x-abc12345",
     "backup-sk-" + "learn-pipelines",
-], ids=["socket", "hub", "exa", "openssl", "glued-product", "glued-package"])
+], ids=["socket", "one-letter-word", "hub", "exa", "openssl", "glued-product", "glued-package"])
 def test_camel_case_and_glued_names_are_searched(provider, query):
     assert json.loads(registry.dispatch("web_search", {"query": query}))["success"] is True
     assert provider.queries == [query]
@@ -154,3 +156,10 @@ def test_a_camel_case_key_the_profile_holds_is_refused(provider, monkeypatch):
     key = "hf_" + "hubDownloadProgress"
     monkeypatch.setenv("HF_TOKEN", key)
     _assert_refused(provider, f"why is {key} rejected")
+
+
+def test_a_long_run_of_capitalised_words_is_checked_quickly(provider):
+    # Each word that starts with a vowel doubled the work when the run did not match to its end.
+    start = time.monotonic()
+    _assert_refused(provider, "sk_" + "Item" * 28 + "X")
+    assert time.monotonic() - start < 5

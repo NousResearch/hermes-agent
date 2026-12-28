@@ -41,18 +41,6 @@ from session_rules.turns import _IMAGE_PART_TYPES
 
 logger = logging.getLogger(__name__)
 
-# Snapshot for callers inspecting this constant; prefix routing queries the registry live.
-try:
-    from providers import list_providers as _list_providers
-except Exception:
-    def _list_providers():
-        return []
-
-_PROVIDER_PREFIXES: frozenset[str] = frozenset(
-    value.lower()
-    for profile in _list_providers()
-    for value in (profile.name, *profile.aliases)
-)
 _OLLAMA_TAG_PATTERN = re.compile(r"^(\d+\.?\d*b|latest|stable|q\d|fp?\d|instruct|chat|coder|vision|text)", re.IGNORECASE)
 # Tailscale CGNAT (RFC 6598): `ipaddress.is_private` excludes it, yet Ollama
 # reached over Tailscale must count as local (timeout auto-bumps).
@@ -466,16 +454,6 @@ _URL_TO_PROVIDER: dict[str, str] = {
     "ollama.com": "ollama-cloud",
 }
 
-# Auto-extend with provider-profile hostnames not already mapped.
-try:
-    for _pp in _list_providers():
-        _host = _pp.get_hostname()
-        if _host and _host not in _URL_TO_PROVIDER:
-            _URL_TO_PROVIDER[_host] = _pp.name
-except Exception:
-    pass
-
-
 def _infer_provider_from_url(base_url: str, *, metadata: bool = True) -> Optional[str]:
     """Provider name for a base URL; opt out of catalog-only claims for inference routing."""
     host = base_url_hostname(base_url)
@@ -487,6 +465,13 @@ def _infer_provider_from_url(base_url: str, *, metadata: bool = True) -> Optiona
     for domain, provider in _URL_TO_PROVIDER.items():
         if base_url_host_matches(host, domain):
             return provider
+    # The bound home's providers may change between calls. Discover inferred
+    # hostnames only on a miss, after explicit registry claims and static mappings.
+    from providers import list_providers
+    for candidate in list_providers():
+        domain = candidate.get_hostname()
+        if domain and base_url_host_matches(host, domain):
+            return candidate.name
     return "vertex" if host.endswith("-aiplatform.googleapis.com") else None
 
 

@@ -157,6 +157,7 @@ class ProcessSession:
     watcher_thread_id: str = ""
     watcher_message_id: str = ""                # Triggering message id — reply anchor for topic routing
     watcher_private_to: str = ""                # Asker of the private turn that started it
+    watcher_borrowed_sender: str = ""           # "1": watcher_user_id did not ask for the turn that started it
     watcher_interval: int = 0                   # 0 = no watcher configured
     # Session-db id of the spawning conversation: /new closes it, and its completions must not reach the NEW one.
     parent_session_id: str = ""
@@ -234,9 +235,8 @@ class ProcessSession:
 
 
 # Watcher routing fields, in event-dict key order (``watcher_<key>`` on the session).
-_WATCHER_ROUTE_KEYS = ("platform", "chat_id", "user_id", "user_name", "thread_id", "message_id", "private_to")
-# Session fields persisted verbatim in the crash-recovery checkpoint (plus
-# ``session_id``; ``command`` is redacted and ``owner_task_id`` defaulted on write).
+_WATCHER_ROUTE_KEYS = ("platform", "chat_id", "user_id", "user_name", "thread_id", "message_id", "private_to", "borrowed_sender")
+# Session fields persisted verbatim in the crash-recovery checkpoint (plus ``session_id``; ``command`` is redacted, ``owner_task_id`` defaulted).
 _CHECKPOINT_FIELDS = (
     "command", "pid", "pid_scope", "host_start_time", "systemd_unit", "wsl_chain", "cwd",
     "started_at", "task_id", "owner_task_id", "session_key",

@@ -365,3 +365,42 @@ async def test_branch_after_compaction_keeps_the_separate_replies(tmp_path, monk
         assert list(shown(db, child)) == copied
         assert [m['content'] for m in conversation(db, child, ConversationRequest(repair_alternation=True))] == [
             'ping', '\n'.join(copied[1:])]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('pick', [None, 'charlie'])
+async def test_branch_keeps_a_reply_merged_by_an_older_version_and_the_new_one(tmp_path, monkeypatch, pick):
+    """Older versions stored two joined replies as one visible row. A reply that arrives after the upgrade
+    stays separate from that row, and a branch holds both, however often the chat is compacted."""
+    from agent.compaction.conversation_compression_archive import commit_compaction, held_archive_coverage
+    from persistence.conversation.messages import (
+        ConversationRequest, NewMessage, ReplaceMode, TranscriptRead, TranscriptView,
+    )
+    from persistence.core.conventions import RowVisibility
+
+    def shown(db, sid):
+        rows = db.messages.read_transcript(sid, TranscriptRead(view=TranscriptView.DISPLAY))
+        # The Desktop offers Branch only on a live row.
+        assert {row.visibility for row in rows} == {RowVisibility.ACTIVE}
+        return {row.content: row.id for row in rows}
+
+    expected = ['ping', 'alpha\nbravo', 'charlie']
+    async with _branch_owner(tmp_path, monkeypatch, 'legacy') as (_authority, db, connection, sid):
+        # The row an older version's compaction leaves: both uids, visible, no model-only mark.
+        db.messages.replace_transcript(sid, [
+            NewMessage('user', 'ping', timestamp=100.0),
+            NewMessage('assistant', 'alpha\nbravo', timestamp=101.0, message_uid='uid-alpha',
+                       absorbed_message_uids=('uid-bravo',))], ReplaceMode.DESTRUCTIVE)
+        seed_messages(db, sid, {'role': 'assistant', 'content': 'charlie', 'timestamp': 7301.0})
+        for _ in range(2):
+            live = conversation(db, sid, ConversationRequest(repair_alternation=True, include_row_ids=True))
+            covered, unresolved = held_archive_coverage(live)
+            commit_compaction(None, db, sid, live, tail_count=len(live) + 1, watermark=max(covered),
+                              covered_ids=covered, unresolved_held=unresolved)
+            assert list(shown(db, sid)) == expected
+        seed_messages(db, sid, {'role': 'user', 'content': 'next'}, {'role': 'assistant', 'content': 'delta'})
+        payload = {} if pick is None else {'through_message_id': shown(db, sid)[pick]}
+        reply = await _branch_now(connection, db, sid, 'legacy-branch', payload)
+        assert 'result' in reply, reply
+        assert list(shown(db, reply['result']['branched_session_id'])) == (
+            expected if pick else [*expected, 'next', 'delta'])

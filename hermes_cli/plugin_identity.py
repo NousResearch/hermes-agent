@@ -27,6 +27,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Optional
 
+from pm.filesystem import is_junction
+
 # Per-harness manifest directories plugin repos ship for OTHER agent harnesses (e.g. obra/superpowers keeps one
 # plugin.json per harness). Their plugin.json is not an Agent Plugins v1 manifest and can never validate, so
 # parsing it on every discovery pass only spams warnings (#101962).
@@ -51,22 +53,27 @@ def is_skipped_plugin_dir(name: str) -> bool:
             or name.startswith(_STAGING_PREFIXES))
 
 
+def _is_working_copy(path: str, name: str) -> bool:
+    if _PARKED_PLUGIN.fullmatch(name):
+        return True
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        mode = None  # deleted since it was listed: a copy that still tried it would fail
+    if _WORKING_FILE.fullmatch(name):
+        return mode is None or stat.S_ISREG(mode)
+    # The install record (``.install-metadata.json``) and a user's link share the prefix and travel.
+    return name.startswith(_STAGING_PREFIXES) and (mode is None or stat.S_ISDIR(mode) and not is_junction(Path(path)))
+
+
 def plugin_working_copies(directory: str, names: Iterable[str], home: Path) -> set[str]:
     """For a copytree ignore walking *home*: what a running plugin install, update or removal keeps in
     ``<home>`` and ``<home>/plugins`` and deletes when it ends, which fails a copy that is reading it."""
     if Path(directory) == Path(home):
-        return {name for name in names if _WORKING_FILE.fullmatch(name)}
-    if Path(directory) != Path(home) / "plugins":
+        names = [name for name in names if _WORKING_FILE.fullmatch(name)]
+    elif Path(directory) != Path(home) / "plugins":
         return set()
-
-    def staging(name: str) -> bool:
-        # Not "is a directory": one deleted since it was listed must be left out too. The install record
-        # (``.install-metadata.json``) and a user's link share the prefix and travel.
-        path = os.path.join(directory, name)
-        return name.startswith(_STAGING_PREFIXES) and not os.path.isfile(path) and not os.path.islink(path)
-
-    return {name for name in names
-            if _WORKING_FILE.fullmatch(name) or _PARKED_PLUGIN.fullmatch(name) or staging(name)}
+    return {name for name in names if _is_working_copy(os.path.join(directory, name), name)}
 
 
 def tree_key(prefix: str, dir_name: str, manifest_name: str) -> str:

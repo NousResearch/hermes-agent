@@ -682,7 +682,7 @@ class ProactivePruneMixin:
                 rewritten = self._rewrite_pruned_rows_in_place(
                     session_db, session_id, messages, pruned_msgs, model_config_patch, persistence=store)
                 if rewritten is None:
-                    from agent.compaction.conversation_compression_archive import commit_compaction, coverage_for_commit
+                    from agent.compaction.persistence.store import commit_compaction, coverage_for_commit
                     covered_ids, unresolved_held = coverage_for_commit(
                         session_db, session_id, messages, persistence=store)
                     commit_compaction(
@@ -765,7 +765,7 @@ class ProactivePruneMixin:
             if persistence is None:
                 assert callable(rewrite)
                 return rewrite(session_id, changes, model_config_patch=model_config_patch)
-            from agent.compaction.conversation_compression_archive import held_message
+            from agent.compaction.persistence.store import held_message
             from persistence.conversation.messages import NewMessage, PrunedRowChange
             result = persistence.messages.rewrite_pruned_rows(session_id, [
                 PrunedRowChange(held_message(original), NewMessage.from_live(replacement), NewMessage.from_live(original))
@@ -1285,7 +1285,7 @@ def run_proactive_prune(
 ) -> list[dict[str, Any]]:
     """Run the post-tool prune helper once (same gates, suppression accounting and commit contract);
     the read dedup resets on a commit. Returns the list the loop continues with."""
-    from agent.compaction.turn.preflight import _proactive_tool_result_prune
+    from agent.compaction.turn.preflight_flow import _proactive_tool_result_prune
 
     return _proactive_tool_result_prune(agent, agent.context_compressor, messages, current_tokens,
                                         effective_task_id=effective_task_id)
@@ -1347,7 +1347,7 @@ def route_change_offload(
         return RouteOffloadVerdict("fallthrough", messages)
     agent._route_offload_checked = seen
     from agent import turn_context as _tc
-    from agent.compaction.turn.preflight import _proactive_tool_result_prune
+    from agent.compaction.turn.preflight_flow import _proactive_tool_result_prune
 
     tokens = _tc._preflight_request_tokens(agent, messages, active_system_prompt or "")
     pruned = _proactive_tool_result_prune(agent, agent.context_compressor, messages, tokens,
@@ -1365,7 +1365,7 @@ def offload_cold_history(agent: Any, messages: list[dict[str, Any]], task_id: An
 
     if not messages or not agent.compression_enabled or not prompt_cache_is_cold(agent):
         return messages
-    from agent.compaction.conversation_compression_manual import estimate_request_tokens
+    from agent.compaction.modes.manual import estimate_request_tokens
 
     pruned = run_proactive_prune(agent, messages, estimate_request_tokens(agent, messages),
                                  task_id or getattr(agent, "session_id", None) or "default")

@@ -4,7 +4,7 @@ Hermes Agent uses a dual compression system and Anthropic prompt caching to
 manage context window usage efficiently across long conversations.
 
 Source files: `agent/context_engine.py` (ABC), `agent/context_compressor.py` (default engine),
-`agent/prompt_caching.py`, `gateway/run_turn_hygiene.py` (session hygiene), `agent/compaction/turn/facade.py` (search for `_compress_context`)
+`agent/prompt_caching.py`, `gateway/run_turn_hygiene.py` (session hygiene), `agent/compaction/turn/runtime_bridge.py` (search for `_compress_context`)
 
 
 ## Bedrock context window cache
@@ -107,7 +107,7 @@ API-reported token counts.
 #### Token accounting: provider anchors and explicit heuristic fallbacks
 
 Every compaction gate (turn-start preflight, idle, pre-API pressure, post-tool)
-asks the **usage anchor** first (`agent/compaction/usage_anchor.py`): the provider's last
+asks the **usage anchor** first (`agent/compaction/context_accounting.py`): the provider's last
 prompt and completion token counts plus a rough estimate of ONLY the messages appended since
 that response. The anchor identifies the priced transcript by a content
 fingerprint, so it survives the gateway re-reading history from the DB every
@@ -171,7 +171,7 @@ saved before the count existed fall back to a per-provider estimate from the
 ciphertext length.
 
 Images are priced at the per-image cost **learned from the provider's usage**
-(`agent/compaction/image_token_cost.py`), not a vendor formula: on a response whose delta
+(`agent/compaction/context_accounting.py`), not a vendor formula: on a response whose delta
 since the previous anchor introduced N images, the residual between the real
 `prompt_tokens` and the text-only projection is N × the provider's price. The
 value is kept per `model@host` in `~/.hermes/cache/image_token_costs.json` and
@@ -225,8 +225,10 @@ attempt anyway:
   consecutive overload aborts in one session the overload stops counting as
   terminal and compress() commits the deterministic fallback
   (`failure_class=summary_overload_degraded`) — a bounded middle-window loss
-  instead of letting the transcript grow into `compression_exhausted` and a
-  gateway auto-reset that discards the whole session. A successful summary
+  instead of letting the transcript grow into `compression_exhausted`, which
+  resets a messaging chat to a fresh session (a Desktop, TUI, CLI or API chat
+  is kept: its user can pick a bigger model, `/compress` or `/new`; only a
+  bot's DM still resets its Bot Chat). A successful summary
   resets the budget; `abort_on_summary_failure: true` still hard-aborts every
   attempt.
 - **Provider-proven overflow** — when the provider itself rejects the request
@@ -306,7 +308,6 @@ compression:
   codex_responses_native: auto  # Official Codex subscriptions by default; false disables native compaction
   codex_responses_compact_threshold: null  # Server trigger, used only when native compaction is active
   prepare_ahead: true        # Prepare the next summary in the background (default: true)
-  post_tool_compaction: cost-aware  # Or latency-first for large tool results
 
 # Summarization model/provider configured under auxiliary:
 auxiliary:
@@ -336,7 +337,7 @@ auxiliary:
 | `codex_responses_compact_threshold` | `null` | `null` or positive integer | Server-side compaction trigger, read **only when native compaction is active** — it never changes when local compression fires; the local trigger is `threshold` (ratio) capped by `threshold_tokens`. `null` follows the resolved local compression trigger with an 8,192 token safety margin. A positive integer remains absolute and only clamps downward when required. Invalid values use automatic behavior. Automatic mode falls back to `200000` when no usable local trigger exists |
 | `prepare_ahead` | `true` | bool | Near the trigger, write the next summary in the background and splice it at the next automatic compaction or plain `/compress` when it still covers the same messages (see below) |
 
-Cache-edge compaction is step 2 of the prompt-cache lifecycle (`agent/prompt_cache_lifecycle/`, no key; see Prompt caching below). Every compaction path summarizes first and archives after. `CompactionWindowMixin._plan_compaction_window` (`agent/compaction/attempt.py`) is write-free and only sets the boundaries; `summary_view` puts the window's ORIGINAL tool results back for the summarizer (a `clarify` result keeps its filtered one-liner, which drops legacy headless notices), and `_commit_window` runs only once a summary exists: `tools.results.archive_compaction_drops` writes each removed or shortened original byte-exact to `cache/pruned/` (short and duplicate string results too) and points its stub at the file, `_offload_window_results` archives the window's whole results, and lean mode demotes stale tail results. The prepared pass (`agent/compaction/prepared_compaction.py`) summarizes `summary_view` rows and writes nothing; the splicing `compress()` archives. An aborted summary writes no archive; a failed write keeps that result whole and the compaction proceeds; on a sandboxed backend the stub names the path the sandbox reads (`tools.results._archive_stub_path`: `cache/pruned` is in `credential_files._CACHE_DIRS`, so docker bind-mounts it and modal/ssh/daytona/vercel_sandbox sync it), and only a backend that does not publish the folder (plugin, hosted scope; `_archive_backend()` is None) keeps plain stubs.
+Cache-edge compaction is step 2 of the prompt-cache lifecycle (`agent/prompt_cache_lifecycle/`, no key; see Prompt caching below). Every compaction path summarizes first and archives after. `CompactionWindowMixin._plan_compaction_window` (`agent/compaction/attempt.py`) is write-free and only sets the boundaries; `summary_view` puts the window's ORIGINAL tool results back for the summarizer (a `clarify` result keeps its filtered one-liner, which drops legacy headless notices), and `_commit_window` runs only once a summary exists: `tools.results.archive_compaction_drops` writes each removed or shortened original byte-exact to `cache/pruned/` (short and duplicate string results too) and points its stub at the file, `_offload_window_results` archives the window's whole results, and lean mode demotes stale tail results. The prepared pass (`agent/compaction/modes/prepared.py`) summarizes `summary_view` rows and writes nothing; the splicing `compress()` archives. An aborted summary writes no archive; a failed write keeps that result whole and the compaction proceeds; on a sandboxed backend the stub names the path the sandbox reads (`tools.results._archive_stub_path`: `cache/pruned` is in `credential_files._CACHE_DIRS`, so docker bind-mounts it and modal/ssh/daytona/vercel_sandbox sync it), and only a backend that does not publish the folder (plugin, hosted scope; `_archive_backend()` is None) keeps plain stubs.
 
 ### In-place compaction (single stable session id)
 
@@ -727,7 +728,7 @@ in memory, so a rebuilt agent starts unpaused (`agent/compaction/attempt.py`).
 A turn can need more tool output visible at once than fits under the threshold, such as six
 8K-token files in a 64K window. Each summary then drops some of them, the model reads them again,
 and the refill triggers the next summary, so the turn never answers. Every summary clears plenty of
-room, so the rapid-refill pause does not see it. `agent/compaction/turn/compaction_guard.py` judges progress by
+room, so the rapid-refill pause does not see it. `agent/compaction/turn/preflight_flow.py` judges progress by
 tool output instead: it fingerprints each normalized line of tool output seen this turn (a bounded
 set), and an elective (pre-API or post-tool) compaction after a cycle whose output was almost all
 already-seen content is a strike. Re-reads with identical or slightly different arguments return the
@@ -744,20 +745,14 @@ working set larger than the whole window is not solved by the pause.
 
 When a tool result jumps from below the preparation band across the trigger and local offload
 cannot make the request fit below the trigger, Hermes can start the summary immediately and
-continue with the original context while it runs. `compression.post_tool_compaction` controls
-**new passes on these jumps**, not summaries already running:
-
-- `cost-aware` (default): require a warm cache window and a reported cache read covering at
-  least 75% of the estimated next input. This limits likely extra prefill, not the bill.
-- `latency-first`: allow the same overlap even on a cold or unknown cache. This can send
-  substantially more input tokens before the summary is ready.
-
-Neither mode changes the trigger or bypasses the model window. The request must fit with
-output reserved, and Hermes checks the assembled request again before sending. Set
-`compression.prepare_ahead: false` to keep summaries inline. Restart the agent after changing settings.
+continue with the original context while it runs. To start a new background pass, Hermes
+requires a warm cache and a reported cache read covering at least 75% of the estimated next
+input. Otherwise it compacts inline. This check limits extra input processing, but does not
+guarantee a cache hit. The request must fit with room for output, and Hermes checks the
+assembled request again before sending.
 
 With `compression.prepare_ahead` on (the default; read at agent construction, so it takes effect on the next
-session or gateway agent rebuild), `agent/compaction/prepared_compaction.py` writes the next summary before
+session or gateway agent rebuild), `agent/compaction/modes/prepared.py` writes the next summary before
 the trigger fires. When the last provider-reported prompt count is within 12% of the trigger
 (`threshold_tokens`) below it, the turn loop starts one background pass, before a tool batch runs or
 at turn end. Turn-end passes are skipped for cron runs, delegated children and one-shot sessions
@@ -797,7 +792,7 @@ cancellation, or when a session boundary discards the pass, and compaction then 
 A plain manual `/compress` (no focus topic, no `here [N]`) takes the summary through the same checks and
 the same bounded wait: it was prepared for exactly this compaction. The messaging gateway compacts on a
 throwaway agent, so `_run_manual_compression_outcome` (messaging `/compress`, cache-expiry and idle
-compaction) first hands it the cached live agent's prepared state (`prepared_compaction.hand_over`), as
+compaction) first hands it the cached live agent's prepared state (`modes.prepared.hand_over`), as
 hygiene does.
 
 Everything else runs inline exactly as without the flag: no candidate, a candidate or running pass
@@ -812,7 +807,7 @@ A completed summary survives its chat closing. When the agent is released (gatew
 eviction, a rewind, `close()` at CLI/TUI/Desktop exit or gateway shutdown), the session ends, the user
 switches to another chat (`/resume`, `/branch`), or the compressor is rebound to another session, the summary, its window and the message fingerprints the
 splice checks are saved on the session row (`model_config` key `_prepared_compaction_summary`,
-`prepared_compaction.SAVED_SUMMARY_KEY`) through the compressor's bound store, which is the owning
+`modes.prepared.SAVED_SUMMARY_KEY`) through the compressor's bound store, which is the owning
 profile's. The next agent of that session (a `--resume`, a gateway rebuild after eviction) loads it
 once, deleting the row, and its next automatic compaction splices it under the rules above; a
 transcript that no longer matches (rewound, branched, edited, shorter) refuses it, checked at the

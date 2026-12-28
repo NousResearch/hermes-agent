@@ -204,6 +204,7 @@ export type BotsMessages = {
     openChatFailedMessage: string
     /** One-line reasons a redesign agent row's failed open states in the toast body. */
     openReasonParked: (botName: string) => string
+    openReasonUpdating: (machine: string) => string
     openReasonUnreachable: string
     openReasonTimeout: (botName: string) => string
     openGateways: string

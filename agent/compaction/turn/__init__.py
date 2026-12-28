@@ -1,1 +1,1 @@
-"""Per-turn compaction glue: preflight gates, turn-start compaction, the agent facade and session hosts."""
+"""Per-turn compaction glue: ``preflight_flow`` (guard, turn-start and pre-API compaction) and ``runtime_bridge`` (agent facade, session host, worker APIs)."""

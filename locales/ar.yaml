@@ -268,6 +268,7 @@ gateway:
     ping:
       completed: "✔ {head} تمّت — {title}{handoff}"
       review_requested: "👀 {head} جاهزة للمراجعة — {title}{handoff}"
+      missing_files: "⚠️ لم يُرفق، لا يوجد ملف كهذا في مساحة عمل المهمة: {files}"
       changes_default_reason: "ملاحظات المراجع تتطلّب تغييرات"
       reviewer_suffix: " — المراجع @{reviewer}"
       implementer_suffix: " → المنفّذ @{implementer}"
@@ -2469,6 +2470,15 @@ cli:
     bell_context: "استيضاح"
     label: "استيضاح"
     timed_out_locked_answers: "(انتهت مهلة الاستيضاح بعد {timeout} ث — أُعيدت الإجابات المثبّتة)"
+  mcp_sign_in:
+    question: "هل تريد الاستمرار في استخدام تسجيل دخولك السابق إلى {name}؟"
+    still_in_use: "تسجيل دخولك السابق إلى {name} لا يزال مستخدمًا."
+    how_to_sign_out: "لتسجيل الخروج، شغّل `{command}`."
+    signed_out: "تم تسجيل الخروج من {name}."
+    sign_out_failed: "تعذّر تسجيل الخروج من {name}: {error}"
+    cancelled: "تم إلغاء تسجيل الدخول"
+    all_still_in_use: "لا يزال تسجيل الدخول السابق مستخدمًا: {names}."
+    still_saved: "تسجيل دخولك السابق إلى {name} لا يزال محفوظًا."
   connect:
     bell_context: "إعداد الاتصال"
     cannot_restart: "لا يمكن بدء هذا الاتصال مجددًا. ألغِ واطلب من الوكيل مرة أخرى."

@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from gateway.run_shutdown import _log_suppressed
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,8 @@ _RUNNER_STAMPED_EXTRA = frozenset({"group_sessions_per_user", "thread_sessions_p
 # The runner, not the adapter, reads these (delivery target): a /sethome is not a rebuild.
 _RUNNER_OWNED_FIELDS = frozenset({"home_channel"})
 _TURN_POLL_SECS = 0.5
+# While the boot warm-up runs, the launch profile's files are looked at this often (see ``_watch_platforms_during_warmup``).
+_WARMUP_POLL_SECS = 1.0
 # The control verb answers within this; a longer connect keeps running and the answer says ``pending``.
 _VERB_WAIT_SECS = 10.0
 # A gateway start gives its plugin recovery this head start: an install that lands within it is in the
@@ -510,6 +513,19 @@ class GatewayPlatformReconcileMixin:
                 await self.reconcile_profile_platforms(None, reason="plugin-loaded-during-start")
             else:
                 await self._reconcile_primary_platforms_if_changed(reason="startup")
+
+    async def _watch_platforms_during_warmup(self) -> None:
+        """READY, and this watch with it, no longer wait for the boot warm-up, so an edit made while the
+        gateway still boots can land after the watch's first look: apply it now, not a rescan interval later.
+        Ends with the warm-up (after one last look), or once the inbound gate stops waiting for it."""
+        warmup = self._startup_warmup_task  # ty: ignore[unresolved-attribute]  # GatewayStartupWarmupMixin
+        while warmup is not None and self._running and not warmup.done() and (  # ty: ignore[unresolved-attribute]
+                time.monotonic() < self._startup_warmup_deadline):  # ty: ignore[unresolved-attribute]
+            await asyncio.wait({warmup}, timeout=_WARMUP_POLL_SECS)
+            try:
+                await self._reconcile_primary_platforms_if_changed(reason="startup")
+            except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the next look retries
+                logger.warning("startup platform reconcile failed", exc_info=True)
 
     def _plugin_platform_unknown_to_boot_config(self) -> bool:
         """An installed (not bundled) plugin registers a platform the runner's config has no entry for.
@@ -1305,6 +1321,7 @@ def reconcile_platforms_verb(runner: Any, loop: asyncio.AbstractEventLoop):
 def _recover_beside_start() -> asyncio.Future:
     """The left-core / catalog plugin recovery for the homes the runner loads first, on its own thread."""
     from agent.memory_provider import spawn_context_thread
+    from gateway.run_catalog_recovery import start_recovery
     from gateway.run_startup import recover_left_core_at_gateway_start
     loop = asyncio.get_running_loop()
     future = loop.create_future()
@@ -1315,7 +1332,8 @@ def _recover_beside_start() -> asyncio.Future:
 
     def _run() -> None:
         try:
-            outcome, error = recover_left_core_at_gateway_start(), None
+            with start_recovery():
+                outcome, error = recover_left_core_at_gateway_start(), None
         except Exception as exc:  # health: allow BLE001 -- handed to the awaiting start, never lost
             outcome, error = None, exc
         if not loop.is_closed():

@@ -45,8 +45,7 @@ def test_rotation_writers_are_gone_from_the_facade():
 
 
 def test_read_side_recovery_stays_on_the_facade():
-    from agent.compaction import conversation_compression_recovery as recovery
-
+    from agent.compaction.persistence import recovery
     for name in (
         "recover_rotated_compression_session", "_adopt_live_compression_child", "_adopt_if_parent_rotated",
         "_session_was_rotated_by_compression", "_reopen_orphaned_parent", "_hand_off_session_segment",

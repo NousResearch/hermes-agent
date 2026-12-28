@@ -34,6 +34,8 @@ export const zhHantBoot = {
       gatewayConnectionLost: '與閘道的連線已中斷',
       gatewayConnectionLostDetail:
         'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
+      machineUpdating: machine => `${machine} 上的 Hermes 正在更新`,
+      machineUpdatingDetail: '更新完成後即可再次開啟其中的對話。Hermes 會自動重新連線。',
       gatewaySignInRequired: '需要閘道登入',
       ipcBridgeUnavailable: '桌面 IPC 橋接器不可用。'
     },
@@ -84,6 +86,11 @@ export const zhHantBoot = {
   },
   remoteDisplayBanner: {
     message: reason => `軟體繪圖已啟用 — 偵測到遠端顯示（${reason}）。為防止畫面閃爍，已停用 GPU 加速。`
+  },
+  previewDraft: {
+    discardTitle: '捨棄未儲存的變更？',
+    discardBody: label => `${label} 有尚未儲存的變更。關閉分頁會捨棄這些變更。`,
+    discardConfirm: '捨棄變更'
   },
   butterbar: {
     goTo: (index, total) => `顯示第 ${index} 則通知，共 ${total} 則`,
@@ -417,6 +424,7 @@ export const zhHantBoot = {
   TranslationOverrides,
   | 'boot'
   | 'remoteDisplayBanner'
+  | 'previewDraft'
   | 'butterbar'
   | 'promptNotices'
   | 'keepAwakeOffer'

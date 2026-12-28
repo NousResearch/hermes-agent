@@ -694,7 +694,7 @@ export interface SessionInfo {
    *  entry is a projected continuation tip. Intermediates matter: a persisted
    *  tile or route can hold a middle segment's id from when IT was the tip. */
   _lineage_ids?: null | string[]
-  /** Provenance of this row when it is a projected continuation tip:
+  /** Provenance of this row when it is a continuation (a projected tip, or a segment read by id):
    *  `'compression'` means the conversation was rotated by automatic context
    *  compression and this row continues a sealed earlier segment — it is NOT a
    *  fresh conversation and NOT a user branch (#121148). Surfaced so the
@@ -1762,6 +1762,8 @@ export interface ActionStatusResponse {
   receipt?: UpdateReceiptSummary
   /** hermes-update only: true while waiting on in-flight work before pausing. */
   waiting_for_idle?: boolean
+  /** hermes-update only, from Desktop's SSH update gate: a live updater that has not stalled holds the machine's marker. */
+  update_marker_held?: boolean
   /** hermes-update only: true before checkout/package mutation begins. */
   can_cancel?: boolean
   /** hermes-update only: true after Cancel won the pre-commit gate while rollback finishes. */

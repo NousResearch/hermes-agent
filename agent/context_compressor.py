@@ -79,7 +79,7 @@ from agent.compaction.summary import (
 from agent.compaction.summary_input import (
     TYPED_TURNS_POINTER, PreLlmSkipMixin, SummaryInputSamplingMixin, typed_summary_messages,
 )
-from agent.compaction.context_compressor_telemetry import CompressionTelemetryMixin
+from agent.compaction.ui.telemetry import CompressionTelemetryMixin
 from agent.compaction.cut_plan import (
     walk_tail_budget as _cut_walk_tail_budget,
 )
@@ -293,7 +293,7 @@ class ContextCompressor(
             self._resolved_context_length = get_model_context_length(
                 self.model, base_url=self.base_url, api_key=self.api_key, config_context_length=self._config_context_length,
                 provider=self.provider, custom_providers=self.custom_providers)
-            self._context_default = (self.model, self.base_url, last_defaulted_context_length())  # agent.compaction.context_pin label
+            self._context_default = (self.model, self.base_url, last_defaulted_context_length())  # agent.compaction.anchors label
             # Raise-only small-context floor; must run after context_length resolves and before threshold_tokens derives.
             self.threshold_percent = self._effective_threshold_percent(self._resolved_context_length, self._base_threshold_percent)
             self._emit_init_summary_once()

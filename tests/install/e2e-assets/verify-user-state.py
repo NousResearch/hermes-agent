@@ -484,12 +484,20 @@ def _env_line_summary(path: str) -> dict:
     return {"lines": len(lines), "comments": comments, "blanks": blanks, "key_order": order}
 
 
+def _may_vanish_mid_walk(rel: str) -> bool:
+    """What a live gateway removes on its own: SQLite sidecars, and the config backup its rotation drops.
+
+    A backup missing from the verify pass is still judged there, as a deletion the rotation must explain."""
+    return _volatile_sidecar(rel) or _good_config_backup(rel) is not None
+
+
 def _entry_record_unless_vanished(rel: str, abs_path: str) -> dict | None:
     """Volatile entries are recorded by kind only, never read.
 
     A SQLite sidecar can vanish between listdir and its digest (a live gateway closes the
     connection), and a lock file's bytes are unreadable while its owner holds it (Windows
-    byte-range locks: Errno 13). Anything else vanishing still raises.
+    byte-range locks: Errno 13). A rotated config backup can go the same way (its digest then
+    raises ScanError). Anything else vanishing still raises.
     """
     try:
         if _volatile_sidecar(rel) and not _is_link(abs_path):
@@ -499,8 +507,8 @@ def _entry_record_unless_vanished(rel: str, abs_path: str) -> dict | None:
                 return {"kind": "dir"}
             return {"kind": "lock"} if abs_path.endswith(".lock") else {"kind": "file"}
         return _entry_record(abs_path)
-    except FileNotFoundError:
-        if _volatile_sidecar(rel):
+    except (FileNotFoundError, ScanError):
+        if _may_vanish_mid_walk(rel) and not _lexists(abs_path):
             return None
         raise
 
@@ -584,8 +592,8 @@ def _walk_root(home: str, root_rel: str, *, profiles: bool, judged: bool, prefix
             try:
                 descend = not _is_link(abs_path) and os.path.isdir(abs_path)
             except FileNotFoundError:
-                # A live gateway can close its database between the listdir and here.
-                if _volatile_sidecar(rel):
+                # A live gateway can close its database or rotate a backup between the listdir and here.
+                if _may_vanish_mid_walk(rel):
                     continue
                 raise
             yield rel, abs_path, entry_judged

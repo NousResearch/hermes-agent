@@ -48,6 +48,7 @@ import {
 } from './connection-config'
 import type { RosterProfileMetadata } from './connection-registry-profile-metadata'
 import { matchingConnectionId, type StoredRoute } from './connection-route-identity'
+import { onOneConnectionPerBackend, type RosterCandidate } from './roster-canonical-connection'
 
 export const REGISTRY_VERSION = 2
 
@@ -605,27 +606,11 @@ function normalizedSshTarget(route: { host?: unknown; port?: unknown; user?: unk
 }
 
 /**
- * How the registry's 'local' entry resolves a backend for `profile`.
- *
- * The 'local' entry means THIS machine's runtime — always. The legacy
- * ensureBackend() path instead follows the v1 connection.json routing table,
- * where a global remote mode (or a per-profile remote override) resolves to a
- * REMOTE descriptor. A migrated user whose v1 global mode was remote gets that
- * remote as the registry primary AND keeps the mandatory 'local' entry, so
- * delegating 'local' to the v1 route made the roster's "This device" rows
- * enumerate and dial the remote box: every profile appeared twice (forcing
- * -slug handles) and "local" agents talked to the remote.
- *
- * When the v1 route is already local we delegate (legacy path, byte-identical
- * pool keys). When v1 says remote, the local entry spawns its own genuinely
- * local child under a composite pool key: backendScopeKey('local', p) maps to
- * the BARE profile key by design, and that slot may already hold the v1
- * route's REMOTE descriptor — so the forced-local child pools under the
- * `conn:local::<profile>` form instead (colons are invalid in profile names,
- * so it cannot collide). A concrete named profile that does not exist on
- * this machine is refused instead of spawned. `default` is `$HERMES_HOME`
- * itself, so it always exists here and is never refused. A per-profile
- * remote override still delegates to the legacy profile route.
+ * Delegate when legacy routing already reaches this machine. Otherwise use a separate
+ * `conn:local::<profile>` pool: the bare profile key may hold a remote descriptor, and
+ * colons cannot occur in profile names. Never spawn missing named profiles locally;
+ * `default` is the always-present Hermes home. Profile overrides normally take priority,
+ * except for operations that explicitly require this device.
  */
 export function resolveRegistryLocalRoute(
   profile: null | string | undefined,
@@ -634,11 +619,22 @@ export function resolveRegistryLocalRoute(
     globalRemote?: boolean
     localProfileExists?: boolean
     profileRemoteOverride?: boolean
+    /** The caller mutates THIS machine (an explicit This device profile delete). */
+    thisDeviceOnly?: boolean
   } = {}
 ): RegistryLocalRoute {
   const raw = String(profile ?? '').trim()
   const profileKey = raw || 'default'
   const concrete = raw.length > 0
+
+  // A This device mutation must reach this machine's runtime. Delegating follows the v1 primary,
+  // whose cached descriptor can still be a remote host after the registry primary moved back to
+  // This device: an explicit local profile DELETE would then remove that host's same-named profile.
+  // The forced-local child attaches to this host's one canonical gateway (`gateway ensure`), so it
+  // never starts a second one.
+  if (opts.thisDeviceOnly) {
+    return { delegate: false, poolKey: `${backendScopePrefix(LOCAL_CONNECTION_ID)}${profileKey}` }
+  }
 
   // The Nous auth host (the local gateway that mints Hermes Cloud passes) is THIS machine's default
   // profile, always: a remote override saved for it, or a remote primary, must not route it there.
@@ -918,10 +914,7 @@ export function buildAgentRoster(
   // the backend serves, so two sources pinned to different remote profiles of
   // one host stay two bots. Connections without an id (older backends,
   // undialed ssh) keep a per-connection key — no collapse.
-  const backends = new Map<
-    string,
-    { connection: RegistryConnection; order: number; profile: string; profileMetadata?: RosterProfileMetadata }[]
-  >()
+  const backends = new Map<string, RosterCandidate[]>()
 
   for (const { connection, installId, order: rank, profile, profileMetadata } of identities.values()) {
     const key = installId
@@ -931,13 +924,13 @@ export function buildAgentRoster(
     const group = backends.get(key)
 
     if (group) {
-      group.push({ connection, order: rank, profile, profileMetadata })
+      group.push({ connection, installId, order: rank, profile, profileMetadata })
     } else {
-      backends.set(key, [{ connection, order: rank, profile, profileMetadata }])
+      backends.set(key, [{ connection, installId, order: rank, profile, profileMetadata }])
     }
   }
 
-  const rows = [...backends.values()].map(group => pickCanonicalConnection(group, opts.primaryConnectionId))
+  const rows = onOneConnectionPerBackend([...backends.values()], opts.primaryConnectionId)
 
   // The @name-device duplicate-handle rule runs AFTER the collapse, so a
   // profile that only *looked* duplicated (one box, two addresses) keeps its
@@ -963,32 +956,6 @@ export function buildAgentRoster(
   }
 
   return roster
-}
-
-/** Deterministic route priority for same-backend rows: local is definitionally
- * this box; ssh beats HTTP remotes; cloud last. */
-const CANONICAL_KIND_PRIORITY: Record<ConnectionKind, number> = { cloud: 3, local: 0, remote: 2, ssh: 1 }
-
-/**
- * Which connection represents a collapsed same-backend roster row: the ACTIVE
- * (primary) connection when it is one of the candidates — the row should route
- * where the window already routes — else the highest kind priority, else the
- * earliest-registered (enumeration order follows registry order).
- */
-function pickCanonicalConnection<T extends { connection: RegistryConnection; order: number }>(
-  candidates: T[],
-  primaryConnectionId?: string
-): T {
-  const active = primaryConnectionId ? candidates.find(c => c.connection.id === primaryConnectionId) : undefined
-
-  if (active) {
-    return active
-  }
-
-  return [...candidates].sort(
-    (a, b) =>
-      CANONICAL_KIND_PRIORITY[a.connection.kind] - CANONICAL_KIND_PRIORITY[b.connection.kind] || a.order - b.order
-  )[0]
 }
 
 // ── Fan-out update eligibility ──────────────────────────────────────────────

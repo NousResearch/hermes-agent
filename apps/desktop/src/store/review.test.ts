@@ -17,6 +17,7 @@ import {
   $reviewIsRepo,
   $reviewLoading,
   $reviewMaxChurn,
+  $reviewNewFolders,
   $reviewOpen,
   $reviewRevertTarget,
   $reviewScope,
@@ -26,6 +27,7 @@ import {
   $reviewSelectedPath,
   $reviewShipBusy,
   $reviewShipInfo,
+  $reviewTotal,
   $reviewTurnBase,
   $reviewTurnFiles,
   $reviewTurnRoots,
@@ -193,6 +195,22 @@ describe('refreshReview', () => {
     await refreshReview()
 
     expect($reviewFiles.get().map(f => f.path)).toEqual(changed)
+  })
+
+  it('lists and counts every change when opened from the changed-files card too', async () => {
+    stubReview({
+      list: vi.fn(async () => ({
+        base: null,
+        files: [file('src/a.ts'), file('build/out.ts'), file('env/', { status: '?' })],
+        newFolders: 4,
+        total: 2011
+      }))
+    })
+
+    await openReviewForPath('src/a.ts')
+
+    expect($reviewFiles.get().map(f => f.path)).toEqual(['src/a.ts', 'build/out.ts', 'env/'])
+    expect([$reviewTotal.get(), $reviewNewFolders.get()]).toEqual([2011, 4])
   })
 
   it('drops a selection whose file vanished from the new list', async () => {

@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from hermes_platform.host.facts import os_family
 from persistence.sqlite._state import darwinfds
 from persistence.sqlite._state.holders import canonical_sqlite_path, read_only_db_uri
 from persistence.sqlite._state.common import (
@@ -643,6 +644,11 @@ def _connect_tracked_db(path, tracking_path=None, **kwargs):
     EXCLUSIVE).  The ONLY tolerated fallback is the helper being absent (scaffold/embed installs
     without hermes_cli); a real connection failure must propagate — a silent untracked retry
     would disable the guard for that connection."""
+    # The writer mutex and read-pool leases serialize callers, but a cursor can
+    # outlive either. Don't let the next thread reuse its prepared statement
+    # on Windows (CPython #160699, Hermes #178060).
+    if os_family() == "win32" and not kwargs.get("check_same_thread", True):
+        kwargs["cached_statements"] = 0
     try:
         from hermes_cli.sqlite_safe_read import connect_tracked
     except ImportError:

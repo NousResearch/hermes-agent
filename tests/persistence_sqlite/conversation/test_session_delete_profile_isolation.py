@@ -13,7 +13,8 @@ from __future__ import annotations
 
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.messages import append_message
-from persistence.sqlite.conversation._store.sessions import create_session, delete_session, resolve_session_id
+from persistence.sqlite.conversation._store.session_ids import resolve_session_id
+from persistence.sqlite.conversation._store.sessions import create_session, delete_session
 
 MEDIA_ROOT = "/nonexistent/native-inputs"
 

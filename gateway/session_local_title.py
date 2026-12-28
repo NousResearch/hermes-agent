@@ -25,21 +25,23 @@ async def resolve_settled_title(authority, actor, name, *, missing_ok=False):
 
 
 def session_of_short_id(authority, actor, name):
-    """The one session *name* is the printed short id of, else None (an id or a title spelled the same
-    wins). When several have it, the refusal's detail names those the actor may read, cut as the exit
+    """The one session *name* is the printed short id of, or the one titled so, which wins; None for an exact
+    id or no match. When several have it, the refusal's detail names those the actor may read, cut as the exit
     hint cuts them."""
     from gateway.session_persistence import authority_persistence
     from hermes_cli.session_listing import short_id_matches
     sessions = authority_persistence(authority).sessions
-    if sessions.get(name) or sessions.resolve_by_title(name):
+    if sessions.get(name):
         return None
+    if titled := sessions.resolve_by_title(name):
+        return titled
     matches = short_id_matches(sessions, name)
-    if len(matches) > 1:
-        matches = [sid for sid in matches if _readable(authority, actor, sid)]
-    if len(matches) > 1:
-        raise AuthorityRefusal('not_found', field='session_id',
-                               detail=f"{name}: {', '.join(sid[:22] for sid in matches)}")
-    return matches[0] if matches else None
+    if len(matches) < 2:
+        return matches[0] if matches else None
+    readable = [sid[:22] for sid in matches if _readable(authority, actor, sid)]
+    if len(readable) > 1:
+        raise AuthorityRefusal('not_found', field='session_id', detail=f"{name}: {', '.join(readable)}")
+    return None  # still ambiguous; the session it shares the id with is not this caller's to know about
 
 
 def _readable(authority, actor, sid):

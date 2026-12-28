@@ -383,6 +383,38 @@ class GatewayInboundHooksMixin:
                 return admin_only_reply(policy, name)
         return None
 
+    def _hm_bundle_slash_rewrite(
+        self, event: MessageEvent, source: SessionSource, _quick_key: str, command: str
+    ) -> tuple[bool, Optional[str]]:
+        """Rewrite ``/<bundle>`` to the bundle invocation message → ``(handled, refusal)``.
+        Skill bundles take precedence over individual skill commands (mirrors CLI dispatch)."""
+        try:
+            from agent.skill_bundles import (
+                build_bundle_invocation_message, resolve_bundle_command_key
+            )
+            bundle_key = resolve_bundle_command_key(command)
+            if bundle_key is None:
+                return False, None
+            if (denied := self._hm_skill_slash_denied(event, source, bundle_key)) is not None:
+                return True, denied
+            # Pass the platform explicitly: bundle skill loading bypasses get_skill_commands()'
+            # scan-time disabled filter, and one gateway process serves several platforms, so
+            # env-var platform resolution can't be trusted here.
+            # Mirrors the stacked-skill gate (#58888).
+            bundle_result = build_bundle_invocation_message(
+                bundle_key, event.get_command_args().strip(), task_id=_quick_key,
+                platform=source.platform.value if source.platform else None,
+            )
+            if not bundle_result:
+                return False, None
+            event.text, _loaded, missing = bundle_result
+            if missing:
+                logger.info("Bundle %s skipped missing skills: %s", bundle_key, ", ".join(missing))
+            return True, None  # Fall through to normal message processing with bundle content
+        except Exception as exc:
+            logger.warning("Bundle dispatch failed: %s", exc, exc_info=True)
+            return False, None
+
     async def _hm_busy_plugin_command(
         self, event: MessageEvent, source: SessionSource, command: Optional[str]
     ) -> tuple[bool, Optional[str]]:

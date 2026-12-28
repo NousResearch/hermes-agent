@@ -5,6 +5,7 @@ The terminal tool stamps every command it runs; the `-q` CLI it starts tells the
 ``approvals.single_query_mode: deny`` the way the Kanban wake that ran it would. A person's own
 `-q` sends no flag and still merges and pushes as before.
 """
+import asyncio
 import json
 from pathlib import Path
 import subprocess
@@ -133,3 +134,53 @@ def test_only_the_processs_own_env_decides_never_an_ancestor():
     out = subprocess.run(['bash', '-c', command], env=_make_run_env({}), capture_output=True, text=True,
                          check=False, timeout=60, cwd=Path(__file__).resolve().parents[2])
     assert out.stdout.split() == ['True', 'False'], out.stderr
+
+
+@pytest.fixture
+def started_gateway_env(monkeypatch):
+    """Run the real ``start_gateway`` up to the point where this process's environment is the gateway's own."""
+    from gateway import run_bootstrap
+    from hermes_cli import update_proxy_env
+
+    class _Settled(BaseException):
+        pass
+
+    def settled():
+        raise _Settled
+
+    def start(**inherited):
+        for name in ('HERMES_TURN_LINEAGE', 'HERMES_DELEGATED_CHILD_CONTEXT', 'HERMES_KANBAN_TASK'):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in {'HERMES_EXEC_ASK': '1', **inherited}.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr(run_bootstrap, '_refuse_profile_run_elsewhere', lambda: None)
+        monkeypatch.setattr(update_proxy_env, 'restore_user_proxy_env', settled)
+        with pytest.raises(_Settled):
+            asyncio.run(run_bootstrap.start_gateway())
+    return start
+
+
+def test_a_gateway_a_turn_started_runs_cron_scripts_as_the_users_own(started_gateway_env):
+    """A gateway a turn's command restarted, updated or ran is not the turn's child: its cron script's own
+    ``hermes -z`` keeps approving. Its terminal commands are still stamped."""
+    from cron.scheduler_script import _run_job_script
+    from hermes_constants import get_hermes_home
+    from terminal_backends.local import _make_run_env
+    script = get_hermes_home() / 'scripts' / 'probe.py'
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(f'import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parents[2])!r})\n'
+                      'from agent.turn_lineage import launched_by_hermes_turn\nprint(launched_by_hermes_turn())\n')
+    started_gateway_env(HERMES_TURN_LINEAGE='1')
+    assert _run_job_script('probe.py') == (True, 'False')
+    assert _make_run_env({})['HERMES_TURN_LINEAGE'] == '1'
+
+
+def test_a_gateway_a_delegate_runs_directly_keeps_the_board_write_fence(started_gateway_env, tmp_path):
+    """The delegate's shell also carries its parent's board pin, so dropping only the delegate marker here would
+    let a gateway the delegate runs on a scratch home write that board."""
+    from agent.delegation_context import kanban_path_is_fenced
+    from hermes_cli.kanban_db import kanban_db_path
+    board = tmp_path / 'parent' / 'kanban.db'
+    started_gateway_env(HERMES_DELEGATED_CHILD_CONTEXT=str(board.parent), HERMES_KANBAN_DB=str(board))
+    assert kanban_db_path() == board
+    assert kanban_path_is_fenced(board)

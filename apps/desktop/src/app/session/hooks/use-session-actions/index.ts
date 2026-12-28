@@ -540,6 +540,10 @@ export function useSessionActions({
         // live cwd from the last project cannot leak in (#84220), else live cwd, else default.
         const cwd = await settledFreshDraftCwd()
 
+        if (cwd === null) {
+          return null
+        }
+
         // The EXACT owner for this create: an explicit agent route, else the
         // (registry source, profile) pair the draft was made on. Read ONCE at
         // the send linearization point and threaded through the create RPC,

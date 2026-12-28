@@ -582,6 +582,39 @@ test('a launch-failed cascade surfaces the recovery page once per cooldown windo
   assert.equal(terminated.length, 3)
 })
 
+test('a crash loop that also takes the recovery page runs each recovery hook once', async () => {
+  const hooks: string[] = []
+  const win = makeFakeWindow()
+
+  const crash = () =>
+    win.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: -1073740791 })
+
+  // Both hooks may load an error page, whose renderer then crashes the same way.
+  const loadPage = (hook: string) => {
+    hooks.push(hook)
+
+    if (hooks.length < 20) {
+      crash()
+    }
+  }
+
+  const { options } = makeOptions(win, 'main', {
+    reloadMax: 0,
+    now: () => 1000,
+    callbacks: {
+      log: () => undefined,
+      reload: () => win.webContents.reload(),
+      onCrashLoopSuppressed: () => loadPage('crash-loop'),
+      onRendererTerminated: () => loadPage('terminated')
+    }
+  })
+
+  installWindowRendererLifecycle(win, options)
+  crash()
+  await flushDeferred()
+  assert.deepEqual(hooks, ['crash-loop', 'terminated'])
+})
+
 test('a killed renderer is never reloaded or surfaced after close or during an intentional quit', async () => {
   const terminated: any[] = []
   let quitting = false

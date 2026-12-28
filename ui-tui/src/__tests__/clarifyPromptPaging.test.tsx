@@ -6,6 +6,7 @@ import React from 'react'
 import stripAnsi from 'strip-ansi'
 import { describe, expect, it, vi } from 'vitest'
 
+import { $clarifyPages } from '../app/overlayStore.js'
 import { ClarifyPrompt } from '../components/prompts.js'
 import { DEFAULT_THEME } from '../theme.js'
 
@@ -85,7 +86,7 @@ describe('ClarifyPrompt long questions', () => {
     expect(first).toContain('2. blue')
     expect(first).toContain('q01 detail')
     expect(first).not.toContain('Which colour?')
-    expect(first).toMatch(/question lines 1–\d+ of 31 · v or Alt\+PgDn for the rest/)
+    expect(first).toMatch(/question lines 1–\d+ of 31 · v \/ Alt\+PgDn for the rest/)
 
     // Plain PgDn belongs to the transcript behind the prompt, not the question.
     stdin.send('\u001b[6~')
@@ -132,5 +133,43 @@ describe('ClarifyPrompt long questions', () => {
 
     instance.unmount()
     instance.cleanup()
+  })
+
+  it('offers only Alt+PgDn on an open-ended question, where v is a letter of the answer', async () => {
+    const { instance, onQuestionAnswer, stdin, take } = renderClarify(LONG_QUESTION, [])
+
+    await settle()
+    const first = take()
+    const end = Number(first.match(/question lines 1–(\d+) of 31 · Alt\+PgDn for the rest/)?.[1])
+    expect(end).toBeGreaterThan(0)
+
+    // Paging does not start the answer, so no line is skipped.
+    stdin.send('\u001b[6;3~')
+    await settle()
+    expect(take()).toContain(`q${String(end + 1).padStart(2, '0')} detail`)
+
+    stdin.send('v')
+    await settle()
+    stdin.send('\r')
+    await settle()
+    expect(onQuestionAnswer).toHaveBeenCalledWith('q1', expect.stringContaining('v'))
+
+    instance.unmount()
+    instance.cleanup()
+  })
+
+  it('claims Alt+PgUp/PgDn only while the question on screen has pages', async () => {
+    const short = renderClarify('Which colour?', ['red', 'blue'])
+    await settle()
+    expect($clarifyPages.get()).toBe(1)
+    short.instance.unmount()
+    short.instance.cleanup()
+
+    const long = renderClarify(LONG_QUESTION, ['red', 'blue'])
+    await settle()
+    expect($clarifyPages.get()).toBeGreaterThan(1)
+    long.instance.unmount()
+    long.instance.cleanup()
+    expect($clarifyPages.get()).toBe(1)
   })
 })

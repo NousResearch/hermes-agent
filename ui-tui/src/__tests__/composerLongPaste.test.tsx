@@ -41,7 +41,11 @@ it.each([
   ['49 lines', lines(49), true],
   ['9,900 characters', 'x'.repeat(9_900), true],
   ['60 lines', lines(60), false],
-  ['10,100 characters', 'x'.repeat(10_100), false]
+  ['10,100 characters', 'x'.repeat(10_100), false],
+  // As text these would run something on Enter.
+  ['26 lines of JSX with {!…}', `${lines(25)}\n{!loading && ready}`, false],
+  ['a transcript that starts with /new', `/new\n${lines(25)}`, false],
+  ['a notebook cell that starts with !', `!pip install x\n${lines(12)}`, false]
 ])('a paste of %s with no saved limits: stays text = %s', async (_name, text, staysText) => {
   applyDisplay({ config: { display: {} } }, vi.fn())
   const h = mount()

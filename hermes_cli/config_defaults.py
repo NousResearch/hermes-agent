@@ -2411,9 +2411,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
     },
     # Paste collapse thresholds (TUI + CLI); 0 disables each. A paste below both stays ordinary text in
-    # the input. threshold: bracketed pastes with this many lines collapse to a file reference.
-    # fallback: same test for terminals without bracketed paste, gated by chars/newlines-added
-    # heuristics. char_threshold: pastes with this many characters collapse too.
+    # the input; one reaching either becomes a file reference. threshold: lines. fallback: lines, in
+    # terminals without bracketed paste. char_threshold: characters. At these defaults a paste that
+    # would run as a command still collapses from 5 lines / 2,000 characters.
     "paste_collapse_threshold": 50,
     "paste_collapse_threshold_fallback": 50,
     "paste_collapse_char_threshold": 10_000,

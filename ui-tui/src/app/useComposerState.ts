@@ -9,10 +9,17 @@ import type {
   ImageAttachResponse,
   InputDetectDropResponse
 } from '@hermes/shared/gateway-types'
+import { hasInterpolation } from '@hermes/shared/interpolation'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { PasteEvent } from '../components/textInput.js'
+import {
+  COMMAND_PASTE_COLLAPSE_CHARS,
+  COMMAND_PASTE_COLLAPSE_LINES,
+  DEFAULT_PASTE_COLLAPSE_CHARS,
+  DEFAULT_PASTE_COLLAPSE_LINES
+} from '../config/limits.js'
 import { droppedTokens, imageToken, mediaToken, nextImageIndex } from '../domain/attachments.js'
 import { collapsePasteSpan, expandPasteChip, insideSpan, type PasteSpan, shiftSpan } from '../domain/pasteExpand.js'
 import { useCompletion } from '../hooks/useCompletion.js'
@@ -92,8 +99,19 @@ function pasteContent(text: string, partial = false): string {
 
 /** Whether a paste crosses the configured line or character collapse threshold. */
 function shouldCollapsePaste(cleanedText: string, lineCount: number): boolean {
-  const pasteCollapseLines = getUiState().pasteCollapseLines
-  const pasteCollapseChars = getUiState().pasteCollapseChars
+  let { pasteCollapseChars, pasteCollapseLines } = getUiState()
+
+  // Left as text, Enter would run it: a slash or shell command first, or `{!…}` anywhere (JSX has it).
+  if (/^\s*[/!]/.test(cleanedText) || hasInterpolation(cleanedText)) {
+    if (pasteCollapseLines === DEFAULT_PASTE_COLLAPSE_LINES) {
+      pasteCollapseLines = COMMAND_PASTE_COLLAPSE_LINES
+    }
+
+    if (pasteCollapseChars === DEFAULT_PASTE_COLLAPSE_CHARS) {
+      pasteCollapseChars = COMMAND_PASTE_COLLAPSE_CHARS
+    }
+  }
+
   const linesHit = pasteCollapseLines > 0 && lineCount >= pasteCollapseLines
   const charsHit = pasteCollapseChars > 0 && cleanedText.length >= pasteCollapseChars
 

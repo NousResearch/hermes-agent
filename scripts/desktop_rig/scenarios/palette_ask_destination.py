@@ -123,9 +123,9 @@ def run(leg):
       await createProfile({ name: 'scout' }).catch(error => { if (!/exist/i.test(String(error))) throw error });
       await (await import('/src/store/profile.ts')).refreshActiveProfile?.() })()""")
     config = leg.out_dir.parent / "legs" / leg.name / "home/.hermes/profiles/scout/config.yaml"
-    held = config.read_text() if config.is_file() else ""
+    held = config.read_text(encoding="utf-8-sig") if config.is_file() else ""
     if "auxiliary:" not in held:  # keep the chats findable by the title they start with
-        config.write_text(held + "\nauxiliary:\n  title_generation:\n    enabled: false\n")
+        config.write_text(held + "\nauxiliary:\n  title_generation:\n    enabled: false\n", encoding="utf-8")
     leg.eval("location.reload()")
     time.sleep(8)
     leg.assert_redesign_shell()

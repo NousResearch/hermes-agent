@@ -14,7 +14,15 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextvars import ContextVar
+from pathlib import Path
 from typing import Any, Dict, Optional
+
+from agent.i18n import t
+from gateway.session_context import bound_session_key, scoped_session_key
+from terminal_backends.terminal_scope import bind_terminal_task
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +120,81 @@ def media_delivery_trust_recent_seconds() -> str:
         raw = cfg.get("trust_recent_files_seconds")
         return "" if raw is None else str(raw)
     return os.environ.get(_TRUST_RECENT_SECONDS_ENV, "")
+
+
+# The file was named by the operator (``hermes send``) or by Hermes itself, not by a reply.
+_host_named: ContextVar[bool] = ContextVar("host_named_files", default=False)
+# The ``dropped`` reason of a file that only ``host_only_attachment`` keeps from being attached.
+OUTSIDE_SANDBOX = "outside the sandboxed terminal; gateway.media_delivery_allow_dirs can allow its folder"
+
+
+@contextmanager
+def host_named_files() -> Iterator[None]:
+    """Files sent in this block may be anywhere on this host, whatever the terminal backend."""
+    token = _host_named.set(True)
+    try:
+        yield
+    finally:
+        _host_named.reset(token)
+
+
+@contextmanager
+def files_of_chat(store: Any, session_key: Optional[str]) -> Iterator[None]:
+    """Look files up as the chat's turn did. Delivery runs after the turn, so this binds its session key and
+    its terminal task again: the session id (``TurnRunner.run_sync``), else the key itself."""
+    key = session_key or bound_session_key()
+    entry = getattr(store, "_entries", {}).get(key)  # not peek_session_id: it can do I/O, and this is the event loop
+    task = getattr(entry, "session_id", None) or key or None
+    with scoped_session_key(key), bind_terminal_task(task):
+        yield
+
+
+def in_allowed_root(resolved: Path) -> bool:
+    """Under a Hermes cache, a kanban attachments dir or ``gateway.media_delivery_allow_dirs``."""
+    from gateway.platforms import base
+    roots = (base._resolve_path(root, expand=True) for root in base._media_delivery_allowed_roots())
+    return any(root is not None and base._path_is_within(resolved, root) for root in roots)
+
+
+def host_only_attachment(resolved: Path, session_key: str = "", terminal_task_id: Optional[str] = None,
+                         card_workspace: str = "", reasons: Optional[list[str]] = None) -> bool:
+    """True when the terminal works on another filesystem and *resolved* is in no folder shared with the
+    agent: it cannot have made or read that file, so its reply may not attach it either. *reasons* then
+    gets ``OUTSIDE_SANDBOX``."""
+    from gateway.platforms.base import _path_is_within
+    from gateway.platforms.docker_media_paths import sandbox_host_roots
+    if _host_named.get() or (roots := sandbox_host_roots(session_key, terminal_task_id, card_workspace)) is None:
+        return False
+    host_only = not any(_path_is_within(resolved, root) for root in roots)
+    if host_only and reasons is not None:
+        reasons.append(OUTSIDE_SANDBOX)
+    return host_only
+
+
+def only_refused(dropped: list[dict]) -> bool:
+    """Every dropped file gets the ``report_refused_attachments`` warning, and there is at least one."""
+    return bool(dropped) and all(d["reason"] == OUTSIDE_SANDBOX for d in dropped)
+
+
+async def report_refused_attachments(adapter: Any, chat_id: str, dropped: list[dict], metadata: Any = None,
+                                     scope: Optional[AbstractContextManager[Any]] = None,
+                                     record_delivery: Optional[Callable[[Any], None]] = None) -> None:
+    """Tell the chat which *dropped* files the sandbox rule refused and which setting allows their folder.
+    *scope* is the profile whose language and warning setting apply; the send stays outside it.
+    *record_delivery* gets its result, for a reply that has nothing else to send."""
+    refused = dict.fromkeys(os.path.basename(d["path"]) for d in dropped if d["reason"] == OUTSIDE_SANDBOX)
+    if not refused:
+        return
+    try:
+        with scope or nullcontext():
+            notice = adapter.warning_text(t("gateway.notify.attachment_outside_sandbox", file_names=", ".join(refused)),
+                                          chat_id=chat_id, metadata=metadata)
+        if notice:
+            result = await adapter.send(chat_id, notice, metadata=metadata)
+            if record_delivery is not None:
+                record_delivery(result)
+    except Exception:  # health: allow BLE001 -- any transport error; the reply itself was delivered
+        logger.warning("Could not report %d refused attachment(s)", len(refused), exc_info=True)
 
 
 def _load_gateway_cfg(config: Optional[dict[str, Any]] = None) -> dict[str, Any]:

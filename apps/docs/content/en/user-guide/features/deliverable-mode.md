@@ -53,6 +53,47 @@ Three pieces fit together:
 the agent doesn't auto-ship arbitrary source files; if you want to send code
 to the user, use a code block.
 
+## Which files can be attached
+
+With the `local` terminal backend, a reply can attach any file the agent can
+read, except credential and system paths (`~/.ssh`, `~/.hermes/.env`, `/etc`,
+and so on). Set `gateway.strict: true` to limit that further.
+
+With any other `terminal.backend` (Docker, SSH, Modal, ...) the agent works in a
+sandbox, so a reply can attach a file on the Hermes computer only from:
+
+- the Hermes media caches (`~/.hermes/cache/images`, `audio`, `videos`,
+  `documents`, `screenshots`, `generated`) and kanban attachments
+- the `browser_exec` workspace, because the browser tool runs on the Hermes
+  computer
+- a folder mounted into the Docker sandbox: `terminal.docker_volumes`, your skill
+  folders, and the workspace (for a kanban card, the card's own workspace) when
+  `terminal.docker_mount_cwd_to_workspace` is on. A chat with
+  `terminal.container_persistent: false` mounts no workspace, and a cron job's
+  `workdir` is never mounted, so those folders do not count
+- a folder listed in `gateway.media_delivery_allow_dirs`
+
+Any other path is looked up in the sandbox. A file that is refused is named in a
+warning in the chat, except that a `MEDIA:` tag with an unusual file extension
+stays in the text instead. `text_to_speech` follows the same rule when the agent
+chooses where to save audio. `hermes send` can still attach any file you name,
+except credential and system paths.
+
+If an MCP server, plugin or cron script on the Hermes computer saves files
+somewhere else and you want the agent to attach them, allow that folder:
+
+```yaml title="~/.hermes/config.yaml"
+gateway:
+  media_delivery_allow_dirs:
+    - ~/reports
+```
+
+:::note[Existing sandbox setups]
+Earlier versions attached any file on the Hermes computer outside the credential
+and system paths, even with a sandboxed terminal. If attachments stop arriving
+after an update, add their folder as shown above and restart the gateway.
+:::
+
 ## Encouraging the agent to produce artifacts
 
 The agent doesn't reach for artifacts by default — it has to know to.

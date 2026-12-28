@@ -25,6 +25,7 @@ import asyncio
 import logging
 import threading
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import unquote
@@ -200,7 +201,7 @@ async def test_bare_local_path_history_dedup_survives_and_logs(tmp_path, monkeyp
     # Bypass the local-path safety filter so the test pins ONLY the history
     # dedup behavior, not the safe-root policy.
     monkeypatch.setattr(
-        type(adapter), "filter_local_delivery_paths", staticmethod(lambda paths, session_key="": list(paths))
+        type(adapter), "filter_local_delivery_paths", staticmethod(lambda paths, **_kw: list(paths))
     )
 
     async def handler(_event):
@@ -283,7 +284,7 @@ async def test_bare_path_history_lookup_does_not_block_event_loop(tmp_path, monk
     adapter = _DummyAdapter()
     adapter._keep_typing = _hold_typing
     monkeypatch.setattr(
-        type(adapter), "filter_local_delivery_paths", staticmethod(lambda paths, session_key="": list(paths))
+        type(adapter), "filter_local_delivery_paths", staticmethod(lambda paths, **_kw: list(paths))
     )
 
     class _GatedStore:
@@ -332,7 +333,7 @@ async def test_bare_path_history_lookup_timeout_fails_open(tmp_path, monkeypatch
     adapter = _DummyAdapter()
     adapter._keep_typing = _hold_typing
     monkeypatch.setattr(
-        type(adapter), "filter_local_delivery_paths", staticmethod(lambda paths, session_key="": list(paths))
+        type(adapter), "filter_local_delivery_paths", staticmethod(lambda paths, **_kw: list(paths))
     )
 
     class _WedgedStore:
@@ -485,6 +486,7 @@ async def test_streamed_explicit_media_resend_is_delivered(tmp_path, monkeypatch
     runner = SimpleNamespace(
         _thread_metadata_for_source=lambda source, anchor=None: {},
         _reply_anchor_for_event=lambda event: None,
+        _media_delivery_scope_for_source=lambda source: nullcontext(),
     )
 
     await GatewayRunner._deliver_media_from_response(

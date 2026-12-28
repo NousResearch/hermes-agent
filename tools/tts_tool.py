@@ -662,6 +662,18 @@ def check_tts_requirements() -> bool:
 # --- Registry ---
 from tools.registry import registry, tool_error
 
+def _handle_text_to_speech(args: dict[str, Any], **_kw) -> str:
+    """The model's call. With a sandboxed terminal its ``output_path`` stays where a reply may attach from."""
+    from gateway.media_policy import host_only_attachment, in_allowed_root  # health: allow PLC0415 -- the gateway stays lazy here
+    from gateway.platforms.base import _resolve_path  # health: allow PLC0415 -- slow import, needed only by a call
+    target = _resolve_path(Path(args["output_path"]), expand=True) if args.get("output_path") else None
+    if target is not None and not in_allowed_root(target) and host_only_attachment(target):
+        return tool_error(f"output_path is outside the folders this sandboxed agent may write audio to. Omit it to save in "
+                          f"{_default_output_dir()}, or allow the folder with gateway.media_delivery_allow_dirs.", success=False)
+    return text_to_speech_tool(text=args.get("text", ""), **{k: args.get(k) for k in (
+        "output_path", "speed", "instructions", "voice_id", "find_voices")})
+
+
 def _output_path_description(home: str) -> str:
     return f"Optional custom file path to save the audio. Defaults to {home}/audio_cache/<timestamp>.mp3"
 
@@ -723,9 +735,7 @@ registry.register(
     name="text_to_speech",
     toolset="tts",
     schema=TTS_SCHEMA,
-    handler=lambda args, **kw: text_to_speech_tool(
-        text=args.get("text", ""),
-        **{k: args.get(k) for k in ("output_path", "speed", "instructions", "voice_id", "find_voices")}),
+    handler=_handle_text_to_speech,
     check_fn=check_tts_requirements,
     emoji="🔊",
     compat_args=("voice_id", "find_voices"),  # advertised per provider; find_voices needs no text

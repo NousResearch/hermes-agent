@@ -235,6 +235,7 @@ def cmd_send(args: argparse.Namespace) -> None:
         message = f"{subject}\n\n{message.lstrip()}"
 
     # Lazy import keeps `hermes send --help` fast (no tool registry / gateway config stack).
+    from gateway.media_policy import host_named_files
     from gateway.outbound.send import send_message_tool
     from hermes_cli.left_core_migration import recover_for_platform
 
@@ -246,7 +247,8 @@ def cmd_send(args: argparse.Namespace) -> None:
     tool_args = {"action": "send", "target": target, "message": message}
     if mentions:
         tool_args["mentions"] = mentions
-    result = send_message_tool(tool_args)
+    with host_named_files():  # the person running this command names the file
+        result = send_message_tool(tool_args)
     sys.exit(_emit_result(result, json_mode=getattr(args, "json", False), quiet=getattr(args, "quiet", False)))
 
 

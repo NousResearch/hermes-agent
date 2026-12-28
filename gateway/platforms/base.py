@@ -23,6 +23,7 @@ from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import pad_inline_flags
+from gateway import media_policy
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
@@ -420,7 +421,7 @@ def is_host_excluded_by_no_proxy(hostname: str, no_proxy_value: str | None = Non
 
 
 import dataclasses
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, List, Optional, Any, Callable, Awaitable, Tuple, Union
 
@@ -750,10 +751,10 @@ MEDIA_DELIVERY_STRICT_ENV = "HERMES_MEDIA_DELIVERY_STRICT"
 # Canonical cache subdirs of deliverable artifacts; also enumerates per-profile cache roots.
 _MEDIA_DELIVERY_CACHE_SUBDIRS = (
     "images", "audio", "videos", "documents", "screenshots", GENERATED_SUBDIR)
+_LEGACY_CACHE_DIRS = ("image_cache", "audio_cache", "video_cache", "document_cache", "browser_screenshots")
 MEDIA_DELIVERY_SAFE_ROOTS = (
     IMAGE_CACHE_DIR, AUDIO_CACHE_DIR, VIDEO_CACHE_DIR, DOCUMENT_CACHE_DIR, SCREENSHOT_CACHE_DIR,
-    *(_HERMES_HOME / d for d in (
-        "image_cache", "audio_cache", "video_cache", "document_cache", "browser_screenshots")),
+    *(_HERMES_HOME / d for d in _LEGACY_CACHE_DIRS),
     # Canonical cache layout, alongside the legacy *_cache dirs (installs may have both).
     *(_HERMES_HOME / "cache" / d for d in _MEDIA_DELIVERY_CACHE_SUBDIRS))
 
@@ -791,13 +792,13 @@ _ROOT_CREDENTIAL_PATHS = (
 
 
 def _profile_cache_roots() -> list[Path]:
-    """Per-profile cache roots ``<root>/profiles/<name>/cache/{images,...}`` and every home's connector
-    downloads dir (the static safe roots cover only the launch HERMES_HOME). Enumerated at check
-    time so profiles created after startup count, and allowlisted BEFORE the ``/root`` denylist,
-    which otherwise wins when HERMES_HOME is symlinked under a denied prefix (#31733).
-    """
-    return [*(p / "cache" / subdir for p in _profile_dirs() for subdir in _MEDIA_DELIVERY_CACHE_SUBDIRS),
-            *(p / CONNECTOR_DOWNLOADS_SUBDIR for p in (get_hermes_home(), *_profile_dirs()))]
+    """Every Hermes home's cache roots ``<home>/cache/{images,...}`` with their legacy names, and its
+    connector downloads dir (the static safe roots cover only the launch HERMES_HOME, which can be a profile).
+    Enumerated at check time so profiles created after startup count, and allowlisted BEFORE the ``/root``
+    denylist, which otherwise wins when HERMES_HOME is symlinked under a denied prefix (#31733)."""
+    subdirs = (*_LEGACY_CACHE_DIRS, *(os.path.join("cache", d) for d in _MEDIA_DELIVERY_CACHE_SUBDIRS),
+               CONNECTOR_DOWNLOADS_SUBDIR)
+    return [home / subdir for home in _credential_home_roots() for subdir in subdirs]
 
 
 def _profile_dirs() -> list[Path]:
@@ -819,9 +820,8 @@ def _credential_home_roots() -> list[Path]:
 
 def _media_delivery_allowed_roots() -> list[Path]:
     """Return roots from which model-emitted local media may be delivered."""
-    from gateway.media_policy import media_delivery_allow_dirs
     operator_roots = (
-        root for chunk in media_delivery_allow_dirs().split(os.pathsep)
+        root for chunk in media_policy.media_delivery_allow_dirs().split(os.pathsep)
         for raw_root in chunk.split(",")
         if (root := Path(os.path.expanduser(raw_root.strip()))).is_absolute())
     return [*map(Path, MEDIA_DELIVERY_SAFE_ROOTS), *_profile_cache_roots(),
@@ -830,10 +830,9 @@ def _media_delivery_allowed_roots() -> list[Path]:
 
 def _media_delivery_recency_seconds() -> float:
     """Recency window (seconds) for trusting fresh files; 0 = pure-allowlist mode."""
-    from gateway.media_policy import media_delivery_trust_recent, media_delivery_trust_recent_seconds
-    if not media_delivery_trust_recent():
+    if not media_policy.media_delivery_trust_recent():
         return 0.0
-    custom = media_delivery_trust_recent_seconds().strip()
+    custom = media_policy.media_delivery_trust_recent_seconds().strip()
     default = float(_MEDIA_DELIVERY_TRUST_RECENT_DEFAULT_SECONDS)
     return _or_default(lambda: max(0.0, float(custom)) if custom else default, default)
 
@@ -1006,10 +1005,11 @@ def _translate_docker_container_media_path(
 
 
 def validate_media_delivery_path(
-    path: str, session_key: str = "", *, terminal_task_id: str | None = None,
-) -> Optional[str]:
+    path: str, session_key: str = "", *, terminal_task_id: str | None = None, card_workspace: str = "",
+    reasons: Optional[list[str]] = None) -> Optional[str]:
     """Safe absolute file path for native media delivery, else None. Default: any existing
-    regular file outside the credential / system denylist (symmetric with inbound). Strict
+    regular file outside the credential / system denylist (symmetric with inbound); with a sandboxed
+    terminal, only one under those roots or in a shared folder (``host_only_attachment``). Strict
     (``HERMES_MEDIA_DELIVERY_STRICT=1``, public bots where prompt injection must not exfiltrate
     host secrets): MUST be under a Hermes cache, an operator root (``HERMES_MEDIA_ALLOW_DIRS``),
     or freshly produced within the recency window. Symlinks are resolved before any check."""
@@ -1025,8 +1025,7 @@ def validate_media_delivery_path(
         return None
     # Docker agents emit MEDIA:/workspace/... — map container paths to host paths first.
     resolved = _translate_docker_container_media_path(
-        expanded, session_key=session_key, terminal_task_id=terminal_task_id,
-    ) or _resolve_path(expanded, strict=True)
+        expanded, session_key=session_key, terminal_task_id=terminal_task_id) or _resolve_path(expanded, strict=True)
     if resolved is None or not resolved.is_file():
         return None
     # Project-local secret env files (.env, .envrc, ...) are read-blocked anywhere on disk by
@@ -1036,37 +1035,33 @@ def validate_media_delivery_path(
     if is_project_env_basename(resolved.name):
         return None
     # Cache / operator allowlist is trusted unconditionally, regardless of mode.
-    for root in _media_delivery_allowed_roots():
-        resolved_root = _resolve_path(root, expand=True)
-        if resolved_root is not None and _path_is_within(resolved, resolved_root):
-            return str(resolved)
-    # Non-strict (default): anything not denylisted (/etc, /proc, ~/.ssh, Hermes-root secrets).
-    from gateway.media_policy import media_delivery_strict
-    if not media_delivery_strict():
-        return None if _path_under_denied_prefix(resolved) else str(resolved)
-    # Strict: recency trust for fresh files (pandoc -o /tmp/x.pdf); denylist still applies.
-    window = _media_delivery_recency_seconds()
-    if (window > 0 and not _path_under_denied_prefix(resolved)
-            and _file_is_recently_produced(resolved, window)):
+    if media_policy.in_allowed_root(resolved):
         return str(resolved)
-    return None
+    if _path_under_denied_prefix(resolved) or media_policy.host_only_attachment(
+            resolved, session_key, terminal_task_id, card_workspace, reasons):
+        return None
+    # Non-strict (default): anything not denylisted (/etc, /proc, ~/.ssh, Hermes-root secrets).
+    if not media_policy.media_delivery_strict():
+        return str(resolved)
+    # Strict: recency trust for fresh files (pandoc -o /tmp/x.pdf); denylist still applies.
+    return str(resolved) if _file_is_recently_produced(resolved, _media_delivery_recency_seconds()) else None
 
 
 def _validated_delivery_path(raw_path, session_key: str, label: str,
-                             dropped: Optional[list[dict]] = None) -> Optional[str]:
+                             dropped: Optional[list[dict]] = None, card_workspace: str = "") -> Optional[str]:
     """``validate_media_delivery_path`` plus the shared "Skipping unsafe ..." warning. A path the
     host cannot see is retried against the active remote sandbox (ssh/modal/...; #466). When
     ``dropped`` is a list, a rejected path is appended as ``{"path", "reason"}`` so the caller can
     report the drop instead of booking a delivery that never happened (#115908)."""
-    raw = str(raw_path)
-    safe_path = validate_media_delivery_path(raw, session_key=session_key)
+    raw, reasons = str(raw_path), []
+    safe_path = validate_media_delivery_path(raw, session_key=session_key, card_workspace=card_workspace, reasons=reasons)
     if not safe_path:
         from gateway.media_fetch import fetch_remote_media
         safe_path = fetch_remote_media(raw)
     if not safe_path:
         # Say WHY: a path that does not exist on the host is the common case (a model hallucinated or
         # a sandbox path failed to translate) and is not a security rejection.
-        reason = "not found on this host" if not _existing_regular_file(raw) else "denied by the delivery policy"
+        reason = "not found on this host" if not _existing_regular_file(raw) else (reasons or ["denied by the delivery policy"])[0]
         logger.warning("Skipping %s (%s): %s", label, reason, _log_safe_path(raw))
         if dropped is not None:
             dropped.append({"path": raw, "reason": reason})
@@ -1499,6 +1494,7 @@ class _ExtractedResponse:
     force_document_attachments: bool
     pre_extract: str
     staging_failed: bool = False
+    dropped: list[dict] = field(default_factory=list)
 
 
 _PLAINTEXT_GATEWAY_RESTART_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -2994,8 +2990,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     @staticmethod
     def validate_media_delivery_path(path: str, session_key: str = "") -> Optional[str]:
-        """Return a resolved path if it is safe for native attachment upload."""
-        return validate_media_delivery_path(path, session_key=session_key)
+        """An adapter's re-check of a file Hermes chose to send (a filtered attachment, its own voice reply)."""
+        with media_policy.host_named_files():
+            return validate_media_delivery_path(path, session_key=session_key)
 
     @staticmethod
     def filter_media_delivery_paths(media_files, session_key: str = "",
@@ -3006,10 +3003,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if (safe_path := _validated_delivery_path(media_path, session_key, "MEDIA directive path", dropped))]
 
     @staticmethod
-    def filter_local_delivery_paths(file_paths, session_key: str = "") -> list[str]:
-        """Drop unsafe bare local file paths and normalize accepted paths."""
-        safe_paths = (_validated_delivery_path(p, session_key, "local file path") for p in file_paths or [])
-        return [p for p in safe_paths if p]
+    def filter_local_delivery_paths(file_paths, session_key: str = "",
+                                    dropped: Optional[list[dict]] = None, card_workspace: str = "") -> list[str]:
+        """``filter_media_delivery_paths`` for bare local file paths."""
+        return [safe_path for p in file_paths or []
+                if (safe_path := _validated_delivery_path(p, session_key, "local file path", dropped, card_workspace))]
 
     @staticmethod
     def _mask_protected_spans(content: str) -> str:
@@ -4119,9 +4117,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             event, media_files, local_files,
             force_document_attachments=extracted.force_document_attachments,
             human_delay=human_delay, metadata=metadata, record_delivery=record_delivery)
+        only_warning = media_policy.only_refused(extracted.dropped) and not (anything_sent or images or local_files or media_files or extracted.staging_failed)
+        await media_policy.report_refused_attachments(live, event.source.chat_id, extracted.dropped, metadata, self._media_delivery_scope(event.source), record_delivery if only_warning else None)
         if extracted.staging_failed:
             await live._notify_media_delivery_failure(event.source.chat_id, "", metadata=metadata)
-        elif not (anything_sent or images or local_files or media_files) and extracted.pre_extract.strip():
+        elif not (anything_sent or images or local_files or media_files or media_policy.only_refused(extracted.dropped)) and extracted.pre_extract.strip():
             logger.error("[%s] response_delivery_dropped: non-empty response "
                          "(%d chars) produced no delivered message or attachment "
                          "for %s (empty after extract, recovery yielded nothing).", self.name,
@@ -4145,11 +4145,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         """Split MEDIA tags, URLs, then bare paths (except ephemeral notices). Only bare paths
         dedup against history; recover text if extraction leaves nothing to send."""
         force_document = "[[as_document]]" in response
-        pre_extract = response
-        # Rebind the routed profile for Docker translation and bare-path validation (#109024).
-        with self._media_delivery_scope(event.source):
+        pre_extract, dropped = response, []
+        # Rebind the routed profile (#109024) and the session, which name the container or remote machine that made the files.
+        with media_policy.files_of_chat(getattr(self, "_session_store", None), session_key), self._media_delivery_scope(event.source):
             media_files, response = self.extract_media(response)
-            media_files = self.filter_media_delivery_paths(media_files, session_key=session_key)
+            media_files = media_files and await asyncio.to_thread(self.filter_media_delivery_paths, media_files, session_key=session_key, dropped=dropped)
             images, text_content = self.extract_images(response)
             # Strip any remaining internal directives from message body (fixes #1561). _strip_media_directives
             # shares MEDIA_TAG_CLEANUP_RE, so a MEDIA: tag with an unknown extension is intentionally left in
@@ -4160,7 +4160,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             local_files = []
             if not is_ephemeral_response:
                 local_files, text_content = self.extract_local_files(text_content)
-                local_files = self.filter_local_delivery_paths(local_files, session_key=session_key)
+                local_files = local_files and await asyncio.to_thread(self.filter_local_delivery_paths, local_files, session_key=session_key, dropped=dropped)
         history = (await self._bounded_history_media_paths_for_session(session_key)
                    if local_files else None)
         if history:
@@ -4172,7 +4172,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if local_files:
             logger.info("[%s] extract_local_files found %d file(s) in response", self.name, len(local_files))
         # Recover text only when extraction left no attachments (#29346).
-        if not (text_content or images or local_files or media_files):
+        if not (text_content or images or local_files or media_files or media_policy.only_refused(dropped)):
             _recovered = _strip_media_directives(response).strip()
             if _recovered:
                 logger.warning("[%s] response_delivery_recovered: extract pipeline "
@@ -4185,7 +4185,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             before_staging = len(media_files) + len(local_files)
             media_files, local_files = await stage_docker_media(media_files, local_files, cleanup)
         return footer_onto_photo_caption(self, _ExtractedResponse(text_content=text_content, images=images, media_files=media_files,
-            staging_failed=len(media_files) + len(local_files) < before_staging,
+            staging_failed=len(media_files) + len(local_files) < before_staging, dropped=dropped,
             local_files=local_files, force_document_attachments=force_document, pre_extract=pre_extract), _IMAGE_EXTS)  # #74547
 
     async def _fire_post_delivery_callback(self, session_key: str, generation: int | None) -> None:

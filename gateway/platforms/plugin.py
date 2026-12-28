@@ -31,7 +31,7 @@ from gateway.platforms.base import (
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import authorization_ready
 from gateway.platforms.plugin_send import send_opus, sender_facts
-from hermes_cli.plugin_host import release_retired_object
+from hermes_cli.plugin_host import let_go_of_object
 from hermes_cli.plugin_host_wire import restore
 from hermes_scope import current_scope, current_state
 from hermes_sdk.tools import declaration
@@ -214,10 +214,9 @@ class PluginAdapter(BasePlatformAdapter):
             await self.transport.disconnect()
         finally:
             release_transport(self.transport)
-            release_retired_object(self.transport)  # a reconnect builds a new adapter
             self._release_platform_lock()
             self._mark_disconnected()
-            release_retired_object(self.transport)  # a reconnect builds a new adapter
+            let_go_of_object(self.transport)  # a reconnect builds a new adapter
 
     def _admits(self, user_id: str, chat_type: str, chat_id: str) -> bool:
         """Whether the platform's own policy lets a message in. The gateway's allowlists run after it."""

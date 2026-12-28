@@ -642,10 +642,11 @@ class PluginHost:
         except PluginHostUnavailable as exc:
             raise PluginHostUnavailable(self._exit_reason()) from exc
 
-    def _release(self, generation: int, ref: int) -> None:
-        """Finalizer of an object proxy (any thread, GC time): queue only (see ``_send_releases``)."""
+    def _release(self, generation: int, ref: int, collected: bool = True) -> None:
+        """Finalizer of an object proxy (any thread, GC time): queue only (see ``_send_releases``). Not *collected*:
+        Hermes is done with the object, which someone may still call until its plugin's load is unloaded."""
         if generation == self._generation:
-            self._releases.append(ref)
+            self._releases.append((ref, collected))
             if (wake := self._wake) is not None:
                 wake.put(None)
 
@@ -1019,9 +1020,8 @@ class _ObjectSlot:
                 self.track(proxy)
         return self.ref, self.generation
 
-    def release(self) -> None:
-        if self._finalizer is not None:
-            self._finalizer()
+    def let_go(self) -> None:
+        self._host._release(self.generation, self.ref, collected=False)
 
     def retired(self) -> bool:
         """The plugin was reloaded, disabled or removed since it made this object, or its host process ended. Not
@@ -1097,11 +1097,11 @@ def is_retired_object(obj: Any) -> bool:
     return is_hosted_object(obj) and type(obj).__hermes_plugin_host_ref__.retired()
 
 
-def release_retired_object(obj: Any) -> None:
-    """Let go of *obj*, which nothing will use again, now rather than when its last holder is collected: that
-    ends the services of the load it came from. An object of the plugin's current load stays usable."""
-    if is_retired_object(obj):
-        type(obj).__hermes_plugin_host_ref__.release()
+def let_go_of_object(obj: Any) -> None:
+    """Hermes is done with *obj*: from now on it does not keep its load, and that load's services, past an
+    unload. Until then a reply still being written can go out through it."""
+    if is_hosted_object(obj):
+        type(obj).__hermes_plugin_host_ref__.let_go()
 
 
 def _run_on_gateway_loop(coro: Any) -> Any:

@@ -716,11 +716,15 @@ class HostRuntime:
         return self._encode_result(self._owner(params["ref"]), getattr(obj, name))
 
     def op_release(self, params: dict[str, Any]) -> list[tuple[str, Optional[int]]]:
-        """Drop objects whose Hermes-side proxies were garbage-collected; the unloaded loads that ended with them."""
+        """Drop objects whose Hermes-side proxies were garbage-collected; the unloaded loads that ended with them.
+        One Hermes only let go of stays until its load is unloaded: an owner without a load marks it."""
         with self._lock:
-            for ref in params.get("refs") or ():
-                self.refs.pop(int(ref), None)
-                self.owners.pop(int(ref), None)
+            for ref, collected in params.get("refs") or ():
+                owner = self.owners.pop(ref, None)
+                if collected or owner in self.retired:
+                    self.refs.pop(ref, None)
+                elif owner is not None:
+                    self.owners[ref] = (owner[0], None)
         return self._end_released_loads()
 
     def op_drop_stopped(self, _params: dict[str, Any]) -> list[tuple[str, Optional[int]]]:
@@ -774,7 +778,7 @@ class HostRuntime:
             # An object, and the services it was handed, stay until Hermes drops its proxy (``op_release``): a
             # command finishes through its sandbox, a chat stays connected. Nothing holds a callable.
             for ref in [r for r, owner in self.owners.items()
-                        if owner[0] == plugin_key and not _outlives_unload(self.refs[r])]:
+                        if owner[0] == plugin_key and (owner[1] is None or not _outlives_unload(self.refs[r]))]:
                 self.refs.pop(ref, None)
                 self.owners.pop(ref, None)
             # A load without a current entry counts as abandoned anyway.

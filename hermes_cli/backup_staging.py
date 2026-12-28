@@ -13,7 +13,7 @@ import os
 import re
 import stat
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
 from typing import BinaryIO, Generator
@@ -229,6 +229,16 @@ def print_backup_residue(result: bool) -> bool:
             "a name cannot prove ownership:\n" + "\n".join(f"    {path}" for path in named)
         )
     return result
+
+
+def active_staging_sizes() -> dict[str, int]:
+    """Bytes this process's running backup has on disk so far, per payload name."""
+    sizes: dict[str, int] = {}
+    for stage in tuple(_ACTIVE):
+        for name in _PAYLOADS:
+            with suppress(OSError):
+                sizes[name] = sizes.get(name, 0) + (stage / name).lstat().st_size
+    return sizes
 
 
 def prune_backup_staging(directory: Path, names: list[str]) -> list[str]:

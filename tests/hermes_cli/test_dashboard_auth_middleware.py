@@ -199,13 +199,38 @@ def test_config_schema_names_the_owners_providers_to_verified_callers_only(gated
     assert "edge" in anonymous and "mycompany-voice" not in anonymous
     assert voices("/api/config/schema?profile=no-such-profile") == anonymous
     if gated:
-        gated_app.cookies.set(SESSION_AT_COOKIE, "not-a-real-session")
-        assert voices() == anonymous
-        gated_app.cookies.clear()
         _complete_stub_login(gated_app)
     else:
         gated_app.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
     assert "mycompany-voice" in voices()
+
+
+def _schema_voices(response):
+    assert response.status_code == 200, response.text
+    return response.json()["fields"]["tts.provider"]["options"]
+
+
+def test_config_schema_refreshes_an_expired_login_instead_of_answering_signed_out(gated_app):
+    """A client keeps the schema it got, so an expired login must not read as signed out here: its
+    cookies are refreshed, and one that cannot be refreshed gets the gate's 401."""
+    from hermes_constants import get_hermes_home
+    (get_hermes_home() / "config.yaml").write_text(
+        "tts:\n  providers:\n    mycompany-voice: {type: command, command: 'true'}\n", encoding="utf-8")
+
+    _complete_stub_login(gated_app)
+    for cookie in list(gated_app.cookies.jar):  # the browser drops the access cookie when it expires
+        if SESSION_AT_COOKIE in cookie.name:
+            gated_app.cookies.jar.clear(cookie.domain, cookie.path, cookie.name)
+    refreshed = gated_app.get("/api/config/schema")
+    assert "mycompany-voice" in _schema_voices(refreshed)
+    assert any(SESSION_AT_COOKIE in value for value in refreshed.headers.get_list("set-cookie"))
+
+    gated_app.cookies.clear()
+    bearer = gated_app.get("/api/config/schema", headers={"Authorization": "Bearer expired"})
+    assert (bearer.status_code, bearer.json()["reason"]) == (401, "invalid_or_expired_session")
+    dead = gated_app.get("/api/config/schema", headers={"Cookie": f"__Host-{SESSION_AT_COOKIE}=expired"})
+    assert (dead.status_code, dead.json()["reason"]) == (401, "invalid_or_expired_session")
+    assert any(SESSION_AT_COOKIE in value and "Max-Age=0" in value for value in dead.headers.get_list("set-cookie"))
 
 
 def test_config_schema_hides_memory_plugins_installed_before_start_from_signed_out_callers():

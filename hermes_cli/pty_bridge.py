@@ -181,9 +181,10 @@ class PtyBridge:
         if self._closed:
             return False
         try:
-            return os.tcgetpgrp(self._fd) != self._proc.pid
+            foreground = os.tcgetpgrp(self._fd)
         except OSError:
             return False
+        return foreground > 0 and foreground != self._proc.pid  # 0: nothing holds the foreground
 
     def read(self, timeout: float = 0.2) -> Optional[bytes]:
         """Read up to 64 KiB from the PTY master, blocking at most ``timeout`` seconds.

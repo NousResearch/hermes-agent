@@ -828,8 +828,7 @@ _ERROR_CODE_VERDICTS: dict[str, Verdict] = {
     **dict.fromkeys(("model_not_found", "model_not_available", "invalid_model"), _V_MODEL_NOT_FOUND),
     **dict.fromkeys((*_CONTEXT_OVERFLOW_ERROR_CODES, "max_tokens_exceeded"), _V_CONTEXT_OVERFLOW),
     **dict.fromkeys(_MEMORY_CEILING_ERROR_CODES, _V_OVERLOADED),
-    "invalid_encrypted_content": _V_INVALID_ENCRYPTED,
-    "provider_policy_may_restrict": _V_POLICY_BLOCKED,
+    "invalid_encrypted_content": _V_INVALID_ENCRYPTED, "provider_policy_may_restrict": _V_POLICY_BLOCKED,
 }
 
 # Provider-native status codes that arrive as a bare ``{"error": {"code": …}}`` body
@@ -1407,11 +1406,9 @@ def _status_403(c: _Ctx) -> Verdict:
 
 
 def _status_404(c: _Ctx) -> Verdict:
-    # Structured billing code first, as in _status_429: _by_error_code never sees a 404's code.
-    if c.code in _BILLING_ERROR_CODES:
-        return _V_BILLING
-    if c.code == "provider_policy_may_restrict":
-        return _V_POLICY_BLOCKED
+    # Structured billing or policy code first, as in _status_429: _by_error_code never sees a 404's code.
+    if c.code in _BILLING_ERROR_CODES or c.code == "provider_policy_may_restrict":
+        return _ERROR_CODE_VERDICTS[c.code]
     verdict = _first_match(c.msg, _404_RULES)
     if verdict is not None:
         return verdict

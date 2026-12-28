@@ -32,6 +32,8 @@ _REWORDED = {**_PORTAL_404, "message": "No route satisfies the requested options
     # Code alone survives a reworded message, on a 404 and with no status.
     ("nous", _APIError("Not Found", 404, _REWORDED)),
     ("nous", _APIError("upstream error", body={"code": "provider_policy_may_restrict", "message": "Refused."})),
+    # The code decides even when the sentence reads like a missing or retired model.
+    ("nous", _APIError("Not Found", 404, {**_PORTAL_404, "message": "The model does not exist or has been retired."})),
     # The OpenRouter wordings the same tuple already carried keep working.
     ("openrouter", _APIError("No endpoints available matching your guardrail restrictions and data policy", 404)),
     ("openrouter", _APIError("No endpoints available matching your data policy (Paid model training)", 404)),

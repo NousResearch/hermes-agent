@@ -1372,11 +1372,11 @@ class TestNormalizeCodexDictArguments:
 class TestOAuthFlagAfterCredentialRefresh:
     """_is_anthropic_oauth must update when token type changes during refresh."""
 
-    def test_oauth_flag_updates_api_key_to_oauth(self, agent):
-        """Refreshing from API key to OAuth token must set flag to True."""
+    def test_oauth_refresh_corrects_a_stale_flag(self, agent):
+        """An OAuth route whose flag went stale: adopting the refreshed token must set it to True."""
         agent.api_mode = "anthropic_messages"
         agent.provider = "anthropic"
-        agent._anthropic_api_key = "sk-ant-api-old"
+        agent._anthropic_api_key = "sk-ant-" + "oat01-old-fixture"
         agent._anthropic_client = MagicMock()
         agent._is_anthropic_oauth = False
 

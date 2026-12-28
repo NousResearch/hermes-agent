@@ -66,6 +66,7 @@ log = []
 
 class Courier:
     def __init__(self, services):
+        self.services = services
         self.inbox = asyncio.Queue()
         self.listener = None
         live.add(self)
@@ -104,6 +105,9 @@ class Courier:
         return Receipt(True, message_id=f'{os.getpid()}:{id(self)}:{message.thread_id}:{message.text}')
 
     async def get_chat_info(self, chat_id):
+        if chat_id == 'state':
+            self.services.state.set('seen', (self.services.state.get('seen') or 0) + 1)
+            return ChatInfo(str(self.services.state.get('seen')), 'group')
         names = {'log': ','.join(log), 'live': str(len(live))}
         return ChatInfo(names.get(chat_id, 'Room ' + chat_id), 'group')
 
@@ -215,16 +219,21 @@ def test_each_adapter_owns_a_card_transport_until_it_is_dropped(install, mode):
 
 def test_a_connected_hosted_transport_outlives_a_plugin_reload(install):
     """Adapters whose code did not change stay up when any plugin is installed, updated or toggled."""
-    _loaded(install, "host")
-    adapter = _adapter()
+    manager, _ = _loaded(install, "host")
+    host = manager._running_plugin_host()
+    adapter, first_load = _adapter(), host._loads["courier"]
 
     async def exercise() -> None:
         assert await adapter.connect()
         before = _receipt(await adapter.send("room", "one"))
-        plugins.discover_plugins(force=True)
+        for seen in ("1", "2"):
+            plugins.discover_plugins(force=True)
+            assert (await adapter.get_chat_info("state"))["name"] == seen  # the services it was built with
         after = _receipt(await adapter.send("room", "two"))
         assert before[:2] == after[:2] and after[-1] == "two"
+        assert list(host._held) == [("courier", first_load)]
         await adapter.disconnect()
+        await async_wait_until(lambda: not host._held, what="the old load ended with its last object")
 
     asyncio.run(exercise())
 

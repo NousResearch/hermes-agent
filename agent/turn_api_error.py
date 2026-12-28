@@ -154,6 +154,12 @@ def handle_api_error(
         base_url=str(getattr(agent, "base_url", "") or ""),
         api_key=getattr(agent, "api_key", None),
     )
+    # The generic pool context drops error.details.error_code. Preserve the classifier's decision.
+    if (classified.error_context or {}).get("claude_subscription_denied"):
+        error_context = {**error_context, "claude_subscription_denied": True}
+        # A fallback could replay delivered text or leave the subscription pool for a paid route.
+        if agent._current_streamed_assistant_text or agent._credential_pool is not None:
+            classified.should_fallback = False
     logger.debug(
         "Error classified: reason=%s status=%s retryable=%s compress=%s rotate=%s fallback=%s",
         classified.reason.value, classified.status_code,

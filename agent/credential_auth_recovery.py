@@ -19,9 +19,10 @@ from __future__ import annotations
 import hashlib
 import time
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Optional
 
-from agent.error_classifier import FailoverReason
+from agent.error_classifier import FailoverReason, claude_subscription_denied
 
 # Waits before each retry of an unexpired Nous key that keeps answering 401 (~50 s in total).
 TRANSIENT_AUTH_BACKOFF_S = (5.0, 15.0, 30.0)
@@ -252,6 +253,13 @@ def recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_con
                          credential_id, rotate_and_swap):
     from agent.agent_runtime_helpers import _is_entitlement_403
     log = _ra().logger
+    if claude_subscription_denied(agent.provider, status_code, error_context):
+        # A retry starts the answer over. Never replay text already delivered to a consumer.
+        if not getattr(agent, "_current_streamed_assistant_text", ""):
+            rotate = partial(pool.rotate_denied_subscription, endpoint_url=agent.base_url)
+            if rotate_and_swap(403, "Claude subscription denied", rotate=rotate):
+                return True, False
+        return False, has_retried_429
     if _is_entitlement_403(agent, status_code, error_context):
         log.info(
             "Credential %s — entitlement-shaped 403 from %s; "

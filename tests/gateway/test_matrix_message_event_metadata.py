@@ -170,13 +170,18 @@ async def test_reply_carries_target_text_and_author(monkeypatch):
     assert msg.reply_to_author_name == "carol"
 
 
+def _fetched_event(**source):
+    """What mautrix hands back for a fetched or decrypted event: a typed object over the wire JSON."""
+    return SimpleNamespace(serialize=lambda: {"type": "m.room.message", **source})
+
+
 @pytest.mark.asyncio
 async def test_modern_reply_fetches_target_text_and_author(monkeypatch):
     """Modern replies without a plaintext quote recover context from the related event."""
     adapter = _make_adapter(monkeypatch=monkeypatch)
     adapter._startup_ts = time.time() - 10
     adapter._client = SimpleNamespace(
-        get_event=AsyncMock(return_value=SimpleNamespace(
+        get_event=AsyncMock(return_value=_fetched_event(
             sender="@carol:example.org",
             content={"body": "original question", "msgtype": "m.text"},
         )),
@@ -341,14 +346,12 @@ async def test_plain_blockquote_without_reply_is_stripped_whole(monkeypatch):
 @pytest.mark.parametrize("msgtype", ["m.text", "m.image"])
 async def test_encrypted_reply_target_uses_client_crypto(monkeypatch, msgtype):
     adapter = _make_adapter(monkeypatch=monkeypatch)
-    encrypted = SimpleNamespace(
+    encrypted = _fetched_event(
         type="m.room.encrypted", sender="@untrusted:example.org",
         content={"body": "not plaintext", "ciphertext": "encrypted"},
     )
-    plaintext = SimpleNamespace(
-        sender="@carol:example.org",
-        content=SimpleNamespace(serialize=lambda: {"body": "decrypted question", "msgtype": "m.text"}),
-    )
+    plaintext = _fetched_event(
+        sender="@carol:example.org", content={"body": "decrypted question", "msgtype": "m.text"})
     decrypt = AsyncMock(return_value=plaintext)
     adapter._client = SimpleNamespace(
         get_event=AsyncMock(return_value=encrypted),
@@ -373,7 +376,7 @@ async def test_encrypted_reply_target_uses_client_crypto(monkeypatch, msgtype):
 @pytest.mark.parametrize("failure", ["no_crypto", "missing_keys", "decrypt_error"])
 async def test_encrypted_reply_failure_preserves_delivery(monkeypatch, failure):
     adapter = _make_adapter(monkeypatch=monkeypatch)
-    encrypted = SimpleNamespace(
+    encrypted = _fetched_event(
         type="m.room.encrypted", sender="@carol:example.org",
         content={"body": "must not use encrypted envelope body"},
     )
@@ -405,7 +408,7 @@ async def test_reply_lookup_timeout_preserves_delivery(monkeypatch, stage, msgty
         finally:
             cancelled.set()
 
-    encrypted = SimpleNamespace(type="m.room.encrypted", content={})
+    encrypted = _fetched_event(type="m.room.encrypted", content={})
     adapter._client = SimpleNamespace(
         get_event=AsyncMock(side_effect=stall) if stage == "fetch" else AsyncMock(return_value=encrypted),
         crypto=SimpleNamespace(decrypt_megolm_event=AsyncMock(side_effect=stall)),
@@ -437,9 +440,8 @@ async def test_reply_lookup_timeout_preserves_delivery(monkeypatch, stage, msgty
 @pytest.mark.parametrize("msgtype", ["m.text", "m.image"])
 async def test_thread_fallback_is_not_reply_context(monkeypatch, falling_back, legacy, msgtype):
     adapter = _make_adapter(require_mention=legacy, monkeypatch=monkeypatch)
-    adapter._client = SimpleNamespace(get_event=AsyncMock(return_value={
-        "sender": "@carol:example.org", "content": {"body": "original question"},
-    }))
+    adapter._client = SimpleNamespace(get_event=AsyncMock(return_value=_fetched_event(
+        sender="@carol:example.org", content={"body": "original question"})))
     body = "> <@hermes:example.org> original question\n\nbecause reasons" if legacy else "because reasons"
     event = _make_event(body, thread_id="$thread", in_reply_to_event_id="$target")
     event.content["msgtype"] = msgtype
@@ -485,3 +487,37 @@ async def test_thread_fallback_quote_preserves_bang_command(monkeypatch, require
     assert (msg.reply_to_message_id, msg.reply_to_text,
             msg.reply_to_author_id, msg.reply_to_author_name) == (None, None, None, None)
     adapter._client.get_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_inline_quote_keeps_every_paragraph(monkeypatch):
+    """Clients write a blank line inside the quoted message as a bare ``>``."""
+    adapter = _make_adapter(monkeypatch=monkeypatch)
+    adapter._client = SimpleNamespace(get_event=AsyncMock())
+    await adapter._on_room_message(_make_event(
+        "> <@carol:example.org> first paragraph\n>\n> second paragraph\n\nbecause reasons", in_reply_to_event_id="$t"))
+
+    msg = adapter.handle_message.await_args.args[0]
+    assert msg.text == "because reasons"
+    assert msg.reply_to_text == "first paragraph\n\nsecond paragraph"
+    adapter._client.get_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_fetched_quote_is_the_text_people_see(monkeypatch):
+    """A streamed answer is quoted at full length (its latest edit), and a quoted reply without the
+    message it was itself answering."""
+    adapter = _make_adapter(monkeypatch=monkeypatch)
+    streamed = _fetched_event(
+        sender="@hermes:example.org", content={"body": "The ans", "msgtype": "m.text"},
+        unsigned={"m.relations": {"m.replace": {
+            "type": "m.room.message", "sender": "@hermes:example.org",
+            "content": {"body": "* The answer is 42", "m.new_content": {"body": "The answer is 42"}}}}})
+    old_reply = _fetched_event(sender="@carol:example.org", content={
+        "body": "> <@bob:example.org> older\n\nmy real point", "m.relates_to": {"m.in_reply_to": {"event_id": "$o"}}})
+    adapter._client = SimpleNamespace(get_event=AsyncMock(side_effect=[streamed, old_reply]))
+    for event_id in ("$a", "$b"):
+        await adapter._on_room_message(_make_event("why?", event_id=event_id, in_reply_to_event_id="$t"))
+
+    quotes = [call.args[0].reply_to_text for call in adapter.handle_message.await_args_list]
+    assert quotes == ["The answer is 42", "my real point"]

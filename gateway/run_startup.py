@@ -22,6 +22,7 @@ from gateway.config import Platform
 from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress
 from gateway.inbound_reply_context import record_replayed_cron, recording_cron_delivery
 from gateway.platforms.base import BasePlatformAdapter
+from gateway.platforms.base_delivery_ledger import redeliver_row
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.relay.obligation_replay import (
     record_delivered, relay_fronted_platforms, relay_obligation_adapter, relay_refused_before_sending,
@@ -469,7 +470,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         # No early return on an empty claim: the boot sweep may have ADOPTED flood-refused rows that are
         # not due yet, and those still need their timer armed below.
         try:
-            from gateway.delivery_ledger import RECOVERED_MARKER, mark_refused
+            from gateway.delivery_ledger import RECOVERED_MARKER, mark_refused, refused_for_good, unsent_in_outage
         except Exception:
             logger.debug("delivery ledger import failed", exc_info=True)
             return 0
@@ -482,14 +483,12 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
             adapter = await resolve_obligation_adapter(self, row, relay_adapter=relay_adapter)
             if adapter is None:
                 continue
-            content = row["content"]
-            if row.get("needs_marker"):
-                content = row.get("marker", RECOVERED_MARKER) + content
+            marker = row.get("marker", RECOVERED_MARKER) if row.get("needs_marker") else ""
             metadata = {"thread_id": row["thread_id"]} if row.get("thread_id") else None
             try:
                 relay = getattr(adapter, "platform", None) is Platform.RELAY and row["platform"] != "relay"
-                send = (send_relay_obligation(self, adapter, row, content, metadata) if relay else
-                        adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata))
+                send = (send_relay_obligation(self, adapter, row, marker + row["content"], metadata) if relay else
+                        redeliver_row(row, adapter, metadata, marker))
                 if (row.get("session_key") or "").startswith("cron:"):
                     send = recording_cron_delivery(send, partial(record_replayed_cron, row))
                 result = await send
@@ -507,9 +506,10 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                         "Redelivered recovered final response to %s:%s (obligation %s, attempt %d)",
                         row["platform"], row["chat_id"], row["obligation_id"], row["attempts"],
                     )
-                elif relay_refused_before_sending(adapter, row, result):
+                elif relay_refused_before_sending(adapter, row, result) or (
+                        unsent_in_outage(result) and not refused_for_good(result)):
                     await self._release_runtime_claim_quiet(
-                        row["obligation_id"], "failed to refund unsent relay obligation %s", error=error)
+                        row["obligation_id"], "failed to refund unsent obligation %s", error=error)
                 else:
                     await asyncio.to_thread(mark_refused, row["obligation_id"], result, error)
         # Whatever is still waiting on a flood penalty or a retry backoff (adopted at boot, skipped as not

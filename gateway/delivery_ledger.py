@@ -57,6 +57,7 @@ _RUNTIME_RETRYABLE_ERRORS = frozenset({"send_path_degraded", "relay routing meta
 # One tier per in-process retry; the last budgeted attempt is left to the boot sweep (retry_not_before).
 _RETRY_BACKOFF_SECONDS = (30.0, 120.0)
 assert len(_RETRY_BACKOFF_SECONDS) == MAX_ATTEMPTS - 1
+_RETRY_BACKOFF_CAP_SECONDS = 60 * 60.0
 
 # A final send the platform refused with flood control is the other transient case: a 429 means the
 # refused request was never accepted, and the platform said how long to wait. Adapters fail such sends
@@ -147,13 +148,15 @@ def flood_not_before(updated_at: Any, last_error: Any) -> float:
     return _failed_stamp(updated_at) + flood_wait_seconds(last_error)
 
 
-def retry_not_before(updated_at: Any, last_error: Any, attempts: Any) -> Optional[float]:
+def retry_not_before(updated_at: Any, last_error: Any, attempts: Any, created_at: Optional[float] = None) -> Optional[float]:
     """Earliest moment a failed row may be resent, or ``None`` for a row the runtime must leave alone:
     a flood refusal keeps the platform's own wait, an allowlisted reconnect error is due at once, a
     whole-chat death is final, and any other rejection backs off by the attempts already spent — but
     never spends the LAST budgeted attempt. An unclassified outage can outlast any timer, and a row
     the timer abandoned would be lost for good; leaving one attempt keeps it recoverable by the boot
-    sweep after a restart, which is a real recovery signal."""
+    sweep after a restart, which is a real recovery signal. A send that found no connection spends
+    no attempt (``unsent_in_outage``), so its backoff grows with the reply's age (``created_at``) instead,
+    up to an hour, until the row goes stale."""
     if is_flood_error(last_error):
         return flood_not_before(updated_at, last_error)
     text = str(last_error or "").strip().lower()
@@ -164,7 +167,16 @@ def retry_not_before(updated_at: Any, last_error: Any, attempts: Any) -> Optiona
     spent = int(attempts or 0)
     if spent >= MAX_ATTEMPTS - 1:
         return None
-    return _failed_stamp(updated_at) + _RETRY_BACKOFF_SECONDS[spent]
+    failed_at = _failed_stamp(updated_at)
+    age = failed_at - (failed_at if created_at is None else created_at)
+    return failed_at + max(_RETRY_BACKOFF_SECONDS[spent], min(age / 2, _RETRY_BACKOFF_CAP_SECONDS))
+
+
+def unsent_in_outage(result: Any) -> bool:
+    """True when a send failed because no connection to the platform could be made (``failed_send``). Any
+    answer, a rate limit or server error included, and any lost answer keep the attempts budget."""
+    raw = getattr(result, "raw_response", None)
+    return isinstance(raw, dict) and raw.get("never_left") is True
 
 
 def _scope():
@@ -388,7 +400,7 @@ def sweep_failed_for_runtime(platform: str, now: Optional[float] = None, *,
                 # The handshake is the recovery signal for a send refused before writing a frame.
                 not_before = now
             else:
-                not_before = retry_not_before(row.updated_at, row.last_error, row.attempts)
+                not_before = retry_not_before(row.updated_at, row.last_error, row.attempts, row.created_at)
             if not_before is not None:
                 due.append(RetryDue(obligation_id=row.obligation_id, updated_at=row.updated_at,
                                     last_error=row.last_error, attempts=row.attempts, not_before=not_before))
@@ -433,7 +445,7 @@ def pending_retries(now: Optional[float] = None) -> list[dict[str, Any]]:
         # reconnect sweep; a timer would claim and release them every tick until the adapter is back.
         if is_reconnect_only(row.last_error):
             continue
-        due = retry_not_before(row.updated_at, row.last_error, row.attempts)
+        due = retry_not_before(row.updated_at, row.last_error, row.attempts, row.created_at)
         if due is None or row.attempts >= MAX_ATTEMPTS or (now - row.created_at) > STALE_AFTER_SECONDS:
             continue
         key = (row.platform, row.adapter_profile or "default")

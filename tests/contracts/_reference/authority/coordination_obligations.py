@@ -187,7 +187,7 @@ class ObligationLedger:
         if owner.started_at is None:
             return ()
         expected_profile = "default" if not profile or profile == "default" else str(profile)
-        return tuple(RetryCandidate(obligation_id=row["obligation_id"], updated_at=row["updated_at"], last_error=row["last_error"], attempts=row["attempts"])
+        return tuple(RetryCandidate(obligation_id=row["obligation_id"], updated_at=row["updated_at"], last_error=row["last_error"], attempts=row["attempts"], created_at=row["created_at"])
                      for row in self._obligations().values()
                      if row["state"] == "failed" and row["platform"] == platform and row["adapter_profile"] == expected_profile and _stamped(row, owner))
 

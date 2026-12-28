@@ -22,7 +22,7 @@ from typing import Any, Dict, Optional
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import gateway_trust_env, BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
-from gateway.platforms.helpers import MessageDeduplicator, redact_phone, send_chunks, strip_markdown
+from gateway.platforms.helpers import MessageDeduplicator, failed_send, redact_phone, send_chunks, strip_markdown
 from gateway.platforms._shared import (
     env_is_connected as _env_is_connected, get_scoped_secret as _get_scoped_secret, secrets_match, send_error
 )
@@ -174,11 +174,11 @@ class SmsAdapter(BasePlatformAdapter):
                     if resp.status >= 400:
                         error_msg = body.get("message", str(body))
                         logger.error("[sms] send failed to %s: %s %s", redact_phone(chat_id), resp.status, error_msg)
-                        return SendResult(success=False, error=f"Twilio {resp.status}: {error_msg}")
+                        return failed_send(status=resp.status, error=f"Twilio {resp.status}: {error_msg}")
                     return SendResult(success=True, message_id=body.get("sid", ""))
             except Exception as e:
                 logger.error("[sms] send error to %s: %s", redact_phone(chat_id), e)
-                return SendResult(success=False, error=str(e))
+                return failed_send(e)
 
         try:
             return await send_chunks(self.truncate_message(self.format_message(content), self.MAX_MESSAGE_LENGTH), _send_one)

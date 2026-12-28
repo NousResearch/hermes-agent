@@ -7,11 +7,44 @@ methods so a subclass (the local session adapter) can opt out of ledgering.
 """
 import asyncio
 import logging
+from collections import OrderedDict
 from typing import Any, Awaitable, Callable, Optional
 
 from hermes_cli.observability.shared_metrics_gateway import stop_reply_clock
 
 logger = logging.getLogger("gateway.platforms.base")
+
+# Rows whose reply is partly on screen, with the adapter and the ``send_chunks`` result that can send the rest.
+# In memory only: after a restart the row goes out whole, behind its marker.
+_owed_tails: OrderedDict[str, tuple[Any, Any]] = OrderedDict()
+_MAX_OWED_TAILS = 200
+
+
+def remember_owed_tail(obligation_id: str, adapter: Any, result: Any) -> None:
+    """Keep what a partly delivered row still owes, so its redelivery does not repeat the parts that landed."""
+    _owed_tails.pop(obligation_id, None)
+    if getattr(result, "resume", None) is not None:
+        _owed_tails[obligation_id] = (adapter, result)
+        while len(_owed_tails) > _MAX_OWED_TAILS:
+            _owed_tails.popitem(last=False)
+
+
+async def redeliver_row(row: dict[str, Any], adapter: Any, metadata: Optional[dict[str, Any]], marker: str) -> Any:
+    """Send a claimed ledger row: the parts still owed when this adapter sent the others, else the whole reply.
+    The marker goes out only ahead of something the reader may already have."""
+    owner, partial = _owed_tails.get(row["obligation_id"], (None, None))
+    if partial is None or owner is not adapter:
+        result = await adapter.send(chat_id=row["chat_id"], content=marker + row["content"], metadata=metadata)
+        if getattr(result, "resume", None) is not None:
+            result.raw_response["never_left"] = False  # its first parts arrived: this attempt was not free
+    else:
+        if marker and partial.raw_response.get("delivery_uncertain"):
+            notice = await adapter.send(chat_id=row["chat_id"], content=marker.strip(), metadata=metadata)
+            if not notice.success:
+                return notice
+        result = await partial.resume()
+    remember_owed_tail(row["obligation_id"], adapter, result)
+    return result
 
 
 async def ledger_bracket(adapter: Any, event: Any, session_key: str, text_content: str,
@@ -138,6 +171,7 @@ async def finalize_final_obligation(adapter: Any, obligation_id: str, result: An
             await asyncio.to_thread(mark_delivered, obligation_id)
             return
         error = str(getattr(result, "error", "") or "")
+        remember_owed_tail(obligation_id, delivery_adapter, result)  # before a sweep can claim the row
         if await asyncio.to_thread(mark_refused, obligation_id, result, error):
             return
         if is_reconnect_only(error):

@@ -17,7 +17,7 @@ import random
 import re
 import time
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Callable, Literal, Optional, Protocol, runtime_checkable
 
@@ -473,6 +473,7 @@ class RetryCandidate:
     updated_at: float
     last_error: Optional[str]
     attempts: int
+    created_at: Optional[float] = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

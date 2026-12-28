@@ -418,7 +418,7 @@ def is_host_excluded_by_no_proxy(hostname: str, no_proxy_value: str | None = Non
 
 
 import dataclasses
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, List, Optional, Any, Callable, Awaitable, Tuple, Union
 
@@ -429,7 +429,7 @@ from gateway.platform_registry import registered_trait as _registered_trait
 from gateway.platforms.helpers import (
     append_text as _append_text, consume_detached_handler_exception as _consume_detached_handler_exception, defer_turn_cleanup,
     fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key,
-    typing_refresh_wanted, hash_for_log)
+    typing_refresh_wanted, hash_for_log, resume_chunks)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback, turn_run_generation
 from gateway.platforms.base_delivery_ledger import (
     finalize_final_obligation, ledger_attempted, ledger_bracket, record_final_obligation, send_ledgered_final)
@@ -1536,6 +1536,7 @@ class SendResult:
     link_fallback: bool = False  # a media URL went out as text in place of a refused upload: not delivered media
     # SEND_ERROR_KINDS member (failures only) via :func:`classify_send_error`: branch on it, not on ``error`` text.
     error_kind: Optional[str] = None
+    resume: Optional[Callable[..., Awaitable["SendResult"]]] = field(default=None, repr=False, compare=False)  # see send_chunks
 
 
 # Longest server ``retry_after`` ``_send_with_retry`` will sleep inline. Longer penalties return the
@@ -3506,8 +3507,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     def _send_retry_is_final(self, result: SendResult) -> bool:
         """True when a failed send must be returned as-is: neither a retry nor the plain-text
-        fallback can fix it (a structured auth/target refusal). Default: never."""
-        return False
+        fallback can fix it (a structured auth/target refusal), or ``send_chunks`` already did what was safe."""
+        return result.resume is not None
 
     @staticmethod
     def _is_partial_delivery(result: SendResult) -> bool:
@@ -3519,10 +3520,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     async def _resume_partial_send(
         self, chat_id: str, result: SendResult, *, reply_to: Optional[str], metadata: Any) -> Optional[SendResult]:
-        """Deliver only the remainder of a partially delivered split payload. ``None`` (the default) means
-        this adapter cannot resume; ``_send_with_retry`` then returns the partial failure instead of
-        re-sending the whole payload. Override only where non-delivery of the remainder is CERTAIN."""
-        return None
+        """Deliver only the remainder of a partially delivered split payload. ``None``: nothing can be resumed, and
+        the caller keeps the partial failure. Override only where non-delivery of the remainder is CERTAIN."""
+        return await resume_chunks(result)
 
     async def _send_plain_fallback(
             self, chat_id: str, content: str, *, reply_to: Optional[str], metadata: Any) -> SendResult:

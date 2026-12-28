@@ -46,7 +46,7 @@ from agent.i18n import t
 from gateway.platforms.base import (
     BasePlatformAdapter, ExecApprovalPrompt, SendResult, approval_expired_text, approval_kind_scope, transcode_to_ogg_opus)
 from gateway.platforms.base_exec_approval import ea_header_text
-from gateway.platforms.helpers import bounded_put, caption_is_command
+from gateway.platforms.helpers import bounded_put, caption_is_command, failed_send, send_chunks
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin, _get_wsecret
 from gateway.platforms.access_policy_mixin import OPTIN_TRUTHY as _OPTIN_TRUTHY
@@ -351,16 +351,22 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         code = err.get("code")
         return f"graph error {code} (HTTP {resp.status_code}): {message}" if code is not None else f"HTTP {resp.status_code}: {message}"
 
-    async def _post_messages(self, payload: dict[str, Any], *, fail_log: str, reject_log: str, reject_args: tuple = ()) -> tuple[list, Optional[str]]:
-        """POST one /messages payload. Returns ``(response messages[], None)`` or ``([], error)``."""
+    async def _post_messages(self, payload: dict[str, Any], *, fail_log: str, reject_log: str, reject_args: tuple = (),
+                             failures: Optional[list[SendResult]] = None) -> tuple[list, Optional[str]]:
+        """POST one /messages payload. Returns ``(response messages[], None)`` or ``([], error)``; a failure's
+        whole ``failed_send`` result is appended to ``failures``."""
         try:
             resp = await self._http_client.post(self._graph_url("messages"), headers=self._auth_headers(), json=payload)
         except Exception as exc:
             logger.exception(fail_log)
+            if failures is not None:
+                failures.append(failed_send(exc))
             return [], str(exc) or type(exc).__name__
         if resp.status_code != 200:
             error_msg = self._response_error(resp)
             logger.warning(reject_log, resp.status_code, *reject_args, error_msg)
+            if failures is not None:
+                failures.append(failed_send(status=resp.status_code, error=error_msg))
             return [], error_msg
         try:
             return resp.json().get("messages") or [], None
@@ -389,8 +395,10 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         if not content or not content.strip():
             return SendResult(success=True, message_id=None)
         formatted = self.format_message(content)
-        last_message_id: Optional[str] = None
-        for idx, chunk in enumerate(self.truncate_message(formatted, self._outgoing_chunk_limit())):
+
+        async def _send_one(numbered: tuple[int, str]) -> SendResult:
+            idx, chunk = numbered
+            failures: list[SendResult] = []
             # Quote the user's message on the first chunk only.
             payload = self._outbound_payload(
                 chat_id, "text", {"body": chunk, "preview_url": True}, reply_to if idx == 0 else None
@@ -398,16 +406,22 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             ids, err = await self._post_messages(
                 payload,
                 fail_log="[whatsapp_cloud] send failed",
-                reject_log="[whatsapp_cloud] send rejected (status=%d): %s",
+                reject_log="[whatsapp_cloud] send rejected (status=%d): %s", failures=failures,
             )
             if err is not None:
-                return SendResult(success=False, error=err)
-            last_message_id = ids[0].get("id") if ids else last_message_id
-        # Index (chat_id, wamid) → text: Meta's inbound ``context`` carries only the
-        # quoted message's id, so this is how replies to our messages resolve text.
-        if last_message_id:
-            await rich_sent_store.record_async(chat_id, last_message_id, formatted)
-        return SendResult(success=True, message_id=last_message_id)
+                return failures[0] if failures else SendResult(success=False, error=err)
+            return SendResult(success=True, message_id=ids[0].get("id") if ids else None)
+
+        async def _finish(results: list[SendResult]) -> SendResult:
+            last_message_id = next((r.message_id for r in reversed(results) if r.message_id), None)
+            # Index (chat_id, wamid) → text: Meta's inbound ``context`` carries only the
+            # quoted message's id, so this is how replies to our messages resolve text.
+            if last_message_id:
+                await rich_sent_store.record_async(chat_id, last_message_id, formatted)
+            return SendResult(success=True, message_id=last_message_id)
+
+        chunks = self.truncate_message(formatted, self._outgoing_chunk_limit())
+        return await send_chunks(list(enumerate(chunks)), _send_one, finish=_finish)
 
     # ------------------------------------------------------------------ typing indicator + read receipts
     async def send_typing(self, chat_id: str, metadata=None) -> None:

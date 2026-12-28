@@ -61,7 +61,7 @@ import {
 } from './portal/portal-session-filter'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
-import { ambiguousSessionIds, onePinnedRowPerChat, simplifiedPins } from './simplified-session-model'
+import { ambiguousSessionIds, onePinnedRowPerChat, searchHitsWithoutCopies, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
 import { useSidebarTurnActivity } from './use-sidebar-turn-activity'
 import {
@@ -275,32 +275,34 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   const search = useSimplifiedSessionSearch(trimmedQuery)
   const restingPool = showArchived ? archivedCandidates : all
-  const searchRows = useMemo(
-    () =>
-      isSearching
-        ? [
-            ...new Map(
-              [
-                ...search.rows,
-                ...(showArchived ? archivedCandidates : allCandidates)
-                  .filter(matches)
-                  .map(row => withReportedActivity(row, search.reportedActivity))
-              ].map(row => [sessionOwnerKey(row, row.id, ambientOwner), row])
-            ).values()
-          ]
-        : restingPool,
-    [
-      allCandidates,
-      ambientOwner,
-      archivedCandidates,
-      isSearching,
-      matches,
-      restingPool,
-      search.reportedActivity,
-      search.rows,
-      showArchived
+  const searchRows = useMemo(() => {
+    if (!isSearching) {
+      return restingPool
+    }
+
+    const listed = showArchived ? archivedCandidates : allCandidates
+    const shown = listed.filter(matches)
+
+    return [
+      ...new Map(
+        [
+          ...searchHitsWithoutCopies(search.rows, shown, listed, ambientOwner, installIdOf),
+          ...shown.map(row => withReportedActivity(row, search.reportedActivity))
+        ].map(row => [sessionOwnerKey(row, row.id, ambientOwner), row])
+      ).values()
     ]
-  )
+  }, [
+    allCandidates,
+    ambientOwner,
+    archivedCandidates,
+    installIdOf,
+    isSearching,
+    matches,
+    restingPool,
+    search.reportedActivity,
+    search.rows,
+    showArchived
+  ])
 
   // Archived chats stay out of the resting list unless the Archived filter or search is active;
   // routine runs stay out of the per-agent chats unless search is active (Classic parity:

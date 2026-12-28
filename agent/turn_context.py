@@ -17,7 +17,6 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from agent.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
 from agent.request_tool_rows import tool_call_projection
 from agent.memory_context import build_memory_context_block, sanitize_context
@@ -51,6 +50,18 @@ from agent.turn_author import parse_turn_author
 from agent.turn_surface_tools import bind_turn_tools, request_tools
 
 logger = logging.getLogger(__name__)
+
+
+def recover_rotated_compression_session(agent: Any) -> Any:
+    """Adopt a rotated session's live continuation (or reopen an orphan), or None.
+
+    Lazily forwards to ``agent.conversation_compression``: importing that module at import time pulled its
+    whole graph (auxiliary_client -> codex_runtime -> display -> tools.results) into every ``gateway.run``
+    import. The name stays module-level so tests can patch ``agent.turn_context.recover_rotated_compression_session``.
+    """
+    from agent.conversation_compression import recover_rotated_compression_session as _recover
+
+    return _recover(agent)
 
 
 def _str_attr(agent: Any, name: str) -> str:

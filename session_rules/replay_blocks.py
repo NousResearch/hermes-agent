@@ -17,6 +17,27 @@ ORDERED_REPLAY_SIDECARS = {
     ),
 }
 
+# Reasoning an assistant row replays beside its text: parallel fields, and thinking blocks in the ordered sidecars.
+_REASONING_REPLAY_KEYS = ("reasoning", "reasoning_content", "reasoning_details", "codex_reasoning_items")
+_ORDERED_THINKING_BLOCKS = {
+    "anthropic_content_blocks": lambda b: b.get("type") in ("thinking", "redacted_thinking"),
+    "bedrock_content_blocks": lambda b: "reasoningContent" in b,
+}
+
+
+def drop_replayed_reasoning(msg: dict[str, Any]) -> None:
+    """Drop the reasoning an assistant reply row would replay. Once compaction text joins the row, its signed
+    thinking replays beside text it was not produced for, and the provider reads that pairing as reasoning
+    extraction and refuses every later turn (#152513). A row with tool calls keeps its thinking: an in-flight
+    tool loop must send it back, in order. Other roles carry none."""
+    if msg.get("role") != "assistant" or msg.get("tool_calls"):
+        return
+    for key in _REASONING_REPLAY_KEYS:
+        msg.pop(key, None)
+    for key, is_thinking in _ORDERED_THINKING_BLOCKS.items():
+        if isinstance(blocks := msg.get(key), list):
+            msg[key] = [b for b in blocks if not (isinstance(b, dict) and is_thinking(b))]
+
 
 def resync_ordered_sidecar(blocks: list[Any], text: str, spec: tuple) -> list[Any]:
     """*blocks* with every text block replaced by one block of *text*, at the first text block's

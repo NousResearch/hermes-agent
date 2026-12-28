@@ -1,7 +1,6 @@
 """Tests for the ``hermes memory`` CLI subcommand."""
 
 import argparse
-import json
 import os
 import sys
 from pathlib import Path
@@ -32,7 +31,6 @@ def _run_memory_cli(monkeypatch, argv, memory_entries=None, user_entries=None):
             self.user_entries = list(user_entries)
             self.memory_char_limit = 2200
             self.user_char_limit = 1375
-            self._removed = []
 
         def load_from_disk(self):
             pass
@@ -49,28 +47,18 @@ def _run_memory_cli(monkeypatch, argv, memory_entries=None, user_entries=None):
         def _char_limit(self, target):
             return self.user_char_limit if target == "user" else self.memory_char_limit
 
-        def remove(self, target, old_text):
-            entries = self._entries_for(target)
-            matches = [(i, e) for i, e in enumerate(entries) if old_text in e]
-            if not matches:
-                return json.dumps({
-                    "success": False,
-                    "error": f"No entry matched '{old_text}'.",
-                })
-            if len(matches) > 1:
-                unique = set(e for _, e in matches)
-                if len(unique) > 1:
-                    return json.dumps({
-                        "success": False,
-                        "error": "Multiple entries matched.",
-                    })
-            idx = matches[0][0]
-            entries.pop(idx)
-            self._removed.append(old_text)
-            return json.dumps({"success": True, "usage": "10% — 100/2,200 chars"})
-
     monkeypatch.setattr(mem_mod, "load_on_disk_store", FakeStore)
     monkeypatch.setattr(sys, "argv", ["hermes"] + argv)
+    main_mod.main()
+
+
+def _delete_from_disk(monkeypatch, entries, *args):
+    """Run ``hermes memory delete memory ...`` on the real store."""
+    import hermes_cli.main as main_mod
+
+    memory_file = Path(os.environ["HERMES_HOME"]) / "memories" / "MEMORY.md"
+    memory_file.write_text("\n§\n".join(entries), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["hermes", "memory", "delete", "memory", *args])
     main_mod.main()
 
 
@@ -212,49 +200,78 @@ def test_memory_show_user(monkeypatch, capsys):
     assert "USER (user profile)" in out
 
 
+DOCKER = "Docker needs --platform=linux/amd64"
+PYTEST = "Project uses pytest"
+
+
+def _memory_text():
+    return (Path(os.environ["HERMES_HOME"]) / "memories" / "MEMORY.md").read_text(encoding="utf-8")
+
+
 def test_memory_delete_success(monkeypatch, capsys):
-    """``hermes memory delete memory "Docker"`` removes matching entry."""
+    """Confirming removes the matching entry and keeps the others."""
     monkeypatch.setattr("builtins.input", lambda _: "y")
-    _run_memory_cli(
-        monkeypatch,
-        ["memory", "delete", "memory", "Docker"],
-        memory_entries=["Docker needs --platform=linux/amd64", "Project uses pytest"],
-    )
-    out = capsys.readouterr().out
-    assert "Deleted" in out
+    _delete_from_disk(monkeypatch, [DOCKER, PYTEST], "Docker")
+    assert "Deleted" in capsys.readouterr().out
+    assert _memory_text() == PYTEST
 
 
 def test_memory_delete_with_yes_flag(monkeypatch, capsys):
     """``--yes`` skips the confirmation prompt."""
-    _run_memory_cli(
-        monkeypatch,
-        ["memory", "delete", "memory", "Docker", "--yes"],
-        memory_entries=["Docker needs --platform=linux/amd64"],
-    )
-    out = capsys.readouterr().out
-    assert "Deleted" in out
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("prompted despite --yes"))
+    _delete_from_disk(monkeypatch, [DOCKER], "Docker", "--yes")
+    assert "Deleted" in capsys.readouterr().out
+    assert _memory_text() == ""
 
 
 def test_memory_delete_no_match(monkeypatch, capsys):
-    """Non-matching substring exits with error."""
+    """Non-matching substring exits with an error and deletes nothing."""
     with pytest.raises(SystemExit) as exc_info:
-        _run_memory_cli(
-            monkeypatch,
-            ["memory", "delete", "memory", "nonexistent", "--yes"],
-            memory_entries=["Docker needs --platform=linux/amd64"],
-        )
+        _delete_from_disk(monkeypatch, [DOCKER], "nonexistent", "--yes")
     assert exc_info.value.code == 1
-    out = capsys.readouterr().out
-    assert "No entry" in out
+    assert "nonexistent" in capsys.readouterr().out
+    assert _memory_text() == DOCKER
 
 
 def test_memory_delete_cancelled(monkeypatch, capsys):
     """User declining confirmation cancels the delete."""
     monkeypatch.setattr("builtins.input", lambda _: "n")
-    _run_memory_cli(
-        monkeypatch,
-        ["memory", "delete", "memory", "Docker"],
-        memory_entries=["Docker needs --platform=linux/amd64"],
-    )
+    _delete_from_disk(monkeypatch, [DOCKER], "Docker")
+    assert "Cancelled" in capsys.readouterr().out
+    assert _memory_text() == DOCKER
+
+
+def test_memory_delete_prefers_the_exact_entry(monkeypatch, capsys):
+    """An entry equal to the text wins over a longer one that contains it."""
+    _delete_from_disk(monkeypatch, ["run tests pass first", "test"], "test", "--yes")
+    assert "Deleted" in capsys.readouterr().out
+    assert _memory_text() == "run tests pass first"
+
+
+def test_memory_delete_ambiguous(monkeypatch, capsys):
+    """Text found in several entries lists them and deletes nothing."""
+    entries = ["tests pass on Linux", "tests fail on Windows"]
+    with pytest.raises(SystemExit) as exc_info:
+        _delete_from_disk(monkeypatch, entries, "tests", "--yes")
+    assert exc_info.value.code == 1
     out = capsys.readouterr().out
-    assert "Cancelled" in out
+    assert "Multiple entries matched" in out
+    assert all(entry in out for entry in entries)
+    assert _memory_text() == "\n§\n".join(entries)
+
+
+def test_memory_delete_keeps_an_entry_replaced_during_confirmation(monkeypatch, capsys):
+    """Only the entry shown in the preview may be deleted."""
+    replacement = "Docker needs --platform=linux/arm64"
+
+    def replace_then_confirm(_):
+        path = Path(os.environ["HERMES_HOME"]) / "memories" / "MEMORY.md"
+        path.write_text(replacement, encoding="utf-8")
+        return "y"
+
+    monkeypatch.setattr("builtins.input", replace_then_confirm)
+    with pytest.raises(SystemExit) as exc_info:
+        _delete_from_disk(monkeypatch, [DOCKER], "Docker")
+    assert exc_info.value.code == 1
+    assert "Deleted" not in capsys.readouterr().out
+    assert _memory_text() == replacement

@@ -5,7 +5,6 @@ so users can inspect and revoke learned knowledge without starting an agent
 session.  Partial implementation of #1156.
 """
 
-import json
 import sys
 
 
@@ -75,25 +74,14 @@ def _show_memories(store, target):
 
 
 def _delete_memory(store, target, substring, *, yes=False):
-    """Remove an entry identified by a unique substring."""
-    entries = store._entries_for(target)
-    matches = [e for e in entries if substring in e]
-
-    if not matches:
-        print(f"No entry in '{target}' matched '{substring}'.")
-        sys.exit(1)
-
-    if len(matches) > 1:
-        unique = set(matches)
-        if len(unique) > 1:
-            print(f"Multiple entries matched '{substring}'. Be more specific:")
-            for m in matches:
-                preview = m.replace("\n", " ")[:80]
-                print(f"  \u2022 {preview}...")
-            sys.exit(1)
+    """Remove the entry *substring* selects, as the store resolves it."""
+    selected = store.resolve_entry(target, substring, "remove")
+    if not selected["success"]:
+        _exit_with_store_error(selected)
+    entry = selected["matched_entry"]
 
     print(f"Will delete from {target}:")
-    preview = matches[0].replace("\n", " ")[:120]
+    preview = entry.replace("\n", " ")[:120]
     print(f"  {preview}")
 
     if not yes:
@@ -106,12 +94,17 @@ def _delete_memory(store, target, substring, *, yes=False):
             print("Cancelled.")
             return
 
-    result = store.remove(target, substring)
-    if isinstance(result, str):
-        result = json.loads(result)
+    # Pin the reviewed entry: if another writer changed it meanwhile, nothing is deleted.
+    result = store.remove(target, substring, matched_entry=entry)
+    if not result["success"]:
+        _exit_with_store_error(result)
+    print(f"Deleted. {result.get('usage', '')}")
 
-    if result.get("success"):
-        print(f"Deleted. {result.get('usage', '')}")
-    else:
-        print(f"Error: {result.get('error', 'Unknown error')}")
-        sys.exit(1)
+
+def _exit_with_store_error(result):
+    """Print a failed store result, with the entries an ambiguous selection hit."""
+    print(f"Error: {result.get('error', 'Unknown error')}")
+    for match in result.get("matches", []):
+        preview = match.replace("\n", " ")
+        print(f"  \u2022 {preview}")
+    sys.exit(1)

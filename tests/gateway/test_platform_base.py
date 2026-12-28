@@ -62,6 +62,14 @@ class TestInboundMediaSizeCap:
         assert list(cache.iterdir()) == []
         assert Path(cache_document_from_bytes(b"x" * 16, "report.pdf")).read_bytes() == b"x" * 16
 
+    @pytest.mark.parametrize("configured, expected", [
+        (".inf", 128 * 1024 * 1024), ("-.inf", 128 * 1024 * 1024), (".nan", 128 * 1024 * 1024), ("0", 0), ("-1", -1)])
+    def test_a_cap_that_is_not_a_finite_number_is_the_default(self, monkeypatch, tmp_path, configured, expected):
+        from gateway.platforms.base import get_inbound_media_max_bytes
+        (tmp_path / "config.yaml").write_text(f"gateway:\n  max_inbound_media_bytes: {configured}\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        assert get_inbound_media_max_bytes() == expected
+
     @pytest.mark.parametrize("name", ["", ".", "..", "\x00"])
     def test_document_without_a_usable_name_is_still_cached(self, monkeypatch, tmp_path, name):
         from gateway.platforms import base

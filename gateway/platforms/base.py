@@ -506,9 +506,9 @@ DEFAULT_INBOUND_MEDIA_MAX_BYTES = 128 * 1024 * 1024
 
 def get_inbound_media_max_bytes() -> int:
     """Max inbound media bytes held in memory (``gateway.max_inbound_media_bytes``);
-    ``0`` / negative / unparseable disables the cap; unreadable config → default."""
+    ``0`` / negative disables the cap; unreadable config or not a finite number → default."""
     return _or_default(lambda: int(_config_section("gateway")["max_inbound_media_bytes"]),
-                       DEFAULT_INBOUND_MEDIA_MAX_BYTES, (KeyError, TypeError, ValueError))
+                       DEFAULT_INBOUND_MEDIA_MAX_BYTES, (KeyError, TypeError, ValueError, OverflowError))
 
 
 def validate_inbound_media_size(

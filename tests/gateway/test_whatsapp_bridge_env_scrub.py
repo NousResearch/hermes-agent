@@ -38,7 +38,7 @@ def test_bridge_env_drops_operator_credentials_keeps_bridge_config(operator_env)
     assert env.get("PATH")
 
 
-@pytest.mark.parametrize(("configured", "expected"), [(4096, "4096"), (0, "0"), (-1, "0")])
+@pytest.mark.parametrize(("configured", "expected"), [(4096, "4096"), (0, "0"), (-1, "0"), (".inf", "134217728")])
 def test_bridge_gets_the_profiles_inbound_media_cap(tmp_path, monkeypatch, configured, expected):
     """The bridge writes attachments into the shared cache itself: it needs the configured cap."""
     from plugins.platforms.whatsapp.adapter import WhatsAppAdapter

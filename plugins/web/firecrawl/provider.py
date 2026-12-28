@@ -213,10 +213,22 @@ def _get_firecrawl_client(capability: Optional[str] = None) -> Any:
         logger.error("Firecrawl client initialization failed: %s", log)
         raise ValueError(message())
     client_mode, kwargs, client_config = resolved
+    self_hosted_extract = (
+        capability == "extract"
+        and client_config[0] == "direct"
+        and kwargs.get("api_url") not in (None, _FIRECRAWL_CLOUD_API_URL)
+    )
+    if self_hosted_extract:
+        client_config = (*client_config, "rest-extract")
     cached = getattr(wt, "_firecrawl_client", None)
     if cached is not None and getattr(wt, "_firecrawl_client_config", None) == client_config:
         return cached
-    wt._firecrawl_client = _KeylessFirecrawlClient(api_url=kwargs["api_url"]) if client_mode == "keyless" else Firecrawl(**kwargs)
+    if self_hosted_extract:
+        wt._firecrawl_client = _SelfHostedFirecrawlScraper(**kwargs)
+    elif client_mode == "keyless":
+        wt._firecrawl_client = _KeylessFirecrawlClient(api_url=kwargs["api_url"])
+    else:
+        wt._firecrawl_client = Firecrawl(**kwargs)
     wt._firecrawl_client_config = client_config
     return wt._firecrawl_client
 
@@ -286,6 +298,42 @@ def _final_url(metadata: dict[str, Any], requested: str) -> str:
     """The URL Firecrawl actually fetched. ``url`` is the scrape engine's post-redirect URL on every shape
     (REST, v4 SDK ``model_dump``, Tool Gateway); ``sourceURL`` / ``source_url`` echo the REQUESTED url."""
     return metadata.get("url") or requested
+
+
+def _normalize_scrape_metadata(payload: dict[str, Any]) -> dict[str, Any]:
+    """Normalize self-hosted Firecrawl metadata quirks before downstream handling.
+
+    Self-hosted Firecrawl returns ``metadata.proxyUsed: "none"`` when no proxy is used,
+    whereas ``firecrawl-py`` restricts ``DocumentMetadata.proxy_used`` to ``"basic" | "stealth"``.
+    """
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    metadata = data.get("metadata") if isinstance(data, dict) else None
+    if isinstance(metadata, dict):
+        for key in ("proxyUsed", "proxy_used"):
+            val = metadata.get(key)
+            if val == "none":
+                metadata[key] = None
+    return payload
+
+
+class _SelfHostedFirecrawlScraper:
+    """Use the configured REST endpoint without re-fetching after SDK validation."""
+
+    def __init__(self, api_url: str, api_key: str = ""):
+        self.api_url = api_url
+        self.headers = {"Content-Type": "application/json"}
+        if api_key:
+            self.headers["Authorization"] = f"Bearer {api_key}"
+
+    def scrape(self, *, url: str, formats: list[str], timeout: int) -> dict[str, Any]:
+        response = httpx.post(
+            f"{self.api_url}/v2/scrape",
+            json={"url": url, "formats": formats, "timeout": timeout},
+            headers=self.headers,
+            timeout=60.0,
+        )
+        response.raise_for_status()
+        return _normalize_scrape_metadata(response.json())
 
 
 async def _scrape_one(url: str, formats: list[str], format: Optional[str]) -> dict[str, Any]:

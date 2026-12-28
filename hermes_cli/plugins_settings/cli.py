@@ -56,9 +56,10 @@ def _env_fields(manifest: Mapping[str, Any], declared: set[str]) -> list[dict[st
     return out
 
 
-def collect_fields(plugin_id: str, plugin_dir: Optional[Path], manifest: Mapping[str, Any]) -> list[dict[str, Any]]:
+def collect_fields(plugin_id: str, plugin_dir: Optional[Path], manifest: Mapping[str, Any], *,
+                   run_plugin_code: bool = True) -> list[dict[str, Any]]:
     """Every field the editor shows: schema settings first, then the plugin's env variables."""
-    fields = plugin_settings_fields(plugin_id, plugin_dir)
+    fields = plugin_settings_fields(plugin_id, plugin_dir, run_plugin_code=run_plugin_code)
     for field in fields:
         if field["type"] == "secret":
             field["masked"] = True
@@ -79,7 +80,8 @@ def display_value(field: Mapping[str, Any]) -> str:
         return "on" if value else "off"
     if isinstance(value, (list, dict)):
         return json.dumps(value, ensure_ascii=False)
-    return str(value)
+    label = dict(zip(field.get("choices") or [], field.get("choice_labels") or [])).get(value, value)
+    return str(value) if str(value) in str(label) else f"{label} ({value})"
 
 
 def _row(field: Mapping[str, Any]) -> str:
@@ -133,7 +135,7 @@ def _pick(field, labels: list[Any], selected: int) -> Optional[int]:
 def _edit_enum(field, spec) -> Any:
     choices = list(field.get("choices") or [])
     current = field.get("value")
-    idx = _pick(field, choices, choices.index(current) if current in choices else 0)
+    idx = _pick(field, list(field.get("choice_labels") or choices), choices.index(current) if current in choices else 0)
     return _UNCHANGED if idx is None else choices[idx]
 
 

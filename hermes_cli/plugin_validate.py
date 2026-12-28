@@ -29,7 +29,9 @@ from hermes_cli.plugin_validate_desktop import check_desktop_surface
 from hermes_cli.plugin_validate_private_imports import check_private_imports
 from hermes_cli.plugin_validate_locales import check_language_packs
 from hermes_cli.plugin_identity import _same_dir, bundled_plugins_dir, tree_key
-from hermes_cli.plugins_manifest import _CONFIG_SCHEMA_TYPES, MANIFEST_FILES, companion_providers, legacy_config_key
+from hermes_cli.plugins_manifest import (
+    _CONFIG_SCHEMA_TYPES, MANIFEST_FILES, companion_providers, config_choices_problems, legacy_config_key,
+)
 from hermes_cli._startup_fast import project_root_str
 
 if TYPE_CHECKING:
@@ -161,6 +163,7 @@ def _check_config_spec(report: ValidationReport, manifest: dict) -> None:
                 problems.append(
                     f"config_schema.{skey}: required must be a boolean"
                 )
+            problems.extend(f"config_schema.{skey}: {p}" for p in config_choices_problems(spec))
     if problems:
         report.add("config schema", False, "; ".join(problems))
     else:

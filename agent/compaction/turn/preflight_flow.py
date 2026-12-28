@@ -498,13 +498,10 @@ def _idle_compaction(
 def _codex_native_auto_compaction(agent: Any) -> bool:
     """Codex app-server threads are compacted by the codex agent itself; Hermes only
     initiates compaction in "hermes" mode."""
-    return (
-        # See #36801.
-        getattr(agent, "api_mode", None) == "codex_app_server"
-        and str(
-            getattr(agent, "codex_app_server_auto_compaction", "native") or "native"
-        ).lower()
-        in {"native", "off"}
+    from agent.compaction.route_plan import codex_app_server_owns_compaction
+
+    return codex_app_server_owns_compaction(
+        getattr(agent, "api_mode", None), getattr(agent, "codex_app_server_auto_compaction", "native"),
     )
 
 
@@ -513,8 +510,10 @@ def _preflight_compression(
     effective_task_id: str, plugin_user_context: str = "",
 ) -> None:
     """Preflight context compression; the cheap pre-check gates the full estimate
-    (see ``_should_run_preflight_estimate`` for the OR semantics)."""
+    (see ``_should_run_preflight_estimate`` for the OR semantics). The trigger, the protected rows
+    and whether Hermes compacts this route at all come from the route plan."""
     from agent import turn_context as _tc
+    from agent.compaction.route_plan import route_plan_for_agent
 
     agent._turn_received_provider_response = False
     agent._turn_preflight_display_snapshot = None
@@ -527,9 +526,9 @@ def _preflight_compression(
     _lift = getattr(_compressor, "lift_structural_backoff_if_grown", None)
     if callable(_lift):
         _lift(len(out.messages))
+    plan = route_plan_for_agent(agent, compressor=_compressor)
     if _tc._review_fork_first_request_pending(agent) or not _tc._should_run_preflight_estimate(
-        out.messages, _compressor.protect_first_n, _compressor.protect_last_n,
-        _compressor.threshold_tokens,
+        out.messages, plan.protect_first_n, plan.protect_last_n, plan.threshold_tokens,
     ):
         return
 
@@ -549,7 +548,7 @@ def _preflight_compression(
     _preflight_deferred = not getattr(agent, "_request_pressure_anchored", False) and getattr(
         _compressor, "should_defer_preflight_to_real_usage", lambda _tokens: False
     )(_preflight_tokens)
-    _codex_native_auto = _codex_native_auto_compaction(agent)
+    _codex_native_auto = plan.strategy == "native_codex"
 
     if not _preflight_deferred:
         # Display-only seed: a real provider reading wins and the -1 sentinel stays
@@ -568,7 +567,7 @@ def _preflight_compression(
         _turn_context_logger.info(
             "Skipping preflight compression: rough estimate ~%s >= %s is not anchored on "
             "real usage (last real provider prompt %s); deferring to the next response",
-            f"{_preflight_tokens:,}", f"{_compressor.threshold_tokens:,}",
+            f"{_preflight_tokens:,}", f"{plan.threshold_tokens:,}",
             f"{_compressor.last_real_prompt_tokens:,}",
         )
     elif _compression_cooldown:
@@ -578,7 +577,7 @@ def _preflight_compression(
             int(_compression_cooldown.get("remaining_seconds", 0.0)),
             agent.session_id or "none",
         )
-        if _preflight_tokens >= _compressor.threshold_tokens:
+        if _preflight_tokens >= plan.threshold_tokens:
             # Over threshold but blocked by the summary-LLM cooldown — surface a warning.
             _cooldown_secs = _compression_cooldown.get("remaining_seconds", 0.0)
             _compress_block_reason = f"cooldown:{_cooldown_secs:.0f}"
@@ -603,6 +602,7 @@ def _preflight_compression(
             _grown = None
         if _grown:
             _apply_grown_window(agent, _compressor, _grown)
+            plan = route_plan_for_agent(agent, compressor=_compressor)  # the grown window re-resolves the route
             _should_compress_now = _compressor.should_compress(_preflight_tokens)
     if _should_compress_now:
         _run_preflight_passes(
@@ -612,9 +612,7 @@ def _preflight_compression(
     elif _compress_block_reason:
         # Over threshold but compression blocked: surface a deduped warning so the
         # user can /new or /compress instead of a silent provider limit.
-        agent._warn_context_overflow_blocked(
-            _compress_block_reason, _preflight_tokens, _compressor.threshold_tokens
-        )
+        agent._warn_context_overflow_blocked(_compress_block_reason, _preflight_tokens, plan.threshold_tokens)
     else:
         # Sub-threshold and unblocked — re-arm the overflow warning.
         _clear_overflow_warn(agent)
@@ -922,15 +920,6 @@ def _relief_before_summary(
     return "continue"
 
 
-def _compressor_window_budget(compressor: Any) -> tuple[int, int]:
-    """Read ``(threshold, context_length)`` from ``CompactionPolicy`` on ``ContextCompressor``, else fallback attrs."""
-    from agent.context_compressor import ContextCompressor
-    if isinstance(compressor, ContextCompressor):
-        pol = compressor.policy
-        return pol.threshold, pol.context_length
-    return int(getattr(compressor, "threshold_tokens", 0) or 0), int(getattr(compressor, "context_length", 0) or 0)
-
-
 def run_preflight_compression(
     agent: Any, v: PreflightGateVerdict, *, compressor: Any, request_pressure_tokens: int,
     provider_overflow_preflight: bool, defer_preflight: Any, moa_prepared_request: Any,
@@ -956,6 +945,7 @@ def run_preflight_compression(
         compression_blocked_transiently, compression_skipped_due_to_lock, context_compression_timed_out, conversation_history_after_compression, PRE_API_COMPRESSION_STATUS_TEMPLATE,
     )
     from agent.compaction.summary import accepts_keyword_argument
+    from agent.compaction.route_plan import route_plan_for_agent
     from agent.conversation_loop import (
         _COMPRESSION_TIMEOUT_FINAL_RESPONSE, _HANDOFF_SKIP_FINAL_RESPONSE,
         _compression_deferred_result, _maybe_grow_local_window, _provider_overflow_exhausted_result,
@@ -1013,13 +1003,15 @@ def run_preflight_compression(
         # Compression is running: reset the blocked-overflow warning dedup so a
         # later blocked turn warns again.
         _clear_overflow_warn(agent)
-        _threshold, _context_length = _compressor_window_budget(compressor)
+        # After the relief ladder: a grown local window is part of the route this pass reports.
+        plan = route_plan_for_agent(agent, compressor=compressor)
+        _threshold, _context_length = plan.threshold_tokens, plan.context_window
         logger.info(
             "Pre-API compression: ~%s request tokens >= %s threshold "
             "(context=%s, attempt=%s/%s)",
             f"{request_pressure_tokens:,}",
             f"{_threshold:,}",
-            f"{_context_length:,}" if getattr(compressor, "context_length", 0) else "unknown",
+            f"{_context_length:,}" if _context_length else "unknown",
             v.compression_attempts,
             max_compression_attempts,
         )
@@ -1132,7 +1124,7 @@ def run_preflight_compression(
         if _block_reason:
             agent._warn_context_overflow_blocked(
                 _block_reason, request_pressure_tokens,
-                int(getattr(compressor, "threshold_tokens", 0) or 0),
+                route_plan_for_agent(agent, compressor=compressor).threshold_tokens,
             )
     elif not agent.compression_enabled and len(v.messages) > 1:
         # Uncompressed session guard: compression is disabled, so warn (deduped) when
@@ -1603,6 +1595,7 @@ def run_preflight_gate(
     from agent.message_metadata import append_message
     from agent.turn_context import _compression_warrants_another_preflight_pass
     from agent.conversation_loop import _ollama_context_limit_error
+    from agent.compaction.route_plan import route_plan_for_agent
 
     v = PreflightGateVerdict(
         action="fallthrough", pending_moa_prepared_request=pending_moa_prepared_request,
@@ -1634,7 +1627,7 @@ def run_preflight_gate(
     # them. Mirror the turn-prologue guard chain: defer on noisy estimate, skip in
     # failure cooldown, then should_compress().
     _compressor = agent.context_compressor
-    _preflight_threshold = int(getattr(_compressor, "threshold_tokens", 0) or 0)
+    _preflight_threshold = route_plan_for_agent(agent, compressor=_compressor).threshold_tokens
     _provider_overflow_preflight = _provider_overflow_recovery_pending and (
         _preflight_threshold <= 0 or request_pressure_tokens >= _preflight_threshold
     )

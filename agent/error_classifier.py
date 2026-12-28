@@ -1408,6 +1408,11 @@ def _status_403(c: _Ctx) -> Verdict:
 def _status_404(c: _Ctx) -> Verdict:
     # Structured billing code first, as in _status_429: this handler always returns,
     # so _by_error_code never sees it; a bare "Not Found" message has nothing to match.
+    if c.code == "insufficient_credits_for_paid_model":
+        # This route's paid models need credit the account lacks; every other model
+        # on the same credential (a :free one) still serves, so bench (cred, model).
+        return _v(_R.billing, retryable=False, **_ROTATE_FALLBACK,
+                  error_context={"model_credit_unavailable": True})
     if c.code in _BILLING_ERROR_CODES:
         return _V_BILLING
     verdict = _first_match(c.msg, _404_RULES)

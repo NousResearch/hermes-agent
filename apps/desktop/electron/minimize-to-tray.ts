@@ -212,6 +212,9 @@ export function createMinimizeToTray(options: Options) {
   function registerWindow(win: BrowserWindow, { closeToTray = false } = {}) {
     windows.add(win)
 
+    // Set until `leave-full-screen`: isFullScreen() may already read false mid-exit.
+    let leavingFullScreen = false
+
     const hide = () => {
       if (win.isDestroyed()) {
         return false
@@ -236,14 +239,22 @@ export function createMinimizeToTray(options: Options) {
       // is left on an empty black Space. Leave fullscreen first and hide once
       // the (asynchronous, animated) exit has finished. A restore meanwhile
       // releases the window, which cancels the pending hide.
-      if (process.platform === 'darwin' && win.isFullScreen()) {
-        win.once('leave-full-screen', () => {
-          if (!win.isDestroyed() && hidden.has(win)) {
-            win.hide()
-            syncDock()
-          }
-        })
-        win.setFullScreen(false)
+      if (process.platform === 'darwin' && (leavingFullScreen || win.isFullScreen())) {
+        if (!leavingFullScreen) {
+          leavingFullScreen = true
+          win.once('leave-full-screen', () => {
+            leavingFullScreen = false
+
+            if (!win.isDestroyed() && hidden.has(win)) {
+              win.hide()
+              syncDock()
+            }
+          })
+        }
+
+        if (win.isFullScreen()) {
+          win.setFullScreen(false)
+        }
 
         return true
       }

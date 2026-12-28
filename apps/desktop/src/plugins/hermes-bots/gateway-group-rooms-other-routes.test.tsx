@@ -10,6 +10,7 @@
  */
 
 import type * as HermesSdk from '@hermes/plugin-sdk'
+import { host } from '@hermes/plugin-sdk'
 import { cleanup, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -95,6 +96,24 @@ it('lists another gateway\'s rooms beside the active one\'s, same-name rooms as 
     'canonical:studio:default:room-2',
     'canonical:studio:default:room-studio'
   ])
+})
+
+it('a relayed Webapp pop-out asks only its pinned gateway, never the hub it is served from', async () => {
+  const active = host.state.connectionId as ReturnType<typeof atom<null | string>>
+  active.set('studio')
+  document.documentElement.dataset.hermesDesktopHost = 'browser'
+  window.history.replaceState(null, '', '?win=secondary&connectionId=studio&profile=default')
+
+  try {
+    renderGatewayRooms(() => {})
+    await screen.findByRole('button', { name: 'Studio, Garage' })
+    expect(profileRoutes).not.toHaveBeenCalled()
+    expect([...new Set(requestProfile.mock.calls.map(([target]) => target.connectionId))]).toEqual(['studio'])
+  } finally {
+    active.set('local')
+    delete document.documentElement.dataset.hermesDesktopHost
+    window.history.replaceState(null, '', window.location.pathname)
+  }
 })
 
 it('an unreachable gateway hides no other gateway\'s rooms and keeps its own last good list', async () => {

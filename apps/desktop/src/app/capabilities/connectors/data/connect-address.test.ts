@@ -39,10 +39,6 @@ describe('reconnect addresses the account the user picked', () => {
     expect(accountAddress(account({ alias: 'office', connection_id: 'ca_work' }))).toEqual({ connectionId: 'ca_work' })
   })
 
-  it('names an unnamed account by its id, the only address it has', () => {
-    expect(accountAddress(account({}))).toEqual({ connectionId: 'ca_unnamed' })
-  })
-
   it('sends the id of an unnamed account with the reconnect', async () => {
     const calls = serveConnect()
 

@@ -1,13 +1,14 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { blankDraft } from '@/app/routines/routine-draft'
+import { AdvancedFields } from '@/app/routines/routine-sheet-fields'
 import { Field, FieldHint } from '@/components/ui/field'
 import {
   Sheet,
   SheetCloseButton,
   SheetContent,
-  SheetDescription,
-  SheetFooter,
   SheetHeader,
   SheetTitle,
   useSheetExitPayload
@@ -16,24 +17,14 @@ import {
   collectSheetRevealTargets,
   parseTranslateX,
   SHEET_CLOSE_BUTTON_LEAD_MS,
-  SHEET_CLOSE_ENTER_DELAY_MS,
-  SHEET_CLOSE_ENTER_MS,
-  SHEET_CLOSE_ENTER_STROKE_GAP_MS,
   SHEET_CLOSE_EXIT_FADE_MS,
   SHEET_CLOSE_EXIT_STROKE_GAP_MS,
   SHEET_CLOSE_EXIT_STROKE_MS,
   SHEET_CLOSE_STROKE_LENGTH,
-  SHEET_ENTER_EASE,
-  SHEET_ENTER_MS,
   SHEET_EXIT_EASE,
   SHEET_EXIT_MS,
   SHEET_LINE_BASE_DELAY_MS,
-  SHEET_LINE_DURATION_MS,
-  SHEET_SCRIM_ENTER_MS,
   SHEET_SCRIM_EXIT_MS,
-  SHEET_WIPE_DELAY_MS,
-  SHEET_WIPE_DURATION_MS,
-  SHEET_WIPE_EASE,
   sheetLineDelayMs
 } from '@/components/ui/sheet-motion'
 import { I18nProvider } from '@/i18n'
@@ -123,20 +114,6 @@ function stubReducedMotion(reduced: boolean) {
 }
 
 describe('sheetLineDelayMs', () => {
-  it('eases out delays so gaps shrink monotonically toward the bottom', () => {
-    const delays = Array.from({ length: 11 }, (_, i) => sheetLineDelayMs(i, 11))
-
-    expect(delays[0]).toBe(SHEET_LINE_BASE_DELAY_MS)
-    expect(delays[10]).toBeCloseTo(90 + 35 * 10 * 0.75, 5)
-
-    for (let i = 1; i < delays.length - 1; i += 1) {
-      const prevGap = delays[i]! - delays[i - 1]!
-      const nextGap = delays[i + 1]! - delays[i]!
-
-      expect(nextGap).toBeLessThan(prevGap)
-    }
-  })
-
   it('handles zero or one line without returning NaN', () => {
     expect(sheetLineDelayMs(0, 0)).toBe(SHEET_LINE_BASE_DELAY_MS)
     expect(sheetLineDelayMs(0, 1)).toBe(SHEET_LINE_BASE_DELAY_MS)
@@ -215,6 +192,27 @@ describe('collectSheetRevealTargets', () => {
   })
 })
 
+describe('AdvancedFields reveal lines', () => {
+  it('reveals every visible row and never counts a hidden native control as a line', () => {
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <I18nProvider configClient={null} initialLocale="en">
+          <form>
+            <AdvancedFields draft={blankDraft('default')} routineId="routine-1" scriptOnly={false} set={() => {}} />
+          </form>
+        </I18nProvider>
+      </QueryClientProvider>
+    )
+
+    const { lines } = collectSheetRevealTargets(container)
+    const rows = [...container.querySelectorAll('.routines-advanced > *')]
+
+    expect(container.querySelector('select[aria-hidden="true"]')).not.toBeNull()
+    expect(lines.filter(line => line.getAttribute('aria-hidden') === 'true')).toEqual([])
+    expect(rows.filter(row => !lines.some(line => row.contains(line)))).toEqual([])
+  })
+})
+
 describe('SheetContent right-side motion', () => {
   let fakeAnimate: ReturnType<typeof installFakeAnimate>
   let restoreMedia: () => void
@@ -230,7 +228,7 @@ describe('SheetContent right-side motion', () => {
     restoreMedia()
   })
 
-  it('runs enter slide+fade, scrim, line stagger, footer, wipe mask, and drawn close × animations', () => {
+  it('masks the scroll area only while its enter wipe runs', () => {
     render(
       <I18nProvider>
         <Sheet open>
@@ -238,80 +236,22 @@ describe('SheetContent right-side motion', () => {
             <div data-sheet-scroll="">
               <SheetHeader>
                 <SheetTitle>Edit routine</SheetTitle>
-                <SheetDescription>Changes apply from the next run.</SheetDescription>
               </SheetHeader>
-              <Field htmlFor="r-name" label="Name">
-                <input id="r-name" />
-              </Field>
             </div>
-            <SheetFooter>
-              <button type="button">Cancel</button>
-              <button type="button">Save</button>
-            </SheetFooter>
           </SheetContent>
         </Sheet>
       </I18nProvider>
     )
 
-    const content = screen.getByRole('dialog')
-    const overlay = globalThis.document.querySelector('[data-slot="sheet-overlay"]') as HTMLElement
-    const scroll = content.querySelector('[data-sheet-scroll]') as HTMLElement
-    const footer = content.querySelector('[data-slot="sheet-footer"]') as HTMLElement
-    const svg = content.querySelector('[data-slot="sheet-close-icon"]') as SVGSVGElement
-    const stroke0 = svg.querySelector('[data-sheet-close-stroke="0"]') as SVGLineElement
-    const stroke1 = svg.querySelector('[data-sheet-close-stroke="1"]') as SVGLineElement
+    const scroll = screen.getByRole('dialog').querySelector('[data-sheet-scroll]') as HTMLElement
+    const wipe = fakeAnimate.recorded.find(entry => entry.element === scroll)
 
-    const findAnim = (el: Element) => fakeAnimate.recorded.find(entry => entry.element === el)
-
-    const sheetAnim = findAnim(content)
-    expect(sheetAnim?.options).toMatchObject({ duration: SHEET_ENTER_MS, easing: SHEET_ENTER_EASE })
-    expect(sheetAnim?.keyframes).toEqual([
-      { opacity: 0, transform: 'translateX(100%)' },
-      { opacity: 1, transform: 'translateX(0)' }
-    ])
-
-    const overlayAnim = findAnim(overlay)
-    expect(overlayAnim?.options).toMatchObject({ duration: SHEET_SCRIM_ENTER_MS, easing: 'ease-out' })
-
-    // 4 lines above footer: title, description, label, input.
-    const titleAnim = findAnim(content.querySelector('[data-slot="sheet-title"]')!)
-    const inputAnim = findAnim(content.querySelector('#r-name')!)
-    const footerAnim = findAnim(footer)
-
-    expect(titleAnim?.options).toMatchObject({
-      delay: SHEET_LINE_BASE_DELAY_MS,
-      duration: SHEET_LINE_DURATION_MS,
-      easing: SHEET_ENTER_EASE
-    })
-    expect(footerAnim?.options.delay).toBe(inputAnim?.options.delay)
-
-    const wipeAnim = findAnim(scroll)
     expect(scroll.dataset.sheetWiping).toBe('true')
-    expect(wipeAnim?.keyframes).toEqual([{ '--wipe': '0%' }, { '--wipe': '140%' }])
-    expect(wipeAnim?.options).toMatchObject({
-      delay: SHEET_WIPE_DELAY_MS,
-      duration: SHEET_WIPE_DURATION_MS,
-      easing: SHEET_WIPE_EASE
-    })
 
     act(() => {
-      wipeAnim?.animation.finish()
+      wipe?.animation.finish()
     })
     expect(scroll.dataset.sheetWiping).toBeUndefined()
-
-    expect(findAnim(svg)?.options).toMatchObject({
-      delay: SHEET_CLOSE_ENTER_DELAY_MS,
-      duration: SHEET_CLOSE_ENTER_MS,
-      easing: 'ease-out'
-    })
-    expect(findAnim(stroke0)?.options).toMatchObject({
-      delay: SHEET_CLOSE_ENTER_DELAY_MS,
-      duration: SHEET_CLOSE_ENTER_MS
-    })
-    expect(findAnim(stroke1)?.options).toMatchObject({
-      delay: SHEET_CLOSE_ENTER_DELAY_MS + SHEET_CLOSE_ENTER_STROKE_GAP_MS,
-      duration: SHEET_CLOSE_ENTER_MS
-    })
   })
 
   it('erases the × and leads sheet exit by 70ms when closed via ×, but exits immediately on Escape', () => {

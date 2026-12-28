@@ -1,10 +1,11 @@
 import { useStore } from '@nanostores/react'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 
 import { windowPrimaryRowId } from '@/app/gateway/hooks/cloud-primary'
 import { Button } from '@/components/ui/button'
 import type { DesktopConnectionUpdateResult, DesktopRegistryConnection } from '@/global'
 import { type Translations, useI18n } from '@/i18n'
+import { sortConnectionsForDisplay } from '@/lib/connection-display'
 import { Loader2 } from '@/lib/icons'
 import { confirm } from '@/store/confirm'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -12,19 +13,29 @@ import { $activeConnectionId } from '@/store/connections'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
   $machineVersions,
+  blockedMachines,
   type MachineVersion,
   recheckAfterUpdate,
   refreshMachineVersion,
+  refreshMachineVersions,
   uncheckedMachines,
+  updateAllPlan,
   type UpdateAllPlan
 } from '@/store/machine-versions'
 import { notify, notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
-import { openUpdateOverlayFor } from '@/store/updates'
+import { usePortalShell } from '@/store/shell-variant'
+import { $updateStatus, openUpdateOverlayFor, startActiveUpdate } from '@/store/updates'
 
 import { connectionTargetKey } from '../../../electron/connection-target'
 
-import { type MachinePlanCopy, type MachineVersionCopy, useMachineVersionCopy } from './machine-version-copy'
+import {
+  blockedMachineNotice,
+  machinePlanCopy,
+  type MachinePlanCopy,
+  type MachineVersionCopy,
+  useMachineVersionCopy
+} from './machine-version-copy'
 import { Pill } from './primitives'
 
 /** "v1.0.3", "v1.0.3 · Updated by Hermes Cloud", or the honest checking/unknown state. */
@@ -44,7 +55,8 @@ export function machineVersionLine(version: MachineVersion | undefined, copy: Ma
 
 /** The waiting update, naming both ends when the machine's backend names its target. */
 export function machineUpdateBadge(version: MachineVersion | undefined, copy: MachineVersionCopy): null | string {
-  if (version?.state !== 'known' || !version.behind) {
+  // Hermes Cloud replaces its machines' images itself: nothing waits on the user there.
+  if (version?.state !== 'known' || !version.behind || version.cloud) {
     return null
   }
 
@@ -71,22 +83,31 @@ export function machineUpdatePlanLine(version: MachineVersion | undefined, copy:
     return version.current ? `${copy.upToDate} (${copy.version(version.current)})` : copy.upToDate
   }
 
+  if (version.blocker) {
+    return copy.updateOnRemote
+  }
+
   return version.current && version.target
     ? `${copy.version(version.current)} → ${copy.version(version.target)}`
     : copy.updateAvailable
 }
 
-/** Update all found nothing to run: say so only when every machine answered; otherwise name each
- *  one it could not check, since an unchecked machine may well be behind. */
+/** Update all found nothing to run: say so only when every machine answered and none is behind;
+ *  otherwise name each one it could not check (it may well be behind) or cannot update from here. */
 export function notifyNothingToUpdate(plan: UpdateAllPlan, copy: MachinePlanCopy, title: string): void {
   const unchecked = uncheckedMachines(plan)
+  const blocked = blockedMachines(plan)
 
-  if (unchecked.length === 0) {
+  if (unchecked.length === 0 && blocked.length === 0) {
     notify({ title, message: copy.updateAllNothing })
   }
 
   for (const connection of unchecked) {
     notify({ title: connection.label, message: copy.updateAllUnknown })
+  }
+
+  for (const machine of blocked) {
+    notify(blockedMachineNotice(machine, copy))
   }
 }
 
@@ -139,9 +160,12 @@ export function useWindowMachineLabel(): null | string {
 }
 
 /**
- * Update one machine. The window's own machine goes through the updates window, which already
- * shows that update's progress; any other machine goes through the fleet updater with only that
- * machine listed (the same per-connection path Update all takes), after the user confirms it.
+ * Update one machine. This device is the desktop app and its agent, so once the app's updater
+ * answers for it its update is the app's own (one update brings both current, from whichever
+ * machine the window is on). The window's own machine otherwise goes through the updates window,
+ * which already shows that update's progress; any other machine goes through the fleet updater
+ * with only that machine listed (the same per-connection path Update all takes), after the user
+ * confirms it.
  */
 export async function updateMachine(
   row: DesktopRegistryConnection,
@@ -150,6 +174,12 @@ export async function updateMachine(
   s: Translations['settings']['connections'],
   cancelLabel: string
 ): Promise<void> {
+  if (version?.state === 'known' && version.viaApp) {
+    startActiveUpdate('client')
+
+    return
+  }
+
   if (row.id === windowMachineId()) {
     openUpdateOverlayFor($connection.get()?.mode === 'remote' ? 'backend' : 'client')
 
@@ -164,6 +194,13 @@ export async function updateMachine(
 
   // The confirm names what the machine says now (asked even when no socket holds it open).
   const fresh = await refreshMachineVersion(row, { interactive: true })
+
+  // A cold machine's refusal is known only once that ask connected to it.
+  if (fresh.state === 'known' && fresh.blocker) {
+    notify({ message: copy.updateOnRemote, title: row.label })
+
+    return
+  }
 
   const confirmed = await confirm({
     cancelLabel,
@@ -189,6 +226,75 @@ export async function updateMachine(
   recheckAfterUpdate([row])
 }
 
+/**
+ * Update all: ask every machine for its version right before the confirm draws, then update only
+ * the ones behind (Hermes Cloud updates its own); each result lands as its own toast so one dead
+ * box doesn't hide the others. The plan the dialog names is the plan Electron runs: each listed id
+ * rides with the endpoint it led to when the dialog drew, so a machine added meanwhile is not in it
+ * and a listed id pointed elsewhere meanwhile is refused. Settings ▸ Machines and About & Updates
+ * share it.
+ */
+export function useUpdateAllMachines(connections: readonly DesktopRegistryConnection[]) {
+  const { locale, t } = useI18n()
+  const s = t.settings.connections
+  const versionCopy = useMachineVersionCopy()
+  const redesign = usePortalShell()
+  const [busy, setBusy] = useState(false)
+  const updateAll = window.hermesDesktop?.connections?.updateAll
+
+  const run = useCallback(async () => {
+    if (!updateAll) {
+      return
+    }
+
+    setBusy(true)
+    // The plan reads these answers, not the shared cache a newer background probe may own.
+    const answers = await refreshMachineVersions({ interactive: true }).finally(() => setBusy(false))
+    // The confirm names the machines in the order both lists show them.
+    const plan = updateAllPlan(sortConnectionsForDisplay(connections), answers)
+    const planCopy = machinePlanCopy(locale, redesign, s)
+
+    if (plan.run.length === 0) {
+      notifyNothingToUpdate(plan, planCopy, s.updateAll)
+
+      return
+    }
+
+    const confirmed = await confirm({
+      cancelLabel: t.common.cancel,
+      confirmLabel: redesign ? versionCopy.updateAllConfirm(plan.run.length) : s.updateAll,
+      description: redesign ? versionCopy.updateAllDesc : s.updateAllConfirmDesc,
+      destructive: true,
+      details: plan.rows.map(({ connection, version }) => ({
+        label: connection.label,
+        value: machineUpdatePlanLine(version, planCopy)
+      })),
+      title: redesign ? versionCopy.updateAllTitle : s.updateAllConfirmTitle
+    })
+
+    if (!confirmed) {
+      return
+    }
+
+    setBusy(true)
+
+    try {
+      const { results } = await updateAll({
+        onlyTargets: plan.run.map(connection => ({ id: connection.id, target: connectionTargetKey(connection) }))
+      })
+
+      notifyMachineUpdateResults(results, s)
+      recheckAfterUpdate(plan.run)
+    } catch (error) {
+      notifyError(error, s.updateAllFailed)
+    } finally {
+      setBusy(false)
+    }
+  }, [connections, locale, redesign, s, t.common.cancel, updateAll, versionCopy])
+
+  return { available: Boolean(updateAll) && connections.length > 1, busy, run }
+}
+
 /** A row's waiting update: its badge and, when the app may update that machine, its Update action. */
 export function MachineUpdateAction({ row }: { row: DesktopRegistryConnection }) {
   const { t } = useI18n()
@@ -196,10 +302,16 @@ export function MachineUpdateAction({ row }: { row: DesktopRegistryConnection })
   const version = useStore($machineVersions)[row.id]
   const [busy, setBusy] = useState(false)
   const badge = machineUpdateBadge(version, copy)
+  // The window's own machine updates through its own gateway, which the SSH updater's refusal is not about.
+  const thisWindow = useWindowMachineId() === row.id
+  // This device's update is the app's: a release already staged in the background installs on restart.
+  const staged = Boolean(useStore($updateStatus)?.preparedVersion) && version?.state === 'known' && version.viaApp
 
   if (!badge || version?.state !== 'known') {
     return null
   }
+
+  const blocked = Boolean(version.blocker) && !thisWindow
 
   const run = async () => {
     setBusy(true)
@@ -214,10 +326,15 @@ export function MachineUpdateAction({ row }: { row: DesktopRegistryConnection })
   return (
     <span className="flex items-center gap-2" data-slot="machine-update">
       <Pill tone="warn">{badge}</Pill>
-      {version.updatable && (
+      {blocked && (
+        <span className="text-xs text-(--ui-text-tertiary)" data-slot="machine-update-hint">
+          {copy.updateOnRemote}
+        </span>
+      )}
+      {version.updatable && !blocked && (
         <Button disabled={busy} onClick={() => void run()} size="sm" variant="outline">
           {busy ? <Loader2 className="animate-spin" /> : null}
-          {busy ? copy.updating : copy.update}
+          {busy ? copy.updating : staged ? t.updates.restartToUpdate : copy.update}
         </Button>
       )}
     </span>

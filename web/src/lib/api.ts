@@ -797,22 +797,18 @@ export const api = {
       },
     ),
 
-  // Skills & Toolsets
-  //
-  // All calls accept an optional ``profile`` so the Skills page can manage
-  // any profile's skills/toolsets — not just the one the dashboard process
-  // runs under. Omitted/empty profile = the dashboard's own profile.
+  // Skills & Toolsets (all accept optional `profile`; omitted = dashboard's own).
   getSkills: (profile?: string) =>
     fetchJSON<SkillInfo[]>(`/api/skills${profileQuery(profile)}`),
-  toggleSkill: (name: string, enabled: boolean, profile?: string) =>
+  toggleSkill: (name: string, enabled: boolean, profile?: string, path?: string) =>
     fetchJSON<{ ok: boolean }>("/api/skills/toggle", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, enabled, profile: profile || undefined }),
+      body: JSON.stringify({ name, enabled, profile: profile || undefined, path: path || undefined }),
     }),
-  getSkillContent: (name: string, profile?: string) =>
+  getSkillContent: (name: string, profile?: string, path?: string) =>
     fetchJSON<SkillContent>(
-      `/api/skills/content?name=${encodeURIComponent(name)}${profile ? `&profile=${encodeURIComponent(profile)}` : ""}`,
+      `/api/skills/content?name=${encodeURIComponent(name)}${profile ? `&profile=${encodeURIComponent(profile)}` : ""}${path ? `&path=${encodeURIComponent(path)}` : ""}`,
     ),
   createSkill: (skill: { name: string; content: string; category?: string }, profile?: string) =>
     fetchJSON<SkillWriteResult>("/api/skills", {
@@ -820,11 +816,11 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...skill, profile: profile || undefined }),
     }),
-  updateSkillContent: (name: string, content: string, profile?: string) =>
+  updateSkillContent: (name: string, content: string, profile?: string, path?: string) =>
     fetchJSON<SkillWriteResult>("/api/skills/content", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, content, profile: profile || undefined }),
+      body: JSON.stringify({ name, content, profile: profile || undefined, path: path || undefined }),
     }),
   getToolsets: (profile?: string) =>
     fetchJSON<ToolsetInfo[]>(`/api/tools/toolsets${profileQuery(profile)}`),
@@ -2175,6 +2171,8 @@ export interface SkillInfo {
   description: string;
   category: string;
   enabled: boolean;
+  path?: string;
+  revoked?: string;
 }
 
 export interface SkillContent {

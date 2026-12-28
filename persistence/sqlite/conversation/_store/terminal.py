@@ -17,6 +17,14 @@ IDENTITY_PREFIX = 'gateway.terminal_identity.v1.'
 WORKER_PREFIX = 'gateway.terminal_worker.v1.'
 
 
+# An interrupted steer transfer's delivery evidence, by admission id; reclaimed with its tombstone.
+STEER_EVIDENCE_PREFIX = 'gateway.steer_evidence.v1.'
+
+
+def steer_evidence_key(admission_id) -> str:
+    return STEER_EVIDENCE_PREFIX + str(admission_id)
+
+
 _STORED = '_stored'
 
 

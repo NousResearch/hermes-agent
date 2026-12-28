@@ -197,7 +197,9 @@ def test_tree_grant_never_touches_a_target_outside_the_home(elevated_windows):
 def test_tree_grant_is_a_noop_unelevated(tmp_path, monkeypatch):
     monkeypatch.setattr(hermes_dir_acl, "_grant_with_pywin32", lambda *_a, **_k: pytest.fail("granted"))
     assert hermes_dir_acl.grant_tree_user_access(tmp_path, elevated=False) == (0, [], [])
-    assert hermes_dir_acl.grant_tree_user_access(tmp_path) == (0, [], [])  # the probe off an elevated Windows host
+    # Default *elevated* consults the probe; pin it so the case holds on elevated runners too.
+    monkeypatch.setattr(hermes_dir_acl, "process_is_elevated", lambda: False)
+    assert hermes_dir_acl.grant_tree_user_access(tmp_path) == (0, [], [])
 
 
 @pytest.mark.parametrize("shape", ["symlink-only", "symlink-before-a-file", "hardlink-only", "nested-hardlink"])

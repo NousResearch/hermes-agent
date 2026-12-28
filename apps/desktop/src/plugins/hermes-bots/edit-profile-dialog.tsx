@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
   DisclosureCaret,
+  DiskChangedNotice,
   host,
   Input,
   queryClient,
@@ -28,7 +29,7 @@ import { AGENT_DIALOG_CLASS, labeled } from './dialog-parts'
 import { editedLook, type EditProfileLook } from './edit-profile-look'
 import { useBots } from './i18n'
 import { displayName } from './labels'
-import { AdvancedProfileConfig, applyAdvancedConfig, emptyAdvancedState } from './profile-config'
+import { AdvancedProfileConfig, applyAdvancedConfig, emptyAdvancedState, newerSoul } from './profile-config'
 import { botRosterMeta, requestForBot } from './routing'
 import type { AvatarAppearance, RosterRow } from './types'
 
@@ -44,6 +45,9 @@ interface EditProfileDialogProps {
   onClose: () => void
   open: boolean
 }
+
+/** The dialog scrolls under a sticky footer, which would cover a notice that appears at the end of it. */
+const revealNotice = (node: HTMLDivElement | null) => node?.scrollIntoView?.({ block: 'center' })
 
 export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps) {
   const { t } = useI18n()
@@ -66,6 +70,7 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
   const [shape, setShape] = useState(appearance.shape)
   const [color, setColor] = useState<null | string>(appearance.color)
   const [image, setImage] = useState<null | string>(appearance.image ?? null)
+  const [imagePicked, setImagePicked] = useState(false)
   // A thin row from another connection carries its backend's title on the
   // row itself; there may be no local record for it.
   const openingTitle = meta?.title || bot?.title || ''
@@ -83,6 +88,8 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
   const [busy, setBusy] = useState(false)
   const [advanced, setAdvanced] = useState(false)
   const [adv, setAdv] = useState(emptyAdvancedState())
+  // SOUL.md's newer text, while the user still has to choose between it and their own.
+  const [diskSoul, setDiskSoul] = useState<null | string>(null)
 
   // Re-seed local state each time a different bot opens the dialog.
   const [seedKey, setSeedKey] = useState<null | string>(null)
@@ -95,12 +102,14 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
       setShape(appearance.shape)
       setColor(appearance.color)
       setImage(appearance.image ?? null)
+      setImagePicked(false)
       setTitle(openingTitle)
       setOpened(opening)
       setDescription(bot.description || '')
       setBusy(false)
       setAdvanced(false)
       setAdv(emptyAdvancedState())
+      setDiskSoul(null)
     }
   }
 
@@ -114,9 +123,10 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
     }
 
     setBusy(true)
+    setDiskSoul(null)
     let advancedFailed = false
 
-    const look = editedLook(opened, { shape, color, image, title })
+    const look = editedLook(opened, { shape, color, image, title }, imagePicked)
     const persistence = look ? await saveBotMeta(bot, look) : null
 
     // Only an explicit remote failure is an error — 'unsupported' is the
@@ -142,7 +152,8 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
     if (desc !== (bot.description || '').trim()) {
       try {
         await requestForBot(bot, 'cli.exec', {
-          argv: ['profile', 'describe', bot.name, '--text', desc]
+          // Older gateways read an empty --text as "show it"; they trim a blank one to a cleared description.
+          argv: ['profile', 'describe', bot.name, '--text', desc || ' ']
         })
         queryClient.invalidateQueries({
           queryKey: ROSTER_KEY
@@ -181,6 +192,32 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
     onClose()
   }
 
+  // Nothing is saved while SOUL.md holds newer text than the one edited here: the notice asks first.
+  const save = async () => {
+    if (busy) {
+      return
+    }
+
+    setBusy(true)
+
+    try {
+      const newer = await newerSoul(bot, adv)
+
+      if (newer === null) {
+        await submit()
+
+        return
+      }
+
+      setDiskSoul(newer)
+      setAdvanced(true)
+    } catch (err) {
+      host.notifyError(err, b.bot.advancedFailed)
+    }
+
+    setBusy(false)
+  }
+
   return (
     <Dialog onOpenChange={value => !value && !busy && onClose()} open={open}>
       <DialogContent className={AGENT_DIALOG_CLASS}>
@@ -201,7 +238,10 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
             }}
             image={image}
             onColor={setColor}
-            onImage={setImage}
+            onImage={next => {
+              setImage(next)
+              setImagePicked(true)
+            }}
             onShape={setShape}
             shape={shape}
           />
@@ -239,12 +279,24 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
               <AdvancedProfileConfig bot={bot} setState={setAdv} state={adv} />
             </div>
           ) : null}
+          {diskSoul !== null && (
+            <div ref={revealNotice}>
+              <DiskChangedNotice
+                className="rounded"
+                onDiscard={() => {
+                  setAdv(prev => ({ ...prev, dirtySoul: false, loadedSoul: diskSoul, soul: diskSoul }))
+                  setDiskSoul(null)
+                }}
+                onOverwrite={() => void submit()}
+              />
+            </div>
+          )}
         </div>
         <DialogFooter className="border-t border-(--portal-stroke-divider,var(--ui-stroke-secondary)) pt-4" data-divider="true">
           <Button disabled={busy} onClick={onClose} variant="ghost">
             {t.common.cancel}
           </Button>
-          <Button disabled={busy} onClick={submit}>
+          <Button disabled={busy} onClick={() => void save()}>
             {busy ? t.common.saving : t.common.save}
           </Button>
         </DialogFooter>

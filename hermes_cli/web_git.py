@@ -375,12 +375,12 @@ def file_diff_vs_head(cwd: str, file_path: str) -> str:
 
 
 def review_stage(cwd: str, file_path: str | None) -> dict:
-    _git_ok(cwd, ["add", "--", file_path] if file_path else ["add", "-A"])
+    _git_ok(cwd, ["add", "--", f":(literal){file_path}"] if file_path else ["add", "-A"])
     return {"ok": True}
 
 
 def review_unstage(cwd: str, file_path: str | None) -> dict:
-    _git_ok(cwd, ["reset", "-q", "HEAD", *(["--", file_path] if file_path else [])])
+    _git_ok(cwd, ["reset", "-q", "HEAD", *(["--", f":(literal){file_path}"] if file_path else [])])
     return {"ok": True}
 
 
@@ -388,7 +388,8 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
     """Discard changes back to the committed state (restore tracked, remove untracked)."""
     if _git_argv0_unusable(["git"], cwd=cwd):
         raise RuntimeError("git is not available")
-    target = ["--", file_path or "."]
+    # Literal: a row named ``a[1].txt`` must never also discard ``a1.txt``.
+    target = ["--", f":(literal){file_path}" if file_path else "."]
     _git_write(cwd, ["checkout", "HEAD", *target])
     _git_write(cwd, ["clean", "-fd", *target])
     return {"ok": True}
@@ -730,7 +731,7 @@ def _remote_of_ref(cwd: str, name: str) -> str:
     return name.split("/", 1)[0]
 
 
-def _worktree_for_existing(root: str, raw_name: str) -> dict:
+def _worktree_for_existing(root: str, raw_name: str, options: dict) -> dict:
     """Check out an existing local or remote-tracking branch into a worktree (or switch the
     main tree when it IS the trunk).
 
@@ -764,6 +765,8 @@ def _worktree_for_existing(root: str, raw_name: str) -> dict:
     if not remote and existing == _default_branch(root, run=_git_write):
         _git_ok(root, ["switch", existing])
         return {"path": root, "branch": existing, "repoRoot": root}
+    # A new checkout of what git will check out needs room; switching the main tree does not.
+    _check_disk_space(root, options, requested if remote else existing)
     target = _unique_dir(os.path.join(root, ".worktrees", _slugify(existing)))
     if remote:
         # Best-effort freshness: on failure (offline, branch gone) the last known ref is still
@@ -783,6 +786,22 @@ def _worktree_for_existing(root: str, raw_name: str) -> dict:
     return {"path": target, "branch": existing, "repoRoot": root}
 
 
+class WorktreeLowDisk(RuntimeError):
+    """A fresh checkout refused for lack of free space; ``ignoreDiskSpace`` creates it anyway."""
+
+    def __init__(self, shortfall):
+        from hermes_cli.worktree_space import shortfall_summary
+        super().__init__(shortfall_summary(shortfall))
+        self.shortfall = shortfall
+
+
+def _check_disk_space(root: str, options: dict, ref: str) -> None:
+    from hermes_cli.worktree_space import worktree_space_shortfall
+    shortfall = None if options.get("ignoreDiskSpace") else worktree_space_shortfall(root, ref)
+    if shortfall is not None:
+        raise WorktreeLowDisk(shortfall)
+
+
 def worktree_add(cwd: str, options: dict) -> dict:
     options = options or {}
     if not options.get("existingBranch") and options.get("base"):
@@ -790,12 +809,13 @@ def worktree_add(cwd: str, options: dict) -> dict:
     _ensure_repo(cwd)
     root = _main_root(cwd)
     if options.get("existingBranch"):
-        result = _worktree_for_existing(root, options["existingBranch"])
+        result = _worktree_for_existing(root, options["existingBranch"], options)
         if result.get("path") != root:  # a new checkout, not a switch of the main tree
             from hermes_cli.worktree_registry import record_worktree_repo
             record_worktree_repo(root)
         return result
 
+    _check_disk_space(root, options, str(options.get("base") or "HEAD"))
     slug = _slugify(options.get("name") or f"work-{os.urandom(4).hex()}")
     branch = _sanitize_branch(options.get("branch") or "") or f"hermes/{slug}"
     target = _unique_dir(os.path.join(root, ".worktrees", slug))

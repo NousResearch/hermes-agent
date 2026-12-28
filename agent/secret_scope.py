@@ -311,82 +311,17 @@ def _parse_env_value(raw_value: str) -> str:
 
 def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool] = None,
                                template_env: Optional[dict[str, str]] = None) -> dict[str, str]:
-    """Build a profile's secret mapping from ``<home>/.env`` plus its external
-    secret sources. Global vars are NOT copied in — ``get_secret`` reads those
-    from ``os.environ`` — so the scope holds only profile secrets.
+    """A profile's secret mapping: its ``.env``, external secret sources and the managed ``.env``, in
+    ``hermes_cli.secret_snapshot.PROFILE_SECRET_PRECEDENCE``. Process-global names enter only through the
+    profile's own ``.env`` (sources and the managed layer add none; ``get_secret`` reads them from
+    ``os.environ``). Every multiplex-authoritative scope (routed turn, routed cron fire, external worker,
+    the launch body's ``launch_secret_scope``) is built by ``build_profile_secret_snapshot``, so managed
+    authority is composed once, not restored by each consumer (#111187 review).
 
-    *process_home* says whether *hermes_home* is this process's own profile, for a caller that decided
-    it by another rule (the plugin host's launcher, by the key remembered for the process's own path);
-    by default it is ``is_process_home``, where that path leads now. *template_env* is what the process's
-    own profile's ``.env`` templates resolve against in place of the live process env, its dotenv output
-    already peeled back (``env_loader.dotenv_lookup_from``); a process-global key keeps the live env's value,
-    as ``get_secret`` reads that key from ``os.environ``, and a line naming one sees that value."""
-    secrets = profile_env.load_env_file(Path(hermes_home) / ".env")
-    # Launch-only keys are never profile secrets (#135200): get_secret consults
-    # is_global_env first, but direct scope.get readers (e.g. platform_gate_env
-    # under multiplexing) do not — a planted .env entry would otherwise survive
-    # into the mapping as a readable value. The external/managed paths below
-    # already drop them via is_global_env; this is the one entry that doesn't.
-    from hermes_constants import is_launch_only_env_key
-    secrets = {k: v for k, v in secrets.items() if not is_launch_only_env_key(k)}
-    dotenv = dict(secrets)
-    try:
-        from hermes_cli.env_loader import get_secret_source_values
-        external_secrets = get_secret_source_values(Path(hermes_home))
-    except Exception:
-        external_secrets = {}
-    secrets.update((k, v) for k, v in external_secrets.items() if not profile_env.is_global_env(k))
-    # The DEFAULT profile's config.yaml allow_all_users grant lives only in os.environ (bridged by
-    # gateway.config_loader); scoped gate readers under multiplex never fall to os.environ, so seed it
-    # into that profile's own mapping. A secondary never inherits it (#80099 class).
-    from gateway.config_loader import bridged_allow_all_users
-    bridged = bridged_allow_all_users()
-    if bridged is not None and _owns(hermes_home, process_home):
-        secrets.setdefault("GATEWAY_ALLOW_ALL_USERS", bridged)
-    # Administrator-managed ``.env`` LAST, with override: the launch process applies it that way
-    # (``env_loader._apply_managed_env``) so policy beats a user's own value. Under multiplex
-    # semantics ``get_secret`` never reads ``os.environ`` on a scope miss, so a scope built from
-    # the profile files alone would drop a managed-only credential and let the user's value win a
-    # managed-vs-user collision (#111187 review). Every multiplex-authoritative scope — gateway
-    # turn, routed cron fire, external worker — is built here, so managed authority is composed
-    # once, not restored by each consumer.
-    from hermes_cli.managed_scope import load_managed_env  # fail-open: {} when no managed scope
-
-    managed = {k: v for k, v in load_managed_env().items() if not profile_env.is_global_env(k)}
-    secrets.update(managed)
-    _expand_dotenv_templates(secrets, hermes_home, {**dotenv, **managed}, process_home=process_home,
-                             template_env=template_env)
-    return secrets
-
-
-def _owns(hermes_home: Path, process_home: Optional[bool]) -> bool:
-    """*process_home* when a caller decided it, else whether *hermes_home* is where the process's own path leads
-    now. Asked only where an answer is needed: it resolves both paths."""
-    return profile_env.is_process_home(hermes_home) if process_home is None else process_home
-
-
-def _expand_dotenv_templates(secrets: dict[str, str], hermes_home: Path, raw: dict[str, str], *,
-                             process_home: Optional[bool], template_env: Optional[dict[str, str]]) -> None:
-    """Resolve ``${VAR}`` / ``${VAR:-default}`` in values that came from the dotenv layers, with
-    ``load_hermes_dotenv``'s own resolver, so the scope and ``os.environ`` agree on what a file says:
-    ``TELEGRAM_HOME_CHANNEL=${TELEGRAM_USER_ID}`` otherwise reached cron delivery as the literal
-    template (#137080). A value another source replaced (an external secret) is left alone.
-
-    Another profile's references resolve against process-global vars only: the launch process's
-    shell exports and external secrets are the launch profile's, and ``${OPENAI_API_KEY:-default}``
-    in a satellite must take its default, never the gateway's key."""
-    templated = {k: v for k, v in raw.items() if "${" in v and secrets.get(k) == v}
-    if not templated:
-        return
-    from hermes_cli.env_loader import resolve_home_dotenv
-    owned = _owns(hermes_home, process_home)
-    # A process-global key is read from os.environ, where the dotenv load expanded it against the live env: with
-    # a template env it keeps that expansion, and a later line naming it sees it (a value config.yaml bridged over
-    # it still differs, as on main).
-    pinned = profile_env.is_global_env if owned and template_env is not None else None
-    resolved = resolve_home_dotenv(Path(hermes_home), process_home=owned, lookup_env=template_env if owned else None,
-                                   live_names=pinned)
-    secrets.update((k, resolved[k]) for k in templated if k in resolved)
+    *process_home* and *template_env* are ``build_profile_secret_snapshot``'s."""
+    from hermes_cli.secret_snapshot import build_profile_secret_snapshot
+    return build_profile_secret_snapshot(Path(hermes_home), process_home=process_home,
+                                         template_env=template_env).as_env()
 
 
 def refresh_installed_secret_scope(hermes_home: Path) -> bool:

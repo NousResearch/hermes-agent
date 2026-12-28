@@ -17,8 +17,9 @@ export function applyGoalSnapshot(sid: string | null, goal: GoalSnapshot | null 
   }
 }
 
-// Mirror `hermes_cli/goals/manager.py::GOAL_RESUME_HINT` / `NEEDS_USER_PAUSE_PREFIX` / `NEEDS_USER_HINT`.
+// Mirror `hermes_cli/goals/manager.py::GOAL_RESUME_HINT` / `BUDGET_PAUSE_PREFIX` / `NEEDS_USER_PAUSE_PREFIX` / `NEEDS_USER_HINT`.
 const GOAL_RESUME_HINT = '/goal resume to continue'
+const BUDGET_PAUSE_PREFIX = 'turn budget exhausted'
 const NEEDS_USER_PAUSE_PREFIX = 'waiting on you: '
 const NEEDS_USER_HINT = 'waiting on you — resumes when you reply that it is done, or /goal resume'
 
@@ -67,8 +68,9 @@ export function goalLine(goal: GoalSnapshot | null): GoalLine | null {
 
     // Nothing else restarts this pause: the way out leads, ahead of a long (truncated) judge reason.
     const reason = pausedReason ? `${pausedReason} · ` : ''
+    const hint = pausedReason.startsWith(BUDGET_PAUSE_PREFIX) ? `/goal continue for ${goal.max_turns} more turns` : GOAL_RESUME_HINT
 
-    return { detail: `${GOAL_RESUME_HINT} · ${reason}${turns}`, glyph: '⏸', label: 'goal paused', title: goal.title }
+    return { detail: `${hint} · ${reason}${turns}`, glyph: '⏸', label: 'goal paused', title: goal.title }
   }
 
   return { detail: turns, glyph: '⊙', label: 'goal', title: goal.title }

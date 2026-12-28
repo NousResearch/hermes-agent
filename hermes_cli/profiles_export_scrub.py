@@ -6,6 +6,7 @@ Split out of :mod:`hermes_cli.profiles` (its facade over the clone/export paths)
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -25,6 +26,18 @@ _EXPORT_REDACT_SUFFIXES = frozenset({
 # ``Path(".cursorrules").suffix`` is "" — name-match; ``*.env.example`` uses endswith; a hand-named
 # config copy (``config.yaml.bak-my-note``) holds config.yaml's secrets under a suffix of its own.
 _EXPORT_REDACT_NAMES = frozenset({".cursorrules"})
+
+
+def copy_unless_vanished(src, dst):
+    """``copytree`` copy function for a live profile: a file deleted after its directory was listed is
+    skipped, as one gone before it was listed is. SQLite drops ``cron/executions.db-wal`` whenever its last
+    connection closes, which failed the whole export (#170264)."""
+    try:
+        return shutil.copy2(src, dst)
+    except FileNotFoundError:
+        if os.path.lexists(src):
+            raise
+        return dst
 
 
 def _should_redact_export_file(path: Path) -> bool:
@@ -122,28 +135,41 @@ def copy_profile_file(src: str, dst: str) -> str:
     stray close cannot cancel; releasing afterwards swaps them back for the POSIX locks SQLite
     believes it holds. A database that cannot be snapshotted fails the copy rather than
     shipping a torn or lock-stripping plain copy; a ``.db``-named file without the SQLite
-    header is not a database and copies plainly.
+    header is not a database and copies plainly. A source deleted after its directory was
+    listed is skipped (#170264), whichever kind of file it was.
     """
     source, dest = Path(src), Path(dst)
-    if source.suffix.casefold() not in _SQLITE_DB_SUFFIXES:
-        return shutil.copy2(src, dst)
-    from hermes_cli.backup_sqlite import _safe_copy_db
-    from persistence.sqlite._state import lockguard
-
-    held = lockguard.hold(source)
+    if not os.path.lexists(src):
+        return dst
     try:
-        if not _looks_like_sqlite(source):
+        if source.suffix.casefold() not in _SQLITE_DB_SUFFIXES:
             return shutil.copy2(src, dst)
-        copied = _safe_copy_db(source, dest)
-        # A connection opened while the snapshot ran had its POSIX locks cancelled by the
-        # snapshot's close without ever being guarded; guard it now so release() re-takes
-        # its POSIX locks instead of leaving it unlocked.
-        lockguard.hold(source, held)
-    finally:
-        lockguard.release(held)
-    if not copied:
-        raise OSError(
-            f"could not snapshot SQLite database {source} for the profile copy; "
-            "refusing to plain-copy a live database")
-    shutil.copystat(src, dst)
-    return dst
+        from hermes_cli.backup_sqlite import _safe_copy_db
+        from persistence.sqlite._state import lockguard
+
+        held = lockguard.hold(source)
+        try:
+            if not _looks_like_sqlite(source):
+                return shutil.copy2(src, dst)
+            copied = _safe_copy_db(source, dest)
+            # A connection opened while the snapshot ran had its POSIX locks cancelled by the
+            # snapshot's close without ever being guarded; guard it now so release() re-takes
+            # its POSIX locks instead of leaving it unlocked.
+            lockguard.hold(source, held)
+        finally:
+            lockguard.release(held)
+        if not copied:
+            if not os.path.lexists(source):  # vanished mid-snapshot, like copy_unless_vanished
+                dest.unlink(missing_ok=True)
+                return dst
+            raise OSError(
+                f"could not snapshot SQLite database {source} for the profile copy; "
+                "refusing to plain-copy a live database")
+        shutil.copystat(src, dst)
+        return dst
+    except FileNotFoundError:
+        # Deleted after its directory was listed (copy_unless_vanished, #170264): skip it, as
+        # one gone before it was listed is skipped. A source that still exists is a real error.
+        if os.path.lexists(src):
+            raise
+        return dst

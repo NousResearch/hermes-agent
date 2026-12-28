@@ -2,7 +2,6 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { RootTooltipProvider } from '@/components/ui/tooltip'
-import { MessageSquarePlus, MoreHorizontal, Plus } from '@/lib/icons'
 import type * as GroupRegistry from '@/plugins/hermes-bots/canonical-group-registry'
 import { useGatewayGroupRooms } from '@/plugins/hermes-bots/canonical-group-registry'
 import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
@@ -20,10 +19,19 @@ function GroupChats() {
   return <PortalGroupChats matches={useGroupChatMatches('')} />
 }
 
-vi.mock('@/plugins/hermes-bots/canonical-group-registry', async original => ({
-  ...await original<typeof GroupRegistry>(),
-  useGatewayGroupRooms: vi.fn(() => [])
-}))
+// What the room read could not reach: null for a one-profile read, else the unread profiles.
+const coverage = vi.hoisted(() => ({ unread: null as null | string[], elsewhere: [] as GroupRegistry.GatewayGroupRoom[] }))
+
+vi.mock('@/plugins/hermes-bots/canonical-group-registry', async original => {
+  const rooms = vi.fn((): GroupRegistry.GatewayGroupRoom[] => [])
+
+  return {
+    ...await original<typeof GroupRegistry>(),
+    useGatewayGroupRoomRead: () => ({ rooms: rooms(), unreadProfiles: coverage.unread }),
+    useGatewayGroupRooms: rooms,
+    useOtherMachineRooms: () => coverage.elsewhere
+  }
+})
 vi.mock('@/plugins/hermes-bots/group-chat-view', () => ({ openGroupChat: vi.fn() }))
 
 const dialog = vi.hoisted(() => ({ props: null as null | { onClose: () => void; onCreated: (key: string, origin: 'key') => void } }))
@@ -85,38 +93,6 @@ it('leaves no section behind while there is nothing to list (HADESK-132)', () =>
 
 const nextFrame = () => act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
 
-it('gives the Group chats section its own plain "+" (HADESK-277)', () => {
-  render(<RootTooltipProvider><PortalNewGroupChatAction /></RootTooltipProvider>)
-  const chatIcon = screen.getByRole('button', { name: 'New group chat' }).querySelector('svg')
-  const expected = render(<Plus aria-hidden />).container.querySelector('svg')
-
-  expect(chatIcon).not.toBeNull()
-  expect(chatIcon!.outerHTML).toBe(expected!.outerHTML)
-})
-
-it('keeps the Agents header stand-in chat-plus distinct from the New agent "+" (HADESK-277)', () => {
-  // Both actions as the Agents header lays them out while an empty Group chats stands down.
-  render(
-    <RootTooltipProvider>
-      <div data-slot="sidebar-section-label">
-        <button aria-label="New agent" type="button">
-          <Plus aria-hidden />
-        </button>
-        <PortalNewGroupChatAction variant="chat-plus" />
-      </div>
-    </RootTooltipProvider>
-  )
-  const chatIcon = screen.getByRole('button', { name: 'New group chat' }).querySelector('svg')
-  const agentIcon = screen.getByRole('button', { name: 'New agent' }).querySelector('svg')
-  const expected = render(<MessageSquarePlus aria-hidden />).container.querySelector('svg')
-  const plusExpected = render(<Plus aria-hidden />).container.querySelector('svg')
-
-  expect(chatIcon).not.toBeNull()
-  expect(chatIcon!.outerHTML).toBe(expected!.outerHTML)
-  expect(agentIcon!.outerHTML).toBe(plusExpected!.outerHTML)
-  expect(chatIcon!.outerHTML).not.toBe(agentIcon!.outerHTML)
-})
-
 it('a dismissed group dialog hands focus back to its "+"; a created group chat keeps it', async () => {
   render(<RootTooltipProvider><PortalNewGroupChatAction /></RootTooltipProvider>)
   const plus = screen.getByRole('button', { name: 'New group chat' })
@@ -164,6 +140,40 @@ describe('rooms seen under an agent that was active earlier', () => {
   afterEach(() => {
     $activeGatewayProfile.set('default')
     $connection.set(null)
+    coverage.unread = null
+  })
+
+  it("drop another agent's room once a host-wide read stops listing it (HADESK-777)", () => {
+    $connection.set({ connectionId: 'local' } as never)
+    coverage.unread = []
+    const view = show('default', [roomOf('writer', 'r9', 'Desk notes'), roomOf('default', 'r1', 'Launch crew')])
+    expect(listed()).toBe('Launch crew@default, Desk notes@writer')
+
+    // Disbanded from another window: the next host-wide read leaves it out.
+    show('default', [roomOf('default', 'r1', 'Launch crew')], view)
+    expect(listed()).toBe('Launch crew@default')
+  })
+
+  it("keep another agent's room while a host-wide read could not reach that agent", () => {
+    $connection.set({ connectionId: 'local' } as never)
+    coverage.unread = []
+    const view = show('default', [roomOf('writer', 'r9', 'Desk notes'), roomOf('default', 'r1', 'Launch crew')])
+
+    // writer's store failed this time: its rooms are unread, not gone.
+    coverage.unread = ['writer']
+    show('default', [roomOf('default', 'r1', 'Launch crew')], view)
+    expect(listed()).toBe('Launch crew@default, Desk notes@writer')
+  })
+
+  it("keep the active agent's rooms while a host-wide read could not reach that agent", () => {
+    $connection.set({ connectionId: 'local' } as never)
+    coverage.unread = []
+    const view = show('default', [roomOf('writer', 'r9', 'Desk notes'), roomOf('default', 'r1', 'Launch crew')])
+
+    // The active agent's store failed this time: its rooms are unread, not gone.
+    coverage.unread = ['default']
+    show('default', [roomOf('writer', 'r9', 'Desk notes')], view)
+    expect(listed()).toBe('Launch crew@default, Desk notes@writer')
   })
 
   it('stay listed when another agent becomes the active one', () => {
@@ -251,6 +261,24 @@ describe('rooms seen under an agent that was active earlier', () => {
   })
 })
 
+it('lists another machine’s chats with its name, offline ones too, and opens each on its own machine (#156639)', () => {
+  const studio = (roomId: string, name: string, offline: boolean) => ({
+    binding: { connectionId: 'studio', profile: 'default', roomId, roomName: name }, key: `canonical:studio:default:${roomId}`,
+    name, members: [], updatedAt: 0, room: { room_id: roomId, name, members: [] }, sourceLabel: 'Studio PC', offline
+  })
+  vi.mocked(useGatewayGroupRooms).mockReturnValue([])
+  coverage.elsewhere = [studio('r1', 'Six agents', false), studio('r2', 'Night shift', true)]
+  render(<RootTooltipProvider><GroupChats /></RootTooltipProvider>)
+  coverage.elsewhere = []
+
+  const row = screen.getByRole('button', { name: 'Six agents' })
+  expect(row.textContent).toContain('Studio PC')
+  expect(row.textContent).not.toContain('offline')
+  expect(screen.getByRole('button', { name: 'Night shift' }).textContent).toContain('Studio PC · offline')
+  fireEvent.click(row)
+  expect(openGroupChat).toHaveBeenLastCalledWith('canonical:studio:default:r1', 'key')
+})
+
 it('marks canonical group timestamps in the hover-swapped meta slot beside the action button', () => {
   const updatedAt = Date.now() - 29 * 86400 * 1000
   vi.mocked(useGatewayGroupRooms).mockReturnValue([
@@ -308,8 +336,4 @@ it('swaps a Desktop group chat’s member count for the row ellipsis in the same
   // not a bare text node, is what the swap rule can reach (portal-sidebar.css).
   expect(meta?.textContent?.trim()).toBe(BotsI18n.botsText().group.memberCount(2))
   expect(action).toBeTruthy()
-  // Same glyph as every other chat row's action, so the swap never reads as a different control.
-  expect(action?.querySelector('svg')?.outerHTML).toBe(
-    render(<MoreHorizontal aria-hidden />).container.querySelector('svg')?.outerHTML
-  )
 })

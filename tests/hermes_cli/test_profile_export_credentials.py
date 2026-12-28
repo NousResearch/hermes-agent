@@ -487,3 +487,15 @@ def test_export_copies_a_non_sqlite_db_named_file_plainly(tmp_path, monkeypatch)
     with tarfile.open(export_profile("testprofile", str(tmp_path / "export.tar.gz")), "r:gz") as tf:
         assert tf.extractfile("testprofile/notes.db").read() == b"plain text, not a database\n"
         assert "testprofile/notes.db-wal" not in tf.getnames()
+
+
+def test_copy_profile_file_skips_a_source_that_vanished_after_listing(tmp_path):
+    """The export copy function keeps copy_unless_vanished's contract (#170264) for plain
+    files and databases alike: a source deleted after its directory was listed is skipped,
+    not a failed export."""
+    from hermes_cli.profiles_export_scrub import copy_profile_file
+
+    for name in ("notes.txt", "plugin.db"):
+        dst = tmp_path / name
+        assert copy_profile_file(str(tmp_path / "gone" / name), str(dst)) == str(dst)
+        assert not dst.exists()

@@ -30,14 +30,6 @@ def test_resolution_reports_unavailable_without_installing(no_faster_whisper):
     assert attempts == []
 
 
-def test_transcription_is_what_installs(no_faster_whisper):
-    tools, attempts = no_faster_whisper
-    result = tools._transcribe_local("/tmp/absent.wav", "base")
-    assert attempts == [1], "the action path lost its on-demand install"
-    assert result["success"] is False
-    assert "faster-whisper not installed" in result["error"]
-
-
 @pytest.fixture
 def clip(tmp_path):
     """Half a second of silence: a valid WAV the dispatcher accepts."""
@@ -137,14 +129,12 @@ def test_an_install_that_succeeded_elsewhere_ends_the_backoff(monkeypatch):
 
 
 def test_autodetect_names_the_credential_it_bills_and_an_off_state(monkeypatch):
-    """Unset + OpenAI: the user's own key comes first, the managed gateway only without one, so
-    the report says which; with speech-to-text off there is nothing to autodetect."""
-    for key in ("OPENAI_API_KEY", "VOICE_TOOLS_OPENAI_KEY"):
-        monkeypatch.delenv(key, raising=False)
+    """Unset + OpenAI only ever rides the managed gateway (a direct key is never billed by
+    default), so the report names Nous; with speech-to-text off there is nothing to autodetect."""
     monkeypatch.setattr(transcription_tools, "_action_provider", lambda _cfg: "openai")
 
     assert transcription_tools.auto_stt_provider({"enabled": True}) == "nous"
     monkeypatch.setenv("OPENAI_API_KEY", "sk-direct")
-    assert transcription_tools.auto_stt_provider({"enabled": True}) == "openai"
+    assert transcription_tools.auto_stt_provider({"enabled": True}) == "nous"
     assert transcription_tools.auto_stt_provider({"enabled": False}) == "disabled"
     assert transcription_tools.auto_stt_provider({"enabled": True, "provider": "groq"}) is None

@@ -24,6 +24,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional
 from persistence import ProfileScope, StorageHealth
 from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported, ProfileRepairAdmin, StoreAdmin
 from persistence.core.backend import PersistenceStore
+from persistence.core.context import _canonical_dir
 
 __all__ = [
     "Persistence",
@@ -141,11 +142,11 @@ def profile_scope(profile: Optional[str] = None, *, home: Optional[Path] = None)
         target = get_default_hermes_root()
     else:
         target = get_hermes_home()
-    canonical = target.expanduser().resolve(strict=False)
+    canonical = _canonical_dir(target)  # the scope's own memoised resolve: this runs per watcher tick
     name = profile_name_for_home(canonical)
     if name is not None and name != "default" and (named_profile_home(canonical) or canonical) == canonical:
-        return ProfileScope(profile_dir=canonical, name=name)
-    return ProfileScope(profile_dir=canonical, name="default")
+        return ProfileScope(profile_dir=canonical, name=name, canonical=True)
+    return ProfileScope(profile_dir=canonical, name="default", canonical=True)
 
 
 def store_owner_name(profile_dir: Path) -> Optional[str]:
@@ -388,8 +389,9 @@ def storage_health(scope: ProfileScope) -> StorageHealth:
 
 
 def store_exists(scope: ProfileScope) -> bool:
-    """Whether ``scope`` has a store yet, answered by its readiness probe without opening, creating or migrating it."""
-    return storage_health(scope).probe().detail != "not initialized"
+    """Whether ``scope`` has a store yet, answered without opening, creating or migrating it. Background tickers ask
+    this for every served profile, so it is not the readiness probe's read: one connection per question per profile."""
+    return storage_health(scope).initialized()
 
 
 @contextmanager

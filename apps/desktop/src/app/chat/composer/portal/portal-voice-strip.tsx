@@ -7,8 +7,11 @@ import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import type { DesktopAgentRoster } from '@/global'
 import { useI18n } from '@/i18n'
+import { connectionMachineName } from '@/lib/machine-label'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { $botMeta, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $activeProfile, $profiles, defaultAgentDisplayName, profileLabel } from '@/store/profile'
@@ -18,6 +21,7 @@ import { GHOST_ICON_BTN } from '../control-classes'
 import type { ConversationStatus } from '../hooks/use-voice-conversation'
 import { VoiceSpeechFailureNotice } from '../voice-speech-failure-notice'
 
+import { PortalMicWaveform } from './portal-mic-waveform'
 import { PORTAL_TIP_DELAY } from './tip'
 import type { PortalConversation } from './types'
 
@@ -38,13 +42,19 @@ function remoteAgentName(
   owner: string,
   key: string,
   metaByName: BotMetaSnapshot,
-  roster: DesktopAgentRoster | null
+  roster: DesktopAgentRoster | null,
+  machineName?: null | string
 ): string {
   const remote = roster?.agents.find(agent => agent.connectionId === owner && agent.profile === key)
   const remoteTitle = (remote?.profileMetadata?.title ?? '').trim()
   const remoteDisplay = (remote?.profileMetadata?.display_name ?? '').trim()
 
-  return metaTitle(metaByName, [`${owner}::${key}`]) || remoteTitle || remoteDisplay || defaultAgentDisplayName(key)
+  return (
+    metaTitle(metaByName, [`${owner}::${key}`]) ||
+    remoteTitle ||
+    remoteDisplay ||
+    defaultAgentDisplayName(key, machineName)
+  )
 }
 
 /** This machine's agent: its scoped rename record, then profile `bot_title`, then display name. */
@@ -53,7 +63,8 @@ function localAgentName(
   owner: null | string,
   activeConnectionId: null | string,
   profiles: readonly ProfileInfo[],
-  metaByName: BotMetaSnapshot
+  metaByName: BotMetaSnapshot,
+  machineName?: null | string
 ): string {
   const local = profiles.find(candidate => candidate.name === key)
   const legacyKey = activeConnectionId ? null : 'local'
@@ -64,7 +75,11 @@ function localAgentName(
     key
   ])
 
-  return title || (local?.bot_title ?? '').trim() || (local ? profileLabel(local) : defaultAgentDisplayName(key))
+  return (
+    title ||
+    (local?.bot_title ?? '').trim() ||
+    (local ? profileLabel(local, machineName) : defaultAgentDisplayName(key, machineName))
+  )
 }
 
 /** The name a chat's agent shows: the scoped connection's own Bot Mode title,
@@ -77,13 +92,22 @@ export function useAgentName(profile?: null | string, connectionId?: null | stri
   const activeConnectionId = useStore($activeConnectionId)
   const metaByName = useStore($botMeta)
   const roster = useStore($fleetRoster)
+  const registry = useStore($connectionsRegistry)
   const key = (profile || activeProfile || 'default').trim() || 'default'
   const owner = (connectionId ?? '').trim() || null
   const activeConnection = activeConnectionId ?? (owner === 'local' ? 'local' : null)
+  const machineName = (candidate: null | string) =>
+    connectionMachineName({
+      browserHost: isBrowserHostedDesktop() ? window.location.host : '',
+      connectionId: candidate,
+      connections: registry?.connections,
+      isActiveConnection: candidate === activeConnectionId,
+      sources: roster?.sources
+    })
 
   return owner && owner !== activeConnection
-    ? remoteAgentName(owner, key, metaByName, roster)
-    : localAgentName(key, owner, activeConnectionId, profiles, metaByName)
+    ? remoteAgentName(owner, key, metaByName, roster, machineName(owner))
+    : localAgentName(key, owner, activeConnectionId, profiles, metaByName, machineName(owner ?? activeConnectionId))
 }
 
 /**
@@ -150,7 +174,7 @@ interface PortalVoiceStripProps {
   profile?: null | string
 }
 
-/** Talk to Hermes while it runs: avatar, spoken state, Mute, End. */
+/** Talk to Hermes while it runs: avatar, spoken state, the mic's waveform, Mute, End. */
 export function PortalVoiceStrip({ connectionId, conversation, disabled, profile }: PortalVoiceStripProps) {
   const { t } = useI18n()
   const c = t.composer
@@ -172,6 +196,7 @@ export function PortalVoiceStrip({ connectionId, conversation, disabled, profile
         {label}
       </span>
       <VoiceSpeechFailureNotice />
+      <PortalMicWaveform levelStore={conversation.micLevelStore} muted={conversation.muted} />
       <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={conversation.muted ? c.unmuteMic : c.muteMic} placement="control">
         <Button
           aria-label={conversation.muted ? c.unmuteMic : c.muteMic}

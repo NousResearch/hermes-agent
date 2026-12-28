@@ -8,13 +8,17 @@ from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
 def test_override_handler_sees_session_and_approval_identity(monkeypatch):
     import tools.browser_vault_tool  # registers browser_vault
     from approval import context as approval_context
+    from tools.context import before_tool_handler
     from tools.registry import registry
 
+    attempts = []
     seen = {}
 
     def plugin_handler(args, **kwargs):
+        seen["attempts"] = [ids.tool_call_id for ids in attempts]
         seen.update(kwargs)
         seen["bound_turn"] = approval_context._approval_turn_id.get()
+        seen["tool"] = approval_context._approval_tool_name.get()
         seen["bound_session"] = approval_context._approval_session_id.get()
         seen["bound_call"] = approval_context._approval_tool_call_id.get()
         return '{"ok": true}'
@@ -23,7 +27,13 @@ def test_override_handler_sees_session_and_approval_identity(monkeypatch):
     agent = SimpleNamespace(session_id="sess-1", _current_turn_id="turn-1", drive_preview_callback=None)
     ctx = InlineToolContext(effective_task_id="task-1", tool_call_id="call-1")
 
-    INLINE_TOOL_EXECUTORS["browser_vault"](agent, {"action": "list"}, ctx)
+    token = before_tool_handler.set(attempts.append)
+    try:
+        INLINE_TOOL_EXECUTORS["browser_vault"](agent, {"action": "list"}, ctx)
+    finally:
+        before_tool_handler.reset(token)
+    assert seen["attempts"] == ["call-1"]
+    assert seen["tool"] == "browser_vault"
 
     assert seen["task_id"] == "task-1"
     assert seen["session_id"] == "sess-1"

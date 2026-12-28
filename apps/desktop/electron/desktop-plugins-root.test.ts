@@ -218,21 +218,6 @@ describe('reconcileUnifiedDesktopHalves', () => {
     }
   )
 
-  it('installs a same-size rewrite in the same tick', async () => {
-    const home = makeHome()
-    const appRoot = path.join(home, 'desktop-plugins')
-    const source = path.join(home, 'plugins', 'media', 'desktop', 'plugin.js')
-    write(source, 'v1')
-    await reconcileUnifiedDesktopHalves(home, appRoot)
-    const kept = fs.statSync(source).mtime
-
-    write(source, 'v2')
-    fs.utimesSync(source, kept, kept)
-
-    expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([path.join(appRoot, 'media')])
-    expect(fs.readFileSync(path.join(appRoot, 'media', 'plugin.js'), 'utf8')).toBe('v2')
-  })
-
   it('installs a same-size rewrite that keeps its mtime, whatever the marker claims', async () => {
     // No clock decides: a marker stamped as verified after the source's last change (a network share's
     // clock behind the client, a host clock stepped back) must not hide a same-size, mtime-preserving rewrite.

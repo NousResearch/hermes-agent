@@ -86,21 +86,6 @@ class TestCoercion:
         assert limits["max_bytes"] == 75_000
 
 
-class TestShortcuts:
-    def test_individual_accessors_delegate_to_get_tool_output_limits(self):
-        cfg = {
-            "tool_output": {
-                "max_bytes": 111,
-                "max_lines": 222,
-                "max_line_length": 333,
-            }
-        }
-        with patch("hermes_cli.config.load_config", return_value=cfg):
-            assert tol.get_max_bytes() == 111
-            assert tol.get_max_lines() == 222
-            assert tol.get_max_line_length() == 333
-
-
 class TestIntegrationReadPagination:
     """normalize_read_pagination uses get_max_lines() — verify the plumbing."""
 

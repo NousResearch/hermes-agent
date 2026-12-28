@@ -5,6 +5,8 @@ export interface PortalComposerCopy {
   portalPlaceholders: readonly ((agent: string) => string)[]
   talkToHermes: string
   dictate: string
+  /** The dictation switch while it is on. */
+  turnOffDictation: string
   cancelDictation: string
   stopAndSend: string
   dictationStarted: string

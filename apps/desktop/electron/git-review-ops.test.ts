@@ -52,6 +52,36 @@ function gitHasConfiguredHooks() {
 // Read once at load; never spawned on Windows, where these tests are skipped anyway.
 const configuredHooksSupported = process.platform !== 'win32' && gitHasConfiguredHooks()
 
+// The real git ignores GIT_NO_LAZY_FETCH when a lazy read of a missing blob still succeeds.
+function gitHonoursNoLazyFetch() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lazy-probe-'))
+  const run = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, GIT_NO_LAZY_FETCH: '1' } })
+
+  try {
+    run('init', '-q', path.join(tmp, 'src'))
+    fs.writeFileSync(path.join(tmp, 'src', 'f'), 'probe\n')
+    run('-C', path.join(tmp, 'src'), 'add', 'f')
+    run('-C', path.join(tmp, 'src'), '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'p')
+    run('-C', path.join(tmp, 'src'), 'config', 'uploadpack.allowFilter', 'true')
+    const sha = run('-C', path.join(tmp, 'src'), 'rev-parse', 'HEAD:f').trim()
+    run('-c', 'protocol.file.allow=always', 'clone', '-q', '--bare', '--filter=blob:none', `file://${path.join(tmp, 'src')}`, path.join(tmp, 'dst'))
+
+    try {
+      run('-C', path.join(tmp, 'dst'), 'cat-file', '-p', sha)
+
+      return false
+    } catch {
+      return true
+    }
+  } catch {
+    return false
+  } finally {
+    fs.rmSync(tmp, { force: true, recursive: true })
+  }
+}
+
+const realGitHonoursNoLazyFetch = process.platform !== 'win32' && gitHonoursNoLazyFetch()
+
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { force: true, recursive: true })
@@ -482,15 +512,17 @@ test.skipIf(process.platform === 'win32' || !configuredHooksSupported)(
   }
 )
 
-// A git that reports *version*, appends each argv to *log* if given, and otherwise runs the real one.
-function gitReporting(version: string, log?: string) {
+// A git that reports *version*, appends each argv to *log* if given, and otherwise runs the real one,
+// which ignores GIT_NO_LAZY_FETCH unless *honours* (a distribution backport keeps the old version).
+function gitReporting(version: string, log?: string, honours = false) {
   const dir = makeMarkers()
   const bin = path.join(dir, 'git')
   const record = log ? `echo "$*" >> '${log}'\n` : ''
+  const strip = honours ? '' : 'unset GIT_NO_LAZY_FETCH\n'
 
   fs.writeFileSync(
     bin,
-    `#!/bin/sh\n${record}[ "$1" = --version ] && { echo 'git version ${version}'; exit 0; }\nexec git "$@"\n`,
+    `#!/bin/sh\n${record}[ "$1" = --version ] && { echo 'git version ${version}'; exit 0; }\n${strip}exec git "$@"\n`,
     { mode: 0o755 }
   )
 
@@ -522,6 +554,11 @@ test.skipIf(process.platform === 'win32')(
     assert.equal(await repoStatus(dir, gitReporting('2.44.0')), null)
     assert.ok(await repoStatus(dir, gitReporting('2.44.1')))
     assert.ok(await repoStatus(dir, gitReporting('2.45.1')))
+    // Ubuntu 24.04's git reports 2.43.0 and carries the backport: measured, not refused. Only a
+    // real git that honours GIT_NO_LAZY_FETCH can play that backport.
+    if (realGitHonoursNoLazyFetch) {
+      assert.ok(await repoStatus(dir, gitReporting('2.43.0', undefined, true)))
+    }
   }
 )
 
@@ -1028,6 +1065,39 @@ test('resolveRenamePath: brace rename resolves to the new path', () => {
 
 test('resolveRenamePath: brace rename collapsing a segment', () => {
   assert.equal(resolveRenamePath('src/{lib => }/file.ts'), 'src/file.ts')
+})
+
+test('a review row whose name looks like a glob acts on that file only', async () => {
+  const dir = makeRepo()
+  const target = path.join(dir, 'weird[1].txt')
+  const decoy = path.join(dir, 'weird1.txt')
+
+  fs.writeFileSync(target, 'base\n')
+  fs.writeFileSync(decoy, 'base\n')
+  execFileSync('git', ['add', '-A'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'pair'], { cwd: dir })
+  fs.appendFileSync(target, 'target edit\n')
+  fs.appendFileSync(decoy, 'decoy edit\n')
+
+  const staged = () => execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: dir, encoding: 'utf8' }).split('\n').filter(Boolean)
+  const diff = await reviewDiff(dir, 'weird[1].txt', 'uncommitted', null, false, 'git')
+
+  assert.match(diff, /target edit/)
+  assert.doesNotMatch(diff, /decoy edit/)
+  await reviewStage(dir, 'weird[1].txt', 'git')
+  assert.deepEqual(staged(), ['weird[1].txt'])
+  execFileSync('git', ['add', '--', 'weird1.txt'], { cwd: dir })
+  await reviewUnstage(dir, 'weird[1].txt', 'git')
+  assert.deepEqual(staged(), ['weird1.txt'])
+  await reviewRevert(dir, 'weird[1].txt', 'git')
+  fs.writeFileSync(path.join(dir, 'new[1].txt'), 'x\n')
+  fs.writeFileSync(path.join(dir, 'new1.txt'), 'y\n')
+  await reviewRevert(dir, 'new[1].txt', 'git')
+
+  assert.equal(fs.readFileSync(target, 'utf8'), 'base\n')
+  assert.equal(fs.readFileSync(decoy, 'utf8'), 'base\ndecoy edit\n')
+  assert.ok(!fs.existsSync(path.join(dir, 'new[1].txt')))
+  assert.ok(fs.existsSync(path.join(dir, 'new1.txt')))
 })
 
 test('repoStatus reports an untracked directory without recursively listing its contents', async () => {

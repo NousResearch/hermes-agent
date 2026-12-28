@@ -107,11 +107,14 @@ def _read_lineage_page(
             lineage_root=SessionId(session_ids[0]),
         )
     if tool_preview_chars is not None and selected:
+        from persistence.sqlite.conversation._store.uid_projection import with_timestamp
+        stamps = {r["id"]: r["timestamp"] for r in selected}
         selected_ids = [int(r["id"]) for r in selected]
         selected = holder._read_retrying_ioerr(lambda conn: fetch_rows_by_ids_with_preview(
             conn, selected_ids, tool_preview_chars=tool_preview_chars,
             extra_whole_tool_names=extra_whole_tool_names,
         ))
+        selected = [with_timestamp(row, stamps[row["id"]]) for row in selected]
     return selected, has_more if with_pagination else False, next_cursor
 
 
@@ -236,7 +239,8 @@ def get_messages_page(
             else (TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE)
         )
     active_clause = _active_clause(include_inactive, include_compacted)
-    session_ids = _resume_lineage_ids(holder, session_id) if include_ancestors else [session_id]
+    session_ids = (_resume_lineage_ids(holder, session_id, display=effective_view is TranscriptView.DISPLAY)
+                   if include_ancestors else [session_id])
     _validate_page_args(
         after_id=after_id, latest=latest, offset=offset,
         include_compacted=include_compacted, include_ancestors=include_ancestors,

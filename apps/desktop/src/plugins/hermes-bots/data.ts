@@ -12,21 +12,13 @@ import type { QueryFunctionContext } from '@tanstack/react-query'
 
 import { isBackfilledFacePng } from './avatar-image'
 import { botsText } from './i18n'
-import { displayName } from './labels'
-import {
-  aliasIdentityFor,
-  beginAliasRouteIndex,
-  botConnectionRoute,
-  botRosterMeta,
-  botRouteKey,
-  botWorkspaceOwnerKey,
-  indexAliasRoutes,
-  requestForBot,
-  resolveBotConnectionRoute,
-  setBotsWorkspaceOwner
-} from './routing'
+import { defaultBotMachineName, displayName } from './labels'
+import { findQualifiedMentionBot, keepOwnMentionForms } from './mention-match'
+import { hydrateRemoteRoster, rosterRevision } from './remote-roster'
+import { ROSTER_POLL_VISIBLE_MS, ROSTER_STALE_MS, type RosterQueryOptions, rosterRefetchInterval } from './roster-poll-config'
+import { aliasIdentityFor, beginAliasRouteIndex, botConnectionRoute, botRosterMeta, botRouteKey, botWorkspaceOwnerKey, indexAliasRoutes, requestForBot, resolveBotConnectionRoute, setBotsWorkspaceOwner } from './routing'
 import { rpcMethodMissing } from './rpc-errors'
-import { getPluginCtx, ID } from './shared'
+import { getPluginCtx, ID, isRelayedBrowserSecondaryWindow } from './shared'
 import type {
   AttentionClass,
   BotMeta,
@@ -38,10 +30,11 @@ import type {
   SessionPreview
 } from './types'
 
+export { ROSTER_ERROR_BACKOFF_MAX_MS, ROSTER_FOCUS_MIN_GAP_MS, ROSTER_POLL_BACKSTOP_MS, ROSTER_POLL_VISIBLE_MS, ROSTER_SESSION_CHANGE_DEBOUNCE_MS, ROSTER_SESSION_CHANGE_GAP_MS, ROSTER_STALE_MS, type RosterQueryOptions, rosterWindowIsViewed } from './roster-poll-config'
 export const ROSTER_KEY = [ID, 'roster']
 // Bounded retries. `retry: true` keeps React Query in isLoading until the
 // first success, so a stalled profiles.list (live state.db write lock, SSH
-// flap) leaves the Bots sidebar on a spinner with no error card. The 5s
+// flap) leaves the Bots sidebar on a spinner with no error card. The
 // refetchInterval and the gateway-open effect already recover drops.
 const ROSTER_QUERY_RETRY = 2
 
@@ -582,11 +575,12 @@ export async function saveBotMeta(
 
   // Avatar image → profile asset store (feature-detected; local storage
   // remains the fallback rendering source on older gateways) — but only when
-  // the image actually CHANGED. Every Edit Profile save sends the image key
-  // (changed or not); a no-op `clear` from one machine can race another
-  // machine's just-pushed avatar and wipe it server-side, and a no-op
-  // `data` push re-uploads the full data URL for nothing.
-  if ('image' in patch && patch.image !== (prevMeta.image ?? null)) {
+  // the image actually CHANGED: a no-op `clear` can race another machine's
+  // just-pushed avatar and wipe it, a no-op `data` re-uploads it for nothing.
+  // This window may not have read a stored photo yet, so the row's word counts.
+  const storedPhoto = Boolean(prevMeta.image || prevMeta.imageKind === 'photo' || bot.has_avatar)
+
+  if ('image' in patch && (patch.image ? patch.image !== prevMeta.image : storedPhoto)) {
     try {
       const req = patch.image
         ? route
@@ -861,9 +855,7 @@ interface UnionAgentRow {
   connectionLabel?: string
   handle?: string
   profile?: string
-  /** Credential-free metadata Electron enumerates alongside the name — the
-   *  only source of a REMOTE row's title, since profiles.list is asked of the
-   *  active gateway alone. */
+  /** Credential-free presentation metadata, independent of optional session reads. */
   profileMetadata?: Pick<RosterRow, 'description' | 'display_name' | 'has_avatar' | 'title' | 'ui_meta'>
   /** False when the source lists the profile but does not serve it. */
   reachable?: boolean
@@ -953,6 +945,7 @@ async function readActiveRoster(
     ? routes.find(r => r?.connectionId === activeConnectionId && r?.profile === activeBot.name)
     : undefined
 
+  const revision = rosterRevision
   const response = route
     ? await host.requestProfile<RosterSnapshot>(route, 'profiles.list', {})
     : await requestForBot<RosterSnapshot>(activeBot, 'profiles.list', {})
@@ -973,17 +966,17 @@ async function readActiveRoster(
       )
 
       const owner = exact || (targets.length === 1 ? targets[0] : undefined)
-
+      const observed = row.canonical_session === undefined ? row : { ...row, rosterRevision: revision }
       return owner
         ? {
-            ...row,
+            ...observed,
             connectionId: owner.connectionId,
             connectionKind: owner.mode,
             targetProfile: owner.targetProfile || row.name,
             route: owner,
             sourceScoped: true
           }
-        : row
+        : observed
     })
   }
 
@@ -1011,24 +1004,22 @@ async function fetchRosterSnapshot(
 
   // Discover the wider fleet alongside the active source. A dead remote may
   // delay enrichment, but cannot hold the active source's rows off screen.
-  let unionSettled = typeof host.agents !== 'function'
+  let fleetPending = typeof host.agents === 'function'
 
   const unionRead =
     typeof host.agents === 'function'
       ? Promise.resolve()
           .then(() => host.agents())
-          .then(
-            union => {
-              unionSettled = true
+          .catch(() => null)
+          .then(union => {
+            fleetPending = Boolean(
+              union?.sources?.some(
+                source => source.connectionId !== activeConnectionId && source.reachable && !source.error
+              )
+            )
 
-              return union as UnionRoster
-            },
-            () => {
-              unionSettled = true
-
-              return null
-            }
-          )
+            return union as UnionRoster | null
+          })
       : null
 
   const local = await readActiveRoster(activeConnectionId, checkOwner)
@@ -1036,7 +1027,7 @@ async function fetchRosterSnapshot(
   // trigger the pane's SOUL.md backfill.
   serverInjectsProtocol = Boolean(local?.bot_mode_protocol)
 
-  if (publish && !unionSettled) {
+  if (publish && fleetPending) {
     const previous = $lastRoster.get().filter(row => !row?.ghost)
 
     const verified = (local.profiles || []).filter(
@@ -1067,7 +1058,9 @@ async function fetchRosterSnapshot(
       const merged = mergeMultiSourceRoster(local, union, activeConnectionId, previous)
       const sources = Array.isArray(union?.sources) ? union.sources : []
       traceRosterSnapshot(local, sources, activeConnectionId, merged?.profiles || [])
-      const profiles = (merged?.profiles || []).map(row => annotateBotSource(row, sources))
+      const annotated = (merged?.profiles || []).map(row => annotateBotSource(row, sources))
+      // A relayed pop-out keeps the inventory but leaves other machines' background reads to the opener.
+      const profiles = isRelayedBrowserSecondaryWindow() ? annotated : await hydrateRemoteRoster(annotated, checkOwner)
       await reconcileBotMeta(profiles, issuedAt, checkOwner)
 
       return {
@@ -1122,9 +1115,10 @@ async function reconcileBotMeta(rows: RosterRow[], fetchedAt: number, checkOwner
   )
 }
 
-/** The live roster query for one connection: the Bots pane's `useRoster` and the headless
- *  publisher (`roster-publisher.ts`) observe the same cache entry with the same polling. */
-export function rosterQueryOptions(activeConnectionId: null | string | undefined) {
+/** The live roster query for one connection with caller-scoped polling and error backoff. */
+export function rosterQueryOptions(activeConnectionId: null | string | undefined, options?: RosterQueryOptions) {
+  const basePollMs = options?.pollMs === undefined ? ROSTER_POLL_VISIBLE_MS : options.pollMs
+
   return {
     queryKey: [...ROSTER_KEY, activeConnectionId],
     queryFn: ({ client, queryKey, signal }: QueryFunctionContext) =>
@@ -1142,15 +1136,16 @@ export function rosterQueryOptions(activeConnectionId: null | string | undefined
         },
         signal
       ),
-    refetchInterval: 5000,
-    staleTime: 5000,
+    refetchInterval: rosterRefetchInterval(basePollMs),
+    refetchOnWindowFocus: true,
+    staleTime: ROSTER_STALE_MS,
     retry: ROSTER_QUERY_RETRY,
     retryDelay: (attempt: number) => Math.min(15000, 1000 * 2 ** attempt)
   }
 }
 
-export function useRoster() {
-  return useQuery(rosterQueryOptions(useValue(host.state.connectionId)))
+export function useRoster(options?: RosterQueryOptions) {
+  return useQuery(rosterQueryOptions(useValue(host.state.connectionId), options))
 }
 
 /** Fill the live connection's roster cache entry without mounting the Bots
@@ -1539,7 +1534,12 @@ export function botFriendlyNames(bot: Partial<RosterRow> | null | undefined): Ar
       alias.name
     : null
 
-  return [bot?.ui_meta?.['hermes-bots']?.title, localTitle, aliasTitle, bot?.title, bot?.display_name]
+  // An untitled default answers to its Cloud machine's name too (`@spark`), after every explicit name.
+  const machineName = defaultBotMachineName(bot)
+
+  const explicitDisplayName = !(bot?.display_name_from_machine && bot?.remoteSource) ? bot?.display_name : null
+
+  return [bot?.ui_meta?.['hermes-bots']?.title, localTitle, aliasTitle, bot?.title, explicitDisplayName, machineName]
 }
 
 /** The tag autocomplete inserts for a bot: the renamed (friendly) slug when
@@ -1582,7 +1582,8 @@ export function isActiveRosterBot(
     return Boolean(activeId) && activeId === botId && botName === activeName
   }
 
-  if (activeId && activeId !== 'local' && botId && activeId !== botId) {
+  // 'local' is a machine like any other; only an unknown id falls back to the name.
+  if (activeId && botId && activeId !== botId) {
     return false
   }
 
@@ -1724,6 +1725,9 @@ export function resolveRosterMentions(
     }
   }
 
+  const own = members.find(bot => bot?.name && isActiveRosterBot(bot, active))
+  keepOwnMentionForms(byForm, formsByBot, own, active.connectionId)
+
   const mentioned: RosterRow[] = []
   const seen = new Set<string>()
 
@@ -1739,9 +1743,7 @@ export function resolveRosterMentions(
     }
 
     const bot = connection
-      ? [...formsByBot].find(
-          ([row, forms]) => String(row.connectionId || '').toLowerCase() === connection && forms.has(token)
-        )?.[0]
+      ? findQualifiedMentionBot(formsByBot, connection, token, row => botHandle(row.name, row))
       : byForm.get(token)
 
     if (!bot) {

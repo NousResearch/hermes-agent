@@ -33,6 +33,14 @@ js-install-whatsapp-bridge:
 electron-runtime:
     node scripts/build/electron-runtime.mjs --source .
 
+# Desktop before/after rig: app legs at any ref, fake machines, headless Electron, shots
+# (`just desktop-rig up --leg main=origin/main --leg head=. --machine "Cloud box=v1.0.2"`;
+# guide: apps/docs/content/en/developer-guide/desktop-rig.md)
+[group('desktop')]
+[positional-arguments]
+desktop-rig *args:
+    scripts/hermes-python -m scripts.desktop_rig "$@"
+
 # Run every blocking lint check CI runs (`just check --only health`)
 [group('check')]
 [positional-arguments]
@@ -156,7 +164,7 @@ icons:
 docs-install:
     npm ci --prefix apps/docs
 
-# Build the docs app (Next static export, both locales)
+# Build the Next.js docs server for both locales
 [group('docs')]
 docs-build:
     npm run build --prefix apps/docs

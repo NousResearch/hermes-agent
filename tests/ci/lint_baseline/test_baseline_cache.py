@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from threading import Barrier
 
 import pytest
 
@@ -98,6 +99,51 @@ def test_sparse_fallback_on_cache_miss_subtracts_preexisting_and_catches_new(tmp
     assert summary.count("**🆕 New issues (1):**") == 2
     assert "F841" in summary and "invalid-assignment" in summary
     assert _git(repo, "status", "--short") == ""
+
+
+@pytest.mark.parametrize("full_ty, failure", [(True, "ty"), (True, "ruff"), (False, "ty")])
+def test_cache_miss_only_overlaps_ty_scans_for_changed_files(tmp_path, monkeypatch, full_ty, failure):
+    repo, base_sha = _init_repo(tmp_path)
+    (repo / "pkg/mod.py").write_text("updated = True\n", encoding="utf-8")
+    _git(repo, "commit", "-qam", "change one file")
+
+    # Both Ruff scans must be able to run alongside ty. Failing a head scan
+    # makes it observable whether the full base scan was launched prematurely.
+    ready = Barrier(3 if full_ty else 4, timeout=10)
+    ty_scans = []
+
+    def ruff(cwd, files, ruff_bin):
+        assert files == ["pkg/mod.py"]
+        ready.wait()
+        if cwd == repo and failure == "ruff":
+            raise RuntimeError("ruff failed")
+        return "[]"
+
+    def ty(cwd, files, ty_bin, *, ty_python):
+        ty_scans.append("head" if cwd == repo else "base")
+        assert files == (None if full_ty else ["pkg/mod.py"])
+        if cwd == repo or not full_ty:
+            ready.wait()
+        if cwd == repo and failure == "ty":
+            raise RuntimeError("ty failed")
+        return "[]"
+
+    monkeypatch.setattr(lint_baseline, "_run_ruff", ruff)
+    monkeypatch.setattr(lint_baseline, "_run_ty", ty)
+    with pytest.raises(RuntimeError, match=f"{failure} failed"):
+        lint_baseline._collect_diff_reports(
+            repo, base_sha, _git(repo, "rev-parse", "HEAD"), None, "ruff", "ty",
+            ty_python=tmp_path, full_ty_on_miss=full_ty,
+        )
+    assert sorted(ty_scans) == (["head"] if full_ty else ["base", "head"])
+
+
+def test_failed_report_replace_leaves_no_temporary_file(tmp_path):
+    destination = tmp_path / "output/report"
+    destination.mkdir(parents=True)
+    with pytest.raises(OSError):
+        lint_baseline._atomic_write_text(destination, "[]")
+    assert list(destination.parent.iterdir()) == [destination]
 
 
 def test_cache_miss_base_ty_scan_resolves_imports_from_base_tree_only(tmp_path):

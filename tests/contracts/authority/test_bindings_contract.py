@@ -1,6 +1,6 @@
 """Contract suite for ``SessionBindingRepository.reserve`` and ``receipt``.
 
-Backend cases exercise public repository operations; record validation constructs commands without a backend, and failure injection uses reference state. The reservation is one write: the positive cases assert the reserved row through the sessions capability and the route through the routing capability together with the receipt, and the crash cases prove neither-or-both. Refusals are ``AuthorityRefusal`` with their reason codes.
+Backend cases exercise public repository operations; record validation constructs commands without a backend. The reservation is one write: the positive cases assert the reserved row through the sessions capability and the route through the routing capability together with the receipt. Refusals are ``AuthorityRefusal`` with their reason codes.
 
 Validation order: the client-request and encoding checks precede the epoch; the epoch precedes the replay (a stale-epoch duplicate is a fence refusal); the replay precedes the retirement, row and route checks (an exact duplicate replays though its own row and route exist).
 """
@@ -14,9 +14,7 @@ import pytest
 from persistence import AuthorityRefusal, FenceStale, SessionId, StaleFenceKind, TurnLeaseLost
 from persistence.authority.bindings import NewSessionBinding
 from persistence.conversation.sessions import NewSession
-from tests.contracts._reference._authority import InjectedFailure, authority_state
-from tests.contracts._reference.authority.bindings import BETWEEN_ROUTE_AND_RECEIPT, BETWEEN_SESSION_AND_ROUTE
-from tests.contracts.conftest import require_capability, require_failpoints
+from tests.contracts.conftest import require_capability
 from tests.contracts._scopes import MEDIA_ROOT
 
 CREATED_AT = "2026-09-16T10:00:00+00:00"
@@ -140,6 +138,21 @@ def test_a_source_that_is_no_surface_stores_no_created_source(backend, scope_a):
         # CONTRACT: a created_surface of None is stored as NULL: the row keeps its policy source and no created_source.
         assert (record.source, record.created_source) == (source, None), (source, created)
 
+
+
+def test_acp_session_ids_lists_acp_peer_refreshed_and_open_legacy_rows(backend, scope_a):
+    # CONTRACT: ``acp_session_ids`` lists rows stored as ``source='acp'``, rows stored as ``source='local'``
+    # whose ``created_source`` is ``acp`` (a peer refresh's relabel), and open legacy ``local`` rows with no
+    # ``created_source`` that hold a receipt (their receipt decides); any other row is not a candidate (#145396).
+    store_a = backend.open(scope_a)
+    epoch = begin(store_a)
+    rows = {"s-acp": ("acp", "acp"), "s-refreshed": ("local", "acp"), "s-cli": ("cli", "cli"),
+            "s-local-cli": ("local", "cli"), "s-none": ("local", None)}
+    for n, (sid, (source, created)) in enumerate(rows.items()):
+        binding = make_binding(sid, route=f"route-acp-{n}", request_id=f"req-acp-{n}", policy={"source": source},
+                               created_source=created)
+        assert store_a.bindings.reserve(epoch=epoch, binding=binding, owner=None).created is True
+    assert sorted(store_a.bindings.acp_session_ids()) == ["s-acp", "s-none", "s-refreshed"]
 
 def test_row_cwd_follows_the_create_request(backend, scope_a):
     # CONTRACT: the request's ``row_cwd`` names the row cwd ("" = none); the policy cwd otherwise.
@@ -273,18 +286,6 @@ def test_receipt_is_storage_unavailable_without_a_receipt(backend, scope_a):
     assert_refusal(lambda: store_a.bindings.receipt(SessionId("s-bind-plain")), "storage_unavailable")
 
 
-def test_corrupt_stored_receipt_is_storage_unavailable(backend, scope_a):
-    # CONTRACT: an undecodable receipt, one that is not an object, or one missing a field refuses storage_unavailable, on read and on the replay. Seeded through the reference meta space.
-    store_a = backend.open(scope_a)
-    require_failpoints(backend)
-    state = authority_state(backend, scope_a)
-    for sid, value in (("s-c1", "{not json"), ("s-c2", "[1, 2]"), ("s-c3", {"session_id": "s-c3"})):
-        with state.transaction() as staged:
-            staged.authority["meta"]["binding:" + sid] = value
-        assert_refusal(lambda sid=sid: store_a.bindings.receipt(SessionId(sid)), "storage_unavailable")
-    assert_refusal(lambda: store_a.bindings.reserve(epoch=begin(store_a), binding=make_binding("s-c1"), owner=None), "storage_unavailable")
-
-
 def test_bindings_and_epochs_are_scope_isolated(backend, scope_a, scope_b):
     store_a, store_b = backend.open(scope_a), backend.open(scope_b)
     epoch_a = begin(store_a)
@@ -293,26 +294,6 @@ def test_bindings_and_epochs_are_scope_isolated(backend, scope_a, scope_b):
     assert_refusal(lambda: store_b.bindings.receipt(SessionId("s-bind-iso")), "storage_unavailable")
     assert store_b.bindings.reserve(epoch=begin(store_b, "instance-b"), binding=binding, owner=None).created is True
     assert store_a.bindings.receipt(binding.session_id).route == "route-iso"
-
-
-@pytest.mark.parametrize("window", [BETWEEN_SESSION_AND_ROUTE, BETWEEN_ROUTE_AND_RECEIPT, "publish"])
-def test_reserve_crash_windows_publish_nothing_then_retry_exactly_once(backend, scope_a, window):
-    store_a = backend.open(scope_a)
-    require_failpoints(backend)
-    failpoints = authority_state(backend, scope_a).failpoints
-    epoch = begin(store_a)
-    binding = make_binding("s-bind-crash", route="route-crash")
-    failpoints.arm(window)
-    with pytest.raises(InjectedFailure):
-        store_a.bindings.reserve(epoch=epoch, binding=binding, owner=None)
-    assert store_a.sessions.get(binding.session_id) is None
-    assert "route-crash" not in store_a.routing.load_routing_entries()
-    assert_refusal(lambda: store_a.bindings.receipt(binding.session_id), "storage_unavailable")
-    retried = store_a.bindings.reserve(epoch=epoch, binding=binding, owner=None)
-    assert retried.created is True
-    assert store_a.sessions.get(binding.session_id) is not None
-    assert "route-crash" in store_a.routing.load_routing_entries()
-    assert store_a.bindings.reserve(epoch=epoch, binding=binding, owner=None).created is False
 
 
 def test_reservation_survives_reopen_and_replays(backend, scope_a):

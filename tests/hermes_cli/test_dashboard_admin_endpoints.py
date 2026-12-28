@@ -886,6 +886,22 @@ class TestUpdateCheckEndpoint:
         assert refused["error"] == "dashboard_update_managed_externally"
         assert refused["update_command"] == ""
 
+    def test_launcher_named_install_state_offers_no_update(self, monkeypatch, tmp_path):
+        """Its update is refused at admission, so the status offers no Update button either."""
+        monkeypatch.setattr(_cfg_mod, "detect_install_method", lambda *a, **k: "git")
+        monkeypatch.setattr("hermes_cli.source_check.check_for_updates", lambda **kw: {"behind": 5, "commits": []})
+        monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", str(tmp_path / "named"))
+
+        body = self.client.get("/api/hermes/update/check").json()
+        assert body["can_apply"] is False
+        assert body["update_available"] is False
+        assert body["update_command"] == ""
+        assert "HERMES_INSTALL_STATE_DIR" in body["message"]
+
+        refused = self.client.post("/api/hermes/update").json()
+        assert refused["ok"] is False
+        assert "HERMES_INSTALL_STATE_DIR" in refused["message"]
+
 
 class TestDebugShareEndpoint:
     """POST /api/ops/debug-share is the System page's ``hermes debug share --nous``: the redacted
@@ -1018,7 +1034,7 @@ class TestToolsConfigEndpoints:
         self.client, self.header = _client()
 
 
-    def test_save_env_writes_key_and_validates_allowlist(self):
+    def test_save_env_writes_key_and_validates_allowlist(self, monkeypatch):
         from hermes_cli.config import get_env_value
 
         cfg = self.client.get("/api/tools/toolsets/web/config").json()
@@ -1033,6 +1049,11 @@ class TestToolsConfigEndpoints:
         if not key:
             pytest.skip("no env-var-bearing web provider in this build")
 
+        # The real save publishes the key into os.environ, and a non-credential key
+        # (FIRECRAWL_API_URL) is not blanked per test. Record an undo first: delenv of an
+        # absent key records none, so the value would outlive this test.
+        monkeypatch.setenv(key, "unset")
+        monkeypatch.delenv(key)
         r = self.client.put(
             "/api/tools/toolsets/web/env", json={"env": {key: "test-secret-123"}}
         )

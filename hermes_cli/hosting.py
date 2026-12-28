@@ -46,6 +46,7 @@ def own_cloud_machine_id() -> Optional[str]:
 
 def on_hermes_cloud_machine() -> bool:
     """Is this install running ON a Hermes Cloud machine (stamped ``HERMES_HOSTING=nous_cloud``, or
-    provisioned with its own machine id)? Machine env only, never config: the Nous token refresh asks
-    it, and that refresh can run while Remote Config is still loading this profile's config."""
+    provisioned with its own machine id)? Machine env only, never config, so it is safe to ask while
+    Remote Config is still loading this profile's config. A self-hosted ``hermes dashboard register``
+    also writes an ``agent:`` client id, so the login scope asks :func:`hosted_by_nous_cloud` instead."""
     return hosted_by_nous_cloud() or _stamped_machine_id() is not None

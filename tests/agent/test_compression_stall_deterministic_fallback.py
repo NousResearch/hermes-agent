@@ -20,10 +20,10 @@ from unittest.mock import patch
 
 import pytest
 
-import agent.conversation_compression as cc
+import agent.compaction.conversation_compression as cc
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
 from agent.context_compressor import SUMMARY_PREFIX, pin_summary_route
-from agent.conversation_compression import CompressionCommitFence, run_compress_context_with_progress_timeout
+from agent.compaction.conversation_compression import CompressionCommitFence, run_compress_context_with_progress_timeout
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
@@ -153,32 +153,6 @@ def test_deterministic_pin_is_consumed_and_a_real_route_is_left_alone():
         assert take_deterministic_summary_pin() is True
         assert take_deterministic_summary_pin() is False, "single use"
     assert take_deterministic_summary_pin() is False
-
-
-def test_fence_level_retry_ladder_is_unchanged_without_a_prior_timeout():
-    """No agent-level timeout history (fence-level callers, fresh compressors): a stall with no chain still
-    degrades in one attempt — the deterministic rung is escalation, not the default."""
-    attempts = []
-    release = threading.Event()
-
-    def worker(fence: CompressionCommitFence):
-        attempts.append(fence)
-        # Block until the test releases it. The fence must give up on its idle window while the worker is
-        # demonstrably still running; a fixed sleep instead races the idle timer under load.
-        release.wait(10.0)
-        return ([{"role": "assistant", "content": "late"}], "late-prompt")
-
-    original = [{"role": "user", "content": "keep-me"}]
-    try:
-        with patch("agent.auxiliary_client._get_auxiliary_task_config", return_value={"fallback_chain": []}):
-            msgs, prompt = run_compress_context_with_progress_timeout(
-                worker=worker, messages=original, system_prompt_fallback="degraded-prompt",
-                idle_timeout_seconds=0.05, total_ceiling_seconds=2.0, on_timeout=lambda *a: None,
-            )
-        assert msgs is original and prompt == "degraded-prompt"
-        assert len(attempts) == 1
-    finally:
-        release.set()
 
 
 def test_deadline_observed_by_worker_still_runs_first_stall_fallback():

@@ -137,7 +137,7 @@ def _verify(monkeypatch, restart, *, fleet_state="current", plan=None, dashboard
     monkeypatch.setattr("hermes_cli.update_cmd_maint._refresh_dashboard_after_update",
                         lambda **k: refreshed.append(k) or set(dashboards_down))
     monkeypatch.setattr(update_receipt, "_code_identity", lambda **k: {})
-    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda: None)
+    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda **_: None)
     monkeypatch.setattr("hermes_cli.update_cmd_stale_survivors.signal_stale_fleet_survivors", lambda *a: None)
     monkeypatch.setattr(fleet_verify, "_collect_fleet_snapshot",
                         lambda outcome, expected: [{"profile": "default", "pid": 1563620, "state": fleet_state}])

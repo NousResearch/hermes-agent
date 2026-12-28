@@ -5,6 +5,8 @@ import { useMemo } from 'react'
 import { $apiRequestScope } from '@/api/client'
 import type { DesktopConnectionsRegistry } from '@/global'
 import type { SessionInfo } from '@/hermes'
+import type { Translations } from '@/i18n'
+import { connectionMachineName } from '@/lib/machine-label'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { resolveProfileColor } from '@/lib/profile-color'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -15,8 +17,13 @@ import { $sessionProfilesFailed, $sessionsLoadError, isSessionProfileUnread } fr
 
 import type { SidebarSessionGroup } from './projects/workspace-groups'
 
+/** What to call the `local` source while no registry names it: in the Webapp, the host serving it;
+ *  in the app, this device, until the registry has loaded. */
+export const localMachineTitle = (t: Translations): string =>
+  isBrowserHostedDesktop() ? t.settings.gateway.webappHostTitle : t.commandCenter.thisDevice
+
 /** A gateway section's name: its registry label, else `localLabel` for the `local` source a
- *  registry does not list (the Webapp's one gateway, the host serving it), else the raw id. */
+ *  registry does not list (`localMachineTitle`), else the raw id. */
 export function gatewayLabel(
   connectionId: string,
   registry: DesktopConnectionsRegistry | null,
@@ -68,12 +75,21 @@ function ownerGroup(
   colors: Record<string, string>
 ): SidebarSessionGroup {
   const gateway = registry?.connections.find(connection => connection.id === connectionId)
+  const gatewayName = gateway?.label || connectionId
+  const machine = connectionMachineName({
+    connectionId,
+    connections: registry?.connections,
+    isActiveConnection: false
+  })
+  const agentName = defaultAgentDisplayName(profile, machine)
 
   return {
     id: JSON.stringify([connectionId, profile]),
-    label: connectionId
-      ? `${gateway?.label || connectionId} · ${defaultAgentDisplayName(profile)}`
-      : defaultAgentDisplayName(profile),
+    label: gatewayName
+      ? agentName.trim().toLowerCase() === gatewayName.trim().toLowerCase()
+        ? agentName
+        : `${gatewayName} · ${agentName}`
+      : agentName,
     connectionId,
     profile,
     mode: 'profile',
@@ -97,7 +113,11 @@ export function scopeGatewaySessionGroups(groups: SidebarSessionGroup[], scope: 
   return groups.map(group => ({
     ...group,
     id: JSON.stringify([scope, group.id]),
-    label: mixed ? group.label : defaultAgentDisplayName(group.profile!)
+    label: mixed
+      ? group.label
+      : group.profile === 'default' && !group.label.includes(' · ')
+        ? group.label
+        : defaultAgentDisplayName(group.profile!)
   }))
 }
 

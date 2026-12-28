@@ -1,7 +1,9 @@
 import { fileURLToPath } from 'node:url'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
+
+import { launchCoreChromium } from './harness'
 
 // The window-drag regions of a redesign page, read from Chromium's own cascade over the app's
 // stylesheets: `-webkit-app-region` is what Electron turns into the OS drag area.
@@ -46,7 +48,7 @@ test.beforeAll(async () => {
   })
   await server.listen()
   url = `${server.resolvedUrls!.local[0]}portal-page-drag-test`
-  browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+  browser = await launchCoreChromium()
 })
 
 test.afterAll(async () => {
@@ -109,6 +111,9 @@ test('a redesign page drags the window across its top band, clear of its control
     // already drags) adds none, and a link in the zone stays clickable.
     expect((await strip(page, '[data-testid="stripless-zone"]')).region).toBe('drag')
     expect(await region(page, '[data-testid="stripless-zone"] a')).toBe('no-drag')
+    // A plugin page's SandboxedFrame: the buttons inside it are not in this document, so the
+    // frame itself must take the clicks in the band.
+    expect(await region(page, '[data-testid="stripless-zone"] iframe')).toBe('no-drag')
     expect((await strip(page, '[data-testid="strip-zone"]')).region).not.toBe('drag')
   } finally {
     await page.close()

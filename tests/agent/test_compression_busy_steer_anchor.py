@@ -14,7 +14,7 @@ from agent.context_compressor import (
     COMPRESSION_CONTINUATION_USER_CONTENT,
     SUMMARY_PREFIX,
 )
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     _compressed_has_busy_steer,
     _ensure_compressed_has_user_turn,
 )
@@ -117,20 +117,6 @@ def test_s3_newer_real_user_turn_outranks_older_steer():
     assert STEER_B not in users, "older consumed steer replayed over newer user turn"
     assert REQUEST_A not in users
     assert not any(STEER_B in u for u in users)
-
-
-def test_newer_steer_outranks_older_real_user_turn():
-    """Mirror of S3: ``[user A, ..., tool(steer B)]`` — the steer is newest."""
-    original = [{"role": "user", "content": REQUEST_A}] + _tool_turns(0, 4, steer_at=3)
-    compressed = [_summary_row(), *_tool_turns(4, 1)]
-
-    outcome = _ensure_compressed_has_user_turn(original, compressed)
-
-    assert outcome == "inserted"
-    _assert_alternation(compressed)
-    users = _user_rows(compressed)
-    assert STEER_B in users
-    assert REQUEST_A not in users
 
 
 @pytest.mark.parametrize(

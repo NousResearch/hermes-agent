@@ -42,7 +42,7 @@ sidebar_position: 1
 | **LM Studio** | `hermes model` → "LM Studio"（provider: `lmstudio`，可选 `LM_API_KEY`） |
 | **自定义端点** | `hermes model` → 选择"Custom endpoint"（保存在 `config.yaml`） |
 
-官方 API key 路径请参见专属的 [Google Gemini 指南](../guides/google-gemini.md)。
+Google Gemini 支持（`gemini`、`google-ai-ultra`）由官方 `google` 插件提供。新安装默认包含该插件，现有 Gemini 用户会自动迁移；如果缺失，请运行 `hermes plugins install google`。官方 API key 路径请参见专属的 [Google Gemini 指南](../guides/google-gemini.md)。
 
 :::tip[模型 key 别名]
 在 `model:` 配置节中，可以使用 `default:` 或 `model:` 作为模型 ID 的键名。`model: { default: my-model }` 和 `model: { model: my-model }` 效果完全相同。
@@ -225,7 +225,7 @@ model:
 
 ### xAI（Grok）— Responses API + Prompt 缓存
 
-xAI 通过 Responses API（`codex_responses` 传输）接入，自动支持 Grok 4 模型的推理——无需 `reasoning_effort` 参数，服务端默认进行推理。在 `~/.hermes/.env` 中设置 `XAI_API_KEY` 并在 `hermes model` 中选择 xAI，或直接用 `grok` 作为快捷方式输入 `/model grok-4-1-fast-reasoning`。
+xAI 通过 Responses API（`codex_responses` 传输）接入，自动支持 Grok 4 模型的推理——无需 `reasoning_effort` 参数，服务端默认进行推理。在 `~/.hermes/.env` 中设置 `XAI_API_KEY` 并在 `hermes model` 中选择 xAI，或直接用 `grok` 作为快捷方式输入 `/model grok-4.6`。
 
 SuperGrok 和 X Premium+ 订阅者可以用浏览器 OAuth 登录，无需 API key——在 `hermes model` 中选择 **xAI Grok OAuth (SuperGrok / Premium+)**，或运行 `hermes auth add xai-oauth`。同一 OAuth bearer token 会被 xAI 直连工具（TTS、图像生成、视频生成、转录）自动复用。完整流程参见 [xAI Grok OAuth 指南](../guides/xai-grok-oauth.md)——如果 Hermes 运行在远程主机上，还需参见 [SSH / 远程主机上的 OAuth](../guides/oauth-over-ssh.md) 了解所需的 `ssh -L` 隧道配置。
 
@@ -258,7 +258,7 @@ model:
 
 在 [novita.ai/settings/key-management](https://novita.ai/settings/key-management) 获取 API key。基础 URL 可通过 `NOVITA_BASE_URL` 覆盖。
 
-### Ollama Cloud — 托管 Ollama 模型，OAuth + API Key
+### Ollama Cloud — 托管 Ollama 模型，API Key
 
 [Ollama Cloud](https://ollama.com/cloud) 托管与本地 Ollama 相同的开源模型目录，无需 GPU。在 `hermes model` 中选择 **Ollama Cloud**，粘贴来自 [ollama.com/settings/keys](https://ollama.com/settings/keys) 的 API key，Hermes 会自动发现可用模型。
 
@@ -441,7 +441,7 @@ model:
   default: "step-3.5-flash"
 ```
 
-基础 URL 可通过 `STEPFUN_BASE_URL` 覆盖（默认：`https://api.stepfun.com/v1`）。
+Hermes 默认使用 StepFun Step Plan API（`https://api.stepfun.ai/step_plan/v1`）。仅在需要其他 StepFun 端点时才用 `STEPFUN_BASE_URL` 覆盖基础 URL。
 
 ### Hugging Face 推理提供商
 

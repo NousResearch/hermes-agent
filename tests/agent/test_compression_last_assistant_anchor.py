@@ -18,9 +18,7 @@ guard lives there, next to ``_ensure_compressed_has_user_turn``.
 import pytest
 
 from agent.context_compressor import SUMMARY_PREFIX
-from agent.conversation_compression_reply_anchor import (
-    _ensure_compressed_keeps_last_assistant_reply,
-)
+from agent.compaction.transcript_anchors import _ensure_compressed_keeps_last_assistant_reply
 from persistence.conversation.messages import ConversationRequest, TranscriptView
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -148,7 +146,7 @@ def _seed(tmp_path, tail_rows, fold, follower):
 
 
 def _compress(agent, messages):
-    from agent.conversation_compression import CompressionCommitFence
+    from agent.compaction.conversation_compression import CompressionCommitFence
 
     agent._persist_user_message_idx = len(messages) - 1
     out_messages, _ = agent._compress_context(
@@ -229,7 +227,7 @@ class TestEngineDropsReplyEndToEnd:
         # The tool rounds already live after the new user turn; the engine keeps them.
         messages += fold[1:]
 
-        with caplog.at_level("WARNING", logger="agent.conversation_compression_reply_anchor"):
+        with caplog.at_level("WARNING", logger="agent.compaction.transcript_anchors"):
             live, _ = self._compress_and_read(db, session_id, agent, messages, tail_role="tool")
 
         # No legal slot: the reply is not recovered, the chain is untouched, and the skip is
@@ -371,7 +369,7 @@ def test_merged_summary_tail_reply_counts_as_present(caplog):
         {"role": "assistant", "content": merged_reply, COMPRESSED_SUMMARY_METADATA_KEY: True},
         {"role": "user", "content": FOLLOWER},
     ]
-    with caplog.at_level("WARNING", logger="agent.conversation_compression_reply_anchor"):
+    with caplog.at_level("WARNING", logger="agent.compaction.transcript_anchors"):
         assert _ensure_compressed_keeps_last_assistant_reply(original, compressed) is None
     assert not caplog.records
 

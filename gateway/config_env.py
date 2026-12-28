@@ -10,14 +10,19 @@ msgraph_webhook, relay) keep their small functions here.
 import copy
 import logging
 import os
+from collections.abc import Mapping
 from contextvars import ContextVar
-from typing import Optional
+from dataclasses import replace
+from pathlib import Path
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Optional
 
 from gateway.config import (
     _BUILTIN_PLATFORM_VALUES,
     _discovered_registry_entry,
     GatewayConfig,
     HomeChannel,
+    PLATFORMS_WITHOUT_MESSAGING_INGRESS,
     Platform,
     PlatformConfig,
     _getenv_str,
@@ -26,6 +31,9 @@ from gateway.config import (
 )
 from gateway.platform_env import INT, csv_extras, env_extras
 from utils import is_truthy_value
+
+if TYPE_CHECKING:
+    from gateway.platform_adapter import PlatformSettings
 
 # Logger name parity with the origin module: records stay under "gateway.config".
 logger = logging.getLogger("gateway.config")
@@ -170,13 +178,32 @@ def _plugin_probe_seed(entry) -> Optional[dict]:
     return seed if isinstance(seed, dict) and seed else None
 
 
-def _plugin_is_configured(entry, existing_extra: dict, seed: Optional[dict]) -> bool:
+def seeded_platform_config(entry, saved: Optional[PlatformConfig]) -> PlatformConfig:
+    """What an ``is_connected_reads_config`` entry's ``is_connected`` and standalone sender must be given for
+    a platform the gateway did not enable: the *saved* block with the entry's environment values applied and
+    ``enabled`` on. A copy: *saved* keeps its own ``enabled: false``, and nothing is turned on by asking."""
+    return _seeded_view(entry, saved, _plugin_probe_seed(entry))
+
+
+def _seeded_view(entry, saved: Optional[PlatformConfig], seed: Optional[dict]) -> PlatformConfig:
+    saved = saved or PlatformConfig()
+    view = replace(saved, enabled=True, extra=dict(saved.extra or {}))
+    _commit_seed(Platform(entry.name), view, seed)
+    return view
+
+
+def _plugin_is_configured(entry, saved: Optional[PlatformConfig], seed: Optional[dict]) -> bool:
     """``entry.is_connected`` on a transient ``enabled=True`` view seeded with env extras (never the real config)."""
     try:
-        for k, v in (seed or {}).items():
-            if k != "home_channel":
-                existing_extra.setdefault(k, v)
-        configured = bool(entry.is_connected(PlatformConfig(enabled=True, extra=existing_extra)))
+        if entry.is_connected_reads_config:
+            view = _seeded_view(entry, saved, seed)  # as the adapter will get it
+        else:
+            extra = dict(saved.extra or {}) if saved is not None else {}
+            for k, v in (seed or {}).items():
+                if k != "home_channel":
+                    extra.setdefault(k, v)
+            view = PlatformConfig(enabled=True, extra=extra)
+        configured = bool(entry.is_connected(view))
     except Exception as exc:
         logger.debug("is_connected for %s raised: %s — skipping enablement", entry.name, exc)
         return False
@@ -203,9 +230,18 @@ def _enable_plugin_platform(config: GatewayConfig, entry) -> None:
         return
     seed = _plugin_probe_seed(entry)
     # is_connected gates only platforms not already enabled by YAML/env.
-    if not already_enabled and entry.is_connected is not None and not _plugin_is_configured(entry, existing_extra, seed):
+    if not already_enabled and entry.is_connected is not None and not _plugin_is_configured(entry, existing_cfg, seed):
         return
     # Dependencies LAST — only for platforms already enabled or past the credential gate.
+    if not _dependencies_allow(entry):
+        return
+    platform_config = config.platforms.setdefault(platform, PlatformConfig())
+    platform_config.enabled = True
+    _commit_seed(platform, platform_config, seed)  # the probe's (env_enablement_fn is never called twice)
+
+
+def _dependencies_allow(entry) -> bool:
+    """The platform's requirements are present, or ``create_adapter()`` can install them later."""
     try:
         # ``check_fn`` is a PASSIVE probe (never installs); a platform whose deps are missing but which
         # registered ``ensure_deps_fn`` still gets enabled here — the registry's ``create_adapter()`` runs
@@ -217,21 +253,20 @@ def _enable_plugin_platform(config: GatewayConfig, entry) -> None:
         # that impossible by construction.
         deps_ok = bool(entry.check_fn())
     except Exception as e:
-        logger.debug("check_fn for %s raised: %s", entry.name, e)
+        logger.debug("check_fn for %s raised: %s", entry.name, e, exc_info=True)
         deps_ok = False
-    if not deps_ok and entry.ensure_deps_fn is None:
-        return
-    platform_config = config.platforms.setdefault(platform, PlatformConfig())
-    platform_config.enabled = True
-    if seed:  # commit the probe's env-seeded extras (env_enablement_fn is never called twice)
-        seed = dict(seed)
-        home = seed.pop("home_channel", None)
-        platform_config.extra.update(seed)
-        if isinstance(home, dict) and home.get("chat_id"):
-            platform_config.home_channel = HomeChannel(
-                platform=platform, chat_id=str(home["chat_id"]), name=str(home.get("name") or "Home"),
-                thread_id=str(home["thread_id"]) if home.get("thread_id") else None,
-            )
+    return deps_ok or entry.ensure_deps_fn is not None
+
+
+def _commit_seed(platform: Platform, platform_config: PlatformConfig, seed: Optional[dict]) -> None:
+    seed = dict(seed or {})
+    home = seed.pop("home_channel", None)
+    platform_config.extra.update(seed)
+    if isinstance(home, dict) and home.get("chat_id"):
+        platform_config.home_channel = HomeChannel(
+            platform=platform, chat_id=str(home["chat_id"]), name=str(home.get("name") or "Home"),
+            thread_id=str(home["thread_id"]) if home.get("thread_id") else None,
+        )
 
 
 def _configured_plugin_entries(config: GatewayConfig) -> list:
@@ -315,12 +350,10 @@ def _relay(config: GatewayConfig) -> None:
     """Relay (connector-fronted, EXPERIMENTAL): enabled by GATEWAY_RELAY_URL or gateway.relay_url;
     the URL is mirrored into extra["relay_url"] for the connected-checker.
 
-    Relay-exclusive: the GATEWAY_RELAY_URL env stamp means the connector owns every platform
-    connection; a directly-connected adapter would be a second unmanaged ingress (duplicate
-    deliveries, split sessions, a socket disarming scale-to-zero). So the env stamp disables all
-    other messaging platforms — even explicitly enabled ones — except non-messaging surfaces (local,
-    api_server, webhook; same set as the scale-to-zero arm gate). relay_url from YAML only keeps the
-    additive behavior. Opt out with GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true.
+    GATEWAY_RELAY_URL gives the connector exclusive ownership of messaging ingress. Disable
+    direct inbound adapters even if explicitly enabled: a second ingress can duplicate deliveries,
+    split sessions and disarm scale-to-zero. A YAML-only URL keeps the additive behavior.
+    Opt out with GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true.
     """
     relay_url_env = getenv("GATEWAY_RELAY_URL").strip()
     existing_relay = config.platforms.get(Platform.RELAY)
@@ -335,9 +368,9 @@ def _relay(config: GatewayConfig) -> None:
 
     if not relay_url_env or is_truthy_value(getenv("GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS")):
         return
-    skip = {Platform.RELAY, Platform.LOCAL, Platform.API_SERVER, Platform.WEBHOOK}
+    skip = PLATFORMS_WITHOUT_MESSAGING_INGRESS | {Platform.RELAY.value}
     for platform, platform_config in config.platforms.items():
-        if platform in skip or not platform_config.enabled:
+        if platform.value in skip or not platform_config.enabled:
             continue
         if _STATUS_READ.get():
             pass  # status reads repeat this on every poll
@@ -346,7 +379,7 @@ def _relay(config: GatewayConfig) -> None:
                 "Relay connector is configured via GATEWAY_RELAY_URL; "
                 "disabling directly-connected platform '%s' even though "
                 "it is explicitly enabled in this profile's configuration. "
-                "All messaging goes through the connector on this "
+                "All inbound messaging goes through the connector on this "
                 "deployment. Set GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true "
                 "to keep direct platforms alongside the relay.",
                 platform.value,
@@ -437,6 +470,67 @@ def builtin_platform_status(platform_id: str, yaml_cfg: dict) -> Optional[tuple[
         return bool(platform_config.enabled), config._is_platform_connected(platform, platform_config)
     finally:
         _STATUS_READ.reset(token)
+
+
+# The configs that plugins' own-settings reads have resolved so far, while the entries' hooks run for them,
+# by profile home and platform: a hook that reads any of these gets that instead of starting its hooks again.
+_OWN_CONFIG: ContextVar[Mapping[tuple[str, str], PlatformConfig]] = ContextVar(
+    "gateway_own_platform_config", default=MappingProxyType({}))
+
+
+def _saved_block(home: Path, name: str) -> tuple[PlatformConfig, dict | None]:
+    """The saved block of platform *name*, and apart from it its home channel when that names a chat."""
+    from gateway.config_loader import platform_blocks
+
+    block = dict(platform_blocks(home, also=frozenset({name})).get(name) or {})
+    chat = block.pop("home_channel", None)
+    return PlatformConfig.from_dict(block), chat if isinstance(chat, dict) and chat.get("chat_id") else None
+
+
+def saved_platform_config(home: Path, name: str) -> PlatformConfig:
+    """The saved block of platform *name* in the profile at *home*, without any environment value."""
+    config, chat = _saved_block(home, name)
+    if chat is not None:
+        config.home_channel = HomeChannel.from_dict({**chat, "platform": Platform(name).value})
+    return config
+
+
+def saved_platform_settings(home: Path, name: str) -> "PlatformSettings":
+    """:func:`saved_platform_config` as its plugin reads it, for a platform nothing registered in this process:
+    ``Platform`` refuses that name, so there is no ``HomeChannel`` to build."""
+    from gateway.platform_adapter import HomeChat, platform_settings
+
+    config, chat = _saved_block(home, name)
+    settings = platform_settings(config)
+    if chat is None:
+        return settings
+    thread = chat.get("thread_id")
+    return replace(settings, home_channel=HomeChat(
+        str(chat["chat_id"]), chat.get("name", "Home"), str(thread) if thread else None))
+
+
+def own_platform_config(home: Path, entry) -> PlatformConfig:
+    """The config the gateway resolves for *entry*'s platform in the profile at *home*: its saved block, then
+    the entry's environment values. For the plugin that registered *entry* (the block can hold a token); call
+    it inside that profile's scope. It writes nothing and runs no other platform's hooks. Unless the user set
+    ``enabled``, the platform is on when it is configured and its requirements are met or installable, as in
+    the gateway. A disabled platform gets its environment values too. A hook that reads the settings being
+    resolved, its own or another platform's, gets what is known so far."""
+    from hermes_constants import hermes_home_key
+
+    resolving, key = _OWN_CONFIG.get(), (hermes_home_key(home), entry.name)
+    if key in resolving:
+        return resolving[key]
+    config = saved_platform_config(home, entry.name)
+    token = _OWN_CONFIG.set(MappingProxyType({**resolving, key: config}))
+    try:
+        _commit_seed(Platform(entry.name), config, _plugin_probe_seed(entry))
+        if not config.enabled and not config.extra.get("_enabled_explicit"):
+            config.enabled = (entry.is_connected is None or _plugin_is_configured(entry, config, None)
+                              ) and _dependencies_allow(entry)
+    finally:
+        _OWN_CONFIG.reset(token)
+    return config
 
 
 def _platform_layers(yaml_cfg: dict, names: set) -> tuple[dict, dict]:

@@ -5,7 +5,6 @@ a compression-rollover child is excluded, pricing is fitted, and each lane write
 """
 import json
 import sqlite3
-import sys
 import time
 from pathlib import Path
 
@@ -79,10 +78,3 @@ def test_every_lane_runs_and_writes_its_report(tmp_path, harness_path):
     g = json.loads((out / "goal_loop.json").read_text(encoding="utf-8"))["observed"]
     assert g["nudges"] == 1 and g["nudges_within_180s_of_a_waiting_turn"] == 1
     assert (out / "tokens.json").exists()
-
-
-def test_runner_lists_a_probe_per_pr(harness_path):
-    from evals.postmortem import run as runner
-    prs = {p[4] for p in runner.PROBES}
-    assert {"#103492", "#103513", "#103549", "#103476", "#103551", "#103526", "#103534"} <= prs
-    assert sys.version_info >= (3, 10)

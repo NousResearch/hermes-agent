@@ -117,9 +117,9 @@ class MutationMixin:
         if isinstance(fenced, MutationOutcome):
             return fenced
         authority, tables = self._state().snapshot, self._tables()
-        snapshot = guards.local_snapshot(self._backend, authority, tables, session_id)
+        snapshot = guards.local_snapshot(self._backend, authority, tables, session_id, require_advanceable=parsed.operation != "branch")
         if parsed.operation == "branch":
-            guards.require_idle(self._backend, authority, tables, list(dict.fromkeys([session_id, snapshot.target])))
+            guards.require_branchable(self._backend, authority, tables, list(dict.fromkeys([session_id, snapshot.target])))
         return snapshot
 
     def mutate(self, epoch: int, *, principal_id: str, session_id: str, request_id: str, expected_revision: int, command: MutationCommand,

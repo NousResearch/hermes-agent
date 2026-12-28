@@ -58,6 +58,11 @@
       # (.env) stay 0640 regardless.
       configYamlMode = if cfg.addToSystemPackages then "0660" else "0640";
 
+      # The command prefix for an activation step that runs as the service
+      # user. The chdir keeps tools working when activation starts in a
+      # directory that this user cannot enter, such as /root.
+      asUser = "${pkgs.util-linux}/bin/setpriv --reuid=${cfg.user} --regid=${cfg.group} --init-groups ${pkgs.coreutils}/bin/env -C / ";
+
       containerName = "hermes-agent";
       containerDataDir = "/data"; # stateDir mount point inside container
       containerHomeDir = "/home/hermes";
@@ -207,11 +212,26 @@
       '';
       containerModeFile = pkgs.writeText "hermes-container-mode" containerModeText;
 
+      # Compare directory components so a trailing slash cannot change who
+      # creates the workspace, and /var/lib/hermes2 stays outside /var/lib/hermes.
+      components = path: lib.filter (part: part != "") (lib.splitString "/" path);
+      directoryAssertion = option:
+        let
+          path = cfg.${option};
+        in
+        {
+          assertion = lib.hasPrefix "/" path && lib.all (part: part != "." && part != "..") (components path);
+          message = "services.hermes-agent.${option} must be an absolute path without '.' or '..' segments; got '${path}'.";
+        };
+      stateParts = components cfg.stateDir;
+      workParts = components cfg.workingDirectory;
+      workspaceInState = lib.lists.hasPrefix stateParts workParts;
+
       # Default: /var/lib/hermes/workspace → /data/workspace.
       # Custom paths outside stateDir pass through unchanged (user must add extraVolumes).
       containerWorkDir =
-        if lib.hasPrefix "${cfg.stateDir}/" cfg.workingDirectory then
-          "${containerDataDir}/${lib.removePrefix "${cfg.stateDir}/" cfg.workingDirectory}"
+        if workspaceInState then
+          lib.concatStringsSep "/" ([ containerDataDir ] ++ lib.drop (lib.length stateParts) workParts)
         else
           cfg.workingDirectory;
 
@@ -397,7 +417,8 @@
           # ── Assertions ─────────────────────────────────────────────────────
           {
             assertions =
-              common.pluginNameAssertions {
+              map directoryAssertion [ "stateDir" "workingDirectory" ]
+              ++ common.pluginNameAssertions {
                 inherit cfg;
                 optionPath = "services.hermes-agent";
               }
@@ -466,25 +487,29 @@
                   [ "users" ] ++ lib.optional (config.system.activationScripts ? setupSecrets) "setupSecrets"
                 )
                 ''
-                  # Ensure directories exist (activation runs before tmpfiles)
-                  mkdir -p ${hermesHome}
-                  mkdir -p ${cfg.stateDir}/home
-                  mkdir -p ${cfg.workingDirectory}
-                  chown ${cfg.user}:${cfg.group} ${cfg.stateDir} ${hermesHome} ${cfg.stateDir}/home ${cfg.workingDirectory}
-                  chmod 2770 ${cfg.stateDir} ${hermesHome} ${cfg.workingDirectory}
-                  chmod 0750 ${cfg.stateDir}/home
+                  # Ensure directories exist (activation runs before tmpfiles).
+                  # Root makes only the directories whose parent the service
+                  # user cannot change. The service user owns everything below
+                  # stateDir, so each step there runs as that user (asUser): a
+                  # link in that tree then reaches only what the user can.
+                  install -d -o ${cfg.user} -g ${cfg.group} -m 2770 ${cfg.stateDir}
+                  ${lib.optionalString (!workspaceInState) ''
+                    install -d -o ${cfg.user} -g ${cfg.group} -m 2770 ${cfg.workingDirectory}
+                  ''}
+                  ${asUser}mkdir -p ${hermesHome} ${cfg.stateDir}/home ${cfg.workingDirectory}
+                  ${asUser}chmod 2770 ${hermesHome} ${cfg.workingDirectory}
+                  ${asUser}chmod 0750 ${cfg.stateDir}/home
 
                   # Create subdirs, set setgid + group-writable, migrate existing files.
                   # Nix-managed .env/.managed stay 0640/0644; config.yaml uses
                   # configYamlMode (0660 under addToSystemPackages, else 0640).
-                  find ${hermesHome} -maxdepth 1 \
+                  ${asUser}find ${hermesHome} -maxdepth 1 \
                     \( -name "*.db" -o -name "*.db-wal" -o -name "*.db-shm" -o -name "SOUL.md" \) \
                     -exec chmod g+rw {} + 2>/dev/null || true
                   for _subdir in ${lib.concatStringsSep " " common.stateSubdirs}; do
-                    mkdir -p "${hermesHome}/$_subdir"
-                    chown ${cfg.user}:${cfg.group} "${hermesHome}/$_subdir"
-                    chmod 2770 "${hermesHome}/$_subdir"
-                    find "${hermesHome}/$_subdir" -type f \
+                    ${asUser}mkdir -p "${hermesHome}/$_subdir"
+                    ${asUser}chmod 2770 "${hermesHome}/$_subdir"
+                    ${asUser}find "${hermesHome}/$_subdir" -type f \
                       -exec chmod g+rw {} + 2>/dev/null || true
                   done
 
@@ -493,6 +518,8 @@
                     workingDirectory = cfg.workingDirectory;
                     configWorkingDirectory = effectiveWorkDir;
                     owner = "${cfg.user}:${cfg.group}";
+                    run = asUser;
+                    pipeSources = true;
                     stateDirs = common.stateSubdirs;
                     modes = {
                       config = configYamlMode;
@@ -503,19 +530,17 @@
                     };
                   }}
 
-                  chown -h ${cfg.user}:${cfg.group} ${hermesHome}/plugins/nix-managed-* 2>/dev/null || true
-
                   # Container mode metadata — tells the host CLI to exec into the
                   # container instead of running locally. Removed when container mode
                   # is disabled so the host CLI falls back to native execution.
                   ${
                     if cfg.container.enable then
                       ''
-                        install -o ${cfg.user} -g ${cfg.group} -m 0644 ${containerModeFile} ${hermesHome}/.container-mode
+                        ${asUser}install -o ${cfg.user} -g ${cfg.group} -m 0644 ${containerModeFile} ${hermesHome}/.container-mode
                       ''
                     else
                       ''
-                        rm -f ${hermesHome}/.container-mode
+                        ${asUser}rm -f ${hermesHome}/.container-mode
 
                         # Remove symlink bridge for hostUsers
                         ${lib.concatStringsSep "\n" (

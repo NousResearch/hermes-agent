@@ -99,12 +99,12 @@ test('HADESK-732/733: page tab dividers and columns match on every page, and the
       })
 
       if (scrollbars === 'overlay') {
-        // Overlay scrollbars (macOS "when scrolling") reserve no gutter; zero-width scrollbars stand in
+        // Overlay scrollbars (macOS "when scrolling") reserve no gutter; hidden scrollbars stand in
         // for them, in place before the boot probe lays out.
         await context.addInitScript(() => {
           const add = () => {
             const style = document.createElement('style')
-            style.textContent = '::-webkit-scrollbar { width: 0 !important; height: 0 !important; }'
+            style.textContent = '* { scrollbar-width: none !important; }'
             document.documentElement.append(style)
           }
 
@@ -162,11 +162,11 @@ test('HADESK-732/733: page tab dividers and columns match on every page, and the
       await context.close()
     }
 
-    // The probe measures what the browser reserves: Chromium's styled 14px page scrollbar, none for
+    // The probe measures what the browser reserves: Chromium's thin 10px page scrollbar, none for
     // overlay scrollbars. The status bar toggle moves in by exactly that difference.
     const measured = JSON.stringify({ gutters, toggleInset })
     test.info().annotations.push({ description: measured, type: 'status bar toggle inset' })
-    expect(gutters.classic, measured).toBe(14)
+    expect(gutters.classic, measured).toBe(10)
     expect(gutters.overlay, measured).toBe(0)
     expect(toggleInset.classic! - toggleInset.overlay!, measured).toBe(gutters.classic! - gutters.overlay!)
   })

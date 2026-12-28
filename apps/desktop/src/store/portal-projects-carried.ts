@@ -558,25 +558,40 @@ export function explicitLocalSessionFiling(
     : undefined
 }
 
+// Unhydrated project ids mostly miss, and each miss used to scan every loaded chat. The map is
+// built once per render pass and never edited afterwards, so its reference is the cache key.
+const lineageOwnersByMap = new WeakMap<ReadonlyMap<string, SessionInfo>, Map<string, SessionInfo>>()
+
+/** Lineage id -> the first loaded row (in map order) answering to it. */
+function lineageOwners(allById: ReadonlyMap<string, SessionInfo>): Map<string, SessionInfo> {
+  const cached = lineageOwnersByMap.get(allById)
+
+  if (cached) {
+    return cached
+  }
+
+  const owners = new Map<string, SessionInfo>()
+
+  for (const row of allById.values()) {
+    for (const alias of [row._lineage_root_id, ...(row._lineage_ids ?? [])]) {
+      if (typeof alias === 'string' && !owners.has(alias)) {
+        owners.set(alias, row)
+      }
+    }
+  }
+
+  lineageOwnersByMap.set(allById, owners)
+
+  return owners
+}
+
 /** Resolve a session id against `allById` including compressed tips sharing `_lineage_root_id` /
  *  `_lineage_ids` so a filed root id does not double-count or miss live archive/move/pin state. */
 export function findLiveSessionByIdentity(
   allById: ReadonlyMap<string, SessionInfo>,
   id: string
 ): SessionInfo | undefined {
-  const direct = allById.get(id)
-
-  if (direct) {
-    return direct
-  }
-
-  for (const row of allById.values()) {
-    if (row._lineage_root_id === id || row._lineage_ids?.includes(id)) {
-      return row
-    }
-  }
-
-  return undefined
+  return allById.get(id) ?? lineageOwners(allById).get(id)
 }
 
 /** Persisted session IDs explicitly filed into a local-only project (`sessionProject[id] === projectId`). */

@@ -662,11 +662,7 @@ class Task:
             goal_mode=bool(g("goal_mode")),
             block_recurrences=int(g("block_recurrences") or 0),
             # A policy written by a newer release must not silently widen context.
-            context_isolation=(
-                g("context_isolation", "none")
-                if g("context_isolation", "none") in VALID_CONTEXT_ISOLATIONS
-                else "task"
-            ),
+            context_isolation=ci if (ci := g("context_isolation", "none")) in VALID_CONTEXT_ISOLATIONS else "task",
         )
 
 
@@ -1160,9 +1156,7 @@ def create_task(
     resolved in the agent that owns it when the board recorded one;
     an explicit ``"scratch"`` or ``project_id=""`` is a request for no project.
     """
-    from hermes_cli.kanban_db_graph import (
-        initial_task_state, inherit_creator_origin, validate_context_isolation,
-    )
+    from hermes_cli.kanban_db_graph import initial_task_state, inherit_creator_origin, validate_context_isolation
     from hermes_cli.kanban_pr_acceptance import validate_contract
 
     completion_contract = validate_contract(completion_contract)
@@ -1244,8 +1238,7 @@ def create_task(
                         max_runtime_seconds,
                         skills, max_retries, model_override, provider_override,
                         reasoning_effort,
-                        goal_mode, goal_max_turns, session_id, completion_contract,
-                        context_isolation
+                        goal_mode, goal_max_turns, session_id, completion_contract, context_isolation
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
@@ -3784,21 +3777,6 @@ def delete_task(conn: sqlite3.Connection, task_id: str) -> bool:
     return True
 
 
-# --- Worker context builder (what a spawned worker sees) ---
-
-def build_worker_context(conn: sqlite3.Connection, task_id: str, *, compact: bool = False) -> str:
-    """Everything a worker should read about its task: header, body,
-    attachments, prior attempts, done-parent handoffs, the assignee's recent
-    work, comments. Lists are tail-capped. Fields are whole unless the result is
-    over the tool-result limit, or *compact* is asked for; then each is char-capped (``_CTX_MAX_*``) and
-    says how to read the rest."""
-    task = get_task(conn, task_id)
-    if not task:
-        raise ValueError(f"unknown task {task_id}")
-    from hermes_cli.kanban_db_context import render_worker_context
-    return render_worker_context(conn, task, compact=compact)
-
-
 # --- Stats + SLA helpers ---
 
 def board_stats(conn: sqlite3.Connection) -> dict:
@@ -4092,6 +4070,7 @@ from hermes_cli.kanban_db_connect import (
     init_db,
     write_txn,
 )
+from hermes_cli.kanban_db_context import build_worker_context
 from hermes_cli.kanban_db_workspace import (
     _anchor_relative_artifacts,
     _artifact_event_fields,

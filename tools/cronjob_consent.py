@@ -33,6 +33,7 @@ from agent.subagent_lifecycle import get_active_subagent_parent
 from approval import context as approval_context, gate, schedule_card, smart
 from cron import jobs as cron_jobs
 from cron.jobs_normalize import TOOLSETS_DEFAULTED
+from cron.jobs_time import WALL_CLOCK_KEY
 from cron.missed_runs import job_catches_up
 from cron.routine_offer import offering
 from cron.suggestions import suggestion_policy
@@ -611,11 +612,12 @@ def schedule_shown(job: dict[str, Any]) -> str:
 
 
 def schedule_key(schedule: Any) -> tuple:
-    """What a schedule means, not how it reads: "every 1d" equals "every 24h"."""
+    """What a schedule means, not how it reads: "every 1d" equals "every 24h", but "09:00", which follows the
+    job's timezone, is not "09:00-05:00", which never moves."""
     schedule = schedule if isinstance(schedule, dict) else {}
     run_at = cron_jobs._parse_aware(schedule["run_at"]) if schedule.get("run_at") else None
     return (schedule.get("kind"), schedule.get("minutes"), schedule.get("expr"),
-            run_at.timestamp() if run_at is not None else None)
+            run_at.timestamp() if run_at is not None else None, bool(schedule.get(WALL_CLOCK_KEY)))
 
 
 # Fields a "Change this job?" card lists, old -> new: every field that changes when the job runs,

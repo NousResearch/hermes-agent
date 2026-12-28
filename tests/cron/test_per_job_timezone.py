@@ -203,6 +203,17 @@ class TestInheritanceAndDegradation:
         assert (edited["next_run_at"], edited["schedule"]) == (there["next_run_at"], there["schedule"])
         assert (edited["next_run_at"] != job["next_run_at"]) is moves
 
+    def test_a_one_shot_created_paused_moves_too_and_stays_paused(self, la_profile, cron_store):
+        cron_store.set(datetime(2026, 10, 22, 12, 0, tzinfo=LA))
+        given = {"prompt": "p", "schedule": "2026-12-01T09:00:00", "deliver": "local"}
+        job_id = jobs.create_job(**given, timezone="America/New_York", paused=True)["id"]
+
+        edited = jobs.update_job(job_id, {"timezone": "Asia/Hong_Kong"})
+        assert (edited["state"], edited["next_run_at"]) == ("paused", None)
+
+        there = jobs.create_job(**given, timezone="Asia/Hong_Kong")
+        assert jobs.resume_job(job_id)["next_run_at"] == there["next_run_at"]
+
     def test_a_zone_edit_does_not_re_arm_a_one_shot_that_is_running(self, la_profile, cron_store):
         cron_store.set(datetime(2026, 10, 22, 12, 0, tzinfo=LA))
         job_id = jobs.create_job(prompt="p", schedule="2026-10-22T12:00:00", deliver="local")["id"]

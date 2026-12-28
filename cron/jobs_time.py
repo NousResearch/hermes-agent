@@ -267,9 +267,13 @@ def rezone_oneshot(job: dict[str, Any], updated: dict[str, Any]) -> None:
     schedule = updated.get("schedule") or {}
     if not schedule.get(WALL_CLOCK_KEY) or zone_for_job(job) == zone_for_job(updated):
         return
-    if job.get("fire_claim") or job.get("run_claim") or restore_target(job) != schedule["run_at"]:
+    slot = restore_target(job)
+    created_paused = slot is None and job.get("state") == "paused" and not job.get("last_run_at")  # no slot until resumed
+    if job.get("fire_claim") or job.get("run_claim") or not (created_paused or slot == schedule["run_at"]):
         return
     run_at = datetime.fromisoformat(schedule["run_at"]).replace(tzinfo=zone_for_job(updated) or _hermes_now().tzinfo)
     updated["schedule"] = {**schedule, "run_at": run_at.isoformat()}
-    updated["next_run_at"] = _next_run_or_reject_past_oneshot(
+    next_run = _next_run_or_reject_past_oneshot(
         updated["schedule"], updated.get("name", ""), None, "update ", updated.get(TIMEZONE_KEY))
+    if not created_paused:
+        updated["next_run_at"] = next_run

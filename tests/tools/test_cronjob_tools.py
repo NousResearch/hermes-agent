@@ -829,6 +829,14 @@ class TestScheduleKnobToolSurface:
         assert "timezone" not in job, "'' clears the pin; the key is dropped"
         assert "grace_minutes" not in job
 
+    def test_the_same_moment_sent_with_an_offset_stays_when_the_zone_changes(self):
+        cronjob(action="create", prompt="x", schedule="2090-03-01T09:00:00", timezone="America/New_York")
+        job = self._stored()
+        updated = json.loads(cronjob(
+            action="update", job_id=job["id"], schedule=job["schedule"]["run_at"], timezone="Asia/Tokyo"))
+        assert updated["success"] is True, updated
+        assert (self._stored()["timezone"], self._stored()["next_run_at"]) == ("Asia/Tokyo", job["next_run_at"])
+
     def test_grace_on_a_non_cron_schedule_is_an_error(self):
         created = json.loads(cronjob(
             action="create", prompt="x", schedule="every 2h", grace_minutes=30))

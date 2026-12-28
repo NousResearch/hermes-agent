@@ -17,6 +17,7 @@ returns None and the handler falls back to its own text usage.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -76,6 +77,32 @@ def _running_on_loop() -> bool:
     except RuntimeError:
         return False
     return True
+
+
+def refuses_event_loop(call: str) -> bool:
+    """Whether *call* was made on a running event loop, which must stay free to deliver the answer (logged)."""
+    if _running_on_loop():
+        logger.warning("%s blocks until the user answers, so it cannot run on an event loop; "
+                       "call it from sync code or through asyncio.to_thread", call)
+        return True
+    return False
+
+
+def request_approval(plugin_id: str, action: str, reason: str, rule_key: str = "") -> bool:
+    """``PluginContext.request_approval``: a plugin asks mid-call through the gate dangerous commands use, for
+    something it learns only then and can go on without (a sandbox about to make a folder writable). *rule_key*
+    names what a session or always answer covers, for this plugin only (default: *action* with *reason*). False,
+    without asking, when approvals are off or nobody is there to answer."""
+    from approval.context import get_current_session_key
+    from approval.gate import is_approval_bypass_active, is_approved, request_tool_approval
+    if refuses_event_loop("request_approval"):
+        return False
+    rule = rule_key or hashlib.sha256(f"{action}\0{reason}".encode("utf-8", "surrogatepass")).hexdigest()[:12]
+    grant = f"{plugin_id}:{rule}"
+    if is_approval_bypass_active() and not is_approved(get_current_session_key(), f"plugin_rule:{grant}"):
+        return False
+    return request_tool_approval(action, f"plugin {plugin_id}: {reason}", rule_key=grant,
+                                 person_only=True).get("approved") is True
 
 
 def ask_choice(question: str, choices: list[Choice]) -> Optional[str]:

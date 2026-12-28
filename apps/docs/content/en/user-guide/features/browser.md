@@ -63,8 +63,8 @@ The helpers:
 A ref names one control and stays valid across calls until the page navigates or redraws that control; after
 that it is refused, never used on something else. A page can also put another record or field into the same
 control, such as `Delete Bob` where `Delete Alice` was: the ref is then refused with both names until
-`page_list()` runs again. A new value, a ticked box or a new count (`Cart (2)` to `Cart (3)`) does not end a
-ref. `click_ref` and `fill_ref` also refuse a control that is hidden, disabled or covered. A click never
+`page_list()` runs again, and so is a button whose price changed. A new value, a ticked box, a new count
+(`Cart (2)` to `Cart (3)`) or a hint that comes or goes (`Email (required)` to `Email`) does not end a ref. `click_ref` and `fill_ref` also refuse a control that is hidden, disabled or covered. A click never
 presses another listed control inside the one named, and waits for a moving control to stop. A fill refuses a
 value the field would shorten, round or drop, and says so if the page changes the value afterwards. Password,
 card and one-time-code fields show only as `filled`. Frames from another site are named but not listed.

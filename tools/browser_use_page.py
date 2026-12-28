@@ -167,12 +167,17 @@ _SETUP_JS = r"""
   // Who a control is, to notice a page that draws another record or field into the same element. Its state and value
   // are not part of that.
   const who = el => { const kind = role(el).replace(/^(searchbox|combobox)$/, 'textbox');
-    const holds = field(el) || (kind === 'textbox' && el.isContentEditable);
+    const holds = field(el) ? !/^(checkbox|radio|submit|reset|button|image|file)$/.test(el.type) : kind === 'textbox' && el.isContentEditable;
     return {kind, holds, name: cut(label(el, !holds), 80), attr: flat(el.name), says: role(el) + ' ' + JSON.stringify(name(el))}; };
   // Called for the refs a reader is shown, and only those: a change nobody was told of stays a change.
   const tell = refs => { for (const id of refs) H.told.set(id, who(find(id))); };
-  // A name without the counts in it: "Cart (2)", "Cart" and "2 items", "1 item". A long number or a "#7" names a thing.
-  const uncounted = s => flat(s.replace(/(?:[(\[]|(?<![#\w-]))\d{1,3}(?:[.,:]\d{1,3})*(?!\d)\+?[)\]]?(?:(\s+\p{L}{2,}?)s?(?!\p{L}))?/gu, '$1'));
+  // A name without what may change on the same control: the counts in it ("Cart (2)", "Cart" and "2 replies", "1 reply")
+  // and Show or Hide in front. A long number, a "#7" or a price names a thing.
+  const PRICE = /\p{Sc}|\d[.,]\d\d(?![\dKMB])|\b[A-Z]{3}\s?\d|\d\s?[A-Z]{3}\b/u;
+  const uncounted = s => PRICE.test(s) ? s : flat(s.replace(/^(show|hide|expand|collapse)\b/i, 'Show')
+    .replace(/(?:[(\[]|(?<![#\w-]))\d{1,3}(?:[.,:]\d{1,3})*(?!\d)\+?[)\]]?(?:(\s+\p{L}{2,}?)[iey]*s?(?!\p{L}))?/gu, '$1'));
+  // Whether two names of a field differ in a hint alone: "Email (required)", "Destination, type to search", or a placeholder that went.
+  const hinted = (a, b) => !a || !b || [[a, b], [b, a]].some(([s, l]) => l.startsWith(s) && /^\s*[^\p{L}\d\s]/u.test(l.slice(s.length)));
   // Null while this is the control the reader was shown, else what it was and is.
   const other = (id, el) => {
     const was = H.told.get(id), now = who(el);
@@ -180,12 +185,16 @@ _SETUP_JS = r"""
     const no = {error: 'other', was: was.says, now: now.says};
     if (was.kind !== now.kind) return no;
     if (was.name && was.name === now.name) return null;
-    // A field may lose its visible name, as when its placeholder goes on focus: its own name then decides.
-    if ((was.holds && now.holds && !(was.name && now.name)) || was.name === now.name) return was.attr === now.attr ? null : no;
+    const others = [...H.told].filter(([k, o]) => k !== id && o.kind === was.kind && find(k)).map(([, o]) => o);
+    if (was.holds && now.holds) {
+      if (was.attr !== now.attr) return no;
+      // The name a form sends a field under says which one it is, unless every row has one of that name.
+      if ((was.attr && !others.some(o => o.attr === was.attr)) || hinted(was.name, now.name)) return null;
+    }
+    if (was.name === now.name) return was.attr === now.attr ? null : no;
     if (uncounted(was.name) !== uncounted(now.name)) return no;
     // Only the count differs. Where others were listed that differ in nothing else, it tells them apart: "Row 1", "Row 2".
-    return [...H.told].some(([k, o]) => k !== id && o.kind === was.kind && o.name !== was.name && /\d/.test(o.name) &&
-      uncounted(o.name) === uncounted(was.name) && find(k)) ? no : null; };
+    return others.some(o => o.name !== was.name && /\d/.test(o.name) && uncounted(o.name) === uncounted(was.name)) ? no : null; };
   // The page in reading order: its controls, and its visible text one line per block. A control's own text and a
   // field's label are already on the control's line.
   const inside = (n, test) => !!n && ((n.nodeType === 1 && test(n)) || inside(n.assignedSlot, test) || inside(n.parentElement, test));

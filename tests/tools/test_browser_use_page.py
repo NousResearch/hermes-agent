@@ -175,6 +175,10 @@ click_ref(ref('Delete')); print('then:', js("log.textContent"))
         ("<button id=a>Pay invoice 1001</button>", "a.textContent = 'Pay invoice 1002'", "click"),
         ("<button id=a>Delete row 1</button><button>Delete row 2</button>", "a.textContent = 'Delete row 2'", "click"),
         ("<button id=a>Yes</button>", "a.setAttribute('role', 'link')", "click"),
+        ("<button id=a>Pay $29.99</button>", "a.textContent = 'Pay $79.99'", "click"),
+        ("<button id=a>Pay 30 EUR</button>", "a.textContent = 'Pay 80 EUR'", "click"),
+        ("<label id=l><input id=a type=checkbox name=del><b id=t>Alice</b></label>", "t.textContent = 'Bob'", "click"),
+        ("<input id=a name=qty aria-label='Seats for Alice'><input name=qty aria-label='Seats for Bob'>", "a.ariaLabel = 'Seats for Bob'", "fill"),
     ])
     def test_a_ref_is_refused_once_the_page_uses_its_element_for_something_else(self, page, html, change, then):
         out = page(f"""
@@ -206,6 +210,12 @@ page_list(); act(); print('then:', js("log.textContent"), '.')
         ("<div id=a contenteditable>draft</div>", "a.textContent = 'another draft'", "fill"),
         ("<input id=a placeholder=Email onfocus='a.placeholder = ``'>", "", "fill"),
         ("<input id=a aria-label=City>", "a.setAttribute('role', 'combobox')", "fill"),
+        ("<label id=l for=a>Email (required)</label><input id=a onfocus='l.textContent = `Email`'>", "", "fill"),
+        ("<input id=a role=combobox aria-label=Destination onfocus='a.ariaLabel = `Destination, type to search`'>", "", "fill"),
+        ("<input id=a name=q placeholder='Search for shoes'>", "a.placeholder = 'Search for hats'", "fill"),
+        ("<button id=a>2 replies</button>", "a.textContent = '1 reply'", "click"),
+        ("<button id=a>1.2K likes</button>", "a.textContent = '1.3K likes'", "click"),
+        ("<button id=a>Show password</button>", "a.textContent = 'Hide password'", "click"),
         ("<button id=a onclick='a.textContent = a.textContent == `Follow` ? `Following` : `Follow`'>Follow</button>", "a.click(); a.click()", "click"),
     ])
     def test_an_ordinary_change_of_the_same_control_keeps_its_ref(self, page, html, change, then):

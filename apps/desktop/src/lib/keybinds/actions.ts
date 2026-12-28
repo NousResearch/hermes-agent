@@ -10,7 +10,7 @@ import { atom, computed, onMount, type ReadableAtom } from 'nanostores'
 import { $registryVersion, registry } from '@/contrib/registry'
 import type { Contribution } from '@/contrib/types'
 import { hostHas } from '@/lib/host-capabilities'
-import { isMacPlatform } from '@/lib/platform'
+import { isLinuxPlatform, isMacPlatform } from '@/lib/platform'
 
 import { inChromiumAppWindow } from './app-window'
 
@@ -86,6 +86,20 @@ function hostAction(
     // app window, and the Ctrl defaults there pass the input gate anyway.
     editableTargetPolicy: 'modified'
   }
+}
+
+// Linux desktops take Ctrl+Alt+arrows for workspaces and window tiling, so pane focus ships on
+// Alt+Shift there. No Ctrl/⌘ in that chord, hence the editable-target opt-in to fire from the composer.
+function paneFocusAction(side: 'left' | 'right' | 'up' | 'down'): KeybindActionMeta {
+  const id = `view.focusPane${side[0].toUpperCase()}${side.slice(1)}`
+  const defaults = [isLinuxPlatform() ? `alt+shift+${side}` : `mod+alt+${side}`]
+
+  const meta: KeybindActionMeta =
+    side === 'left' || side === 'right'
+      ? browserTabUnboundAction(id, 'view', defaults, { otherBrowserTabKeepsNative: true })
+      : { id, category: 'view', defaults }
+
+  return { ...meta, editableTargetPolicy: 'modified' }
 }
 
 // The self-referential opener — bound + dispatched like any action, but shown in
@@ -333,13 +347,14 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   hostAction('view.closeTerminal', 'view', ['ctrl+shift+w'], { other: 'alt+shift+w' }),
   // ⌘\ — the backslash reads like a mirror line flipping the layout.
   { id: 'view.flipPanes', category: 'view', defaults: ['mod+\\'] },
-  // ⌥⌘ + arrows move focus to the pane on that side. Not Control + H/J/K/L: off macOS those are the
+  // ⌥⌘ (Windows Ctrl+Alt, Linux Alt+Shift) + arrows move focus to the pane on that side.
+  // Not Control + H/J/K/L: off macOS those are the
   // command palette (K), the right sidebar (J) and the composer (L), and on macOS they edit text. On
   // macOS ⌥⌘←/→ switch the browser's own tabs, so a browser tab keeps those two.
-  browserTabUnboundAction('view.focusPaneLeft', 'view', ['mod+alt+left'], { otherBrowserTabKeepsNative: true }),
-  browserTabUnboundAction('view.focusPaneRight', 'view', ['mod+alt+right'], { otherBrowserTabKeepsNative: true }),
-  { id: 'view.focusPaneUp', category: 'view', defaults: ['mod+alt+up'] },
-  { id: 'view.focusPaneDown', category: 'view', defaults: ['mod+alt+down'] },
+  paneFocusAction('left'),
+  paneFocusAction('right'),
+  paneFocusAction('up'),
+  paneFocusAction('down'),
   // Bare keys, but only for a pane the keys above moved to, or a menu opened from it; anywhere else
   // they decline, and the key types into the chat or does what the focused control does with it.
   { id: 'view.focusItemUp', category: 'view', defaults: ['up', 'k'], passthrough: true },

@@ -571,10 +571,39 @@ async function fileDiffVsHead(repoPath, filePath, gitBin) {
   )
 }
 
+const CONFLICT_START = /^<{7}(?: |\r?$)/m
+const CONFLICT_END = /^>{7}(?: |\r?$)/m
+
+// `add -A` marks every conflicted file as resolved, so a commit right after it would record the
+// `<<<<<<<` markers. A conflict the user already edited out still stages and commits.
+async function stageAll(git) {
+  const { conflicted } = await git.status()
+
+  if (conflicted.length > 0) {
+    const root = (await git.revparse(['--show-toplevel'])).replace(/\r?\n$/, '')
+    const unresolved: string[] = []
+
+    for (const file of conflicted) {
+      const text = await fs.readFile(path.join(root, file), 'latin1').catch(() => '')
+
+      if (CONFLICT_START.test(text) && CONFLICT_END.test(text)) {
+        unresolved.push(file)
+      }
+    }
+
+    if (unresolved.length > 0) {
+      throw new Error(`Unresolved merge conflict in ${unresolved.join(', ')}. Remove the conflict markers, then try again.`)
+    }
+  }
+
+  await git.raw(['add', '-A'])
+}
+
 async function reviewStage(repoPath, filePath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review stage' })
+  const git = gitFor(cwd, requireGit(gitBin))
 
-  await gitFor(cwd, requireGit(gitBin)).raw(filePath ? ['add', '--', literalPathspec(filePath)] : ['add', '-A'])
+  await (filePath ? git.raw(['add', '--', literalPathspec(filePath)]) : stageAll(git))
 
   return { ok: true }
 }
@@ -634,7 +663,7 @@ async function reviewCommit(repoPath, message, push, gitBin) {
   const status = await git.status()
 
   if (status.staged.length === 0) {
-    await git.raw(['add', '-A'])
+    await stageAll(git)
   }
 
   await git.commit(message)

@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { sentAttachmentRefs } from '@/lib/chat-runtime'
 import type * as ImageResize from '@/lib/image-resize'
+import { FALLBACK_PLACEHOLDER } from '@/lib/image-resize'
 import type * as Media from '@/lib/media'
 import { type ComposerAttachment, revokeAttachmentPreviewUrl } from '@/store/composer'
 
@@ -65,6 +66,14 @@ it('keeps the preview when the stored turn names the gateway\'s own copy, and on
 
   expect(shownImage(render(<DirectiveContent text={stored('dashboard_1_ab12_shot.png')} />).container)).toBe(LOCAL)
   expect(shownImage(render(<DirectiveContent text={stored('shot.png')} />).container)).toBeUndefined()
+})
+
+it('never paints the blank thumbnail of an image that could not be resized', async () => {
+  window.hermesDesktop = { readFileDataUrl: vi.fn() } as never
+  download.mockImplementation(() => new Promise(() => {}))
+  sentAttachmentRefs([{ ...picked, path: '/srv/up/3.svg', thumbnailUrl: FALLBACK_PLACEHOLDER }], true)
+
+  expect(shownImage(render(<DirectiveContent text="@image:/srv/up/3.svg" />).container)).toBeUndefined()
 })
 
 it('shows the placeholder again once a dropped image\'s preview URL is revoked', async () => {

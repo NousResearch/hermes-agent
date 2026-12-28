@@ -1,3 +1,4 @@
+import { FALLBACK_PLACEHOLDER } from '@/lib/image-resize'
 import { LruCache } from '@/lib/lru-cache'
 import type { ComposerAttachment } from '@/store/composer'
 
@@ -38,7 +39,9 @@ export function rememberSentImageSource(attachment: ComposerAttachment | null | 
   }
 
   const url = attachment.previewUrl?.startsWith('blob:') ? attachment.previewUrl : undefined
-  const preview = attachment.thumbnailUrl ?? url
+  const { thumbnailUrl } = attachment
+  // A picture that could not be resized has a blank thumbnail.
+  const preview = thumbnailUrl && thumbnailUrl !== FALLBACK_PLACEHOLDER ? thumbnailUrl : url
 
   if (url) {
     sources.set(url, { local: !staged, path })

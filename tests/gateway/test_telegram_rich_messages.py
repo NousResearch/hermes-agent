@@ -1003,3 +1003,23 @@ async def test_rich_messages_always_keeps_the_existing_rich_gates():
     adapter = _make_adapter({"rich_messages": "always", "allow_cjk_rich_messages": True})
     await adapter.send("12345", "早盘正常，下午开会。")
     assert adapter._bot.do_api_request.called
+
+
+@pytest.mark.asyncio
+async def test_rich_messages_always_leaves_oversized_prose_on_the_legacy_chunker():
+    """Only constructs MarkdownV2 degrades are split into rich parts; long prose keeps the regular chunks."""
+    adapter = _make_adapter({"rich_messages": "always"})
+    result = await adapter.send("12345", (PROSE + "\n\n") * 600)
+    assert result.success is True
+    adapter._bot.do_api_request.assert_not_called()
+    assert adapter._bot.send_message.await_count > 1
+
+
+@pytest.mark.asyncio
+async def test_rich_messages_always_still_previews_ordinary_prose_formatted():
+    """With rich drafts off, the streaming preview of an ordinary reply stays MarkdownV2, not raw markdown."""
+    adapter = _make_adapter({"rich_messages": "always"})
+    result = await adapter.send_draft("12345", draft_id=7, content=PROSE)
+    assert result.success is True
+    adapter._bot.do_api_request.assert_not_called()
+    assert adapter._bot.send_message_draft.await_args.kwargs.get("parse_mode") == "MarkdownV2"

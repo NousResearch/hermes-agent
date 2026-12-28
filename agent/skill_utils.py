@@ -47,11 +47,31 @@ RESTORE_BACKUPS_RECORD = "replaced.txt"
 # via skill_view(skill, file_path=...), never scanned as standalone skills.
 SKILL_SUPPORT_DIRS = frozenset(("references", "templates", "assets", "scripts"))
 
+def is_excluded_skill_dir(name: str) -> bool:
+    """True if *name* is a hidden or otherwise non-skill directory. The repair backup stays walkable: it can hold
+    the only copy of a user's nested skill, and ``drop_replaced_restore_backups`` hides what was replaced."""
+    return name in EXCLUDED_SKILL_DIRS or (name.startswith(".") and name != RESTORE_BACKUPS_DIR)
+
+
 def is_excluded_skill_path(path, *, root: Optional[Path] = None) -> bool:
     """True if *path* should be skipped by skill scanners (VCS/dependency/cache
-    dirs + support packages). Apply to every SKILL.md from a direct ``rglob``."""
-    parts = PurePath(str(path)).parts
-    return any(part in EXCLUDED_SKILL_DIRS for part in parts) or is_skill_support_path(path, root=root)
+    dirs + support packages). Apply to every SKILL.md from a direct ``rglob``.
+
+    The denylist applies to every component; the hidden-dir rule only to components
+    below the skills root (*root*, else the nearest ``skills`` component), because
+    absolute paths carry hidden ancestors such as ``~/.hermes``."""
+    full = PurePath(str(path)).parts
+    if root is not None:
+        try:
+            below = PurePath(str(path)).relative_to(root).parts
+        except ValueError:
+            below = () if PurePath(str(path)).is_absolute() else full
+    else:
+        anchor = max((i for i, part in enumerate(full) if part == "skills"), default=None)
+        below = full[anchor + 1:] if anchor is not None else ()
+    return (any(part in EXCLUDED_SKILL_DIRS for part in full)
+            or any(is_excluded_skill_dir(part) for part in below[:-1])
+            or is_skill_support_path(path, root=root))
 
 
 def is_skill_support_path(path, *, root: Optional[Path] = None) -> bool:
@@ -106,7 +126,7 @@ def drop_replaced_restore_backups(skills_dir: Path, paths: list[str]) -> list[st
 
 def iter_installed_skill_mds(root: Path) -> list[Path]:
     """Every SKILL.md of a direct ``rglob`` under *root*, minus excluded paths and replaced backups."""
-    found = [str(md) for md in root.rglob("SKILL.md") if not is_excluded_skill_path(md)] if root.exists() else []
+    found = [str(md) for md in root.rglob("SKILL.md") if not is_excluded_skill_path(md, root=root)] if root.exists() else []
     return [Path(p) for p in drop_replaced_restore_backups(root, found)]
 
 
@@ -1068,7 +1088,7 @@ def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None 
                 remaining -= 1
                 if stopping is not None and stopping():
                     return
-            if d in EXCLUDED_SKILL_DIRS or (has_skill_md and d in SKILL_SUPPORT_DIRS):
+            if is_excluded_skill_dir(d) or (has_skill_md and d in SKILL_SUPPORT_DIRS):
                 continue
             child = os.path.join(root, d)
             if _is_dir_redirect(child):

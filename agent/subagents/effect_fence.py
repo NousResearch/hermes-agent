@@ -97,6 +97,29 @@ def _underlying(name: str, args: dict[str, Any]) -> list[tuple[str, dict[str, An
     return out
 
 
+def saved_transcript(store: Any, sid: str, session_id: str) -> list[dict[str, Any]]:
+    """Every row child *sid* saved up to its segment *session_id*, oldest first, as evidence for :func:`reconcile`.
+
+    The live rows alone are not evidence: a compaction archives a call whose outcome is still unknown, and a rotation
+    by an older build left it in the previous segment. Never replay this to the model; it undoes the compaction.
+    Only segments stamped with *sid* count: a child row that does not name its real parent reads as that parent's
+    continuation. A failed read raises, so nothing resumes on part of the evidence."""
+    from agent.subagents.sessions import SUBAGENT_ID_KEY
+    from persistence.conversation.messages import ConversationRequest, TranscriptView
+    rows: dict[Any, dict[str, Any]] = {}
+    for segment in store.lineage.delegated_child_lineage_ids(session_id):
+        if segment != session_id and store.sessions.get(segment).model_config.get(SUBAGENT_ID_KEY) != sid:
+            continue
+        # Unrepaired: the replay repair drops an assistant turn whose calls never got a result, which is exactly the
+        # crash-after-effect evidence.
+        for message in store.messages.read_conversation(segment, ConversationRequest(view=TranscriptView.DISPLAY)):
+            # A rotation's carried copy is the same attempt, and the copy is what a later result answers.
+            key = message.message_uid or object()
+            rows.pop(key, None)
+            rows[key] = message.as_openai_message()
+    return list(rows.values())
+
+
 def uncertain_calls(history: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any], str]]:
     """Unresolved mutations, distinguishing repeated calls within a single bridge batch."""
     from agent.subagents.effect_occurrences import pending_calls

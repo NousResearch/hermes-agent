@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 from unittest.mock import patch
 
+import pytest
+
 from agent import auxiliary_client as aux
 from agent.chat_completion_helpers import build_api_kwargs
 from run_agent import AIAgent
@@ -91,14 +93,16 @@ def test_extra_headers_name_the_conversation_and_the_person_on_every_path():
         assert get_custom_provider_extra_headers(_BASE) == {"X-Team": "ops"}
 
 
-def test_placeholder_headers_stay_with_their_own_account():
+@pytest.mark.parametrize("order", [("tagged", "plain"), ("plain", "tagged")])
+def test_placeholder_headers_stay_with_their_own_account(order):
     """Two accounts on one URL: only the one whose entry names the sender is told who it is, helper calls too."""
     from agent.auxiliary_client import _build_call_kwargs
     from gateway.session_context import clear_session_vars, set_session_vars
 
-    config = {"providers": {
+    entries = {
         "tagged": {"api": _BASE, "api_key": "sk-tagged", "extra_headers": {"x-user": "{{user.id}}"}},
-        "plain": {"api": _BASE, "api_key": "sk-plain"}}}
+        "plain": {"api": _BASE, "api_key": "sk-plain"}}
+    config = {"providers": {name: entries[name] for name in order}}
     tokens = set_session_vars(platform="slack", user_id="U1")
     try:
         with patch("hermes_cli.config.load_config_readonly", return_value=config), \

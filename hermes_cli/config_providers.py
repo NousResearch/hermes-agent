@@ -536,7 +536,12 @@ def get_custom_provider_header_templates(
 
     if not any(templates(_declared_headers(e.get("extra_headers"))) for e in _entries_for_route(base_url, None, config)):
         return {}
-    return templates(_route_declared_headers(base_url, None, config, name_route()))
+    name = name_route()
+    if name == "custom":  # a bare route: its owner's own block or none, never the next account that asks for the sender
+        from agent.custom_entry_pool import bare_custom_owner
+        if (owner := bare_custom_owner(base_url, config)) is not None:
+            return templates(_declared_headers(owner[1].get("extra_headers")))
+    return templates(_route_declared_headers(base_url, None, config, name))
 
 
 def _route_declared_headers(

@@ -4,7 +4,8 @@ A producer tool's artifact reaches the chat only as a ``MEDIA:<path>`` tag in th
 model omits it, ``_collect_auto_append_media_tags`` adds it back from this turn's tool results, and
 ``_collect_history_media_paths`` lists what earlier turns already delivered so a rescan after
 compression never re-sends it (#46627). Both read ``_JSON_MEDIA_TOOL_PATH_FIELDS``, so a JSON-payload
-producer added there is appended and deduped alike.
+producer added there is appended and deduped alike. The stored answer never gets the tag:
+``omitted_media_by_answer`` finds it again for the history projections.
 """
 
 from __future__ import annotations
@@ -13,8 +14,9 @@ import json
 import re
 from typing import Any, Optional
 
+from agent.turn_failure_copy import untyped_failed_turn_display_kind
 from gateway.media_repair import tool_name_by_call_id as _tool_name_by_call_id
-from gateway.platforms.base import BasePlatformAdapter
+from session_rules.turns import STEER_DISPLAY_KIND, project_compaction_message_for_display, user_row_provenance
 
 # JSON-payload producers: tool name -> path fields in priority order (``{"success": true, "image": "/abs.png"}``).
 # A remote URL in a field fails ``_TOOL_MEDIA_RE`` and still needs the model to restate it.
@@ -32,7 +34,8 @@ _MEDIA_EXTENSION = (r'\.(?:png|jpe?g|gif|webp|'
                     r'flac|epub|pdf|zip|rar|7z|docx?|xlsx?|pptx?|'
                     r'txt|csv|apk|ipa)')
 # Extension-anchored MEDIA: matcher (mirrors the dispatch site); a bare ``MEDIA:`` in prose never auto-appends.
-_TOOL_MEDIA_RE = re.compile(r'MEDIA:(' + _ABS_PATH_PREFIX + r'\S+' + _MEDIA_EXTENSION + ')', re.IGNORECASE)
+# Tags in one JSON string are separated by an escaped newline.
+_TOOL_MEDIA_RE = re.compile(r'MEDIA:(' + _ABS_PATH_PREFIX + r'(?:(?!\\nMEDIA:)\S)+' + _MEDIA_EXTENSION + ')', re.IGNORECASE)
 # A JSON path field is already delimited, so spaces are legal there (a HERMES_HOME under "/Users/Jane Doe").
 _JSON_MEDIA_PATH_RE = re.compile(_ABS_PATH_PREFIX + r'.+' + _MEDIA_EXTENSION, re.IGNORECASE)
 
@@ -118,6 +121,7 @@ def _collect_history_media_paths(agent_history: list[dict[str, Any]]) -> set:
             path = match.group(1).strip().rstrip('",}')
             if path:
                 paths.add(path)
+        from gateway.platforms.base import BasePlatformAdapter  # 0.2 s of adapters a TUI process never needs
         # The regex misses quoted/spaced paths extract_media accepts; use the same extractor to dedup.
         media_files, _ = BasePlatformAdapter.extract_media(content)
         paths.update(path for path, _is_voice in media_files)
@@ -136,3 +140,62 @@ def _collect_history_media_paths(agent_history: list[dict[str, Any]]) -> set:
         if "MEDIA:" in content:
             _add_text_media_paths(content)
     return paths
+
+
+def omitted_media_by_answer(rows: list[Any]) -> dict[int, str]:
+    """``MEDIA:`` lines the live reply had and its stored answer lacks, by the answer's index in *rows*.
+
+    Turns are collected one by one: providers reuse call ids, and a clip must not reach another turn's answer.
+    """
+    if not any(_calls_media_producer(row) for row in rows):
+        return {}
+    omitted: dict[int, str] = {}
+    delivered: set = set()
+    turn: list[dict[str, Any]] = []
+    answer: Optional[int] = None
+
+    def close_turn() -> None:
+        if answer is not None and "MEDIA:" not in _display_text(rows[answer]):
+            tags, _ = _collect_auto_append_media_tags(turn, history_media_paths=delivered)
+            if tags:
+                omitted[answer] = "\n" + "\n".join(dict.fromkeys(tags))
+        delivered.update(_collect_history_media_paths(turn))
+
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            continue
+        role = row.get("role")
+        if role == "user" and (answer is not None or not _continues_turn(row)):
+            close_turn()
+            turn, answer = [], None
+        elif role in ("tool", "function") or row.get("tool_calls"):
+            answer = None
+        elif role == "assistant" and _is_visible_answer(row):
+            answer = index
+        turn.append(row)
+    close_turn()
+    return omitted
+
+
+def _calls_media_producer(row: Any) -> bool:
+    return (isinstance(row, dict) and bool(row.get("tool_calls"))
+            and not _AUTO_APPEND_MEDIA_TOOL_NAMES.isdisjoint(_tool_name_by_call_id([row]).values()))
+
+
+def _continues_turn(row: dict[str, Any]) -> bool:
+    """A steer or a loop re-prompt; what follows a compaction summary may belong to a later turn."""
+    if kind := row.get("display_kind"):
+        return kind == STEER_DISPLAY_KIND
+    provenance = user_row_provenance(row)
+    return provenance.is_synthetic and not provenance.is_summary
+
+
+def _is_visible_answer(row: dict[str, Any]) -> bool:
+    return bool(_display_text(row).strip() and not row.get("display_kind")
+                and not untyped_failed_turn_display_kind("assistant", row.get("content"))
+                and project_compaction_message_for_display(row) is not None)
+
+
+def _display_text(row: dict[str, Any]) -> str:
+    text = row.get("display_content", row.get("content"))
+    return text if isinstance(text, str) else ""

@@ -78,8 +78,13 @@ def _completion_output(session) -> dict:
     or one-shot session cannot receive notifications and polls instead, so the polled result must
     carry the same whole reply and the same cut marker (#115334)."""
     limit = session.completion_output_chars or COMPLETION_OUTPUT_CHARS
-    output = raw_output_tail(session, limit)
-    cut = len(session.output_buffer) - len(output) if len(session.output_buffer) > limit else 0
+    # The tail starts before the blank lines a job ends with: thousands of them are not its result.
+    printed = len(session.output_buffer.rstrip())
+    blank = len(session.output_buffer) - printed if len(session.output_buffer) > limit else 0
+    output = raw_output_tail(session, limit + blank)
+    if blank:
+        output = output.rstrip()
+    cut = printed - len(output) if printed > limit else 0
     return {"output": plain_output(session, output), **({"output_cut": cut} if cut > 0 else {})}
 
 

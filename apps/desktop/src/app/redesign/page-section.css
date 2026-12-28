@@ -130,6 +130,29 @@
   inset-block-end: calc(-1 * var(--portal-card-pad-block));
 }
 
+/* Keyboard focus on such a row: a rounded band, not a square ring hugging the text edge (which cuts
+   through the row's icon and chevron). It sits 8px inside the card's edges, the card's own block
+   padding, so its corners follow the card's. A hovered row already carries the fill. */
+:root[data-shell='portal'] .portal-card .portal-row-bleed-hover:focus-visible {
+  outline: none;
+}
+
+:where(:root[data-shell='portal'] .portal-card) .portal-row-bleed-hover:where(:focus-visible)::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset-block: 2px;
+  inset-inline: calc(0.5rem - var(--portal-settings-inset));
+  border-radius: var(--portal-radius-settings-link);
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-inset);
+  pointer-events: none;
+}
+
+:where(:root[data-shell='portal'] .portal-card) .portal-row-bleed-hover:where(:focus-visible:not(:hover))::after {
+  background: var(--portal-surface-row-hover);
+}
+
 /* A card whose rows are one table (the routine run history): the table takes the card's whole bleed
    and its cells pad back to the text edge by the same inset, so a row's fill and the rules between
    rows run to the card's edges and take its corners instead of stopping short inside it. The card's

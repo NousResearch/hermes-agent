@@ -2,6 +2,8 @@
 
 import threading
 
+import pytest
+
 from agent import retry_utils
 from types import SimpleNamespace
 
@@ -136,3 +138,99 @@ class TestParseRetryAfterSeconds:
                 raise RuntimeError("boom")
 
         assert parse_retry_after_seconds(Explosive()) is None
+
+
+def _zai_coded_error(code: str, message: str):
+    class _Err(Exception):
+        status_code = 429
+        body = {"error": {"code": code, "message": message}}
+
+    return _Err(f"Error code: 429 - {{'error': {{'code': '{code}', 'message': '{message}'}}}}")
+
+
+_ZAI_CODING_URL = "https://api.z.ai/api/coding/paas/v4"
+
+
+@pytest.mark.real_retry_backoff
+@pytest.mark.parametrize("model", ["glm-5.3-flash", "glm-5.3-flashx", "glm-5.4"])
+def test_zai_1302_request_frequency_limit_gets_long_backoff(model):
+    from agent.retry_utils import adaptive_rate_limit_backoff, is_zai_coding_overload_error
+    err = _zai_coded_error("1302", "Rate limit reached for requests")
+    assert is_zai_coding_overload_error(base_url=_ZAI_CODING_URL, model=model, error=err)
+    wait, policy = adaptive_rate_limit_backoff(1, base_url=_ZAI_CODING_URL, model=model, error=err, default_wait=2.6)
+    assert (wait, policy) == (2.6, "zai_coding_overload_short")
+    wait, policy = adaptive_rate_limit_backoff(4, base_url=_ZAI_CODING_URL, model=model, error=err, default_wait=2.6)
+    assert policy == "zai_coding_overload_long"
+    assert 30.0 <= wait <= 36.0
+
+
+@pytest.mark.parametrize("code", ["1308", "1310", "1313"])
+def test_zai_quota_and_fair_use_429s_still_fail_fast(code):
+    from agent.retry_utils import adaptive_rate_limit_backoff, is_zai_coding_overload_error
+    err = _zai_coded_error(code, "Rate limit reached")
+    assert not is_zai_coding_overload_error(base_url=_ZAI_CODING_URL, model="glm-5.3-flash", error=err)
+    assert adaptive_rate_limit_backoff(4, base_url=_ZAI_CODING_URL, model="glm-5.3-flash", error=err, default_wait=4.4) == (4.4, None)
+
+
+def test_zai_1302_outside_coding_endpoint_or_without_429_is_not_matched():
+    from agent.retry_utils import is_zai_coding_overload_error
+    err = _zai_coded_error("1302", "Rate limit reached for requests")
+    assert not is_zai_coding_overload_error(base_url="https://api.openai.com/v1", model="glm-5.3-flash", error=err)
+    err.status_code = 503
+    assert not is_zai_coding_overload_error(base_url=_ZAI_CODING_URL, model="glm-5.3-flash", error=err)
+
+
+def test_zai_1302_without_parsed_body_matches_on_message():
+    from agent.retry_utils import is_zai_coding_overload_error
+
+    class _Err(Exception):
+        status_code = 429
+
+    err = _Err("Error code: 429 - {'error': {'code': '1302', 'message': 'Rate limit reached for requests'}}")
+    assert is_zai_coding_overload_error(base_url=_ZAI_CODING_URL, model="glm-5.3-flash", error=err)
+
+
+def test_zai_1302_on_china_coding_endpoint_gets_long_backoff():
+    from agent.retry_utils import is_zai_coding_overload_error
+    err = _zai_coded_error("1302", "您的账户已达到速率限制，请您控制请求频率")
+    assert is_zai_coding_overload_error(
+        base_url="https://open.bigmodel.cn/api/coding/paas/v4", model="glm-5.3-flash", error=err)
+
+
+@pytest.mark.real_retry_backoff
+def test_zai_anthropic_1302_gets_long_backoff():
+    import anthropic
+    import httpx
+
+    body = {
+        "type": "error",
+        "error": {
+            "type": "rate_limit_error", "code": "1302", "message": "[1302][Rate limit reached for requests]",
+        },
+    }
+    transport = httpx.MockTransport(lambda request: httpx.Response(429, json=body))
+    with anthropic.Anthropic(
+        base_url="https://api.z.ai/api/anthropic", api_key="test", max_retries=0,
+        http_client=httpx.Client(transport=transport),
+    ) as client:
+        with pytest.raises(anthropic.RateLimitError) as exc:
+            client.messages.create(model="glm-5.4", max_tokens=8, messages=[{"role": "user", "content": "hi"}])
+
+        wait, policy = adaptive_rate_limit_backoff(
+            4, base_url=str(client.base_url), model="glm-5.4", error=exc.value, default_wait=2.6,
+        )
+    assert policy == "zai_coding_overload_long"
+    assert 30.0 <= wait <= 36.0
+
+
+@pytest.mark.parametrize("base_url, code", [
+    ("https://api.anthropic.com", "1302"),
+    ("https://notapi.z.ai/api/anthropic", "1302"),
+    ("https://api.z.ai/api/anthropic", "1305"),
+    ("https://api.z.ai/api/anthropic", "1308"),
+])
+def test_zai_anthropic_backoff_requires_zai_host_and_1302(base_url, code):
+    err = _zai_coded_error(code, "Rate limit reached")
+    assert adaptive_rate_limit_backoff(
+        4, base_url=base_url, model="glm-5.2", error=err, default_wait=2.6,
+    ) == (2.6, None)

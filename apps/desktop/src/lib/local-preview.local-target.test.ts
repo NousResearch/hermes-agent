@@ -85,11 +85,13 @@ describe('normalizeOrLocalPreviewTarget non-previewable results', () => {
     } as never
     resolveAgentHostPath.mockResolvedValueOnce(hostTarget.path)
 
-    await expect(normalizeOrLocalPreviewTarget('/workspace/report.md', null, { sessionId: 'sess-1' })).resolves.toEqual({
-      ...hostTarget,
-      agentFile: { owner: { profile: 'work' }, path: '/workspace/report.md', sessionId: 'sess-1' },
-      source: '/workspace/report.md'
-    })
+    await expect(normalizeOrLocalPreviewTarget('/workspace/report.md', null, { sessionId: 'sess-1' })).resolves.toEqual(
+      {
+        ...hostTarget,
+        agentFile: { owner: { profile: 'work' }, path: '/workspace/report.md', sessionId: 'sess-1' },
+        source: '/workspace/report.md'
+      }
+    )
     expect(resolveAgentHostPath).toHaveBeenCalledWith('/workspace/report.md', { sessionId: 'sess-1' })
   })
 

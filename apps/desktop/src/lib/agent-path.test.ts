@@ -32,9 +32,7 @@ describe('resolveAgentHostPath', () => {
   it("asks the local gateway for the host file behind the chat's own container path", async () => {
     api.mockResolvedValueOnce({ mtimeMs: 1, path: '/home/user/projects/report.md' })
 
-    await expect(resolveAgentHostPath('/workspace/report.md', chat)).resolves.toBe(
-      '/home/user/projects/report.md'
-    )
+    await expect(resolveAgentHostPath('/workspace/report.md', chat)).resolves.toBe('/home/user/projects/report.md')
     const request = api.mock.calls[0][0]
     expect(request.path).toContain('/api/fs/stat?path=%2Fworkspace%2Freport.md&session_id=sess-1')
     expect(request.profile).toBe('work')

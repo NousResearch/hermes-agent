@@ -16,29 +16,41 @@ export async function downloadViaTokenToFile(url, token, ctx, finalizeGatewayDow
 
   const method = options.method ?? 'GET'
 
-  const res: http.IncomingMessage = await withRetry(async requestState => {
-    const headers = options.gatewayDescriptor
-      ? await nativeGatewayHttpHeaders(options.gatewayDescriptor, url, undefined, method)
-      : options.bearer ? { Authorization: `Bearer ${options.bearer}` } : { 'X-Hermes-Session-Token': token }
+  const res: http.IncomingMessage = await withRetry(
+    async requestState => {
+      const headers = options.gatewayDescriptor
+        ? await nativeGatewayHttpHeaders(options.gatewayDescriptor, url, undefined, method)
+        : options.bearer
+          ? { Authorization: `Bearer ${options.bearer}` }
+          : { 'X-Hermes-Session-Token': token }
 
-    return new Promise<http.IncomingMessage>((resolve, reject) => {
-      const client = parsed.protocol === 'https:' ? https : http
-      const timeoutMs = resolveTimeoutMs(options.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS)
+      return new Promise<http.IncomingMessage>((resolve, reject) => {
+        const client = parsed.protocol === 'https:' ? https : http
+        const timeoutMs = resolveTimeoutMs(options.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS)
 
-      const req = client.request(parsed, {
-        agent: downloadAgentFor(parsed.protocol), method,
-        headers: options.body === undefined ? headers : { ...headers, 'Content-Type': 'application/json' }
-      }, response => {
-        req.setTimeout(0)
-        resolve(response)
+        const req = client.request(
+          parsed,
+          {
+            agent: downloadAgentFor(parsed.protocol),
+            method,
+            headers: options.body === undefined ? headers : { ...headers, 'Content-Type': 'application/json' }
+          },
+          response => {
+            req.setTimeout(0)
+            resolve(response)
+          }
+        )
+
+        req.on('error', reject)
+        req.setTimeout(timeoutMs, () =>
+          req.destroy(new Error(`Timed out connecting to Hermes backend after ${timeoutMs}ms`))
+        )
+        requestState.bodySent = true
+        req.end(options.body)
       })
-
-      req.on('error', reject)
-      req.setTimeout(timeoutMs, () => req.destroy(new Error(`Timed out connecting to Hermes backend after ${timeoutMs}ms`)))
-      requestState.bodySent = true
-      req.end(options.body)
-    })
-  }, { method })
+    },
+    { method }
+  )
 
   // Node does not follow redirects: never send a one-use grant to a new target.
   if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400) {
@@ -49,6 +61,7 @@ export async function downloadViaTokenToFile(url, token, ctx, finalizeGatewayDow
   destroyStalledBody(res, resolveTimeoutMs(options.bodyIdleTimeoutMs, DEFAULT_FETCH_TIMEOUT_MS))
 
   return finalizeGatewayDownload(res, res.statusCode || 500, res.headers || {}, {
-    ...ctx, abort: () => res.destroy()
+    ...ctx,
+    abort: () => res.destroy()
   })
 }

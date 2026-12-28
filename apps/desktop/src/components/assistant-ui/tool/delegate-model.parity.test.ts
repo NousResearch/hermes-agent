@@ -163,10 +163,7 @@ function originalMerge(
   })
 }
 
-function originalOutcomes(
-  rows: readonly DelegateRow[],
-  outcomes: readonly DelegationTaskOutcome[]
-): DelegateRow[] {
+function originalOutcomes(rows: readonly DelegateRow[], outcomes: readonly DelegationTaskOutcome[]): DelegateRow[] {
   if (outcomes.length === 0) {
     return [...rows]
   }
@@ -183,7 +180,6 @@ function originalOutcomes(
     return outcome ? { ...row, status: outcome.status } : row
   })
 }
-
 
 // Deterministic PRNG so failures reproduce.
 function mulberry32(seed: number) {
@@ -206,7 +202,14 @@ function scenario(seed: number) {
   const pick = <T>(items: readonly T[]): T => items[Math.floor(rand() * items.length)]
   const count = 1 + Math.floor(rand() * 7)
   const goals = Array.from({ length: count }, () => pick(GOALS))
-  const entry = () => ({ duration_seconds: pick([1, '2', null]), error: 'why', model: pick(['m', '']), status: pick(['ok', 'error', 'cancelled', '']), summary: pick(['done', '']), task_index: Math.floor(rand() * (count + 1)) })
+  const entry = () => ({
+    duration_seconds: pick([1, '2', null]),
+    error: 'why',
+    model: pick(['m', '']),
+    status: pick(['ok', 'error', 'cancelled', '']),
+    summary: pick(['done', '']),
+    task_index: Math.floor(rand() * (count + 1))
+  })
   const delegation_id = pick(['del-1', 'del-1', ''])
 
   const result = pick<unknown>([
@@ -239,7 +242,12 @@ function scenario(seed: number) {
   }))
 
   return {
-    args: pick<unknown>([{ tasks: goals.map(goal => ({ goal })) }, JSON.stringify({ tasks: goals.map(goal => JSON.stringify({ goal })) }), { goal: goals[0] }, {}]),
+    args: pick<unknown>([
+      { tasks: goals.map(goal => ({ goal })) },
+      JSON.stringify({ tasks: goals.map(goal => JSON.stringify({ goal })) }),
+      { goal: goals[0] },
+      {}
+    ]),
     callId: pick(['call', 'call', '']),
     live: children(pick([0, count, Math.floor(rand() * 9)])),
     outcomes,
@@ -256,7 +264,10 @@ describe('delegate rows agree with the original joins', () => {
       const called = delegateRowsFromCall(args, result, callId)
       expect({ rows: called, seed }).toEqual({ rows: originalRows(args, result, callId), seed })
 
-      for (const children of [live, live.map((child, index) => (index === seed % live.length ? { ...child, status: 'failed' as const } : child))]) {
+      for (const children of [
+        live,
+        live.map((child, index) => (index === seed % live.length ? { ...child, status: 'failed' as const } : child))
+      ]) {
         const merged = mergeDelegateRows(called, children, callId)
         const expected = originalMerge(called, children, callId)
         joined += merged.filter((row, index) => row !== called[index]).length

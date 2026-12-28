@@ -690,9 +690,20 @@ const UNSAFE_ARTIFACT_PAGE_MESSAGE =
 /** Walk one session's oldest-first pages from `anchor - 1` (or offset 0 without an anchor),
  *  collecting each page's unique items and the cursor a tail read resumes from. Returns null when
  *  an anchored scan cannot prove append-only continuity; throws on an unsafe page. */
-function resolveOversizedArtifactPage(hasAnchor: boolean, hasPagination: boolean, pageSize: number, messageCount: number): null | number {
-  if (hasAnchor) {return null}
-  if (hasPagination && pageSize > FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE && messageCount > FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE) {
+function resolveOversizedArtifactPage(
+  hasAnchor: boolean,
+  hasPagination: boolean,
+  pageSize: number,
+  messageCount: number
+): null | number {
+  if (hasAnchor) {
+    return null
+  }
+  if (
+    hasPagination &&
+    pageSize > FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE &&
+    messageCount > FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE
+  ) {
     return FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE
   }
   throw new Error(UNSAFE_ARTIFACT_PAGE_MESSAGE)
@@ -748,8 +759,15 @@ async function scanSessionPages(
     const pageJsonChars = (JSON.stringify(page.messages) ?? '').length
 
     if (pageJsonChars > maxPageJsonChars) {
-      const next = resolveOversizedArtifactPage(Boolean(anchor), Boolean(page.pagination), pageSize, page.messages.length)
-      if (next === null) {return null}
+      const next = resolveOversizedArtifactPage(
+        Boolean(anchor),
+        Boolean(page.pagination),
+        pageSize,
+        page.messages.length
+      )
+      if (next === null) {
+        return null
+      }
       pageSize = next
       continue
     }

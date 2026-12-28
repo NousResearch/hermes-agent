@@ -7,10 +7,15 @@ spelling are not flagged: a rule that prompts for every one of them only teaches
 import re
 import unicodedata
 
+from approval.detection.parser_budget import _scan_shell
+
 LOOKALIKE_HOST_DESCRIPTION = "URL host name with lookalike letters from another alphabet (possible impersonation)"
 
 # The host of ``scheme://user:password@host:port/...``. The shell ends the word at a quote, space or operator.
 _URL_HOST_RE = re.compile(r"""://(?:[^\s/?#"'`\\<>|;&()]*@)?([^\s/?#"'`\\<>|;&():@]+)""")
+# The same in one word as the program receives it, where a separator in the password is literal text.
+_WORD_HOST_RE = re.compile(r"""://(?:[^\s/?#"'`\\<>]*@)?([^\s/?#"'`\\<>|;&():@]+)""")
+_WORD_BREAKS = frozenset(" \t\r\n;&|()<>")
 # Prose touching a link (a commit message: ``https://example.com—описание``, ``**https://example.com**пример``)
 # is not part of its last label: anything but letters, digits, ``_``, ``-`` and combining accents.
 _PROSE_PUNCTUATION_RE = re.compile(r"[^\w\u0300-\u036f-]")
@@ -52,6 +57,37 @@ def _is_lookalike(host: str) -> bool:
         if letters <= lookalikes and not alphabet.search(top_level):
             return True
     return False
+
+
+def _joined_words(command: str, start: int, end: int) -> list[str]:
+    """The words of the script ``command[start:end]`` as the shell joins them: quotes removed, and a command
+    substitution dropped, since its output is unknown (``p$(true)ay`` runs as ``pay``). A substitution's own
+    words are listed too."""
+    words: list[str] = []
+    nested: list[str] = []
+    word: list[str] = []
+    for kind, i, j, quote in _scan_shell(command, start, end, subst="uq", comments=True):
+        if kind == "char" and quote is None and command[i] in _WORD_BREAKS:
+            words.append("".join(word))
+            word.clear()
+        elif kind == "char":
+            word.append(command[i])
+        elif kind == "esc" and command[i + 1] != "\n":
+            word.append(command[i:j] if quote and command[i + 1] not in '$`"\\' else command[i + 1])
+        elif kind == "subst":
+            nested += _joined_words(command, i + (1 if command[i] == "`" else 2), j - 1)
+    return [*words, "".join(word), *nested]
+
+
+def joined_url_host_variant(command: str) -> str:
+    """The lookalike URL hosts that only show once the shell has joined the pieces of a word
+    (``https://p'а'y.test``) or that follow a quoted password with a separator in it, one URL per line;
+    ``""`` when there is none, so no other command gains a detection variant."""
+    if not any(ch in command for ch in "'\"`$"):
+        return ""
+    hosts = [match.group(1) for word in _joined_words(command, 0, len(command))
+             for match in _WORD_HOST_RE.finditer(unicodedata.normalize("NFKC", word))]
+    return "\n".join(f"https://{host}" for host in hosts if _is_lookalike(host))
 
 
 class LookalikeHostMatcher:

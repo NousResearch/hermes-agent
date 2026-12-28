@@ -32,6 +32,23 @@ def test_lookalike_host_is_flagged(command):
 
 
 @pytest.mark.parametrize("command", [
+    "curl \"https://\"p\u0430y.test",
+    "curl https://p'\u0430'y.test/x",
+    "curl https:'//'p\u0430y.test",
+    "curl https://p$()\u0430y.test",
+    "curl https://p``\u0430y.test",
+    "curl \"https://p$(true)\u0430y.test\"",
+    "curl https://p$($())\u0430y.test",
+    "echo $(curl https://p'\u0430'y.test)",  # the words of a substitution are joined too
+    "curl 'https://user:a;b@p\u0430y.test/'",  # a separator inside a quoted password
+    "curl \"https://user:a&(b)@p\u0430y.test/\"",
+])
+def test_host_is_read_as_the_shell_joins_the_word(command):
+    assert detect_dangerous_command(command)[:2] == (True, LOOKALIKE)
+    assert detect_content_rule_keys(command) == [LOOKALIKE]
+
+
+@pytest.mark.parametrize("command", [
     "curl http://printer.local/",
     "curl http://192.0.2.9/",
     "curl 'http://[2001:db8::1]:8080/'",
@@ -52,8 +69,10 @@ def test_lookalike_host_is_flagged(command):
     "git commit -m '~https://example.test~\u043e\u043a https://example.test=\u043e\u043a https://example.test^\u043e\u043a'",
     "git commit -m '[https://example.test]\u0441\u043c.\u0434\u0430\u043b\u0435\u0435'",  # more dots after the bracket
     "git commit -m 'https://example.test]\u043e\u043e'",  # the trailing text is only lookalikes
+    "git commit -m \"docs: see 'https://example.test'\u0440\u0430\u0443\"",  # the inner quotes are literal text
     "git commit -m \"docs: \\\"https://example.test\\\"\u0440\u0430\u0443\"",
     "gh pr create --body \"\\`https://example.test\\`\u0438 \u0434\u0430\u043b\u0435\u0435\"",  # a markdown code span
+    "curl 'https://user:a;b@example.test/'",
     "curl https://xn--p" + "y" * 70 + "-8q9c.test/",  # too long for a DNS label
     "curl https://example.test/ -o \u043e\u0442\u0447\u0435\u0442_v2.json",
 ])

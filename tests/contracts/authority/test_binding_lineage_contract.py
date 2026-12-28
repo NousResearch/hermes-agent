@@ -76,7 +76,7 @@ def test_lineage_owner_and_conversation_ids_follow_the_receipt(backend, scope_a)
 
 
 def test_delete_owner_names_the_owner_and_who_its_receipt_names(backend, scope_a):
-    # CONTRACT: ``delete_owner``: ``lineage_owner`` with the principal and route the owner's stored receipt names; both None without a receipt.
+    # CONTRACT: ``delete_owner``: the owner a delete answers for with the principal and route its stored receipt names (both None without a readable one); a row a readable receipt's lineage leaves out owns itself.
     store_a = backend.open(scope_a)
     epoch, sid, binding = _local(store_a)
     _reset(store_a, epoch, sid, "seg-2", binding)
@@ -85,6 +85,9 @@ def test_delete_owner_names_the_owner_and_who_its_receipt_names(backend, scope_a
     store_a.sessions.create(NewSession(session_id=SessionId("plain"), source="cli"))
     plain = store_a.bindings.delete_owner(SessionId("plain"))
     assert (plain.owner, plain.principal_id, plain.route) == ("plain", None, None)
+    # A fork carrying the owner's id that a readable receipt's lineage leaves out stays its own.
+    store_a.sessions.create(NewSession(session_id=SessionId("copied"), source="cli", chat_id=sid))
+    assert store_a.bindings.delete_owner(SessionId("copied")).owner == "copied"
 
 
 def test_marks_ids_and_lineages(backend, scope_a):

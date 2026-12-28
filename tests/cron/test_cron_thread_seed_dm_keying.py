@@ -35,7 +35,7 @@ def _seeded_source(store):
     return store.get_or_create_session.call_args[0][0]
 
 
-def _deliver_with_topic(job, topic_id, platform=Platform.TELEGRAM, extra=None, scope=None):
+def _deliver_with_topic(job, topic_id, platform=Platform.TELEGRAM, extra=None, scope=None, per_user=False):
     store = MagicMock()
     adapter = AsyncMock()
     adapter._session_store = store
@@ -51,6 +51,7 @@ def _deliver_with_topic(job, topic_id, platform=Platform.TELEGRAM, extra=None, s
     pconfig.extra = dict(extra or {})
     mock_cfg = MagicMock()
     mock_cfg.platforms = {platform: pconfig}
+    mock_cfg.thread_sessions_per_user = per_user
 
     loop = MagicMock()
     loop.is_running.return_value = True
@@ -357,11 +358,18 @@ def test_explicit_topic_target_without_session_is_seeded(deliver, reply_chat, ch
 @pytest.mark.parametrize(
     "job, platform, extra, scope, reply",
     [
-        # thread_sessions_per_user: the topic reply keys on the replier, so seed the scheduler's key
+        # thread_sessions_per_user, on the platform or at the top level (where users set it): the
+        # topic reply keys on the replier, so seed the scheduler's key
         ({"id": "j12", "deliver": "telegram:-1001234567:77", "attach_to_session": True,
           "origin": {"platform": "telegram", "chat_id": "-1001234567", "user_id": "4242",
                      "chat_type": "group"}},
          Platform.TELEGRAM, {"thread_sessions_per_user": True}, None,
+         dict(platform=Platform.TELEGRAM, chat_id="-1001234567", chat_type="group",
+              user_id="4242", thread_id="77")),
+        ({"id": "j14", "deliver": "telegram:-1001234567:77", "attach_to_session": True,
+          "origin": {"platform": "telegram", "chat_id": "-1001234567", "user_id": "4242",
+                     "chat_type": "group"}},
+         Platform.TELEGRAM, "top-level", None,
          dict(platform=Platform.TELEGRAM, chat_id="-1001234567", chat_type="group",
               user_id="4242", thread_id="77")),
         # origin-less Slack thread target: the reply key carries the workspace id
@@ -372,8 +380,10 @@ def test_explicit_topic_target_without_session_is_seeded(deliver, reply_chat, ch
     ],
 )
 def test_named_thread_seed_keys_like_its_reply(job, platform, extra, scope, reply):
-    _, _, store = _deliver_with_topic(job, "999", platform=platform, extra=extra, scope=scope)
+    top_level = extra == "top-level"
+    extra = {} if top_level else extra
+    _, _, store = _deliver_with_topic(job, "999", platform=platform, extra=extra, scope=scope, per_user=top_level)
 
-    kwargs = dict(thread_sessions_per_user=bool(extra.get("thread_sessions_per_user")))
+    kwargs = dict(thread_sessions_per_user=top_level or bool(extra.get("thread_sessions_per_user")))
     assert build_session_key(_seeded_source(store), **kwargs) == build_session_key(
         SessionSource(**reply), **kwargs)

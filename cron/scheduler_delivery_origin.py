@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any
+import contextlib
+from typing import Any, Optional
 
 
 def target_is_dm(origin: dict, platform_name: str, chat_id) -> bool:
@@ -23,6 +24,28 @@ def target_is_dm(origin: dict, platform_name: str, chat_id) -> bool:
         return True
     return (str(platform_name).lower() == "telegram"
             and looks_like_telegram_private_chat_id(str(chat_id)))
+
+
+def named_thread_seed_kwargs(t: Any, seed_kwargs: dict) -> Optional[dict]:
+    """Seed arguments that key an explicitly named thread/topic target like its reply, or None to
+    leave it to the plain mirror. Per-user threads (``thread_sessions_per_user``) key on the
+    replier, so the seed carries the scheduling user; without one the mirror (which resolves that
+    user's existing row) keeps the job. Slack keys carry the workspace id, so an origin-less job
+    resolves it from the target chat (as the handoff path does)."""
+    kwargs = dict(seed_kwargs)
+    extra = getattr(t.pconfig, "extra", None) or {}
+    # The top-level setting reaches platform extras only on adapters the runner starts, not on this config.
+    per_user = extra.get("thread_sessions_per_user") or getattr(t.config, "thread_sessions_per_user", False)
+    if not t.is_dm_target and per_user:
+        if not t.origin_user_id:
+            return None
+        kwargs["user_id"] = str(t.origin_user_id)
+    if not kwargs.get("scope_id"):
+        resolver = getattr(t.runtime_adapter, "scope_id_for_chat", None)
+        with contextlib.suppress(Exception):
+            scope = resolver(str(t.chat_id)) if callable(resolver) else None
+            kwargs["scope_id"] = scope if isinstance(scope, str) and scope else None
+    return kwargs
 
 
 def stamp_origin_discriminators(t: Any, route_metadata: dict, media_metadata: dict) -> None:

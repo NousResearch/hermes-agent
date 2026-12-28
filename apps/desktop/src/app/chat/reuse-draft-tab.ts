@@ -91,13 +91,15 @@ const folderKey = (path: string): string => path.trim().replace(/(?<=.)[\\/]+$/,
 /** Is the blank tab in the exact place `target` asks for? Compared by folder, not by project: two
  *  folders outside this window's project tree (another machine's) are both "no project" to it. */
 function inTargetPlace(tile: SessionTile, folder: string, target: DraftTabTarget, ownerProfile: string): boolean {
-  if (target.projectId) {
-    return newChatProject(tile.storedSessionId) === target.projectId
+  // The project alone is not enough: the tab's folder may have been changed since, or the project
+  // given another one, and the next prompt would run there.
+  if (target.projectId && newChatProject(tile.storedSessionId) !== target.projectId) {
+    return false
   }
 
   // A tab restored from the last run has no recorded folder, only its live one: a Home tab's is the
   // gateway's fallback folder, so there the project is all that can be compared.
-  if (target.cwd === undefined && draftTabFolder(tile.runtimeId) === undefined) {
+  if (!target.projectId && target.cwd === undefined && draftTabFolder(tile.runtimeId) === undefined) {
     return inNewChatProject(folder, ownerProfile)
   }
 

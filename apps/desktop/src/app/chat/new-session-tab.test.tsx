@@ -2,6 +2,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { paneMirror } from '@/app/chat/pane-mirror'
+import { useCwdActions } from '@/app/session/hooks/use-cwd-actions'
 import { useSessionActions } from '@/app/session/hooks/use-session-actions'
 import type { ClientSessionState } from '@/app/types'
 import * as model from '@/components/pane-shell/tree/model'
@@ -389,5 +390,38 @@ describe('an agent card "+" that stacks a tab', () => {
     await click('beta')
     await release()
     expect(creates()).toHaveLength(2)
+  })
+
+  it("a project's \"+\" opens a new tab once its blank tab was moved to another folder", async () => {
+    let n = 0
+    vi.mocked(requestGatewayForAgent).mockImplementation(async () => {
+      n += 1
+
+      return { session_id: `moved-rt-${n}`, stored_session_id: `moved-draft-${n}`, info: {} }
+    })
+    const openNewSessionTile = mountPlusActions()
+
+    const { result: cwdActions } = renderHook(() =>
+      useCwdActions({
+        activeSessionIdRef: { current: 'existing-runtime' },
+        requestGateway: async <T,>(_method: string, params?: Record<string, unknown>) => ({ cwd: params?.cwd }) as T
+      })
+    )
+
+    const click = async (cwd?: string) => {
+      armPortalProjectNewChat(NEW, 'atlas', [])
+      openNewSessionTabFor(openNewSessionTile, { claimPendingProject: true, cwd, profile: NEW.profile, route: NEW })
+      await flush()
+    }
+
+    await click('/repos/atlas')
+    await click('/repos/atlas')
+    expect(creates()).toHaveLength(1)
+
+    await act(() => cwdActions.current.changeSessionCwd('/repos/beta', 'moved-rt-1'))
+    await click('/repos/atlas')
+    expect(creates()).toHaveLength(2)
+    expect(creates()[1][3]).toMatchObject({ cwd: '/repos/atlas' })
+    expect($pendingPortalProjectForNewChat.get()).toBeNull()
   })
 })

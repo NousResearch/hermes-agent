@@ -642,10 +642,10 @@ def gateway_lifecycle_block(
         if lifecycle_scan_root_within_budget(command) and contains_host_interpreter_kill(command):
             return _blocked_json(HOST_INTERPRETER_KILL_REJECTION, "error")
         return _blocked_json(
-            "Blocked: command or referenced script cannot restart, stop, or "
-            "uninstall the gateway from inside the gateway process. The gateway would "
-            "kill this command before it could complete (SIGTERM propagates "
-            "to child processes). Run `hermes gateway restart` from a "
+            "Blocked: the command or a referenced script contains a gateway lifecycle "
+            "operation. The guard cannot verify the target host or gateway instance. "
+            "Stopping this gateway could terminate the command before it completes. "
+            "Verify the intended target and perform authorized maintenance from a "
             "separate shell outside the running gateway.",
             "error",
         )

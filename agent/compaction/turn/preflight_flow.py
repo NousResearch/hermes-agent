@@ -211,7 +211,7 @@ class TurnCompactionGuard:
     def admits_skip(self, agent: Any, request_tokens: Any) -> bool:
         """Whether this request may be sent without the elective compaction it would otherwise get:
         only while paused AND the request plus its output reserve fits the model window."""
-        from agent.compaction.conversation_compression_deadline import request_fits_with_output_reserve
+        from agent.compaction.persistence.locks import request_fits_with_output_reserve
         return self.paused and request_fits_with_output_reserve(agent, request_tokens)
 
     def note_compaction(self, agent: Any, *, elective: bool, committed: bool = True) -> None:
@@ -637,7 +637,7 @@ def _run_preflight_passes(
 ) -> None:
     """Threshold-triggered preflight passes (honor ``compression.max_attempts`` like
     the loop's sites, default 3), after the recoverable projection when it alone fits."""
-    from agent.compaction.prepared_compaction import defer_for_running_prepared
+    from agent.compaction.modes.prepared import defer_for_running_prepared
     from agent.context_engine import automatic_compaction_status_message
     from agent.conversation_compression import (
         compression_skipped_due_to_lock, conversation_history_after_compression, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE,
@@ -944,12 +944,13 @@ def run_preflight_compression(
     over-reports; a lock/transient skip, or a proactive pass that timed out on a request
     that fits the window (sent uncompressed), refunds the attempt and leaves the progress
     blocker unarmed. A forced provider-overflow preflight that any gate blocks fails
-    closed (llama.cpp may silently truncate). ``turn_compaction_guard`` may pause the elective
+    closed while still over the window (llama.cpp may silently truncate). ``turn_compaction_guard`` may pause the elective
     pass for the rest of the turn (#163542); a provider-proven overflow pass never consults it."""
     from agent.compaction._feasibility import ensure_compression_feasibility_checked
+    from agent.compaction.persistence.locks import request_fits_with_output_reserve
     from agent.context_engine import automatic_compaction_status_message
     from agent.turn_context import _review_fork_first_request_pending, timed_out_request_fits_window
-    from agent.compaction.prepared_compaction import defer_for_running_prepared
+    from agent.compaction.modes.prepared import defer_for_running_prepared
     from agent.turn_interrupt_exit import is_interrupt_requested
     from agent.conversation_compression import (
         compression_blocked_transiently, compression_skipped_due_to_lock, context_compression_timed_out, conversation_history_after_compression, PRE_API_COMPRESSION_STATUS_TEMPLATE,
@@ -1124,10 +1125,6 @@ def run_preflight_compression(
         return _done("return", _compression_deferred_result(
             agent, v.messages, v.api_call_count, reason="transient_block"
         ))
-    elif provider_overflow_preflight and v.compression_attempts >= max_compression_attempts:
-        # All recovery passes consumed and still over threshold: fail closed —
-        # llama.cpp may silently truncate an oversized retry.
-        return _done("return", _exhausted_result())
     elif _eligible and not defer_preflight(request_pressure_tokens) and _compression_cooldown:
         # Summary-LLM cooldown blocks compression: deduped warning only when over
         # threshold (should_compress_info reason is None below it).
@@ -1147,9 +1144,13 @@ def run_preflight_compression(
                 _warn_fn(request_pressure_tokens, _ctx_len)
 
     if provider_overflow_preflight:
-        # Any other gate blocking the forced preflight (e.g. uncompressible one-
-        # message request) must fail closed: the request is proven not to fit.
-        return _done("return", _exhausted_result())
+        # Recovery passes spent, or another gate blocks the forced preflight (e.g. an uncompressible
+        # one-message request). Over the window, fail closed: llama.cpp may silently truncate the retry.
+        # Recovery that did bring the request under the window is sent, though still over the threshold:
+        # exhausting would reset a chat the model can read. A second rejection finds the attempts spent.
+        if not request_fits_with_output_reserve(agent, request_pressure_tokens):
+            return _done("return", _exhausted_result())
+        v._provider_overflow_recovery_pending = False
     return _done("fallthrough")
 
 
@@ -1184,7 +1185,7 @@ def compress_after_tool_results(
     list (never rebuild ``conversation_history`` for it). Elective, so ``turn_compaction_guard``
     can pause it for the rest of the turn (#163542)."""
     from agent.compaction._feasibility import ensure_compression_feasibility_checked
-    from agent.compaction.prepared_compaction import defer_for_running_prepared
+    from agent.compaction.modes.prepared import defer_for_running_prepared
     from agent.conversation_compression import compression_skipped_due_to_lock, conversation_history_after_compression
     from agent.conversation_loop import (
         _HANDOFF_SKIP_FINAL_RESPONSE, _midturn_request_pressure_tokens,
@@ -1535,7 +1536,7 @@ def _proactive_tool_result_prune(
     from agent.compaction.summary import accepts_keyword_argument
     from agent.conversation_compression import _reset_read_dedup_caches
     if getattr(agent, "compression_checkpoint_required", False) is True:
-        from agent.compaction.conversation_compression_checkpoint import (
+        from agent.compaction.persistence.store import (
             _prune_would_have_run, _record_checkpoint_gate_suppression,
         )
 
@@ -1571,7 +1572,7 @@ def _proactive_tool_result_prune(
     # _DB_PERSISTED_MARKER, and on a stale in-place flag the helper could seed unpersisted rows.
     if not pruned_n or pruned_msgs is messages:
         return messages
-    from agent.compaction.compaction_events import publish_prune
+    from agent.compaction.ui.display import publish_prune
 
     publish_prune(agent, messages, pruned_msgs, pruned_n)
     if effective_task_id is not None:

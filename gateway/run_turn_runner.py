@@ -24,7 +24,7 @@ from agent.i18n import t
 from agent.interrupt_compat import _accepts_keyword
 from agent.compaction.assembly import canonicalize_replay_history
 from agent.stream_diag import turn_trace_begin, turn_trace_mark, turn_trace_span
-from agent.turn_facade_lease import STOPPED_BEFORE_START
+from agent.turn_facade_lease import STOPPED_BEFORE_START, STOPPED_BEFORE_START_EXIT
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
@@ -178,17 +178,24 @@ from gateway.session_execution import GatewaySessionAgentMixin, wait_for_mcp_ser
 
 
 def _settle_api_runtime_lock(agent, result, captured):
-    """A confirmed API model lock settles only on the runtime it named (main's
-    ``_finish_turn_result``): the served runtime rides the usage, a mismatch fails the turn."""
-    from gateway.session_api_turn import api_runtime_locked
-    api = api_runtime_locked()
+    """Main's ``_finish_turn_result`` for an API admission: a request that named a model or
+    route records the served runtime on the usage (the OpenAI-compatible doors report it as the
+    response ``model``, #118254), and a confirmed model lock settles only on the runtime it
+    named — a mismatch fails the turn."""
+    from gateway.session_api_turn import api_execution
+    api = api_execution.get()
     if api is None or not isinstance(result, dict):
         return
     settings = api['settings']
+    locked = bool(settings.get('confirmed_runtime_lock'))
+    route_source = settings.get('route_source') or ''
+    if not (locked or settings.get('route') or settings.get('requested_runtime')
+            or route_source not in ('', 'global')):
+        return
     try:
         captured['usage']['runtime'] = api['adapter']._turn_runtime_metadata(
             agent, route=settings.get('route'), requested_runtime=settings.get('requested_runtime'),
-            route_source=settings.get('route_source') or '', confirmed_runtime_lock=True,
+            route_source=route_source, confirmed_runtime_lock=locked,
             resolved_runtime=api.get('resolved_runtime'))
     except RuntimeError as exc:
         result.update(final_response='', failed=True, completed=False, error=str(exc))
@@ -1592,9 +1599,14 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 try:
                     result = self._run_sync_scoped() if wait_for_mcp_servers(self) else {
                         "final_response": STOPPED_BEFORE_START, "messages": [], "api_calls": 0, "tools": [],
-                        "completed": False, "interrupted": True, "agent_persisted": False}
+                        "completed": False, "interrupted": True, "agent_persisted": False,
+                        "turn_exit_reason": STOPPED_BEFORE_START_EXIT}
                 finally:
                     persist_turn_cwd(self._runner, self._ctx.session_key, cwd_owner)
+            # Every return of a built agent says who wrote the turn. A result without the flag ended
+            # before an agent existed (signed out, unknown provider, refused at scope entry), so the
+            # gateway writes the user's message; its absent-key default would claim an agent did.
+            result.setdefault("agent_persisted", False)
             from gateway.session_results import execution_result
             captured = execution_result.get()
             if captured is not None:

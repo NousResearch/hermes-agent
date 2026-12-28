@@ -218,6 +218,7 @@ export const zhHantOverrides = {
   boot: zhHantBoot.boot,
   notifications: zhHantDiagnostics.notifications,
   remoteDisplayBanner: zhHantBoot.remoteDisplayBanner,
+  previewDraft: zhHantBoot.previewDraft,
   butterbar: zhHantBoot.butterbar,
   promptNotices: zhHantBoot.promptNotices,
   keepAwakeOffer: zhHantBoot.keepAwakeOffer,

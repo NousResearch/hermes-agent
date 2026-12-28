@@ -14,7 +14,7 @@ import { useEffect, useRef, useState } from 'react'
 import { canonicalOwnerProfile } from '@/api/canonical-protocol'
 import { createGatewayEventDedupe } from '@/app/gateway/gateway-event-dedupe'
 import { reportStartupLatency } from '@/app/gateway/report-startup-latency'
-import { routeSessionId } from '@/app/routes'
+import { routeSessionId, routeSessionOwnerFromHash } from '@/app/routes'
 import { shouldApplyPostBootProgressError } from '@/components/boot-failure-reauth'
 import type { DesktopBootProgress, HermesConnection, HermesWindowState } from '@/global'
 import { HermesGateway } from '@/hermes'
@@ -37,6 +37,7 @@ import {
   applyDesktopUpdateHold,
   completeDesktopBoot,
   failDesktopBoot,
+  isPluginPreflightPhase,
   markDesktopBootSessionsLoaded,
   registerBootRetry,
   resumeDesktopBootForRetry,
@@ -192,14 +193,17 @@ export function primaryRuntimeConnectionId(connection: Pick<HermesConnection, 'c
 /**
  * Open a Webapp tab on the profile it was loaded for, the way a live switch reaches it. The tab's one
  * socket answers for the profile its gateway runs as (`primary`) when a request names none, as its REST
- * does; any other profile rides that socket with `profile` on every request. So the tab's `?profile=`
- * (which a live switch keeps current, so a reload lands where the user was), else on a cold boot the
- * origin's saved default, is selected on top of the primary instead of becoming it.
+ * does; any other profile rides that socket with `profile` on every request. So the profile the restored
+ * chat's own route names (opening it drops the tab's `?profile=`), else the tab's `?profile=` (which a live
+ * switch keeps current, so a reload lands where the user was), else on a cold boot the origin's saved
+ * default, is selected on top of the primary instead of becoming it.
  */
 async function openWebappTabProfile(desktop: Window['hermesDesktop'], primary: string, startup: boolean) {
+  const chatOwner = routeSessionOwnerFromHash()
+
   const profile = browserDraftOwnerFromHash()
     ? null
-    : (windowProfileOverride() ??
+    : ((chatOwner?.connectionId === LOCAL_CONNECTION_ID ? chatOwner.profile : windowProfileOverride()) ??
       (startup && !isPeerInstanceWindow() && !routeSessionId(window.location.hash.replace(/^#/, ''))
         ? (await desktop.profile?.getDefault?.())?.profile?.trim()
         : null))
@@ -753,7 +757,7 @@ export function useGatewayBoot({
         return
       }
 
-      const outcome = await wakeRecovery.probeLiveness()
+      const outcome = await wakeRecovery.probeLiveness(source)
 
       if (outcome.status === 'dead' && wakeRecovery.consumeForceClose(outcome.token)) {
         ownCloseReason = 'timeout'
@@ -1673,7 +1677,7 @@ export function useGatewayBoot({
           'Timed out connecting to Hermes backend',
           onChange => $desktopBoot.subscribe(onChange),
           () =>
-            $desktopBoot.get().phase === 'bootstrap.choice' || $desktopBoot.get().phase === 'backend.default-plugins',
+            $desktopBoot.get().phase === 'bootstrap.choice' || isPluginPreflightPhase($desktopBoot.get().phase),
           undefined,
           bootAbort.signal
         )

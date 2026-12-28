@@ -968,6 +968,12 @@ export const en: Translations = {
       confirmManyTitle: "Delete {n} tasks?",
     },
   },
+  mcpSignIn: {
+    kept: (name: string) => `Your previous sign-in to ${name} is still in use.`,
+    keep: "Keep",
+    signOut: "Sign out",
+    signedOut: (name: string) => `Signed out of ${name}.`,
+  },
   channelsCatalog: {
     title: "Available to install",
     hint: "Messaging platforms from the Hermes plugin catalog. Installing one adds and enables its plugin, then opens its setup.",

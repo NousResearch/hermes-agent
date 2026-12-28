@@ -1333,6 +1333,8 @@ export interface HermesActiveWork {
   titles: string[]
   /** Speech output still consumes the frame-published transcript while streaming. */
   voiceActive?: boolean
+  /** File names with unsaved Files-pane edits; the main process asks before discarding them. */
+  unsavedFiles?: string[]
 }
 
 export interface HermesWindowState {
@@ -1493,6 +1495,9 @@ export interface DesktopRegistryConnection {
   remoteProfile?: string
   agentExec?: boolean
   description?: string
+  /** An SSH machine saved for agent tools that has no Hermes: never an agent machine. Derived by the
+   *  registry's owner from its last probe; never sent back in a save. */
+  agentToolsOnly?: boolean
   tokenSet: boolean
   tokenPreview: null | string
   // Names of the stored extra gateway headers (Cloudflare Access etc.);

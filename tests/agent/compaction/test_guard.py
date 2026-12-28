@@ -6,7 +6,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
-from agent.compaction import compaction_events
+from agent.compaction.ui import display
 from agent.compaction.attempt import RAPID_REFILL_REASON
 from agent.compaction.guard import (
     INEFFECTIVE_BREAKER_STRIKES,
@@ -34,16 +34,18 @@ _SNAPSHOTS = st.builds(
 
 
 def test_trigger_vocabulary_matches_compaction_events_surface():
-    assert compaction_events._TRIGGERS == frozenset(t.value for t in Trigger)
-    assert compaction_events._TRIGGER_CLASS_VALUES == frozenset(c.value for c in TriggerClass)
+    triggers, _, trigger_class_values, _ = display._trigger_vocabulary()
+    assert triggers == frozenset(t.value for t in Trigger)
+    assert trigger_class_values == frozenset(c.value for c in TriggerClass)
 
 
 @given(name=st.text(max_size=40))
 def test_trigger_class_total_and_consistent_with_events(name: str):
     cls = trigger_class(name)
     assert isinstance(cls, TriggerClass)
-    if name in compaction_events._TRIGGERS:
-        expected = compaction_events._TRIGGER_CLASSES.get(name, TriggerClass.AUTO.value)
+    triggers, trigger_classes, _, _ = display._trigger_vocabulary()
+    if name in triggers:
+        expected = trigger_classes.get(name, TriggerClass.AUTO.value)
         assert cls.value == expected
     else:
         assert cls is TriggerClass.UNKNOWN

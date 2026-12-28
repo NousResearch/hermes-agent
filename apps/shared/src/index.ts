@@ -51,6 +51,7 @@ export {
   type Rgb,
   toHex
 } from './color'
+export { isAgentToolsOnlyConnection } from './connection-role'
 export {
   createCronTriggerController,
   type CronTriggerController,

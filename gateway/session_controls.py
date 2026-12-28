@@ -140,9 +140,11 @@ _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info',
                                'prompt.submit', 'prompt.receipt', 'prompt.cancel', 'prompt.resolve_unknown',
                                'prompt.recheck_detached_hold',
                                'prompt.steer_queued', 'prompt.replace_queued', 'prompt.resume_queue',
+                               'prompt.send_queued_next',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
                                'session.account_usage',
-                               'approval.respond', 'clarify.respond'})
+                               'approval.respond', 'clarify.respond',
+                               'bot_relay.roster.sync', 'bot_relay.outbox.drain', 'bot_relay.reply'})
 # Connection-local verbs touch only ``self.transport`` and need no off-loop profile-scope hop.
 _CONNECTION_LOCAL_METHODS = frozenset({'client.capabilities', 'client.activity'})
 
@@ -279,7 +281,7 @@ def _warm_if_idle(authority, session_id):
 
 # What ``AuthorityConnection.handlers`` imports (``gateway.session_<name>``).
 _HANDLER_MODULES = (
-    'busy_controls', 'queued_controls', 'config', 'tui_config', 'ancillary', 'shell', 'tui_ops', 'tui_side',
+    'busy_controls', 'queued_controls', 'config', 'tui_config', 'ancillary', 'shell', 'tui_ops', 'file_versions', 'tui_side',
     'hello', 'llm_oneshot', 'teammate_waits', 'images', 'complete_path', 'prune', 'prompt_history', 'usage',
     'active_list', 'viewer_automation', 'reactions', 'clarify_lock', 'connections', 'handoff', 'control_actions',
     'onboarding', 'stored_reads', 'inbox', 'worktrees', 'setup', 'detached_workers',
@@ -459,6 +461,8 @@ class AuthorityConnection:
         handlers.update(shell_handlers(self))
         from gateway.session_tui_ops import handlers as tui_ops_handlers
         handlers.update(tui_ops_handlers(self))
+        from gateway.session_file_versions import handlers as file_version_handlers
+        handlers.update(file_version_handlers(self))
         from gateway.session_tui_side import handlers as side_handlers
         handlers.update(side_handlers(self))
         from gateway.session_hello import handlers as hello_handlers
@@ -729,7 +733,15 @@ class AuthorityConnection:
         # never part of the frozen launch request (#143653: the Hermes-Relay app sends it on every create).
         params.pop('cols', None)
         if title is None:
-            return await self._create(params, None)
+            if not (params.get('editor') or {}).get('mcp_servers'):
+                return await self._create(params, None)
+            # The editor's servers start off the loop: a retry of the same request waits for the first
+            # attempt and gets its session, instead of starting (and stopping) the same servers again.
+            params.setdefault('request_id', uuid.uuid4().hex)
+            locks = vars(self.authority).setdefault('_editor_create_locks', weakref.WeakValueDictionary())
+            lock = locks.setdefault((self.actor.subject, params['request_id']), asyncio.Lock())
+            async with lock:
+                return await self._create(params, None)
         # ``-c <title> --create-if-missing``: resolve -> create -> title is one owner step per
         # authority (the commits run off the loop), so concurrent programmatic callers converge.
         lock = getattr(self.authority, '_titled_create_lock', None)
@@ -739,7 +751,7 @@ class AuthorityConnection:
             return await self._create(params, title)
 
     async def _create(self, params, title):
-        from gateway.session_local import commit_local_session, stage_local_session, staged_creation_follows
+        from gateway.session_local import commit_local_session, stage_client_session, staged_creation_follows
         from gateway.session_local_recovery import restore_local_session
         from gateway.session_local_title import resolve_settled_title, title_new_session
         from gateway.session_policy import BYPASS_FIELDS
@@ -777,9 +789,9 @@ class AuthorityConnection:
                 if store.sessions.get(sid) is None:
                     skills_prompt = await asyncio.to_thread(render_launch_skills, params, sid)
             # Host-bound client values apply only over the gateway's own ticketed attach (run_api).
-            ref = stage_local_session(self.authority, self.actor, params, skills_prompt=skills_prompt,
-                                      client_local=self.native_owner,
-                                      desktop_local=getattr(self.transport, 'desktop_local', False))
+            ref = await stage_client_session(self.authority, self.actor, params, skills_prompt=skills_prompt,
+                                             client_local=self.native_owner,
+                                             desktop_local=getattr(self.transport, 'desktop_local', False))
             if held is not None:
                 from gateway.session_bot import _displace_bot_chat
                 logger.warning("Bot Chat title held by %s, history no open can adopt: moving it aside", held)

@@ -17,7 +17,7 @@ from agent.conversation_compression import (
     _working_attempt_is_current,
     compress_context,
 )
-from agent.compaction.native_compaction import (
+from agent.compaction.modes.native import (
     try_native_manual_compaction,
     wrap_compress_with_native_manual,
 )

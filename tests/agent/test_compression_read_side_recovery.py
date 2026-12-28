@@ -116,8 +116,7 @@ def test_turn_start_reopens_an_orphan_so_its_turns_are_saved(db):
 
 
 def test_turn_start_keeps_an_orphan_closed_while_a_compression_lease_is_live(db, monkeypatch):
-    from agent.compaction import conversation_compression_recovery as recovery
-
+    from agent.compaction.persistence import recovery
     monkeypatch.setattr(recovery, "_LEASED_PARENT_POLLS", 1)
     seed_session(db, PARENT, "cli")
     db.sessions.end(PARENT, "compression")

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * The two composer contributions Bot Mode registers, driven through the real
  * `plugin.register()`: @-mention completions and the mention middleware.
@@ -20,7 +21,11 @@
  */
 
 import { queryClient } from '@hermes/plugin-sdk'
+import { renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { useAtCompletions } from '@/app/chat/composer/hooks/use-at-completions'
+import { registry } from '@/contrib/registry'
 
 import type { RosterRow } from './types'
 
@@ -63,7 +68,13 @@ const ROSTER = {
 }
 
 const { hostMock, live } = vi.hoisted(() => {
-  const live = { focused: 'default', profile: 'default', stored: null as string | null }
+  const live = {
+    connection: 'local',
+    focused: 'default',
+    owner: null as { connectionId: string; profile: string } | null,
+    profile: 'default',
+    stored: null as string | null
+  }
 
   return {
     hostMock: {
@@ -77,7 +88,10 @@ const { hostMock, live } = vi.hoisted(() => {
         })
       ),
       state: {
-        connectionId: { get: () => 'local', listen: () => () => undefined },
+        connectionId: { get: () => live.connection, listen: () => () => undefined },
+        get focusedSessionOwner() {
+          return live.owner ? { get: () => live.owner, listen: () => () => undefined } : undefined
+        },
         focusedSessionProfile: { get: () => live.focused, listen: () => () => undefined },
         focusedStoredSessionId: { get: () => live.stored, listen: () => () => undefined },
         gateway: { get: () => null, listen: () => () => undefined },
@@ -175,6 +189,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  live.connection = 'local'
+  live.owner = null
   live.focused = 'default'
   live.profile = 'default'
   live.stored = null
@@ -351,6 +367,59 @@ describe('@-mention completions', () => {
       expect(local.text).not.toMatch(/message_agent target: "default@/)
     }
   )
+
+  it.each(['local', 'vps'])('keeps the remote default when focus is local and the socket is %s', async socket => {
+    live.connection = socket
+    live.owner = { connectionId: 'local', profile: 'default' }
+    const { handler, provide } = await contributions({
+      cacheKeyConnection: 'vps',
+      profiles: [
+        { connectionId: 'local', name: 'default' },
+        { ...REMOTE_DEFAULTS[0], remoteSource: undefined }
+      ]
+    })
+
+    const items = provide('')
+    expect(items.map(item => item.insert)).toEqual(['@cos-bot'])
+    expect(items[0].handles).toBeUndefined()
+    expect((await handler({ text: '@cos-bot status?' })).text).toContain('message_agent target: "default@vps"')
+  })
+
+  it.each(['default', 'worker'])('every merged picker row sends to the agent it shows, in a local %s chat', async name => {
+    live.connection = 'harbor'
+    live.owner = { connectionId: 'local', profile: name }
+
+    const { handler, provide } = await contributions({
+      cacheKeyConnection: 'harbor',
+      profiles: [
+        { connectionId: 'local', handle: `${name}-this-device`, name, remoteSource: true, sourceScoped: true },
+        { connectionId: 'harbor', name, sourceScoped: true }
+      ]
+    })
+
+    const dispose = registry.register({ id: 'bots', area: 'composer.atCompletions', data: { provide } })
+    // The chat's own gateway answers complete.path with its raw profile names.
+    const gateway = { request: async () => ({ items: [{ text: `@${name}`, display: `@${name}`, meta: 'on this device' }] }) }
+
+    const { result, unmount } = renderHook(() =>
+      useAtCompletions({ gateway: gateway as never, sessionId: `chat-${name}`, cwd: '/repo' })
+    )
+
+    const pick = (meta: string) =>
+      result.current.adapter.search?.('').find(item => item.description?.includes(meta))?.metadata?.rawText as string
+
+    await waitFor(() => expect(pick('on this device')).toBe(`@${name}`))
+
+    const local = (await handler({ text: `${pick('on this device')} ping` })).text
+    expect(local).toContain(`agent profile "${name}"`)
+    expect(local).not.toContain('@harbor')
+
+    const [remote] = provide('')
+    expect((await handler({ text: `${remote.insert} ping` })).text).toContain(`message_agent target: "${name}@harbor"`)
+
+    unmount()
+    dispose()
+  })
 
   it('offers a uniquely titled remote default under its title slug', async () => {
     const { handler, provide } = await contributions({ profiles: [{ name: 'default' }, REMOTE_DEFAULTS[0]] })

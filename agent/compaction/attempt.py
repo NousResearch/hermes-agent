@@ -13,7 +13,7 @@ Sections, in dependency order:
 * **Attempt ownership**: the per-attempt snapshot and the generation guards that keep a detached late attempt from
   clobbering its successor's state.
 * **Window**: the head/middle/tail boundaries that compress() and the opt-in prepared-compaction pass
-  (agent/compaction/prepared_compaction.py) both plan, and the splice of a prepared summary into that window
+  (agent/compaction/modes/prepared.py) both plan, and the splice of a prepared summary into that window
   (:class:`CompactionWindowMixin`).
 """
 
@@ -43,7 +43,7 @@ from agent.compaction._feasibility import (
 # budget helpers' runtime (model metadata, redaction, the transcript rules, persistence) must not ride along.
 
 if TYPE_CHECKING:
-    from agent.compaction.prepared_compaction import PreparedCompaction, PreparedSummary
+    from agent.compaction.modes.prepared import PreparedCompaction, PreparedSummary
     from agent.context_compressor import ContextCompressor
 
 logger = logging.getLogger(__name__)
@@ -983,7 +983,7 @@ def _restore_compressor_attempt_state(
             and durable_cooldown_authoritative is not False
             and (durable_cooldown_authoritative is True or not bool(snapshot.get("_cooldown_persist_failed", False)))
         ):
-            from agent.compaction.conversation_compression_store import _rollback_durable_cooldown
+            from agent.compaction.persistence.store import _rollback_durable_cooldown
 
             _rollback_durable_cooldown(compressor, snapshot, durable_cooldown_authoritative, durable_cooldown_state)
         for name, value in restored.items():
@@ -1310,7 +1310,7 @@ class CompactionWindowMixin:
     def _forget_prepared_summary(self) -> None:
         """``on_session_reset``: the summary in memory goes with the reset (``user_reset``). The saved copy is not
         touched here: a /resume or /branch switch also resets, after saving the chat it leaves
-        (``prepared_compaction.save_for_agent``); /new and /reset delete it (``forget_for_agent``)."""
+        (``modes.prepared.save_for_agent``); /new and /reset delete it (``forget_for_agent``)."""
         if self.prepared_compaction is not None:
             self.prepared_compaction.discard("user reset", "user_reset")
 
@@ -1322,7 +1322,7 @@ class CompactionWindowMixin:
 
     def _adopt_prepared_summary(self, prepared: PreparedSummary) -> str:
         """Adopt a prepared summary as an inline summary call would have left it; returns the handoff text."""
-        from agent.compaction.prepared_compaction import adopt
+        from agent.compaction.modes.prepared import adopt
 
         adopt(self, prepared)
         return prepared.summary

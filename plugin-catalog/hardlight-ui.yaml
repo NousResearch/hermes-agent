@@ -1,26 +1,29 @@
 name: hardlight-ui
 title: Hardlight UI
 repo: https://github.com/nosliwhtes/hardlight-ui
-sha: 2254efe3ba6df2fa5962cd8ed352b5fad80306d4
-description: "Frontend design guidance with sixteen original style grammars, twelve craft references, dated modern-web capability recipes, explicit direction context, and stateless tools for bounded source inspection, color contrast, and navigation task paths. Disclosure — the hardlight_inspect tool reads frontend source files (.html, .css, .js, .ts, .jsx, .tsx, .vue, .svelte and similar; at most 500 files and 8 MiB) under any local directory the model names, skipping hidden, symlinked, vendor/build and secret-named paths, and returns their design tokens and findings to the model; the plugin adds a short system-prompt section naming its tools to every session; the tools make no network calls, run no subprocesses and write no files; the optional hardlight browser command, run by hand from a shell, launches a locally installed Chromium against loopback or file:// pages only and writes its report to the output folder you give it."
+sha: 5b827c1f2b0a71b8132d0a50e23354271d5f4f90
+description: >-
+  Rehearse a frontend interaction before writing it. Release candidate 2. Hardlight turns an English brief into a choice, a competing rule, a short input sequence that separates them and linked evidence. Review a finished implementation against the same intent. Includes five stateless tools, 16 visual grammars and 120 original interaction notes. Linux x86-64 only. Install disabled, review the source and run make native with Blood 0.0.25 before enabling. The tools use a local shared library, without another model or a hosted service.
+  Disclosure: hardlight_inspect reads allowlisted frontend files under a caller-named local directory, up to 500 files and 8 MiB, and returns token values, snippets and findings to the agent. A short system prompt advertises the workflow. Registered tools make no network calls, start no subprocesses and write no files. The optional manual browser command launches Chromium against local files or loopback HTTP and writes a report and screenshots. The separate, optional MCP command uses local stdio.
 maintainer: nosliwhtes
 tier: community
 category: tools
-version: "0.2.0"
-docs_url: https://github.com/nosliwhtes/hardlight-ui/blob/2254efe3ba6df2fa5962cd8ed352b5fad80306d4/README.md
-image: https://raw.githubusercontent.com/nosliwhtes/hardlight-ui/2254efe3ba6df2fa5962cd8ed352b5fad80306d4/docs/assets/showcase.png
+version: "0.3.0"
+docs_url: https://github.com/nosliwhtes/hardlight-ui/blob/5b827c1f2b0a71b8132d0a50e23354271d5f4f90/README.md
+image: https://raw.githubusercontent.com/nosliwhtes/hardlight-ui/5b827c1f2b0a71b8132d0a50e23354271d5f4f90/docs/assets/showcase.png
 screenshots:
-  - https://raw.githubusercontent.com/nosliwhtes/hardlight-ui/2254efe3ba6df2fa5962cd8ed352b5fad80306d4/docs/assets/showcase.png
-  - https://raw.githubusercontent.com/nosliwhtes/hardlight-ui/2254efe3ba6df2fa5962cd8ed352b5fad80306d4/docs/assets/workspace-wide.png
-  - https://raw.githubusercontent.com/nosliwhtes/hardlight-ui/2254efe3ba6df2fa5962cd8ed352b5fad80306d4/docs/assets/workspace-narrow.png
+  - https://raw.githubusercontent.com/nosliwhtes/hardlight-ui/5b827c1f2b0a71b8132d0a50e23354271d5f4f90/docs/assets/sound-1440.png
+  - https://raw.githubusercontent.com/nosliwhtes/hardlight-ui/5b827c1f2b0a71b8132d0a50e23354271d5f4f90/docs/assets/lost-1440.png
+  - https://raw.githubusercontent.com/nosliwhtes/hardlight-ui/5b827c1f2b0a71b8132d0a50e23354271d5f4f90/docs/assets/probe-1270.png
+  - https://raw.githubusercontent.com/nosliwhtes/hardlight-ui/5b827c1f2b0a71b8132d0a50e23354271d5f4f90/docs/assets/sound-390.png
 readme: true
-platforms: []
+platforms: [linux]
 known_issues:
-  - "Requires native tool, command, and bundled-skill registration APIs; the plugin checks their presence at load time."
-  - "On Windows, bounded source inspection returns an explicit compatibility error; reference, direction, contrast, and navigation tools remain available."
-  - "Some canonical gateway/local command routers reject /hardlight; use natural-language requests and the bundled frontend-design skill instead."
-  - "Optional browser evidence requires separately installed Playwright and a compatible browser; it is not installed automatically."
-  - "Automated findings are bounded advisory evidence, not artistic, usability, or full WCAG certification."
+  - "Linux x86-64 with glibc only. This source pin contains no compiled engine. Use a separate profile, install disabled and run make native with Blood 0.0.25 and Clang before enabling. Rebuild after upgrades. The classic plugin uses Python and ctypes."
+  - "The CLI and all registered tools require the matching local build. Some command routers reject /hardlight. Use the tools and the bundled skill instead."
+  - "The Studio needs a separate make studio build and wasm-ld. Optional browser evidence needs Python Playwright and an installed Chromium. No browser downloads run automatically."
+  - "English intent rules can misread mixed tasks. A simulation or a static finding cannot establish usability, assistive-technology behavior or compliance."
+  - "The optional private projection requires a separately authorized, pinned local metadata checkout. No third-party media or catalog ships with Hardlight."
 capabilities:
   provides_tools:
     - hardlight_reference

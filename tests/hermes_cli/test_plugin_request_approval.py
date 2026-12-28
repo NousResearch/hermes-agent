@@ -4,8 +4,9 @@ import threading
 
 import pytest
 
+from agent.terminal_env_provider import HostSandbox
 from hermes_cli.plugin_choices import request_approval
-from tools.context import set_interrupt
+from tools.context import bound_dispatched_call, set_interrupt
 
 _SANDBOX = """
 import json
@@ -85,6 +86,65 @@ def test_only_a_person_can_allow_it(tmp_path, monkeypatch, nobody):
         monkeypatch.setenv("HERMES_INTERACTIVE", "1")
         monkeypatch.setattr("approval.gate.prompt_dangerous_approval", lambda *a, **k: pytest.fail("asked"))
     assert request_approval("sandbox", "terminal", "make /work writable", "/work") is False
+
+
+def test_a_sandbox_question_outlives_the_command_timeout_but_not_the_call(tmp_path, monkeypatch):
+    """Asked from ``HostSandbox.prefix``, inside the command's own deadline: a yes past the timeout still runs the
+    command, and a yes after a Stop starts nothing."""
+    from approval import gate
+    from gateway.session_context import clear_session_vars, set_session_vars
+    from tests.waiting import wait_until
+
+    monkeypatch.setenv("HERMES_EXEC_ASK", "1")
+    key, asked, results = "agent:main:telegram:dm:2", [], {}
+
+    class Asking(HostSandbox):
+        armed = False
+
+        def prefix(self, launch):
+            if self.armed:
+                request_approval("sandbox", "terminal", "make /work writable")
+            return ("env",)
+
+    sandbox = Asking()
+    shell = sandbox.open(cwd=str(tmp_path), timeout=1, scratch=str(tmp_path))
+    sandbox.armed = True
+
+    def command(name):
+        tokens = set_session_vars(platform="telegram", chat_id="2", session_key=key)
+        try:
+            with bound_dispatched_call():
+                results[name] = shell.execute(f"touch {name}", timeout=1)["returncode"]
+        finally:
+            clear_session_vars(tokens)
+
+    def start(name):
+        seen = len(asked)
+        worker = threading.Thread(target=command, args=(name,), daemon=True)
+        worker.start()
+        wait_until(lambda: len(asked) > seen, timeout=30)
+        return worker
+
+    gate.register_gateway_notify(key, asked.append)
+    try:
+        slow = start("slow")
+        slow.join(4)  # past the 1 s timeout and its 2 s grace
+        assert slow.is_alive() and gate.resolve_gateway_approval(key, "once") == 1
+        slow.join(20)
+        assert results["slow"] == 0 and (tmp_path / "slow").exists()
+
+        stopped = start("stopped")
+        set_interrupt(True, stopped.ident)
+        try:
+            stopped.join(20)
+        finally:
+            set_interrupt(False, stopped.ident)
+        assert gate.resolve_gateway_approval(key, "once") == 0
+        assert results["stopped"] == 130 and not (tmp_path / "stopped").exists()
+    finally:
+        gate.unregister_gateway_notify(key)
+        gate.clear_session(key)
+        shell.cleanup()
 
 
 def test_a_grant_covers_one_rule_of_one_plugin(tmp_path, monkeypatch):

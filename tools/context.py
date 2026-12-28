@@ -121,6 +121,10 @@ def bound_call_abandoned(event: threading.Event) -> Generator[None]:
         call_abandoned.reset(token)
 
 
+class CallEnded(RuntimeError):
+    """The tool call was stopped or given up on while its plugin was asking the user, so nothing may start for it."""
+
+
 class _DispatchedCall:
     """The tool call a plugin's question belongs to. Contexts copied from the call (``asyncio.to_thread``, a deadline
     worker, the plugin host's request thread) share this object, so a question asked there still knows its call."""
@@ -129,6 +133,7 @@ class _DispatchedCall:
         outer, terminal_tool = _dispatched_call.get(), sys.modules.get("tools.terminal_tool")
         self.thread_id = threading.get_ident()
         self.over = threading.Event()  # the dispatch returned
+        self.question_dropped = threading.Event()  # a question outlived the call
         # The callback of the thread that dispatches; a nested dispatch on a thread without one keeps its caller's.
         self.approval_callback = terminal_tool._get_approval_callback() if terminal_tool else None
         if self.approval_callback is None and outer is not None and not outer.over.is_set():
@@ -168,6 +173,16 @@ def asking_for_dispatched_call() -> Generator[Callable | None]:
         yield None if call is None or call.over.is_set() else call.approval_callback
     finally:
         _asking_for.reset(token)
+        if call is not None and call.ended():
+            call.question_dropped.set()
+
+
+def refuse_after_dropped_question() -> None:
+    """Raise :class:`CallEnded` when the running call ended during a plugin's question: a sandbox must not start a
+    command nobody is waiting for. Other launches of an interrupted call are untouched."""
+    call = _dispatched_call.get()
+    if call is not None and call.question_dropped.is_set() and call.ended():
+        raise CallEnded("the call was stopped while a question was open")
 
 
 def set_interrupt(active: bool, thread_id: int | None = None, *, reason: str | None = None,

@@ -848,6 +848,41 @@ def _bind_owned_child(proc: subprocess.Popen) -> None:
     resume_suspended_child(proc)
 
 
+def own_running_process(proc) -> bool:
+    """Windows: make ``proc``, a running ``psutil.Process`` something else spawned (the browser-harness
+    daemon), die with this process, however it dies. False when Windows refuses.
+
+    Each gets a job of its own, not :func:`_owned_children_job`: a venv's ``python.exe`` runs its interpreter
+    in a job, and a job that already holds another child refuses a process from a different one."""
+    import ctypes
+    from ctypes import wintypes
+
+    from hermes_cli.update_lock import new_kill_on_close_job
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel32.OpenProcess(0x0101, False, proc.pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+    if not handle:
+        logger.debug("process %s not bound to a job: %s", proc.pid, ctypes.WinError(ctypes.get_last_error()))
+        return False
+    try:
+        job = new_kill_on_close_job(0x0800)  # JOB_OBJECT_LIMIT_BREAKAWAY_OK
+        # The open handle keeps the pid from being reused between this identity check and the assign.
+        if proc.is_running() and kernel32.AssignProcessToJobObject(job, handle):
+            return True  # job stays open until this process dies: closing it kills whatever is still in it
+        logger.debug("process %s not bound to a job: %s", proc.pid, ctypes.WinError(ctypes.get_last_error()))
+        kernel32.CloseHandle(job)
+    except OSError as exc:
+        logger.debug("no job for process %s: %s", proc.pid, exc)
+    finally:
+        kernel32.CloseHandle(handle)
+    return False
+
+
 # Layer 4 — POSIX owner-death supervisor
 #
 # If this process dies without running its cleanup path (SIGKILL, OOM killer, crash, force-quit),

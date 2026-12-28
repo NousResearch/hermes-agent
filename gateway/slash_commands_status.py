@@ -340,6 +340,8 @@ class GatewayStatusCommandsMixin:
     """Read-only gateway introspection commands: /status, /context, /usage, /agents, /insights, /topup."""
 
     if TYPE_CHECKING:
+        async_session_store: Any
+        def _adapters_for_profile(self, profile: str | None = None) -> dict[Any, Any]: ...
         def _profile_scope_for_source(self, source: SessionSource) -> AbstractContextManager: ...
 
     async def _read_session_entry(self, source):

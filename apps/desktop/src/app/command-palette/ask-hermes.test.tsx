@@ -137,6 +137,15 @@ it('does not take Enter for a chat that is still loading, held down or not', asy
   expect(asked()).toEqual(['quarterly budget'])
 })
 
+it('can be chosen when a list never answers, as when its machine is off', async () => {
+  listSessions.mockImplementation(() => new Promise(() => {}))
+  const { enter, type } = await openPalette()
+  type('quarterly budget')
+  await vi.waitFor(() => expect(marked()?.textContent).toContain('Ask Hermes'), { timeout: 10_000 })
+  enter()
+  expect(asked()).toEqual(['quarterly budget'])
+}, 15_000)
+
 it('is offered in the Settings search, but not on a page that picks one thing', async () => {
   const settings = await openPalette(() => openCommandPalettePage('settings'))
   settings.type('no such setting')

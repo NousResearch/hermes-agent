@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { useIsFetching } from '@tanstack/react-query'
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { codiconIcon } from '@/components/ui/codicon'
 import type { IconComponent } from '@/lib/icons'
@@ -25,6 +25,9 @@ const ROW_SOURCES = new Set<unknown>([
   'hermes-config-schema'
 ])
 
+/** A list that has not answered by now (its machine is off) may never do so. */
+const ROWS_WAIT_MS = 4_000
+
 /** The pages that search everything, or all settings; the others pick one thing from a short list. */
 const ASK_PAGES = new Set<null | string>([null, 'settings'])
 
@@ -40,11 +43,27 @@ interface AskHermesGroup {
   }[]
 }
 
-/** Whether rows that could match the typed text may still arrive. */
+/** Whether rows that could match the typed text may still arrive soon. */
 function useRowsLoading(): boolean {
   const fetching = useIsFetching({ predicate: query => ROW_SOURCES.has(query.queryKey[0]) }) > 0
 
-  return useStore($projectTreeLoading) || fetching
+  const loading = useStore($projectTreeLoading) || fetching
+  const [gaveUp, setGaveUp] = useState(false)
+
+  useEffect(() => {
+    if (!loading) {
+      return undefined
+    }
+
+    const timer = window.setTimeout(() => setGaveUp(true), ROWS_WAIT_MS)
+
+    return () => {
+      window.clearTimeout(timer)
+      setGaveUp(false)
+    }
+  }, [loading])
+
+  return loading && !gaveUp
 }
 
 /** Not in the classic shell, and not for a visitor who has to sign up before anything runs. */

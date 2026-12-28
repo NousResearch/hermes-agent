@@ -1,0 +1,211 @@
+"""Skill and bundle slash commands follow the admin/user slash policy.
+
+Under ``allow_admin_from`` a non-admin runs only what ``user_allowed_commands`` names. ``/<skill>``
+and ``/<bundle>`` are never in the command registry, so the registry gate does not see them: the
+skill dispatch itself must refuse them. Real ``GatewayRunner._handle_message`` over real skills and
+a real bundle on disk; only the turn admission is a stand-in that records what would run. The mid-turn
+and ``/loop`` rows drive the real Discord adapter and session authority, with a stand-in turn body.
+"""
+
+import time
+from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from gateway.config import GatewayConfig, Platform, PlatformConfig
+from gateway.platforms.event import MessageEvent, MessageType
+from gateway.session import SessionEntry, SessionSource, build_session_key
+from tests.gateway import test_messaging_slash_command_fifo as fifo
+from tests.waiting import async_wait_until
+
+ADMIN, MEMBER = "111", "999"
+
+
+def _source(user_id: str) -> SessionSource:
+    return SessionSource(platform=Platform.TELEGRAM, user_id=user_id, chat_id="c1", user_name="tester", chat_type="dm")
+
+
+def _runner(extra: dict):
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="***", extra=extra)})
+    adapter = MagicMock()
+    adapter.send = AsyncMock()
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    runner._voice_mode = {}
+    runner.hooks = SimpleNamespace(emit=AsyncMock(), emit_collect=AsyncMock(return_value=[]), loaded_hooks=False)
+    entry = SessionEntry(
+        session_key=build_session_key(_source(MEMBER)), session_id="sess-1", created_at=datetime.now(),
+        updated_at=datetime.now(), platform=Platform.TELEGRAM, chat_type="dm")
+    runner.session_store = MagicMock()
+    runner.session_store.get_or_create_session.return_value = entry
+    runner.session_store.load_transcript.return_value = []
+    runner.session_store.has_any_sessions.return_value = True
+    runner._running_agents = {}
+    runner._pending_messages = {}
+    runner._session_db = None
+    runner._is_user_authorized = lambda _source: True
+    runner._set_session_env = lambda _context: None
+    runner._session_key_for_source = GatewayRunner._session_key_for_source.__get__(runner, GatewayRunner)
+    runner.admitted = []
+
+    async def admit(event, source, session_key, stop_epoch):
+        runner.admitted.append(event.text)
+        return True, "ADMITTED"
+
+    runner._admit_command_turn = admit
+    return runner
+
+
+@pytest.fixture
+def skills(tmp_path, monkeypatch):
+    skills_dir = tmp_path / "skills"
+    for name in ("open-skill", "admin-skill", "combo", "two-part-skill"):
+        (skills_dir / name).mkdir(parents=True)
+        (skills_dir / name / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: desc {name}\n---\n\n# {name}\n\nBODY-OF-{name}\n")
+    bundles_dir = tmp_path / "skill-bundles"
+    bundles_dir.mkdir()
+    (bundles_dir / "admin-bundle.yaml").write_text("name: admin-bundle\nskills:\n  - admin-skill\n")
+    (bundles_dir / "combo.yaml").write_text("name: combo\nskills:\n  - removed-skill\n")  # loads nothing
+    from agent import skill_bundles as bundles, skill_commands
+    from tools import skills_tool
+
+    monkeypatch.setattr(skills_tool, "SKILLS_DIR", skills_dir)
+    monkeypatch.setenv("HERMES_BUNDLES_DIR", str(bundles_dir))
+    monkeypatch.setattr(skill_commands, "_skill_commands_by_key", {})
+    monkeypatch.setattr(bundles, "_bundles_cache", {})
+
+
+async def _send(extra: dict, user_id: str, text: str, quick_commands=None):
+    runner = _runner(extra)
+    runner.config.quick_commands = quick_commands or {}
+    reply = await runner._handle_message(MessageEvent(text=text, source=_source(user_id), message_id="m1"))
+    return reply, " ".join(runner.admitted)
+
+
+GATED = {"allow_admin_from": [ADMIN], "user_allowed_commands": ["status", "open-skill"]}
+
+
+@pytest.mark.parametrize("text", [
+    "/admin-skill do it", "/admin_skill do it", "/open-skill /admin-skill do it", "/admin-bundle do it",
+], ids=["skill", "skill-underscore-form", "stacked-behind-an-allowed-skill", "bundle"])
+@pytest.mark.asyncio
+async def test_non_admin_cannot_load_an_unlisted_skill_or_bundle(skills, text):
+    reply, admitted = await _send(GATED, MEMBER, text)
+    assert "admin-only" in reply and "ADMITTED" not in reply
+    assert "BODY-OF-admin-skill" not in admitted
+
+
+@pytest.mark.parametrize(("extra", "user_id", "text", "loaded"), [
+    (GATED, MEMBER, "/open-skill do it", ["open-skill"]),
+    ({**GATED, "user_allowed_commands": ["open_skill"]}, MEMBER, "/open-skill do it", ["open-skill"]),
+    ({**GATED, "user_allowed_commands": ["two-part_skill"]}, MEMBER, "/two_part-skill do it", ["two-part-skill"]),
+    ({**GATED, "user_allowed_commands": ["admin-bundle"]}, MEMBER, "/admin-bundle do it", ["admin-skill"]),
+    (GATED, ADMIN, "/open-skill /admin-skill do it", ["open-skill", "admin-skill"]),
+    (GATED, ADMIN, "/admin-bundle do it", ["admin-skill"]),
+    ({}, MEMBER, "/admin-skill do it", ["admin-skill"]),
+], ids=["listed-skill", "listed-in-underscore-form", "listed-in-mixed-form", "listed-bundle", "admin-stacked", "admin-bundle", "no-admin-list"])
+@pytest.mark.asyncio
+async def test_listed_skills_admins_and_ungated_scopes_still_load(skills, extra, user_id, text, loaded):
+    reply, admitted = await _send(extra, user_id, text)
+    assert reply == "ADMITTED"
+    assert all(f"BODY-OF-{name}" in admitted for name in loaded)
+
+
+@pytest.mark.asyncio
+async def test_an_empty_bundle_does_not_open_the_skills_stacked_behind_its_name(skills):
+    """A bundle that loads nothing falls through to the skill of the same name, stacked skills included."""
+    reply, admitted = await _send({**GATED, "user_allowed_commands": ["combo"]}, MEMBER, "/combo /admin-skill do it")
+    assert "/admin-skill is admin-only" in reply and not admitted
+
+
+@pytest.mark.asyncio
+async def test_an_alias_to_a_skill_needs_the_skill_listed(skills):
+    alias = {"al": {"type": "alias", "target": "/admin-skill"}}
+    reply, admitted = await _send({**GATED, "user_allowed_commands": ["al"]}, MEMBER, "/al do it", alias)
+    assert "/admin-skill is admin-only" in reply and not admitted
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_bundle_file_does_not_break_a_listed_skill(skills, tmp_path):
+    (tmp_path / "skill-bundles" / "bad.yaml").write_bytes(b"name: caf\xe9\nskills:\n  - open-skill\n")
+    reply, admitted = await _send(GATED, MEMBER, "/open-skill do it")
+    assert reply == "ADMITTED" and "BODY-OF-open-skill" in admitted
+
+
+def _discord(extra: dict) -> dict:
+    return {Platform.DISCORD: PlatformConfig(enabled=True, token="***", extra=extra)}
+
+
+@pytest.mark.usefixtures("authority_cwd_in_tmp")
+@pytest.mark.parametrize(("text", "queued"), [("/admin-skill do it", False), ("/open-skill do it", True)])
+@pytest.mark.asyncio
+async def test_the_same_rule_holds_while_a_turn_runs(skills, monkeypatch, text, queued):
+    rig = await fifo._start_a(monkeypatch, "queue")
+    monkeypatch.setenv("DISCORD_ALLOWED_USERS", "42,999")
+    rig.runner.config.platforms = _discord({"allow_admin_from": ["42"], "user_allowed_commands": ["open-skill"]})
+    source = rig.adapter.build_source(chat_id="42", chat_type="dm", user_id=MEMBER)
+    await rig.adapter.handle_message(
+        MessageEvent(text=text, message_type=MessageType.COMMAND, source=source, message_id="C"))
+    await async_wait_until(lambda: rig.sent or len(fifo._rows(rig)) == 2, what="the command's outcome")
+    rows, sent = fifo._rows(rig), list(rig.sent)
+    rig.finish.set()
+    await async_wait_until(lambda: not queued or ("C", True) in rig.order, timeout=15, what="the queued turn")
+    assert len(rows) == (2 if queued else 1)
+    assert any("admin-only" in reply for reply in sent) is not queued
+
+
+@pytest.mark.usefixtures("authority_cwd_in_tmp")
+@pytest.mark.parametrize(("opener", "setter", "loads"), [
+    (MEMBER, "42", True), ("42", MEMBER, False), (MEMBER, None, True),
+], ids=["admin-loop-in-a-members-thread", "member-loop-in-an-admins-thread", "loop-set-in-the-cli"])
+@pytest.mark.asyncio
+async def test_a_loop_tick_is_judged_by_who_set_the_loop(skills, monkeypatch, opener, setter, loads):
+    """The tick runs under the shared thread's saved source, whose user is whoever opened the thread."""
+    from gateway.session_authority import initialize_session_authority
+    from hermes_cli.goals import manager as goals
+    from hermes_cli.loops import LoopManager
+
+    goals._DB_CACHE.clear()
+    runner, adapter, sent = fifo._owner(monkeypatch, "queue")
+    monkeypatch.setenv("DISCORD_ALLOWED_USERS", "42,999")
+    await initialize_session_authority(runner, profile_id="default", instance_id="owner")
+    runner._wire_adapter_handlers(adapter)
+    runner.config.platforms = _discord({"group_allow_admin_from": ["42"], "group_user_allowed_commands": ["loop"]})
+    turns = []
+
+    async def turn(event, source, quick_key, run_generation):
+        turns.append(event.text)
+        return "ok"
+
+    monkeypatch.setattr(runner, "_handle_message_with_agent", turn)
+
+    async def say(user_id, text, message_id):
+        source = adapter.build_source(chat_id="t1", chat_type="thread", thread_id="t1", user_id=user_id)
+        await adapter.handle_message(MessageEvent(text=text, source=source, message_id=message_id))
+        return runner._session_key_for_source(source)
+
+    key = await say(opener, "hi", "A")
+
+    def idle():
+        return key not in runner._running_agents and key not in adapter._active_sessions
+
+    await async_wait_until(lambda: turns and idle(), what="the opening turn")
+    sid = runner.session_store.peek_session_id(key)
+    if setter is None:
+        LoopManager(session_id=sid).set("/admin-skill do it", interval_seconds=60)
+    else:
+        await say(setter, "/loop 1m /admin-skill do it", "L")
+        await async_wait_until(lambda: LoopManager(session_id=sid).state is not None and idle(), what="the loop")
+    turns.clear()
+    sent.clear()
+
+    await runner._loop_wakeup_fire_one(sid, LoopManager(session_id=sid).state, time.time() + 120, set())
+    await async_wait_until(lambda: turns or sent, what="the tick's outcome")
+
+    assert any("BODY-OF-admin-skill" in text for text in turns) is loads
+    assert any("/admin-skill is admin-only" in reply for reply in sent) is not loads

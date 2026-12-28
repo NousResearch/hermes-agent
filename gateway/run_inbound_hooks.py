@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import dataclasses
 import functools
 import inspect
@@ -357,6 +358,26 @@ class GatewayInboundHooksMixin:
         if not command:
             return False, None, command
         return await self._hm_dispatch_plugin_command(event, source, command)
+
+    def _hm_skill_slash_denied(self, event: MessageEvent, source: SessionSource, *keys: str) -> Optional[str]:
+        """The slash-access refusal for the resolved ``/slug`` keys of a bundle or of every skill a message
+        stacks, else None. Skill and bundle commands are never in the registry either, so the early gate
+        never fires for them: under ``allow_admin_from`` a non-admin needs each one in
+        ``user_allowed_commands``, in any ``-``/``_`` spelling (Telegram shows ``_``)."""
+        from gateway.slash_access import policy_for_runner_source
+        if (route := event._loop_route) is not None:
+            # A /loop tick runs under the chat's saved source, whose user is whoever opened the session:
+            # judge the member who set the loop. A loop without a route was set by the operator, in the CLI.
+            if not route:
+                return None
+            source = copy.copy(source)  # keeps the pinned routing identity
+            source.user_id = route.get("user_id")
+        listed = policy_for_runner_source(self, source).user_runnable_commands
+        for name in (key.lstrip("/") for key in keys):
+            spellings = [c for c in listed if c.replace("_", "-") == name.replace("_", "-")]
+            if (denied := self._check_slash_access(source, name, *spellings)) is not None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                return denied
+        return None
 
     async def _hm_busy_plugin_command(
         self, event: MessageEvent, source: SessionSource, command: Optional[str]

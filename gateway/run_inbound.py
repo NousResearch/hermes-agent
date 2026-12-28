@@ -1101,8 +1101,8 @@ class GatewayInboundMixin(
 
     def _hm_bundle_slash_rewrite(
         self, event: MessageEvent, source: SessionSource, _quick_key: str, command: str
-    ) -> bool:
-        """Rewrite ``/<bundle>`` to the bundle invocation message; True when handled.
+    ) -> tuple[bool, Optional[str]]:
+        """Rewrite ``/<bundle>`` to the bundle invocation message → ``(handled, refusal)``.
         Skill bundles take precedence over individual skill commands (mirrors CLI dispatch)."""
         try:
             from agent.skill_bundles import (
@@ -1110,7 +1110,9 @@ class GatewayInboundMixin(
             )
             bundle_key = resolve_bundle_command_key(command)
             if bundle_key is None:
-                return False
+                return False, None
+            if (denied := self._hm_skill_slash_denied(event, source, bundle_key)) is not None:
+                return True, denied
             # Pass the platform explicitly: bundle skill loading bypasses get_skill_commands()'
             # scan-time disabled filter, and one gateway process serves several platforms, so
             # env-var platform resolution can't be trusted here.
@@ -1120,14 +1122,14 @@ class GatewayInboundMixin(
                 platform=source.platform.value if source.platform else None,
             )
             if not bundle_result:
-                return False
+                return False, None
             event.text, _loaded, missing = bundle_result
             if missing:
                 logger.info("Bundle %s skipped missing skills: %s", bundle_key, ", ".join(missing))
-            return True  # Fall through to normal message processing with bundle content
+            return True, None  # Fall through to normal message processing with bundle content
         except Exception as exc:
             logger.warning("Bundle dispatch failed: %s", exc)
-            return False
+            return False, None
 
     @staticmethod
     def _hm_unknown_slash_reply(command: str, source: SessionSource) -> Optional[str]:
@@ -1155,8 +1157,11 @@ class GatewayInboundMixin(
         """Rewrite ``/<bundle>`` / ``/<skill>`` invocations into the skill prompt on ``event.text``;
         returns a reply string when the command is disabled/unknown/failed, else None.
         resolve_skill_command_key() handles the Telegram underscore/hyphen round-trip (/claude_code)."""
-        if not command or self._hm_bundle_slash_rewrite(event, source, _quick_key, command):
+        if not command:
             return None
+        handled, denied = self._hm_bundle_slash_rewrite(event, source, _quick_key, command)
+        if handled:
+            return denied
         try:
             from agent.skill_commands import (
                 get_skill_commands, build_skill_invocation_message, resolve_skill_command_key
@@ -1178,6 +1183,8 @@ class GatewayInboundMixin(
             except Exception:
                 _build_stacked = None
                 extra_keys, stacked_instruction = [], user_instruction
+            if (denied := self._hm_skill_slash_denied(event, source, cmd_key, *extra_keys)) is not None:
+                return denied
             _skill_name = skill_cmds[cmd_key].get("name", "")
             if _plat and (_skill_name or extra_keys):
                 # Per-platform disabled check: get_skill_commands() only applies the *global*

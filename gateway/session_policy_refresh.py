@@ -205,6 +205,36 @@ def _rebind(authority, session_id, old, policy, fresh, replaced):
     return bind_launch_key(authority, session_id, policy, launch_key(authority, old), config_secrets=secrets)
 
 
+def leave_trial_policy(authority, session_id, policy, picked=None):
+    """*policy* of a trial chat (``trial_chat``) as an ordinary chat's: what its next turn would run (route,
+    tools, settings) frozen in its own config, no longer followed. None for any other chat, and while that turn
+    (or the model being *picked*) is still the trial's."""
+    from gateway.session_local import _lazy_model
+    from gateway.session_local_migration import trial_chat
+    from gateway.session_policy import FOLLOW_ADOPTED, _extract_config_secrets, profile_read_scope
+    from hermes_cli.anon_auth import GUEST_MODEL
+    if not trial_chat(authority, session_id, policy):
+        return None
+    with profile_read_scope(policy, authority):  # one read decides and is frozen
+        if (picked or _lazy_model(authority, policy)) == GUEST_MODEL:
+            return None
+        config, model = policy.effective(authority, secrets=False)
+        toolsets = policy.current_toolsets(config)
+        followed = policy.followed_sections
+    config, secrets = json.loads(json.dumps(config)), {}
+    config.pop(FOLLOW_ADOPTED)
+    route = config.setdefault('model', {})
+    route.pop('selection_profile', None)
+    # A block with an endpoint and no provider already routes to ``custom`` there.
+    route.setdefault('provider', 'custom' if route.get('base_url') else 'auto')
+    if route.get('api_key_from'):
+        route['api_key'] = None  # its pointer names the alias entry's own secret
+    for section in followed:
+        _extract_config_secrets(config.get(section), secrets, (section,))
+    return _rebind(authority, session_id, policy, replace(
+        policy, model=model, toolsets=toolsets, config_json=json.dumps(config)), secrets, followed)
+
+
 def _pending_adoptions(authority):
     """Frozen Bot Chats an open found to adopt but could not commit (a turn running or queued, a concurrent
     edit): the next open retries, whether or not that client is already attached."""

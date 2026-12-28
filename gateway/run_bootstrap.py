@@ -55,7 +55,8 @@ STOP_PATH_MODULES = (
     "cron.jobs", "cron.scheduler",
     "gateway.config_loader", "gateway.drain_control", "gateway.host_rendezvous", "gateway.lifecycle_ledger",
     "gateway.restart_ack", "gateway.restart_launch", "gateway.restart_loop_guard", "gateway.restart_notice",
-    "gateway.restart_watcher_env", "gateway.restart_when_idle", "gateway.run_api", "gateway.session_acp_lifecycle",
+    "gateway.restart_watcher_env", "gateway.restart_when_idle", "gateway.run_api", "gateway.run_profile_scope",
+    "gateway.session_acp_lifecycle",
     "gateway.session_hosted_service", "gateway.session_llm_oneshot", "gateway.shutdown_flush", "gateway.status",
     "gateway.stuck_loop_counts",
     "hermes_cli._launchers", "hermes_cli.nous_auth_keepalive", "hermes_cli.observability.shared_metrics_process",
@@ -66,6 +67,9 @@ STOP_PATH_MODULES = (
     "agent.subagents.resumable", "persistence.sqlite.services", "browser.session",
     "browser.session_cloud", "browser.launcher", "tui_gateway.launch_profile_policy",
     "hermes_cli.update_pause_record", "hermes_cli.plugins_session_env", "agent.terminal_env_registry",
+    # What a failed turn needs to be let go: without them it stays "running" and no restart finds the
+    # gateway idle once a package update has deleted the files (#168592).
+    "agent.timeout_error_summary", "gateway.active_lease_io", "gateway.session_prompt_suggestion",
 )
 
 

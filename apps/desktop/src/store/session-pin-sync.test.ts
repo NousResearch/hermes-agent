@@ -99,6 +99,11 @@ afterEach(() => {
   $cronSessions.set([])
   $messagingSessions.set([])
   $pinnedSessionIds.set([])
+  // That clear journals an unpin for each pin whose row never loaded; with no row to name its owner
+  // it is never sent (flushUnpinIntents), so drop it rather than leak it into the next case.
+  for (const id of Object.keys(readPinIntents())) {
+    updatePinIntent(id, null)
+  }
   $portalProjectSessions.set({})
   $portalNonExplicitShelfSessions.set({})
   $portalCarriedSessions.set({})

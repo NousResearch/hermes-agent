@@ -34,7 +34,7 @@ import { isSessionNotFoundError } from '@/store/session-gone-latch'
 import { isSessionOwnerRoute, profileScopeForSessionOwner } from '@/store/session-request-router'
 import { knownOwnerForSession } from '@/store/session-states'
 
-import { forgetPinSyncState } from './session-pin-sync'
+import { forgetPinSyncState, unpinsAwaitingOwner } from './session-pin-sync'
 
 const SWEEP_CONCURRENCY = 4
 // After the first list payload, let boot settle (pin reconcile, resume probes)
@@ -133,6 +133,19 @@ async function pendingOwnerSaysGone(id: string): Promise<boolean> {
   }
 }
 
+function addUncovered(
+  candidates: Set<string>,
+  covered: Set<string>,
+  ids: Iterable<string>,
+  skipFresh = false,
+): void {
+  for (const id of ids) {
+    if (!covered.has(id) && !(skipFresh && isFreshDraftScope(id))) {
+      candidates.add(id)
+    }
+  }
+}
+
 /** Stored ids no loaded sidebar row covers — the only ids that can be dead. */
 function collectCandidates(): string[] {
   const rows = $sessions.get()
@@ -150,32 +163,15 @@ function collectCandidates(): string[] {
 
   const candidates = new Set<string>()
 
-  for (const id of $pinnedSessionIds.get()) {
-    if (!covered.has(id)) {
-      candidates.add(id)
-    }
-  }
-
-  for (const scope of stashedDraftScopes()) {
-    if (!covered.has(scope) && !isFreshDraftScope(scope)) {
-      candidates.add(scope)
-    }
-  }
-
+  addUncovered(candidates, covered, $pinnedSessionIds.get())
+  // An unpin whose owner never loaded waits for its row; a chat gone on every profile never gets one.
+  addUncovered(candidates, covered, unpinsAwaitingOwner())
+  addUncovered(candidates, covered, stashedDraftScopes(), true)
   // A new chat's queue is keyed by its fresh draft scope, never a session id (its first message
   // waits there while the profile's backend restarts).
-  for (const key of Object.keys($queuedPromptsBySession.get())) {
-    if (!covered.has(key) && !isFreshDraftScope(key)) {
-      candidates.add(key)
-    }
-  }
-
+  addUncovered(candidates, covered, Object.keys($queuedPromptsBySession.get()), true)
   // Fresh-chat keys are never session references (they expire with the outbox entry instead).
-  for (const scope of interruptedSendScopes()) {
-    if (!covered.has(scope) && !isFreshDraftScope(scope)) {
-      candidates.add(scope)
-    }
-  }
+  addUncovered(candidates, covered, interruptedSendScopes(), true)
 
   // An unsettled send is re-read from its owner on every gateway open; a settled one expires by itself.
   // Only a chat whose exact owner this window knows can be proven gone (pendingOwnerSaysGone).
@@ -205,7 +201,7 @@ function dropDeadId(id: string, ownerSaysGone: boolean): void {
   // Forget the pin's sync bookkeeping BEFORE unpinning: the reconcile listener
   // fires synchronously on unpin, and with the id still tracked it would
   // re-PATCH the dead id (a fresh 404 on every boot — the noise we're removing).
-  if ($pinnedSessionIds.get().includes(id)) {
+  if ($pinnedSessionIds.get().includes(id) || unpinsAwaitingOwner().includes(id)) {
     forgetPinSyncState(id)
     dropPinnedSession(id)
   }

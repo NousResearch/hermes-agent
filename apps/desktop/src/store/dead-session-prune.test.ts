@@ -22,6 +22,7 @@ import { clearSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/
 import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts } from '@/store/composer-queue'
 import { $pinnedSessionIds } from '@/store/layout'
 import { journaledPendingSessions, readPendingSubmissions, trackPendingSubmission } from '@/store/pending-submissions'
+import { readPinIntents, updatePinIntent } from '@/store/pinned-sessions'
 import { $activeGatewayProfile, $profiles } from '@/store/profile'
 import { $sessions, forgetSessionOwnerHintsForConnection, setSessionOwnerHint } from '@/store/session'
 
@@ -82,6 +83,31 @@ describe('__runDeadSessionPrunePass', () => {
     // Active-scope probe first, then each other profile.
     expect(getSessionMock).toHaveBeenCalledWith('dead-pin', undefined)
     expect(getSessionMock).toHaveBeenCalledWith('dead-pin', 'work')
+  })
+
+  it('clears an unpin waiting for its owner only once the chat 404s on every profile', async () => {
+    // #155582: an unpin whose owning profile never loaded waits for its row instead of being sent to
+    // the ambient profile. A chat deleted meanwhile never gets one; only the all-profile proof settles it.
+    const waiting = { connectionId: null, pinned: false, profile: null, rev: 1 }
+    updatePinIntent('gone-unpin', waiting)
+    updatePinIntent('elsewhere-unpin', { ...waiting, rev: 2 })
+    updatePinIntent('known-owner-unpin', { ...waiting, profile: 'work', rev: 3 })
+    $sessions.set([row('unrelated')])
+    getSessionMock.mockImplementation(async (id, profileName) => {
+      if (id === 'elsewhere-unpin' && profileName === 'work') {
+        return row(id, { profile: 'work' })
+      }
+
+      throw notFound()
+    })
+
+    await __runDeadSessionPrunePass()
+
+    expect(Object.keys(readPinIntents()).sort()).toEqual(['elsewhere-unpin', 'known-owner-unpin'])
+    // The known owner's unpin is its own write's to settle: the prune never probes it.
+    expect(getSessionMock.mock.calls.some(([id]) => id === 'known-owner-unpin')).toBe(false)
+    updatePinIntent('elsewhere-unpin', null)
+    updatePinIntent('known-owner-unpin', null)
   })
 
   it('prunes on a structured not_found refusal and defers on any other 4001 reason', async () => {

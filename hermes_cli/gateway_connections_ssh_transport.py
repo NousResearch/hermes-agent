@@ -1,7 +1,7 @@
 """OpenSSH ControlMaster transport for gateway SSH connections.
 
-Server-side port of Desktop's ``apps/desktop/electron/ssh-connection.ts`` (POSIX mux path
-only). Uses the system ``ssh`` client so ``~/.ssh/config``, the agent, ProxyJump and hardware
+Server-side port of Desktop's ``apps/desktop/electron/ssh-connection.ts`` (the POSIX mux path;
+``gateway_connections_ssh_nomux`` is the other). Uses the system ``ssh`` client so ``~/.ssh/config``, the agent, ProxyJump and hardware
 keys work unchanged. Every invocation runs with ``BatchMode=yes`` (a spawned ssh must never hang
 on a passphrase/2FA prompt), ``StrictHostKeyChecking=accept-new`` (TOFU; a changed key fails
 closed) and a hard timeout: a half-open TCP connection after a network change can leave ssh
@@ -333,13 +333,15 @@ def run_ssh(ssh_binary: str, args: list[str], *, timeout_s: float, stdin_data: s
 class SshConnection:
     """One ControlMaster connection: open/exec/forward/cancel_forward/close/is_alive."""
 
+    requires_control_path = True
+
     def __init__(self, endpoint: SshEndpoint, *, ssh_binary: str,
                  connect_timeout_s: float = DEFAULT_CONNECT_TIMEOUT_S,
                  exec_timeout_s: float = DEFAULT_EXEC_TIMEOUT_S,
                  forward_timeout_s: float = DEFAULT_FORWARD_TIMEOUT_S):
         validate_ssh_target(endpoint.host, endpoint.user, endpoint.port)
         validate_key_path(endpoint.key_path)
-        if not endpoint.control_path:
+        if self.requires_control_path and not endpoint.control_path:
             raise _reject("SshConnection requires a ControlMaster socket path.")
         self.endpoint = endpoint
         self.ssh_binary = ssh_binary
@@ -507,7 +509,7 @@ def pick_local_port() -> int:
 WINDOWS_MUX_REQUIRED = "Gateway SSH connections need OpenSSH ControlMaster, which Windows does not support."
 
 
-def resolve_ssh_binary(*, require_mux: bool = True) -> str:
+def resolve_ssh_binary(*, require_mux: bool = False) -> str:
     if require_mux and sys.platform == "win32":
         raise SshReachError("unsupported-platform", WINDOWS_MUX_REQUIRED)
     from hermes_platform.resolver import locate_command

@@ -18,6 +18,7 @@ from hermes_cli.web_read_coalescing import coalesced_read
 import inspect
 import json
 import logging
+import os
 import re
 import shlex
 import shutil
@@ -284,7 +285,8 @@ def _stat_fingerprint(path: Path):
 def _sidebar_db_fingerprint(db_path: Path):
     """Track SQLite content changes through the main DB and its WAL."""
     # SQLite creates a 0-byte -wal on read-only open when no writer is active; empty WAL carries zero frames.
-    wal_fp = _stat_fingerprint(Path(f"{db_path}-wal"))
+    real = os.path.realpath(db_path) if os.path.islink(db_path) else db_path  # SQLite keeps the WAL beside it
+    wal_fp = _stat_fingerprint(Path(f"{real}-wal"))
     if wal_fp is not None and wal_fp[2] == 0:
         wal_fp = None
     return (_stat_fingerprint(db_path), wal_fp)
@@ -1571,7 +1573,7 @@ async def import_profile_endpoint(body: ProfileImport):
     with _profile_errors("POST /api/profiles/import failed",
                          bad_request=(ValueError, FileExistsError)):
         profile_dir = await run_in_threadpool(
-            profiles_mod.import_profile, archive, name=(body.name or "").strip() or None)
+            profiles_mod.import_profile, archive, name=(body.name or "").strip() or None, sign_ins=False)
 
     imported = profile_dir.name
 

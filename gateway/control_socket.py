@@ -304,6 +304,13 @@ def build_status_payload(params: Optional[dict[str, Any]] = None) -> dict[str, A
     return {**payload, **_build_portal_status_fields(runtime)} if portal else payload
 
 
+class PeerSubject(str):
+    """An authenticated peer's subject, with the OS user whose login session its process runs in as the
+    kernel reports it (``socket_peer_login_uid``), None when unknown."""
+
+    login_uid: Optional[int] = None
+
+
 class GatewayControlServer:
     """Gateway-owned control socket server (identify/status, v1): ``start()`` after the PID-file claim,
     ``stop()`` on shutdown. ``start()`` reports a bind failure as False and the gateway bootstrap
@@ -557,14 +564,19 @@ class GatewayControlServer:
         if os.name == "nt":
             return None
         try:
-            from hermes_cli.gateway_runtime_discovery import home_mode_unsafe, socket_peer_uid
+            from hermes_cli.gateway_runtime_discovery import home_mode_unsafe, socket_peer_login_uid, socket_peer_uid
             home = self._home
             info = home.lstat()
             if (home.absolute() != home.resolve() or not stat.S_ISDIR(info.st_mode)
                     or info.st_uid != os.getuid() or home_mode_unsafe(info, home)):  # windows-footgun: ok — POSIX-only helper
                 return None
-            uid = socket_peer_uid(writer.get_extra_info("socket"))
-            return f"uid:{uid}" if uid == os.getuid() else None  # windows-footgun: ok — POSIX-only helper
+            peer = writer.get_extra_info("socket")
+            uid = socket_peer_uid(peer)
+            if uid != os.getuid():  # windows-footgun: ok — POSIX-only helper
+                return None
+            subject = PeerSubject(f"uid:{uid}")
+            subject.login_uid = socket_peer_login_uid(peer)
+            return subject
         except OSError:
             return None
 

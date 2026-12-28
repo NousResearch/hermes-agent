@@ -15,7 +15,7 @@ from agent.reasoning_effort import (
     kimi_supported_efforts, requested_effort, tokenhub_effort,
 )
 from agent.message_metadata import DATA_USE, MESSAGE_UID, data_use_requirement
-from agent.message_sanitization import normalize_finish_reason as _normalize_finish_reason
+from agent.message_sanitization import PROVIDER_ERROR_FINISH_REASONS, normalize_finish_reason as _normalize_finish_reason
 from session_rules.turns import coalesce_tool_call_id
 from agent.moonshot_schema import is_moonshot_model, sanitize_moonshot_tools
 from agent.request_compat import resolve_request_compat
@@ -520,6 +520,31 @@ def _reconcile_chat_tool_ids(sanitized_pairs, *, mistral_tool_ids: bool = False)
     return reconciled
 
 
+def _relabel_message_images(msg: Any, sanitized: dict | None) -> dict | None:
+    """``sanitized`` (else a copy of ``msg``) with each inline image declared as its bytes' type
+    (``data_url_labelled_by_bytes``); ``sanitized`` unchanged when no image is mislabelled. Used for Claude
+    only: it refuses a wrong label already in history. Other models accept it, and rewriting a message they
+    have already seen would only invalidate their prompt cache."""
+    base = sanitized if sanitized is not None else msg
+    content = base.get("content") if isinstance(base, dict) else None
+    if not isinstance(content, list):
+        return sanitized
+    from agent.image_routing import data_url_labelled_by_bytes
+    parts, changed = list(content), False
+    for i, part in enumerate(content):
+        image = part.get("image_url") if isinstance(part, dict) and part.get("type") == "image_url" else None
+        url = image.get("url") if isinstance(image, dict) else image
+        if (fixed := data_url_labelled_by_bytes(url)) is not url:
+            parts[i], changed = {**part, "image_url": {**image, "url": fixed} if isinstance(image, dict) else fixed}, True
+    return {**base, "content": parts} if changed else sanitized
+
+
+def failed_finish_reason(response: Any) -> str | None:
+    """The finish reason with which the provider says this reply failed, or None."""
+    reason = _normalize_finish_reason(getattr(response.choices[0], "finish_reason", None))
+    return reason if reason in PROVIDER_ERROR_FINISH_REASONS else None
+
+
 class ChatCompletionsTransport(ProviderTransport):
     """Transport for api_mode='chat_completions'."""
 
@@ -549,6 +574,8 @@ class ChatCompletionsTransport(ProviderTransport):
         sanitized_pairs = [(m, _sanitize_message(m, strip_extra_content, strip_reasoning, native_type,
                                                  mistral_tool_ids=mistral_ids))
                            for m in messages]
+        if "claude" in str(kwargs.get("model") or "").lower():
+            sanitized_pairs = [(m, _relabel_message_images(m, s)) for m, s in sanitized_pairs]
         sanitized_pairs = _reconcile_chat_tool_ids(sanitized_pairs, mistral_tool_ids=mistral_ids)
         if all(s is None for _, s in sanitized_pairs):
             return messages
@@ -775,6 +802,8 @@ class ChatCompletionsTransport(ProviderTransport):
         """Check that response has valid choices and is not a router failure shim."""
         if response is None or not getattr(response, "choices", None):
             return False
+        if failed_finish_reason(response):
+            return False  # the provider says this reply failed: retry it, never keep it as the answer
         return not is_router_timeout_shim(response)
 
     def extract_cache_stats(self, response: Any) -> dict[str, int] | None:

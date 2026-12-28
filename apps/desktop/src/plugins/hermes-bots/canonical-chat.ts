@@ -283,6 +283,9 @@ function errorAndCause(error: unknown): unknown[] {
 // sentence; an IPC rejection wraps it, so it is matched out of the message.
 const CLOUD_NOT_RUNNING = /This Hermes Cloud machine is [a-z]+\. Start it in Hermes Cloud, then try again\./
 
+// Main's refusal of a dial to an SSH machine whose update is running (shared/src/machine-updating.ts).
+const MACHINE_UPDATING = /Hermes on “([^”]+)” is being updated\./
+
 function cloudMachineNotRunningReason(error: unknown): null | string {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
 
@@ -355,6 +358,14 @@ export function notifyBotOpenFailure(
   // A stopped Cloud machine says so, whatever step met it: no retry reaches it.
   const notRunning = errorAndCause(error).map(cloudMachineNotRunningReason).find(Boolean) ?? null
   const reason = notRunning ?? (explain ? botOpenReason(error, bot, name, step) : null)
+  const updating = detail?.match(MACHINE_UPDATING)?.[1]
+
+  // Not a failure, and nothing to fix in the gateway settings: it opens again once the update ends.
+  if (updating) {
+    host.notify?.({ kind: 'info', title: b.openChatFailedTitle(name), message: b.openReasonUpdating(updating) })
+
+    return
+  }
 
   if (botModeGatewayNeedsUpdate(error)) {
     const connectionLabel = bot.connectionLabel || bot.connectionId || 'Hermes'

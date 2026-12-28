@@ -1,5 +1,6 @@
 """The state.db DDL text, the SQL fragments it is built from, and the FTS layout checks that compare a database's stored tables with it."""
 
+import functools
 import logging
 import re
 import sqlite3
@@ -591,8 +592,10 @@ def create_state_meta_value_indexes(cursor: sqlite3.Cursor) -> None:
     # Existing history is indexed on the post-readiness housekeeping tick, never at launch.
     from persistence.sqlite.conversation._store.uid_projection import create_uid_index_if_empty
     from persistence.sqlite.conversation._store.rare_rows import create_rare_rows
+    from persistence.sqlite.conversation._store.reply_hold_rows import create_reply_holds
     if create_uid_index_if_empty(cursor):
         create_rare_rows(cursor)
+        create_reply_holds(cursor)
 
 _LIST_REVISION_NOW = f"(SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = '{SESSIONS_LIST_REVISION_KEY}')"
 
@@ -1245,3 +1248,35 @@ def _drop_orphan_fts_shadow_tables(cursor: sqlite3.Cursor, families: Sequence[st
         )
         repaired.append(family)
     return repaired
+
+
+def execute_schema_columns(schema_sql: str) -> dict[str, dict[str, str]]:
+    """Execute the DDL in an in-memory database and read PRAGMA table_info (no regex)."""
+    ref = sqlite3.connect(":memory:")
+    try:
+        ref.executescript(schema_sql)
+        table_columns: dict[str, dict[str, str]] = {}
+        for (tbl,) in ref.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        ).fetchall():
+            cols: dict[str, str] = {}
+            info = ref.execute(f'PRAGMA table_info("{tbl}")').fetchall()
+            for _cid, col_name, col_type, notnull, default, pk in info:
+                # Reconstruct the type expression for ALTER TABLE ADD COLUMN
+                parts = [col_type] if col_type else []
+                if notnull and not pk:
+                    parts.append("NOT NULL")
+                if default is not None:
+                    parts.append(f"DEFAULT {default}")
+                cols[col_name] = " ".join(parts)
+            table_columns[tbl] = cols
+    finally:
+        ref.close()
+    return table_columns
+
+
+@functools.cache
+def declared_columns() -> dict[str, tuple[str, ...]]:
+    """SCHEMA_SQL's column names per table, one answer for every store this process opens. Never read from a
+    profile's ``schema_columns.json``: one wrong file would then judge every other profile's store."""
+    return {table: tuple(cols) for table, cols in execute_schema_columns(SCHEMA_SQL).items()}

@@ -798,6 +798,10 @@ function nextUnloadedCount(
   return Boolean(knownSnapshotIds?.has(session.id)) || isOlderThanPageTail(session, pageTail) ? unloaded - 1 : unloaded
 }
 
+function isRunningShelfRow(session: SessionInfo): boolean {
+  return session.is_running !== undefined ? Boolean(session.is_running) : Boolean(session.is_active)
+}
+
 function isBehindPagedTail(
   session: SessionInfo,
   hasMore: boolean | undefined,
@@ -805,7 +809,7 @@ function isBehindPagedTail(
   lanes: readonly SidebarSessionGroup[],
   isSame: (candidate: SessionInfo) => boolean
 ): boolean {
-  if (!hasMore || !pageTail || session.is_active || !isOlderThanPageTail(session, pageTail)) {
+  if (!hasMore || !pageTail || session.is_running || !isOlderThanPageTail(session, pageTail)) {
     return false
   }
 
@@ -1016,7 +1020,7 @@ function overlayHomeLane(
     if (
       project.hasMore &&
       pageTail &&
-      !session.is_active &&
+      !session.is_running &&
       isOlderThanPageTail(session, pageTail) &&
       !kept.some(sameConversationAs(session, ownerKey))
     ) {
@@ -1178,9 +1182,9 @@ export function overlayLiveLanes(
   authoritativeOwners: ReadonlyMap<string, string> = NO_OWNERS,
   ownerKey?: SessionOwnerKey
 ): SidebarProjectTree {
-  const shelfActive = (project.shelfSessions ?? []).filter(
-    session => session.is_active && !removed.has(session.id)
-  )
+  const shelfActive = (project.shelfSessions ?? [])
+    .filter(session => isRunningShelfRow(session) && !removed.has(session.id))
+    .map(session => (session.is_running ? session : { ...session, is_running: true }))
   const combinedLive = shelfActive.length ? uniqueConversations([...live, ...shelfActive], ownerKey) : live
 
   if (project.isNoProject) {
@@ -1285,7 +1289,9 @@ export function overlayLivePreviews(
   for (const node of projects) {
     const liveRows = byProject.get(node.id) ?? []
     const base = (node.previewSessions ?? []).filter(session => !removed.has(session.id))
-    const runningShelf = (node.shelfSessions ?? []).filter(session => session.is_active && !removed.has(session.id))
+    const runningShelf = (node.shelfSessions ?? []).filter(
+      session => isRunningShelfRow(session) && !removed.has(session.id)
+    )
 
     if (!liveRows.length && !base.length && !runningShelf.length) {
       continue
@@ -1457,12 +1463,15 @@ export function mergePagedProjectHead(
   const keptOlderTail = mergedLoadedCount > freshIds.size
   const sessionIds = Array.from(new Set([...(freshHead.sessionIds ?? []), ...(existing.sessionIds ?? [])]))
 
-  const hasMore = keptOlderTail ? (existing.hasMore ?? false) : freshHead.hasMore
+  // An unpaged list has no cursor: where it ends short of the total, only the fresh page can load the rest.
+  const endsShort = existing.hasMore === undefined && mergedLoadedCount < freshHead.sessionCount
+  const paging = keptOlderTail && !endsShort ? existing : freshHead
+  const hasMore = paging.hasMore ?? false
 
   return {
     ...freshHead,
     hasMore,
-    nextCursor: keptOlderTail ? (existing.nextCursor ?? null) : (freshHead.nextCursor ?? null),
+    nextCursor: paging.nextCursor ?? null,
     pageTail: hasMore ? computeProjectPageTail({ repos }) : null,
     repos,
     sessionIds

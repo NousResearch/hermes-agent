@@ -16,6 +16,19 @@ def selected_session_db(adapter, home):
     return authority.persistence
 
 
+def forked_messages(rows):
+    """The live *rows* as a fork writes them. The fork has no archived originals to show in place of a
+    model-only join of replies, so it shows the join."""
+    from persistence.conversation.messages import NewMessage
+    from session_rules.turns import MODEL_ONLY_DISPLAY_METADATA_KEY
+    messages = [row.as_wire_row() for row in rows]
+    for message in messages:
+        if message.get("role") == "assistant" and isinstance(metadata := message.get("display_metadata"), dict):
+            message["display_metadata"] = {
+                key: value for key, value in metadata.items() if key != MODEL_ONLY_DISPLAY_METADATA_KEY} or None
+    return [NewMessage.from_live(message) for message in messages]
+
+
 def adapter_persistence(adapter, home=None):
     """The storage interface handle for the store ``_ensure_store`` answers for ``home`` (the active profile home
     when None): the reserving authority's under a runtime, else the adapter's cached handle, or its explicit

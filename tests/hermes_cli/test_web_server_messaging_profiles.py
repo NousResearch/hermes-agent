@@ -203,6 +203,8 @@ class TestProfileScopedMessagingReads:
             {"TEST_OPTION": saved_value},
             runtime=None,
             scoped=True,
+            gateway_running=False,
+            read_config=dict,
         )
 
         field = _env_field(platform, "TEST_OPTION")
@@ -271,6 +273,8 @@ class TestProfileScopedMessagingReads:
             {"PHOTON_IMESSAGE_MODE": "local"},
             runtime=None,
             scoped=True,
+            gateway_running=False,
+            read_config=dict,
         )
 
         assert photon["configured"] is True

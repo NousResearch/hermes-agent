@@ -794,6 +794,12 @@ export const zh: Translations = {
     logTruncated: "（显示最后 100 KB — 完整日志位于 ",
     logAt: "）",
   },
+  mcpSignIn: {
+    kept: (name: string) => `仍在使用之前登录 ${name} 的账户。`,
+    keep: "保留",
+    signOut: "退出登录",
+    signedOut: (name: string) => `已退出 ${name}。`,
+  },
   channelsCatalog: {
     title: "可安装",
     hint: "来自 Hermes 插件目录的消息平台。安装后会添加并启用其插件，然后打开设置。",

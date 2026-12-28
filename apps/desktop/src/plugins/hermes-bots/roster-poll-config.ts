@@ -9,9 +9,10 @@ export const ROSTER_FOCUS_MIN_GAP_MS = 5_000
 export const ROSTER_STALE_MS = 15_000
 /** Cap exponential backoff when `profiles.list` fails against an overloaded gateway. */
 export const ROSTER_ERROR_BACKOFF_MAX_MS = 300_000
-/** Coalesce bursty `sessions.changed` notifications (e.g. many running subagents). */
+/** Coalesce bursty `sessions.changed` notifications (e.g. many running subagents). The gap is also the
+ *  longest a bot's status can lag: "running" uses up one refresh and "finished" waits for the next. */
 export const ROSTER_SESSION_CHANGE_DEBOUNCE_MS = 2_000
-export const ROSTER_SESSION_CHANGE_GAP_MS = 30_000
+export const ROSTER_SESSION_CHANGE_GAP_MS = 10_000
 
 export interface RosterQueryOptions {
   /** Base polling interval in ms, or `false` for passive/hidden observers that

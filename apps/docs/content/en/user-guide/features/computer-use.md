@@ -48,6 +48,22 @@ A refusal or failed input stops the sequence. Earlier inputs are not rolled
 back. Check the screen before continuing; never replay the whole sequence
 just because the last step failed.
 
+### When the page changed after the screenshot
+
+When Hermes detects a different page before the first input, it sends nothing
+and asks for a new capture. On local Linux X11 with `busctl` and a working
+accessibility bus, Hermes can distinguish same-title Chrome and Chromium pages
+for single inputs and sequences. A key press or click in the browser during
+capture triggers one retake. Continued input can block the action until a quiet
+capture. Switching away and back without a key or click can go unnoticed.
+
+Without page identity, only `run_steps` and programs check the window title.
+That fallback misses same-title changes and needs a readable window list.
+Start a live program with `shot()` when the page cannot be identified.
+The check runs once per capture, not after every step. It cannot detect edits
+within a page, a frame loading, or changes after the check. Recapture before
+acting if the page may have changed.
+
 ### Desktop notebook
 
 For a dedicated local session, start `hermes chat -t computer_use`. In a fresh
@@ -486,6 +502,10 @@ Hermes applies multi-layer guardrails:
   (`approvals.cron_mode`), single-query, unattended platforms, or any
   headless run — the action is refused rather than auto-approved;
   `--yolo` / `/yolo` still bypass.
+- For clicks and drags, the prompt names a right or middle button and any
+  held keys, for example `drag 3 → 5 with the right button holding 'ctrl'`.
+  If the connected driver cannot do that gesture, it is refused rather than
+  sent as a plain left one.
 - Hard-blocked key combos at the tool level: empty trash, force delete,
   lock screen, log out, force log out.
 - Hard-blocked type patterns: `curl | bash`, `sudo rm -rf /`, fork

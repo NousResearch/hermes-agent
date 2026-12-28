@@ -1,10 +1,10 @@
-"""Unit tests for ``agent.compaction.turn.context_compaction`` (turn-start compaction extracted
+"""Unit tests for ``agent.compaction.turn.preflight_flow`` (turn-start compaction extracted
 from ``build_turn_context``)."""
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from agent.compaction.turn.context_compaction import (
+from agent.compaction.turn.preflight_flow import (
     CompactionOutcome,
     _codex_native_auto_compaction,
     run_turn_start_compaction,

@@ -24,13 +24,14 @@ from utils import env_var_enabled, is_truthy_value
 from agent.i18n import t
 from agent.safe_worker_policy import _current_policy
 from hermes_constants import get_hermes_home_override, hermes_home_key
+from home_retirement import per_home
 from hermes_cli import config as _hermes_config
 from hermes_cli.config import _load_config_cache_sig, get_config_path
 from hermes_cli.config_effective import _effective
 from hermes_cli.config_read_errors import FailedConfigRead
 from hermes_cli.config_worker_save import ABSENT as _ABSENT
 from hermes_cli.config_strict_read import require_readable_strict_config
-from approval import context as approval_context
+from approval import context as approval_context, preapproved
 from approval.allowlist_file import allowlist_of, roll_back_allowlist
 from approval.boundary import card_boundary
 from approval.context import (
@@ -51,7 +52,7 @@ from approval.floors import (
     _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result, _user_deny_block_result,
 )
 from approval.gateway_wait import _await_gateway_decision
-from approval import preapproved
+from approval.policy_breaker import policy_denial
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
@@ -76,14 +77,13 @@ _session_yolo: set[str] = set()
 _launch_yolo_applied: set[str] = set()
 _permanent_approved: set = set()
 # Routed multiplex profiles: one permanent allowlist per profile home (see ``_permanent_set``).
-_permanent_approved_by_home: dict[str, set] = {}
+_permanent_approved_by_home: dict[str, set] = per_home({}, _lock)
 
 # --- Consecutive-denial circuit breaker for smart approvals ---------------------------------------------------------
 # Each retry of a smart-denied command burns another guardian LLM call. After ``approvals.denial_breaker_threshold``
 # consecutive guardian DENY verdicts in one session (default 3; 0 disables) the deny message escalates to a hard-stop
 # instruction; any approval resets the tally. Only TOOL RESULT text changes — no history surgery, no interrupts — so
-# it is prompt-cache-invariant. Capped so short-lived session keys cannot grow it without bound; oldest (least
-# recently denied) entries are evicted.
+# it is prompt-cache-invariant. Capped so short-lived keys cannot grow it without bound: least recent evicted.
 _denial_tally: dict[str, int] = {}
 _DENIAL_TALLY_MAX_SESSIONS = 256
 
@@ -121,8 +121,7 @@ def _denial_breaker_addendum(session_key: str) -> str:
     threshold = _get_denial_breaker_threshold()
     if threshold <= 0 or count < threshold:
         return ""
-    # WARNING (was DEBUG): a failed/blocked guardian call is a real event the operator needs to see — the
-    # whole point of #82846 is that the hang was invisible. Log the elapsed time and error class too.
+    # WARNING: a blocked guardian call is a real event the operator needs to see (#82846).
     logger.warning(
         "Smart-approval circuit breaker tripped for session %s: %d consecutive denials (threshold %d)",
         session_key, count, threshold,
@@ -703,8 +702,8 @@ def _read_permanent_allowlist() -> set:
 # only thing a save is entitled to add: the difference separates "the operator
 # granted this here" from "this was on disk when we started, and may since have
 # been revoked".
-_permanent_baseline_by_home: dict[str, set] = {}
-_unsaved_permanent_by_home: dict[str, set] = {}
+_permanent_baseline_by_home: dict[str, set] = per_home({}, _lock)
+_unsaved_permanent_by_home: dict[str, set] = per_home({}, _lock)
 
 
 def _baseline_key() -> str:
@@ -888,9 +887,9 @@ def _denied(message: str, *, pattern_key: str, description: str, outcome: str, n
             "user_summary": _user_summary(outcome, noun), **extra}
 
 
-def _blocked(message: str, *, pattern_key: str, description: str) -> dict:
+def _blocked(message: str, *, pattern_key: str, description: str, **extra) -> dict:
     """Non-interactive block (cron / -q / unattended / no-human): no consent keys."""
-    return {"approved": False, "message": message, "pattern_key": pattern_key, "description": description}
+    return {"approved": False, "message": message, "pattern_key": pattern_key, "description": description, **extra}
 
 
 _FORK_DENIED = (
@@ -1129,7 +1128,7 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
 
     def block(subject: str, noun: str = "dangerous commands",
               advice: str = "Find an alternative approach that avoids this command.") -> dict:
-        return {"approved": False, "message": ctx.block_message(subject, noun=noun, advice=advice)}
+        return {"approved": False, **policy_denial(ctx.block_message(subject, noun=noun, advice=advice))}
 
     pending = _unapproved_findings(command, _is_permanently_approved)
     if pending is not None:
@@ -1658,7 +1657,7 @@ def _run_approval_gate(
                     advice="Find an alternative approach that avoids this action.")
             elif not message:
                 message = denial.block_message(subject, noun=noun, advice=advice)
-            return _blocked(message, pattern_key=pattern_key, description=description)
+            return _blocked(**policy_denial(message), pattern_key=pattern_key, description=description)
         if any(ctx.name == "single_query" for ctx in contexts):
             # Keeps the single-query log line; the fail-closed branch below fires only
             # when no unattended context is active, and any deny already returned above.
@@ -1953,8 +1952,8 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
         [ctx for ctx in _unattended_contexts() if not (ctx.name == "unattended" and is_ask)])
     if denial is not None:
         return _denied(
-            f"BLOCKED: {tool} runs arbitrary local Python (including "
-            "subprocess calls that bypass shell-string approval checks). " + denial.exec_tail,
+            **policy_denial(f"BLOCKED: {tool} runs arbitrary local Python (including "
+                            "subprocess calls that bypass shell-string approval checks). " + denial.exec_tail),
             pattern_key=pattern_key, description=description, outcome="blocked", noun="code",
         )
     if contexts:

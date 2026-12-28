@@ -907,12 +907,14 @@ class PickerRoot:
 
 @dataclass(frozen=True, slots=True)
 class PickerSegment:
-    """A current segment's picker columns: its shaped first-prompt ``preview`` (``""`` when none), branch, pin and ``last_active`` (the listing's recency)."""
+    """A current segment's picker columns: its shaped first-prompt ``preview`` (``""`` when none), branch, pin, ``last_active`` (the listing's recency) and read state (the listing's ``unread``, and its watermark)."""
 
     preview: str
     git_branch: Optional[str]
     pinned: bool
     last_active: Optional[float]
+    unread: bool
+    last_read_at: Optional[float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -997,7 +999,7 @@ class SessionRepository(Protocol):
         ...
 
     def set_auto_title(self, session_id: SessionId, title: str, *, source: TitleSource) -> bool:
-        """Write a derived or llm title over an untitled row or a strictly lower provenance; False otherwise and on the hidden canonical Bot Chat. ``TitleSource.USER`` raises ``ValueError``; a held title raises :class:`TitleConflict`."""
+        """Write a derived or llm title over an untitled row or a strictly lower provenance, or a nonempty derived title over another derived one; False otherwise and on the hidden canonical Bot Chat. ``TitleSource.USER`` raises ``ValueError``; a held title raises :class:`TitleConflict`."""
         ...
 
     def set_title_source(self, session_id: SessionId, source: TitleSource) -> bool:
@@ -1103,7 +1105,8 @@ class SessionRepository(Protocol):
         ...
 
     def set_read(self, session_id: SessionId, read: bool = True) -> bool:
-        """Set the ``last_read_at`` watermark across the lineage: now when read, 0 when unread."""
+        """Set the lineage's read watermark to now, or zero for explicit unread. Only a newer
+        message makes a read entry unread again. Activity heartbeats still affect ordering."""
         ...
 
     def unarchive_recoverable(self, session_id: SessionId) -> bool:

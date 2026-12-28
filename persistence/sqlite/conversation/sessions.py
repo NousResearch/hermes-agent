@@ -892,7 +892,8 @@ class SQLiteSessionRepository:
         return PickerFacts(
             roots={SessionId(sid): PickerRoot(cwd=row["cwd"], git_repo_root=row["git_repo_root"]) for sid, row in roots.items()},
             segments={SessionId(sid): PickerSegment(preview=_shape_preview(row["_preview_raw"]), git_branch=row["git_branch"],
-                                                    pinned=bool(row["pinned"]), last_active=row["last_active"])
+                                                    pinned=bool(row["pinned"]), last_active=row["last_active"],
+                                                    unread=session_unread(row), last_read_at=row["last_read_at"])
                       for sid, row in segments.items()},
             last_replies={SessionId(sid): reply for sid, reply in replies.items()})
 

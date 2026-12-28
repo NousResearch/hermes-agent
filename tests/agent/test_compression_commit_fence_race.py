@@ -16,9 +16,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from agent.compaction.turn import facade as compression_facade
-from agent import conversation_compression
-from agent.conversation_compression import CompressionCommitFence
+from agent.compaction.turn import runtime_bridge as compression_facade
+from agent.compaction import conversation_compression
+from agent.compaction.conversation_compression import CompressionCommitFence
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 

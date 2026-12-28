@@ -18,7 +18,12 @@ import type {
  * instead of scattering casts.
  */
 export type MediaCapturePermissionString =
-  'media' | 'audioCapture' | 'videoCapture' | 'fullscreen' | 'automatic-fullscreen' | (string & Record<never, never>)
+  | 'media'
+  | 'audioCapture'
+  | 'videoCapture'
+  | 'fullscreen'
+  | 'automatic-fullscreen'
+  | (string & Record<never, never>)
 
 /**
  * The metadata a media permission request may carry.

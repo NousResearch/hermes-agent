@@ -302,7 +302,11 @@ to any progressive-disclosure design, not specific to this implementation:
   finds that server's tools even when a tool's own name doesn't carry
   the service), description, and parameter names, with Snowball
   stemming (English) applied to both the index and the query so
-  morphological variants match ("issues" finds `create_issue`). A tool is
+  morphological variants match ("issues" finds `create_issue`). Queries in
+  other scripts work too, against tools described in that language:
+  Cyrillic words are stemmed as Russian, and Chinese, Japanese and Korean
+  text is matched by character pairs (a one-character query by that
+  character). A tool is
   a result only if it contains the query's rarest token (the one in the
   fewest tool documents, so the word that names the intent: `gmail`,
   `github`, `incident`, not `send` or `create`). A query whose rarest

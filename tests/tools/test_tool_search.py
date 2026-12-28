@@ -14,6 +14,7 @@ from typing import Dict, Any
 
 import pytest
 
+from tools.tool_search_catalog import Service, build_catalog, resolve_search
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if _REPO_ROOT not in sys.path:
@@ -1053,3 +1054,42 @@ class TestDeferredCallSchemaProbe:
         }, calls)
 
         assert validate_deferred_call_args(name, {"payload": {"anything": True}}) is None
+
+
+class TestNonLatinRetrieval:
+    """A query in the tool's own script reaches it; words no tool carries never hide the ones it does."""
+
+    @staticmethod
+    def _catalog():
+        return build_catalog([
+            _td("crm_history", "查询客户的订单历史和物流状态"),
+            _td("chat_post", "チャットに新しいメッセージを投稿します。"),
+            _td("room_book", "회의를 예약합니다"),
+            _td("weather_week", "Показать прогноз погоды на неделю"),
+            _td("send_email", "Send an email message"),
+            _td("docker_ps", "List docker containers"),
+            _td("page_images", "تحويل ملفات الـPDF إلى صور"),
+            _td("train_near", "最寄り駅を検索"),
+        ])
+
+    @pytest.mark.parametrize("query,outcome,name,unmatched", [
+        ("订单", "found", "crm_history", ()),
+        ("客户订单", "found", "crm_history", ()),  # 户订 is a seam, not a word
+        ("删除订单", "partial", "crm_history", ("删除",)),  # the missing intent word stays visible
+        ("メッセージを投稿", "found", "chat_post", ()),
+        ("회의 예약", "found", "room_book", ()),
+        ("ПОГОДА прогноз", "found", "weather_week", ()),
+        ("send email 发邮件", "found", "send_email", ()),
+        ("docker 部署", "found", "docker_ps", ()),
+        ("PDF", "found", "page_images", ()),  # the Arabic article is written joined to the Latin word
+        ("駅", "found", "train_near", ()),
+    ])
+    def test_query_reaches_the_tool(self, query, outcome, name, unmatched):
+        result = resolve_search(self._catalog(), query, 5, loaded=[], services=set())
+        assert (result.outcome, result.hits[0].entry.name, result.unmatched) == (outcome, name, unmatched)
+
+    def test_service_known_by_two_scripts_answers_to_either(self):
+        services = {Service("wechat", "WeChat 微信", connected=False)}
+        for query in ("wechat send", "微信 发送", "微信"):
+            result = resolve_search([], query, 5, loaded=[], services=services)
+            assert (result.outcome, result.apps) == ("not_connected", ("wechat",))

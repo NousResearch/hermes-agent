@@ -1946,7 +1946,7 @@ def route_classified_error(
         _is_upstream = classified.reason == FailoverReason.upstream_rate_limit
         pool_may_recover = (
             False if _is_upstream
-            else _ra()._pool_may_recover_from_rate_limit(agent._credential_pool, model=getattr(agent, "model", None))
+            else _ra()._pool_may_recover_from_rate_limit(agent._credential_pool, model=agent.model)
         )
         if not pool_may_recover:
             agent._buffer_diagnostic_status(_eager_fallback_status(classified, _is_upstream, _is_transport_failure))

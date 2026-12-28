@@ -2,7 +2,7 @@
 
 import types
 
-from agent.context_compressor import ContextCompressor, _build_verbatim_user_section
+from agent.compaction.context_compressor import ContextCompressor, _build_verbatim_user_section
 from agent.session_persistence import _db_flush_row
 from agent import turn_context
 from gateway.session_surface import admit_surface, arm_surface_turn, surface_note, surface_turn_scope

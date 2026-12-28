@@ -257,7 +257,7 @@ def test_env_only_anthropic_reload_cannot_reuse_the_previous_login(monkeypatch, 
 
     def usage(token):
         calls.append(token[-1])
-        return {"five_hour": {"utilization": 0.92 if token.endswith("A") else 0.23}}
+        return {"five_hour": {"utilization": 92.0 if token.endswith("A") else 23.0}}
 
     monkeypatch.setattr(account_usage, "_get_anthropic_usage_payload", usage)
     for account, expected in (("A", 92), ("B", 23)):
@@ -343,7 +343,7 @@ def borrowed_login(monkeypatch, tmp_path):
     assert borrowed_pool_root("anthropic") == root / "auth.json"
     monkeypatch.setattr("agent.credential_pool.load_pool", lambda *_: pytest.fail("identity must be read-only"))
     monkeypatch.setattr(account_usage, "_get_anthropic_usage_payload",
-                        lambda key: {"five_hour": {"utilization": 0.92 if key == token else 0.23}})
+                        lambda key: {"five_hour": {"utilization": 92.0 if key == token else 23.0}})
     return root, profile, token, store
 
 
@@ -466,7 +466,7 @@ def test_anthropic_catalog_only_polls_the_runtime_login(monkeypatch, tmp_path, b
 
     def usage(token):
         calls.append(token[-1])
-        return {"five_hour": {"utilization": 0.23 if token == other else 0.92}}
+        return {"five_hour": {"utilization": 23.0 if token == other else 92.0}}
 
     monkeypatch.setattr(account_usage, "_get_anthropic_usage_payload", usage)
     for _ in range(2):

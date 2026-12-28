@@ -1137,6 +1137,7 @@ def _default_on(dir_path, source: str) -> bool:
 def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: int, seen: dict, broken: dict,
                 errors: dict) -> None:
     """Recursive directory scan matching PluginManager._scan_directory_level."""
+    from hermes_cli.plugin_identity import is_skipped_plugin_dir
     if not base.is_dir():
         return
     try:
@@ -1145,6 +1146,8 @@ def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: in
         logger.warning("Skipping unreadable plugin directory %s: %s", base, exc)
         return
     for d in children:
+        if source == "project" and is_skipped_plugin_dir(d.name):
+            continue
         try:
             if not d.is_dir() or (depth == 0 and skip_names and d.name in skip_names):
                 continue
@@ -1222,7 +1225,6 @@ def _project_plugins() -> _PluginInventory:
     """Rows of the project plugins the loader reads in this folder. Kept out of :func:`_discover_all_plugins`:
     nothing installed them and sessions never load them, so only list, show, enable and disable may see them;
     every other verb and the dashboard / TUI act on installs."""
-    from hermes_cli.plugin_identity import is_skipped_plugin_dir
     from hermes_cli.plugins_discovery import collect_directory_manifests, project_plugins_dir, resolve_manifest_winners
     from hermes_cli.plugins_manifest import manifest_key
     inventory = _PluginInventory()
@@ -1230,17 +1232,19 @@ def _project_plugins() -> _PluginInventory:
         root = project_plugins_dir()
         if root is None or not root.is_dir() or root.samefile(_plugins_dir()):  # the folder that holds the Hermes home
             return inventory
-    except OSError as exc:  # a deleted current folder, an unreadable .hermes
-        logger.warning("Skipping unreachable project plugin directory: %s", exc)
-        return inventory
-    broken: dict = {}
-    _scan_level(root, "project", set(), "", 0, {}, broken, inventory.errors)
-    for directory in [d for d in inventory.errors if any(map(is_skipped_plugin_dir, d.relative_to(root).parts))]:
-        del inventory.errors[directory]
-    broken = {key: row for key, row in broken.items() if row[4] in inventory.errors}
-    seen = {manifest_key(m): (m.name, m.version, m.description, "project", Path(m.path), manifest_key(m))
-            for m in resolve_manifest_winners(collect_directory_manifests()).values() if m.source == "project" and m.path}
-    inventory.extend(_with_diagnostics(seen, broken, for_maintenance=False))
+        broken: dict = {}
+        _scan_level(root, "project", set(), "", 0, {}, broken, inventory.errors)
+        seen: dict = {}
+        for m in resolve_manifest_winners(collect_directory_manifests()).values():
+            if m.source == "project" and m.path:
+                key = manifest_key(m)
+                # A name that is not text names nothing (``plugin_identity``): the key stands in for it.
+                name = m.name if isinstance(m.name, str) else key
+                seen[key] = (name, m.version, m.description, "project", Path(m.path), key)
+        inventory.extend(_with_diagnostics(seen, broken, for_maintenance=False))
+    except (OSError, TypeError) as exc:  # a deleted current folder, an unreadable .hermes, ``name: [x]`` as a key
+        logger.warning("Skipping this folder's project plugins: %s", exc)
+        return _PluginInventory()
     return inventory
 
 

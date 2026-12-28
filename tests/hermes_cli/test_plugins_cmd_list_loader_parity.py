@@ -377,6 +377,16 @@ def test_broken_manifest_in_a_folder_the_loader_ignores_is_not_listed(project_pl
     assert [row["name"] for row in json.loads(captured.out)] == ["healthy"] and "does not load" not in captured.err
 
 
+@pytest.mark.parametrize("folder", ["foo", "team/foo", ".install-abc"])
+def test_project_manifest_with_a_non_text_name_does_not_hide_installed_plugins(project_plugins, capsys, folder):
+    home, root, _enable = project_plugins
+    _write_plugin(home / "plugins", "healthy", "name: healthy\n")
+    _write_plugin(root, folder, "name: [bad]\n")
+    assert _listed(capsys)["healthy"]["source"] == "user"
+    plugins_cmd.cmd_show("healthy")
+    assert "Source: user" in capsys.readouterr().out
+
+
 def test_installed_plugin_keeps_its_name_beside_a_project_plugin(project_plugins, capsys):
     home, root, _enable = project_plugins
     _write_plugin(home / "plugins", "tools/one", "name: shared\n")

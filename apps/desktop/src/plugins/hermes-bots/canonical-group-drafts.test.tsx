@@ -29,7 +29,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
 })
 
 import { forgetCanonicalGroup } from './canonical-group-registry'
-import { attemptCanonicalGroupSend, prepareCanonicalGroupSend, readCanonicalGroupSend, withdrawCanonicalGroupSend } from './canonical-group-send'
+import { attemptCanonicalGroupSend, prepareCanonicalGroupSend, readCanonicalGroupSend, retireCanonicalGroupSend, withdrawCanonicalGroupSend } from './canonical-group-send'
 import { CanonicalGroupWorkspace } from './canonical-group-workspace'
 
 const originalDesktop = window.hermesDesktop
@@ -177,4 +177,31 @@ it('keeps edits made to words a refused send handed back', async () => {
   view.rerender(<CanonicalGroupWorkspace binding={room} />)
   await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false))
   expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('refused words, reworded')
+})
+
+it('never offers a message again once another window finished sending it', async () => {
+  const room = { connectionId: 'local', profile: 'team', roomId: 'draft-settled-elsewhere', roomName: 'Room' }
+  const other = { ...room, roomId: 'draft-settled-elsewhere-other' }
+  mockRoom(room.roomId)
+  const file = { attachment_id: 'att-9', kind: 'file', name: 'plan.txt', mime: 'text/plain' }
+  const ready = () => waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false))
+
+  // Typed here first; then another window's unconfirmed Send takes the room's composer.
+  const view = render(<CanonicalGroupWorkspace binding={room} />)
+  await ready()
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'my own idea' } })
+  view.rerender(<CanonicalGroupWorkspace binding={other} />)
+  const entry = await prepareCanonicalGroupSend(room, { text: 'sent already', attachments: [file] })
+  await attemptCanonicalGroupSend(room, entry.params.event_id)
+  view.rerender(<CanonicalGroupWorkspace binding={room} />)
+  await screen.findByDisplayValue('sent already')
+  expect(screen.getByText('plan.txt')).toBeTruthy()
+
+  // The other window's Retry is confirmed while this one shows another chat.
+  view.rerender(<CanonicalGroupWorkspace binding={other} />)
+  await retireCanonicalGroupSend(room, entry.params.event_id)
+  view.rerender(<CanonicalGroupWorkspace binding={room} />)
+  await ready()
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('my own idea')
+  expect(screen.queryByText('plan.txt')).toBeNull()
 })

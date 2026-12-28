@@ -6,7 +6,7 @@ import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices,
 import { type CanonicalGroupAttachment, CanonicalGroupAttachments, type CanonicalGroupUploader } from './canonical-group-attachments'
 import { type GroupMethods, offersGroupMethod, offersGroupSafetyMethod, useGroupMethods } from './canonical-group-capabilities'
 import { CanonicalPendingCard, holdCanonicalRoomLive, publishCanonicalRoomLive, useStickToBottom } from './canonical-group-details'
-import { type CanonicalGroupDraft, useCanonicalGroupDraft } from './canonical-group-draft'
+import { type CanonicalGroupWords, editedReturnedSend, useCanonicalGroupDraft } from './canonical-group-draft'
 import { CanonicalGroupHeader } from './canonical-group-header'
 import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-group-history'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
@@ -36,7 +36,6 @@ interface RoomDriverStatus extends CanonicalDriverStatus<CanonicalPendingAction>
   max_continues?: number
   routing_modes?: string[]
 }
-interface Words { text: string; attachments: Attachment[] }
 interface SendRun { stopped: boolean; posted: boolean; settled: Promise<boolean> }
 interface RoomState {
   room: CanonicalRoom & { authority_epoch?: number; latest_seq?: number; updated_at?: number }
@@ -49,6 +48,16 @@ const sameGroupPayload = (payload: Record<string, unknown>, text: string, attach
   payload.text === text && JSON.stringify(payload.attachments ?? []) === JSON.stringify(attachments) &&
   // Preparing mints a thread for a new conversation, so only a reply's thread must match.
   (thread === undefined || payload.thread_id === thread)
+
+const sendWords = ({ params: { payload } }: PreparedCanonicalGroupSend): CanonicalGroupWords =>
+  ({ text: String(payload.text ?? ''), attachments: (payload.attachments as Attachment[] | undefined) ?? [] })
+
+/** A Send that ended after its first view closed settles the shared draft: a reopened view unlocks with it. */
+function shownIntent(intent: PreparedCanonicalGroupSend | null, restored: boolean, shownSend: string | undefined) {
+  const pending = intent && intent.params.event_id === shownSend ? intent : null
+
+  return { pending, restoredPending: restored && !!pending }
+}
 
 // A backend that broadcasts groups.changed (groups.state says change_events) moves the view on push; the
 // poll is then only a backstop for a lost signal. Older backends keep the 2 s poll.
@@ -68,19 +77,6 @@ const canSendNow = (gate: { restored: boolean; busy: boolean; stopping: boolean;
 // the same `invalid_params` or 4111 can follow a committed event.
 const admittedNothing = (error: unknown) =>
   (error as { data?: { admitted?: unknown } } | null)?.data?.admitted === false
-
-/** Words already held (from an earlier converged Send) are this window's own and never replaced:
- *  newer words join them, so both come back once the room's intent is finished with. */
-function holdDraft(held: CanonicalGroupDraft | null, next: CanonicalGroupDraft): CanonicalGroupDraft {
-  if (!held) {return next}
-  const ids = new Set(held.attachments.map(attachment => attachment.attachment_id))
-
-  return {
-    text: [held.text, next.text].filter(text => text.trim()).join('\n\n'),
-    attachments: [...held.attachments, ...next.attachments.filter(attachment => !attachment.attachment_id || !ids.has(attachment.attachment_id))],
-    reply: held.reply
-  }
-}
 
 /** A Send is delivered only by a receipt for this exact intent. */
 function confirmSend(result: unknown, eventId: string, unconfirmed: string) {
@@ -244,14 +240,15 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const [events, setEvents] = useState<RoomEvent[]>([])
   const [error, setError] = useState('')
   const [readError, setReadError] = useState('')
-  const { draft, attachments, reply, setDraft, setAttachments, setReply, replaceDraft, storedDraft } = useCanonicalGroupDraft(roomKey)
+  const { draft, attachments, reply, setDraft, setAttachments, setReply, shownSend, showSend, settleSend, storedDraft } = useCanonicalGroupDraft(roomKey)
   const [uploading, setUploading] = useState(false)
   const [restored, setRestored] = useState(false)
   const [journalError, setJournalError] = useState('')
   const [journalAttempt, setJournalAttempt] = useState(0)
-  const [pending, setPending] = useState<PreparedCanonicalGroupSend | null>(null)
+  const [intent, setPending] = useState<PreparedCanonicalGroupSend | null>(null)
   // Only a journal entry found on mount is "restored"; this window's own in-flight send also sets `pending`.
-  const [restoredPending, setRestoredPending] = useState(false)
+  const [restoredIntent, setRestoredPending] = useState(false)
+  const { pending, restoredPending } = shownIntent(intent, restoredIntent, shownSend)
   const uploader = useRef<CanonicalGroupUploader>(null)
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
@@ -264,8 +261,6 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const [notice, setNotice] = useState<'' | 'stopped'>('')
   const [sendHint, setSendHint] = useState('')
   const revision = useRef(0)
-  // This window's typed draft while it sends the room's one pending intent another window prepared.
-  const heldDraft = useRef<CanonicalGroupDraft | null>(null)
   // A handed-back journal entry keeps its thread even without a visible reply chip.
   const draftThread = useRef<string | undefined>(undefined)
   const composerInput = useRef<HTMLTextAreaElement>(null)
@@ -322,6 +317,15 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     void readCanonicalGroupSend(binding).then(entry => {
       if (cancelled) {return}
 
+      const shown = storedDraft().send?.eventId
+
+      // The kept draft shows a Send another window finished with. Only words changed here since stay,
+      // and their next Send still hears that first.
+      if (shown && shown !== entry?.params.event_id) {
+        if (editedReturnedSend(storedDraft())) {editing.current = shown}
+        else {settleSend(shown)}
+      }
+
       // An intent handed back for editing (nothing of it in the room) reopens as an editable draft.
       if (entry?.handedBack) {editing.current = entry.params.event_id}
       else if (entry) {
@@ -332,10 +336,16 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       if (entry) {
         draftThread.current = entry.params.payload.thread_id as string | undefined
 
+        const kept = storedDraft()
+        const ours = kept.send?.eventId === entry.params.event_id
+        const filled = !!kept.text.trim() || kept.attachments.length > 0
+
         // Words handed back for editing may have been edited here since: the kept draft is newer.
-        if (!entry.handedBack || !storedDraft().text.trim()) {
-          setDraft(String(entry.params.payload.text ?? ''))
-          setAttachments((entry.params.payload.attachments as Attachment[] | undefined) ?? [])
+        if (!(entry.handedBack && ours && filled && editedReturnedSend(kept))) {
+          showSend(entry.params.event_id, sendWords(entry), {
+            hold: !ours && (filled || !!kept.reply) && !sameGroupPayload(entry.params.payload, kept.text, kept.attachments, kept.reply?.thread),
+            returned: !!entry.handedBack
+          })
         }
       }
 
@@ -343,7 +353,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     }).catch(e => { if (!cancelled) {setJournalError(e instanceof Error ? e.message : String(e))} })
 
     return () => { cancelled = true }
-  }, [binding, journalAttempt, setAttachments, setDraft, storedDraft])
+  }, [binding, journalAttempt, settleSend, showSend, storedDraft])
 
   const readFailure = (error: unknown) => {
     const message = error instanceof Error ? error.message : String(error)
@@ -560,43 +570,35 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   }
 
   // The room's intent is finished with: this window's own words come back, else nothing.
-  const releaseComposer = () => {
-    const next = heldDraft.current
-    heldDraft.current = null
+  const releaseComposer = (exact: PreparedCanonicalGroupSend) => {
+    // Also after this view closed: only the draft that shows this very Send is settled.
+    settleSend(exact.params.event_id)
+
+    if (!alive.current) {return}
     draftThread.current = undefined
     setPending(null)
     setRestoredPending(false)
-    replaceDraft(next)
-  }
-
-  // The same for a Send that ends after its view closed. The reopened room may hold a newer draft by then,
-  // so only the words that were sent go.
-  const releaseClosedView = (words: Words) => {
-    const kept = storedDraft()
-
-    if (kept.text === words.text && JSON.stringify(kept.attachments) === JSON.stringify(words.attachments)) {replaceDraft(heldDraft.current)}
   }
 
   // Another window finished with this intent: resending it could post it twice, and so could
   // offering its words as a new message.
-  const finishedElsewhere = () => {
-    releaseComposer()
+  const finishedElsewhere = (exact: PreparedCanonicalGroupSend) => {
+    releaseComposer(exact)
     setSendHint(labels.sendSettledElsewhere)
   }
 
   // A request of the intent provably posted nothing (`left`: requests that still may have, null when
   // another window finished with it). With none left its words come back for editing while the
   // journal keeps them, until a Send replaces them; this window's own held words wait until then.
-  const settleUnsent = (exact: PreparedCanonicalGroupSend, words: Words, left: null | number | undefined, hint: string) => {
-    if (left === null) {finishedElsewhere()}
+  const settleUnsent = (exact: PreparedCanonicalGroupSend, words: CanonicalGroupWords, left: null | number | undefined, hint: string) => {
+    if (left === null) {finishedElsewhere(exact)}
     else if (left === 0) {
       editing.current = exact.params.event_id
       draftThread.current = exact.params.payload.thread_id as string | undefined
       setReply(current => current?.thread === draftThread.current ? current : null)
       setPending(null)
       setRestoredPending(false)
-      setDraft(words.text)
-      setAttachments(words.attachments)
+      showSend(exact.params.event_id, words, { returned: true })
       setSendHint(hint)
     } else {setSendHint(labels.sendMaybe)}
   }
@@ -604,7 +606,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   // Without the gateway's proof the request may have posted: Retry resends this exact intent,
   // which the gateway recognizes, so it is never posted twice. A proven refusal is fully explained
   // by the hint beside the restored draft; its raw reason code (`invalid_params`) is not shown.
-  const settleFailedSend = async (exact: PreparedCanonicalGroupSend, words: Words, run: SendRun, error: unknown) => {
+  const settleFailedSend = async (exact: PreparedCanonicalGroupSend, words: CanonicalGroupWords, run: SendRun, error: unknown) => {
     run.posted = !admittedNothing(error)
     const left = run.posted ? undefined : await withdrawCanonicalGroupSend(exact.binding, exact.params.event_id).catch(() => undefined)
 
@@ -627,8 +629,6 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     const exact = pending ?? (replacing ? await replaceCanonicalGroupSend(binding, replacing, typed) : await prepareCanonicalGroupSend(binding, typed))
     editing.current = null
 
-    if (!alive.current) {return}
-
     if (!exact) {
       // Another window finished with the intent being edited: these words may already be posted.
       setSendHint(labels.sendSettledElsewhere)
@@ -636,23 +636,19 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       return
     }
 
+    const words = sendWords(exact)
     // Another window won the room's slot: send its intent first, keep this window's words.
-    if (!pending && !sameGroupPayload(exact.params.payload, draft, attachments, reply?.thread)) {
-      heldDraft.current = holdDraft(heldDraft.current, { ...typed, reply })
-    }
+    showSend(exact.params.event_id, words, { hold: !pending && !sameGroupPayload(exact.params.payload, draft, attachments, reply?.thread) })
 
-    const words = { text: String(exact.params.payload.text ?? ''), attachments: (exact.params.payload.attachments as Attachment[] | undefined) ?? [] }
+    if (!alive.current) {return}
     setPending(exact)
-    setDraft(words.text)
-    setAttachments(words.attachments)
     // Save before waiting; Stop can still hold this intent back.
     await peerRenewalBeforeSend(exact.binding, state, methods)
 
     if (!alive.current) {return}
 
     if (await attemptCanonicalGroupSend(exact.binding, exact.params.event_id) === null) {
-      if (alive.current) {finishedElsewhere()}
-      else {releaseClosedView(words)}
+      finishedElsewhere(exact)
 
       return
     }
@@ -680,8 +676,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       console.warn('[canonical-group-send]', error)
     })
 
-    if (alive.current) {releaseComposer()}
-    else {releaseClosedView(words)}
+    releaseComposer(exact)
   }
 
   const send = () => {

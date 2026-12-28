@@ -648,7 +648,7 @@ to find the parent assistant message, keeping groups intact.
 ### Phase 3: Generate Structured Summary
 
 :::warning[Summary model context length]
-The summary model must have a context window **at least as large** as the main agent model's. The entire middle section is sent to the summary model in a single `call_llm(task="compression")` call. If the summary model's context is smaller, the API returns a context-length error — `_generate_summary()` catches it, logs a warning, and returns `None`. The compressor then drops the middle turns **without a summary**, silently losing conversation context. This is the most common cause of degraded compaction quality.
+The transcript goes to the summary model in a single `call_llm(task="compression")` call, capped at 160,000 characters. That is about 40K tokens of English but close to 160K tokens of Chinese, Japanese or Korean, so `_fit_summary_request()` estimates the request's tokens and samples a smaller transcript when it would not fit the summary model's window. If the provider still answers that the request is too long, Hermes tries the main model (when a separate summary model failed) and then resends once with at most half the transcript limit; the instructions stay, so the whole request can be a little over half. Only if that fails too are the middle turns replaced by a marker **without a summary**. A summary model with a window at least as large as the main model's keeps the most detail.
 :::
 
 The middle turns are summarized using the auxiliary LLM with a structured

@@ -16,6 +16,10 @@ Three steps prepare what the summary model sees, in call order:
    output in ``role=tool`` messages, so text a tool printed can only ever arrive as tool output.
    The request carries no ``tools`` param; pairing is repaired so every call has exactly one result.
 
+The character cap is about 40K tokens of English, but Chinese, Japanese and Korean text is about one
+token per character, so ``_fit_summary_request`` re-samples a request whose estimate exceeds the
+summary model's window. A request that fits is sent exactly as sampled.
+
 The mixins read their limits from the compressor class (``_SUMMARY_INPUT_MAX_CHARS``,
 ``_SAMPLED_INPUT_SLICES``, ``_ANTI_THRASH_RECOVERY_SECONDS``) so subclasses and tests can
 override them.
@@ -43,6 +47,14 @@ SampledSlice = tuple[int, Sequence[str]]
 _FEASIBILITY_SKIP_MIDDLE_FRACTION = 0.10
 
 _RECORD_SEPARATOR = "\n\n"
+
+# Fitting a request to the window: rebuild rounds, the share of the room a rebuild aims for (the
+# sampler keeps other records, of another density), and the input a rebuild never goes below.
+_FIT_ROUNDS = 4
+FIT_MARGIN = 0.95
+_SUMMARY_INPUT_FLOOR_CHARS = 8_000
+# After the provider refused a request as too long: the most the transcript limit keeps for the retry.
+OVERFLOW_RETRY_RATIO = 0.5
 # One wording for every elided run of records, in the flattened transcript and in typed input,
 # so logs and tests read one format. ``first``/``last`` are 1-based and inclusive.
 _RECORDS_ELIDED = "...[records {first:,}-{last:,}: {elided:,} chars elided{hint}]..."
@@ -184,9 +196,50 @@ class SummaryInputSamplingMixin:
 
     if TYPE_CHECKING:
         _SUMMARY_INPUT_MAX_CHARS: int
+        _previous_summary: Optional[str]
+        context_length: int
+        model: str
+        summary_model: str
+
+    # A separate summary model's window, as the feasibility probe resolved it; None: the main model
+    # summarizes, or the window is not known.
+    _aux_context_window: Optional[int] = None
+    _summary_model_fallen_back: bool = False
 
     # Lean-mode sampling slice count: 8 keeps slices ~20K chars at the 160K cap.
     _SAMPLED_INPUT_SLICES: int = 8
+
+    def _summary_window_tokens(self) -> Optional[int]:
+        """The window of the model about to summarize; None when a separate model's window is unknown."""
+        if not self._summary_model_fallen_back:
+            if self._aux_context_window:
+                return self._aux_context_window
+            if self.summary_model and self.summary_model != self.model:
+                return None
+        return self.context_length
+
+    def _fit_summary_request(
+        self, build: Callable[[Optional[int]], list[dict[str, Any]]], reserve: int, max_chars: Optional[int],
+    ) -> tuple[list[dict[str, Any]], int]:
+        """``build(max_chars)``, rebuilt smaller while its estimated tokens plus the ``reserve`` for the reply
+        exceed the summary model's window. Returns the messages and the character cap they were built with."""
+        messages, window = build(max_chars), self._summary_window_tokens()
+        cap = self._SUMMARY_INPUT_MAX_CHARS if max_chars is None else max_chars
+        if not window:
+            return messages, cap
+        for _ in range(_FIT_ROUNDS):
+            tokens = estimate_messages_tokens_rough(messages)
+            if tokens <= window - reserve:
+                break
+            cap = self._smaller_input_cap(messages, cap, FIT_MARGIN * (window - reserve) / tokens)
+            messages = build(cap)
+        return messages, cap
+
+    def _smaller_input_cap(self, messages: Sequence[dict[str, Any]], cap: int, ratio: float) -> int:
+        """``ratio`` of what was sent (at most ``cap``), so a smaller cap cuts the turns or the previous summary."""
+        sent = sum(len(m.get("content") or "") + sum(len(c["function"]["arguments"]) for c in m.get("tool_calls") or ())
+                   for m in messages)
+        return max(int(min(cap, sent) * ratio), _SUMMARY_INPUT_FLOOR_CHARS)
 
     @classmethod
     def _bound_summary_input(cls, content: str, max_chars: Optional[int] = None) -> str:

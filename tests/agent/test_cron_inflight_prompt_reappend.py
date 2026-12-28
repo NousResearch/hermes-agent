@@ -276,7 +276,7 @@ def test_merged_restatement_is_not_anchored_twice():
     the restatement is MERGED onto the carrier. The later
     _ensure_compressed_has_user_turn pass must see intent as present instead
     of inserting a second copy of the job prompt."""
-    from agent.conversation_compression import _ensure_compressed_has_user_turn
+    from agent.compaction.conversation_compression import _ensure_compressed_has_user_turn
 
     original = [{"role": "user", "content": JOB_SENTINEL}, *_tool_pairs(40)]
     out = _compress_with(2, 1, original)

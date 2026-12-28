@@ -19,7 +19,7 @@ from persistence.core.errors import AuthorityRefusal
 from session_rules.voice_transcripts import VOICE_CONTEXT_LIMIT as _VOICE_CONTEXT_LIMIT
 
 SURFACES = REPLY_SURFACES | {'hud', 'voice-live'}
-_SUBMIT_FIELDS = ('surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside')
+_SUBMIT_FIELDS = ('surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside', 'hud_origin')
 _surface_turn = ContextVar('surface_turn', default=None)
 
 
@@ -31,8 +31,8 @@ def submit_surface_fields(params):
 def admit_surface(params):
     """Wire ``surface`` / ``voice_context`` / ``interrupted`` / ``voice_turn`` and the owner-stamped
     ``client`` -> committed ``surface_v1`` (``{}`` when absent). ``voice_turn`` marks a spoken voice-mode
-    turn: it runs on ``auxiliary.voice_chat``."""
-    surface, context, interrupted, voice_turn, voice_aside = (params.get(key) for key in _SUBMIT_FIELDS)
+    turn: it runs on ``auxiliary.voice_chat``. ``hud_origin`` marks a live-voice delegation spoken in the HUD."""
+    surface, context, interrupted, voice_turn, voice_aside, hud_origin = (params.get(key) for key in _SUBMIT_FIELDS)
     client = params.get('client')
     if surface is not None and surface not in SURFACES:
         raise AuthorityRefusal('invalid_params')
@@ -40,7 +40,9 @@ def admit_surface(params):
     # a client smuggling model input past the persisted row.
     if context is not None and (surface != 'voice-live' or not isinstance(context, str)):
         raise AuthorityRefusal('invalid_params')
-    if any(flag is not None and type(flag) is not bool for flag in (interrupted, voice_turn)):
+    if any(flag is not None and type(flag) is not bool for flag in (interrupted, voice_turn, hud_origin)):
+        raise AuthorityRefusal('invalid_params')
+    if hud_origin and surface != 'voice-live':
         raise AuthorityRefusal('invalid_params')
     if client is not None and client_problem(client) is not None:
         raise AuthorityRefusal('invalid_params')
@@ -61,6 +63,8 @@ def admit_surface(params):
     if aside_mode:
         # Words said aloud to a voice chat that become this turn (agent/voice_turn_route.py).
         committed['voice_aside'] = {'spoken': True, 'mode': aside_mode}
+    if hud_origin:
+        committed['hud_origin'] = True
     if client is not None:
         committed['client'] = normalized_client(client)
     return {'surface_v1': committed} if committed else {}
@@ -75,12 +79,12 @@ def restore_surface(committed):
     return committed
 
 
-def _hud_note(committed, valid_tool_names):
+def _hud_note(committed, valid_tool_names, deferred_tool_names):
     from agent.prompt_builder import hud_surface_note
-    return hud_surface_note(valid_tool_names)
+    return hud_surface_note(valid_tool_names, deferred_tool_names)
 
 
-def _voice_live_note(committed, valid_tool_names):
+def _voice_live_note(committed, valid_tool_names, deferred_tool_names):
     from speech.voice.live_policy import voice_live_turn_note
     return voice_live_turn_note(committed.get('voice_context') or '')
 
@@ -88,7 +92,7 @@ def _voice_live_note(committed, valid_tool_names):
 _SURFACE_NOTES = {'hud': _hud_note, 'voice-live': _voice_live_note}
 
 
-def surface_note(committed, valid_tool_names=None):
+def surface_note(committed, valid_tool_names=None, deferred_tool_names=frozenset()):
     """The model-bound note for a committed surface (``""`` for the plain app window): barge-in
     first, then the HUD read-the-window-below prior or the spoken-delegation contract."""
     notes = []
@@ -97,7 +101,7 @@ def surface_note(committed, valid_tool_names=None):
         notes.append(SPEECH_INTERRUPTED_NOTE)
     render = _SURFACE_NOTES.get(committed.get('surface'))
     if render is not None:
-        notes.append(render(committed, valid_tool_names))
+        notes.append(render(committed, valid_tool_names, deferred_tool_names))
     return '\n\n'.join(note for note in notes if note)
 
 
@@ -142,12 +146,31 @@ def surface_turn_client():
     return dict(client) if client is not None else None
 
 
+def agent_surface_note(committed, agent):
+    """The note for a surface, gated on the tools this agent can call. The gateway and the TUI both
+    build it here, so they count the same tools."""
+    from agent.turn_surface_tools import pending_turn_tool_names
+    direct = {*(getattr(agent, 'valid_tool_names', None) or ()), *pending_turn_tool_names(agent)}
+    deferred = frozenset()
+    from session_rules.tool_call_entries import TOOL_CALL_NAME
+    if committed.get('surface') == 'hud' and TOOL_CALL_NAME in direct:
+        # Tool search defers the desktop tools by default; they stay callable through tool_call.
+        from agent.tool_executor import _tool_search_scoped_names
+        deferred = _tool_search_scoped_names(agent)
+    return surface_note(committed, direct, deferred)
+
+
+def desktop_answers_turn():
+    """Whether the executing admission came from the Desktop app: its window or its HUD. ``voice-live``
+    alone does not say so, the classic CLI submits it too; ``hud_origin`` does."""
+    committed = _surface_turn.get() or {}
+    return committed.get('surface') in {'desktop', 'hud'} or bool(committed.get('hud_origin'))
+
+
 def surface_turn_note(agent):
     """The executing admission's surface note, gated on the tools this agent actually has."""
     committed = _surface_turn.get()
-    if not committed:
-        return ''
-    return surface_note(committed, getattr(agent, 'valid_tool_names', None))
+    return agent_surface_note(committed, agent) if committed else ''
 
 
 def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):
@@ -157,7 +180,8 @@ def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):
     that ride the current user message (never the system prompt). Assigned unconditionally so a
     reused agent never replays a stale note or route."""
     # An attached viewer can change how a local reply is rendered, not the session's
-    # platform, tools or delivery policy. A legacy submit returns to the launch format.
+    # platform or delivery policy; the Desktop's own tools join the turn in
+    # session_policy.turn_surface_toolsets. A legacy submit returns to the launch format.
     surface = (_surface_turn.get() or {}).get('surface')
     launch = getattr(agent, 'platform', None)
     agent._reply_surface = None
@@ -173,5 +197,7 @@ def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):
     # A client voice conversation (Desktop / TUI / CLI) speaks every reply it marks as a voice turn.
     agent._spoken_reply_pending = bool(spoken_reply) or surface_voice_turn()
     agent._voice_aside_pending = ((_surface_turn.get() or {}).get('voice_aside') or {}).get('mode')
+    from agent.turn_surface_tools import mark_hud_turn
+    mark_hud_turn(agent, surface == 'hud' or bool((_surface_turn.get() or {}).get('hud_origin')))  # before the note, which names what is direct
     agent._gateway_turn_context_notes = '\n\n'.join(
         note for note in (*notes, surface_turn_note(agent)) if note)

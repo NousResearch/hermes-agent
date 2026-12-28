@@ -28,6 +28,10 @@ function socketRecord(): Record<string, ConnectionSocketState> {
  */
 export const $connectionSockets = atom<Readonly<Record<string, ConnectionSocketState>>>(socketRecord())
 
+/** Connections with a pooled socket open NOW. `$connectionSockets` also keeps the last state of a
+ *  torn-down socket, which does not say the machine still answers. */
+export const $openConnectionSockets = atom<ReadonlySet<string>>(new Set<string>())
+
 // Keyed by the socket's own gateway object, never its scope: a redial replaces a scope's entry, and
 // tearing the old one down must not erase the new one's report.
 const live = new Map<object, SocketReport>()
@@ -63,6 +67,15 @@ function publish(): void {
 
   if (keys.length !== Object.keys(current).length || keys.some(key => current[key] !== next[key])) {
     $connectionSockets.set(next)
+  }
+
+  // Set apart from the record above: retiring an open socket leaves that record unchanged.
+  const open = [...live.values()].filter(entry => entry.state === 'open').map(entry => entry.connectionId)
+  const before = $openConnectionSockets.get()
+  const opened = new Set(open)
+
+  if (opened.size !== before.size || open.some(connectionId => !before.has(connectionId))) {
+    $openConnectionSockets.set(opened)
   }
 }
 
@@ -128,4 +141,5 @@ export function _resetConnectionSocketsForTests(): void {
   live.clear()
   settled.clear()
   $connectionSockets.set(socketRecord())
+  $openConnectionSockets.set(new Set<string>())
 }

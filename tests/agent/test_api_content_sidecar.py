@@ -1210,7 +1210,7 @@ class TestStaleConfirmationRedactionDropsSidecar:
         """The expired-confirmation redaction rewrites content — replaying
         the sidecar verbatim would resend the dangerous bytes it just
         redacted."""
-        from agent.compaction.replay_cleanup import strip_stale_dangerous_confirmations
+        from agent.compaction.assembly import strip_stale_dangerous_confirmations
 
         history = [
             {

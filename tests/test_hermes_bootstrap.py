@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import errno
 import io
+import json
 import os
 import socket
 import subprocess
@@ -801,3 +802,42 @@ class TestCwdExecutableSearch:
         assert legacy[-1] == "True", legacy  # which() resolved the planted cwd copy
         hardened = run("hardened")
         assert hardened == ["ok", "ok", "False"], hardened
+
+
+@pytest.mark.platforms("posix")
+def test_a_command_under_sudo_loads_the_installs_dependencies_but_keeps_roots_home(tmp_path):
+    """``sudo hermes gateway install`` died on its first third-party import: sudo leaves only root's home,
+    which has no dependencies for the checkout (#170320). Moving the process into the user's home instead
+    makes root write a private ``config.yaml`` there, and then the user's gateway cannot start."""
+    from pm.environments import install_key, site_packages
+
+    root = Path(__file__).resolve().parents[1]
+    user_home, root_account = tmp_path / "data" / "hermes", tmp_path / "root"
+    root_account.mkdir()
+    state = user_home / "installs" / install_key(root)
+    environment = state / "environments" / "one"
+    packages = site_packages(environment)
+    packages.mkdir(parents=True)
+    (packages / "only_in_the_install.py").write_text("", encoding="utf-8")
+    (environment / "pyvenv.cfg").write_text(f"version = {sys.version.split()[0]}\n", encoding="utf-8")
+    (state / "facts.json").write_text(
+        json.dumps({"packages": {"venv": {"environment": str(environment)}}}), encoding="utf-8")
+
+    child = textwrap.dedent("""
+        import os, sys
+        sys.path.insert(0, sys.argv.pop(1))
+        sys.executable, sys._hermes_pin_default_home = sys.argv.pop(1), True
+        os.geteuid = lambda: 0
+        import hermes_bootstrap
+        import only_in_the_install
+        print(os.environ["HERMES_HOME"])
+    """)
+    env = hermes_child_env(("PATH",), HOME=str(root_account), SUDO_USER="nobody")
+    launcher_python = user_home / "tools" / "python" / "bin" / "python3"
+    result = subprocess.run([sys.executable, "-c", child, str(root), str(launcher_python), "gateway", "install"],
+                            env=env, capture_output=True, encoding="utf-8", timeout=60, check=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == [str(root_account / ".hermes")]
+    # A lock or cache root creates here is root's: the user's next launch could not open or remove it.
+    assert sorted(entry.name for entry in state.iterdir()) == ["environments", "facts.json"]
+    assert [entry.name for entry in packages.iterdir()] == ["only_in_the_install.py"]

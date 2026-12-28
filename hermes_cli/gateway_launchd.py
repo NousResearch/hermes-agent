@@ -357,11 +357,17 @@ def _launchd_degrade_or_raise(exc: subprocess.CalledProcessError, what: str) -> 
     _launchd_fallback_to_detached(f"{what} exit {exc.returncode}")
 
 
+def _store_node_prefixes() -> tuple[str, ...]:
+    """What a PM-managed Node dir on PATH starts with, for each store the service may take Node from."""
+    from hermes_cli._launchers import service_tool_stores
+    return tuple(str(store / "node-") for store in service_tool_stores(_gw().PROJECT_ROOT, _gw().get_hermes_home()))
+
+
 def service_path_prefix_entries() -> list[str]:
     """The Hermes-owned PATH entries a generated definition puts BEFORE the invoking shell's PATH.
 
     Both sources are deterministic — the venv/node bin dirs that exist on disk, and the pm-managed Node
-    the target home's ``facts.json`` records — so the staleness check may compare them; only the shell
+    its store's ``facts.json`` records — so the staleness check may compare them; only the shell
     tail is environment-derived (#144735).
     """
     entries = _gw()._build_service_path_dirs()
@@ -382,7 +388,7 @@ def generate_launchd_plist() -> str:
     # systemd unit) so node stays resolvable even if the shell PATH changes, then the shell PATH.
     priority_dirs = service_path_prefix_entries()
     # Only the prefix may carry a store Node: a refresh run inside the gateway inherits the old plist PATH.
-    store_node = str(_gw().get_hermes_home() / "tools" / "node-")
+    store_node = _store_node_prefixes()
     shell_dirs = [p for p in os.environ.get("PATH", "").split(":") if p and not p.startswith(store_node)]
     sane_path = ":".join(dict.fromkeys(priority_dirs + shell_dirs))
 
@@ -498,14 +504,14 @@ def normalize_plist_path_for_comparison(text: str) -> str:
     from html import unescape
 
     keep = len(service_path_prefix_entries())
-    managed_node_prefix = str(_gw().get_hermes_home() / "tools" / "node-")
+    managed_node_prefixes = _store_node_prefixes()
 
     def _mask(match: re.Match[str]) -> str:
         entries = [part for part in match.group(2).split(":") if part]
         # When facts.json loses its Node entry, the current prefix gets shorter.
         # Do not relabel a previously managed Node path as disposable shell PATH.
         protected = keep
-        while protected < len(entries) and unescape(entries[protected]).startswith(managed_node_prefix):
+        while protected < len(entries) and unescape(entries[protected]).startswith(managed_node_prefixes):
             protected += 1
         tail = f":{_PLIST_PATH_TAIL}" if len(entries) > protected else ""
         return f"{match.group(1)}{':'.join(entries[:protected])}{tail}{match.group(3)}"

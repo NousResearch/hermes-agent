@@ -294,6 +294,7 @@ gateway:
     ping:
       completed: "✔ {head} terminée — {title}{handoff}"
       review_requested: "👀 {head} prête pour revue — {title}{handoff}"
+      missing_files: "⚠️ Non joint, aucun fichier de ce nom dans l'espace de travail de la tâche : {files}"
       changes_default_reason: "le retour du relecteur exige des modifications"
       reviewer_suffix: " — relecteur @{reviewer}"
       implementer_suffix: " → implémenteur @{implementer}"
@@ -2730,6 +2731,15 @@ cli:
     bell_context: "clarification"
     label: "Clarification"
     timed_out_locked_answers: "(clarification expirée après {timeout} s — réponses verrouillées renvoyées)"
+  mcp_sign_in:
+    question: "Continuer à utiliser votre connexion précédente à {name} ?"
+    still_in_use: "Votre connexion précédente à {name} est toujours utilisée."
+    how_to_sign_out: "Pour vous déconnecter, exécutez `{command}`."
+    signed_out: "Déconnecté de {name}."
+    sign_out_failed: "Impossible de se déconnecter de {name} : {error}"
+    cancelled: "la connexion a été annulée"
+    all_still_in_use: "Connexion précédente toujours utilisée : {names}."
+    still_saved: "Votre connexion précédente à {name} est toujours enregistrée."
   connect:
     bell_context: "configuration de connexion"
     cannot_restart: "Cette connexion ne peut pas être relancée. Annulez et redemandez à l'agent."

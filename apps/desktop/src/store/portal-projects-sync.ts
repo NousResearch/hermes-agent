@@ -21,6 +21,7 @@ import {
   gatewayRouteState,
   requestGatewayForAgent
 } from '@/store/gateway'
+import { backgroundReadProfile } from '@/store/gateway-ssh-home'
 import { notifyError } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
 import { setPortalProjectTrees } from '@/store/portal-project-trees'
@@ -781,7 +782,7 @@ function flattenProjectTreeSessions(project: SidebarProjectTree, owner: AgentSid
 }
 
 async function agentSupportsProjectSessionsPaging(connectionId: null | string, profile: string): Promise<boolean> {
-  const { gateway } = gatewayRouteState?.(connectionId, profile) ?? { gateway: null }
+  const { gateway } = gatewayRouteState?.(connectionId, backgroundReadProfile(connectionId, profile)) ?? { gateway: null }
 
   if (!gateway) {
     return false
@@ -790,6 +791,26 @@ async function agentSupportsProjectSessionsPaging(connectionId: null | string, p
   await gateway.waitForCapabilities?.()
 
   return gateway.projectSessionsPaging === true
+}
+
+/** Run a refresh that asks for pages where the agent's gateway has them. With no gateway known for the agent it cannot
+ *  tell and asks without. The refresh itself finds the gateway, unless its connection is opened just for it, so run
+ *  it once more when that gateway pages. */
+async function refreshAgainOnceGatewayPages(
+  owner: AgentSidebarOwner,
+  syncEpoch: PortalSyncEpoch,
+  refresh: () => Promise<void>
+): Promise<void> {
+  const known = Boolean(gatewayRouteState?.(owner.connectionId, backgroundReadProfile(owner.connectionId, owner.profile))?.gateway)
+  await refresh()
+
+  if (
+    !known &&
+    isPortalSyncCurrent(owner, syncEpoch) &&
+    (await agentSupportsProjectSessionsPaging(owner.connectionId, owner.profile))
+  ) {
+    await refresh()
+  }
 }
 
 function dropTombstonedPortalRows(
@@ -828,11 +849,11 @@ export function fetchPortalProjectSessions(
   }
 
   setPortalProjectSessionsLoading(owner, projectId, true)
-  const requestedAt = portalCarryClock()
-  const removalSnapshot = captureSessionTombstoneGenerations()
   const syncEpoch = capturePortalSyncEpoch(owner)
 
-  const job = (async () => {
+  const load = async () => {
+    const requestedAt = portalCarryClock()
+    const removalSnapshot = captureSessionTombstoneGenerations()
     const paged = (await agentSupportsProjectSessionsPaging?.(owner.connectionId, owner.profile)) === true
     const pinnedIds = paged ? scopedPinnedIdsForConnection(owner.connectionId) : []
     const params = paged
@@ -893,17 +914,20 @@ export function fetchPortalProjectSessions(
     )
     recordPortalProjectHeadCommit(owner, projectId, fetchStartedAt, rows, shelfRows)
     reconcilePortalCarriedSessions(owner, [...rows, ...shelfRows], requestedAt)
-  })()
-    .catch(() => {
+  }
+
+  const loadOrFail = () =>
+    load().catch(() => {
       if (isPortalSyncCurrent(owner, syncEpoch)) {
         setPortalProjectSessionsFailed(owner, projectId)
       }
     })
-    .finally(() => {
-      if (inFlightProjectSessions.get(key)?.promise === job) {
-        inFlightProjectSessions.delete(key)
-      }
-    })
+
+  const job = refreshAgainOnceGatewayPages(owner, syncEpoch, loadOrFail).finally(() => {
+    if (inFlightProjectSessions.get(key)?.promise === job) {
+      inFlightProjectSessions.delete(key)
+    }
+  })
 
   inFlightProjectSessions.set(key, { epoch: syncEpoch, promise: job })
 
@@ -1005,7 +1029,8 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
   }
 
   const syncEpoch = capturePortalSyncEpoch(owner)
-  const job = (async () => {
+
+  const pull = async () => {
     const removalSnapshot = captureSessionTombstoneGenerations()
     const paged = (await agentSupportsProjectSessionsPaging?.(owner.connectionId, owner.profile)) === true
     const pinnedIds = paged ? scopedPinnedIdsForConnection(owner.connectionId) : []
@@ -1107,7 +1132,9 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
     }
 
     void fetchDetachedPortalSessions(owner)
-  })().finally(() => {
+  }
+
+  const job = refreshAgainOnceGatewayPages(owner, syncEpoch, pull).finally(() => {
     if (inFlightSync.get(key)?.promise === job) {
       inFlightSync.delete(key)
     }

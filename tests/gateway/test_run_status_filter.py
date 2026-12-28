@@ -5,7 +5,7 @@ Ported from #101011 (Wenfengcheng); the destination set is "anything but a DM" p
 
 import pytest
 
-from agent.conversation_compression import CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE
+from agent.compaction.conversation_compression import CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE
 from gateway.config import Platform
 from gateway.run import _prepare_gateway_status_message
 

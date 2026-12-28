@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HermesGateway } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $desktopBoot } from '@/store/boot'
-import { closeSecondaryGateways, ensureGatewayForAgent } from '@/store/gateway'
+import { activeGateway, closeSecondaryGateways, ensureGatewayForAgent } from '@/store/gateway'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { endGatewaySwitch } from '@/store/gateway-switch'
 import { clearNotifications } from '@/store/notifications'
@@ -259,6 +259,29 @@ describe('useGatewayBoot tab-wake recovery', () => {
 
     expect(RecordingWebSocket.pingFramesSent).toBe(2)
     expect(originalSocket.readyState).toBe(FakeWebSocket.OPEN)
+    expect(FakeWebSocket.instances).toHaveLength(1)
+  })
+
+  it('keeps the socket of an idle window and its pending request when a busy gateway answers late (#175102)', async () => {
+    render(<Harness />)
+    await flushAsync()
+    const socket = FakeWebSocket.instances[0]
+    const settled = vi.fn()
+
+    // The branch's own resume is still being answered, and no turn is running.
+    void activeGateway()!.request('session.resume', {}, 60_000).then(settled, settled)
+    FakeWebSocket.pingMode = 'silent'
+    act(() => dispatchPairedTabWake())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(LIVENESS_PROBE_TIMEOUT_MS + 100)
+    })
+    FakeWebSocket.pingMode = 'pong'
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(LIVENESS_REPROBE_DELAY_MS + LIVENESS_PROBE_TIMEOUT_MS)
+    })
+
+    expect(socket.readyState).toBe(FakeWebSocket.OPEN)
+    expect(settled).not.toHaveBeenCalled()
     expect(FakeWebSocket.instances).toHaveLength(1)
   })
 

@@ -156,7 +156,7 @@ def test_compression_activity_heartbeat_emits_client_status_events(tmp_path: Pat
     status heartbeats a long compression is killed mid-flight and retriggers
     forever on sessions near the context ceiling.
     """
-    from agent.conversation_compression import (
+    from agent.compaction.conversation_compression import (
         COMPACTION_HEARTBEAT_STATUS,
         is_compaction_progress_status,
     )
@@ -204,7 +204,7 @@ def test_compression_heartbeat_is_silent_for_quiet_context_engines(tmp_path: Pat
     """A context engine that suppresses the routine start status opens no
     visible compaction phase; the heartbeat must not open one either (there
     would be no terminal edge to close it)."""
-    from agent.conversation_compression import COMPACTION_HEARTBEAT_STATUS
+    from agent.compaction.conversation_compression import COMPACTION_HEARTBEAT_STATUS
 
     db = storage_handle(tmp_path)
     session_id = "HEARTBEAT_QUIET_TEST"
@@ -228,7 +228,7 @@ def test_compression_heartbeat_is_silent_for_quiet_context_engines(tmp_path: Pat
     messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
 
     with patch(
-        "agent.conversation_compression.automatic_compaction_status_message",
+        "agent.compaction.conversation_compression.automatic_compaction_status_message",
         return_value="",
     ):
         agent._compress_context(messages, "sys", approx_tokens=120_000)
@@ -243,7 +243,7 @@ def test_lock_contender_preserves_terminal_compaction_lifecycle(tmp_path: Path) 
     unless ``compression.progress_notices`` is enabled.  The low-level event
     must remain available so the desktop can retire its compaction phase.
     """
-    from agent.conversation_compression import COMPACTION_DONE_STATUS
+    from agent.compaction.conversation_compression import COMPACTION_DONE_STATUS
 
     db = storage_handle(tmp_path)
     session_id = "LOCK_CONTENDER_STATUS_TEST"
@@ -267,7 +267,7 @@ def test_lock_contender_preserves_terminal_compaction_lifecycle(tmp_path: Path) 
 
 def test_failed_in_place_split_does_not_announce_compaction_complete(tmp_path: Path) -> None:
     """An in-place persistence failure must not emit a completion edge."""
-    from agent.conversation_compression import COMPACTION_DONE_STATUS
+    from agent.compaction.conversation_compression import COMPACTION_DONE_STATUS
 
     db = storage_handle(tmp_path)
     session_id = "FAILED_IN_PLACE_STATUS_TEST"
@@ -379,7 +379,7 @@ def test_compression_heartbeat_stop_persists_completed_over_in_progress(
     rate-limited out. stop() must force-persist the terminal label so idle
     sessions show "context compression completed", not a stale "in progress".
     """
-    from agent.conversation_compression import _CompressionActivityHeartbeat
+    from agent.compaction.conversation_compression import _CompressionActivityHeartbeat
     from agent.session_activity import ActivityProvenance
 
     db = storage_handle(tmp_path)
@@ -414,7 +414,7 @@ def test_compression_heartbeat_start_republishes_after_terminal_provenance() -> 
     """A new compression episode may overwrite a prior timeout/cooldown stamp."""
     from types import SimpleNamespace
 
-    from agent.conversation_compression import _CompressionActivityHeartbeat
+    from agent.compaction.conversation_compression import _CompressionActivityHeartbeat
     from agent.session_activity import ActivityProvenance
 
     agent = SimpleNamespace(
@@ -448,7 +448,7 @@ def test_compression_heartbeat_does_not_rearm_after_unknown_provenance() -> None
     """After a terminal stamp, UNKNOWN must not re-arm a detached heartbeat."""
     from types import SimpleNamespace
 
-    from agent.conversation_compression import _CompressionActivityHeartbeat
+    from agent.compaction.conversation_compression import _CompressionActivityHeartbeat
     from agent.session_activity import ActivityProvenance
 
     agent = SimpleNamespace(
@@ -481,7 +481,7 @@ def test_compression_heartbeat_stops_when_commit_fence_cancelled() -> None:
     """Host fence cancel must silence detached heartbeat refresh and late stop."""
     from types import SimpleNamespace
 
-    from agent.conversation_compression import (
+    from agent.compaction.conversation_compression import (
         CompressionCommitFence,
         _CompressionActivityHeartbeat,
     )
@@ -617,7 +617,7 @@ def test_fence_cancelled_compression_leaves_lock_reacquirable(tmp_path: Path) ->
     would silently block every future compaction for the session until TTL
     expiry.
     """
-    from agent.conversation_compression import CompressionCommitFence
+    from agent.compaction.conversation_compression import CompressionCommitFence
 
     db = storage_handle(tmp_path)
     session_id = "HYGIENE_LOCK_REACQUIRE"
@@ -681,7 +681,7 @@ def test_fence_cancelled_compression_leaves_lock_reacquirable(tmp_path: Path) ->
 
 def test_commit_fence_waits_for_an_active_commit() -> None:
     """A timeout that loses the fence race cannot overlap the live turn."""
-    from agent.conversation_compression import CompressionCommitFence
+    from agent.compaction.conversation_compression import CompressionCommitFence
 
     fence = CompressionCommitFence()
     assert fence.begin_commit() is True
@@ -709,7 +709,7 @@ def test_commit_fence_waits_for_an_active_commit() -> None:
 
 def test_total_deadline_cancellation_retains_lock_until_worker_cleanup() -> None:
     """A total-ceiling timeout must exclude retries while its worker is alive."""
-    from agent.conversation_compression import CompressionCommitFence
+    from agent.compaction.conversation_compression import CompressionCommitFence
 
     released = threading.Event()
     fence = CompressionCommitFence(total_ceiling_seconds=1.0)
@@ -718,7 +718,7 @@ def test_total_deadline_cancellation_retains_lock_until_worker_cleanup() -> None
 
     now = time.monotonic()
     with patch(
-        "agent.compaction.conversation_compression_fence.time.monotonic",
+        "agent.compaction.persistence.locks.time.monotonic",
         return_value=now + 2.0,
     ):
         assert fence.is_cancelled
@@ -741,7 +741,7 @@ def test_restored_anchor_never_creates_consecutive_user_roles() -> None:
     turn, or a bare scaffolding-only transcript), producing user/user
     adjacency that strict chat templates reject.
     """
-    from agent.conversation_compression import _insert_real_user_anchor
+    from agent.compaction.conversation_compression import _insert_real_user_anchor
 
     anchor = {"role": "user", "content": "REAL HUMAN ASK"}
 
@@ -899,7 +899,7 @@ def test_signature_introspection_exception_releases_lock_and_refresher(
     tmp_path: Path, monkeypatch
 ) -> None:
     """Capability inspection failures must not leak the acquired lock lease."""
-    from agent.conversation_compression import (
+    from agent.compaction.conversation_compression import (
         _CompressionLockLeaseRefresher as RealLeaseRefresher,
     )
 
@@ -911,7 +911,7 @@ def test_signature_introspection_exception_releases_lock_and_refresher(
             return super().start()
 
     monkeypatch.setattr(
-        "agent.compaction.conversation_compression_lease._CompressionLockLeaseRefresher",
+        "agent.compaction.persistence.locks._CompressionLockLeaseRefresher",
         RecordingLeaseRefresher,
     )
 
@@ -1362,7 +1362,7 @@ def test_lease_refresher_failure_window_is_bounded_by_ttl() -> None:
     never hold the lock past its TTL. We assert that relationship directly
     rather than freezing a literal cap (behavior contract over snapshot).
     """
-    from agent.conversation_compression import _CompressionLockLeaseRefresher
+    from agent.compaction.conversation_compression import _CompressionLockLeaseRefresher
 
     ttl, interval = 10.0, 2.0  # cap should be int(10/2) = 5
     db = _FlakyRefreshDB([False] * 50)  # never recovers (lost ownership)

@@ -4,8 +4,6 @@ from datetime import datetime, timedelta
 
 from hermes_cli.logs import (
     LOG_FILES,
-    _extract_level,
-    _extract_logger_name,
     _line_matches_component,
     _matches_filters,
     _parse_line_timestamp,
@@ -46,22 +44,6 @@ class TestParseLineTimestamp:
         assert _parse_line_timestamp("2026-09-29T21:36:18Z step stalled") == datetime(
             2026, 9, 29, 21, 36, 18
         )
-
-class TestExtractLevel:
-    def test_info(self):
-        assert _extract_level("2026-01-01 00:00:00 INFO gateway.run: msg") == "INFO"
-
-# ---------------------------------------------------------------------------
-# Logger name extraction (new for component filtering)
-# ---------------------------------------------------------------------------
-
-class TestExtractLoggerName:
-    def test_standard_line(self):
-        line = "2026-04-11 10:23:45 INFO gateway.run: Starting gateway"
-        assert _extract_logger_name(line) == "gateway.run"
-
-    def test_no_match(self):
-        assert _extract_logger_name("random text") is None
 
 class TestLineMatchesComponent:
 
@@ -177,7 +159,7 @@ def _python_log_line(logger_name: str) -> str:
 def _mcp_output_line() -> str:
     import io
 
-    from tools.mcp_tool_config import _StderrTee
+    from tools.mcp.transport import _StderrTee
 
     log = io.StringIO()
     tee = _StderrTee(log)

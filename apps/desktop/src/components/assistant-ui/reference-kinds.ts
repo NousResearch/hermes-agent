@@ -186,7 +186,8 @@ export const isAttachmentRef = (ref: string): boolean => /^@(?:file|folder):/.te
  * mid-prose stays where the user put it.
  */
 export function splitLeadingAttachmentRefs(text: string): { refs: string[]; text: string } {
-  const lines = text.split('\n')
+  // An image-ref line lifted off the top first leaves its blank separator behind.
+  const lines = text.trimStart().split('\n')
   const refs: string[] = []
 
   while (lines.length && isAttachmentRef(lines[0]) && REFERENCE_LINE_RE.test(lines[0].trimEnd())) {

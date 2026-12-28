@@ -3,7 +3,7 @@
 // that never go through the `hermes desktop` launcher.
 import { describe, expect, it, vi } from 'vitest'
 
-import { planLaunchSwitches, readDesktopLaunchConfig } from './renderer-heap-flags'
+import { applyLaunchSwitches, planLaunchSwitches, readDesktopLaunchConfig } from './renderer-heap-flags'
 
 describe('renderer heap flags', () => {
   it('reads both launch keys from config.yaml and plans a well-formed js-flags switch', () => {
@@ -50,6 +50,29 @@ describe('renderer heap flags', () => {
       { name: 'disable-gpu' },
       { name: 'js-flags', value: '--max-old-space-size=4096' }
     ])
+  })
+
+  it('gives every window the default collection flag, and lets a user value replace it', () => {
+    const jsFlags = (yaml: string, argv: string[] = []) => {
+      const applied = new Map<string, string | undefined>()
+      applyLaunchSwitches(
+        { appendSwitch: (name, value) => applied.set(name, value) },
+        readDesktopLaunchConfig(yaml),
+        argv
+      )
+
+      return applied.get('js-flags')?.split(' ')
+    }
+
+    expect(jsFlags('')).toHaveLength(1)
+    expect(jsFlags('desktop:\n  renderer_max_old_space_mb: 2048\n')).toEqual([
+      '--max-old-space-size=2048',
+      ...(jsFlags('') ?? [])
+    ])
+    expect(jsFlags('desktop:\n  electron_flags: ["--js-flags=--heap_growing_percent=0"]\n')).toEqual([
+      '--heap_growing_percent=0'
+    ])
+    expect(jsFlags('', ['--js-flags=--heap-growing-percent=0'])).toEqual(['--heap-growing-percent=0'])
   })
 
   it('reads the renderer_accessibility opt-out for packaged launches (#118271)', () => {

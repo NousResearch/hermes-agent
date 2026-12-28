@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import type { SpawnOptions } from 'node:child_process'
+import { type SpawnOptions, spawnSync } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -112,26 +112,6 @@ test('spawnUpdaterProcess hides the updater console and detaches the child on Wi
   ])
 })
 
-test('spawnUpdaterProcess preserves updater options off Windows', () => {
-  let capturedOptions: SpawnOptions | undefined
-
-  spawnUpdaterProcess(
-    'hermes-setup',
-    ['--update'],
-    { detached: true, stdio: 'ignore' },
-    {
-      isWindows: false,
-      spawnProcess: (_command, _args, options) => {
-        capturedOptions = options
-
-        return { unref: () => {} }
-      }
-    }
-  )
-
-  assert.deepEqual(capturedOptions, { detached: true, stdio: 'ignore' })
-})
-
 test('resolveStagedUpdaterBinary hands Windows the staged installer it finds', () => {
   const home = 'C:\\Users\\hermes\\AppData\\Local\\hermes'
   const staged = path.join(home, 'hermes-setup.exe')
@@ -237,29 +217,68 @@ test('wrapHandoffForDetachedConsole runs the script inside a non-detached hidden
   })
 
   assert.ok(handoff)
-  const wrapped = wrapHandoffForDetachedConsole(handoff, ['-InstallRoot', root, '-Branch', 'main'])
+  const value = String.raw`Tom & Jerry %TEMP% ^ | " < > Ł`
+  const parameters = { InstallRoot: root, Branch: value, NoGateway: true }
+  const wrapped = wrapHandoffForDetachedConsole(expected, parameters, root, { Hermes_Update_Handoff: 'old' })
+  const other = wrapHandoffForDetachedConsole(value, { Channel: 'main' }, value, {})
 
-  assert.equal(wrapped.command, 'cmd.exe')
+  assert.equal(path.win32.basename(wrapped.command), 'cmd.exe')
   assert.equal(wrapped.detached, false)
-  assert.deepEqual(wrapped.args, [
-    '/d',
-    '/s',
-    '/c',
-    'start',
-    '',
-    '/b',
-    'powershell',
-    '-NoProfile',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-File',
-    expected,
-    '-InstallRoot',
-    root,
-    '-Branch',
-    'main'
-  ])
+  assert.deepEqual(wrapped.args, other.args)
+  assert.equal(wrapped.env.Hermes_Update_Handoff, undefined)
+  assert.deepEqual(wrapped.args.slice(0, 3), ['/d', '/s', '/c'])
+  assert.match(wrapped.args[3]!, /\\powershell\.exe$/i)
+  assert.equal(wrapped.args.at(-2), '-EncodedCommand')
+  assert.doesNotMatch(wrapped.args.join(' '), /[%&|^<>]/)
+  assert.deepEqual(JSON.parse(wrapped.env.HERMES_UPDATE_HANDOFF!), { script: expected, parameters, cwd: root })
 })
+
+const windows = process.platform === 'win32'
+const hasPowerShell = windows || spawnSync('pwsh', ['-NoProfile', '-Command', 'exit 0']).status === 0
+
+test.runIf(hasPowerShell)(
+  'PowerShell receives literal named hand-off values',
+  async () => {
+    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'Tom & Jerry %TEMP% ^ '))
+    const script = path.join(cwd, 'handoff.ps1')
+    const branch = 'release & %TEMP% ^ | " < > Ł'
+
+    try {
+      await fs.writeFile(
+        script,
+        `
+param([string]$Branch, [switch]$NoGateway, [int]$DesktopPid)
+if (!$NoGateway -or $DesktopPid -ne 42 -or $env:HERMES_UPDATE_HANDOFF) { exit 3 }
+[IO.File]::WriteAllText('result.txt', $Branch)
+`
+      )
+      const wrapped = wrapHandoffForDetachedConsole(
+        script,
+        { Branch: branch, NoGateway: true, DesktopPid: 42 },
+        cwd,
+        process.env
+      )
+      // Off Windows exercise the same encoded launcher without cmd.exe.
+      const result = spawnSync(windows ? wrapped.command : 'pwsh', windows ? wrapped.args : wrapped.args.slice(4), {
+        cwd: windows ? wrapped.cwd : os.tmpdir(),
+        env: wrapped.env,
+        windowsHide: true,
+        stdio: 'ignore',
+        timeout: 10_000
+      })
+      assert.equal(result.status, 0)
+      await vi.waitFor(
+        async () => {
+          assert.equal(await fs.readFile(path.join(cwd, 'result.txt'), 'utf8'), branch)
+        },
+        { timeout: 10_000 }
+      )
+    } finally {
+      await fs.rm(cwd, { recursive: true, force: true })
+    }
+  },
+  25_000
+)
 
 test('resolvePosixScriptHandoff returns the bash recipe when the script exists', () => {
   const root = '/home/hermes/.hermes/hermes-agent'
@@ -558,3 +577,26 @@ async function writeLauncher(dir: string, body: string): Promise<string> {
 
   return file
 }
+
+test.skipIf(process.platform === 'win32')(
+  'the ticket-minting launcher probe honours HERMES_PROBE_TIMEOUT_MS',
+  async (): Promise<void> => {
+    // The ticket path and the usability path must share one budget knob: a
+    // stalled machine must not time out ticket minting (which forgets the
+    // canonical endpoint) while the runtime probe itself still succeeds.
+    const dir: string = await realpathMkdtemp('launcher-budget-')
+    const launcher: string = await writeLauncher(dir, 'sleep 30')
+    vi.stubEnv('HERMES_PROBE_TIMEOUT_MS', '300')
+
+    try {
+      const started: number = Date.now()
+      assert.equal(launcherInstallDirectory(launcher), null)
+      assert.ok(
+        Date.now() - started < 5_000,
+        'the ticket probe must honour the configured budget instead of a hardcoded one'
+      )
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  }
+)

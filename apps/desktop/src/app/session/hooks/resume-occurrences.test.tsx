@@ -297,6 +297,78 @@ it.each([
   }
 )
 
+it.each([false, true])(
+  'keeps a reply that settles during warm history hydration (page includes final: %s)',
+  async includesFinal => {
+    const { result } = mount({
+      session_id: runtimeId,
+      resumed: storedId,
+      messages: [],
+      messages_omitted: true,
+      message_count: 0,
+      running: false
+    })
+
+    act(() => {
+      result.current.cache.activeSessionIdRef.current = runtimeId
+      result.current.cache.selectedStoredSessionIdRef.current = storedId
+      result.current.cache.updateSessionState(
+        runtimeId,
+        state => ({ ...state, messages: toChatMessages([user]) }),
+        storedId
+      )
+    })
+
+    let release!: () => void
+    const final = 'Both phases passed.'
+    // Compaction reinserted the prompt and tool round under new ids.
+    const page = history([commentary]).map((row, index) => ({ ...row, id: 11 + index }))
+
+    if (includesFinal) {
+      page.push({ id: 14, role: 'assistant', content: final, timestamp: 4 })
+    }
+
+    vi.mocked(getLatestSessionMessages).mockReturnValue(
+      new Promise(resolve => {
+        release = () => resolve({ session_id: storedId, messages: page })
+      })
+    )
+    let pending!: Promise<void>
+    await act(async () => {
+      pending = result.current.actions.resumeSession(storedId, true)
+    })
+    expect(getLatestSessionMessages).toHaveBeenCalled()
+
+    const send = (type: GatewayEvent['type'], payload: GatewayEvent['payload'] = {}) =>
+      act(() => result.current.stream.handleGatewayEvent({ session_id: runtimeId, type, payload }))
+
+    // No interim seal: narration, tool and reply share one live bubble.
+    send('message.start')
+    send('message.delta', { text: commentary })
+    send('tool.start', { name: 'read_file', tool_id: 'call-0', args: {} })
+    send('tool.complete', { name: 'read_file', tool_id: 'call-0', result: 'fixture' })
+    send('status.update', { kind: 'compacted' })
+    send('message.complete', {
+      text: final,
+      status: 'complete',
+      persisted_turn: { complete: false, row_ids: [11, 12, 13, 14], user_row_id: 11, final_assistant_row_id: 14 }
+    })
+
+    const rows = () => result.current.cache.sessionStateByRuntimeIdRef.current.get(runtimeId)!.messages
+    expect(rows().at(-1)?.parts.at(-1)).toMatchObject({ text: final, sourceRowId: 14 })
+    await act(async () => {
+      release()
+      await pending
+    })
+    expect(
+      rows()
+        .flatMap(row => row.parts)
+        .map(part => (part.type === 'text' ? part.text : part.type))
+    ).toEqual([prompt, commentary, 'tool-call', final])
+    expect(rows().at(-1)?.parts.at(-1)?.sourceRowId).toBe(14)
+  }
+)
+
 it.each(['snapshot-ahead', 'history-ahead', 'unpersisted-before-correction'] as const)(
   'uses raw producer offsets and consumes corrections by occurrence (%s)',
   async race => {

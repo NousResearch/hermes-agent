@@ -1,12 +1,17 @@
-"""pm sync receipts: the machine-readable surface for venv operations.
+"""Receipt engine for PM and update operations.
 
-Every pm venv sync — startup, plugin install, update rebuild — writes a
-receipt with the SAME schema the updater's receipts use
-(hermes_cli.update_receipt), into the same
-``<HERMES_HOME>/logs/update_receipts/`` dir with a ``kind`` field
-separating kinds. One reader (``hermes pm status``, desktop IPC) serves
-every surface: a failed venv rebuild is as reportable as a failed
-update.
+Every pm venv sync — startup, plugin install, update rebuild — and every
+``hermes update`` writes its receipt through this module into
+``<HERMES_HOME>/logs/update_receipts/`` (root home for updates) under one
+shared lock (``.pm-write.lock``) and one atomic writer/rotator.
+
+Two pointer files separate general PM status from update history:
+- ``latest.json`` — the newest operation of ANY kind (PM sync, plugin check,
+  ``pm update``, or ``hermes update``), read by ``hermes pm status`` and
+  Desktop ``hermes:sync-status``.
+- ``latest-update.json`` — the newest ``hermes update`` receipt ONLY, read by
+  the dashboard, fleet catch-up, and serve-obligation readers. PM syncs and
+  plugin checks never touch ``latest-update.json``.
 
 The in-flight receipt lives in a ContextVar, not a module global: the
 sync cadence and dependency preparation can overlap across threads, and a
@@ -36,18 +41,26 @@ sync never displaces the outer update's entry.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import contextvars
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import copy
 import json
 import os
+import threading
 import time
 import uuid
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Optional
 
+from pm.filesystem import durable_write_bytes, lock_fd, unlock_fd
+
 _RECEIPT_KEEP = 20
+LATEST_FILENAME = "latest.json"
+LATEST_UPDATE_FILENAME = "latest-update.json"
+LOCK_FILENAME = ".pm-write.lock"
+_LOCK_HELD = threading.local()
 
 # Scoped current receipt — per-context (threads get their own via
 # context isolation), same pattern as agent/context_compressor's pin.
@@ -275,17 +288,91 @@ def last_for_update(update_id: Optional[str], *, consume: bool = False) -> Optio
     return copy.deepcopy(completed) if completed is not None else None
 
 
+def read_receipt_file(path: Path) -> Optional[dict[str, Any]]:
+    """Pure JSON-object read of one receipt file; returns None when absent or unreadable."""
+    try:
+        if not path.is_file():
+            return None
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+        return payload if isinstance(payload, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def encode_receipt(data: dict[str, Any]) -> bytes:
+    """Serialize a receipt payload with ``indent=2`` layout (parsed by hand-off scripts)."""
+    return (json.dumps(data, indent=2, default=str) + "\n").encode("utf-8")
+
+
+def write_receipt_bytes(path: Path, payload: bytes) -> None:
+    """Atomically and durably write receipt bytes through PM's stdlib-only writer."""
+    durable_write_bytes(path, payload)
+
+
+@contextmanager
+def receipt_lock(directory: Path):
+    """Hold ``<directory>/.pm-write.lock``; re-entrant per thread to avoid same-thread deadlocks."""
+    directory.mkdir(parents=True, exist_ok=True)
+    lock_path = directory / LOCK_FILENAME
+    key = os.path.realpath(lock_path)
+    held = getattr(_LOCK_HELD, "keys", None)
+    if held is None:
+        held = _LOCK_HELD.keys = {}
+    if held.get(key):
+        held[key] += 1
+        try:
+            yield
+        finally:
+            held[key] -= 1
+        return
+    with lock_path.open("a+b") as lock:
+        lock_fd(lock.fileno(), wait=True)
+        held[key] = 1
+        try:
+            yield
+        finally:
+            held.pop(key, None)
+            unlock_fd(lock.fileno())
+
+
+def publish_pointers(
+    directories: Sequence[Path],
+    payload: bytes,
+    *,
+    pointers: Sequence[str] = (LATEST_FILENAME,),
+) -> None:
+    """Atomically write ``pointers`` under each directory's ``.pm-write.lock``."""
+    for directory in directories:
+        with receipt_lock(directory):
+            for name in pointers:
+                write_receipt_bytes(directory / name, payload)
+
+
+def publish_receipt(
+    directory: Path,
+    data: dict[str, Any],
+    *,
+    archive_path: Path,
+    pointers: Sequence[str] = (LATEST_FILENAME,),
+    rotate_pattern: Optional[str] = None,
+    keep: int = _RECEIPT_KEEP,
+) -> Path:
+    """Write an archive receipt, update its pointers, and rotate under one lock."""
+    payload = encode_receipt(data)
+    with receipt_lock(directory):
+        write_receipt_bytes(archive_path, payload)
+        for name in pointers:
+            write_receipt_bytes(directory / name, payload)
+        if rotate_pattern:
+            rotate_receipts(directory, rotate_pattern, keep=keep)
+    return archive_path
+
+
 def latest() -> Optional[dict[str, Any]]:
     """The newest receipt (any kind) — the reader surface for
     ``hermes pm status`` + the desktop. Pure read: never creates the
     receipts dir."""
-    try:
-        point = _receipt_dir() / "latest.json"
-        if point.is_file():
-            return json.loads(point.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return None
-    return None
+    return read_receipt_file(_receipt_dir() / LATEST_FILENAME)
 
 
 def _receipt_name(data: dict[str, Any]) -> str:
@@ -297,32 +384,46 @@ def _receipt_name(data: dict[str, Any]) -> str:
 
 
 def _write_rotated(data: dict[str, Any]) -> Path:
-    """Use the same stdlib-only atomic writer as PM's installed facts."""
-    from pm.filesystem import lock_fd
-    from pm.lock import _write
-
+    """Write a PM receipt and update ``latest.json`` only (never ``latest-update.json``)."""
     d = _receipt_dir()
-    d.mkdir(parents=True, exist_ok=True)
-    path = d / _receipt_name(data)
-    # Concurrent completions share latest.json; serialize its replacement.
-    with (d / ".pm-write.lock").open("a+b") as lock:
-        lock_fd(lock.fileno(), wait=True)
-        _write(path, data)
-        _write(d / "latest.json", data)
-        _rotate(d)
-    return path
+    return publish_receipt(
+        d,
+        data,
+        archive_path=d / _receipt_name(data),
+        pointers=(LATEST_FILENAME,),
+        rotate_pattern="pm_*.json",
+        keep=_RECEIPT_KEEP,
+    )
+
+
+def safe_mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return -1.0
+
+
+def rotate_receipts(
+    directory: Path,
+    pattern: str = "pm_*.json",
+    *,
+    keep: int = _RECEIPT_KEEP,
+    by_mtime: bool = False,
+) -> None:
+    """Keep the newest ``keep`` receipts matching ``pattern`` in ``directory``."""
+    keep_count = max(int(keep), 0)
+    candidates = [p for p in directory.glob(pattern) if p.is_file()]
+    if by_mtime:
+        ordered = sorted(candidates, key=safe_mtime, reverse=True)
+        stale = ordered[keep_count:]
+    else:
+        ordered = sorted(candidates, key=lambda p: p.name)
+        stale = ordered[:-keep_count] if keep_count else ordered
+    for path in stale:
+        with suppress(OSError):
+            path.unlink()
 
 
 def _rotate(d: Path) -> None:
-    """Keep the newest _RECEIPT_KEEP PM receipts. The dir also holds the
-    updater's ``update_*.json`` receipts — this rotates ONLY pm's own
-    (``pm_*.json``); the updater rotates its own."""
-    receipts = sorted(
-        (p for p in d.glob("pm_*.json") if p.is_file()),
-        key=lambda p: p.name,
-    )
-    for stale in receipts[:-_RECEIPT_KEEP]:
-        try:
-            stale.unlink()
-        except OSError:
-            pass
+    """Keep the newest _RECEIPT_KEEP PM receipts (never touches ``update_*.json``)."""
+    rotate_receipts(d, "pm_*.json", keep=_RECEIPT_KEEP)

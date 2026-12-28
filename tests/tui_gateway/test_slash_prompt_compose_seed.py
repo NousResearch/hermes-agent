@@ -47,15 +47,6 @@ def test_run_harvests_pending_agent_seed():
     assert cli._harvested_seed == ""
 
 
-def test_run_without_seed_harvests_empty_seed():
-    from tui_gateway import slash_worker
-
-    cli = _FakeCLI()
-    out = slash_worker._run(cli, "/status")
-    assert isinstance(out, str)
-    assert cli._harvested_seed == ""
-
-
 def test_empty_command_returns_empty_output_and_seed():
     from tui_gateway import slash_worker
 

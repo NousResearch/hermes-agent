@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from scripts.releases import lanes as lane_set, stable
+from scripts.releases import failure_report, lanes as lane_set, stable, waiver
 from scripts.releases.draft_warning import draft_body
 from scripts.releases.versioning import (
     SEED, attempt_ref, derive_next_version, marker_ref, next_attempt,
@@ -114,17 +114,20 @@ def _outstanding_attempt(repo: Path, remote: str) -> tuple[str, int, str] | None
     return outstanding[0] if outstanding else None
 
 
-RUN_FIELDS = "databaseId,url,headBranch,headSha,displayTitle,status"
+RUN_FIELDS = "databaseId,url,headBranch,headSha,displayTitle,status,event,createdAt"
 
 
 def _is_claim_run(row: dict, claim_tag: str, commit: str) -> bool:
+    # `gh run list --workflow` lists only the controller workflow's runs and has no path field.
     return stable.is_claim_run(
         title=row.get("displayTitle"), head_branch=row.get("headBranch"),
-        head_sha=row.get("headSha"), claim_tag=claim_tag, commit=commit)
+        head_sha=row.get("headSha"), event=row.get("event"), path=stable.CONTROLLER_PATH,
+        created_at=row.get("createdAt"), claim_tag=claim_tag, commit=commit)
 
 
 def _attempt_run(execute, repository: str, ref: str, commit: str) -> dict | None:
-    """The workflow run for ``ref`` at ``commit``, or None when none is listed."""
+    """The newest workflow run for ``ref`` at ``commit`` (a retry is a newer run of the same
+    claim, and the sequencer judges by it too: sequencer.newest_run), or None when none is listed."""
     raw = execute([
         "gh", "run", "list", "--repo", repository, "--workflow", WORKFLOW, "--limit", "100",
         "--json", RUN_FIELDS,
@@ -133,8 +136,9 @@ def _attempt_run(execute, repository: str, ref: str, commit: str) -> dict | None
         rows = json.loads(raw or "[]")
     except json.JSONDecodeError:
         return None
-    return next((row for row in rows if isinstance(row, dict) and _is_claim_run(row, ref, commit)
-                 and row.get("url") and row.get("databaseId") is not None), None)
+    return max((row for row in rows if isinstance(row, dict) and _is_claim_run(row, ref, commit)
+                and row.get("url") and isinstance(row.get("databaseId"), int)),
+               key=lambda row: row["databaseId"], default=None)
 
 
 def _refuse_outstanding(outstanding: tuple[str, int, str], *, repo: Path, remote: str,
@@ -371,7 +375,9 @@ def _dispatched_run(raw: str, tag: str) -> str:
     except json.JSONDecodeError:
         return ""
     matched = [row for row in rows if isinstance(row, dict) and row.get("url")
-               and row.get("displayTitle") == stable.claim_run_title(tag)]
+               and row.get("displayTitle") == stable.claim_run_title(tag)
+               and stable.is_controller_dispatch(event=row.get("event"), path=stable.CONTROLLER_PATH,
+                                                 head_branch=row.get("headBranch"))]
     if len(matched) != 1:
         return ""
     return str(matched[0]["url"])
@@ -427,9 +433,86 @@ def _preflight_publish(version: str, repository: str, inspect, head_version,
         raise ReleaseRefused(f"stable {version} is burned or has no release draft")
 
 
+def failure_state(version: str, *, repository: str, inspect, repo: Path, remote: str,
+                  read_log=None) -> dict:
+    """The outstanding attempt's auto-waived (or, mid-run, failed) test jobs, its still-running
+    test jobs and its failure report, read live from the run's latest attempt (so a rerun of
+    a fixed test updates them).
+
+    ``{"auto": [job names], "pending": [job names], "report": markdown, "run_url": str}``.
+    A finished run reports its reds; a run still in progress reports only once its
+    ``Stable release is publishable`` gate passed (every job whose output ships is green),
+    and then lists every unfinished and every failed test job. Otherwise all are empty.
+    """
+    ref = _outstanding_ref(repo, remote, version)
+    commit = _claim_commit(repo, ref)
+    listed = _attempt_run(inspect, repository, ref, commit)
+    empty = {"auto": [], "pending": [], "report": "", "run_url": (listed or {}).get("url", "")}
+    if listed is None:
+        return empty
+    run_id = int(listed["databaseId"])
+    rows = waiver.latest_rows(repository, run_id, inspect)
+    jobs = {row["name"]: row.get("conclusion") for row in rows}
+    read_log = read_log or (lambda job_id: failure_report.fetch_log(repository, job_id))
+    title = f"Failure report: {ref} ({listed.get('url', '')})"
+    if listed["status"] != "completed":
+        if jobs.get(waiver.PUBLISHABLE) != "success":
+            return empty
+        auto, pending = waiver.failed_tests(jobs), waiver.pending_in_run(jobs)
+        failures = failure_report.collect(rows, waiver.pending_verdicts(jobs), read_log=read_log)
+        report = failure_report.markdown(failures, title=title, auto=auto, pending=pending,
+                                         publish_hint="Publishing ships before they finish.")
+        return {**empty, "auto": auto, "pending": pending, "report": report}
+    recorded = waiver.read(repository, ref, commit, inspect)
+    auto = waiver.auto_waived(jobs, recorded, run_id)
+    verdict = waiver.verdicts(jobs, recorded, run_id)
+    if not verdict:
+        return {**empty, "auto": auto}
+    failures = failure_report.collect(rows, verdict, read_log=read_log)
+    report = failure_report.markdown(failures, title=title, auto=auto, publish_hint="Publishing ships past them.",
+                                     lost=failure_report.lost_coverage(jobs))
+    return {**empty, "auto": auto, "report": report}
+
+
+def _refuse_unaccepted(version: str, found: dict, *, accept_waived: bool, accept_pending: bool) -> None:
+    if found["pending"] and not accept_pending:
+        raise ReleaseRefused(
+            f"{found['report']}\n\nv{version} is publishable: every build, signature, staged artifact, "
+            f"smoke and Docker image passed, but {len(found['pending'])} test job(s) above are still running"
+            + (f" and {len(found['auto'])} failed" if found["auto"] else "") + ". "
+            "Wait for them, or ship now with --accept-pending (the release notes end with the list).")
+    if found["auto"] and not (accept_waived or accept_pending):
+        raise ReleaseRefused(
+            f"{found['report']}\n\nv{version} is green with {len(found['auto'])} auto-waived test failure(s) above. "
+            f"Read the report; to publish past them, run again with --accept-waived "
+            f"(the release notes end with one line per waived test).")
+
+
+_UNFINISHED_RUN = frozenset({"queued", "in_progress", "waiting", "pending", "requested"})
+
+
+def _refuse_running_publication(inspect, repository: str) -> None:
+    """An --accept-pending pass while another publication pass is queued or running would
+    stack a second pass behind it; refuse until that one finished."""
+    listed = json.loads(inspect([
+        "gh", "run", "list", "--repo", repository, "--workflow", "stable-release-publication.yml",
+        "--json", "databaseId,url,status", "--limit", "20"]) or "[]")
+    busy = [row for row in listed if row.get("status") in _UNFINISHED_RUN]
+    if busy:
+        raise ReleaseRefused(f"a Stable Release Publication pass is {busy[0]['status']} ({busy[0].get('url', '')}); "
+                             "wait for it to finish, then publish again")
+
+
 def publish(version: str, *, repository: str, dispatch, inspect=None, head_version=None,
-            repo: Path | None = None, remote: str | None = None) -> dict:
-    """Request ordered publication through the one production sequencer."""
+            repo: Path | None = None, remote: str | None = None, accept_waived: bool = False,
+            accept_pending: bool = False, state=None) -> dict:
+    """Request ordered publication through the one production sequencer.
+
+    ``state()`` is the attempt's ``failure_state``. An attempt with auto-waived test legs is
+    refused, with its report, unless ``accept_waived``; one whose tests still run is refused
+    unless ``accept_pending`` (which also accepts any test already red). The dispatch then
+    carries the acceptance, because the sequencer holds such an attempt otherwise.
+    """
     tag = f"v{version}"
     from hermes_cli.update_channel import STABLE_TAG_RE
 
@@ -437,11 +520,18 @@ def publish(version: str, *, repository: str, dispatch, inspect=None, head_versi
         raise ReleaseRefused(f"{version} is not a stable version")
     if inspect is not None and head_version is not None:
         _preflight_publish(version, repository, inspect, head_version, repo, remote)
+    found = {"auto": [], "pending": [], "report": "", **(state() if state is not None else {})}
+    _refuse_unaccepted(version, found, accept_waived=accept_waived, accept_pending=accept_pending)
+    if found["pending"] and inspect is not None:
+        _refuse_running_publication(inspect, repository)
     dispatch([
         "gh", "workflow", "run", "stable-release-publication.yml",
         "--repo", repository, "--raw-field", f"version={version}",
+        *(["--raw-field", "accept-waived=true"] if found["auto"] and not found["pending"] else []),
+        *(["--raw-field", "accept-pending=true"] if found["pending"] else []),
     ])
-    return {"requested": tag, "version": version, "repository": repository}
+    return {"requested": tag, "version": version, "repository": repository,
+            "auto_waived": list(found["auto"]), "pending": list(found["pending"]), "report": found["report"]}
 
 
 def _in_progress_runs(inspect, repository: str, tag: str, commit: str) -> list[dict]:
@@ -499,6 +589,74 @@ def abandon(version: str, *, repo: Path, remote: str, repository: str, execute, 
             for _version, attempt, tag in matching]
 
 
+def _run_jobs(inspect, repository: str, run_id: int) -> list[dict]:
+    """Every job of the run's latest attempt, as ``{"name", "conclusion"}`` rows."""
+    pages = json.loads(inspect([
+        "gh", "api", "--paginate", "--slurp",
+        f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page={waiver.JOBS_PAGE_SIZE}",
+    ]) or "[]")
+    return [{"name": job["name"], "conclusion": job.get("conclusion")}
+            for page in pages for job in page.get("jobs", [])]
+
+
+def waive(version: str, jobs: list[str], reason: str, *, repo: Path, remote: str, repository: str,
+          execute, inspect) -> dict:
+    """Record a waiver for failed test jobs of the outstanding attempt, then rerun its failed jobs.
+
+    Refused unless the attempt's run has finished red, and unless every named job failed in its
+    latest attempt and is an executed test leg (scripts/releases/waiver.py). The record is an
+    annotated tag on the attempt's commit, pushed before the rerun starts, so the gates of the
+    rerun read it.
+    """
+    if not reason.strip():
+        raise ReleaseRefused("a waiver needs a --reason")
+    _refresh_claims(repo, remote)
+    matching = [found for found in _outstanding_attempts(repo, remote) if found[0] == version]
+    if len(matching) != 1:
+        raise ReleaseRefused(f"stable {version} has no outstanding attempt to waive"
+                             if not matching else f"stable {version} has more than one outstanding attempt")
+    _version, attempt, ref = matching[0]
+    commit = _claim_commit(repo, ref)
+    listed = _attempt_run(inspect, repository, ref, commit)
+    if listed is None:
+        raise ReleaseRefused(f"no Stable Release run is listed for {ref}")
+    if listed["status"] != "completed":
+        raise ReleaseRefused(f"the {ref} run is {listed['status']}; waive only after it has finished")
+    run = json.loads(inspect(["gh", "api", f"repos/{repository}/actions/runs/{listed['databaseId']}"]))
+    if run.get("conclusion") == "success":
+        raise ReleaseRefused(f"the {ref} run is already green; publish it instead")
+    try:
+        covered = waiver.plan(_run_jobs(inspect, repository, run["id"]), jobs)
+    except ValueError as error:
+        raise ReleaseRefused(str(error)) from error
+    waived_by = inspect(["gh", "api", "user", "--jq", ".login"]).strip()
+    message = waiver.record(version=version, attempt=attempt, attempt_ref=ref, run_id=run["id"],
+                            run_attempt=run["run_attempt"], jobs=covered, reason=reason.strip(),
+                            waived_by=waived_by)
+    existing = [parsed[1] for line in _git(repo, "ls-remote", "--tags", remote, f"refs/tags/waived-{ref}-*").splitlines()
+                if (parsed := waiver.parse_waiver_ref(line.split("\t")[-1].removeprefix("refs/tags/")))]
+    tag = waiver.waiver_ref(ref, max(existing, default=0) + 1)
+    _git(repo, "tag", "-f", "-a", tag, f"{ref}^{{commit}}",
+         "-m", json.dumps(message, sort_keys=True, separators=(",", ":")))
+    try:
+        _git(repo, "push", remote, f"refs/tags/{tag}")
+    except subprocess.CalledProcessError as error:
+        raise _claim_collision(repo, remote, tag, error) from error
+    execute(["gh", "run", "rerun", str(run["id"]), "--failed", "--repo", repository])
+    return {"version": version, "tag": ref, "waiver": tag, "jobs": covered, "run_url": run.get("html_url", ""),
+            "reason": message["reason"], "waived_by": waived_by}
+
+
+def waive_steps(result: dict) -> str:
+    """Say what was waived, where it is recorded, and what happens next."""
+    lines = [f"Recorded {result['waiver']} on {result['tag']} (waived by {result['waived_by']}: {result['reason']}):"]
+    lines += [f"    {name}" for names in result["jobs"].values() for name in names]
+    lines += [f"Rerunning the failed jobs of {result['run_url'] or result['tag'] + ' (run not listed)'}.",
+              "The acceptance and final gates of that rerun treat the waived jobs as passed. When the run is",
+              f"green, publish as usual: python scripts/release.py publish --version {result['version']} --remote origin"]
+    return "\n".join(lines)
+
+
 def next_steps(result: dict, *, bold: bool = False) -> str:
     """Say what was attempted, where its CI runs, and the one command that publishes it.
 
@@ -522,6 +680,7 @@ def next_steps(result: dict, *, bold: bool = False) -> str:
                      "update channel and feeds stay on the previous release (they move only when "
                      "windows and macos-arm64 are both built).")
     untested = [name for name in lane_set.NAMES if name not in lanes and name not in lane_set.LEFT_OUT
+                and name not in lane_set.DIAGNOSTIC_LANES
                 and not (name == "termux-checks" and "termux" not in lanes)]
     if untested:
         warning = f"Not tested: {', '.join(untested)}"
@@ -629,7 +788,15 @@ def _inspect(repo: Path, command: list[str]) -> str:
 def publish_steps(result: dict) -> str:
     """Say that publication was requested, and where to watch it."""
     version = result["version"]
-    lines = [
+    lines = [result["report"], ""] if result.get("report") else []
+    if result.get("pending"):
+        lines.append(f"Accepted {len(result['pending'])} still-running test job(s)"
+                     + (f" and {len(result['auto_waived'])} failed" if result.get("auto_waived") else "")
+                     + "; they keep running and reporting in the release run, and the notes end with the list.")
+    elif result.get("auto_waived"):
+        lines.append(f"Accepted {len(result['auto_waived'])} auto-waived test failure(s); "
+                     "the release notes end with one line per waived test.")
+    lines += [
         f"Requested publication of v{version}.",
         f"Workflow: {result['run_url']}" if result.get("run_url") else "Workflow: the run is not listed yet. Open the Actions tab.",
         "Wait for that workflow to finish. It publishes the draft and moves the stable channel.",
@@ -653,11 +820,18 @@ def abandon_steps(results: list[dict]) -> str:
 def cmd_publish(args) -> None:
     repo, remote, repository = _command_repository(args)
     from scripts.releases.versioning import published_stable_version
+
+    def inspect(command: list[str]) -> str:
+        return _inspect(repo, command)
+
     result = publish(args.version, repository=repository,
                      dispatch=lambda command: _execute(repo, command),
-                     inspect=lambda command: _inspect(repo, command),
+                     inspect=inspect,
                      head_version=lambda: published_stable_version(repository),
-                     repo=repo, remote=remote)
+                     repo=repo, remote=remote, accept_waived=args.accept_waived,
+                     accept_pending=args.accept_pending,
+                     state=lambda: failure_state(args.version, repository=repository, inspect=inspect,
+                                                 repo=repo, remote=remote))
     listed = _inspect(repo, [
         "gh", "run", "list", "--repo", repository, "--workflow", "stable-release-publication.yml",
         "--json", "databaseId,url,headBranch,status", "--limit", "1",
@@ -671,3 +845,111 @@ def cmd_abandon(args) -> None:
                      execute=lambda command: _execute(repo, command),
                      inspect=lambda command: _inspect(repo, command))
     print(abandon_steps(result))
+
+
+def cmd_waive(args) -> None:
+    repo, remote, repository = _command_repository(args)
+    result = waive(args.version, args.job, args.reason, repo=repo, remote=remote, repository=repository,
+                   execute=lambda command: _execute(repo, command),
+                   inspect=lambda command: _inspect(repo, command))
+    print(waive_steps(result))
+
+
+def _retry_claim(args, repo: Path, remote: str) -> tuple[str, str, frozenset, str]:
+    """The claim a retry targets: ``(claim tag, commit, lanes, policy)``, read from its tag."""
+    _refresh_claims(repo, remote)
+    if args.tag:
+        claim_tag = args.tag
+        _git(repo, "fetch", remote, f"+refs/tags/{claim_tag}:refs/tags/{claim_tag}")
+        commit = _claim_commit(repo, claim_tag)
+        if not stable.is_canary_claim(claim_tag):
+            raise ReleaseRefused("--tag takes a canary claim; retry a stable attempt with --version")
+        metadata = stable.stamped_claim(_git(repo, "tag", "-l", claim_tag, "--format=%(contents)"),
+                                        tag=claim_tag, commit=commit)
+        return claim_tag, commit, frozenset(metadata["lanes"]), "canary"
+    matching = [found for found in _outstanding_attempts(repo, remote) if found[0] == args.version]
+    if len(matching) != 1:
+        raise ReleaseRefused(f"stable {args.version} has no single outstanding attempt to retry")
+    version, attempt, claim_tag = matching[0]
+    commit = _claim_commit(repo, claim_tag)
+    metadata = stable._claim_metadata(_git(repo, "tag", "-l", claim_tag, "--format=%(contents)"),
+                                      version=version, attempt=attempt, commit=commit)
+    return claim_tag, commit, frozenset(metadata["lanes"]), "stable"
+
+
+def _require_reviewed_test_ref(repo: Path, remote: str, test_ref: str) -> None:
+    """Only reviewed code can feed a release run: ``test_ref`` must be on the remote's default
+    branch (merged), because the overlay's tests run in release jobs that save caches."""
+    branch = stable.CONTROLLER_BRANCH
+    source = _git(repo, "rev-parse", "--verify", f"{test_ref}^{{commit}}")
+    _git(repo, "fetch", "--quiet", remote, f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}")
+    merged = subprocess.run(["git", "merge-base", "--is-ancestor", source, f"refs/remotes/{remote}/{branch}"],
+                            cwd=repo, capture_output=True, check=False, timeout=120).returncode == 0
+    if not merged:
+        raise ValueError(f"--test-ref {test_ref} ({source[:12]}) is not on {remote}/{branch}: only reviewed code "
+                         "can feed a release run. Merge the test fix first; a maintainer who reviewed it can "
+                         "pass --allow-unmerged-test-ref")
+
+
+def _push_overlay(repo: Path, remote: str, commit: str, label: str, test_ref: str,
+                  paths, *, allow_unmerged: bool = False) -> tuple[str, str]:
+    """Make ``commit`` with tests from ``test_ref`` and push it as tag ``retest-<label>-<k>``."""
+    from scripts.releases import resume
+
+    if not allow_unmerged:
+        _require_reviewed_test_ref(repo, remote, test_ref)
+    with tempfile.TemporaryDirectory() as directory:
+        overlay = resume.make_overlay(repo, commit, test_ref, paths, index_file=str(Path(directory) / "index"))
+    existing = [line.split("\t")[-1].removeprefix("refs/tags/") for line in
+                _git(repo, "ls-remote", "--tags", remote, f"refs/tags/retest-{label}-*").splitlines()]
+    ref = resume.retest_ref(label, existing)
+    _git(repo, "tag", ref, overlay)
+    _git(repo, "push", remote, f"refs/tags/{ref}")
+    return overlay, ref
+
+
+def cmd_test_overlay(args) -> None:
+    """The ``test-overlay`` subcommand: a candidate with fixed tests, for a hand-dispatched install-e2e.
+
+    The same overlay ``retry --test-ref`` feeds a stable retry; install-e2e.yml's
+    ``tested-commit`` input takes it and refuses anything but tests/ changes on ``--commit``.
+    """
+    repo, remote, repository = _command_repository(args)
+    try:
+        commit = _git(repo, "rev-parse", "--verify", f"{args.commit}^{{commit}}")
+        overlay, ref = _push_overlay(repo, remote, commit, commit[:12], args.test_ref, args.test_path or (),
+                                     allow_unmerged=args.allow_unmerged_test_ref)
+    except (ValueError, subprocess.CalledProcessError) as error:
+        raise ReleaseRefused(str(error)) from error
+    print(f"Test overlay {overlay} ({ref}): {commit[:12]} with tests from {args.test_ref}.")
+    print(f"Rerun legs: gh workflow run install-e2e.yml --ref main --repo {repository} "
+          f"-f commit={commit} -f tested-commit={overlay} -f route=<leg name fragment>")
+
+
+def cmd_retry(args) -> None:
+    """The ``retry`` subcommand: a new run of the same claim at main's CI code (scripts/releases/resume.py)."""
+    from scripts.releases import resume
+
+    repo, remote, repository = _command_repository(args)
+
+    def inspect(command: list[str]) -> str:
+        return _inspect(repo, command)
+
+    try:
+        claim_tag, commit, lanes, policy = _retry_claim(args, repo, remote)
+        chosen, newest = resume.preview(inspect, repository, claim_tag, lanes, policy, start=args.start,
+                                        reuse_run=args.reuse_run, rerun=args.rerun or ())
+        resume.require_overlay_consumer(chosen, args.test_ref or "")
+        overlay = ref = ""
+        if args.test_ref:
+            overlay, ref = _push_overlay(repo, remote, commit, claim_tag, args.test_ref, args.test_path or (),
+                                         allow_unmerged=args.allow_unmerged_test_ref)
+    except ValueError as error:
+        raise ReleaseRefused(str(error)) from error
+    print(f"Retrying {claim_tag} ({commit[:12]}) from {args.start}, reusing run {newest} and earlier runs.")
+    print(resume.describe(chosen))
+    if overlay:
+        print(f"Source test callers check out {overlay} ({ref}): {commit[:12]} with tests from {args.test_ref}.")
+    _execute(repo, resume.dispatch_command(repository, claim_tag, start=args.start, reuse_run=args.reuse_run,
+                                           rerun=args.rerun or (), test_commit=overlay))
+    print(f"Dispatched. Watch: https://github.com/{repository}/actions/workflows/{WORKFLOW}")

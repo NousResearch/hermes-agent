@@ -1,3 +1,5 @@
+import { type ConnectionTargetFields, connectionTargetKey } from './connection-target'
+
 /**
  * A local update hands control to a detached updater that waits for the
  * Desktop window to exit, so every remote update transaction must settle
@@ -19,4 +21,72 @@ export async function updateConnectionsBeforeLocal<T extends { kind: string }, R
   await Promise.all(indexed.filter(({ connection }) => connection.kind === 'local').map(run))
 
   return results
+}
+
+const idSet = (ids: unknown): null | Set<string> => (Array.isArray(ids) ? new Set(ids.map(id => String(id))) : null)
+
+/** A row a confirm dialog listed: its id and where that id led when the dialog drew. */
+export interface ListedConnectionTarget {
+  id: string
+  target: string
+}
+
+const listedTargets = (rows: unknown): Map<string, string> | null =>
+  Array.isArray(rows)
+    ? new Map(
+        rows
+          .filter((row): row is ListedConnectionTarget => typeof row?.id === 'string' && typeof row?.target === 'string')
+          .map(row => [row.id, row.target])
+      )
+    : null
+
+/**
+ * The registry rows an update-all request reaches. `excludeIds`: the
+ * everything-update flow dispatches the ACTIVE backend through its own
+ * detailed-progress path and chains the local client apply LAST (it relaunches
+ * the app), so it excludes those ids to avoid double-dispatch. `onlyTargets`:
+ * the rows a confirm dialog listed, each bound to the endpoint it named. A
+ * machine added after the dialog drew is not reached, and a listed id since
+ * pointed at another endpoint is `changed`, never updated: the yes was for the
+ * machine the dialog showed. No payload keeps every row.
+ */
+export function updateAllSelection<T extends ConnectionTargetFields & { id: string }>(
+  connections: T[],
+  payload: unknown
+): { changed: T[]; run: T[] } {
+  const options = (payload ?? {}) as { excludeIds?: unknown; onlyTargets?: unknown }
+  const excluded = idSet(options.excludeIds)
+  const listed = listedTargets(options.onlyTargets)
+  const reached = connections.filter(connection => !excluded?.has(connection.id) && (!listed || listed.has(connection.id)))
+  const moved = (connection: T) => listed !== null && listed.get(connection.id) !== connectionTargetKey(connection)
+
+  return { changed: reached.filter(moved), run: reached.filter(connection => !moved(connection)) }
+}
+
+/** The update-all row for a listed id that now leads elsewhere: refused, never dispatched. */
+function targetChangedResult(connection: { id: string; kind: string; label: string }) {
+  return {
+    connectionId: connection.id,
+    kind: connection.kind,
+    label: connection.label,
+    ok: false,
+    reason: 'target-changed',
+    skipped: true
+  }
+}
+
+/**
+ * Run an update-all request: the selected rows go through `update` (remotes
+ * before the local handoff, results in order), and a listed id since pointed
+ * at another endpoint gets a `target-changed` row instead of an update — the
+ * confirmation named the old machine.
+ */
+export async function updateAllConnections<T extends ConnectionTargetFields & { id: string; label: string }, R>(
+  connections: T[],
+  payload: unknown,
+  update: (connection: T) => Promise<R>
+): Promise<(R | ReturnType<typeof targetChangedResult>)[]> {
+  const { changed, run } = updateAllSelection(connections, payload)
+
+  return [...changed.map(targetChangedResult), ...(await updateConnectionsBeforeLocal(run, update))]
 }

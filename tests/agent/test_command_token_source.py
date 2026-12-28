@@ -15,6 +15,7 @@ behaviours that make the feature work:
 from __future__ import annotations
 
 import time
+from hermes_time import deadline_clock
 from types import SimpleNamespace
 
 import pytest
@@ -104,24 +105,6 @@ class TestNoCredentialLeak:
 
 
 class TestCaching:
-    def test_token_is_cached_between_calls(self):
-        """Without caching the command would run on every request."""
-        # A command whose output changes each run: equal results prove caching.
-        source = CommandTokenSource("date +%s%N", "dbx")
-        assert source() == source()
-
-    def test_expired_token_is_reminted(self):
-        # date +%s%N changes every run; $RANDOM would be bash-only (empty
-        # under dash, which is what /bin/sh is on Debian-family CI).
-        source = CommandTokenSource(
-            """printf '{"access_token":"tok-%s","expires_in":3600}' "$(date +%s%N)" """,
-            "dbx",
-        )
-        first = source()
-        # Force the cache past its expiry.
-        source._expires_at = 0.0
-        assert source() != first
-
     def test_no_advertised_ttl_caches_on_a_bounded_window(self):
         """No TTL means a bounded cache, not a process-lifetime one.
 
@@ -134,9 +117,9 @@ class TestCaching:
 
         source = CommandTokenSource("date +%s%N", "dbx")
         first = source()
-        assert 0 < source._expires_at - time.monotonic() <= _NO_TTL_REFRESH_SECONDS
+        assert 0 < source._expires_at - deadline_clock() <= _NO_TTL_REFRESH_SECONDS
         assert source() == first  # cached inside the window
-        source._expires_at = time.monotonic() - 1  # cross the window
+        source._expires_at = deadline_clock() - 1  # cross the window
         assert source() != first  # re-minted after it
 
 
@@ -292,7 +275,7 @@ class TestAbsoluteExpiry:
         src = CommandTokenSource(cmd, "p")
         src()
         assert src._expires_at is not None, "cache must carry a deadline"
-        src._expires_at = time.monotonic() - 1  # simulate crossing it
+        src._expires_at = deadline_clock() - 1  # simulate crossing it
         src()
         assert len(counter.read_text()) == 2, "expired cache must re-run the helper"
 

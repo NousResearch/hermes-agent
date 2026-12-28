@@ -276,7 +276,7 @@ def test_merged_restatement_is_not_anchored_twice():
     the restatement is MERGED onto the carrier. The later
     _ensure_compressed_has_user_turn pass must see intent as present instead
     of inserting a second copy of the job prompt."""
-    from agent.conversation_compression import _ensure_compressed_has_user_turn
+    from agent.compaction.conversation_compression import _ensure_compressed_has_user_turn
 
     original = [{"role": "user", "content": JOB_SENTINEL}, *_tool_pairs(40)]
     out = _compress_with(2, 1, original)
@@ -409,6 +409,7 @@ def test_replay_replaces_surviving_user_row_with_same_message_uid():
     messages += [{"role": "assistant", "content": "interim note"}, *_tool_pairs(1, 40)]
     compressed = _compress(messages)
     assert compressed[1]["role"] == "user", [m["role"] for m in compressed]
+    assert len(holders(compressed)) == 1  # #131104: never leave two active rows with the same message_uid
     for i, msg in enumerate(compressed):
         if msg.get("tool_calls"):
             ids = [c["id"] for c in msg["tool_calls"]]

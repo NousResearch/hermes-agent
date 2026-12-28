@@ -34,12 +34,29 @@ def parse_telegram_username_target(target_ref: Any) -> str | None:
 
 
 _SEND_TARGET_RE = re.compile(r"^\s*(-?\d+)(?::(\d+))?\s*$")
+# Named private-DM topic: "<positive chat id>:<topic name>". Private chats are the only positive ids,
+# and the live router resolves the name to a thread id (ensure_dm_topic); groups keep numeric topics.
+_NAMED_DM_TOPIC_TARGET_RE = re.compile(r"^\s*(\d+):([^:\s][^:]*?)\s*$")
 
 
 def parse_send_target(ref):
     """``target_ref_syntax_fn`` for the Telegram ``PlatformEntry``."""
     # "<chat_id>[:<topic_id>]" or an @username (usernames must not be force-int'd).
-    parsed = regex_groups_parser(_SEND_TARGET_RE)(ref)
+    parsed = regex_groups_parser(_SEND_TARGET_RE)(ref) or regex_groups_parser(_NAMED_DM_TOPIC_TARGET_RE)(ref)
     if parsed:
         return parsed
     return parse_nonempty(parse_telegram_username_target(ref) or "")
+
+
+def parse_telegram_message_id(value: Any) -> int | None:
+    """A reply anchor as a Telegram message id (a positive int), or ``None`` when it is not one.
+
+    Anchors are opaque event ids upstream: a route wake (kanban-wake, loop-tick) carries a synthetic
+    JSON identity, and raw ``int()`` on it failed every reply into the session (#139611); an
+    unanchored reply is strictly better than a failed send."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    text = str(value).strip() if value is not None else ""
+    return int(text) if text.isascii() and text.isdigit() and int(text) > 0 else None

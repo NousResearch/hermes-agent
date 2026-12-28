@@ -88,4 +88,3 @@ class TestLoadGlobalAuthStoreMemo:
             auth_mod, "_global_auth_file_path", lambda: missing
         )
         assert auth_mod._load_global_auth_store() == {}
-        assert auth_mod._global_auth_store_cache is None

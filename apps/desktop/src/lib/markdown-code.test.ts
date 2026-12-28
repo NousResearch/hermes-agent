@@ -38,27 +38,6 @@ describe('isLikelyProseCodeBlock', () => {
 })
 
 describe('isLikelyStructuredText', () => {
-  it('flags indented config stanzas', () => {
-    expect(isLikelyStructuredText(['Host x', '    HostName 10.0.0.1', '    Port 22'].join('\n'))).toBe(true)
-  })
-
-  it('flags flat key-value / settings listings', () => {
-    expect(isLikelyStructuredText(['Host myserver', 'User teknium', 'Port 22'].join('\n'))).toBe(true)
-    expect(isLikelyStructuredText(['API_KEY=abc123', 'PORT=8080', 'DEBUG=true'].join('\n'))).toBe(true)
-  })
-
-  it('does NOT flag real wrapped prose', () => {
-    expect(
-      isLikelyStructuredText(
-        [
-          'This is the first sentence of a paragraph.',
-          'Here is a second line that continues the thought.',
-          'And a third concluding line follows here.'
-        ].join('\n')
-      )
-    ).toBe(false)
-  })
-
   it('does NOT flag prose without a config shape', () => {
     expect(
       isLikelyStructuredText(

@@ -7,10 +7,14 @@ from pathlib import Path
 
 
 from hermes_cli.release_channels import ChannelError, build_prefix, canonical_json, validate_manifest
-from scripts.bundles.release_artifacts import single, validate_windows_bundle, write_appinstaller
-
-
-ALL_TARGETS = tuple((platform, arch) for platform in ("macos", "windows") for arch in ("arm64", "x64"))
+from scripts.bundles.release_artifacts import (
+    select_windows_bundles,
+    single,
+    validate_windows_arch_bundle,
+    validate_windows_bundle,
+    write_appinstaller,
+)
+from scripts.releases.desktop_targets import MANIFEST_TARGETS
 
 
 def _leg_sha512(root: Path, files: dict, arch: str) -> dict[str, str]:
@@ -31,10 +35,8 @@ def _leg_sha512(root: Path, files: dict, arch: str) -> dict[str, str]:
 
 
 def assemble(request: dict, native: dict, root: Path, *, artifact_prefix: str,
-             targets=ALL_TARGETS, local_bytes: bool = True) -> tuple[dict, list[Path]]:
-    """``targets`` defaults to every native target. A stable release that did not
-    opt into macOS Intel passes the three it built; arm64 macOS and both Windows
-    arches are always required.
+             local_bytes: bool = True) -> tuple[dict, list[Path]]:
+    """Every native target (desktop_targets.MANIFEST_TARGETS) is required.
 
     ``local_bytes=False`` trusts the receipts instead of downloaded packages:
     every artifact is bound by its receipt sha256 (and was validated when the
@@ -42,20 +44,19 @@ def assemble(request: dict, native: dict, root: Path, *, artifact_prefix: str,
     per-arch feed legs, and no multi-GB package needs to be on disk."""
     files = native["files"]
     rows = native["packages"]
-    targets = sorted(targets)
-    if not {("macos", "arm64"), ("windows", "arm64"), ("windows", "x64")} <= set(targets) \
-            or not set(targets) <= set(ALL_TARGETS):
-        raise ChannelError("Native targets must include macOS arm64 and both Windows architectures")
-    if sorted((row["platform"], row["arch"]) for row in rows) != targets:
-        raise ChannelError("Native metadata must cover both platforms and architectures")
+    if sorted((row["platform"], row["arch"]) for row in rows) != sorted(MANIFEST_TARGETS):
+        raise ChannelError("Native metadata must cover macOS arm64 and both Windows architectures")
     prefix = build_prefix(request["buildId"])
     base = request["publicBase"]
     windows = [row for row in rows if row["platform"] == "windows"]
     if windows[0]["applicationId"] != request["identity"]["appNamePascal"]:
         raise ChannelError("Windows application identity mismatch")
-    bundle_name = single(name for name in files if name.endswith(".msixbundle") and not name.startswith("Store-"))
+    bundle_name, per_arch = select_windows_bundles(files)
     if local_bytes:
         validate_windows_bundle(root / bundle_name, windows)
+        for row in windows:
+            if row["arch"] in per_arch:
+                validate_windows_arch_bundle(root / per_arch[row["arch"]], row)
     packages, mac_files = [], []
     for row in rows:
         mac = row["platform"] == "macos"

@@ -65,13 +65,13 @@ describe('a desktop that publishes the complete focused owner', () => {
     const { isActiveRosterBot } = await load()
     const remote = { connectionId: 'harbor', name: 'default', sourceScoped: true }
 
-    for (const connectionId of ['local', '']) {
-      const owner = { connectionId, name: 'default' }
-      expect(isActiveRosterBot(remote, owner)).toBe(false)
-      expect(isActiveRosterBot({ name: 'default' }, owner)).toBe(true)
-    }
+    const local = { connectionId: 'local', name: 'default' }
 
+    expect(isActiveRosterBot(remote, local)).toBe(false)
+    expect(isActiveRosterBot({ name: 'default' }, local)).toBe(true)
     expect(isActiveRosterBot(remote, remote)).toBe(true)
+    // A legacy remote that names no connection still finds its own row (chat header, routines).
+    expect(isActiveRosterBot(remote, { connectionId: '', name: 'default' })).toBe(true)
   })
 
   it('uses it verbatim and treats it as authoritative', async () => {

@@ -160,6 +160,12 @@ def carrier_record(assistant_message: Any) -> Optional[dict]:
     return {"type": CARRIER_TYPE, **record} if record else None
 
 
+# Fields an adapter relays in its chunk unchanged (the MoA aggregator's one-chunk stream); ``apply`` sets them
+# on the assembled message, where ``normalize_response`` reads them: an Anthropic refusal's reason and the
+# ordered blocks of a turn interleaving signed thinking with tool_use.
+RELAYED_MESSAGE_FIELDS = ("stop_details", "anthropic_content_blocks")
+
+
 class StreamCarriers:
     """Accumulates the carriers from streamed deltas: the latest signature / opaque blob per declared key (a
     provider may send a new opaque before each tool call and expect only the latest back) and the concatenated
@@ -170,6 +176,7 @@ class StreamCarriers:
         self.signature: Optional[str] = None
         self.opaque: dict[str, str] = {}
         self.text_parts: dict[str, list[str]] = {}
+        self.relayed: dict[str, Any] = {}
 
     def feed(self, delta: Any, reasoning: Optional[str]) -> Optional[str]:
         """Absorb one delta; returns ``reasoning``, else its first declared text-carrier fragment (readable reasoning)."""
@@ -183,6 +190,9 @@ class StreamCarriers:
             if isinstance(text, str) and text:
                 self.text_parts.setdefault(key, []).append(text)
                 reasoning = text if reasoning is None else reasoning
+        for key in RELAYED_MESSAGE_FIELDS:
+            if isinstance(value := field(delta, key), (dict, list)):
+                self.relayed[key] = value
         return reasoning
 
     def apply(self, response: Any) -> None:
@@ -196,6 +206,8 @@ class StreamCarriers:
             setattr(message, key, value)
         for key, parts in self.text_parts.items():
             setattr(message, key, "".join(parts))
+        for key, value in self.relayed.items():
+            setattr(message, key, value)
 
 
 class _WireRoute(NamedTuple):

@@ -28,6 +28,7 @@ from agent.turn_lineage import mark_turn_child_env
 from hermes_constants import get_hermes_home_override, get_process_hermes_home
 from hermes_constants_scratch import subtree_touched_since, written_since
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
+from terminal_backends.env_passthrough import is_env_passthrough
 from terminal_backends.environment_output import _pipe_stdin
 from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
 from hermes_cli.plugins_session_env import session_env_names
@@ -353,8 +354,7 @@ def _filter_secret_env(
             if not unwrap_force:
                 continue
             key = key[len(_HERMES_PROVIDER_ENV_FORCE_PREFIX):]
-            if (not _is_hermes_internal_secret(key)
-                    and (not key.upper().startswith(LAUNCH_ENV_PREFIXES) or _is_terminal_first_party_env(key))):
+            if not _is_hermes_internal_secret(key):
                 out[key] = value
             continue
         if _is_hermes_internal_secret(key) or key.upper() in plugin_strip_folded:
@@ -1008,7 +1008,9 @@ def routed_terminal_base() -> dict:
             {k: v for k, v in (current_secret_scope() or {}).items()
              if not _is_terminal_first_party_env(k)})
         restore_managed_env(base)
-    return base
+    # An agent's launch namespace is that agent's: a name in it that no scrub knows stays out as well.
+    return {k: v for k, v in base.items() if not k.upper().startswith(LAUNCH_ENV_PREFIXES)
+            or _is_terminal_first_party_env(k) or is_env_passthrough(k)}
 
 
 def _make_run_env(env: dict) -> dict:
@@ -1715,7 +1717,8 @@ class LocalEnvironment(HostEnvShell):
                   stdin_data: str | None = None) -> subprocess.Popen:
         bash = _find_bash()
         run_env = _make_run_env(self.env)
-        apply_terminal_env(run_env)
+        if self.uses_host_filesystem:  # a sandbox plugin's commands get no host credentials
+            apply_terminal_env(run_env)
         handoff = getattr(self, "_secret_handoff", None)  # absent on bare test doubles (__new__)
         session_id = getattr(self, "_session_id", "")
         token = _secret_fd_token(session_id)

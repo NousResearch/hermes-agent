@@ -6,7 +6,7 @@ import pytest
 
 from gateway.session_acp_launch import ACP_LAUNCH_BINDING, active_launch_env, turn_scope
 from gateway.session_context import clear_session_vars, set_session_vars
-from terminal_backends.local import _HERMES_PROVIDER_ENV_FORCE_PREFIX, LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 from terminal_backends.process_registry import ProcessRegistry
 
 LAUNCH = {'client': 'buzz-acp', 'env': {'BUZZ_PRIVATE_KEY': 'fixture-launch', 'BUZZ_RELAY_URL': 'wss://a.example.invalid'}}
@@ -64,8 +64,25 @@ def test_a_shared_terminal_does_not_carry_the_values_into_the_next_turn(session,
         terminal.cleanup()
 
 
+@pytest.mark.platforms('posix')
+def test_a_sandbox_plugins_commands_get_none(session, tmp_path):
+    from tests.terminal_backends.test_plugin_shell import Box
+    with _bound(session):
+        terminal = Box().open(cwd=str(tmp_path), timeout=30, scratch=str(tmp_path))
+        try:
+            assert terminal.execute('echo "<$BUZZ_PRIVATE_KEY>"')['output'].strip() == '<>'
+        finally:
+            terminal.cleanup()
+
+
 def test_the_daemons_own_identity_stays_out_of_a_session(session, monkeypatch):
-    forced = {_HERMES_PROVIDER_ENV_FORCE_PREFIX + 'BUZZ_OTHER': 'fixture-forced'}
-    assert _buzz(ProcessRegistry._spawn_env(forced)) == {}
+    assert _buzz(ProcessRegistry._spawn_env({})) == {}
+    with _bound(session):
+        assert _buzz(ProcessRegistry._spawn_env({'BUZZ_CONFIGURED': 'fixture'})) == LAUNCH['env']
     monkeypatch.setattr('terminal_backends.local_env_policy.get_session_env', lambda name, default='': default)
     assert _buzz(ProcessRegistry._spawn_env({})) == {}  # a session whose platform is not known
+
+
+def test_the_buzz_adapters_own_cli_keeps_its_settings(session):
+    from terminal_backends.local import hermes_subprocess_env
+    assert _buzz(hermes_subprocess_env()) == {'BUZZ_OTHER': 'fixture-daemon', 'BUZZ_MANAGED_AGENT': '1'}

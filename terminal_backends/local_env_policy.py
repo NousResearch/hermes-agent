@@ -11,7 +11,6 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from acp_adapter.launch_env import LAUNCH_ENV_PREFIXES
 from agent.secret_sources.registry import _active_profile_name, _profile_alias_target, bootstrap_token_names
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
 from gateway.session_context import bound_session_key, get_session_env
@@ -374,8 +373,6 @@ def _is_provider_env_blocklisted(name: str, _registered: frozenset | None = None
     names (adapter secrets, config-declared key holders) default to :func:`_per_call_secret_env`;
     loops pass ``_registered`` so they are read once per env, not once per key."""
     upper = name.upper()
-    if upper.startswith(LAUNCH_ENV_PREFIXES):
-        return True
     if name in _HERMES_PROVIDER_ENV_BLOCKLIST or upper in _HERMES_PROVIDER_ENV_BLOCKLIST:
         return True
     if _registered is None:

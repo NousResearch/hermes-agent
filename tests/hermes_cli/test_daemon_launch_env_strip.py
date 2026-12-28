@@ -49,6 +49,7 @@ def test_daemon_does_not_inherit_hook_consent_or_worker_pins(tmp_path, monkeypat
     monkeypatch.setattr(sys, 'executable', str(executable))
     for key, value in {**LEAKS, **buzz, 'HERMES_INFERENCE_MODEL': 'fallback'}.items():
         monkeypatch.setenv(key, value)
+    monkeypatch.setenv('HERMES_HOME', str(home))  # the launching client's own home: its environment is the daemon's base
     child = start.spawn_unmanaged_gateway(home, deadline=time.monotonic() + 5, exclude_inherited_prefixes=('BUZZ_',))
     try:
         assert child.wait(timeout=10) == 0

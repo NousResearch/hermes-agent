@@ -25,8 +25,18 @@ vi.mock('./updater/channel-native', () => ({
 }))
 
 // Exact shapes measured on the switched-over VM (Desktop uses %USERPROFILE%, Start Menu the exe dir).
-const desktopShortcut = (): ShortcutDetails => ({ target: EXE, args: '', cwd: ENV.USERPROFILE, description: 'Hermes Agent' })
-const programsShortcut = (): ShortcutDetails => ({ target: EXE, args: '', cwd: UNPACKED, icon: `${UNPACKED}\\resources\\icon.ico` })
+const desktopShortcut = (): ShortcutDetails => ({
+  target: EXE,
+  args: '',
+  cwd: ENV.USERPROFILE,
+  description: 'Hermes Agent'
+})
+const programsShortcut = (): ShortcutDetails => ({
+  target: EXE,
+  args: '',
+  cwd: UNPACKED,
+  icon: `${UNPACKED}\\resources\\icon.ico`
+})
 
 function harness(
   files: Record<string, ShortcutDetails>,
@@ -104,12 +114,24 @@ describe('isInstallerSourceShortcut', () => {
     expect(isInstallerSourceShortcut({ ...stamped, appUserModelId: 'com.example.custom' }, ROOT, ENV)).toBe(false)
     expect(isInstallerSourceShortcut({ ...stamped, description: 'My Hermes' }, ROOT, ENV)).toBe(false)
     expect(isInstallerSourceShortcut({ ...stamped, args: '--profile work' }, ROOT, ENV)).toBe(false)
-    expect(isInstallerSourceShortcut({ ...stamped, target: 'D:\\dev\\hermes-agent\\apps\\desktop\\release\\win-unpacked\\Hermes.exe' }, ROOT, ENV)).toBe(false)
+    expect(
+      isInstallerSourceShortcut(
+        { ...stamped, target: 'D:\\dev\\hermes-agent\\apps\\desktop\\release\\win-unpacked\\Hermes.exe' },
+        ROOT,
+        ENV
+      )
+    ).toBe(false)
   })
 
   it('rejects custom arguments, other checkouts, foreign descriptions and AUMIDs', () => {
     expect(isInstallerSourceShortcut({ ...desktopShortcut(), args: '--profile work' }, ROOT, ENV)).toBe(false)
-    expect(isInstallerSourceShortcut({ ...desktopShortcut(), target: 'D:\\dev\\hermes-agent\\apps\\desktop\\release\\win-unpacked\\Hermes.exe' }, ROOT, ENV)).toBe(false)
+    expect(
+      isInstallerSourceShortcut(
+        { ...desktopShortcut(), target: 'D:\\dev\\hermes-agent\\apps\\desktop\\release\\win-unpacked\\Hermes.exe' },
+        ROOT,
+        ENV
+      )
+    ).toBe(false)
     expect(isInstallerSourceShortcut({ ...desktopShortcut(), description: 'My Hermes' }, ROOT, ENV)).toBe(false)
     expect(isInstallerSourceShortcut({ ...desktopShortcut(), appUserModelId: 'x!y' }, ROOT, ENV)).toBe(false)
     expect(isInstallerSourceShortcut({ ...desktopShortcut(), cwd: 'C:\\work' }, ROOT, ENV)).toBe(false)
@@ -122,9 +144,21 @@ describe('isInstallerSourceShortcut', () => {
       const exe = `${unpacked}\\Hermes.exe`
 
       expect(isInstallerSourceShortcut({ ...desktopShortcut(), target: exe }, ROOT, ENV)).toBe(true)
-      expect(isInstallerSourceShortcut({ target: exe, args: '', cwd: unpacked, icon: `${unpacked}\\resources\\icon.ico` }, ROOT, ENV)).toBe(true)
+      expect(
+        isInstallerSourceShortcut(
+          { target: exe, args: '', cwd: unpacked, icon: `${unpacked}\\resources\\icon.ico` },
+          ROOT,
+          ENV
+        )
+      ).toBe(true)
       // Mixed layouts (icon/cwd from another arch folder) are not installer-made.
-      expect(isInstallerSourceShortcut({ target: exe, args: '', cwd: UNPACKED, icon: `${UNPACKED}\\resources\\icon.ico` }, ROOT, ENV)).toBe(false)
+      expect(
+        isInstallerSourceShortcut(
+          { target: exe, args: '', cwd: UNPACKED, icon: `${UNPACKED}\\resources\\icon.ico` },
+          ROOT,
+          ENV
+        )
+      ).toBe(false)
     }
 
     for (const dir of ['win-x64-unpacked', 'win-arm64', 'win-arm64-unpacked-old', 'mac-arm64', 'win']) {
@@ -280,7 +314,12 @@ describe('repairSourceDesktopShortcuts', () => {
     const unpacked = `${ROOT}\\apps\\desktop\\release\\win-arm64-unpacked`
     const h = harness({
       [DESKTOP_LNK]: { ...desktopShortcut(), target: `${unpacked}\\Hermes.exe` },
-      [PROGRAMS_LNK]: { target: `${unpacked}\\Hermes.exe`, args: '', cwd: unpacked, icon: `${unpacked}\\resources\\icon.ico` }
+      [PROGRAMS_LNK]: {
+        target: `${unpacked}\\Hermes.exe`,
+        args: '',
+        cwd: unpacked,
+        icon: `${unpacked}\\resources\\icon.ico`
+      }
     })
     const result = await repairSourceDesktopShortcuts(h.deps)
 
@@ -309,7 +348,10 @@ describe('repairSourceDesktopShortcuts', () => {
   })
 
   it('keeps an unowned Desktop shortcut (never rewritten) while removing the owned Start Menu one', async () => {
-    const other = { ...desktopShortcut(), target: 'D:\\dev\\hermes-agent\\apps\\desktop\\release\\win-unpacked\\Hermes.exe' }
+    const other = {
+      ...desktopShortcut(),
+      target: 'D:\\dev\\hermes-agent\\apps\\desktop\\release\\win-unpacked\\Hermes.exe'
+    }
     const h = harness({ [DESKTOP_LNK]: other, [PROGRAMS_LNK]: programsShortcut() })
     const result = await repairSourceDesktopShortcuts(h.deps)
 
@@ -354,7 +396,12 @@ describe('repairSourceDesktopShortcuts', () => {
   it('rejects a malformed activation identity instead of guessing', async () => {
     const h = harness(
       { [DESKTOP_LNK]: desktopShortcut(), [PROGRAMS_LNK]: programsShortcut() },
-      { resolveActivation: async () => ({ familyName: 'NousResearch.HermesBundled_2026.1.0.0_x64__e60prshbsznhj', appId: 'HermesBundled' }) }
+      {
+        resolveActivation: async () => ({
+          familyName: 'NousResearch.HermesBundled_2026.1.0.0_x64__e60prshbsznhj',
+          appId: 'HermesBundled'
+        })
+      }
     )
 
     expect((await repairSourceDesktopShortcuts(h.deps)).status).toBe('unsupported')
@@ -367,7 +414,10 @@ describe('repairSourceDesktopShortcuts', () => {
     const programs = String.raw`\\server\profiles\u\Start Menu\Programs`
     const link = `${desktop}\\Hermes.lnk`
     const menu = `${programs}\\Hermes.lnk`
-    const h = harness({ [link]: desktopShortcut(), [menu]: programsShortcut() }, { desktopFolders: [], startMenuFolders: [] })
+    const h = harness(
+      { [link]: desktopShortcut(), [menu]: programsShortcut() },
+      { desktopFolders: [], startMenuFolders: [] }
+    )
     h.resolve.mockResolvedValue({
       familyName: FAMILY,
       appId: 'HermesBundled',
@@ -382,7 +432,9 @@ describe('repairSourceDesktopShortcuts', () => {
     expect(exists.mock.calls).toEqual([[link], [menu]])
     expect(menu in h.files).toBe(false)
     expect(h.writes).toEqual([link])
-    expect(read).toHaveLastReturnedWith(expect.objectContaining({ target: 'C:\\Windows\\explorer.exe', args: ACTIVATION_ARGS }))
+    expect(read).toHaveLastReturnedWith(
+      expect.objectContaining({ target: 'C:\\Windows\\explorer.exe', args: ACTIVATION_ARGS })
+    )
   })
 
   it('handles shell-reported redirected folders by role once ownership is established', async () => {
@@ -585,7 +637,9 @@ describe('scheduleSourceShortcutRepair (launch gate)', () => {
       'repaired-launchers',
       'something-new'
     ]) {
-      expect(await launch({ action: 'continue', reason, sourceRoot: ROOT } as unknown as SourceMigrationGuardResult)).toMatchObject(untouched)
+      expect(
+        await launch({ action: 'continue', reason, sourceRoot: ROOT } as unknown as SourceMigrationGuardResult)
+      ).toMatchObject(untouched)
     }
 
     // A migration success without a current root (e.g. an older guard) authorizes nothing.

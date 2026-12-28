@@ -566,7 +566,7 @@ Every allowed user falls into one of two tiers per scope (DM vs group/channel):
 
 The tiers are configured per platform and per scope. DM admin status does not imply group/channel admin status — each scope has its own admin list.
 
-**What the tiers gate today:** slash commands. The split runs through the live command registry, so it covers built-ins and plugin-registered commands without per-feature wiring. Plain chat is not affected — non-admins can still talk to the agent.
+**What the tiers gate today:** slash commands. The split runs through the live command registry, so it covers built-ins and plugin-registered commands without per-feature wiring. Skill and bundle commands (`/<skill>`, `/<bundle>`) are covered too: add the command without the slash (`my-skill` for `/my-skill`) to `user_allowed_commands` to let regular users run it. A message that stacks several skills needs all of them listed. Plain chat is not affected — non-admins can still talk to the agent.
 
 **What may be gated in the future:** more capability surfaces (tool access, model switching, expensive operations) will hang off the same admin / user distinction as we add them. Configuring the split now means those future restrictions land cleanly without you having to re-model who's an admin.
 

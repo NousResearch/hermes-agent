@@ -390,6 +390,8 @@ export function unloadRuntimePlugin(id: string): void {
   })
 }
 
+const moduleDefaultEnabled = (plugin: { defaultEnabled?: boolean }): boolean => plugin.defaultEnabled !== false
+
 /** Evaluate + register one runtime plugin. Returns its id, or null on failure. */
 export async function loadRuntimePlugin(
   source: string,
@@ -481,7 +483,7 @@ export async function loadRuntimePlugin(
       packageName: options.packageName,
       packageOrigin: options.packageOrigin,
       packageVersion: options.packageVersion,
-      pluginDefaultEnabled: plugin.defaultEnabled ?? true
+      pluginDefaultEnabled: moduleDefaultEnabled(plugin)
     }
 
     const failRegistration = (error: unknown) => {
@@ -538,7 +540,7 @@ export async function loadRuntimePlugin(
     // reactivates via the handle above) — it just never registers. A root-level
     // `defaultEnabled: false` caps the plugin's own default: the user's explicit
     // enable still wins, a plugin can't self-enable past its root's posture.
-    if (pluginActive(plugin.id, (plugin.defaultEnabled ?? true) && (options.defaultEnabled ?? true))) {
+    if (pluginActive(plugin.id, moduleDefaultEnabled(plugin) && (options.defaultEnabled ?? true))) {
       activate()
     }
 

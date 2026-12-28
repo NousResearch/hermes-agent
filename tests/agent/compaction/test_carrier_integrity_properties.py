@@ -8,6 +8,8 @@ Anthropic converter on a signed-thinking route.
   ``api_content``.
 - #152513: a summary merged into an assistant reply row leaves none of that row's signed thinking, and a
   summary-carrying turn sends none once its tool loop has closed (an open loop must send it back).
+  Every Claude request path holds that rule (Anthropic Messages, Bedrock Converse, OpenRouter chat
+  completions), and dropping a Codex reply's encrypted reasoning leaves no message id bound to it.
 - #123625: back-to-back compaction keeps, or summarizes, the tool round an earlier summary was merged into.
 """
 
@@ -20,9 +22,12 @@ from typing import Any
 from hypothesis import HealthCheck, given, settings, strategies as st
 
 from agent.anthropic_message_convert import convert_messages_to_anthropic
+from agent.bedrock_adapter import convert_messages_to_converse
+from agent.codex_responses_adapter import _chat_messages_to_responses_input
 from agent.compaction.conversation_compression import _fold_todo_snapshot
 from agent.context_compressor import ContextCompressor
 from agent.prompt_builder import steer_user_row
+from agent.transports.chat_completions import ChatCompletionsTransport
 from session_rules.turns import (
     _INFLIGHT_TASK_REPLAY_HEADER,
     _MERGED_PRIOR_CONTEXT_HEADER,
@@ -310,6 +315,106 @@ def test_carrying_summary_text_keeps_reasoning_fields_on_other_roles():
         before = dict(row)
         carry_summary_into_replay_sidecars(row, suffix="summary")
         assert row == before
+
+
+# ---- #152513 follow-up: every Claude path, and Codex ids bound to dropped reasoning ----------------------
+
+
+_SUMMARY_TEXT = f"{_MERGED_PRIOR_CONTEXT_HEADER}\nnotes\n\n{_MERGED_SUMMARY_DELIMITER}\n\n## Goal\nEarlier.\n\n{_SUMMARY_END_MARKER}"
+_CONVERSE_CLAUDE = "anthropic.claude-opus-5-5"
+_OPENROUTER = {"provider": "openrouter", "base_url": "https://openrouter.ai/api/v1"}
+
+
+def _stored_carrier(tool_call: bool, summary: bool = True) -> dict[str, Any]:
+    """An assistant row as some build stored it: signed thinking in every carrier, with or without a summary."""
+    text = _SUMMARY_TEXT if summary else "notes"
+    thinking: dict[str, Any] = {"type": "thinking", "thinking": "plan", "signature": "sig-stored"}
+    blocks: list[dict[str, Any]] = [thinking, {"type": "text", "text": text}]
+    row: dict[str, Any] = {"role": "assistant", "content": text, "reasoning_details": [thinking],
+                           "reasoning_content": "plan", "anthropic_content_blocks": blocks}
+    if summary:
+        row["_compressed_summary"] = True
+    if tool_call:
+        row["tool_calls"] = [{"id": "toolu_s", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]
+        blocks.append({"type": "tool_use", "id": "toolu_s", "name": "terminal", "input": {}})
+    return row
+
+
+def _carrier_thinking_per_path(history: list[dict[str, Any]], at: int) -> dict[str, bool]:
+    """Whether the assistant row at *at* sends thinking on each Claude request path."""
+    stored = copy.deepcopy(history)
+    anthropic = convert_messages_to_anthropic(copy.deepcopy(history), **_ANTHROPIC)[1]
+    sent = next(m for m in anthropic if m["role"] == "assistant")  # the carrier is the first assistant turn
+    converse = convert_messages_to_converse(copy.deepcopy(history), model=_CONVERSE_CLAUDE)[1]
+    converse_row = next(m for m in converse if m["role"] == "assistant")
+    chat = ChatCompletionsTransport().convert_messages(history, model="anthropic/claude-opus-5-5", **_OPENROUTER)
+    assert history == stored  # every path works on copies; stored history keeps its carriers
+    return {"anthropic": bool(_thinking_types(sent)),
+            "bedrock": any("reasoningContent" in b for b in converse_row["content"]),
+            "openrouter": bool(chat[at].get("reasoning_details"))}
+
+
+def test_stored_reply_carrier_followed_by_the_next_user_turn_sends_no_thinking():
+    """The latest assistant turn normally keeps its thinking; a summary carrier does not, on any Claude path."""
+    history = [{"role": "user", "content": "ask"}, _stored_carrier(tool_call=False), {"role": "user", "content": "next"}]
+    assert _carrier_thinking_per_path(history, 1) == {"anthropic": False, "bedrock": False, "openrouter": False}
+
+
+@FAST
+@given(tool_call=st.booleans(), summary=st.booleans(), closed=st.booleans(), later_reply=st.booleans(),
+       steer=st.booleans())
+def test_only_closed_summary_carriers_lose_thinking_on_every_claude_path(tool_call, summary, closed, later_reply, steer):
+    history: list[dict[str, Any]] = [{"role": "user", "content": "ask"}, _stored_carrier(tool_call, summary)]
+    if tool_call:
+        history.append({"role": "tool", "tool_call_id": "toolu_s", "content": "ok"})
+        if steer:  # a steer joins the tool result on the wire: the loop stays open
+            history.append({"role": "user", "content": "also check the logs"})
+    if closed:
+        history += [{"role": "assistant", "content": "done"}] if later_reply else []
+        history.append({"role": "user", "content": "next"})
+    # A user row straight after a tool result joins it on the wire and continues that loop; a later reply closes it.
+    loop_closed = closed and (later_reply or not tool_call)
+    expected = not summary or not loop_closed
+    assert _carrier_thinking_per_path(history, 1) == {"anthropic": expected, "bedrock": expected, "openrouter": expected}
+
+
+def test_non_claude_chat_routes_keep_a_summary_carriers_reasoning():
+    """Only Claude reads the pairing as extraction; other models' replay rules are untouched."""
+    history = [{"role": "user", "content": "ask"}, _stored_carrier(tool_call=False), {"role": "user", "content": "next"}]
+    chat = ChatCompletionsTransport().convert_messages(history, model="deepseek/deepseek-v4", **_OPENROUTER)
+    assert chat[1].get("reasoning_details") == history[1]["reasoning_details"]
+
+
+def _codex_reply(phases: list[str], encrypted: bool) -> dict[str, Any]:
+    items = [{"type": "message", "role": "assistant", "id": f"msg_{i}", "phase": phase,
+              "content": [{"type": "output_text", "text": f"part {i}"}]} for i, phase in enumerate(phases)]
+    row: dict[str, Any] = {"role": "assistant", "content": " ".join(f"part {i}" for i in range(len(phases))),
+                           "codex_message_items": items}
+    if encrypted:
+        row["codex_reasoning_items"] = [{"type": "reasoning", "id": "rs_1", "encrypted_content": "enc", "summary": []}]
+    return row
+
+
+@FAST
+@given(commentary=st.integers(0, 3), encrypted=st.booleans())
+def test_merged_codex_reply_sends_no_message_id_bound_to_dropped_reasoning(commentary, encrypted):
+    row = _codex_reply(["commentary"] * commentary + ["final_answer"], encrypted)
+    original = copy.deepcopy(row["codex_message_items"])
+    row["content"] = f"{_MERGED_PRIOR_CONTEXT_HEADER}\n{row['content']}\n\n{_MERGED_SUMMARY_DELIMITER}\n\nS\n\n{_SUMMARY_END_MARKER}"
+    row["_compressed_summary"] = True
+    shared = row["codex_message_items"]
+    carry_summary_into_replay_sidecars(row, prefix=f"{_MERGED_PRIOR_CONTEXT_HEADER}\n",
+                                       suffix=f"\n\n{_MERGED_SUMMARY_DELIMITER}\n\nS\n\n{_SUMMARY_END_MARKER}")
+    assert shared == original  # shared history is copied, never edited
+    wire = _chat_messages_to_responses_input([{"role": "user", "content": "ask"}, row, {"role": "user", "content": "next"}])
+    sent = [item for item in wire if item.get("type") == "message" and item.get("role") == "assistant"]
+    assert [item.get("phase") for item in sent] == [item["phase"] for item in original]
+    assert _SUMMARY_END_MARKER in json.dumps(sent, ensure_ascii=False)
+    ids = [item.get("id") for item in sent]
+    if encrypted:  # every id was bound to the reasoning the merge dropped
+        assert not any(ids) and not any(item.get("type") == "reasoning" for item in wire)
+    else:  # reasoning-free: the unchanged middle items keep the ids that name their bytes
+        assert ids[1:-1] == [item["id"] for item in original[1:-1]]
 
 
 # ---- #123625: back-to-back compaction keeps the carrier's tool round ------------------------------------

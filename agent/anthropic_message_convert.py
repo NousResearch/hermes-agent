@@ -12,6 +12,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.image_eviction_policy import images_all_within_many_image_limit, outbound_image_retire_count
 from agent.anthropic_thinking_policy import anthropic_thinking_route, route_replays_prior_thinking
+from session_rules.replay_blocks import without_closed_summary_reasoning
+
+_SIGNED_ROUTES = ("native", "minimax")  # routes that verify thinking signatures (anthropic_thinking_route)
 
 logger = logging.getLogger(__name__)
 
@@ -600,14 +603,6 @@ def _current_tool_loop_start(result: list[dict[str, Any]]) -> int:
     return 0
 
 
-def _carries_summary(message: dict[str, Any]) -> bool:
-    """A compaction summary was merged into this assistant turn: its thinking was minted for other text, and
-    replayed beside the summary it reads as reasoning extraction, so the provider refuses the request (#152513)."""
-    from session_rules.turns import _SUMMARY_END_MARKER
-
-    return any(_block_type(b) == "text" and _SUMMARY_END_MARKER in str(b.get("text") or "") for b in message["content"])
-
-
 def _manage_thinking_signatures(result: list[dict[str, Any]], base_url: str | None, model: str | None) -> None:
     """Strip or preserve thinking blocks per endpoint. Mutates ``result`` in place.
 
@@ -616,8 +611,7 @@ def _manage_thinking_signatures(result: list[dict[str, Any]], base_url: str | No
     Vertex, Foundry; MiniMax for its own blocks) keep valid signed blocks on every assistant turn
     when the model keeps prior thinking, else on every turn of the in-flight tool loop (the API
     requires those back and strips older turns itself; cutting at the latest assistant message
-    broke the loop's earlier steps). A turn before the loop that carries a compaction summary
-    always loses its thinking. Unknown relays cannot verify signatures and strip all; Kimi
+    broke the loop's earlier steps). Unknown relays cannot verify signatures and strip all; Kimi
     replays as-is; DeepSeek needs unsigned blocks round-tripped but rejects signed ones.
     """
     route = anthropic_thinking_route(base_url, model)
@@ -635,7 +629,7 @@ def _manage_thinking_signatures(result: list[dict[str, Any]], base_url: str | No
                 if _block_type(b) not in _THINKING_TYPES or not (b.get("signature") or b.get("data"))
             ]
             m["content"] = new_content or [_text_block("(empty)")]
-        elif route == "third_party" or (idx < loop_start and (not preserve_prior or _carries_summary(m))):
+        elif route == "third_party" or (idx < loop_start and not preserve_prior):
             m["content"] = _strip_thinking(m["content"]) or [_text_block("(thinking elided)")]
         else:
             new_content = _keep_valid_thinking(m["content"], bool(m.get("_thinking_signature_invalidated")))
@@ -784,7 +778,10 @@ def convert_messages_to_anthropic(
     extracted into its own param (a string, or a block list when cache_control is present).
     ``base_url``/``model`` drive thinking-signature policy — unknown third-party relays strip
     signatures (they cannot verify them); Kimi-family endpoints/models keep unsigned
-    reasoning_content-derived blocks, which Kimi requires even when empty."""
+    reasoning_content-derived blocks, which Kimi requires even when empty. On signed routes a summary
+    carrier whose tool loop has closed sends no thinking (``without_closed_summary_reasoning``)."""
+    if anthropic_thinking_route(base_url, model) in _SIGNED_ROUTES:
+        messages = without_closed_summary_reasoning(messages)
     system = None
     result: list[dict[str, Any]] = []
     for m in messages:

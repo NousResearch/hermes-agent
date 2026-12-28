@@ -92,8 +92,14 @@ async def prepare_compress(authority, live, payload, prepared):
         # No turn runs here, so no session floor is bound: the summary request needs one, as in _compress_context.
         # A repeat compaction's window leaves the earlier summary's row out, so only the floor carries its data_use.
         with policy_scope(policy, authority=authority), bind_session_data_use(data_use_requirement(head)):
+            from agent.compaction.compaction_events import fire_pre_compression
             from agent.conversation_compression import _pre_compress_memory_context
+            from gateway.session_usage import carried_compression_count
             memory_context = _pre_compress_memory_context(resident, head, False) if resident is not None else ''
+            if not policy.ignore_user_config:  # --safe-mode too: a bypass session runs none of the profile's hooks
+                memory_context = fire_pre_compression(
+                    memory_context, head, session_id=snapshot['target'], platform=policy.platform,
+                    compression_count=carried_compression_count(live, resident))
             engine = _plugin_engine(authority, policy, config, model, runtime, resident, snapshot['target'], owner)
             if engine is not None:
                 try:

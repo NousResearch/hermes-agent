@@ -27,7 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
-from agent.compaction import compression_lock_attestation
+from agent.compaction import compaction_events, compression_lock_attestation
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
 from agent.compaction.summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
@@ -1214,7 +1214,7 @@ def _run_summary_phase(
 
     try:
         lease.start_refresher()
-        memory_context = _pre_compress_memory_context(agent, messages, checkpoint_required)
+        memory_context = compaction_events.pre_compression_context(agent, messages, _pre_compress_memory_context(agent, messages, checkpoint_required))
         compress_fn, compress_kwargs = _resolve_compress_call(
             agent, approx_tokens=approx_tokens, focus_topic=focus_topic, force=force, memory_context=memory_context,
             bypass_cooldown=bypass_cooldown, fresh_summary=fresh_summary,

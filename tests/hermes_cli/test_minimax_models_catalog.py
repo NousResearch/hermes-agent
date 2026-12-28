@@ -50,9 +50,11 @@ def test_anthropic_wire_profile_probes_v1_models(monkeypatch, provider, expected
 @pytest.mark.parametrize(("custom_base", "expected_url"), [
     ("https://proxy.internal/anthropic", "https://proxy.internal/anthropic/v1/models"),
     ("https://proxy.internal/anthropic/v1/", "https://proxy.internal/anthropic/v1/models"),
+    ("https://gw.example/openai", "https://gw.example/openai/models"),
 ])
-def test_custom_anthropic_base_probes_the_sdk_catalog_path(monkeypatch, custom_base, expected_url):
-    """A user proxy on the Anthropic wire is probed where the SDK would talk to it; never ``/v1/v1``."""
+def test_custom_base_is_probed_on_the_wire_the_runtime_uses_for_it(monkeypatch, custom_base, expected_url):
+    """An Anthropic-wire proxy is probed where the SDK would talk to it, never ``/v1/v1``; an
+    OpenAI-compatible relay keeps ``{base}/models``."""
     seen = _record_probe(monkeypatch)
 
     get_provider_profile("minimax").fetch_models(base_url=custom_base, api_key="k", timeout=1.5)

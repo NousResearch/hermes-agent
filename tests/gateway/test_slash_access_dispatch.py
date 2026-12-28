@@ -19,6 +19,7 @@ Coverage targets:
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -682,6 +683,23 @@ async def test_approval_grant_shows_the_write_approval_state_but_does_not_review
     assert "write_approval = on" in await runner._handle_message(_make_event(f"/{section} {word}", src))
     for args in ("", " pending", " approve all"):
         assert f"/{section} is admin-only here" in await runner._handle_message(_make_event(f"/{section}{args}", src))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("section", ["memory", "skills"])
+async def test_help_lists_the_write_approval_switch_to_who_may_use_it(tmp_path, monkeypatch, section):
+    async def help_for(grants):
+        runner, _state = _approval_switch_runner(
+            tmp_path, monkeypatch, section, {"allow_admin_from": ["111"], "user_allowed_commands": grants})
+        return await runner._handle_message(_make_event("/help", _make_source(user_id="999")))
+
+    switch = f"`/{section} approval` -- "
+    granted = await help_for([f"{section} approval"])
+    assert switch in granted and "slash.folded" not in granted
+    assert not re.search(rf"`/{section}( \[|`)", granted)
+    review_only = await help_for([section])
+    assert f"`/{section}" in review_only
+    assert switch not in review_only and "on|off" not in review_only
 
 
 @pytest.mark.asyncio

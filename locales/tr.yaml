@@ -1596,6 +1596,8 @@ slash:
     help-pages: "Tüm komutlara ve skill'lere göz at (sayfalı)"
     reload-mcp: "MCP sunucularını yapılandırmadan yeniden yükle"
     reload-skills: "Yeni veya kaldırılmış skill'ler için {home}/skills/ dizinini yeniden tara"
+    memory approval: "Bellek yazımlarının onayını göster veya değiştir"
+    skills approval: "Skill yazımlarının onayını göster veya değiştir"
   rewind:
     description: "Düzenleyip yeniden göndermek için önceki bir isteme geri sar veya oradan çatalla (Esc Esc)"
   approve:

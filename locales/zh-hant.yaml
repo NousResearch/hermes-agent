@@ -1596,6 +1596,8 @@ slash:
     help-pages: "瀏覽所有指令與技能（分頁）"
     reload-mcp: "從設定重新載入 MCP 伺服器"
     reload-skills: "重新掃描 {home}/skills/ 以找出新增或移除的技能"
+    memory approval: "顯示或切換記憶寫入的批准設定"
+    skills approval: "顯示或切換技能寫入的批准設定"
   rewind:
     description: "回溯至先前的提示以編輯並重新傳送,或從該處分支 (Esc Esc)"
   approve:

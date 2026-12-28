@@ -1663,6 +1663,8 @@ slash:
     help-pages: "Browse all commands and skills (paginated)"
     reload-mcp: "Reload MCP servers from config"
     reload-skills: "Re-scan {home}/skills/ for new or removed skills"
+    memory approval: "Show or switch approval of memory writes"
+    skills approval: "Show or switch approval of skill writes"
   rewind:
     description: "Rewind to an earlier prompt to edit & resend it, or fork from there (Esc Esc)"
   approve:

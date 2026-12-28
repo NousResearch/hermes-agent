@@ -31,13 +31,13 @@ from .shared_metrics_desktop_contract import (
 )
 from .shared_metrics_desktop_frames import DESKTOP_LONG_FRAMES_MARK, long_frame_rows
 from .shared_metrics_events import _emit
+from .shared_metrics_process import ONBOARDING_LATCH_DIRNAME
 
 logger = logging.getLogger(__name__)
 
 # Per-day ceiling for one (kind, detail) friction pair: a toast loop or a janky session still shows
 # up as "a lot", but cannot flood the store.
 FRICTION_DAILY_CAP = 50
-ONBOARDING_LATCH_DIRNAME = "desktop_onboarding"  # an older build's per-(step, event) latch files
 ONBOARDING_STATE_PREFIX = "desktop_onboarding:"
 # Room for every distinct (action, via) the renderer can send once it collapses unknown ids to `other`.
 DAILY_ACTION_ROWS_MAX = len(contract.DESKTOP_ACTION_IDS) * len(contract.DESKTOP_ACTION_VIAS)

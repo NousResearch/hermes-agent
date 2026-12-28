@@ -24,6 +24,9 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 MARKER_DIRNAME = "process_markers"
+# Opt-out cleanup runs on every gateway start. Keep the legacy marker name here
+# so deleting it doesn't load Desktop's metrics contract and the tool registry.
+ONBOARDING_LATCH_DIRNAME = "desktop_onboarding"
 _REPORTING = ".reporting"
 # Most specific first: ModuleNotFoundError is an ImportError, RecursionError a RuntimeError.
 _CRASH_CLASSES = (
@@ -140,7 +143,6 @@ def begin_process(kind: str) -> None:
     try:
         from hermes_constants import get_hermes_home
 
-        from .shared_metrics_desktop import ONBOARDING_LATCH_DIRNAME
         from .shared_metrics_setup import markers_dir as setup_markers_dir
         from .shared_metrics_update import _collection_on
 

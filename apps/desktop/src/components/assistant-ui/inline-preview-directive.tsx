@@ -447,7 +447,10 @@ function InlineHtmlFrame({
       }
 
       // A network share is dialed from this computer only when the user opens it.
-      if (deferNetworkPreview(path) && agentIsHere({ connectionId: scope?.owner?.connectionId, sessionId: scope?.sessionId })) {
+      if (
+        deferNetworkPreview(path) &&
+        agentIsHere({ connectionId: scope?.owner?.connectionId, sessionId: scope?.sessionId })
+      ) {
         setFailed(true)
 
         return

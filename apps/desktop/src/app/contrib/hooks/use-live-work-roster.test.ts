@@ -13,11 +13,7 @@ import type * as RequestRouter from '@/store/session-request-router'
 import type * as SessionStates from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 
-import {
-  ROSTER_IDLE_BACKSTOP_MS,
-  ROSTER_SESSIONS_CHANGE_COALESCE_MS,
-  useLiveWorkRoster
-} from './use-live-work-roster'
+import { ROSTER_IDLE_BACKSTOP_MS, ROSTER_SESSIONS_CHANGE_COALESCE_MS, useLiveWorkRoster } from './use-live-work-roster'
 
 const h = vi.hoisted(() => ({
   owners: new Map<string, unknown>(),

@@ -71,7 +71,17 @@ export interface WatchHolder {
  * - `hold` — promote the whole field to pins, so the scan stops decaying.
  */
 export type WatchStage =
-  'aim' | 'clear' | 'hold' | 'pin' | 'read' | 'rest' | 'strike' | 'strobe' | 'sweep' | 'think' | 'unpin'
+  | 'aim'
+  | 'clear'
+  | 'hold'
+  | 'pin'
+  | 'read'
+  | 'rest'
+  | 'strike'
+  | 'strobe'
+  | 'sweep'
+  | 'think'
+  | 'unpin'
 
 /** What a mark means. Everything else about it is shared. */
 type WatchKind = 'candidate' | 'flash' | 'held' | 'hit' | 'lock'

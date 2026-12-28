@@ -92,7 +92,12 @@ export class ReadingPlaceKeeper {
   }
 
   /** Layout-effect half of the restore: false when there is nothing to restore. */
-  restore(s: ScrollBoxHandle, offsets: ArrayLike<number>, anchorDelta: number, heights: ReadonlyMap<string, number>): boolean {
+  restore(
+    s: ScrollBoxHandle,
+    offsets: ArrayLike<number>,
+    anchorDelta: number,
+    heights: ReadonlyMap<string, number>
+  ): boolean {
     const at = this.place
 
     if (!at) {

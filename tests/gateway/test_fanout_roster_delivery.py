@@ -1,6 +1,5 @@
-"""A background fan-out outlives the turn that dispatched it: its queued children stay on the session's roster with
-no start time until they really start, and every child's terminal event reaches the parent's viewers after the turn,
-cancelled ones included (RUN-002, #171421)."""
+"""A background fan-out outlives the turn that dispatched it: its children stay on the session's roster and
+every child's terminal event reaches the parent's viewers after the turn (RUN-002, #171421)."""
 
 from __future__ import annotations
 
@@ -14,7 +13,7 @@ import pytest
 import agent.subagents.spawn as dt
 from gateway.config import Platform
 from gateway.session_events import SessionEvents
-from tests.agent.subagents.test_delegate_waves import _CREDS, _Child, _entry, _tasks
+from tests.agent.subagents.test_delegate_batch_limits import _CREDS, _Child, _entry, _tasks
 from tests.gateway.test_local_viewer_events_turn import _turn
 
 
@@ -28,7 +27,7 @@ class _Parent:
         self._delegate_spinner = None
 
 
-def _dispatch(monkeypatch, n, window):
+def _dispatch(monkeypatch, n):
     from agent.subagents.progress import _build_child_progress_callback
     published, frames = [], []
     live = SimpleNamespace(tool_progress_mode=None, show_reasoning=False, event_stream=SessionEvents())
@@ -63,7 +62,7 @@ def _dispatch(monkeypatch, n, window):
         return _entry(task_index)
 
     monkeypatch.setattr("agent.subagents.config._load_config",
-                        lambda: {"max_concurrent_children": window, "max_tasks_per_call": n})
+                        lambda: {"max_concurrent_children": n})
     monkeypatch.setattr(dt, "_build_child_agent", build)
     monkeypatch.setattr(dt, "_run_single_child", run)
     monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", lambda *a, **k: _CREDS)
@@ -87,48 +86,29 @@ def _terminal(frames):
             for f in frames if f["params"]["type"] == "subagent.complete"}
 
 
-def test_queued_children_are_on_the_roster_and_their_terminal_events_outlive_the_turn(monkeypatch):
-    from agent.subagents.registry import _active_subagents, _active_subagents_lock
+def test_children_keep_reporting_to_the_viewer_after_their_turn_ended(monkeypatch):
     from gateway.session_ancillary import subagent_records, subagent_row
 
-    fan = _dispatch(monkeypatch, 3, 1)
-    assert _wait(lambda: any(k == "subagent.start" for k, _ in fan.published))
+    fan = _dispatch(monkeypatch, 2)
+    assert _wait(lambda: sum(k == "subagent.start" for k, _ in fan.published) == 2)
     rows = {r["subagent_id"]: subagent_row(r) for r in subagent_records(fan.parent, include_fallback_evicted=False)}
-    assert {k: v["status"] for k, v in rows.items()} == {"sa-0": "running", "sa-1": "queued", "sa-2": "queued"}
-    # A queued child has not started: no start time until its run registers it running.
-    assert rows["sa-1"]["started_at"] is None and rows["sa-2"]["started_at"] is None
-    assert isinstance(rows["sa-0"]["started_at"], float)
+    assert {k: (v["status"], v["task_index"]) for k, v in rows.items()} == {"sa-0": ("running", 0), "sa-1": ("running", 1)}
+    assert all(isinstance(v["started_at"], float) for v in rows.values())
 
     fan.authority.executing = {"s": 2}  # the dispatching turn ended; a later turn owns the stream
-    fan.gates[0].set()
-    assert _wait(lambda: any(r.get("status") == "running" for k, r in dict(_active_subagents).items() if k == "sa-1"))
-    with _active_subagents_lock:
-        started = _active_subagents["sa-1"]["started_at"]
-    rows = {r["subagent_id"]: subagent_row(r) for r in subagent_records(fan.parent, include_fallback_evicted=False)}
-    assert rows["sa-1"]["started_at"] == started and rows["sa-2"]["started_at"] is None
-
-    assert json.loads(dt.delegate_task(action="stop", subagent_id="sa-2", parent_agent=fan.parent))["status"] \
-        == "interrupt_requested"
-    fan.gates[1].set()
-    assert _wait(lambda: len(_terminal(fan.frames)) == 3), fan.frames
-    assert _terminal(fan.frames) == {"sa-0": "completed", "sa-1": "completed", "sa-2": "interrupted"}
-    assert rows["sa-1"]["task_index"] == 1 and rows["sa-2"]["task_index"] == 2
+    for gate in fan.gates.values():
+        gate.set()
+    assert _wait(lambda: len(_terminal(fan.frames)) == 2), fan.frames
+    assert _terminal(fan.frames) == {"sa-0": "completed", "sa-1": "completed"}
     assert not subagent_records(fan.parent, include_fallback_evicted=False)
 
 
-def test_cancelling_the_fan_out_after_its_turn_ends_every_queued_child_on_the_viewer_stream(monkeypatch):
-    from agent.subagents.background import interrupt_for_session
-    from gateway.session_ancillary import subagent_records
+def test_a_queued_child_has_no_start_time_on_the_roster():
+    from gateway.session_ancillary import subagent_row
 
-    fan = _dispatch(monkeypatch, 3, 1)
-    assert _wait(lambda: any(k == "subagent.start" for k, _ in fan.published))
-    fan.authority.executing = {}  # the dispatching turn ended and the session is idle
-    assert interrupt_for_session(parent_session_id="fan-parent", reason="stop") >= 1
-    fan.gates[0].set()  # the running child honours the cancel at its boundary
-    assert _wait(lambda: len(_terminal(fan.frames)) == 3), (fan.frames, fan.published)
-    assert {k: v for k, v in _terminal(fan.frames).items() if k != "sa-0"} == {
-        "sa-1": "interrupted", "sa-2": "interrupted"}
-    assert not subagent_records(fan.parent, include_fallback_evicted=False)
+    record = {"subagent_id": "sa-9", "started_at": 5.0}
+    assert subagent_row({**record, "status": "queued"})["started_at"] is None
+    assert subagent_row({**record, "status": "running"})["started_at"] == 5.0
 
 
 @pytest.fixture(autouse=True)

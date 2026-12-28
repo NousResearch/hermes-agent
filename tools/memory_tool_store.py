@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from utils import atomic_write_text
-from approval.threat_patterns import first_threat_message as _first_threat_message
+from approval.threat_patterns import first_threat_message as _first_threat_message, scan_for_threats
+from tools.context import host_feature_enabled
 
 logger = logging.getLogger("tools.memory_tool")
 
@@ -30,6 +31,18 @@ def _disk_text(text: str) -> str:
     """Match universal newline decoding before final deduplication and budgeting."""
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
+
+def _as_text(value: Any) -> str:
+    """A staged payload field as text. A legacy/malformed record may hold a list, lone
+    surrogates, or other non-string where the gate expects a string; coerce and sanitize
+    instead of raising, so one bad pending record can never crash the review queue."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.encode("utf-8", errors="replace").decode("utf-8")
+    if isinstance(value, (list, tuple)):
+        return "\n".join(_as_text(item) for item in value)
+    return str(value).encode("utf-8", errors="replace").decode("utf-8")
 
 def _final_entries(entries: list[str]) -> list[str]:
     return list(dict.fromkeys(map(_disk_text, entries)))
@@ -52,6 +65,30 @@ def _scan_memory_content(content: str) -> Optional[str]:
     """Error string if *content* matches injection/exfil patterns. Strict scope:
     memory enters the system prompt, so a poisoned entry persists across sessions."""
     return _first_threat_message(content, scope="strict")
+
+
+def prompt_safe_entry(entry: str, target: str, *, warn: bool = False) -> str:
+    """*entry* as the model may see it: a threat hit becomes a ``[BLOCKED: …]`` placeholder. Strict scope, same as
+    writes; empty / already-blocked entries pass through."""
+    findings = scan_for_threats(entry, scope="strict") if entry and not entry.startswith("[BLOCKED:") else None
+    if not findings:
+        return entry
+    filename = "USER.md" if target == "user" else "MEMORY.md"
+    if warn:
+        logger.warning("Memory entry from %s blocked at load time: %s", filename, ", ".join(findings))
+    return (f"[BLOCKED: {filename} entry contained threat pattern(s): {', '.join(findings)}. "
+            f"Removed from system prompt; use memory(action=remove, target='{target}') "
+            f"to delete the original.]")
+
+
+def entries_in_prompt(prompt: str, target: str) -> Optional[list[str]]:
+    """Inverse of ``MemoryStore._render_block``: the entries *prompt* shows for *target*, [] without a block. The
+    header's own character count bounds the block; None when it does not fit the text that follows."""
+    head = rf"═{{46}}\n{re.escape(MEMORY_BLOCK_HEADERS[target])} \[\d+% — ([\d,]+)/[\d,]+ chars\]\n═{{46}}\n"
+    if not (blocks := list(re.finditer(head, prompt))):
+        return []
+    size, start = int(blocks[-1][1].replace(",", "")), blocks[-1].end()
+    return prompt[start:start + size].split(ENTRY_DELIMITER) if start + size <= len(prompt) else None
 
 
 # Why the last refusal/failure in this context happened, for the shared metric only (a closed name from
@@ -261,6 +298,65 @@ def _stale_entry_message(entry: str) -> str:
             f"pending record has been preserved.")
 
 
+def _pending_preview_entry(action: str, target: str, *, before, after, old_text, new_text,
+                           pinned: bool, stale: bool) -> dict[str, Any]:
+    """One staged operation in review terms: the entry it starts from, the entry it leaves
+    behind, and whether the entry it was pinned to is still on disk."""
+    return {"action": action, "target": target, "before": before, "after": after,
+            "old_text": old_text, "new_text": new_text, "pinned": pinned, "stale": stale}
+
+
+def _preview_pending_operation(op: dict[str, Any], target: str, working_entries: list[str],
+                               *, singleton: bool) -> dict[str, Any]:
+    """Turn one staged write operation into review terms: the entry it starts from, the entry
+    it leaves behind, whether its pinned entry is still current. Text fields go through
+    ``_as_text`` so a malformed pending record cannot raise."""
+    action = _as_text(op.get("action"))
+    matched = _as_text(op.get("matched_entry"))
+    raw_old = op.get("old_text")
+    old_text = _as_text(raw_old)
+    old_text_field = None if raw_old is None else old_text
+    raw_content = _as_text(op.get("content") or op.get("new_text"))
+    pinned = bool(matched)
+    idx = _pinned_index(working_entries, matched) if matched else None
+    stale = bool(matched and idx is None)
+
+    if action == "add":
+        content = raw_content.strip()
+        if singleton:
+            content = _disk_text(content)
+        if content and content not in working_entries:
+            working_entries.append(content)
+        return _pending_preview_entry(action, target, before=None, after=content, old_text=None,
+                                      new_text=content, pinned=True, stale=False)
+    if action == "remove":
+        if idx is not None:
+            working_entries.pop(idx)
+        return _pending_preview_entry(action, target, before=matched or old_text_field, after=None,
+                                      old_text=old_text_field, new_text=None, pinned=pinned, stale=stale)
+    if action == "replace":  # legacy action: the whole matched entry becomes content
+        content = raw_content.strip()
+        if singleton:
+            content = _disk_text(content)
+        if idx is not None and content:
+            working_entries[idx] = content
+        return _pending_preview_entry(action, target, before=matched or old_text_field, after=content,
+                                      old_text=old_text_field, new_text=content, pinned=pinned, stale=stale)
+    if action == "patch":  # preview the same single-span fold the applier performs
+        span = old_text
+        unique_span = bool(matched and span and _span_occurrences(matched, span) == 1)
+        after = matched.replace(span, raw_content, 1) if unique_span else (raw_content if not matched else matched)
+        if singleton and unique_span:
+            after = _disk_text(after.strip())
+        if idx is not None and unique_span:
+            working_entries[idx] = after
+        return _pending_preview_entry(action, target, before=matched or span, after=after,
+                                      old_text=span, new_text=raw_content, pinned=pinned, stale=stale)
+    return _pending_preview_entry(action, target, before=matched or raw_content,
+                                  after=raw_content or None, old_text=old_text_field,
+                                  new_text=raw_content or None, pinned=pinned, stale=stale)
+
+
 # Optional third value of an _apply closure: a dict merged into the success payload —
 # e.g. the full text an entry-level replace overwrote, so a whole-entry write is never
 # silent about the loss (#117952). Same convention as _error(**extra).
@@ -317,20 +413,8 @@ class MemoryStore:
         Threat hits are replaced by a ``[BLOCKED: …]`` placeholder in the SNAPSHOT only;
         live lists keep the raw text so the user can see and remove poisoned entries
         (dropping them silently would hide the attack)."""
-        from approval.threat_patterns import scan_for_threats
-        from tools.context import host_feature_enabled
         if not host_feature_enabled("builtin_memory"):
             return  # hosted: this profile's MEMORY.md/USER.md are never the agent's
-
-        def _sanitize(entry, filename):
-            # Strict scope, same as writes; empty / already-blocked entries pass through.
-            findings = scan_for_threats(entry, scope="strict") if entry and not entry.startswith("[BLOCKED:") else None
-            if not findings:
-                return entry
-            logger.warning("Memory entry from %s blocked at load time: %s", filename, ", ".join(findings))
-            return (f"[BLOCKED: {filename} entry contained threat pattern(s): {', '.join(findings)}. "
-                    f"Removed from system prompt; use memory(action=remove, target='{_store_target(filename)}') "
-                    f"to delete the original.]")
 
         for target in ("memory", "user"):
             path = self._path_for(target)
@@ -347,7 +431,18 @@ class MemoryStore:
                 logger.warning("%s exceeds its char limit on load: %d/%d chars. Entries stay loaded; "
                                "further additions are blocked until it is back under the limit.",
                                path.name, count, limit)
-            self._system_prompt_snapshot[target] = self._render_block(target, [_sanitize(e, path.name) for e in entries])
+            self._system_prompt_snapshot[target] = self._render_block(
+                target, [prompt_safe_entry(e, target, warn=True) for e in entries])
+
+    def saved_entries(self, target: str, known: list[str]) -> Optional[list[str]]:
+        """The entries a prompt built now would show; None when *target* is off, hosted or unreadable. *known* entries
+        already reached the model, so only the others are scanned."""
+        if not self.target_enabled(target) or not host_feature_enabled("builtin_memory"):
+            return None
+        raw, read_ok = self._read_raw_checked(self._path_for(target))
+        if not read_ok:
+            return None
+        return list(dict.fromkeys(e if e in known else prompt_safe_entry(e, target) for e in self._parse_entries(raw)))
 
     @staticmethod
     @contextmanager
@@ -466,7 +561,6 @@ class MemoryStore:
         success payload of a read-only closure (``resolve_entry``, ``resolve_batch_entries``).
         *dropped* is filled by the closure with entries a remove named in FULL: once every oversized
         entry is among them, the same write may add text."""
-        from tools.context import host_feature_enabled
         if not host_feature_enabled("builtin_memory"):
             return {"success": False, "error": "Memory is not available to a hosted agent."}
         path = self._path_for(target)
@@ -721,6 +815,31 @@ class MemoryStore:
         would; on success ``{"success": True, "matched_entries": [...]}`` — per op, the FULL
         entry its replace/remove selects now (None for add), in batch order."""
         return self._batch(target, operations, commit=False)
+
+    def preview_pending_operations(self, target: str, operations: list[dict[str, Any]], *,
+                                   live_cache: Optional[dict[str, list[str]]] = None) -> list[dict[str, Any]]:
+        """Resolve a staged pending record's operations against the live entries for review.
+
+        ``operations`` is the write-approval payload's op list (one op for a single write).
+        ``live_cache`` maps a target to its untouched committed entries, shared across the
+        records of one review list; each record still previews against a private working
+        copy, so a batch's later patch sees the entry an earlier patch produces. Malformed
+        legacy payloads are coerced, never raised: one bad record cannot break the list.
+        """
+        live = {} if live_cache is None else live_cache
+        working: dict[str, list[str]] = {}
+        singleton = len(operations) == 1
+        previewed = []
+        for raw_op in operations:
+            op = raw_op if isinstance(raw_op, dict) else {}
+            op_target = _as_text(op.get("target")) or target
+            if op_target not in live:
+                live[op_target] = list(self._entries_for(op_target))
+            if op_target not in working:
+                working[op_target] = list(live[op_target])
+            previewed.append(_preview_pending_operation(
+                op, op_target, working[op_target], singleton=singleton))
+        return previewed
 
     def _batch(self, target: str, operations: list[dict[str, Any]], *, commit: bool) -> dict[str, Any]:
         from tools.memory_tool import _memory_target_error

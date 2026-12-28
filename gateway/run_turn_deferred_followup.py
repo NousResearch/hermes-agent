@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
-from agent.compression_lock_attestation import deferred_session
+from agent.compaction.compression_lock_attestation import deferred_session
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
 

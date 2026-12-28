@@ -11,7 +11,7 @@ watermark-fenced commit keeps the turn's rows as concurrent tail. Until settings
 held or unanswered lock waits for a clear reading or displacement, not a guessed deadline.
 
 For an in-place attempt that attested its captured watermark in this process
-(``agent.compression_lock_attestation``), the budget is charged per attempt, not per turn. Every
+(``agent.compaction.compression_lock_attestation``), the budget is charged per attempt, not per turn. Every
 other holder (rotating, watermark-less, another process's, unidentified) keeps the full per-turn
 wait, because a turn released early can append rows that holder's commit would lose. Credit is
 charged per compression attempt (its unique lock holder) and only for
@@ -36,7 +36,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from agent.compression_lock_attestation import DeferredSession, is_in_place_fenced
+from agent.compaction.compression_lock_attestation import DeferredSession, is_in_place_fenced
 from gateway.platforms.helpers import bounded_put, hash_for_log
 from gateway.turn_setup_io import DECISION_PROBE, read_hold_budget
 

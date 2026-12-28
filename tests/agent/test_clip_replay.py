@@ -1,5 +1,6 @@
 """Turns rebuilt from the session DB re-attach the newest message's audio files and videos (agent/image_replay.py)."""
 
+import base64
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,8 +10,7 @@ import pytest
 from agent import image_replay, media_input, native_video
 from agent.audio_eviction_policy import prepare_audio_for_route
 from agent.turn_context import build_api_messages
-from gateway import session_ingress_media
-from gateway.session_ingress_media import capture_native_media, release_unheld_media
+from gateway.session_ingress_media import capture_native_media, native_inputs_root, release_unheld_media
 from session_rules.turns import _durable_content
 from tests.agent.test_image_replay import _PNG, _Agent, _config
 from tests.fixtures.storage_read import conversation
@@ -120,25 +120,59 @@ def test_a_typed_label_opens_nothing(chat, tmp_path, monkeypatch):
     assert not {"private.mp4", "foreign.mp4", "never.mp4"} & set(opened)
 
 
-def test_a_reencoded_clip_is_the_same_bytes_for_every_agent_and_leaves_with_its_file(chat, monkeypatch):
+@pytest.fixture
+def encoder(chat, monkeypatch):
+    """A route that takes video and an encoder that never repeats itself."""
     monkeypatch.setattr(media_input, "lookup_supports_video", lambda *a, **k: True)
-    monkeypatch.setattr(native_video, "_shrink", lambda *_a: os.urandom(64))  # an encoder never repeats itself
-    clip = chat.attach("phone.mov")
-    chat.say(_live("what happens?", video_paths=[clip]))
+    monkeypatch.setattr(native_video, "_shrink", lambda *_a: os.urandom(64))
 
     def sent():
         agent, rows = chat.request()
         wire = prepare_audio_for_route(agent, [{"role": "user", "content": row} for row in rows])
         return [p["video_url"]["url"] for p in wire[0]["content"] if p["type"] == "video_url"]
 
-    first = sent()
-    assert len(first) == 1 and sent() == first
-    monkeypatch.setattr(session_ingress_media, "_leases", {})
-    chat.db.admissions.recover(epoch=chat.db.runtime.begin_epoch(instance_id="next"))
-    for row in chat.db.admissions.list(session_id="s"):
-        chat.db.admissions.cancel(epoch=chat.db.runtime.begin_epoch(instance_id="last"), admission_id=row.admission_id)
-    release_unheld_media(chat.db, [{"path": clip, "sha256": Path(clip).parent.name}], retain_history=False)
-    assert not Path(clip).parent.exists()
+    def drop(sid, path):
+        chat.db.admissions.recover(epoch=chat.db.runtime.begin_epoch(instance_id=f"recover-{sid}"))
+        for row in chat.db.admissions.list(session_id=sid):
+            chat.db.admissions.cancel(epoch=chat.db.runtime.begin_epoch(instance_id=f"drop-{sid}"), admission_id=row.admission_id)
+        release_unheld_media(chat.db, [{"path": path, "sha256": Path(path).parent.name}], retain_history=False)
+        assert not Path(path).exists()
+
+    return SimpleNamespace(sent=sent, drop=drop)
+
+
+def test_a_reencoded_clip_is_the_same_bytes_for_every_agent_and_leaves_with_its_last_copy(chat, encoder):
+    clip, twin = chat.attach("phone.mov"), chat.attach("phone-2.mov", sid="other")
+    chat.say(_live("what happens?", video_paths=[clip]))
+    first = encoder.sent()
+    assert len(first) == 1 and encoder.sent() == first
+    encoder.drop("other", twin)
+    assert encoder.sent() == first
+    encoder.drop("s", clip)
+    assert not list(native_inputs_root().iterdir())
+
+
+def test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name(chat, encoder):
+    """#175989: ``.sent.mp4`` was where the encode went."""
+    clip, named = chat.attach("phone.mov"), chat.attach(".sent.mp4", sid="other")
+    chat.say(_live("what happens?", video_paths=[clip]))
+    (sent,) = encoder.sent()
+    assert sent != "data:video/mp4;base64," + base64.b64encode(b"clip").decode()
+    assert Path(named).read_bytes() == b"clip"
+    encoder.drop("s", clip)
+    assert Path(named).read_bytes() == b"clip"
+
+
+def test_an_encode_v1_1_1_left_beside_a_clip_goes_with_it_and_blocks_no_attachment(chat, encoder, tmp_path):
+    clip = chat.attach(".sent.mp4.mov")  # a transcript naming this one also contains the old encode's path
+    old = Path(clip).with_name(".sent.mp4")
+    old.write_bytes(b"encode")
+    encoder.drop("s", clip)
+    assert not old.parent.exists()
+    old.parent.mkdir()
+    old.write_bytes(b"encode")
+    (tmp_path / old.name).write_bytes(b"clip")
+    assert capture_native_media([tmp_path / old.name])[0]["path"] == str(old) and old.read_bytes() == b"clip"
 
 
 def test_video_read_serves_a_clip_the_rebuilt_request_carried(chat, monkeypatch):

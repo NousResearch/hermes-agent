@@ -628,7 +628,7 @@ async def test_run_manual_compression_skips_session_store_activity_bump_for_back
 ):
     """Regression for #166359: background cache_expiry / idle compaction must pass
     ``touch_activity=False`` to ``SessionStore.update_session`` so ``entry.updated_at`` is not bumped."""
-    from agent.conversation_compression_manual import CompressRequest
+    from agent.compaction.conversation_compression_manual import CompressRequest
 
     history = _make_history()
     compressed = [history[0], {"role": "assistant", "content": "compressed summary"}, history[-1]]
@@ -661,7 +661,7 @@ async def test_run_manual_compression_skips_session_store_activity_bump_for_back
 async def test_codex_app_server_dispatch_forwards_compaction_trigger(trigger):
     """#166359: the Codex app-server branch must forward ``trigger`` so background compaction
     stays off durable recency, while manual /compress (no trigger) keeps its semantics."""
-    from agent.conversation_compression_manual import CompressRequest
+    from agent.compaction.conversation_compression_manual import CompressRequest
 
     history = _make_history()
     runner = _make_runner(history)

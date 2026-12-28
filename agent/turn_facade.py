@@ -11,6 +11,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from typing import Any, Generator, Iterator, List, Optional
 
+from agent.activity_tracking import reset_local_activity_labels
 from agent.lazy_forward import forward as _forward
 from terminal_backends.terminal_scope import bind_terminal_task
 
@@ -34,6 +35,27 @@ def bind_detached_fork_origin(origin: str) -> Iterator[None]:
         yield
     finally:
         _FORK_ORIGIN.reset(token)
+
+
+def _close_turn(agent: Any, lease: Any, *, admitted: bool) -> None:
+    """Clear the turn's activity labels and clock, then release its lease, on every exit (including interrupted
+    early returns that skip finalize_turn). The durable clear is by session id: it runs only for an admitted turn,
+    and while the lease still keeps a successor from stamping the same row."""
+    try:
+        if lease is not None:
+            lease.stop_refresher()
+            lease.join_threads()
+            lease.clear_interrupt()  # refresher interrupt between stop and join; AFTER join
+    finally:
+        try:
+            with suppress(Exception):
+                if admitted:
+                    agent._reset_activity_labels_after_turn()
+                else:
+                    reset_local_activity_labels(agent)
+        finally:
+            if lease is not None:
+                lease.release()
 
 
 class TurnFacadeMixin:
@@ -82,10 +104,13 @@ class TurnFacadeMixin:
         from agent.prompt_cache_scope import declared_conversation_scope_safe
         from agent.relay_cwd import resolve_relay_scope_cwds
         from agent.review_idle_queue import QUEUE as _review_queue
+        from agent.session_activity import start_turn_clock
         from agent.subagent_lifecycle import bind_subagent_parent
         from agent.interrupt_scope import track_in_interrupt_scope
         from agent.turn_facade_lease import admit_durable_turn_lease, carry_unadmitted_user_message
-        from hermes_cli.observability.relay_shared_metrics import finish_task_run, start_task_run
+        from hermes_cli.observability.relay_shared_metrics import (
+            finish_task_run, relay_turn_outcome, start_task_run,
+        )
         from tools.connectors.data_use import bind_session_data_use
 
         effective_task_id = task_id or str(uuid.uuid4())
@@ -106,7 +131,7 @@ class TurnFacadeMixin:
         # Scope tokens start None: early returns leave the try before the set_*() calls and
         # the finally resets each one unconditionally.
         token = affinity_token = acct_token = None
-        task_started = task_finished = False
+        admitted = task_started = task_finished = False
         relay_outcome = "failed"
 
         try:
@@ -126,7 +151,7 @@ class TurnFacadeMixin:
                     "cancelled" if admission.early_result.get("interrupted") else "timed_out"
                 )
                 return admission.early_result
-            lease = admission.lease
+            admitted, lease = True, admission.lease
             conversation_history = admission.conversation_history
 
             relay_session_cwd, relay_turn_cwd = resolve_relay_scope_cwds(
@@ -185,6 +210,7 @@ class TurnFacadeMixin:
                   bind_terminal_task(effective_task_id)):
                 try:
                     if lease is not None:
+                        start_turn_clock(self)
                         lease.start()
                     result = run_conversation(
                         self, user_message, system_message, conversation_history, effective_task_id,
@@ -204,24 +230,16 @@ class TurnFacadeMixin:
                     # the interrupt clear itself waits for the thread join in the outer finally.
                     if lease is not None:
                         lease.stop_refresher()
-            terminal = result if isinstance(result, dict) else {}
-            relay_outcome = (
-                "cancelled" if terminal.get("interrupted") is True
-                else "failed" if terminal.get("failed") is True
-                else "success"
-            )
+            relay_outcome = relay_turn_outcome(result)
             relay_runtime.SESSION_COORDINATOR.finish_logical_calls(relay_turn, outcome=relay_outcome)
             if task_started:
                 task_finished = True
                 finish_task_run(**task_context, result=result)
             return result
         except BaseException as exc:
-            if isinstance(exc, (KeyboardInterrupt, InterruptedError)) or (
-                type(exc).__name__ == "CancelledError"
-            ):
-                relay_outcome = "cancelled"
-            elif isinstance(exc, TimeoutError):
-                relay_outcome = "timed_out"
+            # Only a cancel or timeout overrides: a later failure keeps the outcome already classified.
+            if (raised_outcome := relay_turn_outcome(error=exc)) != "failed":
+                relay_outcome = raised_outcome
             if relay_turn is not None:
                 relay_runtime.SESSION_COORDINATOR.finish_logical_calls(
                     relay_turn, outcome=relay_outcome
@@ -239,15 +257,7 @@ class TurnFacadeMixin:
                     if relay_lease is not None:
                         relay_runtime.SESSION_COORDINATOR.release_conversation(relay_lease)
                 finally:
-                    if lease is not None:
-                        lease.stop_refresher()
-                        lease.join_threads()
-                        lease.clear_interrupt()  # refresher interrupt between stop and join; AFTER join
-                        lease.release()
-                    # Always clear mid-turn labels on exit — including interrupted early returns
-                    # that skip finalize_turn. Keep ts.
-                    with suppress(Exception):
-                        self._reset_activity_labels_after_turn()
+                    _close_turn(self, lease, admitted=admitted)
                     if getattr(self, "_relay_pending_turn_id", None) == relay_turn_id:
                         self._relay_pending_turn_id = None
                     if acct_token is not None:

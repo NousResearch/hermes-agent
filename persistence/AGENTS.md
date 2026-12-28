@@ -40,6 +40,9 @@ implementation. Callers reach a store only through `persistence_assembly.py`.
   `SCHEMA_VERSION` (`persistence/sqlite/_schema_ddl.py`), and the initializer of the module that owns a
   feature's tables (for example `persistence/sqlite/gateway/_hosted_rooms_schema.py`). Change a table
   where it is already declared.
+- A new core column needs only its line in `SCHEMA_SQL`: `_reconcile_columns` adds it to existing stores,
+  and `SCHEMA_VERSION` moves for data migrations, not for a column. An index on such a column goes in
+  `DEFERRED_INDEX_SQL`, which runs after the columns exist; in `SCHEMA_SQL` it fails on older stores.
 - Before merging a schema change, open a store from the previous release with the new code, read-only
   and read-write.
 - A table whose `CREATE` statement builds its name at run time goes in `_RUNTIME_TABLES` in
@@ -53,5 +56,7 @@ implementation. Callers reach a store only through `persistence_assembly.py`.
 `persistence_assembly.py` and `tests`. It fails one that imports `persistence.sqlite`, and, outside
 `evals/` and `scripts/desktop_rig/` (harnesses that inspect stores from outside on purpose), one that
 opens state.db with `sqlite3`, `connect_tracked` or `open_db` or runs SQL on its tables.
+Inside `persistence/sqlite/` it fails a new read of the process home (`_HOME_READERS`) that `_HOME_READS`
+does not list with a reason: a store reads only beside its own profile folder.
 `scripts/ci/state_db_access_allowlist.tsv` lists the files still moving onto the interface; a new line needs a persistence owner's review, and a
 listed file that stops offending fails the run until its line is removed.

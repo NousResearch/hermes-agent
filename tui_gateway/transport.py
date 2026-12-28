@@ -85,14 +85,14 @@ def serialize_frame(obj: dict, peer: str, log: logging.Logger) -> str:
     the original id. Shared by every transport: without it the TypeError escaped from a pool
     worker (the executor swallows it), so the client waited forever with no log line (#92506)."""
     try:
-        return json.dumps(obj, ensure_ascii=False)
+        return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
     except (TypeError, ValueError) as exc:
         rid = obj.get("id") if isinstance(obj, dict) else None
         log.error("frame serialization failed peer=%s id=%s error_type=%s error=%s",
                   peer, rid, type(exc).__name__, exc)
         fallback = {"jsonrpc": "2.0", "id": rid,
                     "error": {"code": -32603, "message": f"response serialization error: {exc}"}}
-        return json.dumps(fallback, ensure_ascii=False)
+        return json.dumps(fallback, ensure_ascii=False, separators=(",", ":"))
 
 
 def accepts_encoded(write):
@@ -106,6 +106,16 @@ def write_stamped(transport: Transport, obj: dict, line: str | None) -> bool:
     if line is not None and getattr(write, "accepts_encoded", False) is True:
         return write(obj, encoded=line)
     return write(obj)
+
+
+def post_frame(transport: Transport, obj: dict) -> bool:
+    """Send a frame that goes to every client without waiting for this one's socket, when it can queue."""
+    post = getattr(type(transport), "post", None)
+    return post(transport, obj) if post is not None else transport.write(obj)
+
+
+# How far one client may fall behind before it is cut off to reconnect and resync.
+MAX_PENDING_BYTES = 4 * 1024 * 1024
 
 
 class StdioTransport:
@@ -180,7 +190,7 @@ class FanoutTransport:
     # that fell ~95 KB behind on a loaded host (a `chat -q` turn then ended `session_replay_gap`)
     # while the 4 MB budget was 2% used.
     _MAX_PENDING_FRAMES = 16384
-    _MAX_PENDING_BYTES = 4 * 1024 * 1024
+    _MAX_PENDING_BYTES = MAX_PENDING_BYTES
 
     def __init__(self, *transports: Transport) -> None:
         self._lock = threading.Lock()

@@ -240,6 +240,7 @@ import { liveWindowState, overlayWindowState } from './connection-window-state'
 import { describeCrashReason, installCrashForensics } from './crash-forensics'
 import { createCrashRecoveryTracker, fileRunStateStore } from './crash-recovery-notice'
 import { parseDataUrl } from './data-url'
+import { createDataUrlReadMaxSetting } from './data-url-read-max-setting'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { createPreflightGatewayRunner, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS, defaultPluginsBootStep } from './default-plugins-preflight'
 import { DEFAULT_PROJECT_DIR_CONFIG_FILENAME, writeDefaultProjectDirFile } from './default-project-dir'
@@ -327,11 +328,8 @@ import { registerGitIpc } from './git-ipc'
 import {
   assertExistingPathForOpen,
   ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES,
-  clampDataUrlReadMaxMb,
   composerImageBufferFromIpc,
   composerPasteTextFromIpc,
-  DATA_URL_READ_DEFAULT_MAX_MB,
-  dataUrlReadMaxBytesFromMb,
   DEFAULT_FETCH_TIMEOUT_MS,
   enableBasicPasswordStoreEncryption,
   encryptDesktopSecret as encryptDesktopSecretStrict, errorCode, errorMessage,
@@ -14803,46 +14801,16 @@ const nativeNotifications = registerNativeNotifications({
 // persisted MB value so every IPC read honours Settings → Chat without the
 // renderer having to pass maxBytes on each call. Default is 16 MB; clamp
 // lives in hardening.ts.
-const DATA_URL_READ_MAX_CONFIG_PATH = path.join(app.getPath('userData'), 'data-url-read-max.json')
+const dataUrlReadMax = createDataUrlReadMaxSetting(path.join(app.getPath('userData'), 'data-url-read-max.json'))
 
-function readPersistedDataUrlReadMaxMb() {
+ipcMain.handle('hermes:data-url-read-max:get', () => dataUrlReadMax.get())
+ipcMain.handle('hermes:data-url-read-max:set', async (_event, maxMb) => {
   try {
-    return clampDataUrlReadMaxMb(JSON.parse(fs.readFileSync(DATA_URL_READ_MAX_CONFIG_PATH, 'utf8')).maxMb)
-  } catch {
-    return DATA_URL_READ_DEFAULT_MAX_MB
-  }
-}
-
-let dataUrlReadMaxMb = readPersistedDataUrlReadMaxMb()
-
-function persistDataUrlReadMaxMb(maxMb) {
-  const next = clampDataUrlReadMaxMb(maxMb)
-  dataUrlReadMaxMb = next
-
-  try {
-    fs.mkdirSync(path.dirname(DATA_URL_READ_MAX_CONFIG_PATH), { recursive: true })
-    fs.writeFileSync(DATA_URL_READ_MAX_CONFIG_PATH, JSON.stringify({ maxMb: next }, null, 2), 'utf8')
+    return await dataUrlReadMax.set(maxMb)
   } catch (error) {
     rememberLog(`[data-url-read-max] write failed: ${errorMessage(error)}`)
-  }
 
-  return next
-}
-
-ipcMain.handle('hermes:data-url-read-max:get', () => ({
-  maxMb: dataUrlReadMaxMb,
-  // Keep the default bytes constant visible for tests / diagnostics.
-  defaultMaxMb: DATA_URL_READ_DEFAULT_MAX_MB,
-  maxBytes: dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb)
-}))
-
-ipcMain.handle('hermes:data-url-read-max:set', (_event, maxMb) => {
-  const next = persistDataUrlReadMaxMb(maxMb)
-
-  return {
-    maxMb: next,
-    defaultMaxMb: DATA_URL_READ_DEFAULT_MAX_MB,
-    maxBytes: dataUrlReadMaxBytesFromMb(next)
+    throw error
   }
 })
 
@@ -14854,7 +14822,7 @@ ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
   try {
     return await readBridged(bridgedPath, readPath => readFileDataUrlForIpc(readPath, {
       automatic: mode === 'automatic',
-      maxBytes: dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb),
+      maxBytes: dataUrlReadMax.get().maxBytes,
       mimeType: mimeTypeForPath(resolveRequestedPathForIpc(readPath, { purpose: 'File preview' })),
       purpose: 'File preview'
     }))
@@ -14869,7 +14837,7 @@ ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
 
 ipcMain.handle('hermes:uploadLocalFile', withCloudSignInSentinel(createLocalFileUploader({
   destination: (profile, path) => profileRequestSource(profile, path, profileRouteOptions, remoteRouteFor),
-  imageMaxBytes: () => dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb),
+  imageMaxBytes: () => dataUrlReadMax.get().maxBytes,
   log: line => {
     rememberLog(line)
     scheduleDesktopLogFlush()

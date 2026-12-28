@@ -270,6 +270,37 @@ class TestCreateJob:
                     assert jobs.get_job(job_id)["provider"] is None
 
     @pytest.mark.asyncio
+    async def test_model_and_provider_are_stored_changed_and_cleared(self, adapter, tmp_path, monkeypatch):
+        """POST and PATCH keep the model as well as the provider; a blank or null one follows the main model again."""
+        from cron import jobs
+
+        monkeypatch.setattr("cron.jobs.CRON_DIR", tmp_path / "cron")
+        monkeypatch.setattr("cron.jobs.JOBS_FILE", tmp_path / "cron" / "jobs.json")
+        monkeypatch.setattr("cron.jobs.OUTPUT_DIR", tmp_path / "cron" / "output")
+
+        def pin(job_id):
+            job = jobs.get_job(job_id)
+            return job["provider"], job["model"]
+
+        async with TestClient(TestServer(_create_app(adapter))) as cli:
+            with patch(f"{_MOD}._CRON_AVAILABLE", True), patch(f"{_MOD}._cron_create", jobs.create_job), patch(
+                f"{_MOD}._cron_update", jobs.update_job
+            ):
+                resp = await cli.post("/api/jobs", json={
+                    "name": "demo", "prompt": "demo", "schedule": "0 9 * * *",
+                    "provider": "openrouter", "model": "vendor/one"})
+                job_id = (await resp.json())["job"]["id"]
+                assert pin(job_id) == ("openrouter", "vendor/one")
+                for body, expected in (
+                    ({"provider": " anthropic ", "model": "two"}, ("anthropic", "two")),
+                    ({"name": "renamed"}, ("anthropic", "two")),
+                    ({"provider": " ", "model": None}, (None, None)),
+                ):
+                    resp = await cli.patch(f"/api/jobs/{job_id}", json=body)
+                    assert resp.status == 200
+                    assert pin(job_id) == expected
+
+    @pytest.mark.asyncio
     async def test_create_job_prompt_too_long(self, adapter):
         """POST /api/jobs with prompt > 5000 chars returns 400."""
         app = _create_app(adapter)

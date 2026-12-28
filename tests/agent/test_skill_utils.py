@@ -588,9 +588,12 @@ def test_parse_frontmatter_coerces_nested_metadata_dates():
         "metadata:\n"
         "  released: 2025-12-01\n"
         "  when: 2025-12-01 09:30:00\n"
+        "  releases:\n"
+        "    2025-12-01: launched\n"
         "---\nbody\n"
     )
     fm, _ = parse_frontmatter(content)
     assert fm["metadata"]["released"] == "2025-12-01"
     assert fm["metadata"]["when"] == "2025-12-01T09:30:00"
+    assert fm["metadata"]["releases"] == {"2025-12-01": "launched"}
     json.dumps(fm)  # must not raise

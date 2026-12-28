@@ -56,6 +56,7 @@ _PS_OPTION_STEP = (
     r"|[\"']?(?:\$[\w:]+|\$[@*]|@\w+|%(?:\w+%|\*)|" + _PS_EXPANSION + r")++" + _PS_NAME_END + r"))")
 _PS_ENCODED_COMMAND_SWITCH = (
     r"(?:.*\s-(?:encodedcommand|enc|e)\b"
-    # The rest of the program word: pwsh-preview.cmd, $(which pwsh 2>/dev/null), (Get-Command pwsh).Source
-    r"|(?:-preview|-lts)?(?:\.(?:exe|cmd|dll))?(?:\s*2>\s*/dev/null(?=[)`]))?[)`\"']*+(?:\.(?:source|path)\b)?"
+    # The rest of the program word: pwsh-preview.cmd, $(which pwsh 2>/dev/null | head -1), (Get-Command pwsh).Source
+    r"|(?:-preview|-lts)?(?:\.(?:exe|cmd|bat|com|dll))?(?:(?:\s*2>(?:\s*/dev/null|&1))?(?:\s*(?:\|\|?|&&)[^)`\n]*+)?(?=[)`]))?"
+    r"[)`\"']*+(?:\.(?:source|path|definition)\b)?"
     r"(?:" + _PS_OPTION_STEP + r"{64}+|" + _PS_OPTION_STEP + r"*+" + _PS_GAP + _PS_ENCODED_COMMAND_SPELLINGS + r"))")

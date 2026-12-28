@@ -437,7 +437,10 @@ def test_ssh_identity_file_path_does_not_withhold_home_or_user(managed_config, i
         observed = observe_child(local._make_run_env(dict(os.environ)), names)
     else:
         observed = observe_child(local._sanitize_subprocess_env(dict(os.environ)), names)
-    assert observed == {"HOME": os.environ["HOME"], "USER": "env-test", MANAGED_REFS[0]: None}
+    # The foreground shell is a login shell: the machine's startup files may set a HOME of their own.
+    home = observed["HOME"] if builder == "foreground" else os.environ["HOME"]
+    assert home
+    assert observed == {"HOME": home, "USER": "env-test", MANAGED_REFS[0]: None}
 
 
 def test_stdio_mcp_child_withholds_the_managed_names_a_terminal_child_does(managed_config, monkeypatch):

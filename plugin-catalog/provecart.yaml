@@ -1,0 +1,18 @@
+name: provecart
+title: ProveCart
+repo: https://github.com/provecart/provecart
+sha: f9df77aae237132dce6b4190a162cf35951bb301
+subdir: integrations/hermes
+description: "User-requested ProveCart pre-payment verification for proposed shopping carts, travel bookings and service reservations. Portable Agent Plugins v1 package with a public workflow skill and three hosted MCP verification tools. Free self-service trial includes 25 lifetime rules-only checks with no automatic charges. Disclosure — hosted connector with no local code; needs a ProveCart account and API key, which you get on their website and enter in Hermes plugin settings. The account includes 25 rules-only checks in total; more need a separate paid arrangement. Each check sends the proposed order, booking or reservation and your stated requirements to api.provecart.com, where ProveCart keeps verification records and usage counts. Results also enter your conversation and reach your model provider. The server is marked untrusted, so Hermes asks before each tool call unless you have allowed that tool or turned approvals off. A MATCH result is not permission to pay. The tools are served by ProveCart at run time and are not covered by the pinned commit."
+maintainer: provecart
+tier: community
+category: tools
+docs_url: https://github.com/provecart/provecart/tree/f9df77aae237132dce6b4190a162cf35951bb301/integrations/hermes
+version: "0.1.1"
+requires_hermes: ">=1.0.6"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

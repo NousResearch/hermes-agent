@@ -5576,6 +5576,47 @@ export interface RollbackSessionDiffResult {
   empty?: boolean
   error?: string | null
 }
+/** ``path``: absolute under the session's cwd, or relative to it. ``hash``: a full hash from ``versions``, to also read that version. */
+export interface RollbackFileHistoryParams {
+  session_id: string
+  profile?: string | null
+  path: string
+  hash?: string | null
+}
+/** ``gateway/session_file_versions.py::file_history``. ``versions`` are newest first; ``current_hash`` is the sha256 of the file on disk (``""`` when checkpoints are off) and ``matches`` the newest version with those bytes. A later checkpoint can rename every hash, so reload after a restore. */
+export interface RollbackFileHistoryResult {
+  enabled: boolean
+  versions: RollbackFileVersion[]
+  current_hash: string
+  matches?: string | null
+  preview?: RollbackFilePreview | null
+}
+/** One retained content of the file, named by the first checkpoint that holds it. */
+export interface RollbackFileVersion {
+  hash: string
+  timestamp: number
+  reason: string
+}
+/** The selected version: ``text`` (with ``diff``, unified, current -> selected; empty when equal) or ``image`` (a png/jpeg/gif/webp data URL). ``unavailable`` says why there is neither, or, beside ``text``, why there is no ``diff``. Nothing is ever cut short. */
+export interface RollbackFilePreview {
+  text?: string | null
+  image?: string | null
+  diff?: string | null
+  unavailable?: string | null
+}
+/** ``hash`` and ``current_hash`` as ``rollback.file_history`` returned them. */
+export interface RollbackFileRestoreParams {
+  session_id: string
+  profile?: string | null
+  path: string
+  hash: string
+  current_hash: string
+}
+/** ``ok: false`` carries the reason. The file is only replaced once its current content is proven to be in a checkpoint. */
+export interface RollbackFileRestoreResult {
+  ok: boolean
+  error?: string | null
+}
 /** ``format``: json (default) / md / markdown / html / snapshot (``normalize_save_format``). */
 export interface SessionExportParams {
   session_id: string
@@ -8146,6 +8187,10 @@ export interface CanonicalRpcMethods {
   /** Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started (after a delivered transfer ended 'interrupted': field admission_id, detail 'steer_evidence=<state>: ...', as prompt.receipt answers it), session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found. */
   'prompt.steer_queued': { params: CanonicalSteerQueuedParams; result: AdmissionStatus }
   'prompt.submit': { params: CanonicalSubmitParams; result: CanonicalSubmitResult }
+  /** One file's retained checkpoint versions, and with a hash that version's content and diff. */
+  'rollback.file_history': { params: RollbackFileHistoryParams; result: RollbackFileHistoryResult }
+  /** Replace one file with a checkpoint version, unless it changed since current_hash was read. */
+  'rollback.file_restore': { params: RollbackFileRestoreParams; result: RollbackFileRestoreResult }
   /** The classic CLI's /diff session: everything changed since the session's earliest retained checkpoint, as data for its terminal renderer. */
   'rollback.session_diff': { params: RollbackSessionDiffParams; result: RollbackSessionDiffResult }
   /** Owner identity and the canonical capabilities a client may rely on. */
@@ -8230,6 +8275,8 @@ export const CANONICAL_RPC_METHODS = [
   'prompt.resume_queue',
   'prompt.steer_queued',
   'prompt.submit',
+  'rollback.file_history',
+  'rollback.file_restore',
   'rollback.session_diff',
   'runtime.describe',
   'session.account_usage',

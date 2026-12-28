@@ -33,6 +33,7 @@ import { ruSharedMetrics } from './ru_shared_metrics'
 import { ruThemePicker } from './ru_theme_picker'
 import { ruUpdateChannel } from './ru_update_channel'
 import { ruUpdateWait } from './ru_update_wait'
+import { ruVersionHistory } from './ru_version_history'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
@@ -3992,7 +3993,8 @@ export const ruOverrides = {
         `${count} ${RU_NOUN(count, 'запись лога', 'записи лога', 'записей лога')} добавлено в композер`
     },
     web: ruPreviewWeb,
-    reportExport: ruReportExport
+    reportExport: ruReportExport,
+    versionHistory: ruVersionHistory
   },
   interfaceMode: {
     title: 'Режим интерфейса',

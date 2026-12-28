@@ -486,15 +486,17 @@ def test_text_alias_cannot_overwrite_a_score(tmp_path, monkeypatch):
     assert score.read_bytes() == raw
 
 
-def test_utf16_attribute_table_uses_the_text_reader(tmp_path, monkeypatch):
+@pytest.mark.parametrize("encoding", ["utf-16", "cp1252"])
+def test_attribute_table_preserves_encoding_on_patch(tmp_path, monkeypatch, encoding):
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
     table = tmp_path / "attributes.mid"
-    raw = "Paris,1\n".encode("utf-16")
-    table.write_bytes(raw)
-    assert "Paris,1" in json.loads(read_file_tool(str(table), task_id="wide"))["content"]
-    assert "error" in json.loads(write_file_tool(str(table), "replacement", task_id="wide"))
-    assert table.read_bytes() == raw
+    table.write_bytes("Café,1\n".encode(encoding))
+    if encoding == "utf-16":
+        assert "Café,1" in json.loads(read_file_tool(str(table), task_id="wide"))["content"]
+    result = patch_tool(path=str(table), old_string="1", new_string="2", task_id="wide")
+    assert "error" not in json.loads(result)
+    assert table.read_bytes() == "Café,2\n".encode(encoding)
 
 
 @pytest.mark.platforms("posix")

@@ -869,7 +869,7 @@ def _binary_reference_block(ref: ContextReference, path: Path) -> str:
         descriptor=mime,
         reason="binary file, not inlined as text.",
         guidance=(
-            "Use read_file with limit=80 to inspect the score, then paginate for more notes."
+            "Use read_file with limit=80 for a first look, then paginate as needed."
             if path.suffix.lower() in MIDI_EXTENSIONS else
             "Use your tools to work with it (read or convert it, extract its text, "
             "or view/render it as needed); do not tell the user the file type is unsupported."

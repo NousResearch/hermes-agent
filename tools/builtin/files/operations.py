@@ -857,6 +857,8 @@ class ShellFileOperations(FileOperations):
             'rt="$(readlink -f "$t" 2>/dev/null || realpath "$t" 2>/dev/null || true)"; '
             '[ -n "$rt" ] && { t="$rt"; d="$(dirname "$t")"; }; '
             "fi; "
+            # `mv tmp dir` would move the temp INTO the directory and exit 0: a success-shaped no-write.
+            f'[ -d "$t" ] && {{ printf "%s" "$t {_native_io.DIRECTORY_TARGET_ERROR}"; exit 1; }}; '
             'mkdir -p "$d"; '
             'tmp="$(mktemp -p "$d" ' + tmpl + ' 2>/dev/null '
             '|| mktemp "$d/.hermes-tmp.$$.XXXXXX" 2>/dev/null '
@@ -950,7 +952,12 @@ class ShellFileOperations(FileOperations):
             return "unavailable"
         if sample.startswith(MIDI_MAGIC):
             return "midi"
-        return "binary" if self._is_likely_binary_bytes(sample) else "text"
+        if self._keeps_utf16 and _utf16_bom_encoding(sample):
+            return "text"
+        # MapInfo also writes legacy single-byte tables. Patches preserve undecodable bytes.
+        if b"\x00" in sample or self._is_likely_binary(path, sample.decode("utf-8", "surrogateescape")):
+            return "binary"
+        return "text"
 
     def _detect_binary(self, path: str) -> tuple[bool, Optional[bytes]]:
         """``(is_binary, sample_bytes)`` — byte-layer detection when the transport

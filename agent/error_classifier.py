@@ -126,9 +126,8 @@ _BILLING_PATTERNS = (
     "billing hard limit", "exceeded your current quota", "account is deactivated", "plan does not include",
     "out of extra usage", "out of funds", "run out of funds", "balance_depleted", "insufficient funds",
     "can only afford",
-    # OpenRouter org-level monthly cap arrives as 403 "Budget limit exceeded (monthly limit)" (#107166):
-    # account exhaustion, not a credential problem.
-    "budget limit exceeded",
+    # Monthly caps, not a bad request or key: Anthropic Console account/workspace 400 (#80553), OpenRouter org 403 (#107166).
+    "specified api usage limits", "specified workspace api usage limits", "budget limit exceeded",
     *_FREE_TIER_REFUSAL_PATTERNS,
     # LiteLLM proxies word a hard cap as "hard billing limit" (structured twin:
     # ``terminal_quota_exhausted`` in _BILLING_ERROR_CODES). "terminal billing
@@ -1885,6 +1884,9 @@ def _body_of(exc: Any) -> Optional[dict]:
     if isinstance(body, dict):
         return body
     response = getattr(exc, "response", None)
+    if isinstance(response, dict):  # botocore ClientError
+        err = response.get("Error")
+        return {"error": {"message": err.get("Message")}} if isinstance(err, dict) else None
     try:
         json_body = response.json() if response is not None else None
     except Exception:
@@ -1915,11 +1917,8 @@ def server_forbids_retry(error: Exception) -> bool:
 
 def _status_code_from_body(body: Any) -> Optional[int]:
     """Numeric HTTP error status (400-599) from ``error.code``/``code`` in a structured body.
-    An aggregator/relay can deliver the upstream failure only this way — as an
-    error object inside an HTTP-200 SSE stream — leaving the SDK to raise a
-    status-less ``APIError`` whose ``body`` carries the status (#121270). String
-    codes stay symbolic (``_code_from_payload``'s ``"400" is not a code``), unlike the
-    string-parsing text-SSE sibling ``chat_completion_helpers._status_code_from_payload``."""
+    A relay can deliver the upstream failure only as an error object inside an HTTP-200 SSE stream, which
+    the SDK raises status-less (#121270). String codes stay symbolic, unlike the text-SSE sibling."""
     if not isinstance(body, dict):
         return None
     error_obj = _error_obj(body)

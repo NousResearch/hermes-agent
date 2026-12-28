@@ -33,7 +33,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import _DB_PERSISTED_MARKER
+from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 from persistence.conversation.messages import ConversationRequest, NewMessage, TranscriptRead, TranscriptView
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import conversation, transcript_rows
@@ -121,7 +121,7 @@ def test_rotation_copied_replay_notice_never_becomes_a_durable_result(store, tmp
     """A partial batch reloads with a projected UNKNOWN notice for the unanswered call. Compaction's
     rotation copy (``_fresh_compaction_message_copy``) drops the persist marker; the next flush must
     still not append the notice as a real tool row, which coverage would then skip."""
-    from agent.context_compressor import _fresh_compaction_message_copy
+    from agent.compaction.context_compressor import _fresh_compaction_message_copy
 
     agent = _make_agent(store, tmp_path)
     sid = agent.session_id

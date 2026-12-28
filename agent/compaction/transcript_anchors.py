@@ -112,7 +112,7 @@ def _pruned_skill_reload_notice(compressed: list) -> str:
     """Reload notice for skills whose bodies were pruned, or ``""``.
     Scans ``[SKILL_PRUNED: ...]`` markers in the post-compression transcript; first-seen order, deduplicated,
     capped at ``_MAX_PRUNED_SKILL_MARKERS``."""
-    from agent.context_compressor import _MAX_PRUNED_SKILL_MARKERS, _extract_pruned_skill_names
+    from agent.compaction.context_compressor import _MAX_PRUNED_SKILL_MARKERS, _extract_pruned_skill_names
     names: list = []
     for message in compressed:
         if not isinstance(message, dict):
@@ -164,7 +164,7 @@ CompressedUserTurnOutcome = Literal[
 
 def _insert_real_user_anchor(messages: list, anchor: dict) -> CompressedUserTurnOutcome:
     """Insert the latest human turn without breaking role alternation."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
 
     def _role(msg: Any) -> Optional[str]:
         return msg.get("role") if isinstance(msg, dict) else None
@@ -205,7 +205,7 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
     # caller keeps, so without the stamp the next _persist_session → _flush_messages_to_session_db_unlocked
     # walk treats the whole compacted transcript as unpersisted and re-INSERTs it — the live set doubles on
     # every compaction (~58K → ~512K tokens in production).
-    from agent.context_compressor import ContextCompressor, _fresh_compaction_message_copy
+    from agent.compaction.context_compressor import ContextCompressor, _fresh_compaction_message_copy
     if any(ContextCompressor._has_merged_inflight_replay(message) for message in compressed):
         # The in-flight request was restated onto the summary carrier (#100818); an anchor would duplicate it.
         return "already_present"
@@ -246,7 +246,7 @@ def _stamp_scoped_twins(targets: list, source: dict, *, exact_counts_stamped: bo
     Exact-timestamp twins are preferred: when the source carries a timestamp and any exact twin was stamped
     (or, with ``exact_counts_stamped``, merely exists), the broad scoped pass is skipped so a content-equal
     old duplicate is left alone."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     source_timestamp = source.get("timestamp")
     exact_hit = False
     if source_timestamp is not None:
@@ -458,7 +458,7 @@ def _insert_missing_reply_slice(
     reused_ids: frozenset, rough_in: int, session_id: Optional[str], min_pos: int = 0,
 ) -> list[dict]:
     """Reinsert the earliest valid, shrink-safe suffix of ``original_messages[start:end]``."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
 
     index = _reply_insertion_index(original_messages[end:], compressed, reused_ids=reused_ids, min_pos=min_pos)
     if index is None:
@@ -647,7 +647,7 @@ def _continuation_marker_outcome(
     its own. A marker there opens that message for the model ("no human user turn was available",
     then what the human typed) and sits in the transcript as a message nobody sent, so none is added.
     """
-    from agent.context_compressor import COMPRESSION_CONTINUATION_USER_CONTENT
+    from agent.compaction.context_compressor import COMPRESSION_CONTINUATION_USER_CONTENT
     from agent.message_metadata import append_message
     from session_rules.turns import is_compaction_summary_message
 

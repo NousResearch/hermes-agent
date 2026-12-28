@@ -283,7 +283,7 @@ class TestProviderOverflowBypassesCooldown:
             {"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i} " * 400}
             for i in range(20)
         ]
-        with patch("agent.context_compressor.call_llm", fake_call_llm):
+        with patch("agent.compaction.context_compressor.call_llm", fake_call_llm):
             out, _ = compress_context(
                 agent, live, "sys", approx_tokens=500_000, bypass_cooldown=True
             )
@@ -304,7 +304,7 @@ class TestProviderOverflowBypassesCooldown:
 
         live = _messages()
         before = copy.deepcopy(live)
-        with patch("agent.context_compressor.call_llm", fake_call_llm):
+        with patch("agent.compaction.context_compressor.call_llm", fake_call_llm):
             out, _ = compress_context(agent, live, "sys", approx_tokens=500_000)
         assert calls == [] and out == before
         assert compression_blocked_transiently(agent) is True, (

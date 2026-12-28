@@ -438,6 +438,7 @@ def test_oversized_text_reference_maps_host_attachment_to_container_path(
 
 @pytest.mark.parametrize(("name", "data", "midi"), [
     ("archive.zip", b"PK\x03\x04binary-zip-bytes", False),
+    ("cities.mid", b'"Paris",1', True),
     ("score.MIDI", b"MThd\x00\x00\x00\x06", True),
 ])
 def test_binary_reference_block_keeps_host_path_on_local_backend(tmp_path: Path, monkeypatch, name, data, midi):
@@ -460,6 +461,8 @@ def test_binary_reference_block_keeps_host_path_on_local_backend(tmp_path: Path,
     )
 
     assert ("read_file with limit=80" in result.message) is midi
+    if name == "cities.mid":
+        assert "score" not in result.message and "notes" not in result.message
     assert result.expanded
     assert str(payload) in result.message
     assert "/root/.hermes/attachments/" not in result.message

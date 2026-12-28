@@ -410,29 +410,28 @@ class _ChannelReleases:
     stops: dict[tuple[int, int], list[tuple[int, int]]] = field(default_factory=dict)
     stop_count: int = 0
 
-    def match_retriggers(self, notes: list[MidiNote]) -> None:
+    def match_retriggers(self, midi: ParsedMidi) -> None:
         """A channel stop before a retrigger frees the next key-up for the new attack."""
         if not self.stops:
             return
         for stops in self.stops.values():
             stops.sort()
         keys: dict[tuple[int, int, int], list[MidiNote]] = {}
-        for note in notes:
+        for note in midi.notes:
             dest = note.destination
-            if (0, dest) in self.stops:
+            if (midi.pattern(note.track), dest) in self.stops:
                 keys.setdefault((note.track, dest, note.pitch), []).append(note)
-        for (_, dest, _), group in keys.items():
+        for (track, dest, _), group in keys.items():
             if len(group) > 1:
-                _pair_stopped_key(group, self.stops[0, dest])
+                _pair_stopped_key(group, self.stops[midi.pattern(track), dest])
 
-    def apply(self, notes: list[MidiNote], fmt: int) -> None:
-        if fmt == 1:
-            self.match_retriggers(notes)
+    def apply(self, midi: ParsedMidi) -> None:
+        self.match_retriggers(midi)
         if not self.events:
             return
         for events in self.events.values():
             events.sort(reverse=True)
-        for note in notes:
+        for note in midi.notes:
             if not note.unclosed:
                 continue
             releases = self.events.get((note.destination, note.pitch))
@@ -565,7 +564,7 @@ class _TrackReader:
         # After a channel stop, the next key-up belongs to the retriggered note.
         if stack and stop:
             while stack and stack[0][2] < stop[1]:
-                self.finish_note(key, stop, unclosed=self.midi.fmt == 1)
+                self.finish_note(key, stop, unclosed=True)
         if stack and len(stack) >= _MAX_ACTIVE_PER_KEY:
             self.finish_note(key, (tick, offset))
             self.warn_once(f"overlapping active notes capped at {_MAX_ACTIVE_PER_KEY} per pitch; older notes shortened")
@@ -811,7 +810,7 @@ def parse_midi_bytes(data: bytes) -> ParsedMidi:
     midi.notes = [item[-1] for item in earliest]
     earliest.clear()
     midi.tempos = list(tempo_preview.values())
-    releases.apply(midi.notes, fmt)
+    releases.apply(midi)
     _apply_timing(midi, timing, releases)
     return midi
 

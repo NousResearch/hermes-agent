@@ -308,6 +308,20 @@
     "notes": [{"start": 0.125, "end": 0.25}, {"start": 0.375, "end": 0.5}, {"start": 0.75, "end": 0.875}]
   },
   {
+    "name": "consecutive stops before a retrigger in format 0",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 90 3c 64 78 b0 7b 00 78 b0 78 00 78 90 3c 64 78 80 3c 40 00 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.125}, {"start": 0.375, "end": 0.5}]
+  },
+  {
+    "name": "consecutive stops before a retrigger in format 2",
+    "format": 2,
+    "division": 480,
+    "tracks": [[{"hex": "00 90 3c 64 78 b0 7b 00 78 b0 78 00 78 90 3c 64 78 80 3c 40 00 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.125}, {"start": 0.375, "end": 0.5}]
+  },
+  {
     "name": "two stops close the previous note at the first stop",
     "format": 1,
     "division": 480,

@@ -220,7 +220,7 @@ def test_idle_compaction_respects_anti_thrash_breaker(tmp_path: Path) -> None:
     The idle path is an automatic entrypoint, so two prior ineffective
     compactions must silence it too.
     """
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     db = storage_handle(tmp_path)
     sid = "IDLE_THRASH"
@@ -228,7 +228,7 @@ def test_idle_compaction_respects_anti_thrash_breaker(tmp_path: Path) -> None:
     agent = _prep_idle_agent(db, sid)
 
     with patch(
-        "agent.context_compressor.get_model_context_length", return_value=100_000
+        "agent.compaction.context_compressor.get_model_context_length", return_value=100_000
     ):
         compressor = ContextCompressor(
             model="test/model",

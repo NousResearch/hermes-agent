@@ -4376,6 +4376,8 @@
     "redesign.routines.aboutField",
     "redesign.routines.actions.change",
     "redesign.routines.actions.delete",
+    "redesign.routines.actions.dismiss",
+    "redesign.routines.actions.dismissHint",
     "redesign.routines.actions.retry",
     "redesign.routines.actions.runNow",
     "redesign.routines.actions.runNowHint",

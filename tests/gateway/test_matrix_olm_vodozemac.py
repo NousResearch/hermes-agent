@@ -221,7 +221,7 @@ def test_crypto_store_migration_backs_up_and_preserves_keys(tmp_path, keys):
     from mautrix.types import IdentityKey, RoomID, SessionID
 
     account_id = "@hermes:example.org"
-    db_path = tmp_path / "crypto #1.db"  # a home may hold characters a file: URI must escape
+    db_path = tmp_path / "crypto 100%.db"  # a home may hold characters a file: URI must escape
     _seed_libolm_store(db_path, account_id)
     before = _rows(db_path)
 
@@ -264,10 +264,12 @@ def test_failed_migration_leaves_the_libolm_store_untouched(tmp_path, monkeypatc
     _seed_libolm_store(db_path, "@hermes:example.org")
     before = _rows(db_path)
 
+    real_account = vodozemac.Account
+
     class _Account:  # the account is saved last: everything before it is already written
         @staticmethod
         def from_libolm_pickle(*args):
-            vodozemac.Account.from_libolm_pickle(*args)
+            real_account.from_libolm_pickle(*args)
             return types.SimpleNamespace(pickle=lambda _key: 1 / 0)
 
     monkeypatch.setattr(vodozemac, "Account", _Account)

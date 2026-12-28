@@ -47,7 +47,8 @@ def fresh_dependency_boundary(monkeypatch):
         yield fake_types
 
 
-def test_fresh_install_rebinds_type_globals_without_nameerror(fresh_dependency_boundary):
+def test_fresh_install_rebinds_type_globals_without_nameerror(fresh_dependency_boundary, monkeypatch):
+    monkeypatch.setattr(pm_extras, "missing", lambda extra: ("mautrix",))  # CI has [matrix] installed
     assert matrix_adapter.ensure_matrix_deps() is True
     # The rebind actually landed on the adapter module globals.
     assert matrix_adapter.EventType is fresh_dependency_boundary.EventType
@@ -56,8 +57,9 @@ def test_fresh_install_rebinds_type_globals_without_nameerror(fresh_dependency_b
 
 
 def test_failed_install_returns_false_with_hint_and_never_raises(
-    fresh_dependency_boundary, caplog
+    fresh_dependency_boundary, caplog, monkeypatch
 ):
+    monkeypatch.setattr(pm_extras, "missing", lambda extra: ("mautrix",))
     # Same fresh state but the post-install import genuinely fails (no mautrix):
     # must return False with the install hint — and, per the bug class, must not
     # leak anything other than ImportError out of ensure_and_bind.

@@ -48,7 +48,7 @@ import threading
 import time
 import types
 from collections import OrderedDict
-from typing import Any, Optional
+from typing import Any, Optional, Self
 
 import vodozemac as _vz
 
@@ -106,7 +106,7 @@ class OlmHashError(Exception):
     """Kept for API compatibility with python-olm; never raised."""
 
 
-_VZ_ERRORS: tuple[type, ...] = tuple(
+_VZ_ERRORS: tuple[type[Exception], ...] = tuple(
     getattr(_vz, name)
     for name in (
         "KeyException",
@@ -263,7 +263,7 @@ class Account:
 
     _vz: Any
 
-    def __new__(cls, *args: Any, **kwargs: Any) -> Account:
+    def __new__(cls, *args: Any, **kwargs: Any) -> Self:
         obj = super().__new__(cls)
         obj._vz = None
         return obj
@@ -364,7 +364,7 @@ class Session:
 
     _vz: Any
 
-    def __new__(cls, *args: Any, **kwargs: Any) -> Session:
+    def __new__(cls, *args: Any, **kwargs: Any) -> Self:
         obj = super().__new__(cls)
         obj._vz = None
         return obj
@@ -436,7 +436,7 @@ class InboundSession(Session):
     """Olm session created from a received pre-key message."""
 
     def __new__(cls, account: Account, message: OlmPreKeyMessage,
-                identity_key: Optional[_BytesLike] = None) -> InboundSession:
+                identity_key: Optional[_BytesLike] = None) -> Self:
         return super().__new__(cls)
 
     def __init__(self, account: Account, message: OlmPreKeyMessage,
@@ -462,7 +462,7 @@ class OutboundSession(Session):
     """Olm session we initiate towards another device's identity + one-time key."""
 
     def __new__(cls, account: Account, identity_key: _BytesLike,
-                one_time_key: _BytesLike) -> OutboundSession:
+                one_time_key: _BytesLike) -> Self:
         return super().__new__(cls)
 
     def __init__(self, account: Account, identity_key: _BytesLike, one_time_key: _BytesLike) -> None:
@@ -486,7 +486,7 @@ class InboundGroupSession:
 
     _vz: Any
 
-    def __new__(cls, *args: Any, **kwargs: Any) -> InboundGroupSession:
+    def __new__(cls, *args: Any, **kwargs: Any) -> Self:
         obj = super().__new__(cls)
         obj._vz = None
         return obj
@@ -549,7 +549,7 @@ class OutboundGroupSession:
 
     _vz: Any
 
-    def __new__(cls, *args: Any, **kwargs: Any) -> OutboundGroupSession:
+    def __new__(cls, *args: Any, **kwargs: Any) -> Self:
         obj = super().__new__(cls)
         obj._vz = None
         return obj
@@ -648,8 +648,7 @@ def install() -> types.ModuleType:
         stub = types.ModuleType("_libolm")
         stub.__doc__ = "Stub: vodozemac backend in use, libolm is not loaded."
         stub.__spec__ = importlib.machinery.ModuleSpec("_libolm", None)
-        stub.ffi = None  # type: ignore[attr-defined]
-        stub.lib = types.SimpleNamespace()  # type: ignore[attr-defined]
+        vars(stub).update(ffi=None, lib=types.SimpleNamespace())
         sys.modules["_libolm"] = stub
     return this
 

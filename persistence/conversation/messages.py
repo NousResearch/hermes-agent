@@ -137,7 +137,7 @@ TOOL_PREVIEW_ENVELOPE_FAMILIES: tuple[tuple[tuple[str, ...], tuple[str, ...], tu
 #: Prefix of a stored ``content`` cell holding JSON-encoded structured content; NUL cannot collide with text.
 CONTENT_JSON_PREFIX = "\x00json:"
 
-#: The born-durable marker every replay dict carries (``agent.context_compressor._DB_PERSISTED_MARKER``).
+#: The born-durable marker every replay dict carries (``agent.compaction.context_compressor._DB_PERSISTED_MARKER``).
 DB_PERSISTED_MARKER_KEY = "_db_persisted"
 
 #: The ``display_metadata`` key marking a user row accepted while a turn was running and not yet drained.

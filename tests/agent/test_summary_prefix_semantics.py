@@ -18,7 +18,7 @@ the agent repeatedly re-surfacing already-cancelled work across turns.
 These tests pin the post-fix invariants so the conflict cannot regress.
 """
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     SUMMARY_PREFIX,
 )
 
@@ -42,7 +42,7 @@ def test_replaced_prefixes_are_frozen_for_renormalization():
     _HISTORICAL_SUMMARY_PREFIXES, otherwise summaries persisted by older
     builds lose detection/renormalization after an upgrade. The carveout-era
     prefix is the latest retiree."""
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         _HISTORICAL_SUMMARY_PREFIXES,
         ContextCompressor,
     )
@@ -197,7 +197,7 @@ _FROZEN_PREFIX_GENERATIONS = (
 def test_frozen_prefix_generations_match_historical_tuple():
     """Every retired generation must stay byte-identical in
     _HISTORICAL_SUMMARY_PREFIXES (newest-first)."""
-    from agent.context_compressor import _HISTORICAL_SUMMARY_PREFIXES
+    from agent.compaction.context_compressor import _HISTORICAL_SUMMARY_PREFIXES
 
     assert tuple(_HISTORICAL_SUMMARY_PREFIXES[: len(_FROZEN_PREFIX_GENERATIONS)]) == (
         _FROZEN_PREFIX_GENERATIONS

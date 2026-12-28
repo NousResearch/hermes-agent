@@ -30,7 +30,7 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 
 from agent.compaction.stubs import carries_signed_reasoning, signed_replay_span, tool_calls_by_result_index
 from agent.compaction.summary import summary_output_cap
-from agent.context_compressor import SUMMARY_PREFIX, ContextCompressor
+from agent.compaction.context_compressor import SUMMARY_PREFIX, ContextCompressor
 from agent.prompt_builder import steer_user_row
 from session_rules.turns import (
     _MERGED_PRIOR_CONTEXT_HEADER,

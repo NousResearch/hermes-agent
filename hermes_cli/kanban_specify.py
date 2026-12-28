@@ -93,20 +93,23 @@ _FENCE_RE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$", re.IGNORECASE)
 
 
 def _extract_json_blob(raw: str, fence_re: re.Pattern = _FENCE_RE) -> Optional[dict]:
-    """Lenient JSON object extraction: strip code fences, take the first ``{``
-    to the last ``}``. None if nothing parses to a dict."""
+    """Lenient JSON object extraction: strip code fences, take the first ``{`` to the last ``}``,
+    or the one complete object when the prose around it has braces too. None if nothing parses
+    to a dict."""
     if not raw:
         return None
+    from agent.subagents.output_schema import cut_from_array, sole_json_value
+
     stripped = fence_re.sub("", raw.strip())
     first = stripped.find("{")
     last = stripped.rfind("}")
-    if first == -1 or last == -1 or last <= first:
-        return None
     try:
-        val = json.loads(stripped[first : last + 1])
-    except (ValueError, json.JSONDecodeError):
-        return None
-    return val if isinstance(val, dict) else None
+        if first >= 0 and not cut_from_array(stripped, first, last + 1):
+            return json.loads(stripped[first : last + 1])
+    except ValueError:
+        pass
+    span = sole_json_value(stripped, openers="{")
+    return json.loads(span) if span else None
 
 
 def _nonblank(v) -> Optional[str]:

@@ -838,13 +838,13 @@ def _media_delivery_recency_seconds() -> float:
 
 
 def _media_delivery_denied_paths() -> list[Path]:
-    """Return absolute denylist paths under which delivery is never allowed."""
-    # Native ``~``, an operator ``$HOME``, AND the account home a re-homed child keeps only in HERMES_REAL_HOME.
+    """Paths never delivered; homes are ~, $HOME, HERMES_REAL_HOME, {home}/home and all profiles' Docker homes."""
     real_home = _or_default(get_real_home, "", exc=(OSError, RuntimeError, ValueError))
     homes = dict.fromkeys(Path(h) for h in (os.path.expanduser("~"), os.environ.get("HOME"), real_home) if h)
-    # ...plus each {home}/home (home_mode: profile) and Docker sandbox home; none if get_sandbox_dir() can't mkdir.
-    sandbox_homes = _or_default(lambda: list((get_sandbox_dir() / "docker").glob("*/home")), [], exc=(OSError,))
-    homes.update(dict.fromkeys([*(r / "home" for r in _credential_home_roots()), *sandbox_homes]))
+    active = _or_default(lambda: [get_sandbox_dir()], [], exc=(OSError,))
+    homes.update(dict.fromkeys([*(r / "home" for r in _credential_home_roots()), *(
+        h for d in (*active, *(r / "sandboxes" for r in _credential_home_roots()))
+        for h in _or_default(lambda d=d: list(d.glob("docker/*/home")), [], exc=(OSError,)))]))
     return [*map(Path, _MEDIA_DELIVERY_DENIED_PREFIXES),
             *(home / sub for home in homes for sub in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS),
             *(r / rel for r in _credential_home_roots() for rel in _ROOT_CREDENTIAL_PATHS),

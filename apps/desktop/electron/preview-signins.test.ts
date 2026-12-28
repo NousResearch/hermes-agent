@@ -107,7 +107,15 @@ afterEach(() => {
 })
 
 const sender = {} as Electron.WebContents
-const SESSION = { name: 'sid', value: 'secret-value', domain: 'app.test', path: '/', httpOnly: true, secure: true, sameSite: 'Lax' as const }
+const SESSION = {
+  name: 'sid',
+  value: 'secret-value',
+  domain: 'app.test',
+  path: '/',
+  httpOnly: true,
+  secure: true,
+  sameSite: 'Lax' as const
+}
 
 describe('syncPreviewSignins', () => {
   it('imports exported cookies into the partition and records identities without values', async () => {
@@ -204,7 +212,13 @@ describe('syncPreviewSignins', () => {
     const { deps, jar } = rig({ status: 'ok', cookies: [SESSION] })
     await syncPreviewSignins(deps, sender, { connectionId: null, enabled: true, profile: null })
     // User replaces the imported cookie's value by hand: it is no longer ours.
-    jar.set('app.test/|sid', { url: 'https://app.test/', name: 'sid', value: 'rotated-by-user', path: '/', domain: '.app.test' })
+    jar.set('app.test/|sid', {
+      url: 'https://app.test/',
+      name: 'sid',
+      value: 'rotated-by-user',
+      path: '/',
+      domain: '.app.test'
+    })
 
     await syncPreviewSignins(deps, sender, { connectionId: null, enabled: false, profile: null })
 
@@ -221,7 +235,9 @@ describe('syncPreviewSignins', () => {
 
     // The write-ahead failure propagates (the IPC handler turns it into an error result). The
     // guarantee that matters: NO cookie was installed, so none is ever installed-but-unowned.
-    await expect(syncPreviewSignins(deps, sender, { connectionId: null, enabled: true, profile: null })).rejects.toThrow('disk full')
+    await expect(
+      syncPreviewSignins(deps, sender, { connectionId: null, enabled: true, profile: null })
+    ).rejects.toThrow('disk full')
     expect(jar.size).toBe(0)
   })
 
@@ -336,13 +352,22 @@ describe('runSigninExport', () => {
     { stdio: ['ignore', 'inherit', 'inherit'] }).pid`
 
   const isAlive = (pid: number) => {
-    try { return process.kill(pid, 0) } catch { return false }
+    try {
+      return process.kill(pid, 0)
+    } catch {
+      return false
+    }
   }
 
   it.each([
     ['ignores SIGTERM', `${IGNORE_SIGTERM} ready(process.pid)`, 90_000, 'timed out'],
     ['leaves a descendant holding its pipes', `ready(${HOLD_PIPES}); setTimeout(() => {}, 20000)`, 90_000, 'timed out'],
-    ['floods stdout and ignores SIGTERM', `${IGNORE_SIGTERM} ready(process.pid); process.stdout.write(Buffer.alloc(33 << 20))`, 0, 'size limit']
+    [
+      'floods stdout and ignores SIGTERM',
+      `${IGNORE_SIGTERM} ready(process.pid); process.stdout.write(Buffer.alloc(33 << 20))`,
+      0,
+      'size limit'
+    ]
   ])('an export child that %s cannot wedge the sign-in queue', async (_name, body, elapsed, reason) => {
     const { deps, dir } = rig({ status: 'disabled' })
     const pidFile = path.join(dir, 'pid')
@@ -357,11 +382,18 @@ describe('runSigninExport', () => {
     try {
       registerPreviewSigninsIpc({ handle: (channel: string, fn: never) => void handlers.set(channel, fn) } as never, {
         ...deps,
-        exportSignins: () => runSigninExport({ command: process.execPath, args: ['-e', script] }, dir, dir, { PATH: process.env.PATH ?? '' })
+        exportSignins: () =>
+          runSigninExport({ command: process.execPath, args: ['-e', script] }, dir, dir, {
+            PATH: process.env.PATH ?? ''
+          })
       })
       const settled: unknown[] = []
-      void handlers.get('hermes:preview-signins:sync')!({ sender }, { enabled: true, profile: 'work' }).then(r => settled.push(r))
-      void handlers.get('hermes:preview-signins:profile-deleted')!({ sender }, { profile: 'old' }).then(r => settled.push(r))
+      void handlers.get('hermes:preview-signins:sync')!({ sender }, { enabled: true, profile: 'work' }).then(r =>
+        settled.push(r)
+      )
+      void handlers.get('hermes:preview-signins:profile-deleted')!({ sender }, { profile: 'old' }).then(r =>
+        settled.push(r)
+      )
 
       for (let i = 0; i < 400 && !pid; i++) {
         await wait(10)
@@ -375,15 +407,22 @@ describe('runSigninExport', () => {
         await vi.advanceTimersByTimeAsync(100)
       }
 
-      expect(settled).toEqual([expect.objectContaining({ status: 'error', error: expect.stringContaining(reason) }), { ok: true }])
+      expect(settled).toEqual([
+        expect.objectContaining({ status: 'error', error: expect.stringContaining(reason) }),
+        { ok: true }
+      ])
 
-      for (let i = 0; i < 100 && isAlive(pid); i++) { await wait(20) }
+      for (let i = 0; i < 100 && isAlive(pid); i++) {
+        await wait(20)
+      }
 
       expect(isAlive(pid)).toBe(false)
     } finally {
       vi.useRealTimers()
 
-      if (pid && isAlive(pid)) { process.kill(pid, 'SIGKILL') }
+      if (pid && isAlive(pid)) {
+        process.kill(pid, 'SIGKILL')
+      }
     }
   })
 
@@ -391,7 +430,10 @@ describe('runSigninExport', () => {
     const line = JSON.stringify({ status: 'ok', cookies: [SESSION], skipped: 2 })
 
     const verdict = await runSigninExport(
-      { command: process.execPath, args: ['-e', `process.stdout.write('notice\\n' + ${JSON.stringify(line)} + '\\n')`] },
+      {
+        command: process.execPath,
+        args: ['-e', `process.stdout.write('notice\\n' + ${JSON.stringify(line)} + '\\n')`]
+      },
       process.cwd(),
       '/h',
       { PATH: process.env.PATH ?? '' }

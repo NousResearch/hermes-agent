@@ -119,7 +119,11 @@ describe('media in a session sandbox', () => {
   })
 
   it('plays a transcript clip from the transcript session', async () => {
-    const view = { ...PRIMARY_SESSION_VIEW, $runtimeId: atom<null | string>('runtime-1'), $storedId: atom<null | string>('stored-1') }
+    const view = {
+      ...PRIMARY_SESSION_VIEW,
+      $runtimeId: atom<null | string>('runtime-1'),
+      $storedId: atom<null | string>('stored-1')
+    }
 
     const { container } = render(
       <SessionViewProvider value={view as never}>
@@ -132,7 +136,11 @@ describe('media in a session sandbox', () => {
   })
 
   it('reads a transcript image from the transcript session workspace', async () => {
-    const view = { ...PRIMARY_SESSION_VIEW, $runtimeId: atom<null | string>('runtime-1'), $storedId: atom<null | string>('stored-1') }
+    const view = {
+      ...PRIMARY_SESSION_VIEW,
+      $runtimeId: atom<null | string>('runtime-1'),
+      $storedId: atom<null | string>('stored-1')
+    }
 
     const { container } = render(
       <SessionViewProvider value={view as never}>
@@ -182,7 +190,14 @@ describe('text previews in a session sandbox', () => {
       {
         id: 'file:note',
         sessionId: 'stored-1',
-        target: { kind: 'file', label: 'note.txt', path: NOTE, previewKind: 'text', source: NOTE, url: `file://${NOTE}` }
+        target: {
+          kind: 'file',
+          label: 'note.txt',
+          path: NOTE,
+          previewKind: 'text',
+          source: NOTE,
+          url: `file://${NOTE}`
+        }
       }
     ])
 
@@ -219,7 +234,14 @@ describe('Save in a session sandbox', () => {
         <LocalFilePreview
           reloadKey={0}
           sessionId="stored-1"
-          target={{ kind: 'file', label: 'note.txt', path: NOTE, previewKind: 'text', source: NOTE, url: `file://${NOTE}` }}
+          target={{
+            kind: 'file',
+            label: 'note.txt',
+            path: NOTE,
+            previewKind: 'text',
+            source: NOTE,
+            url: `file://${NOTE}`
+          }}
         />
       )
 

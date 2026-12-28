@@ -5,14 +5,16 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type * as HermesModule from '@/hermes'
 import type { ProfileInfo, SessionInfo } from '@/types/hermes'
 
-const getSessionMock = vi.fn<(id: string, profile?: null | string) => Promise<SessionInfo>>()
+type ProbeScope = null | string | { connectionId?: null | string; profile?: null | string }
+
+const getSessionMock = vi.fn<(id: string, profile?: ProbeScope) => Promise<SessionInfo>>()
 
 vi.mock('@/hermes', async importOriginal => {
   const actual = await importOriginal<typeof HermesModule>()
 
   return {
     ...actual,
-    getSession: (id: string, profile?: null | string) => getSessionMock(id, profile)
+    getSession: (id: string, profile?: ProbeScope) => getSessionMock(id, profile)
   }
 })
 
@@ -21,7 +23,7 @@ import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts } from '
 import { $pinnedSessionIds } from '@/store/layout'
 import { journaledPendingSessions, readPendingSubmissions, trackPendingSubmission } from '@/store/pending-submissions'
 import { $activeGatewayProfile, $profiles } from '@/store/profile'
-import { $sessions } from '@/store/session'
+import { $sessions, forgetSessionOwnerHintsForConnection, setSessionOwnerHint } from '@/store/session'
 
 import { __runDeadSessionPrunePass, resetDeadSessionPrune, watchDeadSessionPrune } from './dead-session-prune'
 
@@ -58,6 +60,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  forgetSessionOwnerHintsForConnection('local')
+  forgetSessionOwnerHintsForConnection('remote-a')
   clearSessionDraft('dead-draft-session')
   clearSessionDraft('__new__')
   clearSessionDraft('__new__:fresh-chat-1')
@@ -176,7 +180,7 @@ describe('__runDeadSessionPrunePass', () => {
     enqueueQueuedPrompt('live-queue-session', { text: 'stay', attachments: [] })
     getSessionMock.mockImplementation(async (id, profileName) => {
       if (id === 'live-queue-session') {
-        return row(id, { profile: profileName ?? 'default' })
+        return row(id, { profile: typeof profileName === 'string' ? profileName : 'default' })
       }
 
       throw notFound()
@@ -206,11 +210,13 @@ describe('__runDeadSessionPrunePass', () => {
     // #155582: a send journaled for a chat deleted elsewhere stayed unsettled for good, so every gateway
     // open re-read that chat from its owner, across restarts.
     $sessions.set([row('unrelated')])
+    setSessionOwnerHint('dead-sent-session', { connectionId: 'local', profile: 'default' })
+    setSessionOwnerHint('live-sent-session', { connectionId: 'local', profile: 'default' })
     trackPendingSubmission('dead-sent-session', { id: 'sub-dead', status: 'queued', text: 'go' })
     trackPendingSubmission('live-sent-session', { id: 'sub-live', status: 'queued', text: 'stay' })
-    getSessionMock.mockImplementation(async (id, profileName) => {
+    getSessionMock.mockImplementation(async id => {
       if (id === 'live-sent-session') {
-        return row(id, { profile: profileName ?? 'default' })
+        return row(id, { profile: 'default' })
       }
 
       throw notFound()
@@ -220,6 +226,32 @@ describe('__runDeadSessionPrunePass', () => {
 
     expect(journaledPendingSessions()).toEqual(['live-sent-session'])
     expect(readPendingSubmissions('dead-sent-session')).toEqual({})
+    // The erasing 404 came from the record's own owner route, not only the active gateway.
+    expect(getSessionMock).toHaveBeenCalledWith('dead-sent-session', { connectionId: 'local', profile: 'default' })
+  })
+
+  it('keeps a pending send whose owner is another connection or unknown when the active gateway 404s', async () => {
+    // Pending-send records are shared by every window and connection. A 404 from this window's active
+    // gateway says nothing about a chat another gateway owns, and without an owner route here nothing can
+    // prove the chat gone: either record must survive.
+    $sessions.set([row('unrelated')])
+    setSessionOwnerHint('remote-sent-session', { connectionId: 'remote-a', profile: 'work' })
+    trackPendingSubmission('remote-sent-session', { id: 'sub-remote', status: 'queued', text: 'remote' })
+    trackPendingSubmission('ownerless-sent-session', { id: 'sub-ownerless', status: 'queued', text: 'orphan' })
+    getSessionMock.mockImplementation(async (id, scope) => {
+      if (id === 'remote-sent-session' && typeof scope === 'object' && scope?.connectionId === 'remote-a') {
+        return row(id, { profile: 'work' })
+      }
+
+      throw notFound()
+    })
+
+    await __runDeadSessionPrunePass()
+
+    expect(journaledPendingSessions().sort()).toEqual(['ownerless-sent-session', 'remote-sent-session'])
+    expect(readPendingSubmissions('remote-sent-session')['sub-remote']?.text).toBe('remote')
+    expect(readPendingSubmissions('ownerless-sent-session')['sub-ownerless']?.text).toBe('orphan')
+    expect(getSessionMock).toHaveBeenCalledWith('remote-sent-session', { connectionId: 'remote-a', profile: 'work' })
   })
 
   it('skips ids already covered by loaded sidebar rows', async () => {

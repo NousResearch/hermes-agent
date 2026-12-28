@@ -281,15 +281,19 @@ def _known_window(agent: Any) -> Optional[int]:
     """The window the agent's compressor already resolved from a source (not a default, not the
     ``model.context_length`` pin, which config keeps): what an idle read of this route may draw against
     when it cannot resolve one offline. Never resolves one."""
-    compressor = getattr(agent, "context_compressor", None)
-    window = getattr(compressor, "_resolved_context_length", None)
-    from agent import context_default_record
+    from agent.compaction.host_views import agent_base_url, agent_engine, agent_model
+    from agent.compaction.protocols import EngineSizing
 
-    # A process started before the update may hold a context_default_record without the confirmation
-    # record (v0.23.0..v1.0.0): nothing it resolved was confirmed, so no window is known.
-    was_context_confirmed = getattr(context_default_record, "was_context_confirmed", None)
-    if was_context_confirmed is None or type(window) is not int or window <= 0 or not was_context_confirmed(
-            window, getattr(compressor, "model", ""), getattr(compressor, "base_url", "")):
+    compressor = agent_engine(agent)
+    window = compressor._resolved_context_length if isinstance(compressor, EngineSizing) else None
+    try:
+        from agent.context_default_record import was_context_confirmed
+    except ImportError:
+        # A process started before the update may hold a context_default_record without the confirmation
+        # record (v0.23.0..v1.0.0): nothing it resolved was confirmed, so no window is known.
+        return None
+    if type(window) is not int or window <= 0 or not was_context_confirmed(
+            window, agent_model(compressor), agent_base_url(compressor)):
         return None  # a default or catalog guess the route's endpoint never confirmed is not its window
     return None if agent_context_marker(agent) else window
 
@@ -297,19 +301,25 @@ def _known_window(agent: Any) -> Optional[int]:
 def persist_usage_anchor(agent: Any, anchor: Optional[dict[str, Any]], *, reading: bool = True) -> None:
     """Write (or clear, ``None``) the session row's anchor blob. Best-effort: the row may not exist yet.
     ``reading=False`` (a re-priced anchor, not a new provider reading) leaves the row's route as it was."""
-    if getattr(agent, "_persist_disabled", False):
+    from agent.compaction import host_views
+    from agent.compaction.protocols import ModelConfigPatcher
+
+    if host_views.compaction_config_of(agent).persist_disabled:
         return
     from agent.agent_init_session import agent_interface
     USAGE_ANCHOR_MODEL_CONFIG_KEY = _vocabulary_key("USAGE_ANCHOR_MODEL_CONFIG_KEY")
     CONTEXT_ROUTE_MODEL_CONFIG_KEY = _vocabulary_key("CONTEXT_ROUTE_MODEL_CONFIG_KEY")
-    session_id = getattr(agent, "session_id", None)
+    session_id = host_views.agent_session_id(agent)
     store = agent_interface(agent)
+    session_db = host_views.agent_session_db(agent)
     patcher = (store.sessions.patch_model_config if store is not None
-               else getattr(getattr(agent, "_session_db", None), "patch_session_model_config", None))
+               else session_db.patch_session_model_config if isinstance(session_db, ModelConfigPatcher) else None)
     if not session_id or not callable(patcher):
         return
     patch = {USAGE_ANCHOR_MODEL_CONFIG_KEY: _serialize(anchor)}
-    route = {key: getattr(agent, key, None) for key in ("model", "provider", "base_url")}
+    route = {"model": agent.model if isinstance(agent, host_views.ModelBound) else None,
+             "provider": agent.provider if isinstance(agent, host_views.ProviderBound) else None,
+             "base_url": agent.base_url if isinstance(agent, host_views.BaseUrlBound) else None}
     # Only beside a new provider reading: a clear (compaction, rewind) or a prompt-only rewrite of an earlier
     # reading (possibly after a fallback switched the route) leaves the row as it was.
     measured = reading and anchor is not None and not anchor.get("prompt_only")
@@ -336,12 +346,14 @@ def set_usage_anchor(agent: Any, anchor: Optional[dict[str, Any]], *, turn_base:
 
 def release_discarded_reply(agent: Any, messages: list[dict[str, Any]]) -> None:
     """Retain only this attempt's priced input. A later unmetered reply is part of the delta."""
-    anchor = getattr(agent, "_usage_anchor", None)
-    if not isinstance(anchor, dict) or anchor is not getattr(agent, "_current_response_anchor", None):
+    from agent.compaction.host_views import current_response_anchor, turn_base_usage_anchor, usage_anchor
+
+    anchor = usage_anchor(agent)
+    if not isinstance(anchor, dict) or anchor is not current_response_anchor(agent):
         return
     if anchor.get("base_count") != len(messages) or not _anchor_matches(messages, anchor):
         return
-    turn_base = getattr(agent, "_turn_base_usage_anchor", None) is anchor
+    turn_base = turn_base_usage_anchor(agent) is anchor
     released = UsageAnchor({**anchor, "completion_tokens": 0, "prompt_only": True}, _priced(anchor))
     set_usage_anchor(agent, released, turn_base=turn_base)
 
@@ -349,14 +361,18 @@ def release_discarded_reply(agent: Any, messages: list[dict[str, Any]]) -> None:
 def restore_usage_anchor(agent: Any, conversation_history: Optional[list[dict[str, Any]]]) -> None:
     """On a resumed session, adopt the persisted anchor when ``conversation_history`` still carries
     the priced prefix; otherwise clear the stale blob so it can never suppress compression."""
-    if getattr(agent, "_usage_anchor", None) is not None or getattr(agent, "_persist_disabled", False):
+    from agent.compaction import host_views
+    from agent.compaction.protocols import ModelConfigReader
+
+    if host_views.usage_anchor(agent) is not None or host_views.compaction_config_of(agent).persist_disabled:
         return
     from agent.agent_init_session import agent_interface
     USAGE_ANCHOR_MODEL_CONFIG_KEY = _vocabulary_key("USAGE_ANCHOR_MODEL_CONFIG_KEY")
-    session_id = getattr(agent, "session_id", None)
+    session_id = host_views.agent_session_id(agent)
     store = agent_interface(agent)
+    session_db = host_views.agent_session_db(agent)
     getter = (store.sessions.get_model_config_value if store is not None
-              else getattr(getattr(agent, "_session_db", None), "get_session_model_config_value", None))
+              else session_db.get_session_model_config_value if isinstance(session_db, ModelConfigReader) else None)
     if not session_id or not callable(getter) or not isinstance(conversation_history, list):
         return
     try:
@@ -377,10 +393,11 @@ def persisted_anchor_tokens(session_db: Any, session_id: Any, messages: Any, *, 
     """Anchored token figure from the session row's persisted anchor, for callers without a live
     agent (gateway hygiene); None when absent, unreadable, or stale against ``messages``."""
     from agent.agent_init_session import writer_interface
+    from agent.compaction.protocols import ModelConfigReader
     USAGE_ANCHOR_MODEL_CONFIG_KEY = _vocabulary_key("USAGE_ANCHOR_MODEL_CONFIG_KEY")
     store = writer_interface(persistence, session_db)
     getter = (store.sessions.get_model_config_value if store is not None
-              else getattr(session_db, "get_session_model_config_value", None))
+              else session_db.get_session_model_config_value if isinstance(session_db, ModelConfigReader) else None)
     if not session_id or not callable(getter) or not isinstance(messages, list):
         return None
     try:
@@ -450,13 +467,24 @@ def context_window_suffix(context_length, config_context_length, **route) -> str
 
 def agent_context_marker(agent) -> str:
     """:func:`context_window_marker` for an agent's live compressor window."""
-    compressor = getattr(agent, "context_compressor", None)
-    pin = getattr(compressor, "_config_context_length", getattr(agent, "_config_context_length", None))
+    from agent.compaction import host_views
+    from agent.context_engine.contract import ContextEngine
+
+    compressor = host_views.agent_engine(agent)
+    pin = (compressor._config_context_length if isinstance(compressor, host_views.ContextPinBound)
+           else host_views.compaction_config_of(agent).config_context_length)
     # The compressor's route is what resolved the window; the agent's is the fallback for doubles without one.
-    route = {name: getattr(compressor, name, None) or getattr(agent, name, "") or "" for name in ("model", "provider", "base_url")}
-    window = getattr(compressor, "context_length", None)  # first: reading it resolves the window
-    own = getattr(compressor, "_context_default", None)  # (model, base_url, defaulted window | None) from that lookup
-    if isinstance(own, tuple) and len(own) == 3 and own[:2] == (getattr(compressor, "model", None), getattr(compressor, "base_url", None)):
+    route = {
+        "model": host_views.agent_model(compressor) or host_views.agent_model(agent),
+        "provider": host_views.agent_provider(compressor) or host_views.agent_provider(agent),
+        "base_url": host_views.agent_base_url(compressor) or host_views.agent_base_url(agent),
+    }
+    # First: reading it resolves the window.
+    window = compressor.context_length if isinstance(compressor, ContextEngine) else None
+    own = host_views.context_default(compressor)  # (model, base_url, defaulted window | None) from that lookup
+    compressor_route = (compressor.model if isinstance(compressor, host_views.ModelBound) else None,
+                        compressor.base_url if isinstance(compressor, host_views.BaseUrlBound) else None)
+    if isinstance(own, tuple) and len(own) == 3 and own[:2] == compressor_route:
         if is_context_pinned(window, pin):
             return "pinned"
         return "fallback" if type(own[2]) is int and own[2] == window else ""
@@ -623,7 +651,9 @@ def image_cost_context(cost: Optional[int]):
 
 def bind_image_token_cost(agent: Any) -> None:
     """Bind the agent's learned per-image cost to the current context for the rest of the turn."""
-    _image_cost_var.set(learned_image_token_cost(getattr(agent, "model", None), getattr(agent, "base_url", None)))
+    from agent.compaction.host_views import agent_base_url, agent_model
+
+    _image_cost_var.set(learned_image_token_cost(agent_model(agent), agent_base_url(agent)))
 
 
 def count_images(messages: list[dict[str, Any]]) -> int:
@@ -639,7 +669,9 @@ def calibrate_from_usage(agent: Any, messages: list[dict[str, Any]], prompt_toke
     ``prompt_tokens - (anchor + text-only delta)`` is then the provider's price for the images the
     delta introduced. Returns the new learned cost, or None when this response teaches nothing
     (no anchor, no new images, implausible residual)."""
-    anchor = getattr(agent, "_usage_anchor", None)
+    from agent.compaction.host_views import agent_base_url, agent_model, usage_anchor
+
+    anchor = usage_anchor(agent)
     try:
         real = int(prompt_tokens or 0)
     except (TypeError, ValueError):
@@ -657,7 +689,7 @@ def calibrate_from_usage(agent: Any, messages: list[dict[str, Any]], prompt_toke
     per_image = (real - text_only) // n_images
     if not _MIN_PLAUSIBLE <= per_image <= _MAX_PLAUSIBLE:
         return None
-    key = _key(getattr(agent, "model", None), getattr(agent, "base_url", None))
+    key = _key(agent_model(agent), agent_base_url(agent))
     table = _table()
     prior = table.get(key)
     learned = per_image if prior is None else int(prior + _EMA_ALPHA * (per_image - prior))

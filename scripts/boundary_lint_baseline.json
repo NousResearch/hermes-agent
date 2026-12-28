@@ -657,15 +657,12 @@
   },
   "reflection": {
     "agent/compaction/__init__.py getattr": 2,
-    "agent/compaction/context_pin.py getattr": 30,
     "agent/compaction/conversation_compression_context_engine.py getattr": 5,
     "agent/compaction/conversation_compression_recovery.py getattr": 4,
-    "agent/compaction/route_plan.py getattr": 16,
     "agent/compression_automation.py getattr": 6,
     "agent/compression_lock_attestation.py getattr": 20,
     "agent/compression_marker.py getattr": 3,
     "agent/context_compressor_summary.py getattr": 11,
-    "agent/context_compressor_telemetry.py getattr": 13,
     "agent/conversation_compression.py getattr": 45,
     "agent/conversation_compression_archive.py getattr": 10,
     "agent/conversation_compression_feasibility.py getattr": 24,
@@ -677,7 +674,6 @@
     "agent/native_compaction.py getattr": 46,
     "agent/native_compaction.py hasattr": 2,
     "agent/prepared_compaction.py getattr": 47,
-    "agent/relay_compaction.py getattr": 41,
     "agent/turn_api_call.py getattr": 6,
     "agent/turn_api_error.py getattr": 14,
     "agent/turn_api_request.py getattr": 1,
@@ -754,8 +750,7 @@
     "tools/mcp_tool.py inspect.signature": 1,
     "tools/registry.py inspect.signature": 1,
     "tools/terminal_tool_backends.py inspect.signature": 1,
-    "tools/terminal_tool_lifecycle.py inspect.signature": 1,
-    "tui_gateway/session_compression.py inspect.signature": 1
+    "tools/terminal_tool_lifecycle.py inspect.signature": 1
   },
   "test_double_guard": {
     "agent/client_lifecycle.py isinstance Mock": 2,

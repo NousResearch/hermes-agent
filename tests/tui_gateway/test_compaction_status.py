@@ -117,8 +117,11 @@ def test_compaction_done_edge_keeps_its_kind(server, monkeypatch):
     assert events == [{"kind": "compacted", "text": COMPACTION_DONE_STATUS}]
 
 
-def test_manual_compressing_kind_is_preserved(server, monkeypatch):
-    events = _capture(server, monkeypatch)
-    server._status_update("sid", "compressing", "⠋ compressing 40 messages…")
+def test_manual_compacting_kind_is_preserved(server, monkeypatch):
+    from agent.compaction.ui.display import manual_compacting_status
 
-    assert events[0]["kind"] == "compressing"
+    events = _capture(server, monkeypatch)
+    status = manual_compacting_status(40, timestamp=0.0)
+    server._status_update("sid", status["kind"], status["text"])
+
+    assert events[0] == {"kind": "compacting", "text": "⠋ compressing 40 messages…"}

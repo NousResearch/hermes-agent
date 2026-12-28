@@ -20,6 +20,8 @@ Contract (documented in apps/docs/content/en/developer-guide/model-provider-plug
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import logging
 import threading
 import time
@@ -72,7 +74,9 @@ def external_process_login(provider: str, *, mode: Literal["select", "choose", "
     pool = load_pool(provider)
     picked = choose_pool_key(pool, provider, mode=mode)
     if picked is None and refuse and pool.entries():  # never on a read-only lookup: the check starts the CLI
-        if not revive_signed_back_in(pool, provider):
+        if _on_event_loop():
+            _revive_in_background(provider)  # this call still refuses; the next one is served
+        elif not revive_signed_back_in(pool, provider):
             # A concurrent resolution may have revived a row while this one waited on its check: decide on the saved pool.
             pool = load_pool(provider)
         picked = choose_pool_key(pool, provider, mode=mode)
@@ -96,6 +100,29 @@ _RECHECK_LOCKS_GUARD = threading.Lock()
 def _recheck_lock(key: tuple[str, str, str]) -> threading.Lock:
     with _RECHECK_LOCKS_GUARD:
         return _RECHECK_LOCKS.setdefault(key, threading.Lock())
+
+
+def _on_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def _revive_in_background(provider: str) -> None:
+    """The gateway's async handlers resolve logins on its event loop, and waiting there for a CLI (or for another
+    thread's check) would freeze the chats of every profile."""
+    from agent.credential_pool import load_pool
+
+    def check() -> None:
+        try:
+            revive_signed_back_in(load_pool(provider), provider)
+        except Exception:
+            logger.warning("%s: background check of signed-out logins failed", provider, exc_info=True)
+
+    # A copied context keeps the calling profile's home and secrets.
+    threading.Thread(target=contextvars.copy_context().run, args=(check,), name=f"recheck-{provider}", daemon=True).start()
 
 
 def revive_signed_back_in(pool: CredentialPool, provider: str) -> bool:
@@ -134,7 +161,11 @@ def revive_signed_back_in(pool: CredentialPool, provider: str) -> bool:
                 signed_in = False
             finally:
                 _LAST_RECHECK[key] = time.monotonic()
-            if signed_in and pool.reset_status(entry.id) is not None:
+            if not signed_in:
+                continue
+            with pool._lock, pool._store_synced():  # another process may have changed or removed the row meanwhile
+                if pool._find(lambda row: row.id == entry.id) != entry or pool.reset_status(entry.id) is None:
+                    continue
                 logger.warning("%s: login %r is signed in again; it is back in rotation", provider, entry.label)
                 revived = True
     return revived

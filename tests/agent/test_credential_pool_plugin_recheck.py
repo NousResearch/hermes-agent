@@ -6,6 +6,7 @@ until someone ran ``hermes auth reset`` by hand.
 """
 from __future__ import annotations
 
+import asyncio
 import threading
 from pathlib import Path
 
@@ -112,3 +113,27 @@ def test_a_login_still_signed_out_is_refused_and_checked_once_per_profile(profil
             assert refused.value.code == "pool_signed_out"
         assert _state() == "signed_out"
     assert asked == ["abcdef", "abcdef"]
+
+
+def test_a_lookup_on_the_event_loop_never_waits_for_the_check(profile, tmp_path, monkeypatch):
+    """The gateway resolves logins on its loop: waiting there would freeze every chat. It refuses once, then serves."""
+    _signed_out_login(tmp_path)
+    release, checkers = threading.Event(), []
+
+    def signed_in(entry):
+        checkers.append(threading.current_thread())
+        return release.wait(10)
+
+    monkeypatch.setattr(profile, "recheck_signed_out", signed_in, raising=False)
+
+    async def handler():
+        with pytest.raises(AuthError):  # returns although the check cannot finish yet
+            pool_plugin.external_process_login(PROVIDER, mode="select")
+        assert not release.is_set()
+        release.set()
+        while not checkers or checkers[0].is_alive():
+            await asyncio.sleep(0.01)
+        return pool_plugin.external_process_login(PROVIDER, mode="select").api_key
+
+    assert asyncio.run(asyncio.wait_for(handler(), 20)) == f"dir:{tmp_path}"
+    assert checkers[0] is not threading.main_thread()

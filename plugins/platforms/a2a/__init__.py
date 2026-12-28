@@ -49,6 +49,7 @@ def is_connected(config) -> bool:
 
 def interactive_setup() -> None:
     """`hermes gateway setup` flow for A2A."""
+    from hermes_cli.config import load_config_readonly
     from hermes_cli.setup import prompt, prompt_yes_no, save_env_value, get_env_value, print_header, print_info, print_warning
     from .security import _parse_peer_tokens, unchecked_local_callers_note
     print_header("A2A (Agent-to-Agent)")
@@ -61,6 +62,17 @@ def interactive_setup() -> None:
         if value:
             save_env_value(env, value.strip())
         return value
+
+    def token_configured() -> bool:
+        """Whether the gateway will find a token: it copies a top-level config.yaml scalar into a name the
+        environment and .env leave unset (an empty value there counts as set)."""
+        for env in ("A2A_PEER_TOKENS", "A2A_BEARER_TOKEN"):
+            value = get_env_value(env)
+            if value is None:
+                value = load_config_readonly().get(env)
+            if isinstance(value, (str, int, float)) and str(value):
+                return True
+        return False
 
     port = prompt("Inbound A2A port (default 9900)", default=get_env_value("A2A_PORT") or "")
     if port:
@@ -88,13 +100,12 @@ def interactive_setup() -> None:
             save_env_value("A2A_BEARER_TOKEN", token)
         if peer_tokens or token:
             ask("Bind host for remote access (e.g. 0.0.0.0)", "A2A_HOST")
-        elif get_env_value("A2A_PEER_TOKENS") or get_env_value("A2A_BEARER_TOKEN"):
-            print_warning("No new tokens saved — the A2A tokens already in .env stay in effect.")
+        elif token_configured():
+            print_warning("No new tokens saved — the A2A tokens already configured stay in effect.")
         else:
             print_warning("No tokens entered — staying localhost-only.")
     # Either exit above can leave no token (the default answer is No).
-    if not (get_env_value("A2A_PEER_TOKENS") or get_env_value("A2A_BEARER_TOKEN")) and (
-            note := unchecked_local_callers_note()):
+    if not token_configured() and (note := unchecked_local_callers_note()):
         print_warning(note[0].upper() + note[1:])
 
 

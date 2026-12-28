@@ -172,6 +172,9 @@ class HttpFaultConfig:
     _stale_401_all_arrived: threading.Event | None = None
     _stale_401_release: threading.Event | None = None
     force_oversized_bytes: int = 0
+    # Answer the next tools/call with this exact ``result`` body, bypassing the SDK server's own
+    # validation, to imitate servers that emit off-spec content blocks.
+    next_tool_call_raw_result: dict[str, Any] | None = None
     parallel_barrier_count: int = 0
     max_in_flight: int = 0
     _in_flight: int = 0
@@ -315,6 +318,11 @@ class _FaultASGIWrapper:
             code = self._state.fail_next_tool_call_with_status
             self._state.fail_next_tool_call_with_status = None
             await self._send_json(send, code, {"error": f"injected_{code}"})
+            return True
+        if self._state.next_tool_call_raw_result is not None:
+            result, self._state.next_tool_call_raw_result = self._state.next_tool_call_raw_result, None
+            payload = json.loads(raw_body.decode("utf-8"))
+            await self._send_json(send, 200, {"jsonrpc": "2.0", "id": payload.get("id", 1), "result": result})
             return True
         if self._state.force_oversized_bytes > 0:
             blob = b"A" * self._state.force_oversized_bytes

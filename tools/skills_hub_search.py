@@ -19,7 +19,9 @@ from urllib.parse import urlsplit
 import httpx
 
 from tools.skills_hub_clawhub import ClawHubSource
-from tools.skills_hub_github import GitHubAuth, GitHubSource, _filter_results_by_provider, _provider_filter_of
+from tools.skills_hub_github import (
+    GitHubAuth, GitHubSource, _filter_results_by_provider, _provider_filter_of, parse_github_identifier,
+)
 from tools.skills_hub_models import SkillMeta, SkillSource, TRUST_RANK, _dedupe_by_trust, hub
 from tools.skills_hub_official import HermesIndexSource, OptionalSkillSource
 from tools.skills_hub_skillssh import SkillsShSource
@@ -275,6 +277,9 @@ def registry_from_identifier(identifier: str) -> str:
     lowered = identifier.lower()
     if lowered.startswith(("http://", "https://")) and "/.well-known/skills/" in lowered:
         return "well-known"
+    parsed = parse_github_identifier(identifier)
+    if parsed and parsed[2]:  # the page a browser shows for a skill folder, not a file to download
+        return "github"
     return next((sid for prefix, sid in _registry_prefixes() if lowered.startswith(prefix)), "unresolved")
 
 

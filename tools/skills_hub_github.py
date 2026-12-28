@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
@@ -186,6 +187,44 @@ def _skill_file_path(skill_path: str, filename: str = "SKILL.md") -> str:
     return f"{skill_path}/{filename}" if skill_path else filename
 
 
+# The folder URL a browser shows for a skill directory: ``github.com/<o>/<r>/tree/<ref>/<path>`` (or the
+# ``blob`` form when the user copied the SKILL.md page). Only the first segment is read as the ref;
+# ``GitHubSource._url_ref`` finds a branch name that contains ``/``.
+_GITHUB_BROWSER_URL_RE = re.compile(
+    r"^(?:https?://)?(?:www\.)?github\.com/(?P<owner>[^/\s]+)/(?P<repo>[^/\s]+?)(?:\.git)?"
+    r"(?:/(?:tree|blob)/(?P<ref>[^/\s]+)(?:/(?P<path>[^\s?#]*))?)?/?(?:[?#].*)?$",
+    re.IGNORECASE,
+)
+
+
+def parse_github_identifier(identifier: str) -> Optional[tuple[str, str, Optional[str]]]:
+    """``(owner/repo, skill_path, ref)`` for a canonical ``owner/repo/path`` identifier OR a pasted GitHub
+    browser URL. Canonical identifiers carry no ref (``None``); a URL pins the ref it names so a skill
+    on a branch other than the default installs from that branch. A trailing ``SKILL.md`` (blob URL)
+    is dropped so the identifier names the skill directory. None when no skill path can be found."""
+    if not isinstance(identifier, str):
+        return None
+    ident = identifier.strip()
+    match = _GITHUB_BROWSER_URL_RE.match(ident)
+    if match is None:
+        if ident.lower().startswith(("http://", "https://")):
+            return None
+        split = _split_repo_id(ident)
+        return (split[0], split[1], None) if split else None
+    path = (match.group("path") or "").strip("/")
+    if path.endswith("SKILL.md"):
+        path = path[: -len("SKILL.md")].rstrip("/")
+    if not path:
+        return None
+    return f"{match.group('owner')}/{match.group('repo')}", path, match.group("ref")
+
+
+def _tree_key(repo: str, ref: Optional[str]) -> str:
+    """Tree-cache key: the bare repo for the default branch (what existing callers key on), ``repo@ref``
+    when a URL pinned another ref."""
+    return f"{repo}@{ref}" if ref else repo
+
+
 def _skip_bundle_file(rel_path: str) -> bool:
     """Dotfiles, bytecode and __pycache__ never ship in a bundle."""
     base = rel_path.rsplit("/", 1)[-1]
@@ -289,25 +328,29 @@ class GitHubSource(SkillSource):
 
     def fetch(self, identifier: str) -> Optional[SkillBundle]:
         """Download a skill; identifier format: "owner/repo/path/to/skill-dir"."""
-        if (split := _split_repo_id(identifier)) is None:
+        if (parsed := parse_github_identifier(identifier)) is None:
             return None
-        repo, skill_path = split
+        repo, skill_path, ref = parsed
+        ref, skill_path = self._url_ref(repo, ref, skill_path)
+        identifier = f"{repo}/{skill_path}"
         # Every GitHub download passes here, whichever registry's identifier resolved to this repository.
         refuse_install(identifier, "github")
         skill_dir = skill_path.rstrip("/")
         # Resolve the tree FIRST so every byte fetch — SKILL.md included — is pinned to the
         # same revision; an unpinned /contents fetch floats to HEAD and can serve bytes newer
         # than the tree the paths were validated against (TOCTOU). Idempotent + cached.
-        tree = self._get_repo_tree(repo)
-        pinned_ref = self._tree_revisions.get(repo)
-        candidates = [skill_dir, *(f"{base}{skill_path}" for base in ("skills/", ".agents/skills/", ".claude/skills/"))]
+        tree = self._get_repo_tree(repo, ref)
+        pinned_ref = self._tree_revisions.get(_tree_key(repo, ref)) or ref
+        # A URL names the exact directory; only the short form is searched for.
+        candidates = [skill_dir] if ref else [
+            skill_dir, *(f"{base}{skill_path}" for base in ("skills/", ".agents/skills/", ".claude/skills/"))]
         skill_md = None
         for candidate in dict.fromkeys(candidates):
             skill_md = self._fetch_file_content(repo, _skill_file_path(candidate), ref=pinned_ref)
             if skill_md is not None:
                 skill_dir = candidate
                 break
-        if skill_md is None and skill_path:
+        if skill_md is None and skill_path and not ref:
             # Resolve GitHub shorthand (owner/repo/skill) independently of registry adapters.
             slug = skill_path.rsplit("/", 1)[-1]
             found = self._find_skill_in_repo_tree(repo, slug) or self._find_repo_root_skill(repo)
@@ -336,9 +379,12 @@ class GitHubSource(SkillSource):
             revision = ""
         url = (f"https://github.com/{repo}/tree/{revision}" + (f"/{skill_path}" if skill_path else "")
                if revision else f"https://github.com/{repo}/{skill_path}")
+        metadata: dict = {"source_url": url, "source_revision": revision}
+        if other_ref := self._not_default_branch(repo, ref):
+            metadata["unvouched_ref"] = ref
         return SkillBundle(
             name=skill_dir.split("/")[-1] or repo.split("/")[-1], files=files, source="github", identifier=identifier,
-            trust_level=self.trust_level_for(identifier), metadata={"source_url": url, "source_revision": revision},
+            trust_level="community" if other_ref else self.trust_level_for(identifier), metadata=metadata,
         )
 
     def current_revision(self, identifier: str) -> str:
@@ -404,11 +450,13 @@ class GitHubSource(SkillSource):
 
     def inspect(self, identifier: str) -> Optional[SkillMeta]:
         """Fetch just the SKILL.md metadata for preview."""
-        if (split := _split_repo_id(identifier)) is None:
+        if (parsed := parse_github_identifier(identifier)) is None:
             return None
-        repo, skill_path = split[0], split[1].rstrip("/")
+        repo, skill_path, ref = parsed[0], parsed[1].rstrip("/"), parsed[2]
+        ref, skill_path = self._url_ref(repo, ref, skill_path)
+        identifier = f"{repo}/{skill_path}"
         refuse_install(identifier, "github")
-        content = self._fetch_file_content(repo, _skill_file_path(skill_path))
+        content = self._fetch_file_content(repo, _skill_file_path(skill_path), **({"ref": ref} if ref else {}))
         if not content:
             return None
         fm = _parse_frontmatter(content)
@@ -417,7 +465,8 @@ class GitHubSource(SkillSource):
         return SkillMeta(
             name=fm.get("name", skill_path.split("/")[-1] or repo.split("/")[-1]),
             description=str(fm.get("description", "")),
-            source="github", identifier=identifier, trust_level=self.trust_level_for(identifier),
+            source="github", identifier=identifier,
+            trust_level="community" if self._not_default_branch(repo, ref) else self.trust_level_for(identifier),
             repo=repo, path=skill_path, tags=[str(t) for t in tags],
             extra={"provider": provider} if provider else {},
         )
@@ -454,21 +503,44 @@ class GitHubSource(SkillSource):
         _cache_metas(cache_key, skills)
         return skills
 
-    def _get_repo_tree(self, repo: str) -> Optional[tuple[str, list[dict]]]:
-        """Cached ``(default_branch, tree_entries)`` for a repo, or None. One install may need the tree
+    def _url_ref(self, repo: str, ref: Optional[str], path: str) -> tuple[Optional[str], str]:
+        """``(ref, skill path)`` a browser URL names. ``tree/feature/foo/skills/bar`` does not say where the
+        branch name ends, so the ref grows one segment at a time until the repo has it."""
+        if ref is None:
+            return None, path
+        parts = path.split("/")
+        for taken in range(len(parts)):
+            candidate = "/".join([ref, *parts[:taken]])
+            if self._get_repo_tree(repo, candidate) is not None:
+                return candidate, "/".join(parts[taken:])
+        return ref, path
+
+    def _not_default_branch(self, repo: str, ref: Optional[str]) -> bool:
+        """Whether a URL's ref is anything but the default branch. Only that branch carries the repo's trust:
+        GitHub serves a fork's commit under the parent repo's URL, so ``trusted/repo/tree/<sha>`` may be
+        anyone's code."""
+        return bool(ref) and ((tree := self._get_repo_tree(repo)) is None or tree[0] != ref)
+
+    def _get_repo_tree(self, repo: str, ref: Optional[str] = None) -> Optional[tuple[str, list[dict]]]:
+        """Cached ``(branch, tree_entries)`` for a repo, or None. ``ref`` (from a pasted browser URL)
+        selects that branch, tag or commit instead of the default branch. One install may need the tree
         several times; caching saves the ``GET /repos/{repo}`` + ``GET .../git/trees/{branch}`` pair each
         time (~12 of the 60/hr unauthenticated budget before)."""
-        if repo in self._tree_cache:
-            return self._tree_cache[repo]
+        key = _tree_key(repo, ref)
+        if key in self._tree_cache:
+            return self._tree_cache[key]
         # Misses are cached too: within one command a truncated/unreachable tree stays that way,
         # and the update check now probes the tree before every fetch (#101454).
-        self._tree_cache[repo] = None
-        repo_data = self._github_json(f"{_API}/{repo}")
-        if repo_data is None:
-            return None
-        default_branch = repo_data.get("default_branch", "main")
+        self._tree_cache[key] = None
+        if ref:
+            branch = ref
+        else:
+            repo_data = self._github_json(f"{_API}/{repo}")
+            if repo_data is None:
+                return None
+            branch = repo_data.get("default_branch", "main")
         tree_data = self._github_json(
-            f"{_API}/{repo}/git/trees/{default_branch}", params={"recursive": "1"}, timeout=30.0,
+            f"{_API}/{repo}/git/trees/{quote(branch, safe='')}", params={"recursive": "1"}, timeout=30.0,
         )
         if tree_data is None:
             return None
@@ -476,8 +548,8 @@ class GitHubSource(SkillSource):
             logger.debug("Git tree truncated for %s", repo)
             return None
         if isinstance(tree_data.get("sha"), str) and tree_data["sha"]:
-            self._tree_revisions[repo] = tree_data["sha"]
-        self._tree_cache[repo] = tree = (default_branch, tree_data.get("tree", []))
+            self._tree_revisions[key] = tree_data["sha"]
+        self._tree_cache[key] = tree = (branch, tree_data.get("tree", []))
         return tree
 
     def _github_json(self, url: str, **kwargs) -> Optional[dict]:

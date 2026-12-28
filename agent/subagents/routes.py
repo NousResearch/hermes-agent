@@ -389,7 +389,7 @@ class _ChildStart:
         names = frozenset(str(n).strip().lower() for n in (
             provider, endpoint.requested_provider, route.configured_provider) if n)
         identities = _provider_identities(
-            provider, route.configured_provider or endpoint.requested_provider, endpoint.base_url, names)
+            provider, route.configured_provider or endpoint.requested_provider, endpoint.base_url, model)
         return cls(provider, names, identities, endpoint.base_url,
                    child_api_mode(parent_agent, endpoint.provider, configured, creds.get("api_mode")),
                    str(model or ""), model != startup_spelling(configured, provider))
@@ -402,7 +402,8 @@ class _ChildStart:
         asked = value.strip()
         if name == "provider":
             from hermes_cli.runtime_provider_custom import startup_provider_identity  # health: allow PLC0415 -- keep model_tools startup lazy
-            return asked.lower() in self.provider_names or startup_provider_identity(asked) in self.provider_identities
+            return (asked.lower() in self.provider_names
+                    or startup_provider_identity(asked, self.base_url, self.model) in self.provider_identities)
         respelled = str(startup_spelling(asked, self.provider))
         return (self.model.lower() in (asked.lower(), respelled.lower())
                 or self._request_model(self.model).lower() == self._request_model(respelled).lower())
@@ -419,15 +420,16 @@ class _ChildStart:
 
 
 def _provider_identities(provider: str, requested: Optional[str], base_url: Optional[str],
-                         names: frozenset[str]) -> frozenset[tuple]:
-    """``startup_provider_identity`` of a route: its custom entry's alone when it runs on one, so a built-in sharing
-    the entry's name is another provider; else that of the built-ins its *names* mean."""
+                         model: Any) -> frozenset[tuple]:
+    """``startup_provider_identity`` of a route at its live URL: its custom entry's alone when it runs on one, so a
+    built-in sharing the entry's name is another provider; else its built-in's. Empty for an endpoint no name selects."""
     from agent.custom_entry_pool import custom_runtime_name
     from hermes_cli.runtime_provider_custom import startup_provider_identity  # health: allow PLC0415 -- keep model_tools startup lazy
     if entry := custom_runtime_name(provider, requested, base_url):
-        identity = startup_provider_identity(entry)
-        return frozenset({identity} if identity else ())
-    return frozenset(i for i in map(startup_provider_identity, names) if i and i[0] == "builtin")
+        identity = startup_provider_identity(entry, base_url, model)
+        return frozenset({identity} if identity and identity[0] != "builtin" else ())
+    builtin = ("builtin", provider)
+    return frozenset({builtin} if startup_provider_identity(provider, base_url, model) == builtin else ())
 
 
 def _route_conflict(task_list: list[dict[str, Any]], routes: list[TaskRoute], requested: Mapping[str, Any],

@@ -362,6 +362,8 @@ WELCOME = "https://welcome-api.nousresearch.com/v1"
 LOCAL = "http://127.0.0.1:9/v1"
 MESSAGES = "http://127.0.0.1:9/anthropic"
 RELAYS = {"foo": {"name": "Foo Relay", "base_url": LOCAL, "api_key": "k1"}, "bar": {"base_url": LOCAL, "api_key": "k2"}}
+MOVED = "http://127.0.0.1:9/moved/v1"
+KEYLESS_OPENCODE = {"opencode-zen-bridge": {"base_url": LOCAL}}
 GLM_ENTRY = {"glm": {"base_url": LOCAL, "api_key": "k1"}}
 # parent route, delegation section, what the child starts on, asks that name it, asks that name something else, and
 # any other config sections
@@ -438,6 +440,55 @@ NAMED_ROUTES = {
     "messages-endpoint-keeping-dots": (
         {}, {"base_url": "https://dashscope.aliyuncs.com/anthropic", "api_key": "k", "model": "anthropic/claude-sonnet-4.5"},
         ("anthropic/claude-sonnet-4.5", "custom"), [{"model": "claude-sonnet-4.5"}], [{"model": "claude-sonnet-4-5"}]),
+    # Startup sends the two names to different endpoints, on different wires, or refuses one.
+    "openrouter-alias": ({}, {}, ("openai/parent", "openrouter"), [{"provider": "or"}, {"provider": "OpenRouter"}], []),
+    "openrouter-mirror": (
+        {"base_url": LOCAL}, {}, ("openai/parent", "openrouter"), [{"provider": "openrouter"}], [{"provider": "or"}],
+        {"model": {"provider": "openrouter", "base_url": LOCAL}}),
+    "entry-behind-a-startup-shortcut": (
+        {}, {"provider": "custom:azure-foundry", "model": "m"}, ("m", "custom:azure-foundry"),
+        [{"provider": "custom:azure-foundry"}], [{"provider": "azure-foundry"}],
+        {"providers": {"azure-foundry": {"base_url": LOCAL, "api_key": "k1"}}}),
+    "opencode-entry-on-another-wire": (
+        {}, {"provider": "custom:opencode-zen-bridge", "model": "gpt-5.4"},
+        ("gpt-5.4", "custom:opencode-zen-bridge"), [{"provider": "custom:opencode-zen-bridge"}],
+        [{"provider": "opencode-zen-bridge"}], {"providers": KEYLESS_OPENCODE}),
+    "opencode-entry-on-the-same-wire": (
+        {}, {"provider": "custom:opencode-zen-bridge", "model": "glm-5"}, ("glm-5", "custom:opencode-zen-bridge"),
+        [{"provider": "opencode-zen-bridge"}], [], {"providers": KEYLESS_OPENCODE}),
+    "opencode-entry-with-a-stripped-url": (
+        {"provider": "custom", "requested_provider": "opencode-zen-bridge", "base_url": "http://127.0.0.1:9",
+         "api_mode": "anthropic_messages", "model": "claude-sonnet-4-5"}, {}, ("claude-sonnet-4-5", "custom"),
+        [{"provider": "opencode-zen-bridge"}], [{"provider": "custom:opencode-zen-bridge"}],
+        {"providers": {"opencode-zen-bridge": {"base_url": LOCAL, "name": "Opencode-Zen-Bridge"}}}),
+    "disabled-alias": (
+        {}, {"provider": "zai", "model": "glm-5"}, ("glm-5", "zai"), [{"provider": "z.ai"}], [{"provider": "glm"}],
+        {"providers": {"glm": {"enabled": False}}}),
+    "azure-alias-without-entra-sign-in": (
+        {"provider": "azure-foundry", "base_url": "https://res.azure.com/openai/v1", "model": "m"}, {},
+        ("m", "azure-foundry"), [{"provider": "azure-foundry"}], [{"provider": "azure"}],
+        {"model": {"provider": "azure-foundry", "base_url": "https://res.azure.com/openai/v1", "auth_mode": "entra_id"}}),
+    # The child stays on its parent's endpoint; the config has moved on, so the name now means another one.
+    "edited-entry": (
+        {"provider": "custom", "requested_provider": "custom:foo", "base_url": MOVED, "model": "m"}, {},
+        ("m", "custom"), [{"provider": "custom:foo"}], [{"provider": "foo"}, {"provider": "Foo Relay"}],
+        {"providers": RELAYS}),
+    "shadowed-entry": (
+        {"provider": "custom", "requested_provider": "custom:p1", "base_url": MOVED, "model": "m"}, {},
+        ("m", "custom"), [{"provider": "custom:p1"}], [{"provider": "p1"}],
+        {"providers": {"p1": {"base_url": LOCAL, "api_key": "k1"}},
+         "custom_providers": [{"name": "p1", "base_url": MOVED, "api_key": "k2"}]}),
+    "name-claimed-by-two-accounts": (
+        {"provider": "custom", "requested_provider": "custom:p1", "base_url": LOCAL, "model": "m"}, {},
+        ("m", "custom"), [{"provider": "custom:p1"}], [{"provider": "p1"}],
+        {"providers": {"px": {"name": "p1", "base_url": LOCAL, "api_key": "k1"}},
+         "custom_providers": [{"name": "p1", "base_url": LOCAL, "api_key": "k2"}]}),
+    "removed-entry-named-like-a-builtin": (
+        {"provider": "custom", "requested_provider": "zai", "base_url": MOVED, "model": "glm-5"}, {},
+        ("glm-5", "custom"), [{"provider": "zai"}], [{"provider": "glm"}, {"provider": "z.ai"}]),
+    "removed-entry-of-a-nested-child": (
+        {"provider": "zai", "base_url": MOVED, "model": "glm-5"}, {}, ("glm-5", "zai"), [{"provider": "zai"}],
+        [{"provider": "glm"}, {"provider": "z.ai"}]),
 }
 
 
@@ -465,6 +516,7 @@ def test_a_named_route_is_judged_by_what_the_child_starts_on(tmp_path, monkeypat
     monkeypatch.delenv("MINIMAX_API_KEY", raising=False)
     monkeypatch.setenv("GLM_API_KEY", "glm-key")
     monkeypatch.setenv("GLM_BASE_URL", LOCAL)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-key")
     try:
         parent = AIAgent(**{"provider": "openrouter", "base_url": "https://openrouter.ai/api/v1", "api_key": "parent-key",
                             "model": "openai/parent", **parent_route}, session_id="root", quiet_mode=True,

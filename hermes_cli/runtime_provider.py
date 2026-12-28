@@ -1242,6 +1242,8 @@ def _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, 
 # ── the resolution ladder ──────────────────────────────────────────────────────────────────
 
 _VERTEX_NAMES = ("vertex", "google-vertex", "vertex-ai", "gcp-vertex", "vertexai")
+# Names ``_resolve_requested_shortcuts`` answers itself, so a same-named ``providers:`` entry never gets them.
+_ENTRY_BYPASSING_NAMES = frozenset({"moa", "azure-foundry", *_VERTEX_NAMES})
 _LOCAL_BYPASS_CLOUD_HOSTS = ("openrouter.ai", "anthropic.com", "openai.com")
 
 

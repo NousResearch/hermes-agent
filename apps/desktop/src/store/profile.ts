@@ -35,6 +35,7 @@ import {
   activeGatewayProfileKey,
   ensureGatewayForAgent,
   ensureGatewayForProfile,
+  isActivePrimary,
   openGatewayForAgent,
   openGatewayForProfile
 } from '@/store/gateway'
@@ -54,6 +55,12 @@ import {
 } from '@/store/session'
 import type { SessionOwnerRoute } from '@/store/session-request-router'
 import { reloadOpenStarmapGraph, resetStarmapGraph } from '@/store/starmap'
+import {
+  isProfilePinnedWindow,
+  relayedWindowOwnerRoute,
+  secondaryWindowOwnerRoute,
+  windowConnectionOverride
+} from '@/store/windows'
 import type { ProfileInfo, UnfinishedProfileDelete } from '@/types/hermes'
 
 import { $sessionListSpansProfiles } from './shell-policy'
@@ -539,7 +546,10 @@ export function isLegacyNewChatProfile(profile: string): boolean {
  * Keep Default on `local` so This-device home stays on This device.
  */
 function profilePickConnectionId(profile?: string): null | string {
-  const connectionId = activeGatewayConnectionId()
+  // An unsettled window is attached to the registry primary before its active
+  // route publishes. Falling through to the legacy profile door there creates
+  // the chat on THIS machine's pool (see unsettledPrimaryConnectionId).
+  const connectionId = activeGatewayConnectionId() ?? unsettledPrimaryConnectionId()
 
   if (connectionId && connectionId !== LOCAL_CONNECTION_ID) {
     return connectionId
@@ -576,6 +586,29 @@ export function ambientNewChatProfile(): string {
  * (the boot restore publishes the route itself).
  */
 function unsettledPrimaryConnectionId(): null | string {
+  // Only the window's OWN primary route may be pinned. A legacy local socket
+  // for another profile (e.g. 'work') is not the route to the registry's
+  // remote primary 'homelab'; pinning it there would move that profile's chat.
+  if (!isActivePrimary()) {
+    return null
+  }
+
+  // Node-side callers have no `window.location`; treat them as an ordinary
+  // native window rather than dereferencing it.
+  const search = typeof window === 'undefined' ? '' : (window.location?.search ?? '')
+
+  // The Webapp's serving origin is the tab's backend; only a relayed window
+  // names another machine. An un-relayed tab must keep its own source.
+  if (hostHas('servingOriginConnection') && !relayedWindowOwnerRoute(search)) {
+    return null
+  }
+
+  // Explicit launch overrides own the route: a secondary pop-out, a peer's
+  // connectionId, or a profile-pinned window must not inherit the primary.
+  if (secondaryWindowOwnerRoute(search) || windowConnectionOverride() || isProfilePinnedWindow(search)) {
+    return null
+  }
+
   const primary = String($connectionsRegistry.get()?.primary ?? '').trim()
 
   return primary && primary !== LOCAL_CONNECTION_ID ? primary : null

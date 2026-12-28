@@ -2,14 +2,17 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import type { ComposerAttachment } from '@/store/composer'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $profiles } from '@/store/profile'
 
-import type { SubmissionDestination } from './submission-destination'
+import { captureSubmissionDestination, type SubmissionDestination } from './submission-destination'
 import { uploadServerOwnedImage } from './upload-server-image'
 
 const STORED = { mime_type: 'image/png', path: '/gateway/images/a.png' }
 const JPEG = 'data:image/jpeg;base64,/9j/'
 
 const destination = {
+  assertResolved: async () => ({ connectionId: 'c1', mode: 'remote', profile: 'work', targetProfile: 'work' }),
   connectionMode: 'remote',
   owner: { connectionId: 'c1', mode: 'remote', profile: 'work', targetProfile: 'work' },
   source: {}
@@ -81,4 +84,33 @@ test('a refused upload is reported, not sent again', async () => {
   uploadLocalFile.mockRejectedValue(new Error('413: {"detail":"Image is too large; cap is 25 MB"}'))
   await expect(send()).rejects.toThrow('413')
   expect(api).not.toHaveBeenCalled()
+})
+
+test('an SSH chat whose owner stays unresolved refuses instead of posting to local', async () => {
+  $connectionsRegistry.set({
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device', tokenSet: false, tokenPreview: null },
+      { id: 'ssh-homelab', kind: 'ssh', label: 'Homelab', tokenSet: true, tokenPreview: null }
+    ],
+    primary: 'local',
+    secureTokenStorage: true,
+    version: 2
+  } as never)
+  $profiles.set([{ name: 'default' }, { name: 'work' }] as never)
+  // Every owner probe misses: no row on either profile carries this id.
+  api.mockRejectedValue(new Error('404 session not found'))
+
+  try {
+    const sshDestination = captureSubmissionDestination('stored-ssh-orphan', vi.fn(), undefined, { ambient: true })
+
+    await expect(
+      uploadServerOwnedImage({ ...attachment }, sshDestination, '/local/a.png', 'a.png', 's1')
+    ).rejects.toThrow(/could not be resolved/i)
+
+    expect(uploadLocalFile).not.toHaveBeenCalled()
+    expect(api.mock.calls.filter(([request]) => String(request.path).includes('upload'))).toEqual([])
+  } finally {
+    $connectionsRegistry.set(null)
+    $profiles.set([])
+  }
 })

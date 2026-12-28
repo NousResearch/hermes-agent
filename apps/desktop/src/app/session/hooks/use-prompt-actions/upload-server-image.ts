@@ -31,7 +31,10 @@ export async function uploadServerOwnedImage(
   // Audio/video clips stage through /api/chat/media-upload (64 MiB), read by the attach reader.
   clip = false
 ): Promise<ComposerAttachment> {
-  const owner = destination.owner
+  // The HTTP route cannot infer an owner from a routed socket: resolve the
+  // chat's owner first and refuse an unresolved SSH/remote one rather than
+  // falling back to this machine's local pool (HADESK-1362).
+  const owner = (await destination.assertResolved(clip ? 'media.attach' : 'image.attach')) ?? destination.owner
   const ownerObj = typeof owner === 'object' && owner ? owner : null
   const rawConnectionId = ownerObj ? ownerObj.connectionId : destination.source.connectionId
   const mode = ownerObj?.mode ?? destination.connectionMode

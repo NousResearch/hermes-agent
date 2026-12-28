@@ -1,6 +1,10 @@
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
-import { unresolvedSessionOwnerError } from '@/store/session-owner-resolution'
+import {
+  ambientGatewayOwnsEverySession,
+  sessionOwnerIsKnown,
+  unresolvedSessionOwnerError
+} from '@/store/session-owner-resolution'
 import {
   requestForSessionProfile,
   type SessionOwnerScope,
@@ -8,11 +12,15 @@ import {
 } from '@/store/session-request-router'
 import { knownOwnerForSession } from '@/store/session-states'
 
+import { resolveSessionOwner } from '../use-session-actions/utils'
+
 import type { GatewayRequest } from './utils'
 
 const capturedRequests = new WeakMap<GatewayRequest, SubmissionDestination>()
 
 export interface SubmissionDestination {
+  /** The durable session this submission addresses, when it has one. */
+  readonly sessionId: string | null
   readonly scopeKey: string
   readonly owner: SessionOwnerScope
   readonly requestGateway: GatewayRequest
@@ -23,6 +31,19 @@ export interface SubmissionDestination {
   /** The backend the send goes out on: the owner's route, else the ambient
    *  connection captured with it. */
   readonly source: { readonly connectionId: string; readonly profile: string }
+  /** Resolve the session's owner before a side channel that cannot infer it
+   *  from a routed request (an HTTP upload, a host file read). Throws the same
+   *  refusal the RPC gate would when the owner stays unknown and the ambient
+   *  backend is not provably the only one — never silently returns a local
+   *  fallback. Returns the captured (or freshly resolved) owner. */
+  readonly assertResolved: (method: string) => Promise<SessionOwnerScope>
+}
+
+interface CaptureOptions {
+  /** True when `request` is the window's AMBIENT dispatcher (the submit path).
+   *  Only then may this capture probe/fail closed: a caller-supplied routed
+   *  gateway already names its owner and is trusted as-is. */
+  readonly ambient?: boolean
 }
 
 // Window visibility, logs and registry discovery replace this descriptor.
@@ -43,15 +64,21 @@ export function connectionAuthorityKey(connection = $connection.get()): string |
 }
 
 /** Capture a submission's routing decision up front. A known owner pins its own
- *  socket. A session whose owner is UNKNOWN is REFUSED here instead of riding
- *  the ambient gateway: "active" is presentation state with no routing
- *  authority, and an ambient send names no connection — after an SSH/remote
- *  socket was evicted, dropped, or re-homed (store/gateway's
- *  restoreActiveToPrimaryIfEvicted) the ambient route IS this machine's pool, so
- *  the prompt executed on the LOCAL host while its chat lived on the remote one
- *  (HADESK-1362). The refusal rejects the send inside the composer's own error
- *  path, so it reaches the user as a failed send with a Retry, never as a turn
- *  on another machine.
+ *  socket. When the caller handed us the window's AMBIENT dispatcher and the
+ *  owner is UNKNOWN, every RPC re-resolves the owner at CALL time (a create,
+ *  resume, or event may publish it meanwhile); only after the async owner ladder
+ *  misses does the request fail closed instead of riding the ambient gateway.
+ *  "Active" is presentation state with no routing authority, and an ambient send
+ *  names no connection — after an SSH/remote socket was evicted, dropped, or
+ *  re-homed (store/gateway's restoreActiveToPrimaryIfEvicted) the ambient route
+ *  IS this machine's pool, so the prompt executed on the LOCAL host while its
+ *  chat lived on the remote one (HADESK-1362). The refusal rejects the send
+ *  inside the composer's own error path, so it reaches the user as a failed send
+ *  with a Retry, never as a turn on another machine.
+ *
+ *  A caller-supplied routed gateway (`ambient` unset) is never gated here: it
+ *  already names the backend it targets (a tile, an edit composer, a browser
+ *  staged upload).
  *
  *  A fresh draft (no session yet) is the one legitimate ambient case: there is
  *  nothing to misroute, and the create it performs publishes the chat's exact
@@ -59,7 +86,8 @@ export function connectionAuthorityKey(connection = $connection.get()): string |
 export function captureSubmissionDestination(
   sessionId: string | null | undefined,
   request: GatewayRequest,
-  restoredOwner?: { owner: SessionOwnerScope }
+  restoredOwner?: { owner: SessionOwnerScope },
+  options: CaptureOptions = {}
 ): SubmissionDestination {
   const captured = capturedRequests.get(request)
 
@@ -69,12 +97,46 @@ export function captureSubmissionDestination(
 
   const knownOwner = restoredOwner ? restoredOwner.owner : knownOwnerForSession(sessionId)
   const owner = knownOwner && typeof knownOwner === 'object' ? Object.freeze({ ...knownOwner }) : knownOwner
+  const ambient = Boolean(options.ambient) && !restoredOwner
+  const routingSessionId = sessionId ?? null
 
-  // Only the entry rung refuses: a `restoredOwner` caller re-captures the route a
-  // create just published, and must keep that create's destination when the
-  // owner did not publish (the new session demonstrably lives on the socket that
-  // minted it).
-  const refusal = restoredOwner ? null : unresolvedSessionOwnerError(owner, { method: 'prompt.submit', sessionId })
+  // The owner the request path actually uses. A route captured up front is
+  // authoritative; an unresolved one is refreshed from the live owner ladder.
+  let pinnedOwner = sessionOwnerIsKnown(owner) ? owner : undefined
+
+  // Re-read the synchronous owner ladder on every call: a create, resume, or
+  // event may have published the exact route since capture. This must stay
+  // synchronous for a known (or sole-backend) owner so an ordinary send still
+  // reaches the wire in the Enter task.
+  const currentOwner = (): SessionOwnerScope => {
+    if (sessionOwnerIsKnown(pinnedOwner)) {
+      return pinnedOwner
+    }
+
+    const hinted = knownOwnerForSession(routingSessionId)
+
+    if (sessionOwnerIsKnown(hinted)) {
+      pinnedOwner = hinted
+    }
+
+    return pinnedOwner
+  }
+
+  const probeOwner = async (): Promise<SessionOwnerScope> => {
+    const current = currentOwner()
+
+    if (sessionOwnerIsKnown(current) || !routingSessionId || ambientGatewayOwnsEverySession()) {
+      return current
+    }
+
+    const resolved = await resolveSessionOwner(routingSessionId)
+
+    if (sessionOwnerIsKnown(resolved)) {
+      pinnedOwner = resolved
+    }
+
+    return pinnedOwner
+  }
 
   const connectionAuthority = connectionAuthorityKey()
   const profile = $activeGatewayProfile.get()
@@ -85,6 +147,47 @@ export function captureSubmissionDestination(
     }
 
     return timeoutMs === undefined ? request(method, params) : request(method, params, timeoutMs)
+  }
+
+  // An AMBIENT request re-resolves lazily per method. A routed caller gateway is
+  // used as it is (or pinned to the owner captured with it); resolution here
+  // would substitute our routing for the caller's.
+  const requestGateway = <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<T> => {
+    if (!ambient) {
+      return typeof owner === 'object' && owner !== null
+        ? requestForSessionProfile<T>(owner, guardedRequest, method, params, timeoutMs)
+        : guardedRequest<T>(method, params, timeoutMs)
+    }
+
+    // A known owner (or the one provable sole backend) dispatches in the same
+    // task. Only an unresolved owner pays for the async cross-profile probe.
+    const known = currentOwner()
+    const refusal = unresolvedSessionOwnerError(known, { method, sessionId: routingSessionId })
+
+    if (refusal) {
+      return Promise.reject(refusal)
+    }
+
+    if (sessionOwnerIsKnown(known) || !routingSessionId || ambientGatewayOwnsEverySession()) {
+      // A bare profile keeps the ambient dispatcher's own profile routing
+      // (its callers' contract); only an exact route pins a socket here.
+      return typeof known === 'object' && known !== null
+        ? requestForSessionProfile<T>(known, guardedRequest, method, params, timeoutMs)
+        : guardedRequest<T>(method, params, timeoutMs)
+    }
+
+    return (async () => {
+      const resolved = await probeOwner()
+      const lateRefusal = unresolvedSessionOwnerError(resolved, { method, sessionId: routingSessionId })
+
+      if (lateRefusal) {
+        throw lateRefusal
+      }
+
+      return typeof resolved === 'object' && resolved !== null
+        ? requestForSessionProfile<T>(resolved, guardedRequest, method, params, timeoutMs)
+        : guardedRequest<T>(method, params, timeoutMs)
+    })()
   }
 
   const connection = $connection.get()
@@ -101,20 +204,23 @@ export function captureSubmissionDestination(
       : { connectionId: connection?.connectionId ?? '', profile }
   )
 
-  const destination = Object.freeze({
+  const destination: SubmissionDestination = Object.freeze({
+    sessionId: routingSessionId,
     scopeKey,
     owner,
     source,
     connectionAuthority,
     connectionMode: connection?.mode,
-    requestGateway: <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => {
+    requestGateway,
+    assertResolved: async (method: string) => {
+      const resolved = await probeOwner()
+      const refusal = unresolvedSessionOwnerError(resolved, { method, sessionId: routingSessionId })
+
       if (refusal) {
-        return Promise.reject(refusal)
+        throw refusal
       }
 
-      return typeof owner === 'object' && owner !== null
-        ? requestForSessionProfile<T>(owner, guardedRequest, method, params, timeoutMs)
-        : guardedRequest<T>(method, params, timeoutMs)
+      return resolved
     }
   })
 
@@ -134,7 +240,9 @@ export function destinationAfterCreate(
 ): SubmissionDestination {
   const owner = destination.owner ? undefined : knownOwnerForSession(sessionId)
 
-  return sessionRpcNeedsProfileRoute(owner) ? captureSubmissionDestination(sessionId, request, { owner }) : destination
+  return sessionRpcNeedsProfileRoute(owner)
+    ? captureSubmissionDestination(sessionId, request, { owner }, { ambient: true })
+    : destination
 }
 
 /** A draft created outside this submit (slash kickoff) had no owner at entry.
@@ -144,7 +252,9 @@ export function sameAuthorityPublishedOwner(
   sessionId: null | string | undefined,
   request: GatewayRequest
 ): SessionOwnerScope {
-  const published = captureSubmissionDestination(sessionId, request, { owner: knownOwnerForSession(sessionId) })
+  const published = captureSubmissionDestination(sessionId, request, {
+    owner: knownOwnerForSession(sessionId)
+  })
 
   return published.scopeKey === destination.scopeKey ? published.owner : undefined
 }

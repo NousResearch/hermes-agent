@@ -36,6 +36,7 @@ import {
   activeGatewayConnectionId,
   closeSecondaryGateways,
   configureGatewayRegistry,
+  ensureGatewayForProfile,
   setPrimaryGateway,
   setPrimaryGatewayConnection,
   setPrimaryGatewayConnectionId
@@ -225,6 +226,41 @@ it('pins a fresh draft to the registry source while the window route has not set
 
   expect(activeGatewayConnectionId()).toBeNull()
   expect(resolveNewChatOwnerRoute()).toEqual({ connectionId: 'homelab', profile: 'default' })
+})
+
+it('keeps the legacy door on a legacy local secondary window instead of the remote primary', async () => {
+  // A local pooled profile socket has no registry connectionId. Pinning the
+  // remote registry primary there would move that profile's chat to 'homelab'.
+  Object.assign(window.hermesDesktop!, {
+    getConnection: vi.fn(async (profile?: string) => ({ ...descriptor('local', profile ?? 'default'), connectionId: undefined }))
+  })
+  getConnectionFor.mockImplementation(async ({ connectionId, profile }) =>
+    connectionId
+      ? descriptor(connectionId, profile)
+      : ({ ...descriptor('local', profile), connectionId: undefined } as never)
+  )
+  await ensureGatewayForProfile('work')
+  $newChatRoute.set(null)
+  $newChatProfile.set(null)
+  $newChatConnectionId.set(null)
+
+  expect(activeGatewayConnectionId()).toBeNull()
+  expect(resolveNewChatOwnerRoute()).toBeNull()
+})
+
+it('keeps the legacy door in an un-relayed Webapp tab', () => {
+  document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+  try {
+    setPrimaryGatewayConnectionId(null, null)
+    $newChatRoute.set(null)
+    $newChatProfile.set(null)
+    $newChatConnectionId.set(null)
+
+    expect(resolveNewChatOwnerRoute()).toBeNull()
+  } finally {
+    delete document.documentElement.dataset.hermesDesktopHost
+  }
 })
 
 it('keeps the legacy profile door while a This-device registry primary is attached', () => {

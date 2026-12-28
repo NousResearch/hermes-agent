@@ -14,7 +14,7 @@ import { __resetNativeNotifyBaselineForTests } from '@/store/notify-baseline'
 import { $newChatProfile, $newChatRoute } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import { $projectTree } from '@/store/projects'
-import { $currentCwdExplicit, applyConfiguredDefaultProjectDir, setSessions } from '@/store/session'
+import { $currentCwdExplicit, applyConfiguredDefaultProjectDir, getSessionOwnerHint, setSessions } from '@/store/session'
 
 import type { ClientSessionState } from '../../types'
 
@@ -192,6 +192,42 @@ describe('Quick Entry gateway compatibility', () => {
       delete (window as { hermesDesktop?: unknown }).hermesDesktop
       vi.restoreAllMocks()
     }
+  })
+
+  it('creates the new chat on the route captured before the create and stamps it on the row', async () => {
+    const { requestGatewayForAgent } = await import('@/store/gateway')
+    const route = { connectionId: 'ssh-homelab', profile: 'default' }
+    $newChatRoute.set(route)
+    vi.mocked(requestGatewayForAgent).mockImplementation((async (
+      _connection: null | string,
+      _profile: string,
+      method: string
+    ) =>
+      method === 'session.create'
+        ? { session_id: 'runtime-routed', stored_session_id: 'stored-routed' }
+        : {}) as never)
+
+    const requestGateway = vi.fn(async () => ({}) as never)
+    let submit: SubmitTextToNewSession | null = null
+    render(<QuickEntryHarness onReady={value => (submit = value)} requestGateway={requestGateway} />)
+
+    await act(async () => {
+      await expect(submit!('routed quick entry')).resolves.toEqual({
+        runtimeSessionId: 'runtime-routed',
+        sessionId: 'stored-routed'
+      })
+    })
+
+    expect(requestGatewayForAgent).toHaveBeenCalledWith(
+      'ssh-homelab',
+      'default',
+      'session.create',
+      expect.objectContaining({ profile: 'default' }),
+      undefined,
+      undefined,
+      { spawnPriority: 'foreground' }
+    )
+    expect(getSessionOwnerHint('stored-routed')).toEqual(route)
   })
 
   it('flushes active window presence synchronously before Quick Entry sends prompt.submit', async () => {

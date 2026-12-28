@@ -367,6 +367,12 @@ const clearOwnClock = (enteredAt: number) => (current: null | number) => (curren
 
 // Keep the owner's socket through staging until prompt.submit takes its turn
 // lease. Eager uploads and polls outside a send cannot wake the machine.
+const captureAmbientDestination = (
+  sessionId: null | string | undefined,
+  request: GatewayRequest,
+  restoredOwner?: { owner: SessionOwnerScope }
+) => captureSubmissionDestination(sessionId, request, restoredOwner, { ambient: true })
+
 function retainForStaging(owner: SessionOwnerScope) {
   return isSessionOwnerRoute(owner)
     ? retainGatewayForAgent(owner.connectionId, owner.profile, { userTurn: true })
@@ -896,8 +902,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         targetStartedInCurrentView = true
       }
 
-      const captured =
-        options?.destination ?? captureSubmissionDestination(targetStoredSessionId ?? sessionId, ambientRequestGateway)
+      const captured = options?.destination ?? captureAmbientDestination(targetStoredSessionId ?? sessionId, ambientRequestGateway)
 
       const retryKeyForTarget = () =>
         preparedSubmissionKey(
@@ -940,10 +945,12 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       }
 
       let destination = retained
-        ? captureSubmissionDestination(targetStoredSessionId ?? sessionId, ambientRequestGateway, retained)
+        ? captureAmbientDestination(targetStoredSessionId ?? sessionId, ambientRequestGateway, retained)
         : captured
 
-      let requestGateway = destination.requestGateway
+      // Read at call time: a resume/create may re-pin the destination.
+      const requestGateway: GatewayRequest = (method, params, timeoutMs) =>
+        destination.requestGateway(method, params, timeoutMs)
       const submissionId = retained?.id ?? options?.submission_id ?? randomUuid()
 
       let startingStoredSessionId = routedSessionNeedsResume
@@ -1237,6 +1244,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
 
         sessionId = routedRuntimeId
+        destination = destinationAfterCreate(destination, routedStoredSessionId, ambientRequestGateway)
       }
 
       // A target stored session exists but its runtime binding is gone (the
@@ -1335,6 +1343,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
 
         sessionId = resumedRuntimeId
+        destination = destinationAfterCreate(destination, targetStoredSessionId, ambientRequestGateway)
       }
 
       // Genuine new-chat draft: create the backend session it submits into.
@@ -1454,7 +1463,6 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
         sessionId = createdRuntimeId
         destination = destinationAfterCreate(destination, targetStoredSessionId ?? sessionId, ambientRequestGateway)
-        requestGateway = destination.requestGateway
       }
 
       let acceptedByServer = false

@@ -318,15 +318,21 @@ async function uploadRetryImages(
     return []
   }
 
-  const destination = captureSubmissionDestination(storedSessionId ?? sessionId, requestGateway)
+  const destination = captureSubmissionDestination(storedSessionId ?? sessionId, requestGateway, undefined, {
+    ambient: true
+  })
+  // This path reads the image from its owner's filesystem before POSTing its
+  // bytes. An unresolved SSH owner must fail here, not read this machine's
+  // copy and upload it to the ambient local backend (HADESK-1362).
+  const resolvedOwner = await destination.assertResolved('image.attach')
   const owner =
-    typeof destination.owner === 'object' && destination.owner
+    typeof resolvedOwner === 'object' && resolvedOwner
       ? {
-          connectionId: destination.owner.connectionId || undefined,
-          profile: destination.owner.targetProfile || destination.owner.profile || undefined
+          connectionId: resolvedOwner.connectionId || undefined,
+          profile: resolvedOwner.targetProfile || resolvedOwner.profile || undefined
         }
-      : typeof destination.owner === 'string'
-        ? { profile: destination.owner }
+      : typeof resolvedOwner === 'string'
+        ? { profile: resolvedOwner }
         : undefined
   const attachments: { mime: string; path: string }[] = []
 

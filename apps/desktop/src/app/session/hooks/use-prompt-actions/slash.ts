@@ -382,7 +382,10 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           : (initialRoutedId ?? initialSelectedId))
 
       let destination =
-        options?.destination ?? captureSubmissionDestination(initialStoredId ?? initialRuntimeId, ambientRequestGateway)
+        options?.destination ??
+        captureSubmissionDestination(initialStoredId ?? initialRuntimeId, ambientRequestGateway, undefined, {
+          ambient: true
+        })
 
       let requestGateway = destination.requestGateway
 

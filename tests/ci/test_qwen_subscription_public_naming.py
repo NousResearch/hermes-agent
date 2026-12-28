@@ -174,6 +174,13 @@ def test_dashboard_env_page_lists_the_subscription_base_url() -> None:
     assert "QWEN_SUBSCRIPTION_BASE_URL" in OPTIONAL_ENV_VARS
 
 
+def test_env_example_names_the_subscription_base_url_override() -> None:
+    """The copy-paste example must name the variable the runtime reads (QWEN_SUBSCRIPTION_BASE_URL)."""
+    text = (REPO / ".env.example").read_text(encoding="utf-8")
+    assert "QWEN_SUBSCRIPTION_BASE_URL=" in text
+    assert "HERMES_QWEN_SUBSCRIPTION_BASE_URL" not in text
+
+
 def test_logout_accepts_the_provider_and_rejects_an_unknown_one() -> None:
     """`hermes logout --provider qwen-subscription` used to die in argparse: the parser carried a
     three-name `choices` allow-list while the command validates against the whole registry."""

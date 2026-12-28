@@ -62,16 +62,17 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
       }>(sessionId, rejectUnownedSubagentRequest, 'subagent.list', { session_id: sessionId })
 
       if (state.gen === gen) {
-        if (
-          owner === JSON.stringify(knownOwnerForSession(sessionId)) &&
-          before === $subagentsBySession.get()[sessionId] &&
-          Array.isArray(snapshot.subagents)
-        ) {
+        if (owner === JSON.stringify(knownOwnerForSession(sessionId)) && Array.isArray(snapshot.subagents)) {
           state.reconciling = true
 
           try {
-            reconcileSubagentSnapshot(sessionId, snapshot.subagents, snapshot.delegations ?? [])
-            recordDelegationOutcomes(sessionId, Array.isArray(snapshot.outcomes) ? snapshot.outcomes : [])
+            if (before === $subagentsBySession.get()[sessionId]) {
+              reconcileSubagentSnapshot(sessionId, snapshot.subagents, snapshot.delegations ?? [])
+              recordDelegationOutcomes(sessionId, Array.isArray(snapshot.outcomes) ? snapshot.outcomes : [])
+            } else {
+              // Only child rows can be reconciled individually against live events.
+              reconcileSubagentSnapshot(sessionId, snapshot.subagents, [], { before })
+            }
           } finally {
             state.reconciling = false
           }

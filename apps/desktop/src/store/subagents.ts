@@ -151,6 +151,8 @@ function keepSettled(sid: string, dropped: readonly SubagentProgress[]) {
 // Clearing the session (or resetting the store) releases this history too.
 const retiredSubagents = new WeakMap<SubagentProgress[], Set<string>>()
 
+// List replacements share an epoch until the session is cleared.
+const rosterEpoch = new WeakMap<SubagentProgress[], symbol>()
 const listHeardAt = new WeakMap<SubagentProgress[], number>()
 
 /** Newest event time a session's subagent list speaks for, including children pruned from it. */
@@ -211,6 +213,7 @@ function setSessionSubagents(
   next: SubagentProgress[],
   retiredRuns?: string[]
 ) {
+  rosterEpoch.set(next, rosterEpoch.get(previous) ?? Symbol())
   const retired = retiredSubagents.get(previous) ?? new Set<string>()
 
   for (const item of previous) {
@@ -472,17 +475,28 @@ function projectSnapshotChild(
 
 const failedDelegationId = (p: SubagentPayload) => `delegation:${str(p.delegation_id)}:${num(p.task_index) ?? 0}`
 
-/** Reconcile a scoped, race-checked snapshot without replacing stream history.
- *  `failedDelegations` are durable failed tasks the live roster no longer holds
- *  (ended, or a renderer reload dropped them): they land as terminal failed rows
- *  unless a live row already covers that task or a turn already retired it. */
-export function reconcileSubagentSnapshot(
-  sid: string,
-  children: SubagentPayload[],
-  failedDelegations: SubagentPayload[] = []
-) {
+interface RosterRead {
+  before: SubagentProgress[] | undefined
+}
+
+function snapshotRows(sid: string, children: SubagentPayload[], read?: RosterRead) {
   const map = $subagentsBySession.get()
-  const previous = getSubagentsForSession(map, sid) ?? []
+  const current = getSubagentsForSession(map, sid)
+  const before = read?.before
+
+  if (
+    before &&
+    before !== current &&
+    (!current || !rosterEpoch.has(before) || rosterEpoch.get(before) !== rosterEpoch.get(current))
+  ) {
+    return
+  }
+
+  // Events replace individual objects. Keep changed or newly started children
+  // while still hydrating their siblings and removing unchanged stale rows.
+  const previous = current ?? []
+  const baseline = read && before !== current ? new Map(before?.map(row => [row.id, row])) : null
+  const changed = (row: SubagentProgress) => baseline !== null && baseline.get(row.id) !== row
   const ids = new Set(children.map(p => str(p.subagent_id)).filter(Boolean))
   // A roster may list only admitted children. A waiting child it omits is
   // still waiting while its own call has a child on the roster; once none
@@ -492,9 +506,32 @@ export function reconcileSubagentSnapshot(
     item =>
       TERMINAL.has(item.status) ||
       ids.has(item.id) ||
+      changed(item) ||
       (item.status === 'queued' && !!item.delegationId && liveCalls.has(subagentCallKey(item)))
   )
 
+  const accepts = (id: string, row?: SubagentProgress) => !baseline || baseline.get(id) === row
+
+  return { previous, next, accepts }
+}
+
+/** Reconcile a scoped, race-checked snapshot without replacing stream history.
+ *  `failedDelegations` are durable failed tasks the live roster no longer holds
+ *  (ended, or a renderer reload dropped them): they land as terminal failed rows
+ *  unless a live row already covers that task or a turn already retired it. */
+export function reconcileSubagentSnapshot(
+  sid: string,
+  children: SubagentPayload[],
+  failedDelegations: SubagentPayload[] = [],
+  read?: RosterRead
+) {
+  const rows = snapshotRows(sid, children, read)
+
+  if (!rows) {
+    return
+  }
+
+  const { previous, next, accepts } = rows
   const retired = retiredSubagents.get(previous)
   const retiredRuns: string[] = []
 
@@ -503,6 +540,10 @@ export function reconcileSubagentSnapshot(
     const delegationId = str(payload.delegation_id)
     const index = next.findIndex(item => item.id === id)
     const prev = next[index]
+
+    if (!accepts(id, prev)) {
+      continue
+    }
 
     if (!id || isRetired(retired, id, delegationId, !!prev && !TERMINAL.has(prev.status))) {
       continue

@@ -105,6 +105,39 @@ it('records only terminal subagent.list outcomes, under the session that was ask
   )
 })
 
+it('fills missing workers even when a progress event arrives during the read', async () => {
+  let resolve!: (value: unknown) => void
+  vi.spyOn(gateway, 'requestGatewayForAgent').mockImplementation(async (_c, _p, method) => {
+    if (method === 'subagent.list') {
+      return (await new Promise<unknown>(r => {
+        resolve = r
+      })) as never
+    }
+    return {} as never
+  })
+  const rows = Array.from({ length: 10 }, (_, i) => ({
+    subagent_id: `worker-${i}`,
+    goal: `Worker ${i}`,
+    status: 'running',
+    tool_count: 1
+  }))
+  setSessionOwnerHint('parent', { connectionId: 'remote-owner', profile: 'research' })
+  for (const row of rows.slice(0, 3)) {
+    upsertSubagent('parent', row)
+  }
+  render(
+    <MemoryRouter initialEntries={['/settings']}>
+      <ComposerStatusStack queue={null} sessionId="parent" />
+    </MemoryRouter>
+  )
+  await waitFor(() => expect(resolve).toBeTypeOf('function'))
+  act(() => upsertSubagent('parent', { ...rows[0], tool_count: 8 }, false, 'subagent.progress'))
+  await act(async () => resolve({ subagents: rows, delegations: [] }))
+  expect($subagentsBySession.get().parent).toHaveLength(10)
+  expect($subagentsBySession.get().parent[0].toolCount).toBe(8)
+  expect(await screen.findByRole('button', { name: /10 Subagents/ })).toBeTruthy()
+})
+
 it('does not resurrect a child completed while the roster snapshot was in flight', async () => {
   let resolve!: (value: unknown) => void
   vi.spyOn(gateway, 'requestGatewayForAgent').mockImplementation(async (_c, _p, method) => {

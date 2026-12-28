@@ -1,5 +1,6 @@
 """Streamed tool-call delta assembly for the chat-completions stream (and Relay's accumulator)."""
 
+import json
 from typing import Optional
 
 from agent.reasoning_carriers import field
@@ -100,10 +101,12 @@ class _ToolCallAccumulator:
                 # Assignment, not +=: names arrive complete and some providers (MiniMax via
                 # NVIDIA NIM) resend the full name every chunk — += gives "read_fileread_file".
                 entry["function"]["name"] = tc_function.name
-            if getattr(tc_function, "arguments", None):
-                parts.append(tc_function.arguments)
+            if args := getattr(tc_function, "arguments", None):
+                if not isinstance(args, str):  # some servers stream the decoded object, not JSON text
+                    args = json.dumps(args, ensure_ascii=False)
+                parts.append(args)
                 if self._abort_degenerate_args:
-                    self._ws_watch.setdefault(idx, ToolArgsWhitespaceWatch()).feed(tc_function.arguments)
+                    self._ws_watch.setdefault(idx, ToolArgsWhitespaceWatch()).feed(args)
             # Some gateways sign Gemini 3 calls inside ``function``.
             if isinstance(fn_sig := field(tc_function, "thought_signature"), str) and fn_sig:
                 entry["thought_signature"] = fn_sig

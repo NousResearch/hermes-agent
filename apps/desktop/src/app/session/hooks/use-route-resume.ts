@@ -26,7 +26,7 @@ import { $preservedDraftReconcile, clearPendingDraftPick } from '@/store/draft-u
 import { currentNewChatIntent, invalidateNewChatIntent, pinNewChatRoute } from '@/store/profile'
 import { type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
-import { beginResumeVisit, expireResumeVisit, rememberResumeRuntime, resumeRetryOwner } from '@/store/session-resume-visit'
+import { beginResumeVisit, expireResumeVisit, rememberResumeRuntime, restoreResumeVisit, resumeRetryOwner } from '@/store/session-resume-visit'
 import { markSelectionRestore } from '@/store/session-states'
 
 import { useResumeReattach, useResumeStallReattach } from './use-resume-reattach'
@@ -206,6 +206,40 @@ function syncRoutedBrowserUrl(
 
   if (urlOwner) {
     clearStaleBrowserProfileSearch(urlOwner)
+  }
+}
+
+// Record which agent this resume is for, before it and every retry read it.
+function enterResumeVisit({
+  boot,
+  handledResumeRequestRef,
+  request,
+  routeOwner,
+  routedSessionId,
+  runtimeId
+}: {
+  boot: boolean
+  handledResumeRequestRef: MutableRefObject<number>
+  request: SessionResumeRequest | null
+  routeOwner: SessionProfileRoute | null
+  routedSessionId: string
+  runtimeId: string | undefined
+}): void {
+  if (request) {
+    handledResumeRequestRef.current = request.sequence
+    beginResumeVisit(request, runtimeId)
+  } else if (boot) {
+    // A reload keeps only the address, so it says whose chat this is.
+    restoreResumeVisit(routedSessionId, routeOwner)
+  }
+
+  // The window's FIRST resume re-attaches the pre-reload route rather than
+  // navigating anywhere, so the selection listener must not home focus/tabs to
+  // the workspace over the persisted layout (see markSelectionRestore).
+  // One-shot: consumed by the selection change resumeSession makes
+  // synchronously at entry.
+  if (boot) {
+    markSelectionRestore()
   }
 }
 
@@ -589,20 +623,14 @@ export function useRouteResume({
       // a dead id ("session not found"). An explicit plugin reselect similarly
       // bypasses the warm-id skip when the focused transcript disappeared.
       if ((gatewayBecameOpen || explicitlyRequested || !alreadyActive) && shouldResume && !creatingSessionRef.current) {
-        if (explicitlyRequested && sessionResumeRequest) {
-          handledResumeRequestRef.current = sessionResumeRequest.sequence
-          beginResumeVisit(sessionResumeRequest, activeRuntime)
-        }
-
-        // The window's FIRST resume re-attaches the pre-reload route rather
-        // than navigating anywhere, so the selection listener must not home
-        // focus/tabs to the workspace over the persisted layout (see
-        // markSelectionRestore). One-shot: consumed by the selection change
-        // resumeSession makes synchronously at entry.
-        if (bootResumeRef.current) {
-          markSelectionRestore()
-        }
-
+        enterResumeVisit({
+          boot: bootResumeRef.current,
+          handledResumeRequestRef,
+          request: explicitlyRequested ? sessionResumeRequest : null,
+          routeOwner: currentRouteOwner,
+          routedSessionId,
+          runtimeId: activeRuntime
+        })
         bootResumeRef.current = false
 
         dispatchRouteResume(resumeSession, routedSessionId, sessionResumeRequest, currentRouteOwner, explicitlyRequested)

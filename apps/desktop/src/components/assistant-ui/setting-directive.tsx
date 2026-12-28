@@ -1,11 +1,10 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
-import { type TranscriptOwner, useTranscriptOwner } from '@/app/chat/use-transcript-owner'
-import { hermesConfigCacheWriter, hermesConfigKey, useHermesConfigRecord } from '@/app/hooks/use-config-record'
-import { useAutosaveTimer } from '@/app/hooks/use-save-on-leave'
+import { useTranscriptOwner } from '@/app/chat/use-transcript-owner'
+import { useHermesConfigRecord } from '@/app/hooks/use-config-record'
 import { PageCard } from '@/app/redesign/page-section'
 import {
   chatMayChangeSetting,
@@ -14,28 +13,23 @@ import {
   type SettingPlace,
   settingPlace
 } from '@/app/settings/chat-setting-policy'
-import { newConfigDraft, sameConfigValue, saveDraftSnapshot } from '@/app/settings/config-draft'
 import { ConfigField } from '@/app/settings/config-field'
 import { ENUM_OPTIONS, FIELD_LABELS } from '@/app/settings/constants'
 import { fieldCopyForSchemaKey } from '@/app/settings/field-copy'
-import { configFieldValue, setConfigField, voiceFieldVisible } from '@/app/settings/helpers'
+import { configFieldValue, voiceFieldVisible } from '@/app/settings/helpers'
 import { SettingsCard } from '@/app/settings/settings-card'
 import { VoiceDesktopRows } from '@/app/settings/voice-desktop-rows'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getHermesConfigSchema } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { queryClient } from '@/lib/query-client'
 import { prettyName } from '@/lib/text'
-import { announceConfigSaved } from '@/store/config-saved'
-import { recordSettingsSaved } from '@/store/desktop-metrics'
-import { refreshMemoryStatus } from '@/store/memory-status'
-import { notifyError } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
 import { usePortalShell } from '@/store/shell-variant'
-import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 
 import { settingDirectiveCopy } from './setting-directive-copy'
+import type { TranscriptOwner } from './transcript-owner-context'
+import { useSettingSave } from './use-setting-save'
 
 /**
  * `::setting{key="…"}`: the Settings page's own row for one key, inside the reply. The directive
@@ -82,12 +76,7 @@ function SettingLink({ owner, place, bare = false }: SettingLinkProps) {
     : (t.settings.sections[place.section] ?? place.section)
 
   return (
-    <Button
-      data-slot="setting-link"
-      onClick={() => requestRoute(settingHref(place, portal ? owner : null))}
-      size="inline"
-      variant="link"
-    >
+    <Button data-slot="setting-link" onClick={() => requestRoute(settingHref(place, portal ? owner : null))} size="inline" variant="link">
       {bare ? open : `${open}: ${label}`}
     </Button>
   )
@@ -111,7 +100,7 @@ function SettingControl({ owner, place, settingKey }: SettingControlProps) {
     staleTime: 5 * 60 * 1000
   })
 
-  const { change, value } = useSettingSave({ config, fields: schema?.fields, owner, refetch, settingKey })
+  const { change, value } = useSettingSave({ fields: schema?.fields, owner, refetch, settingKey })
 
   // The agent changes settings from its own turn (`hermes config set`): re-read when one ends.
   useEffect(() => {
@@ -173,66 +162,4 @@ function SettingControl({ owner, place, settingKey }: SettingControlProps) {
       </SettingsCard>
     </PageCard>
   )
-}
-
-interface SettingSaveInput {
-  owner: TranscriptOwner
-  settingKey: string
-  config: HermesConfigRecord | undefined
-  fields: Record<string, ConfigFieldSchema> | undefined
-  refetch: ReturnType<typeof useHermesConfigRecord>['refetch']
-}
-
-/** Saves one key the way the Settings page does (its draft's sparse diff, so nothing else in the file
- *  is resent), then re-reads it: the row always ends on what that machine really has. */
-function useSettingSave({ owner, settingKey, config, fields, refetch }: SettingSaveInput) {
-  const { locale, t } = useI18n()
-  const failed = t.settings.config.autosaveFailed
-  const arm = useAutosaveTimer()
-  const queue = useRef<Promise<void>>(Promise.resolve())
-  const [edit, setEdit] = useState<null | { value: unknown }>(null)
-
-  const save = (picked: { value: unknown }, loaded: HermesConfigRecord) => {
-    queue.current = queue.current.then(async () => {
-      try {
-        // Read when its turn comes: a flip back diffs against the save before it, not the old value.
-        const base = queryClient.getQueryData<HermesConfigRecord>(hermesConfigKey(owner)) ?? loaded
-        const draft = newConfigDraft(base, owner)
-        const patch = await saveDraftSnapshot(draft, 1, setConfigField(base, settingKey, picked.value), failed)
-
-        hermesConfigCacheWriter(owner)(draft.baseline)
-        recordSettingsSaved(patch, fields ?? {}, owner.profile)
-
-        if ('memory' in patch) {
-          refreshMemoryStatus()
-        }
-
-        announceConfigSaved()
-        const read = await refetch()
-        const kept = read.isSuccess && configFieldValue(read.data, settingKey)
-
-        // A machine that skips a pinned key still answers ok, and an older one never named it as locked.
-        if (read.isSuccess && !sameConfigValue(kept, picked.value)) {
-          notifyError(new Error(settingDirectiveCopy(locale).notKept), failed)
-        }
-      } catch (error) {
-        notifyError(error, failed)
-        await refetch()
-      }
-
-      setEdit(current => (current === picked ? null : current))
-    })
-  }
-
-  useEffect(() => {
-    if (edit && config) {
-      // A number is typed digit by digit; a switch or a pick is already the whole answer.
-      return arm(() => save(edit, config), typeof edit.value === 'number' ? 550 : 0)
-    }
-
-    return undefined
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- one save per edit, against the config it was made on
-  }, [edit])
-
-  return { change: (value: unknown) => setEdit({ value }), value: edit?.value }
 }

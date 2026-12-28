@@ -91,8 +91,9 @@ class TurnFacadeMixin:
         # Foreground priority is retained if the review does not acknowledge within the bounded deadline
         # (#84423).
         from agent.background_review import cancel_background_review_for_live_turn
+        from agent.review_signals import owe_superseded_review
 
-        cancel_background_review_for_live_turn(self)
+        owe_superseded_review(self, cancel_background_review_for_live_turn(self))
 
         from agent import relay_runtime
         from agent.agent_init_session import agent_interface

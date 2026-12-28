@@ -88,6 +88,8 @@ def _bare_agent() -> AIAgent:
     agent._background_review_lock = _threading.Lock()
     agent._active_children = []
     agent._active_children_lock = _threading.Lock()
+    agent._turns_since_memory = agent._iters_since_skill = 0
+    agent._memory_nudge_interval = agent._skill_nudge_interval = 10
     return agent
 
 

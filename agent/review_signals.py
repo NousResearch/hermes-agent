@@ -72,6 +72,27 @@ def background_review_enabled(agent: Any) -> bool:
     return load_background_review_settings()[0]
 
 
+# A conversation whose messages always outrun the review gives up after this many tries in a row.
+_MAX_SUPERSEDED_IN_A_ROW = 3
+
+
+def owe_superseded_review(agent: Any, run: Any) -> None:
+    """A live turn stopped ``run``: make its review due again, so this turn's end repeats it on the longer
+    conversation. Its counters were restarted when it was spawned, so without this it would be lost. Only the
+    live-turn path calls this; Stop and session end cancel for good."""
+    if run is None or run.owed_scope is None or run.examined:
+        return
+    agent._superseded_reviews = getattr(agent, "_superseded_reviews", 0) + 1
+    if agent._superseded_reviews > _MAX_SUPERSEDED_IN_A_ROW:
+        agent._superseded_reviews = 0
+        return
+    memory, skills = run.owed_scope
+    if memory:
+        agent._turns_since_memory = max(agent._turns_since_memory, agent._memory_nudge_interval)
+    if skills:
+        agent._iters_since_skill = max(agent._iters_since_skill, agent._skill_nudge_interval)
+
+
 def build_review_signals(agent: Any, *, memory_review_due: bool, skill_review_due: bool) -> ReviewSignals:
     """``post_llm_call``'s ``review_signals`` for the turn ``agent`` is finalizing; counters are the
     values at hook time (a due skill review resets its counter only after the hook)."""

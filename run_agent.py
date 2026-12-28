@@ -881,6 +881,8 @@ class AIAgent(
         review_run = prepare_background_review_run(self)
         if review_run is None:
             return
+        if focus is None and not explicit and not _review_should_defer(self, task_cfg):
+            review_run.owed_scope = (review_memory, review_skills)  # a deferred review is requeued instead
         try:
             target, _prompt = spawn_background_review_thread(
                 self, messages_snapshot, review_memory=review_memory, review_skills=review_skills,

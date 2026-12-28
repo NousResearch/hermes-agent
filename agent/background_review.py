@@ -76,6 +76,8 @@ class _BackgroundReviewRun:
         # The fork's model loop ran to completion: its snapshot was fully examined, so a cancel
         # that lands afterwards (a live turn during teardown) leaves nothing to redo.
         self.examined = False
+        # (memory, skills) of an automatic review, which a superseding turn owes again; None: never redone.
+        self.owed_scope: Optional[tuple[bool, bool]] = None
 
     def begin_request(self, review_agent: Any) -> bool:
         """Atomically admit the first provider-capable review phase."""
@@ -138,6 +140,8 @@ def finish_background_review_run(agent: Any, run: Optional[_BackgroundReviewRun]
     with _optional_lock(agent, "_background_review_lock"):
         if getattr(agent, "_background_review_run", None) is run:
             agent._background_review_run = None
+        if run.examined:
+            agent._superseded_reviews = 0  # one got through: see review_signals.owe_superseded_review
     run.request_done.set()
 
 
@@ -201,8 +205,8 @@ def cancel_background_review_for_live_turn(
     *,
     message: str = "superseded by a new live turn",
     tool_reason: str = "background review superseded",
-) -> None:
-    """Cancel the current review and await its request-phase acknowledgement. Foreground priority:
+) -> Optional[_BackgroundReviewRun]:
+    """Cancel the current review, return its run (None when there was none), and await its request-phase acknowledgement. Foreground priority:
     past the bounded deadline, warn and let the live turn proceed — self-improvement work must
     never block a user-facing turn.
 
@@ -245,6 +249,7 @@ def cancel_background_review_for_live_turn(
                 "%s did not acknowledge cancellation within %.1fs; proceeding (%s)",
                 label, _BACKGROUND_REVIEW_CANCEL_TIMEOUT_SECONDS, message,
             )
+    return run
 
 
 # Aux-model routing: by default ("auto") the fork runs on the MAIN model and replays the full

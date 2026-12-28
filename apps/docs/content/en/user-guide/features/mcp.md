@@ -420,7 +420,7 @@ Hermes reads MCP config from `~/.hermes/config.yaml` under `mcp_servers`.
 | `command` | string | Executable for a stdio MCP server |
 | `args` | list | Arguments for the stdio server |
 | `env` | mapping | Environment variables passed to the stdio server |
-| `cwd` | string | Working directory for the stdio server process. Default: the session working directory when one is pinned (ACP/gateway sessions, `terminal.cwd`), else the Hermes process directory |
+| `cwd` | string | Working directory for the stdio server process; a leading `~` is your home folder. Default: the session working directory when one is pinned (ACP/gateway sessions, `terminal.cwd`), else the Hermes process directory |
 | `url` | string | HTTP MCP endpoint |
 | `headers` | mapping | HTTP headers for remote servers |
 | `client_cert` | string \| list | Client certificate for mTLS — a combined PEM path, or `[cert, key]` / `[cert, key, password]` |
@@ -1045,8 +1045,7 @@ failures are retried with back-off. Turning the route off in the webhook dashboa
 subscription lapse, and turning it back on resubscribes it. If the server ends a subscription,
 Hermes removes the route and tells the `deliver` target. Events only arrive while
 `hermes gateway run` is running. The event payload reaches the run whole; one
-too large for a single tool result (100,000 characters) becomes a preview plus the path of a file with all of it. Event payloads are external data: event runs use the same
-constrained webhook toolset as other webhook routes.
+too large for a single tool result (100,000 characters) becomes a preview plus the path of a file with all of it. Event payloads are external data: event runs use the same constrained built-in tools as other webhook routes, plus your enabled MCP servers (see [Per-route toolsets](../messaging/webhooks.mdx#per-route-toolsets) to limit them). Set the limit in `platform_toolsets.webhook`: subscribing to the same event again rewrites its route and removes a `toolsets` key you added there by hand. If you use `no_mcp` there, add it back after changing webhook tools with `hermes tools`, which removes it.
 The listener's per-route rate limit (`platforms.webhook.extra.rate_limit`, 30 a minute by default)
 applies to event deliveries too; raise it for a busy event type, since a server may not retry a
 rejected delivery.

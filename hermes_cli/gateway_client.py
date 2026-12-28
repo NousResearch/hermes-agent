@@ -92,6 +92,13 @@ class GatewayRPCError(GatewayClientError):
         return self.code == -32601 or str(self) == "unknown_method"
 
 
+def command_refusal(command, exc) -> str:
+    """The line the CLI prints for a refused slash command: the owner's own sentence when it sent one
+    (``unsupported_command`` with ``data.detail``), else *command* and the error's text."""
+    detail = exc.data.get("detail") if isinstance(exc, GatewayRPCError) and str(exc) == "unsupported_command" else None
+    return str(detail or f"{command}: {exc}")
+
+
 def _bounded_reason(value):
     return value if isinstance(value, str) and value.replace("_", "").isalnum() and len(value) <= 80 else None
 

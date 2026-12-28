@@ -121,7 +121,8 @@ else
   archive="$tmp/${url##*/}"
   # curl has no idle timeout of its own, so a stalled transfer would hang here
   # and never reach the mirror; < 1 KiB/s for 30s exits 28 instead.
-  fetch_once() { curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 30 -o "$2" "$1"; }
+  # `>` not `-o`: a confined (snap) curl cannot write under hidden dirs like ~/.hermes.
+  fetch_once() { curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 30 "$1" > "$2"; }
   fetch_pinned() {
     if fetch_once "$1" "$2"; then return 0; else _curl_status=$?; fi
     case "$_curl_status" in 5|6|7|18|22|28|52|55|56) ;; *) return "$_curl_status" ;; esac

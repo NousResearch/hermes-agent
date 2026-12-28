@@ -466,7 +466,7 @@ class TestEndToEnd413ImageShrinkRecovery:
         replace api_messages with fresh clones of canonical conversation_messages; cached
         route-scoped image shrinks must still be re-applied before send."""
         import logging
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
         from agent.compaction.media import record_shrunk_image_replacements
         from agent.turn_request_assembly import assemble_api_request
 

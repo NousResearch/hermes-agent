@@ -96,7 +96,7 @@ def _sanitize_messages(messages: list, fix: Callable[[str], str], *, deep: bool)
     """Apply ``fix`` to the string fields of every message dict in-place (content / part text,
     name, tool_call arguments, non-core top-level str fields). ``deep=True`` adds tool_call ids,
     function names, and NESTED non-core fields (``reasoning_details`` from byte-level models)."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     found = False
     for msg in messages:
@@ -417,7 +417,7 @@ def _strip_images_from_messages(messages: list, *, only: Callable[[dict], bool] 
     a caller rewriting a persisted row must not leave bytes that replay them next turn. The
     current callers pass per-call clones, where this is a no-op.
     """
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from session_rules.turns import drop_stale_api_content
 
     found = False

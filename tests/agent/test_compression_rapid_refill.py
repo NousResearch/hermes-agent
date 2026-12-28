@@ -7,7 +7,7 @@ warning; provider-proven overflow recovery still runs, and a refill driven by on
 new input (an attachment) never trips the guard.
 """
 from agent.compaction.turn.preflight_flow import TurnCompactionGuard
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.status_output import StatusOutputMixin
 
 THRESHOLD = 10_000

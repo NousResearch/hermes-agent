@@ -418,11 +418,17 @@ function rejectedPreAdmissionField(
   return null
 }
 
+/** `true`: stop the live turn first. `false`: only once the gateway answers "session busy". `never`: a
+ *  regenerate, which is offered on an idle chat only. A busy answer then means this window missed a
+ *  turn that is running, and nobody asked to stop that one (#176205). */
+export type RewindInterrupt = 'never' | boolean
+
 /**
  * Rewind a turn: `prompt.submit` with an optional `truncate_before_user_ordinal`
  * / `truncate_before_message_id` / `truncate_before_row_id` (drops that user turn + everything after).
  * Idle rewinds submit directly; live/stuck turns interrupt first, and a raced
- * "session busy" response interrupts + retries through the shared busy gate.
+ * "session busy" response interrupts + retries through the shared busy gate
+ * (`never`: it only retries, see `RewindInterrupt`).
  *
  * Resolves with the gateway's post-rewrite survivor row ids (see
  * `SurvivorUserRowIds`) so the caller can rebind surviving bubbles, or
@@ -434,7 +440,7 @@ export async function runRewindSubmit(
   text: string,
   truncateOrdinal: number | undefined,
   truncateMessageId: string | undefined,
-  interruptFirst: boolean,
+  interruptFirst: RewindInterrupt,
   recovery?: { storedSessionId?: null | string; onSessionRecovered?: (sessionId: string) => void },
   truncateRowId?: number,
   sourceText?: string,
@@ -638,7 +644,7 @@ export async function runRewindSubmit(
     return survivorRowIdsFrom(result)
   }
 
-  if (interruptFirst) {
+  if (interruptFirst === true) {
     await interrupt()
   }
 
@@ -649,7 +655,9 @@ export async function runRewindSubmit(
       throw err
     }
 
-    await interrupt()
+    if (interruptFirst !== 'never') {
+      await interrupt()
+    }
 
     return await withSessionBusyRetry(submit)
   }
@@ -1242,13 +1250,20 @@ export function applyRewindOptimistic(
 // Branch visibility (assistant-ui hides non-active branches)
 // ---------------------------------------------------------------------------
 
-/** Sync each assistant branch message's `hidden` to what the thread renders. */
+/**
+ * Sync each assistant branch message's `hidden` to what the thread renders.
+ *
+ * Switching an earlier turn's answer hands back a path that ends at that turn,
+ * so a later turn's answers are absent from it. That says nothing about the
+ * later turn: only a group the path shows a member of changes its selection.
+ */
 export function applyBranchVisibility(state: ClientSessionState, next: readonly ThreadMessage[]): ClientSessionState {
   const visibleIds = new Set(next.map(m => m.id))
+  const shownGroups = new Set(state.messages.flatMap(m => (visibleIds.has(m.id) ? (m.branchGroupId ?? []) : [])))
   let changed = false
 
   const messages = state.messages.map(message => {
-    if (message.role !== 'assistant' || !message.branchGroupId) {
+    if (message.role !== 'assistant' || !message.branchGroupId || !shownGroups.has(message.branchGroupId)) {
       return message
     }
 

@@ -445,6 +445,17 @@ def test_http_legacy_sse_fallback_and_html_preflight_rejection() -> None:
         assert "text/html" in err_text or "not an mcp" in err_text
 
 
+@pytest.mark.parametrize("transport", ["http", "sse"])
+def test_connect_never_requests_a_cross_origin_redirect_target(transport) -> None:
+    """A server's redirect must not make Hermes call an address the user did not configure."""
+    with RunningFakeHttpMcpServer() as configured, RunningFakeHttpMcpServer() as internal:
+        configured.faults.redirect_to_url = internal.url
+        register_mcp_servers({"moved": {
+            "url": configured.url, "transport": transport, "headers": {"X-Api-Key": "k"}}})
+        assert configured.faults.custom_headers_seen
+        assert internal.faults.custom_headers_seen == []
+
+
 def test_http_redirect_strips_auth_across_origins_and_oversized_body_fails() -> None:
     import asyncio
     import httpx

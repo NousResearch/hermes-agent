@@ -14,8 +14,8 @@ from unittest.mock import patch
 
 import pytest
 
-from agent import prepared_compaction as pc
-from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
+from agent.compaction.modes import prepared as pc
+from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
 from tests.agent.test_prepared_compaction import _grow, _messages
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle

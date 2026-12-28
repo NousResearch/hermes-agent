@@ -13,6 +13,7 @@ import {
 import { useLocation, useNavigate } from 'react-router'
 
 import { CodeEditor } from '@/components/chat/code-editor'
+import { DiskChangedNotice } from '@/components/chat/disk-changed-notice'
 import { PageLoader } from '@/components/page-loader'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { AgentOrbPicker } from '@/components/ui/agent-orb-picker'
@@ -25,6 +26,7 @@ import { getProfileSoul, updateProfileSoul } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { PORTAL_AGENT_MASKS } from '@/lib/portal-profile-color'
 import { PROFILE_SWATCHES, resolveProfileColor } from '@/lib/profile-color'
+import { saveProfileSoul } from '@/lib/save-profile-soul'
 import { notifyError } from '@/store/notifications'
 import { $portalAgentAvatars, $portalAgentPhotos, resolvePortalAgentAvatar } from '@/store/portal-agent-avatar'
 import {
@@ -49,15 +51,20 @@ import { agentSettingsSearch } from './settings-routes'
 
 interface AgentInstructionsDraft {
   text: string | null
+  /** The SOUL.md text this draft was started from; a save may only replace that. */
+  base: string
   revision: number
   saving: boolean
+  conflict: boolean
   error: string
 }
 
 export const EMPTY_AGENT_INSTRUCTIONS_DRAFT: AgentInstructionsDraft = {
   text: null,
+  base: '',
   revision: 0,
   saving: false,
+  conflict: false,
   error: ''
 }
 
@@ -229,23 +236,39 @@ export function AgentInstructionsSettings({ owner }: { owner: AgentSettingsOwner
   const localDraft = useState(EMPTY_AGENT_INSTRUCTIONS_DRAFT)
   const [draft, setDraft] = retainedDraft ?? localDraft
 
+  // Other editors and the agent itself write this file, so a cached copy is never what gets edited.
   const soul = useQuery({
     queryKey: [...agentSettingsKey(owner), 'soul'],
-    queryFn: () => getProfileSoul(owner.profile, owner)
+    queryFn: () => getProfileSoul(owner.profile, owner),
+    refetchOnMount: 'always'
   })
 
-  async function save() {
+  // CodeEditor reads its text once at mount: remount it when a re-read brings other text and there is no draft.
+  const [editor, setEditor] = useState({ mount: 0, text: draft.text })
+
+  if (draft.text === null && soul.data && editor.text !== soul.data.content) {
+    setEditor({ mount: editor.mount + 1, text: soul.data.content })
+  }
+
+  async function save(overwrite = false) {
     if (draft.saving || draft.text === null) {
       return
     }
 
-    const submittedRevision = draft.revision
-    setDraft(current => ({ ...current, saving: true, error: '' }))
+    const { base, revision: submittedRevision, text } = draft
+    setDraft(current => ({ ...current, saving: true, conflict: false, error: '' }))
 
     try {
-      await updateProfileSoul(owner.profile, draft.text, owner)
+      if (overwrite) {
+        await updateProfileSoul(owner.profile, text, owner)
+      } else if ((await saveProfileSoul(owner.profile, text, base, owner)) === 'conflict') {
+        setDraft(current => ({ ...current, conflict: true }))
+
+        return
+      }
+
       await soul.refetch()
-      setDraft(current => (current.revision === submittedRevision ? { ...current, text: null } : current))
+      setDraft(current => ({ ...current, base: text, text: current.revision === submittedRevision ? null : current.text }))
     } catch (err) {
       setDraft(current => ({ ...current, error: err instanceof Error ? err.message : t.profiles.failedSaveSoul }))
     } finally {
@@ -253,7 +276,12 @@ export function AgentInstructionsSettings({ owner }: { owner: AgentSettingsOwner
     }
   }
 
-  if (soul.isPending) {
+  async function discardAndReload() {
+    await soul.refetch()
+    setDraft(current => ({ ...EMPTY_AGENT_INSTRUCTIONS_DRAFT, revision: current.revision + 1 }))
+  }
+
+  if (soul.isPending || (draft.text === null && !soul.isFetchedAfterMount)) {
     return <PageLoader />
   }
 
@@ -276,6 +304,13 @@ export function AgentInstructionsSettings({ owner }: { owner: AgentSettingsOwner
         heading="h3"
         title={redesign ? 'SOUL.md' : undefined}
       >
+        {draft.conflict && (
+          <DiskChangedNotice
+            className="rounded"
+            onDiscard={() => void discardAndReload()}
+            onOverwrite={() => void save(true)}
+          />
+        )}
         <div className="agent-settings-instructions">
           <CodeEditor
             className="rounded-none border-0"
@@ -283,14 +318,23 @@ export function AgentInstructionsSettings({ owner }: { owner: AgentSettingsOwner
             filePath="SOUL.md"
             framed
             initialValue={draft.text ?? soul.data.content}
-            // Typing back to the saved text is not a draft: Save rests and leaving does not ask.
-            onChange={text =>
-              setDraft(current => ({
-                ...current,
-                text: text === soul.data.content ? null : text,
-                revision: current.revision + 1
-              }))
-            }
+            key={editor.mount}
+            // Typing back to the loaded text is not a draft: Save rests and leaving does not ask.
+            onChange={text => {
+              setEditor(current => ({ ...current, text }))
+              setDraft(current => {
+                const base = current.text === null ? soul.data.content : current.base
+                const clean = text === base
+
+                return {
+                  ...current,
+                  base,
+                  conflict: current.conflict && !clean,
+                  text: clean ? null : text,
+                  revision: current.revision + 1
+                }
+              })
+            }}
             onSave={() => void save()}
           />
           <div className="agent-settings-instructions-footer">

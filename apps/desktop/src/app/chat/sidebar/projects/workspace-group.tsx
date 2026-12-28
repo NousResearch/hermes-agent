@@ -231,7 +231,7 @@ export function SidebarWorkspaceGroup({
             </SidebarRowLead>
           }
           toggle={{ ariaLabel: s.projects.toggle(group.label, !open), onToggle: toggleOpen, open }}
-          totals={{ costUsd: usage?.cost_usd ?? 0, tokens: usage?.tokens ?? 0 }}
+          totals={{ tokens: usage?.tokens ?? 0 }}
         />
       ) : (
         <WorkspaceContextMenu onRemove={onRemove} path={group.path}>

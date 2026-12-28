@@ -187,6 +187,22 @@ def test_a_new_probe_fails_the_ratchet_by_file_and_kind(tmp_path):
     ]
 
 
+def test_reflection_gates_every_compaction_module_by_its_current_path(tmp_path):
+    lint = _load()
+    _blindfold_tree(tmp_path)
+    probe = "def read(agent):\n    return getattr(agent, 'model', None)\n"
+    # A new module (pre-move path == current path) and one moved in from outside the package, whose
+    # baseline key stays its pre-move path while its current path puts it in scope.
+    _write(tmp_path / "agent" / "compaction" / "brand_new.py", probe)
+    _write(tmp_path / "agent" / "compaction" / "summary.py", probe)
+    # Outside the package and outside TURN_RUNTIME: still ungated.
+    _write(tmp_path / "agent" / "elsewhere.py", probe)
+    reflection = lint.blindfold(tmp_path)["reflection"]
+    assert "agent/compaction/brand_new.py:2 getattr" in reflection
+    assert "agent/context_compressor_summary.py:2 getattr" in reflection
+    assert not [site for site in reflection if site.startswith("agent/elsewhere.py")]
+
+
 def test_blindfold_fails_closed_when_no_file_is_turn_runtime(tmp_path, capsys):
     lint = _load()
     _blindfold_tree(tmp_path)

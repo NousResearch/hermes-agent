@@ -838,17 +838,16 @@ class TeamsAdapter(BasePlatformAdapter):
         from microsoft_teams.api import MessageActivityInput
         if not self._app:
             return None
-        return await self._send_via_conv_ref(chat_id, MessageActivityInput().add_card(card), card)
+        return await self._send_via_conv_ref(chat_id, MessageActivityInput().add_card(card))
 
-    async def _send_via_conv_ref(self, chat_id: str, activity: Any, fallback: Any) -> Any:
-        """Send ``activity`` through the cached ConversationReference, else ``App.send(fallback)``."""
+    async def _send_via_conv_ref(self, chat_id: str, activity: Any) -> Any:
+        """``App.send`` to ``chat_id`` with the service URL of its cached conversation reference (else the
+        App's own). microsoft-teams-apps 2.1.1 removed ``App.activity_sender``; ``service_url=`` replaces it."""
         if self._app is None:
             raise RuntimeError("Teams app not initialized")
-        conv_ref = self._conv_refs.get(chat_id)
-        if conv_ref:
-            result = await self._app.activity_sender.send(activity, conv_ref)
-        else:
-            result = await self._app.send(chat_id, fallback)
+        # A thread of a channel shares the channel's service URL.
+        conv_ref = self._conv_refs.get(chat_id) or self._conv_refs.get(chat_id.partition(";messageid=")[0])
+        result = await self._app.send(chat_id, activity, service_url=getattr(conv_ref, "service_url", None))
         self._remember_sent(result)
         return result
 
@@ -1013,7 +1012,7 @@ class TeamsAdapter(BasePlatformAdapter):
             activity = MessageActivityInput().add_attachments(Attachment(content_type=mime_type, content_url=content_url))
             if caption:
                 activity = activity.add_text(caption)
-            result = await self._send_via_conv_ref(chat_id, activity, activity)
+            result = await self._send_via_conv_ref(chat_id, activity)
             return SendResult(success=True, message_id=getattr(result, "id", None))
         except Exception as e:
             logger.error("[teams] send_%s failed: %s", media_label, (shown := describe_proxy_error(e, env_proxy_for_redaction(*_TEAMS_SDK_URLS))) or e, exc_info=not shown)

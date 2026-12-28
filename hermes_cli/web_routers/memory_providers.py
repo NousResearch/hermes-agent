@@ -26,6 +26,7 @@ from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_routers._common import (
     config_write_allowed_or_409, env_write_allowed_or_409, scoped_to_thread,
 )
+from hermes_cli.web_routers.save_gate import SAVE_GATE
 from plugins.memory.config_schema import (
     STORAGE_FLAT_JSON, STORAGE_PROVIDER, ProviderConfigSchema, ProviderField, get_provider_config_schema,
 )
@@ -549,7 +550,7 @@ async def setup_memory_provider(name: str, body: MemoryProviderSetupRequest,
             raise _unknown_provider(name)
         if provider is not None and body.values:
             with _value_errors_as_http("Failed to persist memory provider setup values for %s", name,
-                                       passthrough_http=False):
+                                       passthrough_http=False), SAVE_GATE.save():
                 _write_memory_provider_config_values(name, provider, body.values)
         _invalidate_plugins_hub_cache()
         return _install_memory_provider_setup(name)
@@ -570,18 +571,22 @@ async def update_memory_provider_config(
             declared = get_provider_config_schema(name)
             if declared is None:
                 raise _unknown_provider(name)
-            _update_memory_provider_config(declared, {k: _stringify_submitted(v) for k, v in values.items()})
+            with SAVE_GATE.save():
+                _update_memory_provider_config(declared, {k: _stringify_submitted(v) for k, v in values.items()})
             _invalidate_plugins_hub_cache()
             return {"ok": True}
         provider = _load_memory_provider(name)
         if provider is None:
             raise _unknown_provider(name)
-        _write_memory_provider_config_values(name, provider, values)
-        _require_memory_provider_ready(name)
-        with CONFIG_MUTATION_LOCK:  # RMW span vs. the dashboard's config autosave
-            config = load_config()
-            _memory_section(config)["provider"] = name
-            save_config(config)
+        # The settings and the activation are one save to a reader, so the readiness check between them holds
+        # reads up too: each external dependency the provider declares can take its check's 20 s.
+        with SAVE_GATE.save():
+            _write_memory_provider_config_values(name, provider, values)
+            _require_memory_provider_ready(name)
+            with CONFIG_MUTATION_LOCK:  # RMW span vs. the dashboard's config autosave
+                config = load_config()
+                _memory_section(config)["provider"] = name
+                save_config(config)
         _invalidate_plugins_hub_cache()
         return {"ok": True, "active": name}
 

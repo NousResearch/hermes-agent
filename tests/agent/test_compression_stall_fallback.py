@@ -24,12 +24,12 @@ import threading
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     ContextCompressor,
     pin_summary_route,
     take_pinned_summary_route,
 )
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     CompressionCommitFence,
     resolve_compression_fallback_route,
     run_compress_context_with_progress_timeout,
@@ -297,7 +297,7 @@ def test_same_turn_fallback_retry_is_not_gated_by_the_primary_stall_backoff(tmp_
     import time
     from pathlib import Path
 
-    import agent.conversation_compression as cc
+    import agent.compaction.conversation_compression as cc
     from agent.auxiliary_client import AuxiliaryExplicitCancellation
 
     session_id = "STALL_FALLBACK_SAME_TURN"
@@ -391,7 +391,7 @@ def test_incomplete_chain_entries_are_skipped():
 
 def _make_compressor(summary_model="aux-summarizer"):
     with patch(
-        "agent.context_compressor.get_model_context_length", return_value=100000
+        "agent.compaction.context_compressor.get_model_context_length", return_value=100000
     ):
         return ContextCompressor(
             model="main-model",
@@ -422,7 +422,7 @@ def test_pinned_route_overrides_the_summary_call_route():
         calls.append(kwargs)
         return _ok_response()
 
-    with patch("agent.context_compressor.call_llm", side_effect=_fake_call_llm):
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=_fake_call_llm):
         with pin_summary_route(dict(CHAIN_ENTRY)):
             summary = compressor._generate_summary(_msgs())
 
@@ -448,7 +448,7 @@ def test_pinned_route_is_not_reissued_by_the_main_model_retry():
             raise TimeoutError("Request timed out.")
         return _ok_response()
 
-    with patch("agent.context_compressor.call_llm", side_effect=_fake_call_llm):
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=_fake_call_llm):
         with pin_summary_route(dict(CHAIN_ENTRY)):
             summary = compressor._generate_summary(_msgs())
 

@@ -441,7 +441,7 @@ from gateway.platforms.base_streaming_tts import (
     AudioFormat, StreamingTTSHandle, streaming_tts_should_skip_whole_file, streaming_tts_turn_key)
 from agent.secret_scope import is_multiplex_active
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, TextReply, abandon_processing, closing_turn, shared_sender_suffix, text_batch_slot
-from gateway.bot_peer_notices import automatic_notices_allowed
+from gateway.bot_peer_notices import automatic_notices_allowed, reply_author
 from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
@@ -4116,7 +4116,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             event, media_files, local_files, force_document_attachments=extracted.force_document_attachments,
             human_delay=human_delay, metadata=metadata, record_delivery=record_delivery)
         if extracted.staging_failed:
-            if automatic_notices_allowed(event.source):
+            if automatic_notices_allowed(reply_author(event)):
                 await live._notify_media_delivery_failure(event.source.chat_id, "", metadata=metadata)
         elif not (anything_sent or images or local_files or media_files) and extracted.pre_extract.strip():
             logger.error("[%s] response_delivery_dropped: non-empty response (%d chars) produced no delivered message "

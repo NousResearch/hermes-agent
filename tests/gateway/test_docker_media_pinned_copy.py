@@ -239,6 +239,39 @@ async def test_skipped_attachment_notice_is_the_only_message_and_not_for_a_bot(
     assert "response_delivery_dropped" not in caplog.text
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [True, False])
+@pytest.mark.parametrize("terminal_is_bot, notices", [(False, 1), (True, 0)])
+async def test_queued_chain_notice_follows_the_author_its_last_reply_answers(
+        workspace, monkeypatch, tmp_path, streamed, terminal_is_bot, notices):
+    """A reply to a queued chain answers its last message, so that author decides, not the opener."""
+    from tests.gateway.test_gateway_silence_tokens import _runner
+
+    def source(is_bot):
+        return SessionSource(platform=Platform.TELEGRAM, chat_id="c", chat_type="group", is_bot=is_bot)
+    Path(_approved()).unlink()
+    monkeypatch.setattr(BasePlatformAdapter, "filter_media_delivery_paths",
+                        staticmethod(lambda files, *_a, **_kw: list(files)))
+    adapter = _Adapter()
+    warning = AsyncMock(return_value=SendResult(success=True))
+    monkeypatch.setattr(adapter, "emit_warning", warning)
+    runner = _runner(monkeypatch, tmp_path)
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    reply = "done\nMEDIA:/workspace/out/report.txt"
+    runner._run_agent = AsyncMock(return_value={
+        "final_response": reply, "tools": [], "history_offset": 0, "last_prompt_tokens": 0, "api_calls": 1,
+        "failed": False, "already_sent": streamed, "queued_terminal_inbound_id": "43",
+        "queued_terminal_source": source(terminal_is_bot), "queued_terminal_reply_private": False,
+        "messages": [{"role": "user", "content": "x"}, {"role": "assistant", "content": reply}]})
+    opener = MessageEvent(text="send it", source=source(not terminal_is_bot), message_id="42")
+    response = await runner._handle_message_with_agent(
+        opener, opener.source, "agent:main:telegram:group:c", 1)
+    assert (response is None) == streamed
+    if response:
+        await _reply(adapter, opener, response)
+    assert warning.await_count == notices
+
+
 def _approved(path="/workspace/out/report.txt"):
     [(host_path, _voice)] = BasePlatformAdapter.filter_media_delivery_paths([(path, False)])
     return host_path

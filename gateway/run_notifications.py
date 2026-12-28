@@ -262,6 +262,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             from gateway.platforms.base import BasePlatformAdapter, should_send_media_as_audio
             media_files, cleaned = adapter.extract_media(response)
             media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
+            from gateway.bot_peer_notices import reply_author
             from gateway.platforms.docker_media_paths import notify_staging_losses, stage_docker_media
             staged, _ = await stage_docker_media(media_files, [], cleanup)
             # Strip image URLs (parity with the non-streaming chain); no extract_local_files here.
@@ -314,7 +315,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                         await adapter.send_document(chat_id=chat_id, file_path=media_path, metadata=_thread_meta)
                 except Exception as e:
                     logger.warning("[%s] Post-stream media delivery failed: %s", adapter.name, e)
-            await notify_staging_losses(adapter, chat_id, media_files, staged, _thread_meta, event.source)
+            await notify_staging_losses(adapter, chat_id, media_files, staged, _thread_meta, reply_author(event))
         return captioned
 
     async def _deliver_queued_first_response(

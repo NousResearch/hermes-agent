@@ -70,6 +70,21 @@ def test_setup_menu_lists_catalog_platforms_and_lazy_off_says_why(fixture_catalo
     assert refused["install_command"] == "hermes plugins install chatone"
 
 
+def test_setup_wizard_prints_the_whole_disclosure_before_it_asks(fixture_catalog, monkeypatch, capsys):
+    from hermes_cli.gateway_setup_wizard import _install_catalog_pick
+
+    shown = []
+
+    def decline(*args):
+        shown.append(capsys.readouterr().out)
+        return False
+
+    monkeypatch.setattr(gateway, "prompt_yes_no", decline)
+    row = next(r for r in catalog_platform_listing.available_catalog_platforms(provided=()) if r.name == "chatone")
+    assert _install_catalog_pick(row) == []
+    assert len(shown) == 1 and "Sends messages. Opens a local webhook." in shown[0]
+
+
 @pytest.fixture
 def gateway_catalog_setup(fixture_catalog, monkeypatch):
     def admit(enabled, disabled, **kwargs):

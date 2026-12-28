@@ -42,7 +42,7 @@ chmod +x "$INSTALL_DIR/venv/bin/hermes"
 mkdir -p "$INSTALL_DIR/pm"
 printf '{}' > "$INSTALL_DIR/pm/lock.json"
 if source_hermes "$INSTALL_DIR"; then exit 92; fi
-'''], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=30)
+'''], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=30, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.splitlines() == ["published:literal argument", "legacy"]
 
@@ -61,7 +61,7 @@ def test_installer_marker_is_the_only_dirty_state_a_driver_accepts(tmp_path):
 
     def accept():
         return subprocess.run(["bash", "-euc", 'source "$ASSETS/source-driver.sh"; accept_installer_marker "$INSTALL_DIR"'],
-                              env=env, capture_output=True, text=True, timeout=30)
+                              env=env, capture_output=True, text=True, timeout=30, check=False)
 
     assert accept().returncode == 0
     assert (root / ".install_method").read_text(encoding="utf-8") == "git\n"
@@ -70,6 +70,163 @@ def test_installer_marker_is_the_only_dirty_state_a_driver_accepts(tmp_path):
     (root / "tracked").write_text("edited\n", encoding="utf-8")
     refused = accept()
     assert refused.returncode != 0 and "M tracked" in refused.stderr
+
+
+def _init_case_collision_repo(root: Path, *, ignore_case: bool = True, autocrlf: bool = False) -> list[str]:
+    root.mkdir(parents=True, exist_ok=True)
+    git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "config", "core.autocrlf", "true" if autocrlf else "false"], check=True)
+    subprocess.run([*git, "config", "core.ignorecase", "true" if ignore_case else "false"], check=True)
+    blobs = {}
+    for name, body in (
+        ("tracked", b"v1\n"),
+        ("package-lock.json", b'{"lockfileVersion": 3}\n'),
+        ("contributors/emails/agent@Agents-Mac-mini.local", b"skip-agent\n"),
+        ("contributors/emails/agent@agents-Mac-mini.local", b"momomojo\n"),
+    ):
+        oid = subprocess.run(
+            [*git, "hash-object", "-w", "--stdin"],
+            input=body, capture_output=True, check=True,
+        ).stdout.decode("ascii").strip()
+        blobs[name] = oid
+        subprocess.run([*git, "update-index", "--add", "--cacheinfo", f"100644,{oid},{name}"], check=True)
+    subprocess.run([*git, "commit", "-qm", "base with case collision"], check=True)
+    subprocess.run([*git, "checkout", "--force", "HEAD"], check=True)
+    # On APFS/NTFS both names are one file, holding the sibling checked out
+    # last; copying its bytes gives a case-sensitive filesystem the same state.
+    emails = root / "contributors/emails"
+    (emails / "agent@Agents-Mac-mini.local").write_bytes((emails / "agent@agents-Mac-mini.local").read_bytes())
+    return git
+
+
+@pytest.mark.platforms("posix")
+def test_accept_installer_marker_tolerates_only_head_case_collisions(tmp_path):
+    root = tmp_path / "installed source"
+    git = _init_case_collision_repo(root, ignore_case=True)
+    env = dict(os.environ, INSTALL_DIR=str(root), ASSETS=str(ASSETS), HOME=str(tmp_path))
+
+    def accept():
+        return subprocess.run(
+            ["bash", "-euc", 'source "$ASSETS/source-driver.sh"; accept_installer_marker "$INSTALL_DIR"'],
+            env=env, capture_output=True, text=True, timeout=30, check=False,
+        )
+
+    assert accept().returncode == 0
+    ls_v = subprocess.run([*git, "ls-files", "-v", "contributors/emails"], capture_output=True, text=True, check=True).stdout
+    assert all(line.startswith("H ") for line in ls_v.splitlines())
+
+    (root / ".install_method").write_text("git\n", encoding="utf-8")
+    assert accept().returncode == 0
+    assert (root / ".install_method").read_text(encoding="utf-8") == "git\n"
+
+    (root / "contributors/emails/agent@Agents-Mac-mini.local").write_bytes(b"edited\n")
+    refused = accept()
+    assert refused.returncode != 0 and "agent@Agents-Mac-mini.local" in refused.stderr
+
+    (root / "contributors/emails/agent@Agents-Mac-mini.local").write_bytes(b"momomojo\n")
+    (root / "tracked").write_text("edited\n", encoding="utf-8")
+    refused = accept()
+    assert refused.returncode != 0 and "M tracked" in refused.stderr
+    (root / "tracked").write_text("v1\n", encoding="utf-8")
+
+    (root / "contributors/emails/agent@Agents-Mac-mini.local").chmod(0o755)
+    assert accept().returncode != 0
+    (root / "contributors/emails/agent@Agents-Mac-mini.local").chmod(0o644)
+
+    subprocess.run([*git, "-c", "core.ignorecase=false", "add", "contributors/emails/agent@Agents-Mac-mini.local"], check=True)
+    assert accept().returncode != 0
+    subprocess.run([*git, "reset", "-q", "HEAD"], check=True)
+
+    subprocess.run([*git, "config", "core.ignorecase", "false"], check=True)
+    assert accept().returncode != 0
+
+
+@pytest.mark.platforms("posix")
+def test_accept_installer_marker_tolerates_a_sibling_checked_out_with_crlf(tmp_path):
+    # Installers through v2026.9.24 cloned under Git for Windows' core.autocrlf=true.
+    root = tmp_path / "installed source"
+    git = _init_case_collision_repo(root, autocrlf=True)
+    status = subprocess.run([*git, "status", "--porcelain"], capture_output=True, text=True, check=True).stdout
+    assert status == " M contributors/emails/agent@Agents-Mac-mini.local\n"
+    assert (root / "contributors/emails/agent@Agents-Mac-mini.local").read_bytes() == b"momomojo\r\n"
+
+    env = dict(os.environ, INSTALL_DIR=str(root), ASSETS=str(ASSETS), HOME=str(tmp_path))
+    accepted = subprocess.run(
+        ["bash", "-euc", 'source "$ASSETS/source-driver.sh"; accept_installer_marker "$INSTALL_DIR"'],
+        env=env, capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert accepted.returncode == 0, accepted.stderr
+
+
+@pytest.mark.platforms("windows", "posix")
+def test_powershell_clears_installer_churn_while_tolerating_only_head_case_collisions(tmp_path):
+    path = os.pathsep.join(p for p in os.get_exec_path() if ".hermes" not in Path(p).parts)
+    pwsh = shutil.which("pwsh", path=path) or shutil.which("powershell", path=path)
+    if not pwsh:
+        if os.name == "nt":
+            pytest.fail("native Windows acceptance requires PowerShell")
+        pytest.skip("PowerShell is not available on this host")
+    node = shutil.which("node", path=path) or shutil.which("node")
+    git_exe = shutil.which("git", path=path) or shutil.which("git")
+    assert node and git_exe
+
+    root = tmp_path / "installed source"
+    work = tmp_path / "work"
+    work.mkdir()
+    _init_case_collision_repo(root, ignore_case=True)
+    (root / "contributors/emails/agent@Agents-Mac-mini.local").write_bytes(b"momomojo\r\n")
+    (root / "package-lock.json").write_text('{"lockfileVersion": 3, "churn": true}\n', encoding="utf-8")
+    (root / ".install_method").write_text("git\n", encoding="utf-8")
+    (root / "bin").mkdir()
+    (root / "bin/hermes.exe").write_bytes(b"MZ")
+
+    harness = tmp_path / "churn-probe.ps1"
+    harness.write_text('''$ErrorActionPreference = 'Stop'
+. (Join-Path $env:ASSETS 'source-driver.ps1')
+Clear-SourceInstallerChurn `
+    -InstallDir $env:INSTALL_DIR -WorkRoot $env:WORK_ROOT `
+    -RealGitExe $env:GIT_EXE -DriverNode $env:NODE_EXE -AssetsDir $env:ASSETS `
+    -LegacyLaunchers @('? bin/hermes.exe', '? bin/hermes-acp.exe')
+if ((Get-Content -LiteralPath (Join-Path $env:INSTALL_DIR 'package-lock.json') -Raw) -match 'churn') {
+    throw 'package-lock.json churn was not restored'
+}
+$colliding = Join-Path $env:INSTALL_DIR 'contributors/emails/agent@Agents-Mac-mini.local'
+[System.IO.File]::WriteAllText($colliding, "edited`n", (New-Object System.Text.UTF8Encoding $false))
+$refused = $false
+try {
+    Clear-SourceInstallerChurn `
+        -InstallDir $env:INSTALL_DIR -WorkRoot $env:WORK_ROOT `
+        -RealGitExe $env:GIT_EXE -DriverNode $env:NODE_EXE -AssetsDir $env:ASSETS
+} catch { $refused = $true }
+if (-not $refused) { throw 'arbitrary edit to colliding path was accepted' }
+[System.IO.File]::WriteAllText($colliding, "momomojo`n", (New-Object System.Text.UTF8Encoding $false))
+$otherSibling = Join-Path $env:INSTALL_DIR 'contributors/emails/agent@agents-Mac-mini.local'
+[System.IO.File]::WriteAllText($otherSibling, "edited`n", (New-Object System.Text.UTF8Encoding $false))
+$refused = $false
+try {
+    Clear-SourceInstallerChurn `
+        -InstallDir $env:INSTALL_DIR -WorkRoot $env:WORK_ROOT `
+        -RealGitExe $env:GIT_EXE -DriverNode $env:NODE_EXE -AssetsDir $env:ASSETS
+} catch { $refused = $true }
+if (-not $refused) { throw 'edit to sibling path was accepted' }
+Write-Output 'churn verified'
+''', encoding="utf-8")
+    env = dict(
+        os.environ,
+        INSTALL_DIR=str(root),
+        WORK_ROOT=str(work),
+        ASSETS=str(ASSETS),
+        GIT_EXE=git_exe,
+        NODE_EXE=node,
+        HOME=str(tmp_path),
+    )
+    result = subprocess.run(
+        [pwsh, "-NoProfile", "-NonInteractive", "-File", str(harness)],
+        env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "churn verified"
 
 
 @pytest.mark.platforms("windows", "posix")
@@ -114,7 +271,7 @@ Write-Output 'selection verified'
 ''', encoding="utf-8")
     result = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-File", str(harness)],
                             env=dict(os.environ, INSTALL_DIR=str(root), ASSETS=str(ASSETS), HOME=str(tmp_path)),
-                            cwd=tmp_path, capture_output=True, text=True, timeout=30)
+                            cwd=tmp_path, capture_output=True, text=True, timeout=30, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.strip() == "selection verified"
 
@@ -135,6 +292,28 @@ def test_observer_preserves_no_desktop_and_refuses_incomplete_app(tmp_path):
     with pytest.raises(RuntimeError, match="desktop"):
         verify(root, "present")
     assert (release / "hermes").read_bytes() == b"incomplete fixture"
+
+
+def test_observer_judges_only_the_live_app_not_rollback_copies_beside_it(tmp_path):
+    # An update from a release whose raw Windows pack kept release/win-unpacked.bak
+    # (the stage-and-swap promotion never touches it) must be judged on the live
+    # win-unpacked the product launches; a rollback copy alone is no desktop at all.
+    driver = runpy.run_path(str(ASSETS / "source_driver.py"))
+    release = tmp_path / "source/apps/desktop/release"
+    for name in ("win-unpacked", "win-unpacked.bak", "win-unpacked.previous", "mac-arm64.previous"):
+        dist = release / name / "resources/app.asar.unpacked/dist"
+        dist.mkdir(parents=True)
+        (dist / "index.html").write_text("<html></html>", encoding="utf-8")
+        (release / name / "Hermes.exe").write_bytes(b"MZ fixture")
+    assert driver["desktop_outputs"](tmp_path / "source") == [
+        release / "win-unpacked/resources/app.asar.unpacked/dist"]
+    driver["verify_products"](tmp_path / "source", "present")
+    (release / "win-unpacked/Hermes.exe").unlink()
+    with pytest.raises(RuntimeError, match="desktop executable is missing or empty"):
+        driver["verify_products"](tmp_path / "source", "present")
+    shutil.rmtree(release / "win-unpacked")
+    with pytest.raises(RuntimeError, match="desktop"):
+        driver["verify_products"](tmp_path / "source", "present")
 
 
 @pytest.mark.platforms("posix")
@@ -217,7 +396,7 @@ for (const [product, out] of [['tui', 'ui-tui/dist'], ['web', 'hermes_cli/web_di
         return {p: (hashlib.sha256(p.read_bytes()).hexdigest(), p.stat().st_mtime_ns) for tree in (root, home, store)
                 for p in tree.rglob("*") if p.is_file()}
     before = snapshot()
-    result = subprocess.run(command, env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    result = subprocess.run(command, env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
     assert snapshot() == before
     if fault in {"uv-lock", "no-desktop"}:
@@ -239,7 +418,7 @@ for (const [product, out] of [['tui', 'ui-tui/dist'], ['web', 'hermes_cli/web_di
         else:
             damaged.write_bytes(b"damaged")
     before = snapshot()
-    result = subprocess.run(command, env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    result = subprocess.run(command, env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False)
     assert result.returncode != 0
     assert error in result.stderr
     assert "bootstrap must not run" not in result.stderr

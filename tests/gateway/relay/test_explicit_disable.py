@@ -10,9 +10,9 @@ import os
 import pytest
 import hermes_yaml as yaml
 
-import gateway.relay as relay
+from gateway import relay
 from gateway.config import Platform, load_gateway_config
-from gateway.platform_registry import platform_registry
+from gateway.platform_registry import PlatformEntry, platform_registry
 from gateway.run_startup import GatewayStartupMixin
 
 URL = "wss://connector.example/relay"
@@ -41,7 +41,7 @@ def profile(tmp_path, monkeypatch):
     monkeypatch.setenv("GATEWAY_RELAY_PLATFORMS", "slack")
     monkeypatch.setenv("GATEWAY_RELAY_IDP_TOKEN_URL", "https://identity.example/token")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "native-test-token")
-    monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
+    # Discovery stays live: Slack's SLACK_BOT_TOKEN env row is declared by its bundled plugin entry.
     monkeypatch.setattr(GatewayStartupMixin, "_register_config_hooks", lambda *a, **k: None)
     platform_registry.unregister("relay")
     yield tmp_path
@@ -64,6 +64,7 @@ def test_disabled_relay_startup_hook_has_no_side_effects(profile, monkeypatch, s
     write_disable(profile, spelling, monkeypatch)
     http = Mock(side_effect=AssertionError("disabled relay reached the connector"))
     monkeypatch.setattr("urllib.request.urlopen", http)
+    monkeypatch.setattr(relay, "open_tls_or_loopback_url", http)
     monkeypatch.setattr(relay, "_resolve_relay_identity_token", http)
     before = {k: v for k, v in os.environ.items() if k.startswith("GATEWAY_RELAY_")}
 
@@ -102,7 +103,7 @@ def test_predicate_agrees_with_loader_and_keeps_native_adapters(profile, monkeyp
 
     assert relay.relay_explicitly_disabled() is True
     assert config.platforms[Platform.RELAY].enabled is False
-    # Without the veto GATEWAY_RELAY_URL disables every directly-connected platform.
+    # Without the veto GATEWAY_RELAY_URL disables direct messaging ingress.
     assert config.platforms[Platform.SLACK].enabled is True
 
     from cron.scheduler_delivery import _resolve_target_transport
@@ -112,6 +113,25 @@ def test_predicate_agrees_with_loader_and_keeps_native_adapters(profile, monkeyp
     )
     assert error is None
     assert resolved[1] is config.platforms[Platform.SLACK]
+
+
+@pytest.mark.parametrize("settings, expected", [({}, True), ({"enabled": False}, False)])
+def test_relay_preserves_paired_push_but_suppresses_direct_ingress(profile, settings, expected):
+    push_config = {"extra": {"paired": True}, **settings}
+    (profile / "config.yaml").write_text(yaml.safe_dump({"platforms": {"push": push_config}}))
+    platform_registry.register(PlatformEntry(
+        name="push", label="Push", adapter_factory=lambda cfg: None, check_fn=lambda: True,
+        is_connected=lambda cfg: cfg.enabled and cfg.extra.get("paired", False),
+    ))
+    try:
+        config = load_gateway_config()
+        push = Platform("push")
+        connected = config.get_connected_platforms()
+        assert Platform.SLACK not in connected and config.platforms[Platform.SLACK].disabled_by_relay
+        assert (push in connected) is expected
+        assert not config.platforms[push].disabled_by_relay
+    finally:
+        platform_registry.unregister("push")
 
 
 def test_legacy_json_disable_is_advisory_like_other_platforms(profile, monkeypatch):
@@ -136,6 +156,21 @@ def test_malformed_user_yaml_drops_the_yaml_layer_for_both_readers(profile, monk
     relay it then refuses to register."""
     (profile / "config.yaml").write_text("platforms: [\n")
     write_disable(profile, "managed", monkeypatch)
+    config = load_gateway_config()
+
+    assert relay.relay_explicitly_disabled() is False
+    assert config.platforms[Platform.RELAY].enabled is True
+    assert relay.relay_url() == URL
+
+
+@pytest.mark.parametrize("extra", [None, [1]], ids=["null", "list"])
+def test_malformed_platform_extra_drops_the_yaml_layer_for_both_readers(profile, extra):
+    """One platform's non-mapping ``extra`` makes the loader drop config.yaml; the predicate must
+    drop it too instead of raising, or a standalone cron run fails delivery to every destination.
+    The relay block comes FIRST: the loader must not keep the blocks merged before the bad one."""
+    (profile / "config.yaml").write_text(
+        "platforms:\n  relay:\n    enabled: false\n"
+        f"  discord:\n    enabled: false\n    extra: {json.dumps(extra)}\n")
     config = load_gateway_config()
 
     assert relay.relay_explicitly_disabled() is False

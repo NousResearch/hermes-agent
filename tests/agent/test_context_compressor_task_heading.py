@@ -5,7 +5,6 @@ one heading. A leftover ``## Active Task`` section is not disclaimed by SUMMARY_
 so grounding must replace it (and any duplicate task section) rather than prepend a second one.
 """
 
-
 from agent.context_compressor import ContextCompressor, HISTORICAL_TASK_HEADING
 
 _LEGACY_ACTIVE_TASK_HEADING = "## Active Task"
@@ -35,3 +34,17 @@ def test_grounding_collapses_alias_and_duplicate_task_sections():
     assert headings[1:] == ["## Goal", "## Constraints & Preferences"]
     assert "fresh ask" in grounded
     assert "stale" not in grounded
+
+
+def test_grounding_restores_the_verbatim_long_user_request():
+    """The summary model paraphrases long requests; the postprocessor preserves source wording."""
+    latest_request = "Please check this issue carefully. " * 20
+    generated = (
+        f"{HISTORICAL_TASK_HEADING}\nUser asked for an issue check\n\n"
+        "## Goal\nCheck an issue"
+    )
+    grounded = ContextCompressor._ground_historical_task_snapshot(
+        generated, [{"role": "user", "content": latest_request}]
+    )
+    assert latest_request.strip() in grounded
+    assert "## Goal\nCheck an issue" in grounded

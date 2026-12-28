@@ -51,6 +51,8 @@ export type NewSessionSplitHandler = (
     cwd?: null | string
     profile?: string
     route?: AgentProfileRoute | null
+    /** Bind the create to the project row's armed New chat (`$pendingPortalProjectForNewChat`). */
+    claimPendingProject?: boolean
   }
 ) => void
 

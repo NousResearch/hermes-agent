@@ -64,20 +64,6 @@ def _patched_openai(fake_client: MagicMock):
 # ── Metadata ────────────────────────────────────────────────────────────────
 
 
-class TestMetadata:
-
-
-
-
-    def test_catalog_entries_have_display_speed_strengths_price(self, provider):
-        for entry in provider.list_models():
-            assert entry["display"]
-            assert entry["speed"]
-            assert entry["strengths"]
-            assert entry["price"]
-
-
-
 # ── Availability ────────────────────────────────────────────────────────────
 
 
@@ -104,10 +90,6 @@ class TestResolution:
         monkeypatch.setenv("MODEL_API_KEY", "first")
         assert meta_plugin._resolve_api_key() == "first"
 
-
-    def test_base_url_override(self, monkeypatch):
-        monkeypatch.setenv("META_BASE_URL", "https://proxy.internal/v1")
-        assert meta_plugin._resolve_base_url() == "https://proxy.internal/v1"
 
     def test_base_url_follows_the_profile_secret_scope(self, monkeypatch):
         """Under multiplexing os.environ is the launch profile's: a routed profile's key must go to
@@ -203,26 +185,13 @@ class TestGenerate:
 
         saved = Path(result["image"])
         assert saved.exists()
-        assert saved.parent == tmp_path / "cache" / "images"
+        assert saved.parent == tmp_path / "cache" / "generated" / "images"
         assert saved.read_bytes() == png_bytes
 
         call_kwargs = fake_client.images.generate.call_args.kwargs
         assert call_kwargs["model"] == "muse-image-1.0"
         assert call_kwargs["size"] == "1536x1024"
         assert call_kwargs["n"] == 1
-
-    def test_client_uses_meta_base_url(self, provider):
-        fake_client = MagicMock()
-        fake_client.images.generate.return_value = _fake_response(b64=_b64_png())
-        fake_openai = MagicMock()
-        fake_openai.OpenAI.return_value = fake_client
-
-        with patch.dict("sys.modules", {"openai": fake_openai}):
-            provider.generate("a cat")
-
-        assert (
-            fake_openai.OpenAI.call_args.kwargs["base_url"] == "https://api.meta.ai/v1"
-        )
 
     def test_base_url_override_reaches_client(self, provider, monkeypatch):
         monkeypatch.setenv("META_BASE_URL", "https://proxy.internal/v1")

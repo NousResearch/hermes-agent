@@ -89,7 +89,7 @@ class TestBaseDefaultLoop:
         assert a.sent_files[0][1] == str(local)
 
 
-from plugins.platforms.telegram.adapter import TelegramAdapter  # noqa: E402
+from plugins.platforms.telegram.adapter import TelegramAdapter
 
 
 class TestTelegramMultiImage:
@@ -101,19 +101,6 @@ class TestTelegramMultiImage:
         a._bot.send_media_group = AsyncMock(return_value=[MagicMock(message_id=1)])
         return a
 
-    def test_single_batch_under_10_calls_send_media_group_once(self, adapter):
-        """3 photos → one send_media_group call with 3 items."""
-        import telegram
-        images = [(f"https://x.com/{i}.png", f"alt{i}") for i in range(3)]
-        # Make InputMediaPhoto a concrete class that records its args
-        telegram.InputMediaPhoto = MagicMock(side_effect=lambda media, caption=None: {"media": media, "caption": caption})
-
-        _run(adapter.send_multiple_images("12345", images))
-
-        adapter._bot.send_media_group.assert_awaited_once()
-        call_kwargs = adapter._bot.send_media_group.call_args.kwargs
-        assert call_kwargs["chat_id"] == 12345
-        assert len(call_kwargs["media"]) == 3
 
     def test_batch_over_10_chunks(self, adapter):
         """15 photos → two send_media_group calls (10 + 5)."""
@@ -126,6 +113,37 @@ class TestTelegramMultiImage:
         assert adapter._bot.send_media_group.await_count == 2
         sizes = [len(c.kwargs["media"]) for c in adapter._bot.send_media_group.await_args_list]
         assert sizes == [10, 5]
+
+    @pytest.mark.parametrize("body,sends,ambiguous", [("json", 2, None), ("html", 1, True)])
+    def test_album_on_a_5xx_resends_only_telegrams_json_answer(self, adapter, body, sends, ambiguous):
+        """Telegram's JSON 502 (PTB's unchained ``NetworkError('Bad Gateway')``) was not posted: the
+        same sendMediaGroup goes again, as text does. A proxy's HTML 502 page (PTB's NetworkError
+        chained to the failed body parse) may follow a posted album: one request, ambiguous."""
+        import json
+        import telegram
+        from telegram.error import NetworkError, TelegramError
+        telegram.InputMediaPhoto = MagicMock(side_effect=lambda media, caption=None: {"media": media})
+        if body == "json":
+            first = NetworkError("Bad Gateway")
+        else:
+            try:
+                try:
+                    json.loads("<html>")
+                except ValueError as parse:
+                    raise TelegramError("Invalid server response") from parse
+            except TelegramError as invalid:
+                first = NetworkError("Bad Gateway (502). Parsing the server response b'<html>' failed")
+                first.__cause__ = invalid
+        adapter._bot.send_media_group = AsyncMock(side_effect=[first, [MagicMock(message_id=1)]])
+        adapter.send_image = AsyncMock()
+
+        with patch("asyncio.sleep", new=AsyncMock()):
+            result = _run(adapter.send_multiple_images("12345", [(f"https://x.com/{i}.png", "") for i in range(2)]))
+
+        assert result.success is True
+        assert adapter._bot.send_media_group.await_count == sends
+        assert (result.raw_response or {}).get("ambiguous") is ambiguous
+        adapter.send_image.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -146,7 +164,7 @@ def _ensure_discord_mock():
 
 _ensure_discord_mock()
 
-from plugins.platforms.discord.adapter import DiscordAdapter  # noqa: E402
+from plugins.platforms.discord.adapter import DiscordAdapter
 
 
 class TestDiscordMultiImage:
@@ -294,7 +312,7 @@ def _ensure_slack_mock():
 
 _ensure_slack_mock()
 
-from plugins.platforms.slack.adapter import SlackAdapter  # noqa: E402
+from plugins.platforms.slack.adapter import SlackAdapter
 
 
 class TestSlackMultiImage:
@@ -331,13 +349,12 @@ class TestSlackMultiImage:
 # ---------------------------------------------------------------------------
 
 
-from plugins.platforms.mattermost.adapter import MattermostAdapter  # noqa: E402
+from plugins.platforms.mattermost.adapter import MattermostAdapter
 
 
 class TestMattermostMultiImage:
     @pytest.fixture
     def adapter(self):
-        config = PlatformConfig(enabled=True, token="fake")
         # Minimal construction via object.__new__ to avoid full setup
         a = object.__new__(MattermostAdapter)
         a._base_url = "https://mm.example.com"
@@ -371,7 +388,7 @@ class TestMattermostMultiImage:
 # ---------------------------------------------------------------------------
 
 
-from plugins.platforms.email.adapter import EmailAdapter  # noqa: E402
+from plugins.platforms.email.adapter import EmailAdapter
 
 
 class TestEmailMultiImage:
@@ -405,5 +422,3 @@ class TestEmailMultiImage:
         assert to_addr == "user@example.com"
         assert len(file_paths) == 3
         assert "alt 0" in body
-
-

@@ -1,0 +1,27 @@
+name: hermes-attention
+title: Hermes Attention
+repo: https://github.com/xraysight/hermes-attention
+sha: 882e9a1820c759f995d5a8412485b8d056feea37
+subdir: ""
+description: "Repeating desktop alerts for pending approvals and questions, with sound signals, custom audio and optional cached speech. Disclosure — Optional speech generation sends the alert phrase you type (never conversation content) to your configured Hermes TTS provider, or to Microsoft Edge TTS when you pick a specific language, and may incur provider charges."
+maintainer: xraysight
+tier: community
+category: desktop
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/xraysight/hermes-attention/blob/882e9a1820c759f995d5a8412485b8d056feea37/README.md
+version: "1.6.0"
+image: https://raw.githubusercontent.com/xraysight/hermes-attention/882e9a1820c759f995d5a8412485b8d056feea37/docs/assets/hermes-attention-hero.png
+screenshots:
+  - https://raw.githubusercontent.com/xraysight/hermes-attention/882e9a1820c759f995d5a8412485b8d056feea37/docs/assets/hermes-attention-settings.png
+  - https://raw.githubusercontent.com/xraysight/hermes-attention/882e9a1820c759f995d5a8412485b8d056feea37/docs/assets/hermes-attention-icon.png
+readme: true
+platforms: []
+known_issues:
+  - "End-to-end Desktop playback was verified on Windows; macOS/Linux playback has not been verified end to end."
+  - "Automatic TTS requires a single audio file. If the provider splits the phrase into multiple files, try a shorter phrase."
+  - "Optional TTS sends the entered text to the configured provider or Microsoft Edge TTS and may incur provider charges."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

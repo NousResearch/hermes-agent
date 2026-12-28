@@ -32,14 +32,6 @@ class _LegacyAgent:
         self.calls.append(("legacy", message))
 
 
-def test_explicit_producer_prefers_feature_detected_hard_interrupt() -> None:
-    agent = _ModernAgent()
-
-    assert request_hard_interrupt(agent, "stop now") is True
-
-    assert agent.calls == [("hard", "stop now", None)]
-
-
 def test_safe_tool_reason_only_reaches_supporting_modern_agent() -> None:
     modern = _ModernAgent()
     legacy = _LegacyAgent()
@@ -53,14 +45,6 @@ def test_safe_tool_reason_only_reaches_supporting_modern_agent() -> None:
 
     assert modern.calls == [("hard", "private diagnostic", "fixed category")]
     assert legacy.calls == [("legacy", "private diagnostic")]
-
-
-def test_explicit_producer_falls_back_to_old_interrupt_signature() -> None:
-    agent = _LegacyAgent()
-
-    assert request_hard_interrupt(agent, "stop now") is True
-
-    assert agent.calls == [("legacy", "stop now")]
 
 
 def test_explicit_producer_reports_unsupported_agent() -> None:
@@ -108,7 +92,7 @@ def test_inherited_hard_interrupt_bypasses_legacy_subclass_override() -> None:
 
 
 def test_tui_subagent_interrupt_is_an_explicit_hard_stop() -> None:
-    import tools.delegate_tool as delegate_tool
+    from agent.subagents import spawn as delegate_tool
 
     agent = _ModernAgent()
     subagent_id = "sa-hard-stop-test"

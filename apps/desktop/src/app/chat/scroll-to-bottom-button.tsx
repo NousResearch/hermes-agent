@@ -18,6 +18,13 @@ import {
 
 import { useComposerSurfaceId } from './composer/scope'
 
+// One element identity for the static glyph below. A scroll sweep publishes a
+// new messages-below count every frame, and a fresh element would re-render the
+// icon subtree (Codicon -> PixelIcon SVG) with each one. Codicon subscribes to
+// the shell presentation itself, so the pinned element still swaps under the
+// portal shell.
+const arrowDownIcon = <Codicon name="arrow-down" size="0.875rem" />
+
 // Attribute-safe selector fragment. jsdom (vitest) does not ship `CSS.escape`.
 const cssEscape = (value: string): string => {
   if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
@@ -81,6 +88,15 @@ export function ScrollToBottomButton({ sessionId }: { sessionId: string | null }
   // that there's more to read.
   const visibleApproval = Boolean(request)
   const hasShownRef = useRef(false)
+  // The exit animation belongs to the session that showed the pill. A switch
+  // into a session parked at the bottom must mount `idle`, not replay `out`
+  // from the previous session's visibility.
+  const shownSessionRef = useRef(scrollSessionId)
+
+  if (shownSessionRef.current !== scrollSessionId) {
+    shownSessionRef.current = scrollSessionId
+    hasShownRef.current = false
+  }
 
   if (visible) {
     hasShownRef.current = true
@@ -101,7 +117,8 @@ export function ScrollToBottomButton({ sessionId }: { sessionId: string | null }
       aria-hidden={!visible}
       aria-label={label}
       className={cn(
-        'thread-jump-button absolute left-1/2 z-20 flex h-8 items-center gap-1.5 rounded-full border bg-(--composer-fill) px-3 text-xs font-medium backdrop-blur-[0.75rem] [-webkit-backdrop-filter:blur(0.75rem)]',
+        'thread-jump-button absolute left-1/2 z-20 flex h-8 items-center gap-1.5 rounded-full border bg-(--composer-fill) px-3 text-xs font-medium',
+        visible && 'backdrop-blur-[0.75rem] [-webkit-backdrop-filter:blur(0.75rem)]',
         visibleApproval
           ? 'border-primary/40 text-primary hover:bg-primary/10'
           : 'border-border/65 text-muted-foreground hover:text-foreground',
@@ -127,7 +144,7 @@ export function ScrollToBottomButton({ sessionId }: { sessionId: string | null }
       tabIndex={visible ? 0 : -1}
       type="button"
     >
-      <Codicon name="arrow-down" size="0.875rem" />
+      {arrowDownIcon}
       {visibleApproval || count <= 0 ? (
         <span>{label}</span>
       ) : (

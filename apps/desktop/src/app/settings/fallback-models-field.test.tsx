@@ -2,6 +2,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type * as Hermes from '@/hermes'
+
 // Radix Select calls scrollIntoView / pointer-capture APIs jsdom lacks.
 beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn()
@@ -11,9 +13,14 @@ beforeAll(() => {
 
 const getGlobalModelOptions = vi.fn()
 
-vi.mock('@/hermes', () => ({
+vi.mock('@/hermes', async importOriginal => ({
+  ...(await importOriginal<typeof Hermes>()),
   getGlobalModelOptions: () => getGlobalModelOptions()
 }))
+
+// Load once at module scope so no test's 15s budget pays the heavy transform
+// + import (the first-test timeout flake under CI load).
+const { FallbackModelsField } = await import('./fallback-models-field')
 
 beforeEach(() => {
   getGlobalModelOptions.mockResolvedValue({
@@ -30,8 +37,7 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-async function renderField(value: unknown, onChange = vi.fn()) {
-  const { FallbackModelsField } = await import('./fallback-models-field')
+function renderField(value: unknown, onChange = vi.fn()) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
   render(
@@ -43,8 +49,7 @@ async function renderField(value: unknown, onChange = vi.fn()) {
   return onChange
 }
 
-async function renderFieldWithRerender(value: unknown, onChange = vi.fn()) {
-  const { FallbackModelsField } = await import('./fallback-models-field')
+function renderFieldWithRerender(value: unknown, onChange = vi.fn()) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
   const view = render(
@@ -121,5 +126,26 @@ describe('FallbackModelsField', () => {
     rerender([])
 
     await waitFor(() => expect(screen.getAllByLabelText('Remove')).toHaveLength(1))
+  })
+
+  it('reorders rows via stacked up/down buttons and disables boundary controls', async () => {
+    const onChange = await renderField(CHAIN)
+    const up1 = screen.getByRole('button', { name: 'Move fallback 1 up' }) as HTMLButtonElement
+    const down1 = screen.getByRole('button', { name: 'Move fallback 1 down' }) as HTMLButtonElement
+    const up2 = screen.getByRole('button', { name: 'Move fallback 2 up' }) as HTMLButtonElement
+    const down2 = screen.getByRole('button', { name: 'Move fallback 2 down' }) as HTMLButtonElement
+
+    expect(up1.disabled).toBe(true)
+    expect(down1.disabled).toBe(false)
+    expect(up2.disabled).toBe(false)
+    expect(down2.disabled).toBe(true)
+
+    fireEvent.click(up2)
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([CHAIN[1], CHAIN[0]])
+    // Stable row keys move the original row 1 DOM node into slot 2 (now disabled for down).
+    expect(down1.disabled).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Move fallback 1 down' }))
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual(CHAIN)
   })
 })

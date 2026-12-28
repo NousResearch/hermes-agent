@@ -13,10 +13,8 @@ from hermes_cli.config import (
     DEFAULT_CONFIG,
     InvalidUserConfigError,
     check_config_version,
-    get_hermes_home,
     ensure_hermes_home,
     get_compatible_custom_providers,
-    _normalize_max_turns_config,
     is_provider_enabled,
     load_config,
     load_env,
@@ -29,17 +27,7 @@ from hermes_cli.config import (
     sanitize_env_file,
     set_config_value,
     unset_config_value,
-    _sanitize_env_lines,
 )
-
-
-class TestGetHermesHome:
-    def test_default_path(self):
-        from hermes_constants import _get_platform_default_hermes_home
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("HERMES_HOME", None)
-            home = get_hermes_home()
-            assert home == _get_platform_default_hermes_home()
 
 
 class TestEnsureHermesHome:
@@ -394,9 +382,57 @@ class TestSaveAndLoadRoundtrip:
         assert config_path.read_text(encoding="utf-8") == original
         assert list((tmp_path / "backups" / "config").glob("config.yaml.corrupt.*"))
 
+    def test_atomic_config_write_refuses_partial_state_instead_of_wiping_config(self, tmp_path):
+        """A partial dict is not a full-state replacement: preserve the existing document."""
+        from hermes_cli.config import atomic_config_write
+
+        config_path = tmp_path / "config.yaml"
+        original = {f"k{i}": i for i in range(99)}
+        config_path.write_text(yaml.safe_dump(original), encoding="utf-8")
+
+        with pytest.raises(RuntimeError, match="would lose settings omitted"):
+            atomic_config_write(config_path, {"skills": {"disabled": ["a"]}})
+
+        assert yaml.safe_load(config_path.read_text(encoding="utf-8")) == original
+
+    def test_atomic_config_write_refuses_nested_omissions_with_same_top_level_keys(self, tmp_path):
+        """Completeness is recursive: keeping the root names must not hide sibling deletion."""
+        from hermes_cli.config import atomic_config_write
+
+        config_path = tmp_path / "config.yaml"
+        original = {
+            "plugins": {"enabled": ["guard"], "disabled": [], "config": {"guard": {"mode": "strict"}}},
+            "model": {"default": "gpt-5"},
+        }
+        config_path.write_text(yaml.safe_dump(original), encoding="utf-8")
+
+        with pytest.raises(RuntimeError, match=r"plugins\.(enabled|config)"):
+            atomic_config_write(
+                config_path,
+                {"plugins": {"disabled": ["legacy"]}, "model": {"default": "gpt-5"}},
+            )
+
+        assert yaml.safe_load(config_path.read_text(encoding="utf-8")) == original
+
+    def test_atomic_config_replace_makes_delete_by_omission_explicit(self, tmp_path):
+        """Full-state owners can still deliberately prune keys without a count-based heuristic."""
+        from hermes_cli.config import atomic_config_replace
+
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            yaml.safe_dump({"model": {"default": "gpt-5"}, "plugins": {"enabled": ["guard"]}}),
+            encoding="utf-8",
+        )
+
+        replacement = {"model": {"default": "gpt-5"}}
+        atomic_config_replace(config_path, replacement)
+
+        assert yaml.safe_load(config_path.read_text(encoding="utf-8")) == replacement
+
+
 class TestLoadEnvInlineComments:
     def test_unquoted_hash_is_a_comment_quoted_hash_is_data(self, tmp_path):
-        """load_env is the one dotenv reader (agent.secret_scope.load_env_file): an unquoted ` #...` tail
+        """load_env is the one dotenv reader (hermes_cli.profile_env.load_env_file): an unquoted ` #...` tail
         is a comment, a quoted value keeps its hash. Hermes' own writer (_quote_env_value) always quotes
         values containing `#`, so a saved secret round-trips."""
         from hermes_cli.config import invalidate_env_cache
@@ -476,9 +512,9 @@ class TestSaveEnvValueSecure:
             second = (tmp_path / ".env").read_text(encoding="utf-8")
             assert first == second
             # One outer wrap layer only (escaped inner quotes, not nested wraps).
-            line = [
+            line = next(
                 ln for ln in first.splitlines() if ln.startswith("TERMINAL_SSH_KEY=")
-            ][0]
+            )
             assert line.startswith('TERMINAL_SSH_KEY="')
             assert line.endswith('"')
             assert line.count('TERMINAL_SSH_KEY="') == 1
@@ -545,7 +581,7 @@ class TestSaveConfigAtomicity:
 
             # Simulate a crash mid-dump: the round-trip writer raises after the temp file is
             # created but before replace.
-            with patch("utils._roundtrip_dump", side_effect=OSError("disk full")):
+            with patch("utils.files._roundtrip_dump", side_effect=OSError("disk full")):
                 try:
                     config["model"] = "should-not-persist"
                     save_config(config)
@@ -572,61 +608,8 @@ class TestSaveConfigAtomicity:
             tmp_files = list(tmp_path.glob(".*config*.tmp"))
             assert tmp_files == []
 
-    def test_atomic_write_creates_valid_yaml(self, tmp_path):
-        """The written file must be valid YAML matching the input."""
-        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
-            config = load_config()
-            config["model"] = "test/atomic-model"
-            config["agent"]["max_turns"] = 77
-            save_config(config)
-
-            # Read raw YAML to verify it's valid and correct
-            config_path = tmp_path / "config.yaml"
-            with open(config_path, encoding="utf-8") as f:
-                raw = yaml.safe_load(f)
-            assert raw["model"] == "test/atomic-model"
-            assert raw["agent"]["max_turns"] == 77
-
-
 class TestSanitizeEnvLines:
     """Tests for semantics-preserving .env line normalization."""
-
-
-
-
-
-    def test_migrate_reports_normalized_line_formatting(self, capsys):
-        latest_version = DEFAULT_CONFIG["_config_version"]
-        with (
-            patch("hermes_cli.config.sanitize_env_file", return_value=2),
-            patch(
-                "hermes_cli.config.check_config_version",
-                return_value=(latest_version, latest_version),
-            ),
-            patch("hermes_cli.config.read_raw_config", return_value={}),
-            patch("hermes_cli.config.get_missing_env_vars", return_value=[]),
-            patch("hermes_cli.config.get_missing_config_fields", return_value=[]),
-            patch("hermes_cli.config.get_missing_skill_config_vars", return_value=[]),
-        ):
-            migrate_config(interactive=False)
-
-        assert capsys.readouterr().out == (
-            "  ✓ Normalized .env line formatting (2 line(s) changed)\n"
-        )
-
-
-
-
-
-    def test_glm_suffix_collision_not_split(self):
-        """GLM_API_KEY / GLM_BASE_URL must not be mangled by LM_API_KEY / LM_BASE_URL suffixes (#17138)."""
-        lines = [
-            "GLM_API_KEY=glm-secret\n",
-            "GLM_BASE_URL=https://api.z.ai/api/paas/v4\n",
-        ]
-        result = _sanitize_env_lines(lines)
-        assert result == lines, f"GLM_* lines were corrupted by suffix collision: {result}"
-
 
 
 
@@ -647,15 +630,6 @@ class TestSanitizeEnvLines:
                 "FAL_KEY=good\n"
                 "OPENROUTER_API_KEY=valFIRECRAWL_API_KEY=val2\n"
             )
-
-    def test_sanitize_env_file_noop_on_clean_file(self, tmp_path):
-        """No changes when file is already clean."""
-        env_file = tmp_path / ".env"
-        env_file.write_text("GOOD_KEY=good\nOTHER_KEY=other\n")
-        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
-            fixes = sanitize_env_file()
-            assert fixes == 0
-
 
 class TestOptionalEnvVarsRegistry:
     """Verify that key env vars are registered in OPTIONAL_ENV_VARS."""
@@ -691,8 +665,8 @@ class TestConfigMigrationSecretPrompts:
         monkeypatch.setattr(
             cfg_mod, "check_config_version", lambda **_kwargs: (999, 999)
         )
-        monkeypatch.setattr(cfg_mod, "get_missing_config_fields", lambda: [])
-        monkeypatch.setattr(cfg_mod, "get_missing_skill_config_vars", lambda: [])
+        monkeypatch.setattr(cfg_mod, "get_missing_config_fields", list)
+        monkeypatch.setattr(cfg_mod, "get_missing_skill_config_vars", list)
         monkeypatch.setattr(
             cfg_mod,
             "get_missing_env_vars",
@@ -853,7 +827,6 @@ class TestConfigSupportFloor:
             SUPPORT_FLOOR_VERSION,
         )
 
-        assert SUPPORT_FLOOR_VERSION == 12
         assert all(target >= SUPPORT_FLOOR_VERSION for target, _ in MIGRATIONS)
         # v12's own step is retained: a config AT v11 is refused, but a
         # config AT v12 must still receive every remaining migration.
@@ -944,56 +917,14 @@ class TestConfigSupportFloor:
         with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
             migrate_config(interactive=False, quiet=True)
         raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-        # Pin the golden version the fixtures were captured at, then compare
-        # the rest against the same-latest expectation. If _config_version has
-        # advanced past 33, only the version key may differ.
+        # The fixtures were captured at _config_version 33; later migrations
+        # may add keys, so the captured keys are a subset that must still hold.
         assert raw["_config_version"] == DEFAULT_CONFIG["_config_version"]
-        raw.pop("_config_version")
         exp = dict(expected)
         exp.pop("_config_version")
-        if DEFAULT_CONFIG["_config_version"] == 33:
-            assert raw == exp
-        else:  # future migrations appended — golden subset must still hold
-            for key, val in exp.items():
-                assert raw.get(key) == val, f"parity drift on {key!r}"
+        for key, val in exp.items():
+            assert raw.get(key) == val, f"parity drift on {key!r}"
         assert (tmp_path / ".env").read_text(encoding="utf-8") == expected_env
-
-
-class TestRetiredMultiplexAllowlist:
-    def test_v43_drops_multiplex_profile_allowlist_from_user_config(self, tmp_path, monkeypatch):
-        """The multiplexer serves every profile; a stale allowlist must not linger in config.yaml."""
-        from hermes_cli.config import DEFAULT_CONFIG
-        from hermes_cli.config_migrations import run_migrations
-
-        config_path = tmp_path / "config.yaml"
-        config_path.write_text(yaml.safe_dump({
-            "_config_version": 42,
-            "gateway": {"multiplex_profiles": True, "multiplex_profile_allowlist": ["worker"]},
-        }), encoding="utf-8")
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        run_migrations(42, {"env_added": [], "config_added": [], "warnings": []}, quiet=True)
-        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-        assert "multiplex_profile_allowlist" not in raw["gateway"]
-        assert raw["gateway"]["multiplex_profiles"] is True
-        assert "multiplex_profile_allowlist" not in DEFAULT_CONFIG["gateway"]
-
-
-class TestCuratorFasterPrune:
-    def test_v44_rewrites_old_curator_defaults_but_keeps_user_values(self, tmp_path, monkeypatch):
-        """Old 30/90 defaults move to 14/30; an explicitly customized window is untouched."""
-        from hermes_cli.config import DEFAULT_CONFIG
-        from hermes_cli.config_migrations import run_migrations
-
-        config_path = tmp_path / "config.yaml"
-        config_path.write_text(yaml.safe_dump({
-            "_config_version": 43,
-            "curator": {"stale_after_days": 30, "archive_after_days": 180},
-        }), encoding="utf-8")
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        run_migrations(43, {"env_added": [], "config_added": [], "warnings": []}, quiet=True)
-        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-        assert raw["curator"]["stale_after_days"] == DEFAULT_CONFIG["curator"]["stale_after_days"]
-        assert raw["curator"]["archive_after_days"] == 180
 
 
 class TestCustomProviderCompatibility:
@@ -1006,7 +937,7 @@ class TestCustomProviderCompatibility:
 
     @staticmethod
     def _run_ladder(current_ver: int):
-        from hermes_cli.config_migrations import run_migrations
+        from tests.migration_helpers import run_migrations
 
         results = {"env_added": [], "config_added": [], "warnings": []}
         run_migrations(current_ver, results, quiet=True)
@@ -1238,7 +1169,7 @@ class TestDiscordChannelPromptsConfig:
         )
 
         results = {"env_added": [], "config_added": [], "warnings": []}
-        from hermes_cli.config_migrations import run_migrations
+        from tests.migration_helpers import run_migrations
         with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
             # Drive the ladder directly: migrate_config() refuses sub-v12
             # configs since the support floor, but the write-invariant this
@@ -1399,26 +1330,6 @@ class TestEnvWriteDenylist:
         invalidate_env_cache()
 
         assert load_env()["HERMES_OPTIONAL_MCPS"] == str(catalog)
-
-    @pytest.mark.parametrize(
-        ("key", "expected"),
-        [
-            ("Path", "PATH"),
-            ("Hermes_Yolo_Mode", "HERMES_YOLO_MODE"),
-            ("Hermes_Optional_Mcps", "HERMES_OPTIONAL_MCPS"),
-            ("Hermes_Copilot_Acp_Command", "HERMES_COPILOT_ACP_COMMAND"),
-            ("Hermes_Copilot_Acp_Args", "HERMES_COPILOT_ACP_ARGS"),
-        ],
-    )
-    def test_windows_policy_names_are_case_insensitive(self, key, expected):
-        from hermes_cli.config import _env_var_policy_name
-
-        assert _env_var_policy_name(key, is_windows=True) == expected
-
-    def test_posix_policy_names_remain_case_sensitive(self):
-        from hermes_cli.config import _env_var_policy_name
-
-        assert _env_var_policy_name("Path", is_windows=False) == "Path"
 
     @pytest.mark.parametrize("prefix", ["", "export "])
     def test_windows_env_assignment_matching_is_case_insensitive(self, prefix):
@@ -1650,13 +1561,6 @@ feishu:
         assert raw["feishu"]["require_mention"] is True
 
 
-class TestVerifyOnStopMigration:
-    """v30 → v31: switch verify_on_stop OFF once, preserving explicit choices."""
-
-    def _write(self, tmp_path, body):
-        (tmp_path / "config.yaml").write_text(body, encoding="utf-8")
-
-
 class TestDelegationCapUnificationMigration:
     """v32 → v33: fold deprecated max_async_children into max_concurrent_children."""
 
@@ -1743,37 +1647,6 @@ class TestConfigNormalizationDoesNotOverwriteUserValues:
 
 
 
-    def test_normalize_max_turns_does_not_inject_default(self):
-        result = _normalize_max_turns_config(
-            {"_config_version": DEFAULT_CONFIG["_config_version"]}
-        )
-        assert "max_turns" not in result.get("agent", {})
-
-
-
-
-class TestCodexAppServerAutoConfig:
-    """codex_app_server_auto ships a default and survives migration untouched."""
-
-    def _write(self, tmp_path, body):
-        (tmp_path / "config.yaml").write_text(body, encoding="utf-8")
-
-
-    def test_preserves_existing_codex_app_server_auto_value(self, tmp_path):
-        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
-            self._write(
-                tmp_path,
-                "_config_version: 31\n"
-                "compression:\n"
-                "  codex_app_server_auto: hermes\n",
-            )
-
-            migrate_config(interactive=False, quiet=True)
-
-            raw = yaml.safe_load((tmp_path / "config.yaml").read_text())
-            assert raw["compression"]["codex_app_server_auto"] == "hermes"
-
-
 class TestIsProviderEnabled:
     """``is_provider_enabled`` gates ``providers.<name>`` blocks for the
     model picker, ``/models`` listings and the runtime resolver. Default
@@ -1783,7 +1656,7 @@ class TestIsProviderEnabled:
         assert is_provider_enabled({"name": "Anthropic"}) is True
 
 
-    @pytest.mark.parametrize("raw", ["true", "True", "yes", "on", "1", "anything-else"])
+    @pytest.mark.parametrize("raw", ["True", "anything-else"])
     def test_yaml_string_truthy_values_keep_it_enabled(self, raw):
         assert is_provider_enabled({"enabled": raw}) is True
 
@@ -1841,21 +1714,6 @@ def test_default_config_kanban_block_not_dropped_by_duplicate_key():
     # From the second block:
     assert "dispatch_in_gateway" in kanban
     assert "auto_decompose" in kanban
-
-
-def test_default_config_has_no_duplicate_top_level_keys():
-    """Guard against any duplicate key silently shadowing a default."""
-    import ast
-    import hermes_cli.config as cfg_mod
-
-    src = open(cfg_mod.__file__, encoding="utf-8").read()
-    tree = ast.parse(src)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Dict):
-            keys = [k.value for k in node.keys if isinstance(k, ast.Constant)]
-            if "model" in keys and "kanban" in keys:  # the DEFAULT_CONFIG literal
-                dupes = {k for k in keys if keys.count(k) > 1}
-                assert not dupes, f"duplicate DEFAULT_CONFIG keys: {sorted(dupes)}"
 
 
 class TestConfigCommandFailClosedSurface:

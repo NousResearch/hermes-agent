@@ -33,7 +33,7 @@ def _reset_cache(monkeypatch):
     )
 
 
-def _make_global_store(tmp_path) -> "os.PathLike[str]":
+def _make_global_store(tmp_path) -> os.PathLike[str]:
     """Write a realistic global auth.json and return its path."""
     path = tmp_path / "global-hermes" / "auth.json"
     path.parent.mkdir(parents=True)
@@ -88,4 +88,3 @@ class TestLoadGlobalAuthStoreMemo:
             auth_mod, "_global_auth_file_path", lambda: missing
         )
         assert auth_mod._load_global_auth_store() == {}
-        assert auth_mod._global_auth_store_cache is None

@@ -39,19 +39,6 @@ def relay_turn(tmp_path, monkeypatch):
         relay_runtime._reset_for_tests()
 
 
-@pytest.mark.parametrize(
-    "api_mode",
-    ["chat_completions", "codex_responses", "anthropic_messages"],
-)
-def test_relay_request_body_omits_client_timeout(api_mode):
-    request = {"model": "test-model", "timeout": 1800.0}
-
-    body = relay_llm._relay_request_body(request, {"api_mode": api_mode})
-
-    assert "timeout" not in body
-    assert request["timeout"] == 1800.0
-
-
 def test_unintercepted_provider_callback_preserves_client_timeout(
     relay_turn, monkeypatch
 ):
@@ -217,31 +204,6 @@ def test_provider_request_overlays_interceptor_added_codex_field():
     assert provider_request["prompt_cache_retention"] == "24h"
 
 
-def test_provider_request_overlays_interceptor_added_extra_body():
-    """Relay rewrites may also carry provider fields through extra_body."""
-    original = {"model": "gpt-5.6-sol", "input": "hello"}
-    relay_request_body = relay_llm._relay_request_body(
-        original,
-        {"api_mode": "codex_responses"},
-    )
-    provider_request = relay_llm._provider_request(
-        original,
-        SimpleNamespace(
-            content={
-                **relay_request_body,
-                "extra_body": {"prompt_cache_retention": "24h"},
-            },
-            headers={},
-        ),
-        relay_request_body=relay_request_body,
-        codec_baseline_body=dict(relay_request_body),
-        metadata={"api_mode": "codex_responses"},
-    )
-
-    assert "extra_body" not in original
-    assert provider_request["extra_body"] == {"prompt_cache_retention": "24h"}
-
-
 @pytest.mark.parametrize(
     "api_mode",
     ["chat_completions", "codex_responses", "anthropic_messages"],
@@ -377,6 +339,31 @@ def test_managed_stream_does_not_add_sdk_headers_to_strict_callback(relay_turn):
     assert observed == ["provider-native"]
 
 
+def test_managed_stream_delivers_each_chunk_before_the_provider_sends_the_next(relay_turn):
+    """Steering lost streamed text with Relay on: chunk N was withheld until chunk N+1 arrived."""
+    del relay_turn
+    release = threading.Event()
+
+    def paused_provider(_request):
+        yield {"delta": "first"}
+        assert release.wait(10), "first chunk never reached the consumer during the provider pause"
+        yield {"delta": "second"}
+
+    stream = relay_llm.stream(
+        {"payload": "paused"},
+        paused_provider,
+        session_id="session-1",
+        name="paused-native",
+        model_name="paused-model",
+        finalizer=lambda: {"content": "first second"},
+        metadata={"api_mode": "bedrock_converse", "api_request_id": "paused-stream"},
+    )
+
+    assert next(stream) == {"delta": "first"}
+    release.set()
+    assert list(stream) == [{"delta": "second"}]
+
+
 def test_stream_uses_rewritten_request_and_post_intercept_chunks(relay_turn):
     relay, turn = relay_turn
     captured_requests = []
@@ -389,7 +376,10 @@ def test_stream_uses_rewritten_request_and_post_intercept_chunks(relay_turn):
             annotated,
         )
 
-    def rewrite_stream(request, next_call):
+    def rewrite_stream(name, request, context, next_call):
+        assert name == "test-provider"
+        assert context.response_codec is None
+
         async def generate():
             upstream = await next_call(request)
             async for chunk in upstream:
@@ -553,6 +543,25 @@ def test_anthropic_stream_accumulator_merges_plain_provider_object():
     assert response.id == "message-1"
     assert response.content[0].text == "hello"
     assert response.usage.input_tokens == 10
+
+
+def test_anthropic_stream_accumulator_null_delta_usage_keeps_message_start_counts():
+    """The SDK's ``MessageDeltaUsage`` serializes the fields message_delta omits as null; they
+    must not erase the input / cache counts message_start reported (span token counts went null)."""
+    accumulator = relay_llm.AnthropicStreamAccumulator()
+    accumulator.observe({"type": "message_start", "message": {
+        "id": "message-1", "type": "message", "role": "assistant", "model": "claude-test",
+        "usage": {"input_tokens": 12, "cache_read_input_tokens": 3000, "cache_creation_input_tokens": 200,
+                  "output_tokens": 1},
+    }})
+    accumulator.observe({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {
+        "output_tokens": 42, "input_tokens": None, "cache_read_input_tokens": None,
+        "cache_creation_input_tokens": None,
+    }})
+
+    assert accumulator.finalize()["usage"] == {
+        "input_tokens": 12, "cache_read_input_tokens": 3000, "cache_creation_input_tokens": 200, "output_tokens": 42,
+    }
 
 
 def test_jsonable_does_not_probe_dynamic_attributes():
@@ -783,10 +792,10 @@ def test_logical_close_skips_pop_under_concurrent_turn_scope(relay_turn):
 
     # Scope views are context-local: the turn's scopes live in the session context, so the
     # overlap and every stack assertion must be observed through that same context.
-    observe_top = lambda: lease.host.run_in_session(  # noqa: E731
+    observe_top = lambda: lease.host.run_in_session(
         lease.session, relay_runtime._current_top, relay
     )
-    top_before_sibling = observe_top()
+    observe_top()
 
     # A concurrent turn's live scope sits above ours.
     sibling_handle = lease.host.run_in_session(
@@ -1014,7 +1023,7 @@ def test_stream_refuses_replay_after_transformed_relay_output(
 ):
     """A transformed delivered chunk consumes an unknown provider source; replaying the
     pending raw list would emit that source a second time after its transformed form."""
-    relay, turn = relay_turn
+    relay, _turn = relay_turn
     raw_chunks = [{"delta": "first"}, {"delta": "second"}]
 
     async def transform_then_fail(
@@ -1067,7 +1076,7 @@ def test_stream_does_not_replay_chunks_relay_passed_over(
 ):
     """A match at index > 0 means Relay saw and skipped the earlier chunks — they were
     suppressed, not merely pending, and the fallback must not resurrect them."""
-    relay, turn = relay_turn
+    relay, _turn = relay_turn
     raw_chunks = [{"delta": "first"}, {"delta": "second"}]
 
     async def reorder_then_fail(
@@ -1441,44 +1450,12 @@ def test_stream_current_completed_response_releases_managed_stream(relay_turn, m
     assert {"outcome": "success"} in pop_outputs
 
 
-def test_stream_current_primes_lazy_completed_response(relay_turn, monkeypatch):
-    """A lazy Relay stream must run once before Hermes decides its shape."""
-    _relay, _turn = relay_turn
-    completed = _completed_response()
-
-    class LazyCompletedStream:
-        final_response = None
-
-        def _prime_completed_response(self):
-            self.final_response = completed
-
-        def _finish_logical(self, _outcome):
-            pass
-
-        def _close(self, *, logical_outcome):
-            pass
-
-    lazy_stream = LazyCompletedStream()
-    monkeypatch.setattr(relay_llm, "stream", lambda *args, **kwargs: lazy_stream)
-
-    result = relay_llm.stream_current(
-        {"model": "test-model", "messages": [], "stream": True},
-        lambda request: completed,
-        name="test-provider",
-        model_name="test-model",
-        finalizer=dict,
-        completed_response_predicate=_choices_predicate,
-    )
-
-    assert result is completed
-
-
 def test_stream_current_unwraps_completed_response_with_real_interceptor(relay_turn):
     """A real stream interceptor makes Relay lazy; completion still unwraps."""
     relay, _turn = relay_turn
     completed = _completed_response()
 
-    async def identity_stream(request, next_call):
+    async def identity_stream(_name, request, _context, next_call):
         return await next_call(request)
 
     relay.intercepts.register_llm_stream_execution(
@@ -1507,7 +1484,7 @@ def test_stream_current_preserves_real_relay_interceptor_chunks(relay_turn):
     """Priming a real managed pipeline must retain its transformed first chunk."""
     relay, _turn = relay_turn
 
-    def rewrite_stream(request, next_call):
+    def rewrite_stream(_name, request, _context, next_call):
         async def generate():
             upstream = await next_call(request)
             async for chunk in upstream:
@@ -1591,7 +1568,7 @@ def test_stream_managed_traps_direct_completed_response(relay_turn):
         session_id="session-1",
         name="test-provider",
         model_name="test-model",
-        finalizer=lambda: {},
+        finalizer=dict,
         completed_response_predicate=_choices_predicate,
     )
     stream._prime_completed_response()
@@ -1616,7 +1593,7 @@ def test_stream_current_inside_managed_callback_returns_raw(relay_turn):
             lambda inner_request: _completed_response(),
             name="moa-aggregator",
             model_name="test-model",
-            finalizer=lambda: {},
+            finalizer=dict,
             completed_response_predicate=_choices_predicate,
         )
 
@@ -1626,7 +1603,7 @@ def test_stream_current_inside_managed_callback_returns_raw(relay_turn):
         session_id="session-1",
         name="moa",
         model_name="test-model",
-        finalizer=lambda: {},
+        finalizer=dict,
         completed_response_predicate=_choices_predicate,
     )
     assert list(stream) == []

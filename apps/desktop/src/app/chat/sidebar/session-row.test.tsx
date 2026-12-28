@@ -5,15 +5,16 @@ import { atom } from 'nanostores'
 import type * as React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type * as ProfileTagModule from '@/app/chat/profile-tag'
 import { registry } from '@/contrib/registry'
 import type { SessionInfo } from '@/hermes'
-import { createClientSessionState } from '@/lib/chat-runtime'
 import type * as ChatRuntime from '@/lib/chat-runtime'
 import { SESSION_ROW_AREAS, type SessionRowSlotProps } from '@/lib/session-row-slots'
 import type * as Time from '@/lib/time'
 import type * as ComposerStatusStore from '@/store/composer-status'
+import { $sidebarRowMeta } from '@/store/layout'
+import { $pullRequestsByBranch, branchPrKey } from '@/store/pull-requests'
 import type * as SessionStore from '@/store/session'
-import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import type * as SessionStatesStore from '@/store/session-states'
 import type * as WindowsStore from '@/store/windows'
 
@@ -55,7 +56,10 @@ vi.mock('@/i18n', () => ({
   })
 }))
 
-vi.mock('@/app/chat/profile-tag', () => ({ ProfileTag: () => null }))
+vi.mock('@/app/chat/profile-tag', async importOriginal => ({
+  ...(await importOriginal<typeof ProfileTagModule>()),
+  ProfileTag: () => null
+}))
 vi.mock('@/app/chat/session-drag', () => ({ startSessionDrag: vi.fn() }))
 // PlatformAvatar is intentionally NOT mocked (do not reintroduce this — see
 // #67500, Gille's third pass): it's a forwardRef component that spreads its
@@ -64,8 +68,7 @@ vi.mock('@/app/chat/session-drag', () => ({ startSessionDrag: vi.fn() }))
 // component does. This file exercises the actual production component so a
 // regression in its ref/prop forwarding fails here again.
 // Only `sessionTitle` is overridden (makeSession fakes a bare `title` the real
-// one wouldn't read); the rest of the module is genuine so the arc test can
-// build session state with the same factory the app uses.
+// one wouldn't read); the rest of the module is genuine.
 const sessionTitle = vi.fn((s: SessionInfo) => (s as unknown as { title: string }).title)
 
 vi.mock('@/lib/chat-runtime', async importOriginal => {
@@ -125,10 +128,21 @@ vi.mock('@/store/windows', async importOriginal => {
 
 // SessionActionsMenu open behavior is covered in session-actions-menu.test.tsx
 // against the real component. Stub it here so this file stays focused on the
-// row chrome.
+// row chrome (handoff avatar tip, etc.) — but record the props so the row's
+// own state plumbing (e.g. the archived flag, #98813) is still asserted.
+const menuProps = vi.hoisted(() => vi.fn())
+
 vi.mock('./session-actions-menu', () => ({
-  SessionActionsMenu: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  SessionContextMenu: ({ children }: { children: React.ReactNode }) => <>{children}</>
+  SessionActionsMenu: (props: { children?: React.ReactNode }) => {
+    menuProps(props)
+
+    return <>{props.children}</>
+  },
+  SessionContextMenu: (props: { children?: React.ReactNode }) => {
+    menuProps(props)
+
+    return <>{props.children}</>
+  }
 }))
 
 vi.mock('./use-profile-prewarm', () => ({
@@ -164,32 +178,6 @@ const renderRow = (session: SessionInfo, extra?: { card?: boolean }) =>
       unread={false}
     />
   )
-
-// The row no longer takes its running state as a prop, so this drives the real
-// store the way the app does. $workingSessionIds is the actual computed here
-// (the mock above only overrides its siblings), which is what makes this cover
-// the wiring rather than the predicate — the arc has gone missing before.
-describe('SidebarSessionRow running arc', () => {
-  afterEach(() => {
-    clearAllSessionStates()
-  })
-
-  const arc = (container: HTMLElement) => container.querySelector('.arc-row')
-
-  it('paints no arc for a settled session', () => {
-    const { container } = renderRow(makeSession({ title: 'Settled' }))
-
-    expect(arc(container)).toBeNull()
-  })
-
-  it('paints the arc while the session is running', () => {
-    publishSessionState('rt1', { ...createClientSessionState('s1'), busy: true })
-
-    const { container } = renderRow(makeSession({ title: 'Running' }))
-
-    expect(arc(container)).toBeTruthy()
-  })
-})
 
 describe('SidebarSessionRow', () => {
   afterEach(() => {
@@ -260,6 +248,78 @@ describe('SidebarSessionRow', () => {
       expect(screen.queryByRole('tooltip')).toBeNull()
     })
   })
+
+  // The Archived view reuses the row menu, and the menu needs the row's
+  // archived state to label its shared verb Unarchive (#98813).
+  it('forwards the archived state to the row menu', () => {
+    menuProps.mockClear()
+    renderRow(makeSession({ archived: true, title: 'Archived row' }))
+
+    expect(menuProps).toHaveBeenCalledWith(expect.objectContaining({ archived: true }))
+  })
+})
+
+describe('SidebarSessionRow keyboard stops', () => {
+  const rowMeta = $sidebarRowMeta.get()
+  const pullRequests = $pullRequestsByBranch.get()
+
+  afterEach(() => {
+    $sidebarRowMeta.set(rowMeta)
+    $pullRequestsByBranch.set(pullRequests)
+  })
+
+  it.each([false, true])('keeps timestamp metadata out of keyboard focus (card=%s)', card => {
+    $sidebarRowMeta.set(['updated'])
+    const { container } = renderRow(makeSession({ title: 'Keyboard session' }), { card })
+    const primary = screen.getByRole('button', { name: 'Keyboard session' })
+    const actions = screen.getByRole('button', { name: 'Session actions' })
+    const timestamp = container.querySelector('time')!
+
+    primary.focus()
+    timestamp.focus()
+    expect(globalThis.document.activeElement).toBe(primary)
+
+    const stops = [...container.querySelectorAll<HTMLElement>('button, [tabindex]')].filter(
+      element => element.tabIndex >= 0
+    )
+
+    expect(stops).toEqual(card ? [actions, primary] : [primary, actions])
+    actions.focus()
+    expect(globalThis.document.activeElement).toBe(actions)
+  })
+
+  it('retains the real pull-request action as a separate keyboard stop', () => {
+    $sidebarRowMeta.set(['pr'])
+    $pullRequestsByBranch.set({
+      [branchPrKey('/repo', 'feature')]: {
+        branch: 'feature',
+        draft: false,
+        number: 7,
+        state: 'open',
+        title: 'Feature',
+        url: 'https://github.com/example/repo/pull/7'
+      }
+    })
+
+    const { container } = renderRow(
+      makeSession({ git_branch: 'feature', git_repo_root: '/repo', title: 'Feature session' })
+    )
+
+    const primary = screen.getByRole('button', { name: 'Feature session' })
+    const pullRequest = screen.getByRole('button', { name: 'Open pull request #7' })
+    const actions = screen.getByRole('button', { name: 'Session actions' })
+
+    const stops = [...container.querySelectorAll<HTMLElement>('button, [tabindex]')].filter(
+      element => element.tabIndex >= 0
+    )
+
+    expect(stops).toEqual([primary, pullRequest, actions])
+    pullRequest.focus()
+    expect(globalThis.document.activeElement).toBe(pullRequest)
+    noop.mockClear()
+    fireEvent.click(pullRequest)
+    expect(noop).not.toHaveBeenCalled()
+  })
 })
 
 // Regression for #83617: the row shell once spread the FULL dnd-kit handle, so
@@ -267,7 +327,7 @@ describe('SidebarSessionRow', () => {
 // reached the KeyboardSensor's activator — a drag armed, and the sensor then
 // ate the next Space at window level (the rename input dropped the keystroke).
 describe('SidebarSessionRow inside the sortable list', () => {
-  function SortableRow({ session }: { session: SessionInfo }) {
+  function SortableRow({ onResume, session }: { onResume: () => void; session: SessionInfo }) {
     const { dragHandleProps, dragging, ref, reorderable, style } = useSortableBindings(session.id)
 
     return (
@@ -279,7 +339,7 @@ describe('SidebarSessionRow inside the sortable list', () => {
         onArchive={noop}
         onDelete={noop}
         onPin={noop}
-        onResume={noop}
+        onResume={onResume}
         onToggleUnread={noop}
         ref={ref}
         reorderable={reorderable}
@@ -290,7 +350,7 @@ describe('SidebarSessionRow inside the sortable list', () => {
     )
   }
 
-  function Host({ session }: { session: SessionInfo }) {
+  function Host({ onResume, session }: { onResume: () => void; session: SessionInfo }) {
     // The sidebar's own sensor set (index.tsx dndSensors).
     const sensors = useSensors(
       useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -299,7 +359,7 @@ describe('SidebarSessionRow inside the sortable list', () => {
 
     return (
       <ReorderableList ids={[session.id]} onReorder={noop} sensors={sensors}>
-        <SortableRow session={session} />
+        <SortableRow onResume={onResume} session={session} />
       </ReorderableList>
     )
   }
@@ -307,7 +367,7 @@ describe('SidebarSessionRow inside the sortable list', () => {
   const space = { code: 'Space', key: ' ' }
 
   it('lets Space through to a focused row control instead of arming a keyboard drag', () => {
-    const { container } = render(<Host session={makeSession({ title: 'Renamable' })} />)
+    const { container } = render(<Host onResume={noop} session={makeSession({ title: 'Renamable' })} />)
     const kebab = screen.getByRole('button', { name: 'Session actions' })
     kebab.focus()
 
@@ -318,12 +378,37 @@ describe('SidebarSessionRow inside the sortable list', () => {
   })
 
   it('still starts a keyboard reorder from the grabber', () => {
-    const { container } = render(<Host session={makeSession({ title: 'Renamable' })} />)
+    const { container } = render(<Host onResume={noop} session={makeSession({ title: 'Renamable' })} />)
     const grabber = container.querySelector<HTMLElement>('[data-reorder-handle]')!
 
     grabber.focus()
     fireEvent.keyDown(grabber, space)
     expect(grabber.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  // #38072 finding 3 (axe nested-interactive): the grabber (dnd-kit
+  // role="button" + tabIndex) must be a SIBLING of the row's primary action,
+  // never a descendant of it. The row body is a div carrying the gesture
+  // handlers; the title is the row's real button and its click bubbles to
+  // the body's resolver, so pointer users keep click-anywhere-on-the-row.
+  it('renders the grabber outside any button, with the title as the row button', () => {
+    const onResume = vi.fn()
+    const { container } = render(<Host onResume={onResume} session={makeSession({ title: 'Renamable' })} />)
+
+    const grabber = container.querySelector<HTMLElement>('[data-reorder-handle]')!
+
+    // Handle semantics survive (keyboard reorder above depends on them)…
+    expect(grabber.getAttribute('role')).toBe('button')
+    expect(grabber.tabIndex).toBe(0)
+    // …but it no longer nests inside the row's primary button.
+    expect(grabber.closest('button')).toBeNull()
+
+    // The title line is the row button; clicks on it resume via the body
+    // div's bubbled resolver (no onClick of its own).
+    const title = screen.getByRole('button', { name: 'Renamable' })
+    expect(title.closest('[data-reorder-handle]')).toBeNull()
+    fireEvent.click(title)
+    expect(onResume).toHaveBeenCalledTimes(1)
   })
 })
 

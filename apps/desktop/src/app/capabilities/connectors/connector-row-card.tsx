@@ -1,4 +1,3 @@
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ConnectorLogo } from '@/components/ui/connector-logo'
 import { Switch } from '@/components/ui/switch'
@@ -9,7 +8,6 @@ import { cn } from '@/lib/utils'
 
 import { CatalogMark } from './catalog-mark'
 import { connectorKindWord, showsCatalogMark } from './connector-kind'
-import { twinPillOf } from './derive'
 import type { ConnectorCardModel, ConnectorFact, ConnectorState } from './types'
 
 const STATE_DOT = {
@@ -75,12 +73,11 @@ export function ConnectorRowCard({
   const stateLabel = local && card.fact ? factText(copy, card.fact) : copy.state[card.stateWord]
 
   const reason = card.reason ? (card.reason.text ?? copy.reason[card.reason.key]) : undefined
-  const twin = twinPillOf(card)
 
   return (
     <div
       className={cn(
-        'relative flex items-center gap-3 rounded-lg border p-3 transition-colors duration-100',
+        'relative flex items-center gap-3 rounded-lg border p-3 transition-colors duration-500 hover:transition-none',
         selected
           ? 'border-(--theme-primary) bg-(--ui-row-active-background)'
           : 'border-(--ui-stroke-quaternary) bg-(--ui-bg-elevated) hover:bg-(--chrome-action-hover)'
@@ -98,7 +95,7 @@ export function ConnectorRowCard({
       <div className="grid min-w-0 flex-1 gap-0.5">
         <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
           <button
-            className="min-w-0 truncate text-[0.8125rem] font-semibold text-(--ui-text-primary) outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[0.1875rem] focus-visible:after:ring-ring/50"
+            className="min-w-0 truncate text-[0.8125rem] font-semibold text-(--ui-text-primary) outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:outline-hidden focus-visible:after:ring-[0.1875rem] focus-visible:after:ring-ring/50"
             onClick={onOpen}
             type="button"
           >
@@ -110,11 +107,7 @@ export function ConnectorRowCard({
 
           {showsCatalogMark(card) ? <CatalogMark /> : null}
 
-          {twin ? (
-            <Badge className="shrink-0" size="xs" variant="muted">
-              {twin === 'hostedTwin' ? copy.hostedTwin : copy.alsoLocal}
-            </Badge>
-          ) : null}
+          <AccountSummary card={card} />
         </div>
 
         <SecondLine card={card} reason={reason} />
@@ -161,7 +154,7 @@ function CardLane({
         <span className="truncate">{stateLabel}</span>
       </span>
 
-      {server?.installed === true && onServerToggle ? (
+      {server && onServerToggle ? (
         <Switch
           aria-label={server.serverEnabled ? copy.turnServerOff(card.name) : copy.turnServerOn(card.name)}
           checked={server.serverEnabled ?? false}
@@ -187,6 +180,22 @@ function CardLane({
       ) : null}
     </div>
   )
+}
+
+/** The connected account's name, or how many accounts the app has when there are several. */
+function AccountSummary({ card }: { card: ConnectorCardModel }) {
+  const { t } = useI18n()
+  const accounts = card.ways.hosted?.accounts ?? []
+  const summary = accounts.length > 1 ? t.connectorsPage.accounts.count(accounts.length) : accounts[0]?.alias
+
+  return summary ? (
+    <span
+      className="min-w-0 truncate text-[0.6875rem] text-(--ui-text-secondary)"
+      data-slot="connector-account-summary"
+    >
+      {summary}
+    </span>
+  ) : null
 }
 
 function SecondLine({ card, reason }: { card: ConnectorCardModel; reason?: string }) {

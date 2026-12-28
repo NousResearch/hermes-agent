@@ -20,11 +20,11 @@ import re
 import tarfile
 import time as _time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, profile_cli_selector
 
 logger = logging.getLogger(__name__)
 
@@ -135,10 +135,11 @@ def _is_within(root: Path, path: Path) -> bool:
 
 
 def _store_blob(data: bytes) -> str:
-    """Write *data* keyed by sha256 (existing blob left alone). Returns the hash."""
+    """Write *data* keyed by sha256 (an existing intact blob is left alone; a
+    corrupt one is replaced). Returns the hash."""
     digest = hashlib.sha256(data).hexdigest()
     dest = blobs_dir() / digest
-    if not dest.exists():
+    if read_blob(digest) is None:
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(f".tmp-{uuid.uuid4().hex[:8]}-{digest}")
         tmp.write_bytes(data)
@@ -147,23 +148,32 @@ def _store_blob(data: bytes) -> str:
 
 
 def read_blob(sha256: str) -> Optional[bytes]:
-    """Return blob content or None when missing/invalid."""
-    if not sha256 or not all(c in "0123456789abcdef" for c in sha256):
+    """Return blob content or None when missing, invalid, or not matching its digest."""
+    if len(sha256 or "") != 64 or not all(c in "0123456789abcdef" for c in sha256):
         return None
     with suppress(OSError):
-        return (blobs_dir() / sha256).read_bytes() if (blobs_dir() / sha256).exists() else None
+        data = (blobs_dir() / sha256).read_bytes()
+        return data if hashlib.sha256(data).hexdigest() == sha256 else None
     return None
 
 
-def snapshot_paths(root: Optional[Path], *, complete_package: bool = False) -> List[Dict[str, str]]:
+def snapshot_paths(
+    root: Optional[Path], *, complete_package: bool = False, strict: bool = False,
+) -> list[dict[str, str]]:
     """{path, sha256} for every file under *root*, each stored as a blob; [] when root is
     None/missing. Transient local artifacts (venvs, node_modules, caches, .git) are
     excluded wherever they appear under *root*. Raises on I/O failure — callers decide
     whether that is fatal (rollback safety capture) or swallowed (telemetry).
-    ``complete_package`` unions in the newest curator tarball's files (disk hashes win)."""
+    ``complete_package`` unions in the newest curator tarball's files (disk hashes win).
+    ``strict`` also raises on a folder that cannot be listed, which the scan otherwise skips."""
     if root is None:
         return []
     root = Path(root)  # gone from disk -> []; the complete_package fill may still recover it
+    if strict:
+        def _fail(exc: OSError) -> None:
+            raise exc
+        for _ in os.walk(root, onerror=_fail):
+            pass
     files = ([root] if root.is_file()
              else sorted(p for p in root.rglob("*") if p.is_file()
                          and not any(part in _SNAPSHOT_EXCLUDE_DIRS
@@ -187,13 +197,13 @@ def _strip_archive_timestamp(name: str) -> str:
     return match.group(1) if match else name
 
 
-def _skill_md_parents(items: Optional[List[Dict[str, str]]]) -> List[Path]:
+def _skill_md_parents(items: Optional[list[dict[str, str]]]) -> list[Path]:
     return [p.parent for p in (Path(str(i.get("path", ""))) for i in items or []) if p.name == "SKILL.md"]
 
 
 def package_prefixes(
     root: Optional[Path] = None, skill: Optional[str] = None,
-    before: Optional[List[Dict[str, str]]] = None) -> List[str]:
+    before: Optional[list[dict[str, str]]] = None) -> list[str]:
     """Tar member prefixes of this skill's package: live location under ``skills/``,
     the package parent from the before-state SKILL.md path (rollback fills where
     *root* is gone), the bare skill name, and the name minus an archive suffix."""
@@ -203,7 +213,7 @@ def package_prefixes(
     return list(dict.fromkeys(p for p in ((c or "").strip("/") for c in candidates) if p))
 
 
-def _read_package_files_from_latest_backup(prefixes: List[str]) -> Dict[str, bytes]:
+def _read_package_files_from_latest_backup(prefixes: list[str]) -> dict[str, bytes]:
     """``{posix-relpath: bytes}`` under *prefixes* in the newest ``skills/.curator_backups/*/
     skills.tar.gz``; malicious member names (absolute, ``..`` traversal) are rejected."""
     backups = _skills_dir() / ".curator_backups"
@@ -220,7 +230,7 @@ def _read_package_files_from_latest_backup(prefixes: List[str]) -> Dict[str, byt
     archive = max(candidates, key=lambda p: p.parent.name)
     prefixed = tuple(p if p.endswith("/") else p + "/" for p in prefixes)
     exact = set(prefixes)
-    out: Dict[str, bytes] = {}
+    out: dict[str, bytes] = {}
     try:
         with tarfile.open(archive, "r:gz") as tf:
             for member in tf.getmembers():
@@ -239,8 +249,8 @@ def _read_package_files_from_latest_backup(prefixes: List[str]) -> Dict[str, byt
 
 
 def fill_snapshot_from_curator_backup(
-    root: Optional[Path], existing: Optional[List[Dict[str, str]]] = None, *,
-    skill: Optional[str] = None) -> List[Dict[str, str]]:
+    root: Optional[Path], existing: Optional[list[dict[str, str]]] = None, *,
+    skill: Optional[str] = None) -> list[dict[str, str]]:
     """Union missing skill-package files from the newest curator snapshot. Completeness fill, not
     a gate: failures return *existing* unchanged, and only ABSENT paths are filled. Fill targets go
     where rollback must restore them: under *root* when known (for purge that is
@@ -283,7 +293,7 @@ def fill_snapshot_from_curator_backup(
     return out
 
 
-def _delta(before: List[Dict[str, str]], after: List[Dict[str, str]]) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
+def _delta(before: list[dict[str, str]], after: list[dict[str, str]]) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     """Drop paths whose hash is identical on both sides. ``rollback_entry`` writes every *before*
     path and removes *after*-only paths, so unchanged files are dead weight there — and a full
     package manifest per edit made a 4,000-file skill cost 1.5 MB of ledger per patch (650 MB
@@ -296,9 +306,9 @@ def _delta(before: List[Dict[str, str]], after: List[Dict[str, str]]) -> Tuple[L
 
 
 def append_entry(
-    action: str, skill: str, before: Optional[List[Dict[str, str]]] = None,
-    after: Optional[List[Dict[str, str]]] = None, actor: Optional[str] = None,
-    evidence: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    action: str, skill: str, before: Optional[list[dict[str, str]]] = None,
+    after: Optional[list[dict[str, str]]] = None, actor: Optional[str] = None,
+    evidence: Optional[dict[str, Any]] = None) -> Optional[str]:
     """Append one entry -> id, or None when disabled / write failed (never raises)."""
     if not ledger_enabled():
         return None
@@ -307,7 +317,7 @@ def append_entry(
         if action != "pre-rollback":
             before, after = _delta(before or [], after or [])
         entry = {
-            "id": uuid.uuid4().hex[:12], "ts": datetime.now(timezone.utc).isoformat(),
+            "id": uuid.uuid4().hex[:12], "ts": datetime.now(UTC).isoformat(),
             "actor": actor if actor in _VALID_ACTORS else derive_actor(),
             "action": action, "skill": skill, "evidence": evidence or {},
             "before": before or [], "after": after or []}
@@ -369,7 +379,7 @@ def _maintain_size() -> None:
 
 
 
-def _rewrite_ledger(path: Path, lines: List[bytes], op: str) -> bytes:
+def _rewrite_ledger(path: Path, lines: list[bytes], op: str) -> bytes:
     """Atomically replace the ledger at *path* with *lines* (one physical row each, no
     terminators): write ``<name>.<op>.tmp`` fully, then ``os.replace`` it over the ledger.
     Returns the bytes written so callers can report the new size."""
@@ -398,7 +408,7 @@ def _trim_oldest_locked(max_bytes: int) -> int:
     lines = raw.split(b"\n")
     if lines and lines[-1] == b"":
         lines.pop()
-    kept: List[bytes] = []
+    kept: list[bytes] = []
     size = 0
     for line in reversed(lines):  # the first iteration always keeps lines[-1]: the newest entry
         addition = len(line) + 1
@@ -414,7 +424,7 @@ def _trim_oldest_locked(max_bytes: int) -> int:
     return dropped
 
 
-def compact_ledger() -> Tuple[int, int, int]:
+def compact_ledger() -> tuple[int, int, int]:
     """Rewrite the ledger with every entry's unchanged paths dropped (see ``_delta``); ids, order and
     rollback semantics are preserved. Returns ``(entries, bytes_before, bytes_after)``. Atomic: the
     new file replaces the old only once fully written. Malformed lines are kept verbatim. Follow with
@@ -423,7 +433,7 @@ def compact_ledger() -> Tuple[int, int, int]:
         return _compact_ledger_locked()
 
 
-def _compact_ledger_locked() -> Tuple[int, int, int]:
+def _compact_ledger_locked() -> tuple[int, int, int]:
     path = ledger_path()
     raw = _read_ledger("compaction skipped")
     if raw is None:
@@ -450,7 +460,7 @@ def _compact_ledger_locked() -> Tuple[int, int, int]:
     return kept, len(raw), len(data)
 
 
-def gc_blobs() -> Tuple[int, int]:
+def gc_blobs() -> tuple[int, int]:
     """Delete blobs no ledger entry references; returns ``(deleted, bytes_freed)``. The store was
     write-only: on one install 98.9% of 47k blobs (1.18 GB) were unreachable after a venv walk
     (#107539). Malformed ledger lines, or an unreadable/undecodable ledger, abort the sweep
@@ -461,7 +471,7 @@ def gc_blobs() -> Tuple[int, int]:
         return _gc_blobs_locked()
 
 
-def _gc_blobs_locked() -> Tuple[int, int]:
+def _gc_blobs_locked() -> tuple[int, int]:
     blobs = blobs_dir()
     if not blobs.is_dir():
         return 0, 0
@@ -500,10 +510,11 @@ def _gc_blobs_locked() -> Tuple[int, int]:
 
 def record_mutation(
     action: str, skill: str, before_root: Optional[Path] = None,
-    before: Optional[List[Dict[str, str]]] = None, after_root: Optional[Path] = None,
-    actor: Optional[str] = None, evidence: Optional[Dict[str, Any]] = None) -> Optional[str]:
-    """Mutation hook: after-state from *after_root* (before = pre-captured list or captured from
-    *before_root*), then append. NEVER raises. delete/archive/purge capture a COMPLETE package
+    before: Optional[list[dict[str, str]]] = None, after_root: Optional[Path] = None,
+    actor: Optional[str] = None, evidence: Optional[dict[str, Any]] = None,
+    after: Optional[list[dict[str, str]]] = None) -> Optional[str]:
+    """Mutation hook: after-state pre-captured or from *after_root* (before = pre-captured list or
+    captured from *before_root*), then append. NEVER raises. delete/archive/purge capture a COMPLETE package
     (filled from the newest curator backup) so rollback never restores a shell."""
     if not ledger_enabled():
         return None
@@ -513,8 +524,8 @@ def record_mutation(
             before = snapshot_paths(before_root, complete_package=_complete)
         elif _complete:
             before = fill_snapshot_from_curator_backup(before_root, before, skill=skill)
-        return append_entry(action, skill, before=before, after=snapshot_paths(after_root),
-                            actor=actor, evidence=evidence)
+        return append_entry(action, skill, before=before, actor=actor, evidence=evidence,
+                            after=snapshot_paths(after_root) if after is None else after)
     except Exception as e:
         logger.warning("skill_ledger: record_mutation failed (%s) — mutation unaffected", e)
         return None
@@ -522,25 +533,27 @@ def record_mutation(
 
 def capture_before(
     root: Optional[Path], *, complete_package: bool = False, skill: Optional[str] = None,
-) -> Optional[List[Dict[str, str]]]:
+    strict: bool = False,
+) -> Optional[list[dict[str, str]]]:
     """Best-effort pre-mutation capture; None on failure/disabled (pass straight to
-    record_mutation). ``complete_package=True`` for delete/archive/purge."""
+    record_mutation). ``complete_package=True`` for delete/archive; purge passes ``strict``
+    instead, because it must record exactly the archived files."""
     if not ledger_enabled():
         return None
     try:
-        captured = snapshot_paths(root)
+        captured = snapshot_paths(root, strict=strict)
         return fill_snapshot_from_curator_backup(root, captured, skill=skill) if complete_package else captured
     except Exception as e:
         logger.warning("skill_ledger: before-capture failed (%s) — mutation unaffected", e)
         return None
 
 
-def list_entries(skill: Optional[str] = None, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+def list_entries(skill: Optional[str] = None, limit: Optional[int] = None) -> list[dict[str, Any]]:
     """Read the ledger, newest first. Malformed lines are skipped."""
     raw = _read_ledger("listing empty", quiet_missing=True)  # missing/unreadable/undecodable == empty
     if raw is None:
         return []
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     for line in raw.decode("utf-8").splitlines():
         with suppress(json.JSONDecodeError):
             row = json.loads(line) if line.strip() else None
@@ -550,11 +563,11 @@ def list_entries(skill: Optional[str] = None, limit: Optional[int] = None) -> Li
     return rows[:limit] if limit is not None and limit >= 0 else rows
 
 
-def get_entry(entry_id: str) -> Optional[Dict[str, Any]]:
+def get_entry(entry_id: str) -> Optional[dict[str, Any]]:
     return next((r for r in list_entries() if r.get("id") == entry_id), None) if entry_id else None
 
 
-def _validate_entry_paths(entry: Dict[str, Any]) -> Optional[str]:
+def _validate_entry_paths(entry: dict[str, Any]) -> Optional[str]:
     """Every entry path must be under HERMES_HOME — a hand-edited ledger must not
     become a write-anywhere primitive."""
     home = get_hermes_home()
@@ -566,7 +579,7 @@ def _validate_entry_paths(entry: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def rollback_entry(entry_id: str) -> Tuple[bool, str]:
+def rollback_entry(entry_id: str) -> tuple[bool, str]:
     """Restore the before-state of mutation *entry_id*. Fail-closed (mirrors
     agent/curator_backup.rollback): every before-blob must exist BEFORE any change, and a
     pre-rollback safety entry of every touched path's CURRENT state is appended first.
@@ -582,18 +595,22 @@ def rollback_entry(entry_id: str) -> Tuple[bool, str]:
     after = list(entry.get("after") or [])
     # Historical hollow delete/archive/purge entries (SKILL.md only): fill from the
     # newest curator backup so the complete package is restored. Entry hashes win;
-    # only missing paths are added, and the filled set is re-validated.
-    if entry.get("action") in _PACKAGE_RESTORE_ACTIONS:
+    # only missing paths are added, and the filled set is re-validated. Purge entries marked
+    # ``exact`` already hold every archived file, so a fill would add files that were not there.
+    exact = entry.get("action") == "purge" and (entry.get("evidence") or {}).get("exact")
+    if entry.get("action") in _PACKAGE_RESTORE_ACTIONS and not exact:
         before = fill_snapshot_from_curator_backup(
             next(iter(_skill_md_parents(before)), None), before,
             skill=str(entry.get("skill") or "") or None)
         if path_err := _validate_entry_paths({**entry, "before": before, "after": after}):
             return False, f"refusing rollback: {path_err}"
-    # Pre-check every blob we need so we never fail mid-restore.
+    # Read and verify every blob we need up front so we never fail mid-restore.
+    blobs: dict[str, bytes] = {}
     for item in before:
-        if read_blob(str(item.get("sha256", ""))) is None:
-            return False, (f"missing blob {item.get('sha256')} for {item.get('path')}; "
-                           "rollback aborted, nothing was changed")
+        if (blob := read_blob(str(item.get("sha256", "")))) is None:
+            return False, (f"missing blob {item.get('sha256')} for {item.get('path')} "
+                           "(absent or corrupt); rollback aborted, nothing was changed")
+        blobs[str(item["path"])] = blob
     # Safety entry: CURRENT state of every touched path, so the rollback itself is undoable.
     touched = {str(i["path"]) for i in before + after if i.get("path")}
     try:
@@ -613,7 +630,7 @@ def rollback_entry(entry_id: str) -> Tuple[bool, str]:
     for item in before:
         fp = Path(str(item["path"]))
         fp.parent.mkdir(parents=True, exist_ok=True)
-        fp.write_bytes(read_blob(str(item["sha256"])))  # pre-checked above
+        fp.write_bytes(blobs[str(item["path"])])
     restored, removed = len(before), 0
     for item in after:
         p = str(item.get("path", ""))
@@ -624,23 +641,19 @@ def rollback_entry(entry_id: str) -> Tuple[bool, str]:
                     removed += 1
             except OSError as e:
                 logger.warning("skill_ledger: could not remove %s during rollback: %s", p, e)
-    append_entry(
+    undo_id = append_entry(
         "rollback", entry.get("skill", "?"), before=safety_before, after=before,
         evidence={"rollback_target": entry_id, "restored": restored, "removed": removed})
+    # Only the committed rollback delta includes files that were absent at
+    # safety capture and must be removed again. Retention can trim either ID.
+    if undo_id and get_entry(undo_id):
+        undo = f"Undo this rollback: hermes {profile_cli_selector()}curator rollback {undo_id}"
+    elif get_entry(safety_id):
+        undo = (f"No complete undo entry was retained. Safety entry {safety_id} can restore previously "
+                "existing files but cannot remove files brought back by this rollback.")
+    else:
+        undo = "No undo entry was retained for this rollback."
     return True, (
         f"rolled back entry {entry_id} ({entry.get('action')} on "
         f"'{entry.get('skill')}'): {restored} file(s) restored, {removed} removed. "
-        f"Safety entry {safety_id} captured the pre-rollback state.")
-
-
-# ---- BEGIN PLUGIN-COMPAT (revert-scheduled; see COMPAT_MANIFEST.md) ----
-# Names external plugins imported from this module before the Sep 2026 decomposition.
-# Internal code MUST NOT use these (scripts/check_compat_pointers.py fails CI if it does).
-# The whole block is removed by reverting the commit that added it.
-
-ACTOR_AGENT = "agent"
-
-ACTOR_CURATOR = "curator"
-
-ACTOR_USER = "user"
-# ---- END PLUGIN-COMPAT ----
+        f"{undo}")

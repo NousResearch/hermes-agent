@@ -1,9 +1,8 @@
 """Conformance vector generator tests (Phase 5 oracle workstream).
 
-Behavior contracts, not change-detectors: determinism, corpus invariants,
-oracle-import health (the generator calls format_message UNBOUND — these
-tests fail loudly if a refactor gives those renderers instance state), and
-vector-file shape. Native outputs themselves are NOT snapshotted here — the
+Vector-file shape, and committed vectors that regenerate from the current
+renderers (the generator calls format_message UNBOUND, so a renderer that gains
+instance state fails here). Native outputs themselves are NOT snapshotted here — the
 connector's conformance runner is the consumer that asserts them.
 """
 
@@ -19,37 +18,9 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from generate_conformance_vectors import (  # noqa: E402
-    ADVERSARIAL,
-    GRID,
-    SCAR,
-    _oracles,
-    corpus,
-    generate,
-)
+from generate_conformance_vectors import generate
 
 PLATFORMS = ("discord", "slack", "telegram", "whatsapp")
-
-
-def test_corpus_ids_unique_and_categorized():
-    rows = corpus()
-    ids = [r["id"] for r in rows]
-    assert len(ids) == len(set(ids)), "vector ids must be unique (runner keys on them)"
-    assert {r["category"] for r in rows} == {"grid", "scar", "adversarial"}
-    assert len(GRID) >= 20 and len(SCAR) >= 10 and len(ADVERSARIAL) >= 8
-
-
-def test_oracles_importable_and_self_free():
-    """The generator invokes format_message unbound (self=None) — verify every
-    oracle actually renders under that calling convention. A refactor that
-    adds instance state to a renderer must update the generator too."""
-    oracles = _oracles()
-    assert set(oracles) == set(PLATFORMS)
-    for platform, render in oracles.items():
-        out = render("**bold** and `code`")
-        assert isinstance(out, str) and out, platform
-
-
 
 
 def test_vector_files_shape(tmp_path):

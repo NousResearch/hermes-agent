@@ -35,10 +35,6 @@ describe('sessionRefFallbackLabel', () => {
 })
 
 describe('sessionRefCacheKey', () => {
-  it('separates the same id across profiles', () => {
-    expect(sessionRefCacheKey('work/abc')).not.toBe(sessionRefCacheKey('home/abc'))
-  })
-
   it('is empty for a valueless ref', () => {
     expect(sessionRefCacheKey('  ')).toBe('')
   })

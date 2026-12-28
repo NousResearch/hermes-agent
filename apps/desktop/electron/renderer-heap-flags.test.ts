@@ -3,7 +3,7 @@
 // that never go through the `hermes desktop` launcher.
 import { describe, expect, it, vi } from 'vitest'
 
-import { planLaunchSwitches, readDesktopLaunchConfig } from './renderer-heap-flags'
+import { applyLaunchSwitches, planLaunchSwitches, readDesktopLaunchConfig } from './renderer-heap-flags'
 
 describe('renderer heap flags', () => {
   it('reads both launch keys from config.yaml and plans a well-formed js-flags switch', () => {
@@ -52,6 +52,50 @@ describe('renderer heap flags', () => {
     ])
   })
 
+  it('gives every window the default collection flag, and lets a user value replace it', () => {
+    const jsFlags = (yaml: string, argv: string[] = []) => {
+      const applied = new Map<string, string | undefined>()
+      applyLaunchSwitches(
+        { appendSwitch: (name, value) => applied.set(name, value) },
+        readDesktopLaunchConfig(yaml),
+        argv
+      )
+
+      return applied.get('js-flags')?.split(' ')
+    }
+
+    expect(jsFlags('')).toHaveLength(1)
+    expect(jsFlags('desktop:\n  renderer_max_old_space_mb: 2048\n')).toEqual([
+      '--max-old-space-size=2048',
+      ...(jsFlags('') ?? [])
+    ])
+    expect(jsFlags('desktop:\n  electron_flags: ["--js-flags=--heap_growing_percent=0"]\n')).toEqual([
+      '--heap_growing_percent=0'
+    ])
+    expect(jsFlags('', ['--js-flags=--heap-growing-percent=0'])).toEqual(['--heap-growing-percent=0'])
+  })
+
+  it('reads the renderer_accessibility opt-out for packaged launches (#118271)', () => {
+    expect(readDesktopLaunchConfig('desktop:\n  renderer_accessibility: false\n').rendererAccessibility).toBe(false)
+    expect(readDesktopLaunchConfig('desktop:\n  renderer_accessibility: "off"  # perf\n').rendererAccessibility).toBe(
+      false
+    )
+    expect(readDesktopLaunchConfig('desktop:\n  renderer_accessibility: true\n').rendererAccessibility).toBe(true)
+    // Bare `0` is the string '0' to this reader (no YAML parser), but the
+    // unquoted form a user actually writes must opt out like the quoted one.
+    expect(readDesktopLaunchConfig('desktop:\n  renderer_accessibility: 0\n').rendererAccessibility).toBe(false)
+    // `disabled`/`enabled` mirror the launcher's word list so both launch
+    // paths accept the same vocabulary (#118271 review).
+    expect(readDesktopLaunchConfig('desktop:\n  renderer_accessibility: disabled\n').rendererAccessibility).toBe(false)
+    expect(readDesktopLaunchConfig('desktop:\n  renderer_accessibility: "Disabled"\n').rendererAccessibility).toBe(
+      false
+    )
+    expect(readDesktopLaunchConfig('desktop:\n  renderer_accessibility: enabled\n').rendererAccessibility).toBe(true)
+    // Absent or unreadable: unset, so the app keeps its own default.
+    expect(readDesktopLaunchConfig('desktop:\n  font_family: ""\n').rendererAccessibility).toBeUndefined()
+    expect(readDesktopLaunchConfig('desktop:\n  renderer_accessibility: maybe\n').rendererAccessibility).toBeUndefined()
+  })
+
   it('warns once when a desktop block names the keys in an indentation it cannot read', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 
@@ -67,5 +111,16 @@ describe('renderer heap flags', () => {
     expect(warn).toHaveBeenCalledTimes(1)
 
     warn.mockRestore()
+  })
+
+  it('#103288: reads desktop.ssh_path as plain, single-quoted, and YAML double-quoted scalars', () => {
+    const read = (value: string) =>
+      readDesktopLaunchConfig(['desktop:', `  ssh_path: ${value}`, 'terminal:', '  ssh_path: nope'].join('\n')).sshPath
+
+    expect(read('C:\\Program Files\\Git\\usr\\bin\\ssh.exe')).toBe('C:\\Program Files\\Git\\usr\\bin\\ssh.exe')
+    expect(read("'C:\\Git\\usr\\bin\\ssh.exe'  # Git's client")).toBe('C:\\Git\\usr\\bin\\ssh.exe')
+    expect(read('"C:\\\\Git\\\\usr\\\\bin\\\\ssh.exe"')).toBe('C:\\Git\\usr\\bin\\ssh.exe')
+    expect(read('""')).toBeUndefined()
+    expect(readDesktopLaunchConfig('terminal:\n  ssh_path: C:\\x.exe').sshPath).toBeUndefined()
   })
 })

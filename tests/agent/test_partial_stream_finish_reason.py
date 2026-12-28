@@ -89,6 +89,12 @@ class TestPartialStreamStubFinishReason:
         )
         assert response.choices[0].message.content == "Here's my answer so far"
         assert response.choices[0].message.tool_calls is None
+        assert getattr(response, "_clean_eof", False) is False, (
+            "A stub built after a real transport exception (RuntimeError "
+            "here) must NOT be tagged _clean_eof — that tag is reserved "
+            "for a stream that ended with no exception and no "
+            "finish_reason, a distinct failure class (#102766)."
+        )
 
 
 class TestTerminalChunkFenceException:
@@ -179,6 +185,11 @@ class TestTerminalChunkFenceException:
 
         assert response.id == PARTIAL_STREAM_STUB_ID
         assert response.choices[0].finish_reason == FINISH_REASON_LENGTH
+        assert response._clean_eof is True, (
+            "The stream ended with no exception and no finish_reason — "
+            "that is the clean-EOF class the fix for #102766 must tag "
+            "distinctly from a genuine transport drop."
+        )
 
 
 # ── Clean stream-end mid-tool-call (no exception, no finish_reason) ─────────
@@ -236,6 +247,11 @@ class TestCleanStreamEndMidToolCall:
             "Incomplete tool args must never auto-execute."
         )
         assert getattr(response, "_dropped_tool_names", None) == ["execute_code"]
+        assert response._clean_eof is True, (
+            "No exception was raised and no finish_reason ever arrived — "
+            "this is the clean-EOF class the fix for #102766 must tag "
+            "distinctly from a genuine transport drop."
+        )
 
 
 # ── Clean stream-end before any argument byte arrives (#80498) ─────────────
@@ -378,6 +394,17 @@ class TestLengthContinuationAssembly:
             f"Existing answer. {repeated} New inbound details remain visible."
         )
 
+    @pytest.mark.parametrize("sent, rest", [
+        ("The report explains in detail why an ind", "ex speeds up lookups."),
+        ("```python\nresult = compute_total(rows, curr", "ency)\nprint(result)\n```"),
+        ("```python\nresult = compute_total(rows, currency)", "\nprint(result)\n```"),
+    ])
+    def test_resent_tail_keeps_the_text_after_the_cut_unchanged(self, sent, rest):
+        resent = sent[-36:] + rest
+
+        assert _join_truncated_parts([(sent, True), (resent, False)]) == sent + rest
+        # After an output-limit stop the repeat may be deliberate: both copies stay, on separate lines.
+        assert _join_truncated_parts([(sent, False), (resent, False)]) == f"{sent}\n{resent}"
 
 
 # ── Integration: live conversation loop ───────────────────────────────────
@@ -388,8 +415,8 @@ def loop_agent():
     so we can stage a stub + continuation pair on .chat.completions.create."""
     from run_agent import AIAgent
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(
@@ -697,8 +724,8 @@ class TestBuildAssistantMessageEmptyContentPad:
     def _agent_for_builder(self):
         from run_agent import AIAgent
         with (
-            patch("model_tools.get_tool_definitions", return_value=[]),
-            patch("model_tools.check_toolset_requirements", return_value={}),
+            patch("tools.schemas.get_tool_definitions", return_value=[]),
+            patch("tools.schemas.check_toolset_requirements", return_value={}),
             patch("agent.process_bootstrap.OpenAI"),
         ):
             a = AIAgent(
@@ -791,7 +818,8 @@ class TestSendTimeEmptyAssistantPad:
              and not m.get("tool_calls")),
             None,
         )
-        assert stub is not None and stub["content"] == "[response interrupted]"
+        from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
+        assert stub is not None and stub["content"] == _INTERRUPTED_PLACEHOLDER
 
     def test_tool_call_turn_not_padded_on_send(self, loop_agent):
         history = [
@@ -880,6 +908,7 @@ class TestSendTimePadMultimodalSafety:
         (the exact AttributeError shape) passes through untouched; a textless
         str turn is repaired; tool-call turns are exempt."""
         from agent.agent_runtime_helpers import repair_empty_non_final_messages
+        from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
         api_messages = [
             {"role": "assistant", "content": [{"type": "text", "text": "hi"}]},
             {"role": "assistant", "content": ""},
@@ -888,7 +917,7 @@ class TestSendTimePadMultimodalSafety:
         ]
         out = repair_empty_non_final_messages(api_messages)
         assert out[0]["content"] == [{"type": "text", "text": "hi"}]
-        assert out[1]["content"] == "[response interrupted]"
+        assert out[1]["content"] == _INTERRUPTED_PLACEHOLDER
         assert out[2]["content"] == ""
         # input list untouched (repair is copy-on-write)
         assert api_messages[1]["content"] == ""
@@ -964,30 +993,6 @@ class TestStreamIncludeUsageFinalChunk:
         assert response.usage.prompt_tokens == 100
         assert response.usage.completion_tokens == 10
 
-    @patch("run_agent.AIAgent._create_request_openai_client")
-    @patch("run_agent.AIAgent._close_request_openai_client")
-    def test_text_stream_abrupt_drop_without_usage_still_returns_stub(
-        self, _mock_close, mock_create, monkeypatch,
-    ):
-        """When text is streamed but the connection is severed before any usage
-        chunk arrives (usage is None and finish_reason is None), it remains
-        correctly classified as a partial stream stub."""
-        def _dropped_stream():
-            yield _make_stream_chunk(content="Partial text before drop")
-            # Stream ends abruptly without finish_reason and without usage
-
-        mock_client = MagicMock()
-        mock_client.chat.completions.create.side_effect = lambda *a, **kw: _dropped_stream()
-        mock_create.return_value = mock_client
-
-        agent = _make_agent()
-        agent._current_streamed_assistant_text = "Partial text before drop"
-        monkeypatch.setenv("HERMES_STREAM_RETRIES", "0")
-        response = agent._interruptible_streaming_api_call({})
-
-        assert response.id == PARTIAL_STREAM_STUB_ID
-        assert response.choices[0].finish_reason == FINISH_REASON_LENGTH
-        assert response.choices[0].message.content == "Partial text before drop"
 
     @patch("run_agent.AIAgent._create_request_openai_client")
     @patch("run_agent.AIAgent._close_request_openai_client")
@@ -1082,3 +1087,121 @@ class TestMergedFinishChunkSurvivesSSEGuard:
         assert response.id != PARTIAL_STREAM_STUB_ID
         assert response.choices[0].finish_reason == "stop"
         assert response.choices[0].message.content == "Hello."
+
+
+class TestRouterRewriteTruncationMessageIsHonest:
+    """Regression for #91717: the invalid-JSON truncation detector (the
+    secondary path that fires when the primary finish_reason='length' handler
+    was bypassed) must NOT blame the output-length limit when the model never
+    reported one.
+
+    Scenario: after a transport timeout, OpenRouter's router delivers a retry
+    whose finish_reason is rewritten from 'length' to 'tool_calls', and whose
+    tool-call arguments are cut off mid-JSON. The old code hardcoded
+    'Response truncated due to output length limit', misleading operators into
+    tuning max_tokens / switching models when the real cause is transport /
+    router corruption.
+    """
+
+    def _router_rewrite_response(self):
+        # finish_reason='tool_calls' (NOT 'length') + truncated JSON args
+        # ('{"cmd": "ls' — no closing brace), on a normal generation id (not
+        # the partial-stream stub). This bypasses the length handler and lands
+        # in the invalid-JSON truncation detector.
+        msg = SimpleNamespace(
+            role="assistant",
+            content="",
+            tool_calls=[SimpleNamespace(
+                id="call_1", type="function",
+                function=SimpleNamespace(name="terminal", arguments='{"cmd": "ls'),
+            )],
+            reasoning_content=None,
+        )
+        return SimpleNamespace(
+            id="gen-router-rewrite-xyz",
+            model="deepseek/deepseek-v4-flash",
+            choices=[SimpleNamespace(
+                index=0, message=msg, finish_reason="tool_calls",
+            )],
+            usage=None,
+        )
+
+    def test_router_rewrite_truncation_does_not_claim_output_length_limit(
+        self, loop_agent,
+    ):
+        loop_agent.valid_tool_names = {"terminal"}
+        loop_agent.client.chat.completions.create.side_effect = (
+            lambda *a, **kw: self._router_rewrite_response()
+        )
+
+        with (
+            patch.object(loop_agent, "_persist_session"),
+            patch.object(loop_agent, "_save_trajectory"),
+            patch.object(loop_agent, "_cleanup_task_resources"),
+        ):
+            result = loop_agent.run_conversation("list the files")
+
+        final = result["final_response"] or ""
+        error = result["error"] or ""
+
+        # The misleading output-length-limit label must be gone: finish_reason
+        # was 'tool_calls', never 'length'.
+        assert "output length limit" not in final, (
+            "Router-rewrite / transport truncation must not be reported as an "
+            "output-length limit (#91717)."
+        )
+        assert "output length limit" not in error
+        # The honest message names the real suspect (raw finish_reason stays in the diagnostic log).
+        assert "finish_reason" not in final
+        assert (
+            "transport" in final or "router" in final
+        ), "Honest message must point at transport/router corruption."
+        # Recovery invariants preserved: incomplete tool args never execute.
+        assert result["completed"] is False
+        assert result["partial"] is True
+
+    def _genuine_length_truncated_tool_call(self):
+        # finish_reason='length' (the model truly hit its output cap) with a
+        # tool call whose JSON args are cut off. On a normal generation id, so
+        # it is NOT treated as a partial-stream network stub. After the loop
+        # exhausts its truncated-tool-call retries this lands on the primary
+        # length handler's tool-call path (scenario 1 in the issue's table).
+        msg = SimpleNamespace(
+            role="assistant",
+            content="",
+            tool_calls=[SimpleNamespace(
+                id="call_1", type="function",
+                function=SimpleNamespace(name="terminal", arguments='{"cmd": "ls'),
+            )],
+            reasoning_content=None,
+        )
+        return SimpleNamespace(
+            id="gen-real-length",
+            model="test/model",
+            choices=[SimpleNamespace(index=0, message=msg, finish_reason="length")],
+            usage=None,
+        )
+
+    def test_genuine_length_truncation_keeps_output_limit_wording(self, loop_agent):
+        """The primary length handler (finish_reason='length', real
+        output-cap exhaustion) must keep the accurate 'output length limit'
+        wording — scenario 1 in the issue's table is correct and must not
+        regress from the honest-message fix."""
+        loop_agent.valid_tool_names = {"terminal"}
+        loop_agent.client.chat.completions.create.side_effect = (
+            lambda *a, **kw: self._genuine_length_truncated_tool_call()
+        )
+
+        with (
+            patch.object(loop_agent, "_persist_session"),
+            patch.object(loop_agent, "_save_trajectory"),
+            patch.object(loop_agent, "_cleanup_task_resources"),
+        ):
+            result = loop_agent.run_conversation("run a long command")
+
+        blob = (result.get("final_response") or "") + (result.get("error") or "")
+        assert "output length limit" in blob, (
+            "A genuine finish_reason='length' truncation must still reference "
+            "the output length limit — the honest-message fix must not blank "
+            "out the accurate case (#91717 scenario 1)."
+        )

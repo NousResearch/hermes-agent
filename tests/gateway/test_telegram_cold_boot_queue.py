@@ -1,11 +1,10 @@
 """Cold-boot pending-queue knob for the Telegram adapter.
 
-Contract: a cold boot drops Telegram's server-side pending updates unless
-``extra.drop_pending_on_cold_boot`` is false; a watcher reconnect always
-preserves them. Conflict recovery is a separate path and is not covered here.
+Contract: a cold boot keeps Telegram's server-side pending updates (the
+backlog is answered) unless ``extra.drop_pending_on_cold_boot`` is true; a
+watcher reconnect always preserves them. Conflict recovery is a separate path and is not covered here.
 """
 
-import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -35,26 +34,13 @@ async def _capture_drop_pending(adapter: TelegramAdapter, *, is_reconnect: bool)
 
 
 @pytest.mark.asyncio
-async def test_cold_boot_drops_queue_by_default():
-    """Default config: cold boot drops, reconnect preserves."""
-    adapter = _make_adapter()
+async def test_cold_boot_drops_queue_when_opted_in():
+    """extra.drop_pending_on_cold_boot=true: cold boot drops, reconnect still preserves."""
+    adapter = _make_adapter(extra={"drop_pending_on_cold_boot": True})
     assert adapter._drop_pending_on_cold_boot is True
 
     cold = await _capture_drop_pending(adapter, is_reconnect=False)
     assert cold["drop_pending_updates"] is True
-
-    warm = await _capture_drop_pending(adapter, is_reconnect=True)
-    assert warm["drop_pending_updates"] is False
-
-
-@pytest.mark.asyncio
-async def test_cold_boot_preserves_queue_when_opted_out():
-    """extra.drop_pending_on_cold_boot=false: cold boot preserves the backlog."""
-    adapter = _make_adapter(extra={"drop_pending_on_cold_boot": False})
-    assert adapter._drop_pending_on_cold_boot is False
-
-    cold = await _capture_drop_pending(adapter, is_reconnect=False)
-    assert cold["drop_pending_updates"] is False
 
     warm = await _capture_drop_pending(adapter, is_reconnect=True)
     assert warm["drop_pending_updates"] is False
@@ -81,25 +67,21 @@ async def _capture_webhook_drop_pending(
 
 
 @pytest.mark.asyncio
-async def test_webhook_cold_boot_honors_the_knob_and_logs_the_decision(monkeypatch, caplog):
-    """The webhook start path forwards the same policy as polling, and says which one
-    it applied. The flag is not a no-op there: PTB feeds it to delete_webhook /
-    set_webhook, which drop Telegram's stored updates."""
-    adapter = _make_adapter(extra={"drop_pending_on_cold_boot": False})
+async def test_webhook_cold_boot_honors_the_knob(monkeypatch):
+    """The webhook start path forwards the same policy as polling. The flag is not a no-op there:
+    PTB feeds it to delete_webhook / set_webhook, which drop Telegram's stored updates."""
+    adapter = _make_adapter(extra={"drop_pending_on_cold_boot": True})
 
-    with caplog.at_level(logging.INFO, logger="plugins.platforms.telegram.adapter"):
-        captured = await _capture_webhook_drop_pending(
-            adapter, monkeypatch, is_reconnect=False
-        )
+    captured = await _capture_webhook_drop_pending(adapter, monkeypatch, is_reconnect=False)
 
-    assert captured["drop_pending_updates"] is False
+    assert captured["drop_pending_updates"] is True
 
 
 @pytest.mark.asyncio
 async def test_webhook_reconnect_preserves_queue_regardless_of_the_knob(monkeypatch):
     """A watcher reconnect keeps #46621's guarantee even when the knob asks cold
     boots to drop."""
-    adapter = _make_adapter()
+    adapter = _make_adapter(extra={"drop_pending_on_cold_boot": True})
 
     captured = await _capture_webhook_drop_pending(adapter, monkeypatch, is_reconnect=True)
 

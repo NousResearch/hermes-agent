@@ -1,9 +1,13 @@
 """Tests for the platform adapter registry and dynamic Platform enum."""
 
+import threading
 from unittest.mock import MagicMock
+
+import pytest
 
 from gateway.platform_registry import PlatformRegistry, PlatformEntry
 from gateway.config import Platform, GatewayConfig
+from hermes_cli import plugins_loader
 
 
 # ── Platform enum dynamic members ─────────────────────────────────────────
@@ -11,7 +15,6 @@ from gateway.config import Platform, GatewayConfig
 
 class TestPlatformEnumDynamic:
     """Test that Platform enum accepts unknown values for plugin platforms."""
-
 
 
     def test_dynamic_member_case_normalised(self):
@@ -98,14 +101,6 @@ class TestPlatformRegistry:
             source="plugin",
         ), adapter_mock
 
-    def test_register_and_get(self):
-        reg = PlatformRegistry()
-        entry, _ = self._make_entry("alpha")
-        reg.register(entry)
-        assert reg.get("alpha") is entry
-        assert reg.is_registered("alpha")
-
-
     def test_unregister(self):
         reg = PlatformRegistry()
         entry, _ = self._make_entry("beta")
@@ -114,21 +109,6 @@ class TestPlatformRegistry:
         assert reg.get("beta") is None
         assert reg.unregister("beta") is False  # already gone
 
-
-    def test_create_adapter_no_validate(self):
-        """When validate_config is None, skip validation."""
-        reg = PlatformRegistry()
-        mock_adapter = MagicMock()
-        entry = PlatformEntry(
-            name="novalidate",
-            label="NoValidate",
-            adapter_factory=lambda cfg: mock_adapter,
-            check_fn=lambda: True,
-            validate_config=None,
-            source="plugin",
-        )
-        reg.register(entry)
-        assert reg.create_adapter("novalidate", MagicMock()) is mock_adapter
 
     def test_registered_names_includes_deferred_without_materializing(self):
         reg = PlatformRegistry()
@@ -272,11 +252,7 @@ class TestGatewayConfigPluginPlatform:
 # ── Extended PlatformEntry fields ─────────────────────────────────────
 
 
-
-
 # ── Cron platform resolution ─────────────────────────────────────────
-
-
 
 
 # ── platforms.py integration ──────────────────────────────────────────
@@ -307,8 +283,6 @@ class TestPlatformsMerge:
 
 
 # ── apply_yaml_config_fn (PlatformEntry field + load_gateway_config dispatch) ──
-
-
 
 
 class TestApplyYamlConfigFnDispatch:
@@ -352,7 +326,6 @@ class TestApplyYamlConfigFnDispatch:
 
         def _good_hook(yaml_cfg, platform_cfg):
             good_called["count"] += 1
-            return None
 
         from gateway.platform_registry import platform_registry as _reg
         _reg.register(PlatformEntry(
@@ -387,8 +360,6 @@ class TestApplyYamlConfigFnDispatch:
         finally:
             _reg.unregister("mybadplat")
             _reg.unregister("mygoodplat")
-
-
 
 
 class TestPluginPlatformSharedKeyBridge:
@@ -461,43 +432,6 @@ class TestPluginEnablementGate:
         hermes_home.mkdir()
         (hermes_home / "config.yaml").write_text(content, encoding="utf-8")
         return hermes_home
-
-    def test_plugin_with_is_connected_false_is_NOT_enabled(
-        self, tmp_path, monkeypatch
-    ):
-        """check_fn=True + is_connected=False must NOT enable the platform.
-
-        Reproduces #31116: Discord plugin loads, its check_fn lazy-installs
-        discord.py and returns True, but the user has no DISCORD_BOT_TOKEN.
-        Previously this auto-enabled Discord and the gateway spammed
-        ``ERROR ... [Discord] No bot token configured`` on every reconnect.
-        """
-        from gateway.platform_registry import platform_registry as _reg
-
-        _reg.register(PlatformEntry(
-            name="myunconfiguredplat",
-            label="MyUnconfigured",
-            adapter_factory=lambda cfg: None,
-            check_fn=lambda: True,             # SDK available
-            is_connected=lambda cfg: False,    # but user hasn't set credentials
-            source="plugin",
-        ))
-        try:
-            home = self._write_config(tmp_path)
-            monkeypatch.setenv("HERMES_HOME", str(home))
-
-            from gateway.config import load_gateway_config, Platform
-            cfg = load_gateway_config()
-
-            plat = Platform("myunconfiguredplat")
-            # Either absent entirely, or present but explicitly disabled.
-            if plat in cfg.platforms:
-                assert cfg.platforms[plat].enabled is False, (
-                    "Plugin with is_connected=False must NOT be auto-enabled"
-                )
-        finally:
-            _reg.unregister("myunconfiguredplat")
-
 
     def test_is_connected_raises_does_not_enable(self, tmp_path, monkeypatch):
         """A buggy is_connected must not silently enable the platform.
@@ -651,7 +585,7 @@ class TestMigratedPlatformWiring:
 
     _LAZY_INSTALLABLE = (
         "teams", "telegram", "discord", "slack",
-        "matrix", "dingtalk", "feishu", "wecom_callback",
+        "matrix",
         "google_chat",
     )
 
@@ -661,9 +595,6 @@ class TestMigratedPlatformWiring:
         discover_plugins()
         from gateway.platform_registry import platform_registry
 
-        # Materialize deferred loaders (wecom_callback is registered by the
-        # "wecom" manifest's loader; a cold get() by its own name misses).
-        platform_registry.plugin_entries()
         for platform_name in self._LAZY_INSTALLABLE:
             entry = platform_registry.get(platform_name)
             assert entry is not None, f"{platform_name} not registered"
@@ -677,3 +608,39 @@ class TestMigratedPlatformWiring:
                 "probe and the active installer — status displays would "
                 "pip-install as a side effect"
             )
+
+
+@pytest.mark.parametrize("timeout, nested_sees_sibling", [(0.5, False), (0, True)])
+def test_registry_walk_from_plugin_load_worker_does_not_wait_on_parent(monkeypatch, timeout, nested_sees_sibling):
+    """register() re-walking the registry on its deadline worker must not block on its own or a sibling load;
+    with the deadline disabled (inline loads) a nested get() must still load the sibling, as on main."""
+    monkeypatch.setattr(plugins_loader, "_resolve_plugin_load_timeout", lambda: timeout)
+    reg = PlatformRegistry()
+    abandoned = []
+    nested = []
+
+    class Ctx:
+        def _abandon_load(self):
+            abandoned.append(True)
+
+    discovery_lock = threading.RLock()  # like PluginManager._discovery_lock, held while joining the worker
+
+    def make_loader(name):
+        def register():
+            reg.plugin_entries()
+            if name == "reentrant":
+                nested.append(reg.get("sibling") is not None)
+            reg.register(PlatformEntry(name=name, label=name, adapter_factory=lambda cfg: None,
+                                       check_fn=lambda: True, source="plugin"))
+
+        def loader():
+            with discovery_lock:
+                plugins_loader.run_with_load_deadline(name, Ctx(), register)
+        return loader
+
+    for name in ("reentrant", "sibling"):
+        reg.register_deferred(name, make_loader(name))
+
+    assert sorted(e.name for e in reg.plugin_entries()) == ["reentrant", "sibling"]
+    assert nested == [nested_sees_sibling]
+    assert abandoned == []

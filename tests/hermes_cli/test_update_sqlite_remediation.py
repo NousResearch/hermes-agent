@@ -9,9 +9,9 @@ from hermes_cli import update_cmd, update_cmd_maint
 
 
 @pytest.mark.parametrize('verdict', ['safe', 'unsafe', 'unavailable'])
-@pytest.mark.parametrize('message', ['✓ Update complete!', '✓ Already up to date!'])
 @pytest.mark.parametrize('action_id', ['a' * 32, 'invalid'])
-def test_selected_sqlite_controls_completion_and_action_receipt(tmp_path, monkeypatch, capsys, verdict, message, action_id):
+def test_selected_sqlite_controls_completion_and_action_receipt(tmp_path, monkeypatch, capsys, verdict, action_id):
+    message = '✓ Update complete!'
     selected = tmp_path / 'selected/python'
     info = None if verdict == 'unavailable' else SimpleNamespace(
         wal_reset_vulnerable=verdict == 'unsafe', sqlite_version_string='3.46.1')

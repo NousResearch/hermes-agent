@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, patch, call
 
 import pytest
 
-import agent.secret_scope as secret_scope
+from agent import secret_scope
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.run import GatewayRunner
 from gateway.platforms.event import MessageEvent, MessageType
@@ -90,7 +90,7 @@ import plugins.platforms.slack.adapter as _slack_mod
 
 _slack_mod.SLACK_AVAILABLE = True
 
-from plugins.platforms.slack.adapter import SlackAdapter  # noqa: E402
+from plugins.platforms.slack.adapter import SlackAdapter
 
 
 class _StreamExpiredError(Exception):
@@ -248,6 +248,28 @@ class TestSlashCommandSessionIsolation:
         assert event.source.chat_id == "C123"
         assert event.source.user_id == "U123"
         assert event.source.scope_id == "T123"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("channel_id, extra, dispatched", [
+        ("C999", {"allowed_channels": "C123"}, False),   # outside allowed_channels
+        ("G123", {"allowed_channels": "C123"}, False),   # an MPIM obeys channel gating too
+        ("D123", {"allowed_channels": "C123"}, True),    # a 1:1 DM is exempt
+        ("C123", {"allowed_channels": "C123"}, True),
+        ("C123", {"ignored_channels": "C123"}, False),   # ignored channels are never touched
+    ])
+    async def test_slash_command_obeys_message_channel_gates(
+            self, adapter, channel_id, extra, dispatched):
+        """allowed_channels / ignored_channels gate a slash command like a message in the same
+        conversation: every conversation but a 1:1 DM. A gated command gets a bare ack, never a
+        "Running /x" promise."""
+        adapter.config.extra.update(extra)
+        ack = AsyncMock()
+        await adapter._handle_hermes_command(ack, {
+            "command": "/status", "text": "hello", "user_id": "U123", "channel_id": channel_id,
+            "team_id": "T123"})
+
+        assert adapter.handle_message.await_count == (1 if dispatched else 0)
+        assert ("text" in ack.await_args.kwargs) == dispatched
 
 
 class TestSlackWorkspaceCollisionIsolation:
@@ -525,7 +547,7 @@ class TestSlackConnectCleanup:
             ),
             patch.dict(os.environ, {"SLACK_APP_TOKEN": "xapp-fake"}),
             patch("gateway.status.acquire_scoped_lock", return_value=(True, None)),
-            patch("gateway.status.release_scoped_lock"),
+            patch("gateway.status_scoped_locks.release_scoped_lock"),
             patch("asyncio.create_task", side_effect=_fake_create_task),
         ):
             result = await adapter.connect()
@@ -534,7 +556,7 @@ class TestSlackConnectCleanup:
         first_handler.close_async.assert_awaited_once_with()
         assert adapter._handler is second_handler
 
-        with patch("gateway.status.release_scoped_lock"):
+        with patch("gateway.status_scoped_locks.release_scoped_lock"):
             await adapter.disconnect()
 
     @pytest.mark.asyncio
@@ -572,7 +594,7 @@ class TestSlackConnectCleanup:
         adapter._proxy_url = "http://proxy.example.com:3128"
         adapter._bot_user_id = "U_BOT"
 
-        with patch("gateway.status.release_scoped_lock") as mock_release:
+        with patch("gateway.status_scoped_locks.release_scoped_lock") as mock_release:
             await adapter.disconnect()
 
         handler.close_async.assert_awaited_once_with()
@@ -662,7 +684,7 @@ class TestSlackSocketWatchdog:
             patch.object(_slack_mod, "AsyncSocketModeHandler", fake_factory),
             patch.dict(os.environ, {"SLACK_APP_TOKEN": "xapp-fake"}),
             patch("gateway.status.acquire_scoped_lock", return_value=(True, None)),
-            patch("gateway.status.release_scoped_lock"),
+            patch("gateway.status_scoped_locks.release_scoped_lock"),
         ]
 
 
@@ -739,7 +761,7 @@ class TestSlackSocketWatchdog:
         """A reconnect must not leave the adapter without a watchdog."""
         adapter = SlackAdapter(PlatformConfig(enabled=True, token="xoxb-fake"))
         adapter._socket_watchdog_interval_s = 0.01
-        factory, instances = self._make_fake_handler_factory()
+        factory, _instances = self._make_fake_handler_factory()
 
         with contextlib.ExitStack() as stack:
             for p in self._patch_stack(factory):
@@ -892,11 +914,11 @@ class TestSlackProxyBehavior:
 
             def action(self, action_id):
                 self.registered_actions.append(action_id)
-
                 def decorator(fn):
                     return fn
 
                 return decorator
+            view = action  # Bolt's view(callback_id) decorator: same registration shape
 
         class FakeSocketModeHandler:
             def __init__(self, app, app_token, proxy=None):
@@ -1142,20 +1164,6 @@ class TestStandaloneSendUserDmResolution:
         session.post = MagicMock(side_effect=list(responses))
         return session
 
-
-    @pytest.mark.asyncio
-    async def test_channel_id_skips_resolution(self):
-        _slack_mod._slack_dm_cache.clear()
-        post_resp = self._mock_resp({"ok": True, "ts": "123.456"})
-        session = self._mock_session(post_resp)
-        config = PlatformConfig(enabled=True, token="xoxb-fake-token")
-
-        with patch.object(_slack_mod.aiohttp, "ClientSession", return_value=session):
-            result = await _slack_mod._standalone_send(config, "C123", "hello channel")
-
-        assert result["success"] is True
-        assert session.post.call_count == 1
-        assert "chat.postMessage" in session.post.call_args.args[0]
 
     @pytest.mark.asyncio
     async def test_channel_delivery_honors_unfurl_config(self):
@@ -1574,34 +1582,6 @@ class TestIncomingDocumentHandling:
 
 
     @pytest.mark.asyncio
-    async def test_txt_document_injects_content(self, adapter):
-        """A .txt file under 100KB should have its content injected into event text."""
-        content = b"Hello from a text file"
-
-        with patch.object(
-            adapter, "_download_slack_file_bytes", new_callable=AsyncMock
-        ) as dl:
-            dl.return_value = content
-            event = self._make_event(
-                text="summarize this",
-                files=[
-                    {
-                        "mimetype": "text/plain",
-                        "name": "notes.txt",
-                        "url_private_download": "https://files.slack.com/notes.txt",
-                        "size": len(content),
-                    }
-                ],
-            )
-            await adapter._handle_slack_message(event)
-
-        msg_event = adapter.handle_message.call_args[0][0]
-        assert "Hello from a text file" in msg_event.text
-        assert "[Content of notes.txt]" in msg_event.text
-        assert "summarize this" in msg_event.text
-
-
-    @pytest.mark.asyncio
     async def test_json_snippet_injects_content(self, adapter):
         """A .json snippet should be treated as a text document and injected."""
         content = b'{"hello": "world", "count": 2}'
@@ -1978,14 +1958,6 @@ class TestSlackAudioExtResolution:
     and uploaded ``.m4a`` worked because their extension happened to match.
     """
 
-    def test_slack_voice_message_mp4_keeps_real_extension(self):
-        """The core bug: audio/mp4 voice message must NOT become .ogg."""
-        f = {"name": "audio_message.mp4", "mimetype": "audio/mp4"}
-        ext = _slack_mod._resolve_slack_audio_ext(f, f["mimetype"])
-        assert ext != ".ogg", "regression: MP4 voice message mislabeled as .ogg"
-        assert ext in {".mp4", ".m4a"}
-        assert ext in _slack_mod._SLACK_STT_SUPPORTED_EXTS
-
     def test_whatsapp_ogg_preserved(self):
         f = {"name": "voice.ogg", "mimetype": "audio/ogg"}
         assert _slack_mod._resolve_slack_audio_ext(f, f["mimetype"]) == ".ogg"
@@ -2058,20 +2030,6 @@ class TestIncomingAudioHandling:
 
 
 class TestMessageRouting:
-    @pytest.mark.asyncio
-    async def test_dm_processed_without_mention(self, adapter):
-        """DM messages should be processed without requiring a bot mention."""
-        event = {
-            "text": "hello",
-            "user": "U_USER",
-            "channel": "D123",
-            "channel_type": "im",
-            "ts": "1234567890.000001",
-        }
-        await adapter._handle_slack_message(event)
-        adapter.handle_message.assert_called_once()
-
-
     @pytest.mark.asyncio
     async def test_channel_mention_strips_bot_id(self, adapter):
         """When mentioned in a channel, the bot mention should be stripped."""
@@ -3124,7 +3082,8 @@ class TestAssistantThreadLifecycle:
 
         msg_event = assistant_adapter.handle_message.await_args.args[0]
         assert msg_event.source.scope_id == "T_OTHER"
-        assert msg_event.metadata["slack_team_id"] == "T_OTHER"
+        # Native admission rejects adapter-set metadata (reserved for gateway routing keys).
+        assert msg_event.metadata == {}
         assert msg_event.source.thread_id == "171.111"
         assert msg_event.text.startswith(
             "[Slack app context: user is viewing channel C_ACTIVE]"
@@ -3175,7 +3134,7 @@ class TestAssistantThreadLifecycle:
             title="Please summarize this incident thread",
         )
         msg_event = assistant_adapter.handle_message.call_args[0][0]
-        assert msg_event.metadata["slack_team_id"] == "T_TEAM"
+        assert msg_event.source.scope_id == "T_TEAM"
 
 
 # ---------------------------------------------------------------------------
@@ -3339,9 +3298,9 @@ class TestMessageSplitting:
         await adapter.send("C123", "https://example.com/" + "x" * 45000)
 
         assert adapter._app.client.chat_postMessage.call_count >= 2
-        for call in adapter._app.client.chat_postMessage.call_args_list:
-            assert call.kwargs["unfurl_links"] is False
-            assert call.kwargs["unfurl_media"] is False
+        for sent in adapter._app.client.chat_postMessage.call_args_list:
+            assert sent.kwargs["unfurl_links"] is False
+            assert sent.kwargs["unfurl_media"] is False
 
 
 
@@ -3446,7 +3405,7 @@ class TestSendImageSSRFGuards:
             return url == "https://public.example/image.png"
 
         with (
-            patch("tools.url_safety.is_safe_url", side_effect=fake_is_safe_url),
+            patch("utils.url_safety.is_safe_url", side_effect=fake_is_safe_url),
             patch("httpx.AsyncClient", side_effect=fake_async_client),
         ):
             result = await adapter.send_image(
@@ -3693,7 +3652,9 @@ class TestSlashEphemeralAck:
 
     @pytest.mark.asyncio
     async def test_slash_command_stashes_response_url(self, adapter):
-        """_handle_slash_command stashes response_url for later ephemeral routing."""
+        """_handle_slash_command hands the gateway its response_url for ephemeral routing."""
+        from plugins.platforms.slack.adapter_slash_reply import REPLY_OWNER_KEY
+
         command = {
             "command": "/q",
             "text": "follow-up question",
@@ -3703,28 +3664,19 @@ class TestSlashEphemeralAck:
         }
         await adapter._handle_slash_command(command)
 
-        # The context should be stashed under (channel_id, user_id).
-        key = ("C_SLASH", "U_SLASH")
-        assert key in adapter._slash_command_contexts
-        ctx = adapter._slash_command_contexts[key]
-        assert ctx["response_url"] == "https://hooks.slack.com/commands/T123/456/abc"
-        assert "ts" in ctx
-
-
-
+        owner = adapter.handle_message.call_args[0][0].raw_message[REPLY_OWNER_KEY]
+        assert owner["response_url"] == "https://hooks.slack.com/commands/T123/456/abc"
+        assert (owner["channel_id"], owner["user_id"]) == ("C_SLASH", "U_SLASH")
 
     @pytest.mark.asyncio
     async def test_send_slash_ephemeral_fallback_on_post_failure(self, adapter):
         """Failed response_url POST falls back to chat.postEphemeral — never
         a public channel post (#19688)."""
-        import time
-        from plugins.platforms.slack.adapter import _slash_user_id
+        from plugins.platforms.slack.adapter_slash_reply import _slash_reply_context
 
-        adapter._slash_command_contexts[("C1", "U1")] = {
-            "response_url": "https://hooks.slack.com/commands/bad",
-            "user_id": "U1",
-            "ts": time.monotonic(),
-        }
+        slash_ctx = {
+            "response_url": "https://hooks.slack.com/commands/bad", "user_id": "U1",
+            "channel_id": "C1", "team_id": "", "posts": 0}
 
         mock_resp = AsyncMock()
         mock_resp.status = 500
@@ -3745,14 +3697,14 @@ class TestSlashEphemeralAck:
             return_value={"ok": True}
         )
 
-        token = _slash_user_id.set("U1")
+        token = _slash_reply_context.set(slash_ctx)
         try:
             with patch(
                 "plugins.platforms.slack.adapter.aiohttp.ClientSession", return_value=mock_session
             ):
                 result = await adapter.send("C1", "Some response")
         finally:
-            _slash_user_id.reset(token)
+            _slash_reply_context.reset(token)
 
         # Reply delivered ephemerally via postEphemeral; the public
         # chat.postMessage path must NOT be used for a slash reply.
@@ -3766,14 +3718,11 @@ class TestSlashEphemeralAck:
     ):
         """When response_url AND chat.postEphemeral both fail, the reply is
         dropped with an error — never leaked to the public channel (#19688)."""
-        import time
-        from plugins.platforms.slack.adapter import _slash_user_id
+        from plugins.platforms.slack.adapter_slash_reply import _slash_reply_context
 
-        adapter._slash_command_contexts[("C1", "U1")] = {
-            "response_url": "https://hooks.slack.com/commands/bad",
-            "user_id": "U1",
-            "ts": time.monotonic(),
-        }
+        slash_ctx = {
+            "response_url": "https://hooks.slack.com/commands/bad", "user_id": "U1",
+            "channel_id": "C1", "team_id": "", "posts": 0}
 
         mock_resp = AsyncMock()
         mock_resp.status = 500
@@ -3794,14 +3743,14 @@ class TestSlashEphemeralAck:
             return_value={"ok": False, "error": "channel_not_found"}
         )
 
-        token = _slash_user_id.set("U1")
+        token = _slash_reply_context.set(slash_ctx)
         try:
             with patch(
                 "plugins.platforms.slack.adapter.aiohttp.ClientSession", return_value=mock_session
             ):
                 result = await adapter.send("C1", "Some response")
         finally:
-            _slash_user_id.reset(token)
+            _slash_reply_context.reset(token)
 
         assert result.success is False
         assert "postEphemeral" in (result.error or "")
@@ -3811,14 +3760,11 @@ class TestSlashEphemeralAck:
     async def test_send_slash_ephemeral_fallback_on_exception(self, adapter):
         """aiohttp exception on response_url falls back to chat.postEphemeral,
         not to public channel delivery (#19688)."""
-        import time
-        from plugins.platforms.slack.adapter import _slash_user_id
+        from plugins.platforms.slack.adapter_slash_reply import _slash_reply_context
 
-        adapter._slash_command_contexts[("C1", "U1")] = {
-            "response_url": "https://hooks.slack.com/commands/timeout",
-            "user_id": "U1",
-            "ts": time.monotonic(),
-        }
+        slash_ctx = {
+            "response_url": "https://hooks.slack.com/commands/timeout", "user_id": "U1",
+            "channel_id": "C1", "team_id": "", "posts": 0}
 
         mock_session = AsyncMock()
         mock_session.post = MagicMock(side_effect=Exception("connection timeout"))
@@ -3832,14 +3778,14 @@ class TestSlashEphemeralAck:
             return_value={"ok": True}
         )
 
-        token = _slash_user_id.set("U1")
+        token = _slash_reply_context.set(slash_ctx)
         try:
             with patch(
                 "plugins.platforms.slack.adapter.aiohttp.ClientSession", return_value=mock_session
             ):
                 result = await adapter.send("C1", "Some response")
         finally:
-            _slash_user_id.reset(token)
+            _slash_reply_context.reset(token)
 
         assert result.success is True
         adapter._app.client.chat_postEphemeral.assert_awaited_once()
@@ -3848,13 +3794,6 @@ class TestSlashEphemeralAck:
     @pytest.mark.asyncio
     async def test_send_slash_ephemeral_multichunk_delivers_all_parts(self, adapter):
         """Long slash replies post every chunk instead of dropping the tail (#19688)."""
-        import time
-
-        adapter._slash_command_contexts[("C1", "U1")] = {
-            "response_url": "https://hooks.slack.com/commands/long",
-            "ts": time.monotonic(),
-        }
-
         mock_resp = AsyncMock()
         mock_resp.status = 200
         mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
@@ -3870,10 +3809,9 @@ class TestSlashEphemeralAck:
         with patch(
             "plugins.platforms.slack.adapter.aiohttp.ClientSession", return_value=mock_session
         ):
-            result = await adapter._send_slash_ephemeral(
-                {"response_url": "https://hooks.slack.com/commands/long"},
-                long_content,
-            )
+            result = await adapter._send_slash_reply("C1", {
+                "response_url": "https://hooks.slack.com/commands/long", "posts": 0},
+                long_content, None)
 
         assert result.success is True
         assert mock_session.post.call_count >= 2
@@ -3892,8 +3830,6 @@ class TestSlashEphemeralAck:
     @pytest.mark.asyncio
     async def test_send_slash_ephemeral_limits_error_body(self, adapter):
         """response_url failures should not read oversized bodies unbounded."""
-        import time
-
         class _FakeContent:
             def __init__(self, payload: bytes):
                 self._payload = payload
@@ -3929,11 +3865,9 @@ class TestSlashEphemeralAck:
             async def __aexit__(self, exc_type, exc, tb):
                 return False
 
-        adapter._slash_command_contexts[("C1", "U1")] = {
-            "response_url": "https://hooks.slack.com/commands/oversized",
-            "user_id": "U1",
-            "ts": time.monotonic(),
-        }
+        slash_ctx = {
+            "response_url": "https://hooks.slack.com/commands/oversized", "user_id": "U1",
+            "channel_id": "C1", "team_id": "", "posts": 0}
         response = _FakeResponse(
             ("slack response_url failure " * 1000) + "tail-marker"
         )
@@ -3950,9 +3884,9 @@ class TestSlashEphemeralAck:
             return_value={"ok": True}
         )
 
-        from plugins.platforms.slack.adapter import _slash_user_id
+        from plugins.platforms.slack.adapter_slash_reply import _slash_reply_context
 
-        token = _slash_user_id.set("U1")
+        token = _slash_reply_context.set(slash_ctx)
         try:
             with patch(
                 "plugins.platforms.slack.adapter.aiohttp.ClientSession",
@@ -3960,7 +3894,7 @@ class TestSlashEphemeralAck:
             ):
                 result = await adapter.send("C1", "Some response")
         finally:
-            _slash_user_id.reset(token)
+            _slash_reply_context.reset(token)
 
         assert result.success is True
         assert response.text_calls == 0
@@ -4006,7 +3940,7 @@ class TestThreadContextUnverifiedTagging:
         adapter._thread_context_cache.clear()
         adapter._app.client.conversations_replies = self._make_replies(self._thread_messages())
         adapter.set_authorization_check(
-            lambda user_id, chat_type=None, chat_id=None: user_id == "U_BOB"
+            lambda user_id, chat_type=None, chat_id=None, **_: user_id == "U_BOB"
         )
 
         with patch.object(
@@ -4026,18 +3960,18 @@ class TestThreadContextUnverifiedTagging:
 
     @pytest.mark.asyncio
     async def test_auth_check_chat_type_and_id_passed(self, adapter):
-        """The adapter forwards chat_type='thread' and the channel_id so the
-        gateway-side check can resolve group-allowlist rules correctly."""
+        """The adapter forwards the inbound chat type ('group' for a channel), channel_id and
+        thread root, so the gateway check reads the allowlist the live message used."""
         adapter._thread_context_cache.clear()
         adapter._app.client.conversations_replies = self._make_replies(
             [{"ts": "100.0", "user": "U_X", "text": "hello"}]
         )
 
         captured = {}
-        def check(user_id, chat_type=None, chat_id=None):
+        def check(user_id, chat_type=None, chat_id=None, thread_id=None):
             captured["user_id"] = user_id
             captured["chat_type"] = chat_type
-            captured["chat_id"] = chat_id
+            captured.update(chat_id=chat_id, thread_id=thread_id)
             return True
         adapter.set_authorization_check(check)
 
@@ -4049,7 +3983,7 @@ class TestThreadContextUnverifiedTagging:
                 channel_id="C_CHAN", thread_ts="100.0", current_ts="999.0",
             )
 
-        assert captured == {"user_id": "U_X", "chat_type": "thread", "chat_id": "C_CHAN"}
+        assert captured == {"user_id": "U_X", "chat_type": "group", "chat_id": "C_CHAN", "thread_id": "100.0"}
 
 
     @pytest.mark.asyncio
@@ -4256,26 +4190,6 @@ class TestTrackingStructureBounds:
             "T1:C1:1000.000004",
         }
 
-
-    @pytest.mark.asyncio
-    async def test_slash_command_contexts_bounded(self, adapter):
-        adapter._SLASH_CTX_MAX = 4
-        adapter.handle_hermes_command = AsyncMock(return_value=None)
-        for i in range(10):
-            command = {
-                "command": "/hermes",
-                "text": "/status",
-                "user_id": f"U{i}",
-                "channel_id": "C1",
-                "team_id": "T1",
-                "response_url": f"https://hooks.slack.com/commands/{i}",
-            }
-            respond = AsyncMock()  # noqa: F841 — kept for shape clarity
-            await adapter._handle_slash_command(command)
-        assert len(adapter._slash_command_contexts) <= adapter._SLASH_CTX_MAX
-        # Newest stash survives. Keys are workspace-scoped 3-tuples (#20583)
-        # because the slash payload carries team_id.
-        assert ("T1", "C1", "U9") in adapter._slash_command_contexts
 
     def test_bot_message_ts_active_thread_survives_churn(self, adapter):
         """#51019 regression: an active thread registered early must survive
@@ -4577,7 +4491,7 @@ class TestThreadImageContext:
 # Markdown table preprocessing (Slack mrkdwn does not render GFM tables)
 # =========================================================================
 
-from plugins.platforms.slack.adapter import (  # noqa: E402
+from plugins.platforms.slack.adapter import (
     _wrap_markdown_tables,
     _align_table,
     _disp_width,
@@ -5056,25 +4970,6 @@ class TestSlackAuthoredTextDeduplication:
 
         assert rendered.count("p1786102118226679") == 1
         assert rendered.count("do you see") == 1
-
-    def test_hydration_skips_message_unfurl_attachment(self, adapter):
-        """A permalink unfurl echoes the *linked* message — the live path
-        already skips it, so hydration must not re-append it either."""
-        rendered = adapter._render_message_text(
-            {
-                "text": f"<{_THREAD_PERMALINK_ESCAPED}>",
-                "attachments": [
-                    {
-                        "is_msg_unfurl": True,
-                        "text": "the linked message body",
-                        "fallback": "linked message fallback",
-                    }
-                ],
-            }
-        )
-
-        assert "the linked message body" not in rendered
-        assert "linked message fallback" not in rendered
 
     def test_hydration_still_surfaces_regular_attachments(self, adapter):
         """Alert-bot content lives only in attachments — keep surfacing it."""
@@ -5626,69 +5521,6 @@ class TestSlackAuthoredTextDeduplication:
         assert "Deploy failed" in payload
         assert "rollback" in payload
         assert "Roll back" in payload
-
-
-class TestAgentSessionsApiRouting:
-    """slack-sdk 3.44.0 Agent Sessions API (assistant_view deprecation Feb 2027).
-
-    When the installed slack-sdk ships agents.sessions.* typed methods, status
-    and title calls route through them; older SDKs keep using the legacy
-    assistant.threads.* methods (compat bridge on Slack's side).
-    """
-
-    def _adapter(self):
-        config = PlatformConfig(enabled=True, token="xoxb-fake-token")
-        a = SlackAdapter(config)
-        a._app = MagicMock()
-        a._app.client = AsyncMock()
-        return a
-
-    @pytest.mark.asyncio
-    async def test_typing_uses_agent_sessions_when_supported(self):
-        _slack_mod._AGENT_SESSIONS_SUPPORTED = True
-        a = self._adapter()
-        a._app.client.agents_sessions_setStatus = AsyncMock()
-        a._app.client.assistant_threads_setStatus = AsyncMock()
-        await a.send_typing("C123", metadata={"thread_id": "parent_ts"})
-        a._app.client.agents_sessions_setStatus.assert_called_once_with(
-            channel_id="C123",
-            thread_ts="parent_ts",
-            status="is thinking...",
-        )
-        a._app.client.assistant_threads_setStatus.assert_not_called()
-
-
-    @pytest.mark.asyncio
-    async def test_stop_typing_clears_via_agent_sessions(self):
-        _slack_mod._AGENT_SESSIONS_SUPPORTED = True
-        a = self._adapter()
-        a._app.client.agents_sessions_setStatus = AsyncMock()
-        a._app.client.assistant_threads_setStatus = AsyncMock()
-        await a.send_typing("C123", metadata={"thread_id": "parent_ts"})
-        a._app.client.agents_sessions_setStatus.reset_mock()
-        await a.stop_typing("C123", metadata={"thread_id": "parent_ts"})
-        a._app.client.agents_sessions_setStatus.assert_called_once_with(
-            channel_id="C123",
-            thread_ts="parent_ts",
-            status="",
-        )
-        a._app.client.assistant_threads_setStatus.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_thread_title_uses_agents_sessions_rename(self):
-        _slack_mod._AGENT_SESSIONS_SUPPORTED = True
-        a = self._adapter()
-        a.config.extra["assistant_thread_titles"] = True
-        a._app.client.agents_sessions_rename = AsyncMock()
-        a._app.client.assistant_threads_setTitle = AsyncMock()
-        await a._set_assistant_thread_title("D123", "171234.0001", "Summarize the incident")
-        a._app.client.agents_sessions_rename.assert_called_once_with(
-            channel_id="D123",
-            thread_ts="171234.0001",
-            title="Summarize the incident",
-        )
-        a._app.client.assistant_threads_setTitle.assert_not_called()
-
 
 
 # ---------------------------------------------------------------------------

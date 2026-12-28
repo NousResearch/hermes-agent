@@ -443,7 +443,7 @@ def test_recover_with_credential_pool_rotates_on_xai_spending_limit_403():
     error = _SpendingLimitError("Error code: 403")
     classified = classify_api_error(error, provider="xai-oauth", model="grok-4.5")
     error_context = agent._extract_api_error_context(error)
-    setattr(agent, "_credential_pool", _FakePool())
+    agent._credential_pool = _FakePool()
     agent._swap_credential = MagicMock()
 
     recovered, retried_429 = agent._recover_with_credential_pool(
@@ -458,48 +458,6 @@ def test_recover_with_credential_pool_rotates_on_xai_spending_limit_403():
     assert retried_429 is False
     assert refresh_calls["n"] == 0
     agent._swap_credential.assert_called_once_with(next_entry)
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# Fix D-bis: bad-credentials 403 must NOT be classified as entitlement (#29344)
-#
-# xAI returns the same permission-denied ``code`` text for two distinct
-# conditions: unsubscribed account vs. stale OAuth access token.  The
-# ``error`` field's ``[WKE=unauthenticated:...]`` suffix (and the
-# accompanying "OAuth2 access token could not be validated" phrasing) is
-# xAI's authoritative disambiguator — when present, the body is an auth
-# failure, not entitlement, and the credential-pool refresh path must
-# run.  Pre-fix, long-running TUI sessions stuck on a stale token
-# surfaced as a non-retryable client error; the workaround was to exit
-# and reopen the TUI so the startup-resolve path refreshed.
-# ---------------------------------------------------------------------------
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# Fix E: grok-4.3 context length must be 1M, not 256K
-# ---------------------------------------------------------------------------
-
-
 
 
 
@@ -619,7 +577,6 @@ def test_transport_round_trip_drops_foreign_reasoning():
         tools=None,
         is_codex_backend=True,
         is_xai_responses=False,
-        is_github_responses=False,
         base_url="https://chatgpt.com/backend-api/codex",
         instructions="you are hermes",
     )

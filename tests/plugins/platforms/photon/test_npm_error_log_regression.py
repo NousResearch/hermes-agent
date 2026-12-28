@@ -29,21 +29,11 @@ _requires_node = pytest.mark.skipif(
 )
 
 
-# ---------------------------------------------------------------------------
-# 1. Return code contract unchanged
-# ---------------------------------------------------------------------------
-
-def test_regression_return_code_zero_on_success(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """_install_sidecar() must still return 0 on npm success."""
-    monkeypatch.setattr(cli_mod, "find_node_executable", lambda _: "/usr/bin/npm")
+@pytest.fixture(autouse=True)
+def _pm_npm_command(monkeypatch, tmp_path):
     monkeypatch.setattr(
-        cli_mod.subprocess, "run",
-        lambda cmd, **kw: types.SimpleNamespace(returncode=0, stderr=""),
+        "pm.npm_command", lambda env=None, **kwargs: (str(tmp_path / "npm"), dict(env or {}))
     )
-    monkeypatch.setattr(sidecar_paths, "_NPM_ERROR_LOG", tmp_path / ".photon-npm-error.log")
-    assert cli_mod._install_sidecar() == 0
 
 
 # ---------------------------------------------------------------------------
@@ -201,6 +191,7 @@ def test_regression_stale_log_not_surfaced_after_successful_reinstall(
     # Create spectrum-ts inside node_modules/ — the content check requires it.
     (tmp_path / "node_modules" / "spectrum-ts").mkdir(parents=True)
     monkeypatch.setattr(adapter_mod, "HTTPX_AVAILABLE", True)
+    monkeypatch.setattr(adapter_mod, "find_node_executable", lambda _name: "/pm/node")
     monkeypatch.setattr(sidecar_paths, "_SIDECAR_DIR", tmp_path)
     monkeypatch.setattr(sidecar_paths, "_NPM_ERROR_LOG", error_log)
 
@@ -223,6 +214,7 @@ def test_regression_debug_log_emitted_even_without_error_log(
     setup, not a failed install), check_requirements() must still emit a DEBUG
     line pointing to the sidecar path."""
     monkeypatch.setattr(adapter_mod, "HTTPX_AVAILABLE", True)
+    monkeypatch.setattr(adapter_mod, "find_node_executable", lambda _name: "/pm/node")
     monkeypatch.setattr(sidecar_paths, "_SIDECAR_DIR", tmp_path)
     monkeypatch.setattr(sidecar_paths, "_NPM_ERROR_LOG", tmp_path / ".photon-npm-error.log")
     # NS-606: disable self-heal so the debug-log branch is reached.

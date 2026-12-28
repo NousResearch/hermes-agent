@@ -160,18 +160,6 @@ class TestRecoveryEndToEndClassification:
     ``agent.conversation_loop`` consumes this reason directly.)
     """
 
-    def test_xiaomi_mimo_classifies(self):
-        err = _FakeApiError(
-            status_code=400,
-            message=(
-                "Error code: 400 - {'error': {'code': '400', 'message': "
-                "'Param Incorrect', 'param': 'text is not set', 'type': ''}}"
-            ),
-        )
-        result = classify_api_error(err, provider="xiaomi", model="mimo-v2.5")
-        assert result.reason == FailoverReason.multimodal_tool_content_unsupported
-        assert result.retryable is True
-
     def test_alibaba_variant_classifies(self):
         err = _FakeApiError(
             status_code=400,

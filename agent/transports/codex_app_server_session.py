@@ -18,17 +18,20 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from agent.codex_responses_adapter import _format_responses_error
+from agent.error_classifier import FailoverReason, classify_api_error
 from agent.redact import redact_sensitive_text
 from agent.transports.codex_app_server import (
     CodexAppServerClient, CodexAppServerError, CodexAppServerTransportError,
 )
 from agent.transports.codex_event_projector import CodexEventProjector, ProjectionResult
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
+from session_rules.turns import _IMAGE_PART_TYPES
 
 logger = logging.getLogger(__name__)
 
 
 _STDERR_TAIL_LINES = 12  # stderr tail on generic errors: legible, yet enough for a config/auth diagnostic
+_TIER_UNKNOWN = object()  # thread resumed: the tier it carries is not known
 
 # Hermes' tools.terminal.security_mode -> Codex permissions profile id.
 # Missing config -> workspace-write (Codex's own default).
@@ -54,8 +57,14 @@ class TurnResult:
     token_usage_last: Optional[dict[str, Any]] = None
     model_context_window: Optional[int] = None
     compacted: bool = False
+    # The turn hit a context-window overflow (see _names_context_overflow): the thread itself is over the
+    # window. Sticky: an untyped turn/completed after a typed `error` notification does not reset it.
+    context_window_exceeded: bool = False
     # Codex likely wedged (turn timeout, dead subprocess, token refresh failure): caller respawns next turn.
     should_retire: bool = False
+    # The reply was accepted at the deadline without turn/completed: codex reports a turn's usage before
+    # turn/completed, so a missing reading is unknown, not absent (never the #2153 usage-less signal).
+    completion_unconfirmed: bool = False
 
 
 # Some codex versions stream ``<turn_aborted>`` as raw agentMessage text when an
@@ -102,7 +111,6 @@ def _notification_belongs_to_turn(note: dict, *, thread_id: Optional[str], turn_
 
 
 _TEXT_PART_TYPES = frozenset({"text", "input_text"})
-_IMAGE_PART_TYPES = frozenset({"image", "image_url", "input_image"})
 _IMAGE_URL_SCHEMES = ("data:", "http://", "https://")
 
 
@@ -120,8 +128,7 @@ def _image_part_to_turn_input(item: dict) -> Optional[dict]:
         return None
     if ref.startswith(_IMAGE_URL_SCHEMES):
         return {"type": "image", "url": ref}
-    if ref.startswith("file://"):
-        ref = ref[len("file://"):]
+    ref = ref.removeprefix("file://")
     return {"type": "localImage", "path": ref}
 
 
@@ -169,7 +176,7 @@ _PRIMARY_ONLY_OAUTH_HINTS = ("401 unauthorized", "unauthorized", "oauth", "auth 
 
 _OAUTH_REAUTH_HINT = (
     "Codex authentication failed — your ChatGPT/Codex login looks expired or invalid. Run `codex login` to refresh, "
-    "then retry. (Fall back to default runtime with `/codex-runtime auto` if the issue persists.)"
+    "then retry. (Fall back to default runtime with `/model --runtime auto` if the issue persists.)"
 )
 
 
@@ -225,10 +232,13 @@ class CodexAppServerSession:
         # A codex thread id persisted by an earlier process for this Hermes session: the first
         # ``ensure_started`` issues ``thread/resume`` for it instead of ``thread/start``.
         self._resume_thread_id = resume_thread_id
-        # ``thread/start.model`` / ``.modelProvider``: select a provider from codex's own
-        # ``[model_providers.<id>]`` table. Only the id travels; codex reads base_url/env_key itself.
+        # ``thread/start.model``: the Hermes-selected slug, for every provider. ``.modelProvider``: a named
+        # custom provider's id in codex's own ``[model_providers.<id>]`` table; only the id travels, codex
+        # reads base_url/env_key itself.
         self._model = (model or "").strip() or None
         self._model_provider = (model_provider or "").strip() or None
+        # The tier this thread last received on turn/start; None = codex's own default, never overridden.
+        self._service_tier_sent: Any = None
         # Hermes' composed system prompt (SOUL.md, memory, channel overrides). Sent ONCE per thread as
         # ``thread/start.developerInstructions``: codex keeps its own base instructions (tool guidance) and
         # inserts this as the first developer message of every model request. ``baseInstructions`` would
@@ -278,6 +288,9 @@ class CodexAppServerSession:
         if self._resume_thread_id:
             wanted, self._resume_thread_id = self._resume_thread_id, None  # one attempt per stored id
             thread_id = self._resume_thread(wanted, params)
+            # A resumed thread may carry a tier an earlier process selected (CLI ``/fast`` rebuilds the agent),
+            # so its first turn sends Hermes' tier even when that is a clearing null.
+            self._service_tier_sent = _TIER_UNKNOWN
             logger.info("codex app-server thread resumed: id=%s cwd=%s", thread_id[:8], self._cwd)
         else:
             if self._history_seed:
@@ -289,6 +302,7 @@ class CodexAppServerSession:
                 raise CodexAppServerError(
                     code=-32603, message=f"codex thread/start returned no thread id (payload keys: {sorted(result.keys())})",
                 )
+            self._service_tier_sent = None  # a new thread runs codex's own configured tier
             logger.info("codex app-server thread started: id=%s profile=%s cwd=%s", thread_id[:8], self._permission_profile, self._cwd)
         self._thread_id = thread_id
         return thread_id
@@ -336,9 +350,18 @@ class CodexAppServerSession:
                 "turn/steer",
                 {"threadId": thread_id, "input": [{"type": "text", "text": cleaned}], "expectedTurnId": turn_id}, timeout=10,
             )
-        except (CodexAppServerError, TimeoutError):
+        except CodexAppServerTransportError as exc:
+            if exc.post_dispatch:
+                logger.debug("turn/steer transport lost after dispatch for active Codex turn", exc_info=True)
+                raise
+            logger.debug("turn/steer transport unavailable for active Codex turn", exc_info=True)
+            return False
+        except CodexAppServerError:
             logger.debug("turn/steer rejected for active Codex turn", exc_info=True)
             return False
+        except TimeoutError:
+            logger.debug("turn/steer acknowledgement timed out for active Codex turn", exc_info=True)
+            raise
         accepted_turn_id = response.get("turnId") if isinstance(response, dict) else None
         return accepted_turn_id in {None, turn_id}
 
@@ -392,6 +415,8 @@ class CodexAppServerSession:
             self._retire(result, self._format_error_with_stderr(f"{label} failed", exc))
         except CodexAppServerError as exc:
             self._set_classified_error(result, f"{label} failed", exc.message, exc)
+            result.context_window_exceeded = (result.context_window_exceeded or _names_context_overflow(exc.message)
+                                              or (isinstance(exc.data, dict) and _names_context_overflow(exc.data)))
         except TimeoutError as exc:
             hint = _classify_oauth_failure(stderr=self._stderr_blob(40))
             self._retire(result, hint or self._format_error_with_stderr(f"{label} timed out", exc))
@@ -427,6 +452,9 @@ class CodexAppServerSession:
             except Exception:  # pragma: no cover - display callback
                 logger.debug("on_event callback raised", exc_info=True)
         _apply_accounting_notification(result, note)
+        if note.get("method") == "error" and _names_context_overflow((note.get("params") or {}).get("error")):
+            # Typed overflow in an `error` notification (also when drained before an approval request).
+            result.context_window_exceeded = True
         self._track_pending_file_change(note)
         projection = projector.project(note)
         if projection.messages:
@@ -444,10 +472,16 @@ class CodexAppServerSession:
         return projection, aborted
 
     def run_turn(
-        self, user_input: Any, *, turn_timeout: float = 600.0,
+        self, user_input: Any, *, model: Optional[str] = None, reasoning_effort: Optional[str] = None,
+        service_tier: Optional[str] = None, turn_timeout: float = 600.0,
         notification_poll_timeout: float = 0.25, post_tool_quiet_timeout: float = 90.0,
     ) -> TurnResult:
         """Send a user message and block until turn/completed, bridging approvals and projecting items.
+
+        model / reasoning_effort: sent on ``turn/start`` (codex applies them to this and later turns), so an
+        in-place ``/model`` or effort change reaches a thread that was started with other settings.
+        service_tier: sent only when it differs from what this thread last received, so codex's own configured
+        tier is left alone until Hermes selects one, and ``None`` after a selection clears it.
 
         post_tool_quiet_timeout: if codex emits a tool completion and then goes quiet for this many seconds
         without emitting another item or `turn/completed`, log a warning (once per tool result) and keep
@@ -463,12 +497,16 @@ class CodexAppServerSession:
                 result.interrupted = True
             else:
                 input_items, result.submitted_user_text = _build_turn_input(user_input)
-                ts = self._request_for(
-                    result, "turn/start",
-                    {"threadId": self._thread_id, "input": input_items},
-                    "turn/start",
-                )
+                params: dict[str, Any] = {"threadId": self._thread_id, "input": input_items}
+                if model:
+                    params["model"] = model
+                if reasoning_effort is not None:
+                    params["effort"] = reasoning_effort
+                if service_tier != self._service_tier_sent:
+                    params["serviceTier"] = service_tier
+                ts = self._request_for(result, "turn/start", params, "turn/start")
                 if ts is not None:
+                    self._service_tier_sent = service_tier
                     self._run_started_turn(result, ts, turn_timeout, notification_poll_timeout, post_tool_quiet_timeout)
         self._interrupt_event.clear()
         return result
@@ -530,9 +568,13 @@ class CodexAppServerSession:
                 return aborted
             turn_obj = (note.get("params") or {}).get("turn") or {}
             turn_status = turn_obj.get("status")
-            if turn_status and turn_status not in {"completed", "interrupted"} and turn_obj.get("error"):
+            if turn_status == "interrupted":
+                # Server-ended turn (as compact_thread reads it): not a completed reply that omitted usage.
+                result.interrupted = True
+            elif turn_status and turn_status != "completed" and turn_obj.get("error"):
                 err_msg = _format_responses_error(turn_obj["error"], str(turn_status))
                 self._set_classified_error(result, f"turn ended status={turn_status}", err_msg, err_msg)
+                result.context_window_exceeded = result.context_window_exceeded or _names_context_overflow(turn_obj["error"])
             return True
 
         self._drive_turn(
@@ -594,7 +636,7 @@ class CodexAppServerSession:
                 "codex app-server turn reached deadline after a completed assistant message but before "
                 "turn/completed; accepting the assistant text as the terminal response"
             )
-            turn_complete = True
+            turn_complete = result.completion_unconfirmed = True
 
         if not turn_complete and not result.interrupted:
             self._issue_interrupt(result.turn_id)
@@ -780,6 +822,20 @@ def _summarize_file_changes(raw_changes: list) -> str:
     if len(paths) > 3:
         preview += f", +{len(paths) - 3} more"
     return f"{counts}: {preview}" if preview else counts
+
+
+def _names_context_overflow(error: Any) -> bool:
+    """codex-rs ``codexErrorInfo == "contextWindowExceeded"`` is the typed overflow verdict. An overflow codex
+    does not map to it (a custom provider's error: missing or other code) is recognised by the shared overflow
+    classifier on its message, so every overflow ends the post-compaction wait; transient failures do not."""
+    message = error
+    if isinstance(error, dict):
+        if error.get("codexErrorInfo") == "contextWindowExceeded":
+            return True
+        message = error.get("message")
+    if not isinstance(message, str) or not message.strip():
+        return False
+    return classify_api_error(RuntimeError(message)).reason is FailoverReason.context_overflow
 
 
 def _apply_accounting_notification(result: TurnResult, note: dict) -> None:

@@ -17,7 +17,7 @@ from typing import Iterable
 def _version_tuple(parts: Iterable[object]) -> tuple[int, int, int]:
     values = [int(part) for part in parts]
     values.extend([0] * (3 - len(values)))
-    return tuple(values[:3])
+    return (values[0], values[1], values[2])
 
 
 def is_sqlite_wal_reset_vulnerable(version_info: tuple[int, ...]) -> bool:
@@ -76,7 +76,7 @@ def probe_sqlite_runtime(python: str | Path, *, timeout: float = 30.0) -> SQLite
     """Probe SQLite in *python*, never the caller's linked SQLite."""
     try:
         result = subprocess.run(
-            [str(python), "-I", "-c", _PROBE_SCRIPT], capture_output=True, text=True, timeout=timeout,
+            [str(python), "-I", "-c", _PROBE_SCRIPT], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
             check=False, env=isolated_interpreter_env())
     except (OSError, subprocess.TimeoutExpired):
         return None

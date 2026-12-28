@@ -1419,7 +1419,7 @@ function presetTitle(
     return cronRowTitle(part, args)
   }
 
-  // Failed image calls fall back from the image card to this row; match the error mark.
+  // A failed image call shows this row instead of the image card, so its title must agree with the error mark.
   if (tool === 'image_generate' && part.result !== undefined && toolStatus(part, result) !== 'success') {
     return { title: translateNow('assistant.tool.imageGenerateFailed') }
   }

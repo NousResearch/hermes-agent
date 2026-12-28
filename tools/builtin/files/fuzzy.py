@@ -564,6 +564,21 @@ def fuzzy_find_and_replace(content: str, old_string: str, new_string: str,
     return result
 
 
+def _at_only_whole_place(content: str, matches: list[Span], hunk_text: str) -> list[Span]:
+    """The match at the one place where the file's lines are the patch hunk's lines, blank ones included; all
+    ``matches`` when no place or several are. A match alone does not say so: ``\\nfoo()`` is found below any
+    line, and in ``foo().run()``. Every line of the file is read, as a strategy can miss a place."""
+    want, rows = [line.rstrip() for line in hunk_text.split("\n")], content.removesuffix("\n").split("\n")
+    if want[0] and want[-1]:
+        return matches
+    lines = [row.rstrip() for row in rows]
+    places = [i for i, line in enumerate(lines) if line == want[0] and lines[i:i + len(want)] == want]
+    if len(places) != 1:
+        return matches
+    start = sum(len(row) + 1 for row in rows[:places[0]])
+    return [span for span in matches if start <= span[0] <= start + len(rows[places[0]])] or matches
+
+
 def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_all: bool,
                         strategies: list[tuple[str, Callable[[str, str], list[Span]]]],
                         keep_line_endings: KeepEndings = False) -> Optional[tuple]:
@@ -588,6 +603,8 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
                     return content, 0, None, OMITTED_BLANK_LINE_ERROR
                 new_string = kept.pop() or ""
                 keep_line_endings = keep_line_endings is not False  # kept_lines indexes the shorter old_string
+        if len(matches) > 1 and isinstance(keep_line_endings, list):
+            matches = _at_only_whole_place(content, matches, old_string)
         if len(matches) > 1 and not replace_all:
             _note_edit_match(None, "ambiguous")
             locations = _format_match_locations(content, matches)

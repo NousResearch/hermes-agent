@@ -77,13 +77,15 @@ class MessageDeduplicator:
 
 
 def carry_inbound_dedup(predecessor: Any, adapter: Any) -> None:
-    """Seed a rebuilt adapter's dedup caches from the instance it replaces (call before connect).
+    """Seed a rebuilt adapter's dedup caches and its memory of sent files from the instance it replaces (call before connect).
 
     The runner's reconnect path builds a NEW adapter; without this a platform replaying a recent
     inbound ID after the reconnect (websocket resume, webhook retry, unacked poll batch) is
     admitted and answered a second time."""
     if predecessor is None:
         return
+    if (sent_files := getattr(predecessor, "_sent_file_versions", None)) is not None:
+        adapter._sent_file_versions = sent_files  # shared: an upload may still be under way on the old one
     for name, previous in vars(predecessor).items():
         current = getattr(adapter, name, None)
         if isinstance(previous, MessageDeduplicator) and isinstance(current, MessageDeduplicator) and current is not previous:

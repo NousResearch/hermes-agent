@@ -37,6 +37,7 @@ from gateway.platforms.base import (
     SendResult,
 )
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.helpers import carry_inbound_dedup
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource, build_session_key
 
@@ -501,3 +502,101 @@ async def test_streamed_explicit_media_resend_is_delivered(tmp_path, monkeypatch
 
 
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rewritten", [True, False])
+async def test_bare_path_of_an_already_sent_file(tmp_path, monkeypatch, rewritten):
+    """"The new version is at <path>": a file written since it was last sent is attached. An unchanged one is not
+    sent again, and the text keeps its path instead of ending in "is at"."""
+    pdf = tmp_path / "report.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    monkeypatch.setattr("gateway.platforms.base.validate_media_delivery_path", lambda path, **_: str(path))
+    adapter = _DummyAdapter()
+    adapter._keep_typing = _hold_typing
+    store = _StubStore([str(pdf)])
+    written = pdf.stat().st_mtime
+    for message in store._transcript:
+        message["timestamp"] = written - 60 if rewritten else written + 60
+    adapter.set_session_store(store)
+
+    async def handler(_event):
+        return f"Fixed the title. The new version is at {pdf}"
+
+    adapter.set_message_handler(handler)
+    event = _make_event()
+    await adapter._process_message_background(event, build_session_key(event.source))
+
+    assert adapter.documents == ([str(pdf)] if rewritten else [])
+    assert (str(pdf) in adapter.sent[0]["content"]) is not rewritten
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name, upload_works, uploads", [("report.pdf", True, 1), ("chart.png", True, 1), ("report.pdf", False, 2)])
+async def test_rewritten_file_is_attached_once(tmp_path, monkeypatch, name, upload_works, uploads):
+    """The new version arrives with the first reply that names it, not with every later one; an upload that failed
+    is tried again."""
+    file = tmp_path / name
+    file.write_bytes(b"v2")
+    monkeypatch.setattr("gateway.platforms.base.validate_media_delivery_path", lambda path, **_: str(path))
+    adapter = _DummyAdapter()
+    adapter._keep_typing = _hold_typing
+    attempts = []
+
+    async def upload(*_args, **_kwargs):
+        attempts.append(1)
+        return SendResult(success=upload_works, error=None if upload_works else "no")
+    adapter.send_document = adapter.send_multiple_images = upload
+    store = _StubStore([str(file)])
+    for message in store._transcript:
+        message["timestamp"] = file.stat().st_mtime - 60
+    adapter.set_session_store(store)
+
+    async def handler(_event):
+        return f"Find it here: {file}"
+    adapter.set_message_handler(handler)
+    event = _make_event()
+    for _ in range(2):
+        await adapter._process_message_background(event, build_session_key(event.source))
+
+    assert len(attempts) == uploads
+    if uploads == 1:
+        assert str(file) in adapter.sent[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_sent_file_edited_in_the_same_turn_is_not_attached_again(tmp_path, monkeypatch):
+    """"Working on it", the file is written, "MEDIA:file": the stored turn can carry the time of its first line,
+    which is older than the file. Naming the file later, also after a reconnect, does not send it again."""
+    file, archive = tmp_path / "report.pdf", tmp_path / "report.pdf.zip"
+    file.write_bytes(b"v1")
+    archive.write_bytes(b"zip")
+    monkeypatch.setattr("gateway.platforms.base.validate_media_delivery_path", lambda path, **_: str(path))
+    store = _StubStore([str(file)])
+    for message in store._transcript:
+        message["timestamp"] = file.stat().st_mtime - 60
+    event = _make_event()
+
+    async def reply(adapter, text):
+        async def handler(_event):
+            return text
+        adapter._keep_typing = _hold_typing
+        adapter.set_session_store(store)
+        adapter.set_message_handler(handler)
+        await adapter._process_message_background(event, build_session_key(event.source))
+
+    first, reconnected = _DummyAdapter(), _DummyAdapter()
+    await reply(first, f"Done MEDIA:{file}")
+    await reply(first, f"It is at {file}")
+    carry_inbound_dedup(first, reconnected)
+    await reply(reconnected, f"It is at {file}, packed: {archive}")
+
+    assert first.documents == [str(file)] and str(file) in first.sent[-1]["content"]
+    assert reconnected.documents == [str(archive)] and f"It is at {file}, packed:" in reconnected.sent[-1]["content"]
+
+
+def test_attached_path_is_not_cut_out_of_a_longer_one(tmp_path):
+    new, old = tmp_path / "report.pdf", tmp_path / "report.pdf.zip"
+    new.write_bytes(b"1")
+    old.write_bytes(b"2")
+    assert BasePlatformAdapter.extract_local_files(f"New {new}, old {old}", keep=[str(old)])[1] == f"New , old {old}"

@@ -429,7 +429,7 @@ from gateway.platform_registry import registered_trait as _registered_trait
 from gateway.platforms.helpers import (
     append_text as _append_text, consume_detached_handler_exception as _consume_detached_handler_exception, defer_turn_cleanup,
     fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key,
-    typing_refresh_wanted, hash_for_log)
+    typing_refresh_wanted, hash_for_log, bounded_put)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback, turn_run_generation
 from gateway.platforms.base_delivery_ledger import (
     finalize_final_obligation, ledger_attempted, ledger_bracket, record_final_obligation, send_ledgered_final)
@@ -1496,6 +1496,7 @@ class _ExtractedResponse:
     force_document_attachments: bool
     pre_extract: str
     staging_failed: bool = False
+    session_key: str = ""
 
 
 _PLAINTEXT_GATEWAY_RESTART_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -1814,6 +1815,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         self._pending_text_batches: dict[TextBatchKey, MessageEvent] = {}
         self._pending_text_batch_tasks: dict[TextBatchKey, asyncio.Task] = {}
         self._session_tasks: dict[str, asyncio.Task] = {}
+        self._sent_file_versions: dict[str, Optional[int]] = {}  # "session key, newline, bare path" -> write time when attached
         # Busy-text policy is a per-profile config decision the runner installs after construction
         # (``_wire_adapter_handlers``); a constructor-time process-env read would freeze the launch
         # profile's values into every profile's adapter under multiplexing (#116893). Defaults here
@@ -2401,7 +2403,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 self._pending_text_batch_tasks.pop(key, None)
 
     def _history_media_paths_for_session(self, session_key: str) -> Optional[set]:
-        """Return media paths already delivered in prior turns of this session
+        """Return media paths already delivered in prior turns of this session and not rewritten since
         (MEDIA: tags / image_generate payloads), so an echoed old tag isn't re-sent."""
         store = getattr(self, "_session_store", None)
         if not store:
@@ -2419,24 +2421,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             return None
         except Exception:
             return None
-        if not transcript:
-            return None
-        # Exclude the CURRENT TURN (from the last user message on): rows persist as produced, so a
-        # text_to_speech media_tag would otherwise dedup away its own attachment.
-        history = list(transcript)
-        last_user_idx = next(
-            (i for i in range(len(history) - 1, -1, -1) if history[i].get("role") == "user"), None)
-        if last_user_idx is not None:
-            history = history[:last_user_idx]
-        else:
-            # No user row (unusual store shape): at least drop the trailing reply.
-            last_reply = next((msg for msg in reversed(history) if msg.get("role") == "assistant"), None)
-            if last_reply is not None:
-                history.remove(last_reply)
-        if not history:
-            return None
-        from gateway.run_media_append import _collect_history_media_paths  # lazy: it imports us
-        return _collect_history_media_paths(history)
+        from gateway.run_media_append import unchanged_history_media_paths  # lazy: it imports us
+        versions = getattr(self, "_sent_file_versions", {})
+        return unchanged_history_media_paths(list(transcript or ()), lambda path: versions.get(f"{session_key}\n{path}"))
 
     async def _bounded_history_media_paths_for_session(self, session_key: str) -> Optional[set]:
         """Run best-effort history lookup in a bounded isolated daemon thread."""
@@ -3102,12 +3089,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         return re.sub(r'\n{3,}', '\n\n', _strip_media_tag_directives(text)).rstrip()
 
     @staticmethod
-    def extract_local_files(content: str) -> tuple[list[str], str]:
+    def extract_local_files(content: str, keep: Any = ()) -> tuple[list[str], str]:
         """Bare local file paths (absolute, ``~/`` or drive-letter) with deliverable extensions ->
         ``(expanded_paths, cleaned_text)``. Candidates must exist on disk (URLs / hallucinated paths
         ignored); paths inside fenced or inline code are skipped so code samples are never
         mutilated. A credential-denylisted path is neither returned nor cut from the text, so the
-        reader keeps its name (#154893). Dispatch by type lives in ``gateway/run.py``."""
+        reader keeps its name (#154893); neither are expanded paths in ``keep``."""
         ext_part = '|'.join(e.lstrip('.') for e in MEDIA_DELIVERY_EXTS)
         # (?<![/:\w.]) rejects URL/relative matches (https://…/img.png, ./foo.png); (?:~/|/) anchors
         # absolute or home-relative Unix paths, (?:[A-Za-z]:[/\\]) Windows drive-letter paths (#34632).
@@ -3131,8 +3118,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if not unique:
             return [], content
         cleaned = content
-        for raw in unique.values():
-            cleaned = cleaned.replace(raw, '')
+        for expanded, raw in unique.items():
+            cleaned = cleaned if expanded in keep else cleaned.replace(raw, '')
         return list(unique), re.sub(r'\n{3,}', '\n\n', cleaned).strip()
 
     async def _keep_typing(self, chat_id: str, interval: float = 2.0, metadata=None,
@@ -3969,21 +3956,29 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def _deliver_media_attachments(
         self, event: MessageEvent, media_files: list, local_files: list, *,
         force_document_attachments: bool, human_delay: float, metadata: dict[str, Any],
-        record_delivery: Callable) -> None:
+        record_delivery: Callable, session_key: str = "") -> None:
         """Deliver MEDIA-tag files and detected local files by type: images batched via
         ``send_multiple_images`` unless ``[[as_document]]``; otherwise audio → send_voice (MEDIA
         tags only, never bare local files), video → send_video, else send_document. Every failure is
-        reported. Each send feeds ``record_delivery`` so media-only turns report SUCCESS."""
+        reported. Each send feeds ``record_delivery`` so media-only turns report SUCCESS; the version of
+        each bare file that arrived is kept, so naming it again does not attach it again."""
         from urllib.parse import quote as _quote
+        from gateway.run_media_append import file_version  # lazy: it imports us
+        versions = {p: file_version(p) for p in local_files}
+
+        def _remember_sent(path: str) -> None:
+            if path in versions:
+                bounded_put(self._sent_file_versions, f"{session_key}\n{path}", versions[path], 1000)
 
         def _as_image(path: str) -> bool:
             return Path(path).suffix.lower() in _IMAGE_EXTS and not force_document_attachments
         _image_paths = [p for p, is_voice in media_files if not is_voice and _as_image(p)]
         _image_paths += [p for p in local_files if _as_image(p)]
         if _image_paths:
-            await self._send_image_batch(
-                event, [(f"file://{_quote(p)}", "") for p in _image_paths], metadata, human_delay,
-                record_delivery)
+            if await self._send_image_batch(
+                    event, [(f"file://{_quote(p)}", "") for p in _image_paths], metadata, human_delay, record_delivery):
+                for path in _image_paths:
+                    _remember_sent(path)
         chat_id = event.source.chat_id
 
         async def _send_one(path: str, *, is_voice: bool, media_tag: bool) -> SendResult:
@@ -4011,7 +4006,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if human_delay > 0:
                 await asyncio.sleep(human_delay)
             try:
-                record_delivery(await _send_one(path, is_voice=is_voice, media_tag=media_tag))
+                result = await _send_one(path, is_voice=is_voice, media_tag=media_tag)
+                record_delivery(result)
+                if result.success:
+                    _remember_sent(path)
             except Exception as err:
                 record_delivery(SendResult(success=False, error=str(err)))
                 if media_tag:
@@ -4021,8 +4019,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     async def _send_image_batch(
         self, event: MessageEvent, images: list, metadata: dict[str, Any], human_delay: float,
-        record_delivery: Callable) -> None:
-        """Batch-send images; a failure is logged (never raised), recorded, and noticed unless a link/notice went out."""
+        record_delivery: Callable) -> bool:
+        """Batch-send images; a failure is logged (never raised), recorded, and noticed unless a link/notice went out.
+        True when it arrived."""
         try:
             result = await self.send_multiple_images(chat_id=event.source.chat_id, images=images, metadata=metadata, human_delay=human_delay)
         except Exception as batch_err:
@@ -4035,6 +4034,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 await self._notify_media_delivery_failure(event.source.chat_id, "", kind="image", metadata=metadata)
         record_delivery(result)  # a footer the captioned photo lost goes out on its own (#74547):
         await send_footer_unless_captioned(self, event.source.chat_id, images, result, metadata, record_delivery)
+        return result is None or result.success
 
     def _final_delivery_metadata(self, source: SessionSource, metadata: dict[str, Any]) -> dict[str, Any]:
         """Resolve transport metadata before recording and sending the same final."""
@@ -4116,7 +4116,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         await live._deliver_media_attachments(
             event, media_files, local_files,
             force_document_attachments=extracted.force_document_attachments,
-            human_delay=human_delay, metadata=metadata, record_delivery=record_delivery)
+            human_delay=human_delay, metadata=metadata, record_delivery=record_delivery, session_key=extracted.session_key)
         if extracted.staging_failed:
             await live._notify_media_delivery_failure(event.source.chat_id, "", metadata=metadata)
         elif not (anything_sent or images or local_files or media_files) and extracted.pre_extract.strip():
@@ -4155,18 +4155,18 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             text_content = _strip_media_directives(text_content).strip()
             if images:
                 logger.info("[%s] extract_images found %d image(s) in response (%d chars)", self.name, len(images), len(response))
-            local_files = []
+            with_paths, found, safe = text_content, [], {}  # safe: path as written -> the file to send
             if not is_ephemeral_response:
-                local_files, text_content = self.extract_local_files(text_content)
-                local_files = self.filter_local_delivery_paths(local_files, session_key=session_key)
-        history = (await self._bounded_history_media_paths_for_session(session_key)
-                   if local_files else None)
-        if history:
-            suppressed = [p for p in local_files if p in history]
-            if suppressed:
-                logger.info("[%s] Suppressing %d bare local file path(s) already delivered in "
-                            "this session: %s", self.name, len(suppressed), suppressed)
-                local_files = [p for p in local_files if p not in history]
+                found, text_content = self.extract_local_files(with_paths)
+                safe = {p: ok for p in found for ok in self.filter_local_delivery_paths([p], session_key=session_key)}
+        history = (await self._bounded_history_media_paths_for_session(session_key) if safe else None) or ()
+        suppressed = [p for p, ok in safe.items() if ok in history]
+        if suppressed:
+            logger.info("[%s] Suppressing %d bare local file path(s) already delivered in "
+                        "this session: %s", self.name, len(suppressed), suppressed)
+        if unsent := [p for p in found if p not in safe or p in suppressed]:  # the text must still name them
+            text_content = self.extract_local_files(with_paths, keep=unsent)[1]
+        local_files = [ok for ok in safe.values() if ok not in history]
         if local_files:
             logger.info("[%s] extract_local_files found %d file(s) in response", self.name, len(local_files))
         # Recover text only when extraction left no attachments (#29346).
@@ -4184,7 +4184,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             media_files, local_files = await stage_docker_media(media_files, local_files, cleanup)
         return footer_onto_photo_caption(self, _ExtractedResponse(text_content=text_content, images=images, media_files=media_files,
             staging_failed=len(media_files) + len(local_files) < before_staging,
-            local_files=local_files, force_document_attachments=force_document, pre_extract=pre_extract), _IMAGE_EXTS)  # #74547
+            local_files=local_files, force_document_attachments=force_document, pre_extract=pre_extract,
+            session_key=session_key), _IMAGE_EXTS)  # #74547
 
     async def _fire_post_delivery_callback(self, session_key: str, generation: int | None) -> None:
         """Run the turn's post-delivery slot; ``generation`` is read as its handler returns (#100061)."""

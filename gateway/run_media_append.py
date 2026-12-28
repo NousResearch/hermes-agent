@@ -10,8 +10,9 @@ producer added there is appended and deduped alike.
 from __future__ import annotations
 
 import json
+import os
 import re
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from gateway.media_repair import tool_name_by_call_id as _tool_name_by_call_id
 from gateway.platforms.base import BasePlatformAdapter
@@ -110,17 +111,49 @@ def _collect_history_media_paths(agent_history: list[dict[str, Any]]) -> set:
     Missing the JSON-payload shape caused #46627; missing the assistant-message shape caused repeated
     delivery when the model echoed a previous MEDIA tag.
     """
-    paths: set = set()
+    return set(_history_media_times(agent_history))
+
+
+def unchanged_history_media_paths(agent_history: list[dict[str, Any]], attached_version: Callable[[str], Optional[int]]) -> set:
+    """The paths delivered before the current turn whose file is still the one that was sent: not written since that
+    message, or since a reply that attached it by its plain path (``attached_version``: its ``file_version`` then)."""
+    return {path for path, sent_at in _history_media_times(_before_current_turn(agent_history)).items()
+            if not isinstance(sent_at, (int, float)) or (version := file_version(path)) is None
+            or version <= sent_at * 1e9 or version == attached_version(path)}
+
+
+def _before_current_turn(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drops the current turn (from the last user message on): rows persist as produced, so a text_to_speech
+    media_tag would otherwise dedup away its own attachment. Without a user row (unusual store shape) at least
+    the trailing reply goes."""
+    for role in ("user", "assistant"):
+        last = next((i for i in range(len(history) - 1, -1, -1) if history[i].get("role") == role), None)
+        if last is not None:
+            return history[:last] if role == "user" else history[:last] + history[last + 1:]
+    return history
+
+
+def file_version(path: str) -> Optional[int]:
+    """When the file was last written (ns), or None when it cannot be read."""
+    try:
+        return os.stat(os.path.expanduser(path)).st_mtime_ns
+    except (OSError, ValueError):
+        return None
+
+
+def _history_media_times(agent_history: list[dict[str, Any]]) -> dict[str, Any]:
+    """Each delivered media path with the timestamp of the last message that delivered it (None when unrecorded)."""
+    paths: dict[str, Any] = {}
     tool_name_by_call_id = _tool_name_by_call_id(agent_history)
 
-    def _add_text_media_paths(content: str) -> None:
+    def _add_text_media_paths(content: str, sent_at: Any) -> None:
         for match in _TOOL_MEDIA_RE.finditer(content):
             path = match.group(1).strip().rstrip('",}')
             if path:
-                paths.add(path)
+                paths[path] = sent_at
         # The regex misses quoted/spaced paths extract_media accepts; use the same extractor to dedup.
         media_files, _ = BasePlatformAdapter.extract_media(content)
-        paths.update(path for path, _is_voice in media_files)
+        paths.update((path, sent_at) for path, _is_voice in media_files)
 
     for msg in agent_history:
         role = msg.get("role")
@@ -131,8 +164,8 @@ def _collect_history_media_paths(agent_history: list[dict[str, Any]]) -> set:
             tool_name = tool_name_by_call_id.get(str(msg.get("tool_call_id") or msg.get("call_id") or ""))
             if tool_name in _JSON_MEDIA_TOOL_PATH_FIELDS:
                 # Same structured-only rule as delivery: an echoed prompt path was never sent.
-                paths.update(_json_payload_media_paths(tool_name, content)[:1])
+                paths.update((path, msg.get("timestamp")) for path in _json_payload_media_paths(tool_name, content)[:1])
                 continue
         if "MEDIA:" in content:
-            _add_text_media_paths(content)
+            _add_text_media_paths(content, msg.get("timestamp"))
     return paths

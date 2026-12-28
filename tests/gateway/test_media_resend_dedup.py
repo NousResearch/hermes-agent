@@ -501,3 +501,63 @@ async def test_streamed_explicit_media_resend_is_delivered(tmp_path, monkeypatch
 
 
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rewritten", [True, False])
+async def test_bare_path_of_an_already_sent_file(tmp_path, monkeypatch, rewritten):
+    """"The new version is at <path>": a file written since it was last sent is attached. An unchanged one is not
+    sent again, and the text keeps its path instead of ending in "is at"."""
+    pdf = tmp_path / "report.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    monkeypatch.setattr("gateway.platforms.base.validate_media_delivery_path", lambda path, **_: str(path))
+    adapter = _DummyAdapter()
+    adapter._keep_typing = _hold_typing
+    store = _StubStore([str(pdf)])
+    written = pdf.stat().st_mtime
+    for message in store._transcript:
+        message["timestamp"] = written - 60 if rewritten else written + 60
+    adapter.set_session_store(store)
+
+    async def handler(_event):
+        return f"Fixed the title. The new version is at {pdf}"
+
+    adapter.set_message_handler(handler)
+    event = _make_event()
+    await adapter._process_message_background(event, build_session_key(event.source))
+
+    assert adapter.documents == ([str(pdf)] if rewritten else [])
+    assert (str(pdf) in adapter.sent[0]["content"]) is not rewritten
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name, upload_works, uploads", [("report.pdf", True, 1), ("chart.png", True, 1), ("report.pdf", False, 2)])
+async def test_rewritten_file_is_attached_once(tmp_path, monkeypatch, name, upload_works, uploads):
+    """The new version arrives with the first reply that names it, not with every later one; an upload that failed
+    is tried again."""
+    file = tmp_path / name
+    file.write_bytes(b"v2")
+    monkeypatch.setattr("gateway.platforms.base.validate_media_delivery_path", lambda path, **_: str(path))
+    adapter = _DummyAdapter()
+    adapter._keep_typing = _hold_typing
+    attempts = []
+
+    async def upload(*_args, **_kwargs):
+        attempts.append(1)
+        return SendResult(success=upload_works, error=None if upload_works else "no")
+    adapter.send_document = adapter.send_multiple_images = upload
+    store = _StubStore([str(file)])
+    for message in store._transcript:
+        message["timestamp"] = file.stat().st_mtime - 60
+    adapter.set_session_store(store)
+
+    async def handler(_event):
+        return f"Find it here: {file}"
+    adapter.set_message_handler(handler)
+    event = _make_event()
+    for _ in range(2):
+        await adapter._process_message_background(event, build_session_key(event.source))
+
+    assert len(attempts) == uploads
+    if uploads == 1:
+        assert str(file) in adapter.sent[-1]["content"]

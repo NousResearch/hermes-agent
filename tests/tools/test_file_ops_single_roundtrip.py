@@ -226,6 +226,26 @@ class TestWriteFileRoundTrips:
         assert r.error is None and len(calls) == 3
         assert p.read_bytes() == b"x\r\ny\r\n"
 
+    @pytest.mark.parametrize("path_kind", ["shell", "native"])
+    @pytest.mark.parametrize("name", ["notes.txt", "code.py"])  # the text on disk is read for its endings, or for lint
+    @pytest.mark.parametrize("old, sent, new", [
+        # One line changed near a stray CRLF, and in front of a CRLF block past the first 4 KB.
+        (b"x\r\n" + b"one\n" * 1000, "y\n" + "one\n" * 1000, b"y\r\n" + b"one\n" * 1000),
+        (b"one\n" * 1500 + b"x\r\n" * 400, "two\n" + "one\n" * 1499 + "x\n" * 400, b"two\n" + b"one\n" * 1499 + b"x\r\n" * 400),
+        (b"\xef\xbb\xbfa\r\nb\nc\r\n", "a\nnew\nb\nc\n", b"\xef\xbb\xbfa\r\nnew\nb\nc\r\n"),
+        # A text with CRLF of its own is written as sent.
+        (b"a\r\nb\n", "a\r\nb\r\n", b"a\r\nb\r\n"),
+        (b"a\nb\n", "a\r\nb\n", b"a\r\nb\n"),
+        # Not mixed: as before.
+        (b"a\r\nb\r\n", "b\nnew\n", b"b\r\nnew\r\n"),
+    ])
+    def test_lines_the_new_text_keeps_have_their_own_ending(self, request, tmp_path, path_kind, name, old, sent, new):
+        ops, _calls = request.getfixturevalue(path_kind)
+        p = tmp_path / name
+        p.write_bytes(old)
+        assert ops.write_file(str(p), sent).error is None
+        assert p.read_bytes() == new
+
     def test_bom_is_read_from_disk_and_preserved(self, shell, tmp_path):
         ops, calls = shell
         p = tmp_path / "bom.txt"

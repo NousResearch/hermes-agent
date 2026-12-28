@@ -34,15 +34,15 @@ class _NotRegular(OSError):
     pass
 
 
-def probe(path: str, want_text: bool) -> Optional[tuple[bool, Optional[bytes]]]:
-    """``(has_bom, body)`` for a write target: ``body`` is the whole file when ``want_text`` else its
-    first 4 KB (the line-ending sample); ``(False, None)`` when the file is missing; None = ask the shell."""
+def probe(path: str, limit: int) -> Optional[tuple[bool, Optional[bytes]]]:
+    """``(has_bom, body)`` for a write target: ``body`` is its first ``limit`` bytes, the whole
+    file for -1; ``(False, None)`` when the file is missing; None = ask the shell."""
     try:
         fd = _open_regular(path)
         if fd is None:
             return False, None
         with open(fd, "rb") as fh:
-            data = fh.read() if want_text else fh.read(4096)
+            data = fh.read(limit)
     except OSError:
         return None
     return data.startswith(_UTF8_BOM), data

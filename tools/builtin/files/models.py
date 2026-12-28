@@ -282,6 +282,7 @@ def _normalize_line_endings(text: str, target: str) -> str:
 # Lines as LF delimits them (str.splitlines also breaks on CR, FF, VT and U+2028).
 _LF_LINE_RE = re.compile(r"[^\n]*\n|[^\n]+")
 _LINE_MATCH_LIMIT = 20_000
+_REWRITE_MATCH_LIMIT = 5_000  # a whole new text can differ all over: 19,000 such lines took 10 s
 
 
 def _split_line_ending(line: str) -> tuple[str, str]:
@@ -295,7 +296,8 @@ def _split_line_ending(line: str) -> tuple[str, str]:
 
 
 def _keep_untouched_line_endings(original: str, edited: str, fallback: Optional[str],
-                                 kept_lines: Optional[Sequence[Optional[int]]] = None) -> str:
+                                 kept_lines: Optional[Sequence[Optional[int]]] = None,
+                                 match_limit: int = _LINE_MATCH_LIMIT) -> str:
     """``edited`` with every line it shares with ``original`` carrying the ending it
     had there. An edit writes the whole file back, so normalizing the whole text
     rewrites lines the edit never touched: one CRLF in an LF file turned every line
@@ -322,7 +324,7 @@ def _keep_untouched_line_endings(original: str, edited: str, fallback: Optional[
     old_end, new_end = len(old) - tail, len(new) - tail
     blocks = [("equal", 0, head, 0, head)]
     by_position = ("span", head, old_end, head, new_end)
-    if max(old_end, new_end) - head > _LINE_MATCH_LIMIT:
+    if max(old_end, new_end) - head > match_limit:
         # Matching is quadratic; past the limit the span is paired by position rather
         # than stalling the edit, so a line between two distant hunks keeps its own ending.
         blocks.append(by_position)
@@ -363,6 +365,23 @@ def _keep_untouched_line_endings(original: str, edited: str, fallback: Optional[
                 ending = ending_near(near) or ending
             out.append(body + ending)
     return "".join(out)
+
+
+# How much of a file ``write_file`` reads for its line endings when nothing else needs its text.
+EOL_SCAN_BYTES = 2_000_000
+
+
+def with_file_line_endings(content: str, on_disk: str) -> str:
+    """``content``, a whole new text for the file that holds ``on_disk``, with that file's line endings: tools show
+    and send bare LF. In a file that mixes them each line the new text keeps has its own ending; a text that brings
+    CRLF itself says what it wants there."""
+    crlf, lines = on_disk.count("\r\n"), on_disk.count("\n")
+    if len(on_disk.encode("utf-8", "replace")) >= EOL_SCAN_BYTES or crlf == lines:  # not all of it was read, or not mixed
+        return _normalize_line_endings(content, "\r\n") if _detect_line_ending(on_disk) == "\r\n" else content
+    if not crlf or "\r\n" in content:
+        return content
+    return _keep_untouched_line_endings(_strip_bom(on_disk)[0], content, "\r\n" if crlf * 2 > lines else "\n",
+                                        match_limit=_REWRITE_MATCH_LIMIT)
 
 
 def _keep_paired_line_endings(old: list[tuple[str, str]], new: list[tuple[str, str]],

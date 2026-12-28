@@ -176,10 +176,12 @@ def _image_block_from_openai_url(url: str) -> dict[str, Any]:
     url = str(url or "").strip()
     if not url.startswith("data:"):
         return {"type": "image", "source": {"type": "url", "url": url}}
-    data = url.partition(",")[2]
-    if (sniffed := _sniff_mime_from_base64(data)) in _ANTHROPIC_SUPPORTED_MEDIA_TYPES:
-        return {"type": "image", "source": {"type": "base64", "media_type": sniffed, "data": data}}
-    unsupported = unsupported_inline_image_media_type(url) or sniffed
+    unsupported = unsupported_inline_image_media_type(url)
+    if unsupported is None:  # the label alone is acceptable, so the request was refused only if the bytes disagree
+        data = url.partition(",")[2]
+        if (sniffed := _sniff_mime_from_base64(data)) in _ANTHROPIC_SUPPORTED_MEDIA_TYPES:
+            return {"type": "image", "source": {"type": "base64", "media_type": sniffed, "data": data}}
+        unsupported = sniffed
     if unsupported == "image/svg+xml" and (png_url := rasterize_svg_data_url(url)) is not None:
         url, unsupported = png_url, None
     if unsupported is not None:

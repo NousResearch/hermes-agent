@@ -2,6 +2,7 @@
 
 - The launch link ``hermes webapp`` hands out may be spent by the login that asked for it (its SSH tunnel
   carries the browser after ``su``), by the server's own user, and by nobody else; a refusal is named.
+- Nous sign-in registered for a LAN address this machine no longer has is reported, never guessed at.
 """
 from __future__ import annotations
 
@@ -99,3 +100,52 @@ def test_the_launch_page_names_the_reason_a_link_did_not_open(gateway, answer, s
     ran = subprocess.run([node, "-e", _RUN_LAUNCH_SCRIPT, page, json.dumps(answer)], capture_output=True,
                          encoding="utf-8", timeout=30, check=True)
     assert says in ran.stdout and "hermes webapp" in ran.stdout
+
+
+@pytest.fixture
+def registered(monkeypatch, tmp_path):
+    """``registered(callback)``: a home whose Nous sign-in was registered at *callback*, on a machine now
+    at 192.168.1.77 and holding no other address."""
+    from hermes_cli import webapp_access
+
+    monkeypatch.delenv("HERMES_HOSTING", raising=False)
+    monkeypatch.setattr("hermes_constants.is_container", lambda: False)
+    monkeypatch.setattr(webapp_access, "lan_address", lambda: "192.168.1.77")
+    monkeypatch.setattr(webapp_access, "_holds_address", lambda address: address == "192.168.1.77", raising=False)
+
+    def home(callback):
+        record = tmp_path / "webapp" / "sign-in-registration.json"
+        record.parent.mkdir(mode=0o700, exist_ok=True)
+        record.write_text(json.dumps({"own_client": True, "portal": "https://portal.example.test",
+                                      "client_id": "agent:webapp", "callback": callback}), encoding="utf-8")
+        return tmp_path
+
+    return home
+
+
+def test_a_lost_lan_address_is_named_with_the_command_that_registers_the_new_one(registered, monkeypatch, caplog):
+    from hermes_cli import webapp_access
+
+    home = registered("http://192.168.1.50:9120/auth/callback")
+    address, note = webapp_access.sign_in_address(home, "0.0.0.0", 9120, "")
+    assert address is None and note is not None
+    for part in ("http://192.168.1.50:9120", "192.168.1.77", "webapp register --lan"):
+        assert part in note
+    monkeypatch.setattr(webapp_access, "_WARNED_LOST_ADDRESSES", set())
+    for _ in range(2):  # the start and every sign-in ask; one change of address is one warning
+        webapp_access.warn_lost_lan_address(home, "0.0.0.0", "")
+    assert [record.getMessage() for record in caplog.records] == [note]
+
+
+@pytest.mark.parametrize(("callback", "bound", "public_url"), [
+    ("http://192.168.1.77:9120/auth/callback", "0.0.0.0", ""),  # still this machine's
+    ("http://hermes.lan:9120/auth/callback", "0.0.0.0", ""),  # a name follows the machine
+    ("http://8.8.8.8:9120/auth/callback", "0.0.0.0", ""),  # a router may forward a public address
+    ("https://hermes.example.com/auth/callback", "0.0.0.0", ""),
+    ("http://192.168.1.50:9120/auth/callback", "127.0.0.1", ""),  # local only: no LAN sign-in
+    ("http://192.168.1.50:9120/auth/callback", "0.0.0.0", "https://hermes.example.com"),
+])
+def test_an_address_that_may_still_work_draws_no_warning(registered, callback, bound, public_url):
+    from hermes_cli import webapp_access
+
+    assert webapp_access.lost_lan_note(registered(callback), bound, public_url) is None

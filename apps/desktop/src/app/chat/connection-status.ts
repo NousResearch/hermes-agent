@@ -11,6 +11,7 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { ensureGatewayForAgent } from '@/store/gateway'
 import { reconnectGateway } from '@/store/gateway-reconnect'
+import { $stoppedGateways, startStoppedGateway } from '@/store/gateway-stopped'
 import { $signedOutMachines } from '@/store/machine-sign-in'
 import { useMachineState } from '@/store/machine-status'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -38,6 +39,8 @@ export interface ChatConnectionStatus {
   resumeExhausted: boolean
   /** The chat's machine refused this app's sign-in: the one action that ends it. */
   historySignIn?: ChatSignIn
+  /** The machine's gateway was stopped there: start it, then reconnect. */
+  startGateway?: () => void
   /** Reconnect this chat's machine and re-arm its parked resume, one click. */
   retry: () => void
 }
@@ -119,6 +122,7 @@ function isWindowMachine(
 function connectionNotice({
   connectionLost,
   connectionName,
+  gatewayStopped,
   hasPaintedTranscript,
   historySignIn,
   restarting,
@@ -126,6 +130,7 @@ function connectionNotice({
   resumeExhausted,
   t
 }: {
+  gatewayStopped: boolean
   connectionName: null | string
   connectionLost: boolean
   hasPaintedTranscript: boolean
@@ -141,6 +146,10 @@ function connectionNotice({
 
   if (restarting) {
     return null
+  }
+
+  if (gatewayStopped) {
+    return t.boot.errors.gatewayStopped(connectionName ?? '')
   }
 
   if (connectionLost) {
@@ -191,6 +200,15 @@ function retryChat({
  *  budget stays flat. */
 export function composerConnectionUnusable(connection: ChatConnectionStatus | undefined): boolean {
   return connection?.connectionUnusable ?? false
+}
+
+/** The machine a lost chat waits for, when its gateway was stopped there. */
+function useStoppedMachine(connectionId: null | string, connectionLost: boolean): null | string {
+  const activeConnectionId = useStore($activeConnectionId)
+  const registry = useStore($connectionsRegistry)
+  const machineId = connectionId ?? activeConnectionId ?? registry?.primary ?? ''
+
+  return useStore($stoppedGateways).includes(machineId) && connectionLost ? machineId : null
 }
 
 /**
@@ -262,6 +280,8 @@ export function useChatConnectionStatus({
   const connectionName =
     connections?.connections.find(row => row.id === (resolvedConnectionId ?? connections.primary))?.label.trim() || null
   const connectionLost = machineLost(state, restarting)
+  const stoppedMachine = useStoppedMachine(resolvedConnectionId, connectionLost)
+  const gatewayStopped = stoppedMachine !== null
   const signIn = historySignIn ?? machineSignIn(signedOutMachines, resolvedConnectionId, connectionLost)
   // Connecting (and a dead resume) cannot take a send either; the composer
   // still keeps its draft editable. A restart queues instead.
@@ -269,6 +289,7 @@ export function useChatConnectionStatus({
   const failure = connectionNotice({
     connectionLost,
     connectionName,
+    gatewayStopped,
     hasPaintedTranscript,
     historySignIn: signIn,
     restarting,
@@ -296,6 +317,11 @@ export function useChatConnectionStatus({
     [activeConnectionId, connections?.primary, effectiveProfile, onRetryResume, resumeId, resolvedConnectionId, state]
   )
 
+  const startGateway = useCallback(
+    () => void startStoppedGateway(stoppedMachine, retry).catch(() => undefined),
+    [stoppedMachine, retry]
+  )
+
   const reconnecting = waiting && Boolean(banner)
 
   // ChatViewContent re-renders for its own atoms; a fresh status object here
@@ -311,7 +337,8 @@ export function useChatConnectionStatus({
       notice,
       reconnecting,
       resumeExhausted,
-      retry
+      retry,
+      startGateway: gatewayStopped ? startGateway : undefined
     }),
     [
       banner,
@@ -323,7 +350,9 @@ export function useChatConnectionStatus({
       notice,
       reconnecting,
       resumeExhausted,
-      retry
+      retry,
+      gatewayStopped,
+      startGateway
     ]
   )
 }

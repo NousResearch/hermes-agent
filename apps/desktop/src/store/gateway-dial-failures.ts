@@ -8,6 +8,7 @@ import { isTimeoutError } from '@/lib/with-timeout'
 import { noteCloudRowDialOutcome } from '@/store/cloud-dial-failure'
 import { gatewayState } from '@/store/gateway-registry-state'
 import type { Secondary } from '@/store/gateway-socket-entry'
+import { noteGatewayStopped } from '@/store/gateway-stopped'
 import { noteMachineUpdating } from '@/store/machine-updating'
 
 export const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error ?? ''))
@@ -113,6 +114,10 @@ export function recordSecondaryDisconnect(entry: Secondary): void {
     )
   }
 
+  if (entry.openedAt !== null) {
+    noteGatewayStopped(entry.connectionId ?? null, null)
+  }
+
   // Same stable-open rule as the primary (#83134): an accept-then-close socket
   // is a failed attempt, so the ladder resets only after a socket that lived.
   if (isStableOpen(entry.openedAt)) {
@@ -135,9 +140,13 @@ export function recordDialFailure(
     return
   }
 
-  if (gatewayState().activeKey === entry.scope) {
+  const shown = gatewayState().activeKey === entry.scope
+
+  if (shown) {
     noteMachineUpdating(error)
   }
+
+  noteGatewayStopped(entry.connectionId ?? null, error, shown)
 
   const previous = gatewayState().dialFailures.get(entry.scope)
 

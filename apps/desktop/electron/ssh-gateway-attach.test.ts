@@ -17,6 +17,7 @@ import {
   remoteTicketProfile
 } from './local-gateway'
 import {
+  allowSshGatewayStart,
   ATTACH_FOLLOW_UP_RESERVE_MS,
   ATTACH_TIMEOUT_MS,
   attachCommand,
@@ -420,6 +421,47 @@ describe('connectSshGateway', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  test('a reconnect leaves a gateway stopped on purpose alone until the user starts it; a crashed one is started', async () => {
+    let absent: null | string = null
+
+    const ssh = Object.assign(
+      fakeSsh(command => {
+        if (command.includes('--probe')) {
+          return PROBE
+        }
+
+        if (absent && !command.includes('--start')) {
+          return attachReply({ state: 'absent', reason_code: absent }, 5)
+        }
+
+        absent = null
+
+        return attachReply({ state: 'ready', endpoint: ENDPOINT })
+      }),
+      { host: 'stopped-host' }
+    )
+
+    const connect = () => connectSshGateway(deps(ssh, { connectionId: 'box' }).deps)
+    const started = () => ssh.execs.filter(command => command.includes('--start')).length
+
+    await connect()
+    expect(started()).toBe(1)
+
+    absent = 'not_running'
+    await connect()
+    expect(started()).toBe(2)
+
+    absent = 'stopped'
+    await expect(connect()).rejects.toMatchObject({ kind: 'gateway-stopped' })
+    // The paused redial keeps saying so.
+    await expect(connect()).rejects.toMatchObject({ kind: 'gateway-stopped' })
+    expect(started()).toBe(2)
+
+    allowSshGatewayStart('box')
+    await connect()
+    expect(started()).toBe(3)
   })
 
   test('an old host returns null without attaching or forwarding', async () => {

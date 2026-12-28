@@ -109,6 +109,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   getProfileRoutes: (profiles, connectionId) =>
     ipcRenderer.invoke('hermes:plugin-profile-routes', profiles, connectionId),
   relayOwnerId: () => ipcRenderer.invoke('hermes:relay-owner-id'),
+  startSshGateway: (connectionId: string) => ipcRenderer.invoke('hermes:ssh-gateway:start', connectionId),
   revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) =>
     ipcRenderer.invoke('hermes:connection:revalidate', opts),
   getGatewayWsUrl: (profile, options) =>

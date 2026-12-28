@@ -78,6 +78,7 @@ import {
 } from '@/store/gateway-reconnect'
 import { primaryDialTarget } from '@/store/gateway-registry-state'
 import { setFocusedRuntimeIdReader } from '@/store/gateway-socket-entry'
+import { noteGatewayStopped } from '@/store/gateway-stopped'
 import {
   $gatewaySwitching,
   beginGatewaySwitch,
@@ -644,11 +645,13 @@ export function useGatewayBoot({
         }
 
         cloudPrimary.notePrimaryDialOutcome(null, answeredRow())
+        noteGatewayStopped(null, null)
         wakeRecovery.settleReconnectDial(attempt, { connected: true, reauthError: null })
       } catch (err) {
         const reauthError = wakeRecovery.isRouteCurrent(attempt) ? primaryReauth.recordFailure(err) : null
         cloudPrimary.notePrimaryDialOutcome(err, answeredRow())
         void (isActivePrimary() && noteMachineUpdating(err))
+        noteGatewayStopped(null, err, isActivePrimary())
         wakeRecovery.settleReconnectDial(attempt, { connected: false, reauthError })
       } finally {
         // A Cloud primary's real failure waits on the user (its reason shown); no background redial.

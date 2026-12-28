@@ -2,6 +2,7 @@
 
 import { translateNow } from '@/i18n'
 import { reconnectGateway } from '@/store/gateway-reconnect'
+import { windowGatewayStopped } from '@/store/gateway-stopped'
 import { $windowMachineUpdating } from '@/store/machine-updating'
 import { notify, RECOVERY_ACTIONS } from '@/store/notifications'
 
@@ -20,10 +21,13 @@ const RECONNECT_ESCALATE_AFTER_MS = 300_000
 /**
  * Warn once that the primary's reconnect loop has failed too long; returns whether it has. Non-blocking:
  * chat stays readable/draftable while the loop keeps retrying, Settings / Gateway menu reachable. A
- * machine being updated has its own notice (store/machine-updating.ts): its refused redials lost nothing.
+ * machine being updated, or whose gateway was stopped there, has its own notice (store/machine-updating.ts,
+ * store/gateway-stopped.ts).
  */
 export function escalateLostConnection(failingSince: number, escalated: boolean): boolean {
-  if (escalated || Date.now() - failingSince < RECONNECT_ESCALATE_AFTER_MS || $windowMachineUpdating.get()) {
+  const explained = $windowMachineUpdating.get() || windowGatewayStopped()
+
+  if (escalated || Date.now() - failingSince < RECONNECT_ESCALATE_AFTER_MS || explained) {
     return escalated
   }
 

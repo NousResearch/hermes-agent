@@ -106,6 +106,8 @@ declare global {
       // re-dialing a dead remote forever. No-op for local backends (they
       // self-heal via the child 'exit' handler). `rebuilt` is true when a stale
       // remote cache was dropped.
+      /** Let the next connect to this saved SSH machine start its stopped gateway. Absent in the Webapp. */
+      startSshGateway?: (connectionId: string) => Promise<void>
       revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) => Promise<{ ok: boolean; rebuilt: boolean }>
       getGatewayWsUrl: (
         profile?: null | string,

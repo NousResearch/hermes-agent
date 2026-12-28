@@ -11,6 +11,7 @@ import pytest
 
 from hermes_cli.gateway_runtime import GatewayDiscovery, GatewayEndpoint
 from hermes_cli.gateway_runtime_cli import cmd_gateway_attach
+from datetime import UTC
 
 READY = GatewayDiscovery("ready", endpoint=GatewayEndpoint(
     profile_id="p", instance_id="owner", authority_epoch=1, runtime_protocol=1,
@@ -104,3 +105,26 @@ def test_an_invalid_timeout_still_exits_2_and_carries_the_flag(monkeypatch, caps
     assert code == 2 and ran == []
     assert payload == {"state": "inaccessible", "reason_code": "invalid_invocation", "endpoint": None,
                        "start_context": {"windows_service_session": True}}
+
+
+@pytest.mark.parametrize("status, since_boot, stopped", [
+    ({"gateway_state": "stopped"}, 60, True),
+    ({"gateway_state": "stopped"}, -60, False),                              # the machine rebooted
+    ({"gateway_state": "running"}, 60, False),                               # it crashed or was killed
+    ({"gateway_state": "stopped", "exit_reason": "idle"}, 60, False),        # it ended by itself
+    ({"gateway_state": "stopped", "restart_requested": True}, 60, False),
+])
+def test_a_plain_attach_tells_a_deliberate_stop_from_a_gateway_that_went_away(
+        monkeypatch, capsys, status, since_boot, stopped):
+    from datetime import datetime, timezone
+    from hermes_constants import get_hermes_home
+
+    monkeypatch.setattr("gateway.host_rendezvous._boot_time", lambda: 1_800_000_000.0)
+    at = datetime.fromtimestamp(1_800_000_000 + since_boot, UTC).isoformat()
+    get_hermes_home().mkdir(parents=True, exist_ok=True)
+    (get_hermes_home() / "gateway_state.json").write_text(json.dumps({**status, "updated_at": at}))
+    code, payload, _, ran = _attach(monkeypatch, capsys, verdict=ABSENT)
+    assert (code, ran, payload["state"]) == (5, ["discover"], "absent")
+    assert (payload["reason_code"] == "stopped") is stopped
+    # The user's own start is never refused.
+    assert _attach(monkeypatch, capsys, "--start", verdict=READY)[3] == ["start"]

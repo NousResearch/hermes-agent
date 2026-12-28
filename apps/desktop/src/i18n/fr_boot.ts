@@ -38,6 +38,9 @@ export const frBoot = {
       connectionSettings: 'Paramètres de connexion',
       machineUpdating: machine => `Hermes sur ${machine} est en cours de mise à jour`,
       machineUpdatingDetail: 'Ses discussions s’ouvriront à nouveau une fois la mise à jour terminée. Hermes se reconnecte tout seul.',
+      gatewayStopped: machine => (machine ? `Hermes est arrêté sur ${machine}` : 'Hermes est arrêté sur cette machine'),
+      gatewayStoppedDetail: 'Il y a été arrêté volontairement et ne redémarre donc pas tout seul. Démarrez-le quand vous avez besoin de ses discussions.',
+      startStoppedGateway: 'Démarrer Hermes',
       gatewaySignInRequired: 'Connexion au gateway requise',
       gatewaySignInRequiredDetail:
         'Reconnectez-vous pour rétablir la connexion. Vos conversations et paramètres sont en sécurité.',

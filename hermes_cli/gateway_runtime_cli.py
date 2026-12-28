@@ -63,7 +63,7 @@ def cmd_gateway_attach(args) -> None:
     from hermes_cli.gateway_runtime import GatewayDiscovery
     from hermes_cli.gateway_runtime_attach import (SERVICE_SESSION_START_WARNING, GatewayAttach, TicketUnavailable,
                                                    attach_gateway, failure_message, scrub_client_launch_env,
-                                                   windows_service_session)
+                                                   stopped_on_purpose, windows_service_session)
 
     # Where a gateway THIS call starts would run, so a remote client can decide not to ask for one.
     service_session = windows_service_session()
@@ -84,6 +84,11 @@ def cmd_gateway_attach(args) -> None:
             # Attachable at discovery, then no ticket (the owner went away or refused the grant).
             attached = GatewayAttach(GatewayDiscovery("inaccessible", reason_code="ticket_unavailable",
                                                       detail=exc.detail or exc.reason))
+        if (not (args.start or args.recover) and attached.receipt.state == "absent"
+                and stopped_on_purpose(get_hermes_home())):
+            # A client that reconnects by itself asks without --start, and must not undo this.
+            attached = GatewayAttach(GatewayDiscovery(
+                "absent", reason_code="stopped", detail="it was stopped on this machine; run: hermes gateway start"))
         payload = {**_verdict_payload(attached.receipt), **start_context}
     if attached.ticket is None:
         message = failure_message(attached.receipt)

@@ -40,6 +40,10 @@ export interface BootTranslations {
     gatewayConnectionLostDetail: string
     machineUpdating: (machine: string) => string
     machineUpdatingDetail: string
+    /** The machine's gateway was stopped there on purpose; the machine is empty when it has no name. */
+    gatewayStopped: (machine: string) => string
+    gatewayStoppedDetail: string
+    startStoppedGateway: string
     reconnectNow: string
     connectionSettings: string
     gatewaySignInRequired: string

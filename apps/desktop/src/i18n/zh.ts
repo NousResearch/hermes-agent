@@ -212,6 +212,9 @@ export const zhOverrides = {
       gatewayConnectionLostDetail: 'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
       machineUpdating: machine => `${machine} 上的 Hermes 正在更新`,
       machineUpdatingDetail: '更新完成后即可再次打开其中的对话。Hermes 会自动重新连接。',
+      gatewayStopped: machine => (machine ? `${machine} 上的 Hermes 已停止` : '该机器上的 Hermes 已停止'),
+      gatewayStoppedDetail: '它是在那台机器上被停止的，因此不会自动重新启动。需要其中的对话时再启动它。',
+      startStoppedGateway: '启动 Hermes',
       gatewaySignInRequired: '需要登录网关',
       machineSignedOut: machine => `已从 ${machine} 退出登录`,
       ipcBridgeUnavailable: '桌面 IPC 桥不可用。'

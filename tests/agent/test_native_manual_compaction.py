@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from agent.auxiliary_client import AuxiliaryExplicitCancellation, aux_interrupt_protection
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.compaction.conversation_compression import (
     CompressionCommitFence,
     _run_summary_dispatch,

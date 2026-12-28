@@ -130,6 +130,43 @@ def test_continue_runs_the_finished_child_on_its_transcript_route_and_toolsets()
     assert [m["content"] for m in stored][-2:] == ["now add tests for it", "done: now add tests for it"]
 
 
+@pytest.mark.parametrize("site", ["agent", "registry"])
+@pytest.mark.parametrize("named", [
+    {"model": "other-model"},
+    {"provider": "other-provider"},
+    {"model": {"id": "other-model"}},
+    {"tasks": [{"goal": "now add tests for it", "model": "other-model"}]},
+    {"tasks": json.dumps([{"goal": "now add tests for it", "provider": "other-provider"}])},
+], ids=["model", "provider", "malformed", "task", "json-string-task"])
+def test_a_continue_naming_a_route_starts_nothing_and_leaves_the_child_continuable(site, named):
+    """A continued child keeps the route it ran on, so a ``model``/``provider`` on the call is refused before the
+    child is claimed: it never runs on another model than the one named, and the corrected resend runs it. Blank
+    values name nothing."""
+    from run_agent import AIAgent
+    from tools.registry import registry
+    import tools.delegate_task_tool  # registers delegate_task
+
+    model, parent = _ScriptedModel(), _parent()
+    with patch("run_agent.AIAgent", side_effect=model):
+        sid, _ = _spawn(parent, "write the parser")
+
+        def send(**extra):
+            args = {"action": "continue", "subagent_id": sid, "message": "now add tests for it", **extra}
+            if site == "agent":
+                return json.loads(AIAgent._dispatch_delegate_task(parent, args))
+            return json.loads(registry.get_entry("delegate_task").handler(args, parent_agent=parent))
+
+        refused = send(**named)
+        if "delegation_id" in refused:  # let a wrongly started child finish before the test fails
+            _completion(refused["delegation_id"])
+        assert "error" in refused and len(model.builds) == 1, refused
+        assert "without" in refused["error"] and "other-" not in refused["error"]
+        out = send(model="", provider=None)
+        assert out.get("status") == "dispatched", out
+        _completion(out["delegation_id"])
+    assert [t["message"] for t in model.turns][1:] == ["now add tests for it"]
+
+
 def test_continue_after_the_parent_rotated_keeps_the_child_marked_as_its_parents_delegate():
     """Regression for #162922. The retired ``compression.in_place: false`` moved the chat to a new session id.
     A continue after that rebuilt the child with the chat's NEW id as its ``_delegate_from`` while the row kept its

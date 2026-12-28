@@ -1048,8 +1048,9 @@ class GatewayTurnProgressMixin:
                         if st.can_edit:
                             st.flood_pending = True  # owed: the idle tick shows it if no further event does
                         await asyncio.sleep(remaining)
-                        # Batch newer lines if available. Otherwise send the held line without waiting for another tool.
-                        if self._agent_interrupted() or not ctx.progress_queue.empty():
+                        # Batch newer lines if available. Otherwise send the held line without waiting for another
+                        # tool. One message per tool (no edits) has no later batch to carry this line.
+                        if self._agent_interrupted() or (st.can_edit and not ctx.progress_queue.empty()):
                             continue
                     if not ctx._run_still_current():
                         return

@@ -6,11 +6,12 @@ test patches on ``update_cmd`` stay effective).
 """
 
 import logging
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import os
 import shutil
 import subprocess
 import sys
+import threading
 import time as _time
 from pathlib import Path
 from typing import Optional
@@ -896,6 +897,42 @@ def _run_quick_snapshots() -> Optional[str]:
     return snapshot_id
 
 
+_BACKUP_PROGRESS_SECONDS = 60.0
+
+
+@contextmanager
+def _backup_progress():
+    """Print how much a long full backup has written, once a minute.
+
+    Desktop calls a remote update failed after six minutes without new output, and one large file
+    can take longer than that. A backup that stops growing prints nothing, so it still times out.
+    """
+    from hermes_cli.backup_staging import active_staging_sizes
+    from hermes_cli.sizefmt import format_bytes
+
+    started, finished = _time.monotonic(), threading.Event()
+
+    def report() -> None:
+        seen: dict[str, int] = {}
+        while not finished.wait(_BACKUP_PROGRESS_SECONDS):
+            sizes = active_staging_sizes()
+            if sizes == seen:
+                continue
+            seen = sizes
+            minutes, seconds = divmod(int(_time.monotonic() - started), 60)
+            print(f"  … still backing up after {minutes}m {seconds:02d}s "
+                  f"({format_bytes(sizes.get('archive.partial', 0))} saved so far)", flush=True)
+
+    # health: allow HX012 -- reads only this process's staging sizes, no profile state
+    reporter = threading.Thread(target=report, name="backup-progress", daemon=True)
+    reporter.start()
+    try:
+        yield
+    finally:
+        finished.set()
+        reporter.join()
+
+
 def _run_full_backup() -> None:
     """Zip HERMES_HOME under ``backups/`` (restorable via ``hermes import``). Never raises."""
     try:
@@ -913,7 +950,8 @@ def _run_full_backup() -> None:
     print("◆ Creating pre-update backup...")
     t0 = _time.monotonic()
     try:
-        out_path = create_pre_update_backup(keep=int(_keep))
+        with _backup_progress():
+            out_path = create_pre_update_backup(keep=int(_keep))
     except Exception as exc:  # defensive — helper already swallows, but just in case
         print(f"  ⚠ Backup failed: {exc}")
         print("  Continuing with update.")

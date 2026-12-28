@@ -26,6 +26,8 @@ _READ_COMMANDS = frozenset({'help', 'status', 'context', 'version', 'whoami',
 _NONLOCAL_UNREADABLE = frozenset({'diff'})
 # Session commands refused on a viewer (they run where the session's turns run): on a
 # messaging-owned session the refusal names the chat that can run them.
+# Write verbs of a reviewed read that its registry entry names only in ``args_hint``.
+_UNLISTED_WRITE_VERBS = {'usage': ('reset',)}
 # Reads a viewer runs on a messaging-owned session against the route's existing entry.
 _ROUTE_ENTRY_READS = frozenset({'status', 'context', 'usage'})
 _OWNING_CHAT_COMMANDS = frozenset({'new', 'stop', 'compress', 'retry', 'undo', 'model', 'branch',
@@ -530,7 +532,7 @@ async def _admit_command_source(connection, ref, live, verdict, canonical, arg, 
             write_form or verdict == 'control' or definition is not None or runner_command is not None):
         refuse_unless_local_command(
             connection.authority.runner, live.source,
-            command=_nonlocal_command_label(canonical, arg, write_form))
+            command=_nonlocal_command_label(canonical, arg, write_form, definition))
     return None
 
 
@@ -542,14 +544,15 @@ async def _viewer_route_entry(runner, live):
     return entry
 
 
-def _nonlocal_command_label(canonical, arg, write_form):
-    """Name a refused write: the subcommand only for a bounded write-form token."""
+def _nonlocal_command_label(canonical, arg, write_form, definition):
+    """Name a refused write by its command, plus its subcommand only when that is one of the
+    command's registered verbs: the user's own text (an email, a token) never reaches the
+    refusal detail or the log lines that carry it."""
     if not write_form:
         return canonical
-    word = _first_word(arg)
-    if not word or word.startswith('-') or len(word) > 32:
-        return canonical
-    return f'{canonical} {word}'
+    word = _first_word(arg).lower()
+    verbs = {*(getattr(definition, 'subcommands', None) or ()), *_UNLISTED_WRITE_VERBS.get(canonical, ())}
+    return f'{canonical} {word}' if word in verbs else canonical
 
 
 def _notice_only(name):

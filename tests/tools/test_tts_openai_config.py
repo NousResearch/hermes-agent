@@ -128,3 +128,16 @@ def test_managed_gateway_sends_served_models_and_coerces_the_rest(tmp_path, conf
         tts_tool_openai._generate_openai_tts(
             "Hello", str(tmp_path / "out.mp3"), {"openai": {"model": configured}})
     assert created == [sent]
+
+
+@pytest.mark.parametrize("endpoint, expected_timeout", [
+    ("https://api.openai.com/v1", 60),
+    ("http://localhost:4003/v1", 300),
+])
+def test_complete_file_tts_bounds_idle_wait_without_sdk_retries(tmp_path, endpoint, expected_timeout):
+    with patch.object(tts_tool, "_import_openai_client") as importer:
+        tts_tool_openai._generate_openai_tts(
+            "Hello", str(tmp_path / "out.mp3"), {}, api_key="test-key", base_url=endpoint)
+    options = importer.return_value.call_args.kwargs
+    assert options["timeout"] == expected_timeout
+    assert options["max_retries"] == 0

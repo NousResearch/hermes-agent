@@ -147,10 +147,11 @@ async def execute_finite_admission(authority, ref, row):
     from gateway.session_display import display_turn_scope, submission_turn_scope
     from gateway.session_surface import execution_surface_row, surface_turn_scope
     from gateway.session_cli_turn import cli_turn_scope
+    from gateway.hud_tab_turn import hud_words_scope
     row = await execution_surface_row(authority, ref, row)
     with finite_turn_scope(row['payload'].get('finite', False), row['payload'].get('unattended') is True,
                            row['payload'].get('hermes_launched') is True), \
-            surface_turn_scope(row['payload'].get('surface_v1')), \
+            surface_turn_scope(row['payload'].get('surface_v1')), hud_words_scope(row), \
             display_turn_scope(row['admission_id'], row['payload'].get('display_v1')), \
             submission_turn_scope(row['admission_id'], row.get('request_id'), row.get('submission_ids')), \
             cli_turn_scope(row['admission_id'], row['payload'].get('cli_turn_v1')):

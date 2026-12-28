@@ -69,7 +69,7 @@ class PromptCacheMiss(Result):
 
 
 class Usage(OpenModel):
-    """``tui_gateway/server.py::_get_usage`` + ``agent/compaction/context_breakdown.py::context_usage_fields``."""
+    """``tui_gateway/server.py::_get_usage`` + ``agent/compaction/ui/display.py::context_usage_fields``."""
 
     model: str = ""
     input: int = 0
@@ -179,6 +179,7 @@ class StoredSessionRow(OpenModel):
     parent_session_id: str | None = None
     pinned: bool | None = None
     unread: bool | None = None
+    last_read_at: float | None = None
     archived: bool | None = None
     actual_cost_usd: float | None = None
     estimated_cost_usd: float | None = None

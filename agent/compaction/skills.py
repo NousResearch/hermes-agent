@@ -13,23 +13,23 @@ from collections.abc import Iterator, Sequence
 from typing import Any
 
 from agent.compaction.anchors import build_anchor_index
-from agent.compaction.context_compressor_budget import _redact_compaction_text, _tc_get
+from agent.compaction.attempt import _redact_compaction_text, _tc_get, is_demoted_stub
 from agent.compaction.assembly import (
     _ACTIVE_TASK_MAX_CHARS,
     OLD_QUOTE_LABEL,
     _typed_user_text,
     is_before_summary,
 )
-from agent.compaction.context_compressor_tail import is_demoted_stub
 from agent.compaction.stubs import (
     ELISION_MARKER_MAX_LEN,
+    _dedupe_pruned_skill_markers,
     _extract_pruned_skill_names,
     _json_dict,
     _skill_pruned_marker,
     _skill_view_failed,
     elide,
 )
-from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX
+from agent.compaction._scaffolding import HOOK_WAKE_PREFIX
 from session_rules import turns as _turns, voice_transcripts as _voice_transcripts
 from session_rules.turns import _content_text_for_contains
 
@@ -78,6 +78,7 @@ def format_user_quotes(heading: str, collected: Sequence[str], opening_only: boo
 def _collect_ghosted_skill_names(turns: list[Message]) -> list[str]:
     """Skills about to be lost in compaction, whatever their size: marked or plain ``skill_view`` stubs, raw
     ``skill_view`` bodies, and skills a ``/skill``, bundle or auto-load turn carried inline."""
+    from agent.compaction.attempt import _request_text_as_typed
     from agent.skill_commands import skills_loaded_by_scaffold
     call_id_to_skill = skill_view_names_by_call_id(turns)
     names: list[str] = []
@@ -86,7 +87,8 @@ def _collect_ghosted_skill_names(turns: list[Message]) -> list[str]:
         text = _content_text_for_contains(content)
         names += _extract_pruned_skill_names(text)
         if msg.get("role") == "user":
-            names += skills_loaded_by_scaffold(text)
+            # A skill turn restated after an earlier compaction still carries its skills.
+            names += skills_loaded_by_scaffold(_request_text_as_typed(text))
         elif msg.get("role") == "tool" and not _skill_view_failed(content) and not is_demoted_stub(text):
             names.append(call_id_to_skill.get(str(msg.get("tool_call_id") or ""), ""))
     return [name for name in dict.fromkeys(names) if name]
@@ -96,9 +98,11 @@ _PRUNED_SKILLS_SECTION_HEADING = "## Pruned Skills"
 
 
 def _reinject_pruned_skill_markers(summary: str, skill_names: list[str]) -> str:
-    """Deterministically restore prune markers the summarizer dropped.
+    """Leave exactly one prune marker per skill: drop repeats (one stub per load of the same skill, or an
+    echoed previous summary), then restore the markers the summarizer lost.
     Presence is checked against the canonical marker string; the appended block is plain body text (no
     handoff prefix/scaffolding) and is redacted like all others."""
+    summary = _dedupe_pruned_skill_markers(summary)
     missing = [_skill_pruned_marker(name) for name in skill_names if _skill_pruned_marker(name) not in summary]
     if not missing:
         return summary

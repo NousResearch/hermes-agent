@@ -222,8 +222,10 @@ def _assemble(c: ContextCompressor, messages: list[dict[str, Any]]) -> Optional[
     summary = c._with_summary_prefix(f"## Active Task\nfresh summary of {end - start} rows")
     compressed = c._assemble_compressed(plan, start, end, scan, summary)
     compressed = c._sanitize_tool_pairs(compressed)
-    inflight = c._task_for_restatement(plan, c._find_inflight_user_task(plan))
-    return c._reappend_inflight_user_task(compressed, inflight)
+    inflight_row = c._find_inflight_user_task(plan)
+    inflight = c._task_for_restatement(plan, inflight_row)
+    compressed = c._reappend_inflight_user_task(compressed, inflight)
+    return c._restate_inflight_turn_requests(compressed, c._find_inflight_turn_requests(plan, inflight_row))
 
 
 # ---- handoff assembly --------------------------------------------------------------------------
@@ -352,15 +354,13 @@ def test_replay_cleanup_after_assembly_keeps_the_invariants(messages, c):
     assert canonicalize_replay_history(cleaned, now=_NOW) == cleaned
     assert_alternates(cleaned)
     assert_tool_pairs(cleaned, allow_pending_tail=False)
-    if not _carrier_rides_interrupted_read_only_block(compressed):
-        assert len(_summary_indices(cleaned)) == 1
+    assert len(_summary_indices(cleaned)) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="pre-existing: resume cleanup drops a read-only interrupted block that carries the merged summary")
 def test_replay_cleanup_keeps_a_summary_merged_onto_an_interrupted_read_only_round():
     """Smallest witness the generator found: the head ends on a user ask and the tail opens on an
-    interrupted read-only round, so the summary merges onto that tool-call turn; resume cleanup then
-    drops the whole block and the handoff with it."""
+    interrupted read-only round, so the summary merges onto that tool-call turn; resume cleanup keeps
+    that block (its interrupted result rewritten) so the handoff survives."""
     def call(i: int) -> dict[str, Any]:
         return {"role": "assistant", "content": "", "timestamp": 1000.0 + i, "tool_calls": [
             {"id": f"call_{i}", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]}
@@ -379,4 +379,19 @@ def test_replay_cleanup_keeps_a_summary_merged_onto_an_interrupted_read_only_rou
     c.tail_token_budget = 40
     compressed = _assemble(c, messages)
     assert compressed is not None and _carrier_rides_interrupted_read_only_block(compressed)
-    assert len(_summary_indices(canonicalize_replay_history(compressed, now=_NOW))) == 1
+    cleaned = canonicalize_replay_history(compressed, now=_NOW)
+    assert len(_summary_indices(cleaned)) == 1
+    assert_alternates(cleaned)
+    assert_tool_pairs(cleaned, allow_pending_tail=False)
+    assert not any(row.get("content") == _INTERRUPTED for row in cleaned)
+
+
+def test_replay_cleanup_keeps_a_summary_merged_onto_a_dangling_read_only_tail():
+    """The same handoff on an unanswered read-only call at the very end: answered as did-not-complete, not dropped."""
+    summary = {"role": "assistant", "content": SUMMARY_PREFIX + "\nwork so far", COMPRESSED_SUMMARY_METADATA_KEY: True,
+               "tool_calls": [{"id": "call_9", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]}
+    history = [{"role": "system", "content": "sys"}, {"role": "user", "content": "ask"}, summary]
+    cleaned = canonicalize_replay_history(history, now=_NOW)
+    assert len(_summary_indices(cleaned)) == 1
+    assert_tool_pairs(cleaned, allow_pending_tail=False)
+    assert cleaned[-1]["role"] == "tool" and cleaned[-1]["tool_call_id"] == "call_9"

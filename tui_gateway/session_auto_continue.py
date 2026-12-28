@@ -160,10 +160,10 @@ def _has_reply_target(display_metadata: object) -> bool:
 def _enqueue_prompt(session: dict, text: Any, transport: Any, image_paths: list[str] | None = None,
                     turn_author: dict | None = None,
                     display_metadata: dict | None = None, automatic: bool = False,
-                    goal_resume: str | None = None) -> dict | None:
+                    goal_resume: str | None = None, hud_turn: bool = False) -> dict | None:
     """Queue a message for the next turn. Text-only arrivals share a slot and merge losslessly (like the
     consecutive-user merge in ``repair_message_sequence``); image-bearing, authored and quote-reply ones stay
-    separate envelopes so attachment chronology, the sender and the reply target survive. ``transport`` is
+    separate envelopes so attachment chronology, the sender and the reply target survive, as do HUD and app prompts. ``transport`` is
     pinned so the drained turn streams to its sender. Returns the envelope dict the text landed in (the
     merged head on a merge) so the caller can attach durable state to it; None when the text was dropped as
     a duplicate."""
@@ -180,12 +180,14 @@ def _enqueue_prompt(session: dict, text: Any, transport: Any, image_paths: list[
     queued = {"text": text, "transport": transport, **({"image_paths": image_paths} if image_paths else {}),
               **({"_automatic": True} if automatic else {}),
               **({"goal_resume": goal_resume} if goal_resume else {}),
+              **({"_hud_turn": True} if hud_turn else {}),
               **({"turn_author": turn_author} if turn_author else {}),
               **({"_queued_display_metadata": dict(display_metadata)} if display_metadata else {})}
     existing = session.get("queued_prompt")
     if (existing and text_only and not turn_author and not display_metadata
             and not goal_resume and not existing.get("goal_resume")
             and bool(existing.get("_automatic")) == automatic
+            and bool(existing.get("_hud_turn")) == hud_turn
             and not existing.get("_queued_display_metadata")
             and isinstance(existing.get("text"), str)
             and not existing.get("image_paths") and not existing.get("turn_author")
@@ -441,7 +443,7 @@ def _deactivate_accept_time_row(session: dict, early: dict) -> None:
 
 def _ac_claim_batch(session: dict) -> list[dict]:
     """Pop every waiting envelope from the queue head, FIFO, up to the first one from a different
-    author or carrying a quote target: one drained turn answers the whole backlog, but a turn runs as
+    author or window (HUD or app), or carrying a quote target: one drained turn answers the whole backlog, but a turn runs as
     exactly one sender (``turn_author`` drives bot-chain hops and attribution) and one reply envelope
     (the batch's display metadata would otherwise land on an unrelated prompt), so either change ends
     the batch and the rest stays queued for the next pop. Caller holds turn admission."""
@@ -449,9 +451,9 @@ def _ac_claim_batch(session: dict) -> list[dict]:
     if entries and _has_reply_target(entries[0].get("_queued_display_metadata")):
         batch = entries[:1]
     else:
-        author = entries[0].get("turn_author") if entries else None
+        author, hud = (entries[0].get("turn_author"), entries[0].get("_hud_turn")) if entries else (None, None)
         cut = next((i for i, e in enumerate(entries)
-                    if e.get("turn_author") != author
+                    if e.get("turn_author") != author or e.get("_hud_turn") != hud
                     or _has_reply_target(e.get("_queued_display_metadata"))), len(entries))
         batch = entries[:cut]
     _ac_set_queue(session, entries[len(batch):])
@@ -527,7 +529,8 @@ def _replace_batch_user_rows(session: dict, batch: list[dict], text: Any, displa
 
 def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any, queued: bool = False,
                         turn_author: dict | None = None, display_kind: str | None = None,
-                        display_metadata: dict | None = None, goal_resume: str | None = None) -> dict | None:
+                        display_metadata: dict | None = None, goal_resume: str | None = None,
+                        hud_turn: bool = False) -> dict | None:
     """Apply ``display.busy_input_mode`` to a mid-turn prompt instead of rejecting it (rejection made clients busy-retry
     and drop sends): ``interrupt`` (default) → redirect, falling back to hard interrupt + queue; ``queue`` → queue only;
     ``steer`` → inject after the current atomic action. ``queued=True`` (client queue drain) forces queue mode: a "run
@@ -580,7 +583,8 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
                 session["attached_media"] = claimed_media + list(session.get("attached_media") or [])
             return None
         envelope = _enqueue_prompt(session, text, transport, image_paths=image_paths, turn_author=turn_author,
-                                   display_metadata=display_metadata, automatic=bool(display_kind), goal_resume=goal_resume)
+                                   display_metadata=display_metadata, automatic=bool(display_kind), goal_resume=goal_resume,
+                                   hud_turn=hud_turn)
         # Durable AT ACCEPT (not when the turn runs): a cold resume sees the queued message and a
         # backend restart cannot lose it. Lives on the envelope, never the shared session slot.
         if envelope is not None:
@@ -662,6 +666,7 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     # prompt before the earlier one. Under history_lock so a concurrent submit can't interleave
     # its own row write between the re-append and the deactivation.
     with session["history_lock"]:
+        session["hud_turn"] = bool(batch[0].get("_hud_turn"))  # one batch, one window
         dispatch_row = _replace_batch_user_rows(session, batch, text, display_kind,
                                                 kwargs.get("display_metadata"))
         still_queued = (([session["queued_prompt"]] if session.get("queued_prompt") else [])

@@ -33,6 +33,7 @@ import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import type { TabActionsMenu, TabActionsMenuProps } from '@/components/pane-shell/tree/renderer/track-model'
 import { $layoutTree, closeTreePane, moveTreePane, setTreeGroupTabStrip } from '@/components/pane-shell/tree/store'
 import {
+  $workspaceOwnerChats,
   $workspaceOwnerLabels,
   workspaceOwnerTitle,
   workspaceSessionRenameable
@@ -41,8 +42,10 @@ import { type MenuKit } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { runtimeTranslations, useI18n } from '@/i18n'
+import { subscribeRuntimeI18nLocale } from '@/i18n/runtime'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
+import { useStoresSelector } from '@/lib/use-session-slice'
 import { createComposerAttachmentScope, draftTitleFor, takeSessionDraft } from '@/store/composer'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
@@ -94,7 +97,7 @@ import { startSessionDrag } from './session-drag'
 import { SessionStatusDot } from './session-status-dot'
 import { useSessionTileActions } from './session-tile-actions'
 import { tileOwnerRoute } from './session-tile-owner'
-import { reasoningEffortPending, type SessionView, SessionViewProvider } from './session-view'
+import { chatCwd, reasoningEffortPending, type SessionView, SessionViewProvider } from './session-view'
 import { PortalChatTabMark, PortalChatTabStatus } from './sidebar/portal/portal-live-mark'
 import { SessionActionsMenu, SessionContextMenu } from './sidebar/session-actions-menu'
 import { lastVisibleMessageIsUser } from './thread-loading'
@@ -304,11 +307,14 @@ export function buildTileView(storedSessionId: string, $heldRuntimeId: ReadableA
     (state, provisional) => state?.messages ?? provisional[storedSessionId] ?? NO_MESSAGES
   )
 
+  // Constant for the tile's lifetime — a plain atom, not a computed.
+  const $storedId = atom(storedSessionId)
+
   return {
     kind: 'tile',
     $awaitingResponse: computed($state, state => Boolean(state?.awaitingResponse)),
     $busy: computed($state, state => Boolean(state?.busy)),
-    $cwd: computed($state, state => state?.cwd ?? ''),
+    $cwd: chatCwd($state, $storedId),
     $fast: computed($state, state => Boolean(state?.fast)),
     $serviceTier: computed($state, state => state?.serviceTier ?? ''),
     $lastVisibleIsUser: computed($messages, lastVisibleMessageIsUser),
@@ -321,8 +327,7 @@ export function buildTileView(storedSessionId: string, $heldRuntimeId: ReadableA
     $reasoningEffortPending: computed($state, state => (state ? reasoningEffortPending(state) : true)),
     $reasoningEffortWire: computed($state, state => state?.reasoningEffortWire ?? ''),
     $runtimeId,
-    // Constant for the tile's lifetime — a plain atom, not a computed.
-    $storedId: atom(storedSessionId),
+    $storedId,
     $transcriptStoredId: atom(storedSessionId),
     $turnStartedAt: computed($state, state => state?.turnStartedAt ?? null)
   }
@@ -429,19 +434,26 @@ function TileChat({
     storedSessionId
   })
 
+  // One object for the tile's lifetime: every attach, paste and pick callback is keyed on it, so
+  // a fresh one per render rebuilt them all and redrew the hidden tab's whole chat with them.
+  const actionsScope = useMemo(
+    () => ({
+      add: attachments.add,
+      remove: attachments.remove,
+      target: scope.target,
+      update: attachments.update,
+      updateIfCurrent: attachments.updateIfCurrent
+    }),
+    [attachments, scope.target]
+  )
+
   // The same attach/pick/paste/drop pipeline the primary composer uses,
   // pointed at this tile's chips + session.
   const composer = useComposerActions({
     activeSessionId: runtimeId,
     currentCwd: cwd,
     requestGateway: requestTileGateway,
-    scope: {
-      add: attachments.add,
-      remove: attachments.remove,
-      target: scope.target,
-      update: attachments.update,
-      updateIfCurrent: attachments.updateIfCurrent
-    },
+    scope: actionsScope,
     storedSessionId
   })
 
@@ -967,6 +979,10 @@ export function tileStoredRow(storedSessionId: string): SessionInfo | undefined 
   )
 }
 
+/** What `tileStoredRow` reads. A tab only re-renders for its own changes, so a part of it that
+ *  shows the stored row has to hear about the row itself. */
+const TILE_ROW_STORES = [$sessions, $cronSessions, $messagingSessions, $unlistedSessionOwnerRows, $projectTree]
+
 /** One-shot by-id title fill for restored tiles that never mount (#94167).
  *  A restored background tab has no runtimeId and does not mount its pane, so
  *  the resolution effect above never runs; when its row is outside the recents
@@ -1113,7 +1129,8 @@ function tileWorkspaceScope(storedSessionId: string): Parameters<typeof workspac
 function tileCaption(storedSessionId: string): string {
   return workspaceOwnerTitle(
     tileTitle(storedSessionId),
-    $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)
+    $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId),
+    storedSessionId
   )
 }
 
@@ -1130,7 +1147,7 @@ function tileDragPayload(storedSessionId: string): SessionDragPayload {
         draftTitleFor(storedSessionId) ||
         ($portalShell.get() ? runtimeTranslations().sidebar.row.untitledPlaceholder : NEW_SESSION_TITLE)
 
-  return { id: storedSessionId, profile: stored?.profile ?? '', title: workspaceOwnerTitle(title, tile) }
+  return { id: storedSessionId, profile: stored?.profile ?? '', title: workspaceOwnerTitle(title, tile, storedSessionId) }
 }
 
 // ---------------------------------------------------------------------------
@@ -1214,15 +1231,12 @@ function useTileMenuRow(storedSessionId: string): {
   } | null>(null)
 
   const subscribe = useCallback((onChange: () => void) => {
-    const offSessions = $sessions.listen(onChange)
-    const offTree = $projectTree.listen(onChange)
-    const offTiles = $sessionTiles.listen(onChange)
+    const stops = [...TILE_ROW_STORES, $sessionTiles].map(store => store.listen(onChange))
 
-    return () => {
-      offSessions()
-      offTree()
-      offTiles()
-    }
+    // An untitled chat's name is in the app's language.
+    stops.push(subscribeRuntimeI18nLocale(onChange))
+
+    return () => stops.forEach(stop => stop())
   }, [])
 
   return useSyncExternalStore(subscribe, () => {
@@ -1386,6 +1400,7 @@ const tileTabTarget = (storedSessionId: string): SessionTabMenuTarget => ({
 export function SessionTileTabLead({ storedSessionId }: { storedSessionId: string }) {
   const portal = usePortalShell()
   const canonicalBotChat = useCanonicalBotChatSession(storedSessionId)
+  const session = useStoresSelector(TILE_ROW_STORES, () => (portal ? undefined : tileStoredRow(storedSessionId)))
 
   if (portal) {
     return canonicalBotChat ? (
@@ -1398,7 +1413,7 @@ export function SessionTileTabLead({ storedSessionId }: { storedSessionId: strin
   return (
     <SessionStatusDot
       botChatTab={canonicalBotChat}
-      session={tileStoredRow(storedSessionId)}
+      session={session}
       storedSessionId={storedSessionId}
     />
   )
@@ -1436,7 +1451,8 @@ export const watchSessionTiles = paneMirror<SessionTile>({
     // presentation rule, so the strip re-registers its tab labels.
     $portalShell,
     $projectTree,
-    $workspaceOwnerLabels
+    $workspaceOwnerLabels,
+    $workspaceOwnerChats
   ],
   key: t => t.storedSessionId,
   prefix: 'session-tile',

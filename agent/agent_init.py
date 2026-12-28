@@ -34,10 +34,10 @@ from agent.memory_context import StreamingContextScrubber
 from agent.memory_provider import is_core_memory_provider
 from agent.session_activity import ActivityProvenance
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, fetch_model_metadata
-from agent.compaction.native_compaction import native_compaction_settings, resolve_native_compaction_capabilities
+from agent.compaction.modes.native import native_compaction_settings, resolve_native_compaction_capabilities
 from agent.process_transport import is_local_server
 from agent.agent_init_ollama import _clamp_compressor_to_ollama_num_ctx, _configure_ollama_num_ctx
-from agent.compaction.agent_init_compression_notice import _emit_compression_summary
+from agent.compaction.ui.display import _emit_compression_summary
 from agent.primary_runtime_snapshot import _snapshot_primary_runtime
 from agent.process_bootstrap import _install_safe_stdio
 from agent.subdirectory_hints import SubdirectoryHintTracker
@@ -52,7 +52,7 @@ from hermes_cli.route_identity import normalize_route_base_url, provider_bound_b
 from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_constants import get_hermes_home
 from session_rules.session_ids import new_session_id
-from agent.compaction.in_place_config import in_place_compaction
+from agent.compaction._in_place import in_place_compaction
 from utils import base_url_host_matches, is_truthy_value
 
 # Same logger name as run_agent so caplog/patches on "run_agent" see our records.
@@ -1200,11 +1200,9 @@ def _apply_agent_section(agent, _agent_cfg):
             _agent_section.get("run_budget_seconds")
         )
 
-    # Empty-response guard: a malformed section falls back to schema defaults (on, $0.25).
-    from agent.empty_response_guard import resolve_guard_settings
-    (
-        agent._empty_guard_enabled, agent._empty_guard_cost_threshold_usd
-    ) = resolve_guard_settings(_agent_section.get("empty_response_guard"))
+    # Empty-response guard: a malformed section falls back to the schema default (on).
+    from agent.empty_response_guard import resolve_guard_enabled
+    agent._empty_guard_enabled = resolve_guard_enabled(_agent_section.get("empty_response_guard"))
 
     # "auto" (codex_responses only), true (all api_modes), false, or model substrings.
     agent._intent_ack_continuation = _agent_section.get("intent_ack_continuation", "auto")
@@ -1301,6 +1299,24 @@ def _codex_app_server_auto(cfg: dict[str, Any]) -> str:
     return app_server_auto
 
 
+_micro_compact_retired_warned = False
+
+
+def _warn_retired_micro_compact(cfg: dict[str, Any]) -> None:
+    """Warn once per process when a config still enables the removed micro-compaction mode.
+
+    The ``micro_compact*`` keys are ignored, never an error, so existing config.yaml files keep loading.
+    """
+    global _micro_compact_retired_warned
+    if _micro_compact_retired_warned or not is_truthy_value(cfg.get("micro_compact"), default=False):
+        return
+    _micro_compact_retired_warned = True
+    _ra().logger.warning(
+        "compression.micro_compact is deprecated and removed; background prepared compaction is "
+        "enabled by default. The setting is ignored and can be deleted from config.yaml."
+    )
+
+
 def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
     """Parse the ``compression`` section. Defaults here MUST match DEFAULT_CONFIG."""
     cfg = _cfg_dict(_agent_cfg, "compression")
@@ -1322,12 +1338,10 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
     # legitimate "system prompt + summary + tail".
     protect_first = max(0, int(cfg.get("protect_first_n", 3)))
     checkpoint_required = is_truthy_value(cfg.get("checkpoint_required"), default=False)
-    from agent.compaction.conversation_compression_checkpoint import _refuse_checkpoint_required_on_codex_app_server
+    from agent.compaction.persistence.store import _refuse_checkpoint_required_on_codex_app_server
     _refuse_checkpoint_required_on_codex_app_server(checkpoint_required, getattr(agent, "api_mode", None))
     responses_native, compact_threshold = native_compaction_settings(cfg)
-    # Opt-in idle compaction: compact up front when a session resumes after this many
-    # seconds idle (0 = disabled). Consumed by build_turn_context().
-    idle_compact_after_seconds = max(0, int(cfg.get("idle_compact_after_seconds", 0)))
+    _warn_retired_micro_compact(cfg)
     return CompressionSettings(
         threshold=threshold,
         autoraise_notice_enabled=autoraise_notice_enabled,
@@ -1359,20 +1373,10 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         threshold_tokens=threshold_tokens,
         checkpoint_required=checkpoint_required,
         in_place=in_place_compaction(cfg),  # always True; a legacy ``false`` warns once
-        # Opt-in: micro-compaction rewrites sent history per turn (breaks the cache prefix).
-        micro_compact=is_truthy_value(cfg.get("micro_compact"), default=False),
-        # Pass cadence in completed turns; each pass costs one prompt-cache break (>= 1).
-        micro_compact_every_n_turns=max(
-            1, _parse_config_int(cfg.get("micro_compact_every_n_turns", 1), 1)
-        ),
-        # Rolling-summary defrag threshold, in tokens.
-        micro_compact_defrag_tokens=max(
-            1, _parse_config_int(cfg.get("micro_compact_defrag_threshold_tokens", 2000), 2000)
-        ),
         codex_app_server_auto=_codex_app_server_auto(cfg),
         codex_responses_native=responses_native,
         codex_responses_compact_threshold=compact_threshold,
-        idle_compact_after_seconds=idle_compact_after_seconds,
+        idle_compact_after_seconds=max(0, int(cfg.get("idle_compact_after_seconds", 0))),  # 0 disables idle compaction
         prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=True),
     )
 
@@ -1532,16 +1536,16 @@ def _scope_context_length_to_default_runtime(
 def set_config_context_length(agent, value: Optional[int]) -> None:
     """Store the durable ``model.context_length`` pin on EVERY cached copy of it.
 
-    The pin is read from config exactly once, at construction, then cached twice: on
-    ``agent._config_context_length`` (switch/fallback resolution plus every display and ``/usage``
+    The pin is cached on ``agent._config_context_length`` (switch/fallback resolution plus every display
     surface) and on ``context_compressor._config_context_length`` (the compressor's own
     re-resolution). Live paths that updated only one copy left the other stale, so a session could
     report a pinned ceiling while compressing against a different window (#116467).
     """
     agent._config_context_length = value
     _compressor = getattr(agent, "context_compressor", None)
-    if _compressor is not None:
-        _compressor._config_context_length = value
+    if _compressor is not None:  # Plugin engines need not expose a writable private pin.
+        with suppress(AttributeError):
+            _compressor._config_context_length = value
 
 
 def config_context_length_for_runtime(agent, config=None) -> Optional[int]:
@@ -1664,7 +1668,7 @@ def _resolve_context_length(agent, _agent_cfg, base_url):
     # Persisted for switch_model / fallback AFTER the custom_providers branch (per-model overrides).
     agent._config_context_length = _config_context_length
     if _config_context_length is not None:
-        from agent.compaction.context_pin import warn_once_on_pin_disagreement
+        from agent.compaction.context_accounting import warn_once_on_pin_disagreement
         warn_once_on_pin_disagreement(agent.model, agent.base_url or "", _config_context_length)
 
     _lmstudio_runtime_context_length = agent._ensure_lmstudio_runtime_loaded(_config_context_length)
@@ -1784,34 +1788,18 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     )
     _bind_session_state = getattr(agent.context_compressor, "bind_session_state", None)
     if callable(_bind_session_state):
-        from agent.conversation_compression import context_engine_persistence, context_engine_session_db
+        from agent.compaction.conversation_compression import context_engine_persistence, context_engine_session_db
         with suppress(Exception):
             _bind_session_state(session_db=context_engine_session_db(agent, session_db), session_id=agent.session_id,
                                 **context_engine_persistence(_bind_session_state, persistence))
     agent.compression_enabled = cs.enabled
     agent.compression_in_place = cs.in_place
     _cc = agent.context_compressor
-    # Micro-compaction has no pre-compress checkpoint hook; suppress it while the gate is
-    # armed (mirrors native_compaction.py).
-    if cs.checkpoint_required and cs.micro_compact:
-        logger.warning(
-            "compression.checkpoint_required is enabled: post-turn "
-            "micro-compaction is disabled for this agent so every lossy "
-            "rewrite passes through the checkpoint-gated compressor."
-        )
-        cs.micro_compact = False
-    for _attr, _value in (
-        ("_micro_compact_enabled", cs.micro_compact),
-        ("_micro_compact_every_n_turns", cs.micro_compact_every_n_turns),
-        ("_micro_compact_defrag_threshold_tokens", cs.micro_compact_defrag_tokens),
-    ):
-        if hasattr(_cc, _attr):
-            setattr(_cc, _attr, _value)
     if cs.prepare_ahead and isinstance(_cc, ContextCompressor):
-        from agent.compaction.prepared_compaction import PreparedCompaction
+        from agent.compaction.modes.prepared import PreparedCompaction
         _cc.prepared_compaction = PreparedCompaction()
     agent.compression_checkpoint_required = cs.checkpoint_required
-    from agent.compaction.conversation_compression_checkpoint import _warn_checkpoint_required_without_capable_provider
+    from agent.compaction.persistence.store import _warn_checkpoint_required_without_capable_provider
     _warn_checkpoint_required_without_capable_provider(agent)
     agent.codex_app_server_auto_compaction = cs.codex_app_server_auto
     agent.codex_responses_native_compaction = cs.codex_responses_native
@@ -1951,7 +1939,7 @@ def _init_usage_state(agent):
 _USAGE_STATE: dict[str, Any] = {
     "_user_turn_count": 0,
     "_is_user_initiated_turn": False,  # first API call of a user turn (provider request_headers attribution)
-    # Usage anchors (agent/compaction/usage_anchor.py); invalidated on compaction/session switch.
+    # Usage anchors (agent/compaction/context_accounting.py); invalidated on compaction/session switch.
     "_usage_anchor": None,
     "_turn_base_usage_anchor": None,
     "_turn_preflight_display_snapshot": None,

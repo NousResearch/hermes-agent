@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Set
 
 from hermes_constants import hermes_home_key, normalize_scope
+from home_retirement import per_home
 from tools.context import ToolNotStarted, hosted_tool_refusal, run_async
 
 logger = logging.getLogger(__name__)
@@ -218,11 +219,13 @@ _CHECK_FN_FAILURE_GRACE_SECONDS = 60.0
 # catalog read or tool_call, which a probe that fails by timing out would block for its full duration.
 _CHECK_FN_GRACE_REUSE_SECONDS = 5.0
 _CHECK_FN_CACHE_MAX = 512
-_check_fn_cache: dict[tuple[Callable, Optional[str]], tuple[float, bool]] = {}
-_check_fn_last_good: dict[tuple[Callable, Optional[str]], float] = {}
-_check_fn_ever_good: set[tuple[Callable, Optional[str]]] = set()  # probes that admitted tools this process
-_check_fn_core_drop_warned: set[tuple[Callable, Optional[str]]] = set()  # once-per-process WARNING gate
 _check_fn_cache_lock = threading.Lock()
+_check_fn_cache: dict[tuple[Callable, Optional[str]], tuple[float, bool]] = per_home({}, _check_fn_cache_lock)
+_check_fn_last_good: dict[tuple[Callable, Optional[str]], float] = per_home({}, _check_fn_cache_lock)
+# probes that admitted tools this process
+_check_fn_ever_good: set[tuple[Callable, Optional[str]]] = per_home(set(), _check_fn_cache_lock)
+# once-per-process WARNING gate
+_check_fn_core_drop_warned: set[tuple[Callable, Optional[str]]] = per_home(set(), _check_fn_cache_lock)
 CHECK_FN_CACHE_BYPASS = ""
 _NO_CACHE_CHECK_FNS: set[Callable] = set()
 # Bumped by invalidate_check_fn_cache(): anything derived from the dropped verdicts is void.
@@ -516,6 +519,15 @@ def invalidate_check_fn_cache() -> None:
         _check_fn_last_good.clear()
         _check_fn_ever_good.clear()
         _check_fn_core_drop_warned.clear()
+
+
+def forget_checks_of(package: str) -> None:
+    """*package* (a plugin's) was unloaded: its next load brings new check functions, so the verdicts on these are
+    never read again and would only keep every module they came from."""
+    with _check_fn_cache_lock:
+        for store in (_check_fn_cache, _check_fn_last_good, _check_fn_ever_good, _check_fn_core_drop_warned):
+            for key in [k for k in store if f"{getattr(k[0], '__module__', None)}.".startswith(f"{package}.")]:
+                store.pop(key) if isinstance(store, dict) else store.discard(key)
 
 
 def get_cached_check_fn_result(fn: Callable) -> Optional[bool]:

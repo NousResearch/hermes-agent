@@ -166,8 +166,6 @@ async def _usage(view, rest):
     for label, key in (("Input tokens", "input_tokens"), ("Output tokens", "output_tokens"),
                        ("Total tokens", "total_tokens"), ("API calls", "api_calls")):
         lines.append(f"  {label}: {int(result.get(key) or 0):,}")
-    if isinstance(result.get("estimated_cost_usd"), (int, float)):
-        lines.append(f"  Cost: ${result['estimated_cost_usd']:.4f}")
     print("\n".join(lines))
 
 
@@ -188,6 +186,11 @@ async def forward(view, name, rest):
         reply = await view.client.rpc("slash.exec", session_id=view.session_id,
                                       command=name + (" " + rest if rest else ""))
     except GatewayRPCError as exc:
+        data = exc.data if isinstance(exc.data, dict) else {}
+        detail = data.get("detail")
+        if str(exc) == "unsupported_command" and isinstance(detail, str) and detail.strip():
+            print(detail)
+            return
         if str(exc) != "unsupported_command":
             raise
         from hermes_cli.commands import resolve_command

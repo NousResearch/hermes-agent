@@ -180,7 +180,9 @@
   }
 }
 
-:where(:root[data-shell='portal']) .portal-page-header-actions:has(> .contents:empty) {
+/* Set by the header slot (settings/page-header-slot.tsx) while no page has a control in it. Not
+   `:has(> .contents:empty)`: an `:empty` inside `:has()` restyles the window on every keystroke. */
+:where(:root[data-shell='portal']) .portal-page-header-actions[data-actions-empty] {
   display: none;
 }
 

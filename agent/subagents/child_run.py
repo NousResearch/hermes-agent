@@ -117,7 +117,11 @@ def _route_report(child: Any) -> Optional[dict[str, Any]]:
     if not isinstance(route, dict):
         return None
     from agent.fast_mode import service_tier_word
+    from hermes_cli.reasoning_persistent import is_persistent
     reasoning = getattr(child, "reasoning_config", None)
+    if isinstance(reasoning, dict) and reasoning.get("enabled", True) and is_persistent(reasoning.get("effort")):
+        # The profile's ordinary effort can change between the request and this report.
+        reasoning = getattr(child, "_wire_reasoning_config", None)
     effort = None
     if isinstance(reasoning, dict):
         effort = reasoning.get("effort") if reasoning.get("enabled", True) else "none"
@@ -800,7 +804,7 @@ def _mark_fenced_attempt(entry: dict[str, Any], session_id: Optional[str]) -> No
 def _build_result_entry(
     child: Any, result: dict[str, Any], task_index: int, duration: float, schema: _SchemaOutcome,
 ) -> dict[str, Any]:
-    """Parent-visible result entry (status, exit_reason, tool trace, tokens, cost).
+    """Parent-visible result entry (status, exit_reason, tool trace, tokens).
     ``status``/``exit_reason``/``truncated`` follow the ``_run_single_child`` contract; a structured failure always
     wins over the summary-presence heuristic (a fallback for legacy/mock results only)."""
     summary = result.get("final_response") or ""
@@ -846,7 +850,6 @@ def _build_result_entry(
         status = "completed" if usable_summary else "failed"
 
     _cost = getattr(child, "session_estimated_cost_usd", 0.0)
-    _cost_status = getattr(child, "session_cost_status", None)
     # Result entry contract: see the _run_single_child docstring.
     entry: dict[str, Any] = {
         "task_index": task_index,
@@ -870,10 +873,7 @@ def _build_result_entry(
         "_child_role": getattr(child, "_delegate_role", None),
         "_child_cost_usd": float(_cost or 0.0) if isinstance(_cost, (int, float)) else 0.0,
     }
-    # Model-visible per-delegation spend (unlike _child_cost_usd above).
-    entry["cost_usd"] = round(entry["_child_cost_usd"], 6)
     entry.update(_check_receipts(child, result))
-    entry["cost_status"] = _cost_status if isinstance(_cost_status, str) and _cost_status else "unknown"
     _route = _route_report(child)
     if _route is not None:
         entry["route"] = _route

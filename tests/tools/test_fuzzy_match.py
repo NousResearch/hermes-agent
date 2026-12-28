@@ -966,3 +966,15 @@ def test_lf_copy_does_not_hide_crlf_copy():
 def test_crlf_promotion_respects_paths_and_whole_lines(content, old, new, expected):
     out, count, _, error = fuzzy_find_and_replace(content, old, new, keep_line_endings=True)
     assert (out, count, error) == (expected, 1, None)
+
+
+def test_missing_numeric_record_never_rewrites_a_similar_row():
+    for sep in ('\t', '|', ','):
+        for frame in ('{}', '{}\n', '{}\r\n', 'header\n{}\nfooter'):
+            content = frame.format(f'41{sep}Alice')
+            old = frame.format(f'42{sep}Alice')
+            new = frame.format(f'42{sep}Bob')
+            for replace_all in (False, True):
+                result, count, _, error = fuzzy_find_and_replace(content, old, new, replace_all)
+                assert result == content and count == 0 and error
+                assert fuzzy_find_and_replace(old, old, new, replace_all) == (new, 1, 'exact', None)

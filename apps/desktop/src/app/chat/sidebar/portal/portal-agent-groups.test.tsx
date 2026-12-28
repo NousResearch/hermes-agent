@@ -8,6 +8,7 @@ import { $apiRequestScope } from '@/api/client'
 import { newAgentTarget } from '@/app/agent-settings/new-agent-button'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
+import type { DesktopAgentRoster, DesktopConnectionsRegistry } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import { en } from '@/i18n/en'
 import { TOUCH_POINTER_QUERY } from '@/lib/touch-interaction'
@@ -34,9 +35,10 @@ import {
 } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
 import { stubMenuDomApis } from '@/test/jsdom'
+import { makeSessionInfo } from '@/test/session-info'
 
 import type * as BotChatRow from '../simplified-bot-chat-row'
-import { agentKey, type SimplifiedAgent } from '../use-simplified-agents'
+import { agentKey, type SimplifiedAgent, useSimplifiedAgents } from '../use-simplified-agents'
 
 import { useNewAgentOffers } from './new-agent-offers'
 import { PortalAgentGroups } from './portal-agent-groups'
@@ -105,7 +107,7 @@ function groupsTree(
   expanded: Record<string, boolean> = {},
   onToggle = () => {},
   query = '',
-  sessionsByAgent: Map<string, SessionInfo[]> = new Map(),
+  sessionsByAgent: ReadonlyMap<string, SessionInfo[]> = new Map(),
   owner: null | string = 'studio',
   filtering = false
 ) {
@@ -144,6 +146,12 @@ function mount(
   filtering = false
 ) {
   return render(groupsTree(agents, expanded, onToggle, query, sessionsByAgent, owner, filtering))
+}
+
+function LiveGroups({ sessions }: { sessions: SessionInfo[] }) {
+  const { agents, owner, sessionsByAgent } = useSimplifiedAgents(sessions)
+
+  return groupsTree(agents, {}, undefined, '', sessionsByAgent, owner)
 }
 
 const newAgentOn = (machine: string) =>
@@ -389,6 +397,54 @@ it('HADESK-625: keeps a saved machine with no roster agents as a sidebar row', (
 
   const machine = screen.getByRole('group', { name: 'Lab box' }).closest('[data-slot="gateway-group"]') as HTMLElement
   expect(within(machine).getByText(en.profiles.noProfiles)).toBeTruthy()
+})
+
+it.each([
+  { cachedChat: true, scenario: 'a cached chat and a roster agent' },
+  { cachedChat: false, scenario: 'only a roster source' }
+])('hides a removed machine still listed by $scenario', ({ cachedChat }) => {
+  const registry: DesktopConnectionsRegistry = {
+    connections: [
+      { id: 'studio', kind: 'local', label: 'Studio', tokenPreview: null, tokenSet: false },
+      { id: 'lab', kind: 'remote', label: 'Lab box', tokenPreview: null, tokenSet: false }
+    ],
+    primary: 'studio',
+    secureTokenStorage: true,
+    version: 1
+  }
+  const freshRoster: DesktopAgentRoster = {
+    agents: [
+      { ...installed('studio', 'default'), connectionKind: 'local', connectionLabel: 'Studio', handle: 'hermes' }
+    ],
+    primaryConnectionId: 'studio',
+    sources: [{ ...source('studio'), kind: 'local', label: 'Studio' }]
+  }
+  const labAgent = {
+    ...installed('lab', 'ops'),
+    connectionKind: 'remote' as const,
+    connectionLabel: 'Lab box',
+    handle: 'ops'
+  }
+  $apiRequestScope.set({ connectionId: 'studio', profile: 'default' })
+  $connectionsRegistry.set(registry)
+  $fleetRoster.set({
+    ...freshRoster,
+    agents: cachedChat ? [...freshRoster.agents, labAgent] : freshRoster.agents,
+    sources: [...freshRoster.sources, { ...source('lab'), kind: 'remote', label: 'Lab box' }]
+  })
+  const sessions = cachedChat ? [makeSessionInfo({ connection_id: 'lab', id: 'lab-chat', profile: 'ops' })] : []
+
+  const { container } = render(<LiveGroups sessions={sessions} />)
+  const machines = () => container.querySelectorAll('[data-slot="gateway-group"]')
+  expect(machines()).toHaveLength(2)
+
+  act(() => $connectionsRegistry.set({ ...registry, connections: registry.connections.slice(0, 1) }))
+  expect(machines()).toHaveLength(1)
+  expect(screen.queryAllByRole('group', { name: 'Lab box' })).toHaveLength(0)
+
+  act(() => $fleetRoster.set(freshRoster))
+  expect(machines()).toHaveLength(1)
+  expect(screen.getAllByRole('group', { name: 'Studio' }).length).toBeGreaterThan(0)
 })
 
 it('says the window\'s own machine has no agents only once it is connected', () => {

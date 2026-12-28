@@ -58,6 +58,19 @@ def _make_message(
     )
 
 
+def test_reply_to_a_contact_card_keeps_the_card_as_context():
+    """A contact card has no text or caption, so a reply to one ("call this person") named nobody."""
+    from gateway.platforms.event import MessageType
+
+    msg = _make_message(text="call this person", reply_to_text="")
+    msg.reply_to_message.contact = SimpleNamespace(
+        first_name="Ada", last_name="Lovelace", phone_number="+15550001234", user_id=None, vcard=None)
+
+    event = _make_adapter()._build_message_event(msg, MessageType.TEXT)
+
+    assert "Ada Lovelace" in event.reply_to_text and "+15550001234" in event.reply_to_text
+
+
 def test_native_partial_quote_used_as_reply_to_text():
     """When ``message.quote`` is present, prefer the selected substring."""
     from gateway.platforms.event import MessageType

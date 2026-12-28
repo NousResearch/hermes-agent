@@ -195,7 +195,7 @@ from plugins.platforms.telegram.telegram_dm_topic_send import dead_topic_may_rer
 from plugins.platforms.telegram.telegram_entities import (
     addressing_sources, addressing_text, expand_link_entities, expand_quote_link_entities, rich_message_filter, rich_message_text)
 from plugins.platforms.telegram.telegram_held_inbound import TelegramHeldInboundMixin
-from plugins.platforms.telegram.telegram_ingress import TelegramContactMixin, venue_lines
+from plugins.platforms.telegram.telegram_ingress import TelegramContactMixin, shared_contact_text, venue_lines
 from plugins.platforms.telegram.telegram_replacement import TelegramReplacementMixin
 from plugins.platforms.telegram.telegram_polling_probe import TelegramPendingProbeMixin
 from plugins.platforms.telegram.telegram_intake import effective_update_message
@@ -6398,7 +6398,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return reply_to_id, quote_text
         reply_to_text = expand_link_entities(message.reply_to_message) or None
         if not reply_to_text:
-            reply_to_text = rich_message_text(message.reply_to_message) or None
+            reply_to_text = rich_message_text(message.reply_to_message) or shared_contact_text(message.reply_to_message)
         if not reply_to_text:
             try:
                 from gateway import rich_sent_store

@@ -40,7 +40,7 @@ def test_whitespace_runaway_aborts_both_wires():
             acc.feed(_chat_delta(delta))
 
 
-def test_large_legitimate_arguments_and_replay_consumers_are_untouched():
+def test_legitimate_arguments_and_replay_consumers_are_untouched():
     result = _consume_codex_event_stream(_codex_events(BIG_OK), model="m", abort_degenerate_args=True)
     assert result.output[0]["arguments"] == "".join(BIG_OK)
     acc = _ToolCallAccumulator(abort_degenerate_args=True)
@@ -50,3 +50,7 @@ def test_large_legitimate_arguments_and_replay_consumers_are_untouched():
     # Relay's finalizer/accumulator replays frames without the flag and never raises.
     replay = _consume_codex_event_stream(_codex_events(RUNAWAY), model="m")
     assert replay.output[0]["arguments"].startswith('{"command": "ls"')
+    # Some servers stream the decoded object instead of JSON text.
+    acc = _ToolCallAccumulator(abort_degenerate_args=True)
+    acc.feed(_chat_delta({"command": "ls"}))
+    assert json.loads(acc.materialize()[0]["function"]["arguments"]) == {"command": "ls"}

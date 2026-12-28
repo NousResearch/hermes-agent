@@ -2,10 +2,11 @@
 
 The connector delivers a Discord message (the inbound lane) only to the instances whose per-author
 check admits its author, but forwards every Discord interaction (button press, application command,
-modal) to all gateways of the tenant unchecked. A relayed Discord sender therefore answers a prompt as
-admitted only once one of their messages reached this gateway; anyone else is unadmitted
-(``approval_actor.may_answer``), and their interaction reaches the runner only as a prompt answer or
-from a configured admin (:func:`interaction_admitted`).
+modal) to all gateways of the tenant. Where the forward carries the connector's own answer
+(``authorAdmitted``) that decides: the relay intake drops the interaction or records its author here.
+Without it a relayed Discord sender answers a prompt as admitted only once one of their messages
+reached this gateway; anyone else is unadmitted (``approval_actor.may_answer``), and their interaction
+reaches the runner only as a prompt answer or from a configured admin (:func:`interaction_admitted`).
 
 The relay adapter is process-level, so is this record: under multiplexing one connector socket serves
 every profile, and the connector admits an author per gateway instance, not per profile route.
@@ -29,7 +30,8 @@ def _relayed_discord(source: Any) -> bool:
 
 
 def note_delivered(source: Any) -> None:
-    """The connector delivered a message from *source*'s author to this gateway: they are admitted."""
+    """The connector delivered a message (or an interaction it marks admitted) from *source*'s author to
+    this gateway: they are admitted."""
     if _relayed_discord(source) and source.user_id:
         _admitted[str(source.user_id)] = None
         _admitted.move_to_end(str(source.user_id))

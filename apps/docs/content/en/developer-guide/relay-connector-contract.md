@@ -123,7 +123,7 @@ Both absent ⇒ byte-identical to today. A connector that never sends them, or a
 `dm`, or a no-context platform, yields no `channel_context`.
 
 `PassthroughForward` is the wire form of a forwarded passthrough-plane request
-(Class-2/3 webhooks — Discord interactions, Twilio): `{platform, botId, method, path, headers: [[k,v],…], bodyB64, profile?}`. `profile` is optional — the
+(Class-2/3 webhooks — Discord interactions, Twilio): `{platform, botId, method, path, headers: [[k,v],…], bodyB64, profile?, authorAdmitted?}`. `profile` is optional — the
 connector stamps it when NAS resolves the target agent for a Team-Gateway
 interaction; omitting it (single-agent gateways) preserves legacy routing to
 the default `agent:main` session namespace, mirroring the `profile` field the
@@ -175,6 +175,22 @@ username. The connector's `user_display_name` on a text message must resolve the
 same way, or the two lanes name one user differently. `bufferId` is
 present when the forward was buffered (Phase 5 §5.3 buffered-only flip) and the
 gateway acks it after durable handoff.
+
+**`authorAdmitted` (optional bool, Discord interactions).** The connector sends
+every interaction to all gateways of the tenant, so the frame alone does not say
+whether its author may use this one. `authorAdmitted` is the connector's answer
+for this author, this location and the receiving instance, computed from the
+live bindings, scope and principal policy (§7.1) when it forwards. Relevance does
+not count: a press or a slash command is always addressed.
+
+| Value | Gateway |
+| --- | --- |
+| `true` | The author is admitted, whether or not one of their messages arrived here before. Who may answer a prompt is still decided by `approvals.approvers` and the slash admin lists. |
+| `false` | The interaction is dropped without a reply and a prompt it answers stays pending. This holds for the prompt's requester and for a configured admin too, as it does for their messages. |
+| absent or `null` | An author counts as admitted once one of their messages (or an interaction marked `true`) reached this gateway process: the behaviour with a connector that predates the field. |
+
+Any other value is read as `false`. The field is additive within
+`contract_version` 1: either side can be deployed first.
 
 
 

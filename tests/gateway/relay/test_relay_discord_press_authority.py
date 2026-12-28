@@ -8,6 +8,7 @@ clarify question. A Discord member whose messages the connector delivers here is
 narrows to admitted authors.
 """
 
+import base64
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -90,13 +91,23 @@ async def _raise_as_alice(adapter, stub, kind):
     return stub.sent[-1]["prompt_id"], "c0", lambda: clarify is not None and clarify.event.is_set()
 
 
-async def _discord_press(adapter, clicker, prompt_id, option):
-    from gateway.relay.ws_transport import PassthroughForward
+async def _discord_press(adapter, clicker, prompt_id, option, **forward):
+    """*forward*: extra keys of the connector's wire forward (``authorAdmitted``)."""
+    from gateway.relay.ws_transport import _passthrough_from_wire
 
     body = json.dumps({"type": 3, "guild_id": "guild", "channel_id": "c1", "member": {"user": {"id": clicker}},
                        "data": {"custom_id": f"hp1:{prompt_id}:{option}"}}).encode()
-    await adapter._on_passthrough(PassthroughForward(platform="discord", bot_id="bot", method="POST", path="/",
-                                                     headers=[], body=body))
+    await adapter._on_passthrough(_passthrough_from_wire({
+        "platform": "discord", "botId": "bot", "method": "POST", "path": "/", "headers": [],
+        "bodyB64": base64.b64encode(body).decode(), **forward}))
+
+
+async def _message_delivered_from(adapter, user):
+    from gateway.relay.ws_transport import _event_from_wire
+
+    adapter.handle_message = AsyncMock()  # the plain message is only the connector's admission here
+    await adapter._on_inbound(_event_from_wire({"text": "hi", "message_id": f"m-{user}", "source": {
+        "platform": "discord", "user_id": user, "chat_id": "c1", "chat_type": "group"}}))
 
 
 async def _inbound_press(adapter, clicker, prompt_id, option):
@@ -188,16 +199,71 @@ def test_unadmitted_card_answer_settles_nothing_for_another_member(relay):
 async def test_discord_press_from_a_member_whose_messages_arrive_here_still_answers(relay, kind, monkeypatch):
     """``approvers: ["*"]``: a teammate the connector admitted (their Discord message reached this
     gateway) answers another member's prompt with a button, as before."""
-    from gateway.relay.ws_transport import _event_from_wire
-
     adapter, stub = relay
     _no_admin_list(monkeypatch)
-    adapter.handle_message = AsyncMock()  # the plain message is only the connector's admission here
-    await adapter._on_inbound(_event_from_wire({"text": "hi", "message_id": "m-bob", "source": {
-        "platform": "discord", "user_id": "bob", "chat_id": "c1", "chat_type": "group"}}))
+    await _message_delivered_from(adapter, "bob")
     prompt_id, option, answered = await _raise_as_alice(adapter, stub, kind)
 
     await _discord_press(adapter, "bob", prompt_id, option)
 
     assert answered() is True
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("clicker", ["bob", "alice", "owner-admin"])
+async def test_a_press_the_connector_does_not_admit_leaves_the_prompt_pending(relay, kind, clicker, monkeypatch):
+    """The connector's answer for this press outranks an earlier delivered message, the requester's own
+    prompt and a configured admin: none of their messages would arrive here now either."""
+    adapter, stub = relay
+    if clicker != "owner-admin":
+        _no_admin_list(monkeypatch)
+    await _message_delivered_from(adapter, clicker)
+    prompt_id, option, answered = await _raise_as_alice(adapter, stub, kind)
+    acks = []
+    adapter._send_lifecycle_ack = lambda chat_id, text, meta: acks.append(text)
+
+    await _discord_press(adapter, clicker, prompt_id, option, authorAdmitted=False)
+
+    assert answered() is False and acks == []
+    assert prompt_id in adapter._pending_prompts
+    await _discord_press(adapter, clicker, prompt_id, option, authorAdmitted=True)
+    assert answered() is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("value", "answers"), [(True, True), (None, False), ("true", False), (1, False)])
+async def test_only_a_true_admission_admits_a_member_with_no_delivered_message(relay, monkeypatch, value, answers):
+    adapter, stub = relay
+    _no_admin_list(monkeypatch)
+    prompt_id, option, answered = await _raise_as_alice(adapter, stub, "exec_approval")
+
+    await _discord_press(adapter, "bob", prompt_id, option, authorAdmitted=value)
+
+    assert answered() is answers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("value", "answers"), [(None, True), ("true", False), (0, False)])
+async def test_a_malformed_admission_is_a_refusal_and_a_null_one_is_absent(relay, monkeypatch, value, answers):
+    adapter, stub = relay
+    _no_admin_list(monkeypatch)
+    await _message_delivered_from(adapter, "bob")
+    prompt_id, option, answered = await _raise_as_alice(adapter, stub, "exec_approval")
+
+    await _discord_press(adapter, "bob", prompt_id, option, authorAdmitted=value)
+
+    assert answered() is answers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "answers"), [("exec_approval", False), ("slash_confirm", False), ("clarify", True)])
+async def test_an_admitted_press_still_follows_the_admin_list(relay, kind, answers):
+    """Admitted is not admin: with an admin list the member answers only what runs no command."""
+    adapter, stub = relay
+    prompt_id, option, answered = await _raise_as_alice(adapter, stub, kind)
+
+    await _discord_press(adapter, "bob", prompt_id, option, authorAdmitted=True)
+
+    assert answered() is answers

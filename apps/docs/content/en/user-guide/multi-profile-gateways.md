@@ -294,6 +294,15 @@ Host commands also start nothing the agent's own files name: `hermes -p
 <profile> hooks test` runs no shell hook, and `hermes -p <profile> mcp test`
 (or `mcp add`) refuses before it starts or calls an MCP server.
 
+Plugins are the exception. Host commands and the dashboard still find plugins
+in the marked agent's `<home>/plugins` and run their code on the host, and the
+`plugins:` section of that home's `config.yaml` selects which ones load. A
+plugin that marks an agent must therefore keep `<home>/plugins` and
+`<home>/desktop-plugins` read-only for the backend it runs, and create both
+folders before that backend starts if they are missing. Desktop plugins left
+in the home are loaded once the agent runs on this host again. Hermes does not
+check that the folders are read-only.
+
 The marker lives under the Hermes root, never in an agent home, so the
 agent's own backend cannot remove it. Host-side plugin code sets, reads and
 clears it with three functions of the

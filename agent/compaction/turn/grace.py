@@ -17,6 +17,8 @@ def _limit(trigger: int, pressure: int, previous: int) -> int:
 
 
 def fits(agent: Any, pressure: int, output: int = 0) -> bool:
+    if type(pressure) is not int or pressure <= 0:
+        return False
     reserve = max(4096, configured_output_reserve(agent), output)
     return request_exceeds_model_window(agent, pressure + reserve + 1024) is False
 
@@ -42,6 +44,7 @@ class NativeGrace:
 
         expected = [{"type": "compaction", "compact_threshold": self.server_trigger}]
         if (agent.session_id != self.session or route_visit(agent) != self.visit
+                or not _automatic(agent, agent.context_compressor)
                 or agent.api_mode != "codex_responses" or agent.model != self.model
                 or body.get("model") != strip_codex_context_variant_suffix(self.model)
                 or body.get("context_management") != expected or _management(agent) != expected):
@@ -76,7 +79,7 @@ def proposal(agent: Any, pressure: int, messages: list) -> NativeGrace | None:
     if getattr(agent, "api_mode", None) != "codex_responses" or not getattr(agent, "session_id", None):
         return None
     compressor = agent.context_compressor
-    if not _automatic(agent, compressor) or pressure < compressor.threshold_tokens:
+    if not _automatic(agent, compressor) or type(pressure) is not int or pressure < compressor.threshold_tokens:
         return None
     if spent(agent) or not fits(agent, pressure):
         return None
@@ -103,7 +106,10 @@ def proposal(agent: Any, pressure: int, messages: list) -> NativeGrace | None:
 
 def spent(agent: Any) -> bool:
     session = getattr(agent, "_native_grace_spent", None)
-    return isinstance(session, str) and session == agent.session_id
+    if not isinstance(session, str) or session != agent.session_id:
+        return False
+    from agent.context_compressor import ContextCompressor
+    return type(agent.context_compressor) is ContextCompressor
 
 
 def admit(agent: Any, guard: Any, verdict: Any, pressure: int, forced: bool) -> bool:
@@ -111,12 +117,6 @@ def admit(agent: Any, guard: Any, verdict: Any, pressure: int, forced: bool) -> 
         return False
     guard.grace = None
     if forced or verdict._preflight_compression_blocked or verdict.compression_attempts:
-        return False
-    if spent(agent) and pressure < agent.context_compressor.threshold_tokens:
-        # A fresh low reading (including a repriced compacted request) closes
-        # the episode. A route switch or another high reading never does.
-        if getattr(agent, "_request_pressure_anchored", False):
-            agent._native_grace_spent = None
         return False
     candidate = proposal(agent, pressure, verdict.messages)
     if candidate is None:
@@ -131,3 +131,13 @@ def admit(agent: Any, guard: Any, verdict: Any, pressure: int, forced: bool) -> 
     guard.grace = candidate
     agent._deferred_prepared_pass = None
     return True
+
+
+def note_usage(agent: Any, anchor: dict, trigger: int) -> None:
+    """Only a newly accepted, priced response can close a pressure episode.
+
+    Never rearm from a stale anchor after cancellation, or just because the
+    provider supplied a checkpoint. Its first actual replay may still be large.
+    """
+    if spent(agent) and 0 < anchor["prompt_tokens"] + anchor["completion_tokens"] < trigger:
+        agent._native_grace_spent = None

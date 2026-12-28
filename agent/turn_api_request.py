@@ -213,7 +213,8 @@ def build_request_payload(
     from agent.compaction.turn.grace import spent
     if replay_guard is not None and (replay_guard.grace is not None or spent(agent)):
         try:
-            replay_guard.check_grace(agent, sent_body(api_kwargs), _output_reserve(agent, api_kwargs))
+            replay_guard.check_grace(agent, sent_body(api_kwargs), _output_reserve(agent, api_kwargs),
+                                     deferred_pressure or 0)
         except PlaintextPressure:
             agent._ephemeral_max_output_tokens = one_shot_cap
             raise

@@ -548,10 +548,12 @@ def record_response_usage(
             context_prompt_tokens or aggregator_usage.prompt_tokens, aggregator_usage.output_tokens, messages,
             previous=agent._usage_anchor,
         )
+        _compression_threshold = int(getattr(compressor, "threshold_tokens", 0) or 0)
         if _new_anchor is not None:
+            from agent.compaction.turn.grace import note_usage
             set_usage_anchor(agent, _new_anchor, turn_base=api_call_count == 1)
             agent._current_response_anchor = _new_anchor
-        _compression_threshold = int(getattr(compressor, "threshold_tokens", 0) or 0)
+            note_usage(agent, _new_anchor, _compression_threshold)
         if _loop_mod()._should_rearm_compression_budget(
             compression_attempts, completed_compaction_pending=_completed_compaction_pending,
             prompt_tokens=usage_dict["prompt_tokens"], threshold_tokens=_compression_threshold,

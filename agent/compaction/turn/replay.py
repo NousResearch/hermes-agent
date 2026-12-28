@@ -95,15 +95,19 @@ class ReplayGuard:
         ):
             raise replay.ReferenceOnly("notice without continuation")
 
-    def check_grace(self, agent, body: dict, reserve: int) -> None:
-        from agent.compaction.turn.grace import fits, spent, wire_tokens
+    def check_grace(self, agent, body: dict, reserve: int, pressure: int) -> None:
+        from agent.compaction.turn.grace import fits, wire_tokens
 
         if self.grace is not None:
             if not self.grace.admits(agent, body, reserve):
                 raise PlaintextPressure(max(self.grace.pressure, wire_tokens(body)))
-        elif spent(agent) and agent.api_mode == "codex_responses":
+        elif agent.api_mode == "codex_responses":
             # A local no-op must not turn a failed fit check into an unsafe send.
             tokens = wire_tokens(body)
+            if not tokens:
+                raise replay.ReplayBlocked("missing Responses input")
+            if getattr(agent, "_request_pressure_anchored", False):
+                tokens = max(tokens, pressure)
             if not fits(agent, tokens, reserve):
                 raise PlaintextPressure(tokens + max(reserve, 4096) + 1024)
 

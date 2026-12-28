@@ -743,12 +743,14 @@ class PreparedCompaction:
 
     def _blocked(self, agent: Any, compressor: Any, origin: str) -> bool:
         from agent.compaction.modes.native import native_compaction_enabled
+        from agent.compaction.turn.grace import spent
 
         if not getattr(agent, "compression_enabled", False) or getattr(agent, "_persist_disabled", False):
             return True  # compression off, or a background-review fork of the live session
         if (
             getattr(agent, "api_mode", None) == "codex_app_server"
             or native_compaction_enabled(agent)
+            or spent(agent)
         ):
             return True  # another path owns compaction
         if self._needs_provider_context or _blocked_for_platform(agent, origin):

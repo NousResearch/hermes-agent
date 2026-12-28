@@ -346,6 +346,19 @@ def run_idle_jobs(
     run_plugin_idle_tasks(idle_for_seconds=idle_for_seconds, fence=fence)
 
 
+def _listed_tasks(plugin: Optional[str]) -> Iterator[dict[str, Any]]:
+    """Merge live registrations with saved history without starting the first-run clock."""
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+
+    discover_plugins()
+    rows = {f"{s['plugin']}:{s['task']}": s for _, s in iter_state_files(plugin)}
+    for key, spec in list(registered_idle_tasks(get_plugin_manager()).items()):
+        if key not in rows and (plugin is None or plugin == spec.plugin_id):
+            rows[key] = _base_state(spec.plugin_id, spec.name) | {"last_status": "uninitialized"}
+    for key in sorted(rows):
+        yield rows[key]
+
+
 def cmd_idle_tasks(plugin: Optional[str] = None, *, pause: Optional[str] = None, resume: Optional[str] = None) -> None:
     """``hermes plugins idle-tasks [plugin] [--pause TASK | --resume TASK]``: list the active
     profile's idle task states, or pause/resume one task (the plugin name is required then)."""
@@ -359,11 +372,11 @@ def cmd_idle_tasks(plugin: Optional[str] = None, *, pause: Optional[str] = None,
         set_paused(hit, pause is not None)
         print(f"{plugin}:{target} {'paused' if pause else 'resumed'}")
         return
-    rows = list(iter_state_files(plugin))
+    rows = list(_listed_tasks(plugin))
     if not rows:
-        print("No plugin idle tasks have been seeded in this profile.")
+        print("No registered or saved plugin idle tasks found in this profile.")
         return
-    for _path, s in rows:
+    for s in rows:
         status = "paused" if s["paused"] else (s["last_status"] or "seeded")
         print(f"{s['plugin']}:{s['task']}  {status}  runs={s['run_count']}  last={s['last_run_at'] or '-'}  "
               f"next={next_due(s) or '-'}")

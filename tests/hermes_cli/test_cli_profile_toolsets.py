@@ -105,8 +105,8 @@ def test_coding_posture_is_left_to_the_gateway(store, monkeypatch):
 
 
 def test_an_empty_pick_rides_create_as_no_toolsets(store, monkeypatch):
-    """``-t ""`` is an explicit pick of NO toolsets, not the profile default (the NewsCore harness
-    sandbox guard: a specialist that must not act in the world). Falsiness used to fold it into the
+    """``-t ""`` is an explicit pick of NO toolsets, not the profile default (a
+    script's guard for a run that must not act in the world). Falsiness used to fold it into the
     default branch, so the guard ran the full bundle including code_execution."""
     from gateway.session_policy import build_policy
     from gateway.session_local_inventory import _policy_tools

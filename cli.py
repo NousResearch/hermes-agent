@@ -1573,7 +1573,7 @@ def _build_cli_from_args(model, toolsets, provider, reasoning, api_key, base_url
     # Three distinct launch cases, and an empty pick is one of them: an absent flag (None) resolves the
     # default; ``-t ""`` / an empty list is an explicit "no toolsets" (a script's sandbox guard: the agent
     # must not act in the world); names pick exactly those. Testing falsiness folded the middle into the
-    # first, so a guard written as ``-t ""`` silently ran the full default bundle (story_agents.py).
+    # first, so a guard written as ``-t ""`` silently ran the full default bundle.
     explicit_toolsets = isinstance(toolsets, (str, list, tuple))
     toolsets_list = None
     if explicit_toolsets:

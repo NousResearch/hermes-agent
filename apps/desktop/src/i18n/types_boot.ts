@@ -38,6 +38,8 @@ export interface BootTranslations {
     desktopBootFailed: string
     gatewayConnectionLost: string
     gatewayConnectionLostDetail: string
+    machineUpdating: (machine: string) => string
+    machineUpdatingDetail: string
     reconnectNow: string
     connectionSettings: string
     gatewaySignInRequired: string
@@ -52,6 +54,7 @@ export interface BootTranslations {
     diskFull: string
     portInUse: string
     installMissing: string
+    savedState: string
   }
   failure: {
     title: string
@@ -70,6 +73,8 @@ export interface BootTranslations {
     repairHint: string
     bundledReinstallHint: string
     reinstallApp: string
+    savedStateGuide: string
+    savedStateHint: string
     remoteSignInHint: (signInLabel: string) => string
     signOutAndSignIn: string
     remoteFailureHint: string

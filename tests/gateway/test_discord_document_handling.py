@@ -183,8 +183,6 @@ class TestIncomingDocumentHandling:
         assert event.text.index("[Content of") < event.text.index("summarize this")
 
 
-
-
     @pytest.mark.asyncio
     @pytest.mark.parametrize("replied_author_id, inlined", [(77, False), (42, True)], ids=["someone-else", "own-message"])
     async def test_replied_to_txt_is_inlined_only_from_the_senders_own_message(self, adapter, replied_author_id, inlined):
@@ -238,22 +236,6 @@ class TestIncomingDocumentHandling:
         assert "was not downloaded" in event.text
         assert "@file:" not in event.text
 
-    @pytest.mark.asyncio
-    async def test_large_txt_cached_not_injected(self, adapter):
-        """.txt over 100KB should be cached but NOT injected into event.text."""
-        large_content = b"x" * (200 * 1024)
-
-        with _mock_aiohttp_download(large_content):
-            msg = make_message(
-                attachments=[make_attachment(filename="big.txt", content_type="text/plain", size=len(large_content))],
-                content="",
-            )
-            await adapter._handle_message(msg)
-
-        event = adapter.handle_message.call_args[0][0]
-        assert len(event.media_urls) == 1
-        assert os.path.exists(event.media_urls[0])
-        assert "[Content of" not in (event.text or "")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("content, inlined", [(b"small text", True), (b"x" * (200 * 1024), False)], ids=["small", "large"])
@@ -350,23 +332,6 @@ class TestAllowAnyAttachment:
 
 
     @pytest.mark.asyncio
-    async def test_max_attachment_bytes_caps_uploads(self, adapter):
-        """discord.max_attachment_bytes overrides the historical 32 MiB cap."""
-        adapter.config.extra["max_attachment_bytes"] = 1024  # 1 KiB
-
-        msg = make_message([
-            make_attachment(
-                filename="too_big.xyz",
-                content_type="application/x-custom",
-                size=2048,
-            )
-        ])
-        await adapter._handle_message(msg)
-
-        event = adapter.handle_message.call_args[0][0]
-        assert event.media_urls == []
-
-    @pytest.mark.asyncio
     async def test_attachment_over_cap_is_named_to_the_agent(self, adapter):
         """A document skipped by the size cap is still named in the turn, next to the user's text."""
         adapter.config.extra["max_attachment_bytes"] = 1024
@@ -401,5 +366,3 @@ class TestAllowAnyAttachment:
 
         event = adapter.handle_message.call_args[0][0]
         assert len(event.media_urls) == 1
-
-

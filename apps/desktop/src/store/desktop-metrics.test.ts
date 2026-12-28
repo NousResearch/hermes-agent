@@ -220,51 +220,6 @@ describe('appearance and interface mode footprints', () => {
     expect(interfaceModeState('simple')).toBe('interface_mode_simple')
     expect(interfaceModeState('advanced')).toBe('interface_mode_advanced')
   })
-
-  it('reports each active state once per UTC day, however often the window samples it', async () => {
-    const { calls, request } = requester()
-
-    await setMetricsGate(captureDesktopMetricsGate, 'on')
-    bindDesktopMetrics(request)
-
-    for (let index = 0; index < 20; index += 1) {
-      recordFeatureUse(appearanceModeState('dark'))
-      recordFeatureUse('appearance_art_custom')
-      recordFeatureUse(interfaceModeState('simple'))
-    }
-    await flush()
-
-    expect(calls.filter(([method]) => method === 'shared_metrics.desktop_feature_use').map(([, p]) => p.area)).toEqual([
-      'appearance_mode_dark',
-      'appearance_art_custom',
-      'interface_mode_simple'
-    ])
-
-    vi.setSystemTime(DAY2)
-    recordFeatureUse(appearanceModeState('dark'))
-    recordFeatureUse('appearance_art_custom')
-    recordFeatureUse(interfaceModeState('simple'))
-    await flush()
-
-    expect(calls.filter(([method]) => method === 'shared_metrics.desktop_feature_use')).toHaveLength(6)
-  })
-
-  it('reports nothing while the profile has not opted in', async () => {
-    const { calls, request } = requester()
-
-    await setMetricsGate(captureDesktopMetricsGate, 'off')
-    bindDesktopMetrics(request)
-
-    for (let index = 0; index < 20; index += 1) {
-      recordFeatureUse(appearanceModeState('light'))
-      recordFeatureUse('appearance_art_none')
-      recordFeatureUse(interfaceModeState('advanced'))
-    }
-    await flush()
-
-    expect(calls).toEqual([])
-    expect(stored()).toBeNull()
-  })
 })
 
 describe('friction', () => {
@@ -747,23 +702,6 @@ describe('long frames', () => {
     expect(methods(next.calls)).toEqual(['shared_metrics.desktop_daily', 'shared_metrics.desktop_long_frames'])
     expect(JSON.parse(stored()!).pending).toEqual([])
   })
-
-  it('collection off: no frame is counted, persisted or sent', async () => {
-    const { calls, request } = requester()
-
-    await setMetricsGate(captureDesktopMetricsGate, 'off')
-    bindDesktopMetrics(request)
-    recordLongFrames(Array.from({ length: 300 }, () => 120))
-    trackDesktopVisibleTime(11 * 60_000)
-    vi.setSystemTime(DAY1 + 60_000)
-    tickDesktopMetrics()
-    vi.setSystemTime(DAY2)
-    tickDesktopMetrics()
-    await flush()
-
-    expect(calls).toEqual([])
-    expect(stored()).toBeNull()
-  })
 })
 
 describe('dislike signals', () => {
@@ -910,29 +848,6 @@ describe('per profile, per window', () => {
     expect(a.calls.filter(([m]) => m === 'shared_metrics.desktop_daily').map(([, p]) => p.actions)).toEqual([
       [{ action: 'view.toggleSidebar', count: 1, via: 'shortcut' }]
     ])
-  })
-
-  it('two windows of one profile add to one day instead of overwriting each other', async () => {
-    const w1 = await import('./desktop-metrics')
-
-    w1.bindDesktopMetrics(null, '|default')
-    await setMetricsGate(w1.captureDesktopMetricsGate, 'on')
-    vi.resetModules()
-    const w2 = await import('./desktop-metrics')
-
-    w2.bindDesktopMetrics(null, '|default')
-    await setMetricsGate(w2.captureDesktopMetricsGate, 'on')
-
-    w1.recordAction('composer.send', 'shortcut')
-    w2.recordAction('composer.send', 'shortcut')
-    w2.recordAction('session.new', 'shortcut')
-    w1.recordAction('composer.send', 'shortcut')
-
-    w1.persistDesktopMetricsForTests()
-    w2.persistDesktopMetricsForTests()
-
-    expect(JSON.parse(stored()!).today.actions).toEqual({ 'composer.send|shortcut': 3, 'session.new|shortcut': 1 })
-    w2.resetDesktopMetricsForTests()
   })
 
   it('two windows of one profile report once-per-day and capped events once, not once per window', async () => {

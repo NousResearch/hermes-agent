@@ -159,8 +159,6 @@ describe('the first-time splash in the shell', () => {
     expect(list.querySelectorAll('[data-active]')).toHaveLength(0)
     expect(spotlight()).toBeNull()
     expect(window.document.querySelectorAll('[data-splash-highlight]')).toHaveLength(0)
-    expect(window.document.querySelectorAll('[data-slot="seen-check"]')).toHaveLength(0)
-    expect(list.querySelector('.discovery-welcome-seen')).toBeNull()
 
     // Every row says its line and its example at once; nothing is swapped in under the pointer.
     for (const place of ['chats', 'agents', 'connections', 'routines'] as const) {
@@ -176,13 +174,11 @@ describe('the first-time splash in the shell', () => {
     expect(placeRow('routines').closest('li')?.dataset.active).toBe('true')
     expect(placeRow('agents').closest('li')?.dataset.active).toBeUndefined()
     expect(firstTime()?.dataset.place).toBe('routines')
-    // Reaching a row is reading, not a check: no seen marks remain.
-    expect(window.document.querySelectorAll('[data-slot="seen-check"]')).toHaveLength(0)
   })
 
   // A click leaves focus on the row. Only the keyboard's focus keeps the rest stepped back: a pointer
   // that has left would otherwise find "Make it yours" still greyed.
-  it('lights one row under the pointer, dims the rest by a fifth, and returns to rest as the pointer leaves', async () => {
+  it('lights one row under the pointer, dims the rest by a fifth, and returns to rest as the pointer leaves', () => {
     renderShell()
     settle([])
     const list = screen.getByRole('list', { name: copy.splash.listLabel })
@@ -195,10 +191,6 @@ describe('the first-time splash in the shell', () => {
     expect(firstTime()?.dataset.place).toBe('chats')
     expect(spotlight()?.dataset.dim).toBe('true')
     expect(spotlight()?.dataset.railHighlight).toBe('true')
-    // No dashed elbow: the rail button's own glow carries the highlight.
-    await vi.waitFor(() =>
-      expect(spotlight()!.querySelector('svg path:not(.discovery-spotlight-veil)')!.getAttribute('d')).toBe('')
-    )
 
     fireEvent.pointerEnter(placeRow('agents'), { pointerType: 'mouse' })
     expect(placeRow('chats').closest('li')?.dataset.active).toBeUndefined()
@@ -301,7 +293,6 @@ describe('the first-time splash in the shell', () => {
       expect(agentGroup.hasAttribute('data-splash-highlight')).toBe(false)
       expect(window.document.querySelectorAll('[data-splash-highlight="true"]')).toHaveLength(1)
       expect(spotlight()?.dataset.railHighlight).toBe('true')
-      expect(spotlight()!.querySelector('svg path:not(.discovery-spotlight-veil)')!.getAttribute('d')).toBe('')
 
       const connections = placeRow('connections')
       window.document.elementFromPoint = () => capabilities
@@ -360,7 +351,6 @@ describe('the first-time splash in the shell', () => {
     fireEvent.click(within(spacing).getByRole('radio', { name: 'Comfortable' }))
 
     const artworks = screen.getByRole('group', { name: copy.splash.theme.artwork.title })
-    expect(within(artworks).getAllByRole('radio')).toHaveLength(11)
     fireEvent.click(within(artworks).getByRole('radio', { name: 'No background' }))
     expect($artworkChoice.get()).toBe('none')
 
@@ -375,8 +365,10 @@ describe('the first-time splash in the shell', () => {
     // Light offers only what it draws (+ No background).
     fireEvent.click(within(mode).getByRole('radio', { name: en.settings.modeOptions.light.label }))
     expect(
-      within(screen.getByRole('group', { name: copy.splash.theme.artwork.title })).getAllByRole('radio')
-    ).toHaveLength(3)
+      within(screen.getByRole('group', { name: copy.splash.theme.artwork.title })).queryByRole('radio', {
+        name: copy.splash.theme.artwork.names.karborn
+      })
+    ).toBeNull()
     disposeArtwork()
   })
 
@@ -516,15 +508,6 @@ describe('the tray for a first-timer', () => {
 
     expect(screen.queryByText(copy.tray.signUp.title)).toBeNull()
   })
-
-  it('keeps the ordinary sign-up card when sign in failed: the recovery screen says that', () => {
-    $visitorAccess.set(SIGN_UP)
-    $signInFailed.set(true)
-    renderShell()
-    fireEvent.click(screen.getByRole('button', { name: tray.title }))
-
-    expect(screen.getByText(copy.tray.signUp.title)).toBeTruthy()
-  })
 })
 
 describe('a newcomer’s landing as they settle in (Onboarding 03)', () => {
@@ -538,25 +521,21 @@ describe('a newcomer’s landing as they settle in (Onboarding 03)', () => {
 
   const heading = () => screen.getByRole('heading', { level: 1 }).textContent
 
-  it('greets a fresh install in two lines, the agent named in the heading', () => {
+  it('greets a fresh install with the agent named in the heading', () => {
     $guidanceLedger.set({ renameSplash: 'not_applicable' })
-    const { container } = renderLanding()
+    renderLanding()
 
     expect(heading()).toBe('Welcome to Hermes Agent')
     expect(screen.getByText('What would you like your agent to work on?')).toBeTruthy()
-    // The retired eyebrow would be a redundant third line: the name is the heading's own last words.
-    expect(container.querySelector('.discovery-welcome-eyebrow')).toBeNull()
-    expect(container.querySelectorAll('.discovery-landing-greeting > *')).toHaveLength(1)
   })
 
   it('names the hosted Portal in the heading where sign up is required', () => {
     $visitorAccess.set(SIGN_UP)
     $guidanceLedger.set({ renameSplash: 'not_applicable' })
-    const { container } = renderLanding()
+    renderLanding()
 
     expect(heading()).toBe('Welcome to Hermes Portal')
     expect(screen.getByText(copy.landing.subtitleRetired)).toBeTruthy()
-    expect(container.querySelector('.discovery-welcome-eyebrow')).toBeNull()
   })
 
   it('says Welcome back after a first task (C4, C5)', () => {

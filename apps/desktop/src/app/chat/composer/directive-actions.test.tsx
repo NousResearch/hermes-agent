@@ -55,16 +55,6 @@ afterEach(() => {
 })
 
 describe('ComposerDirectiveActions', () => {
-  it('offers an action for a hovered actionable chip', () => {
-    const editor = mountEditor([{ kind: 'url', value: 'https://example.com/docs' }])
-
-    expect(pillValue()).toBeNull()
-
-    hover(chips(editor, 'url')[0]!)
-
-    expect(pillValue()).toBe('https://example.com/docs')
-  })
-
   it('opens a url in the in-app browser rather than navigating the app', async () => {
     const openExternal = vi.fn().mockResolvedValue(undefined)
 
@@ -130,20 +120,6 @@ describe('ComposerDirectiveActions', () => {
     hover(second!)
 
     expect(pillValue()).toBe('https://two.example')
-  })
-
-  it('keeps the pill up while the pointer crosses onto it', () => {
-    vi.useFakeTimers()
-
-    const editor = mountEditor([{ kind: 'url', value: 'https://example.com' }])
-    const chip = chips(editor, 'url')[0]!
-
-    hover(chip)
-    fireEvent.pointerOut(chip, { relatedTarget: document.body })
-    fireEvent.mouseEnter(screen.getByRole('button').parentElement!)
-    vi.advanceTimersByTime(500)
-
-    expect(pillValue()).toBe('https://example.com')
   })
 
   it('keeps the pill up through a slow diagonal transit to it', () => {

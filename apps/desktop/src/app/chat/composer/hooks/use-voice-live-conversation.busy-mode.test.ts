@@ -1,57 +1,32 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, renderHook } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
 
-import { type ChatMessage, collectUnspokenTurnSpeech, toChatMessages } from '@/lib/chat-messages'
-import type { VoiceLiveHandlers } from '@/lib/voice-live'
-import { $notifications, clearNotifications } from '@/store/notifications'
+import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
+import { $notifications } from '@/store/notifications'
 
-import { inTurnWindow, type LiveAdmission, type TurnStart } from './live-voice-admissions'
+import type { LiveAdmission } from './live-voice-admissions'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
+import {
+  admissionChat,
+  gptLive,
+  transport,
+  useAdmissionChatSetup,
+  useTransportReset
+} from './use-voice-live-conversation.busy-mode.fixture'
 
 // #142410: under display.busy_input_mode steer/queue a newer spoken request never kills the
 // running turn (and its tool call): steer joins it, queue waits behind it for its own owner
 // admission (live-voice-admissions.ts). Gemini Live is the transport (its hand-offs carry the
 // explicit request).
 
-const transport = vi.hoisted(() => ({
-  dropped: 0,
-  handlers: [] as VoiceLiveHandlers[],
-  // What reached the voice as notes (`think`): progress and finished notes.
-  notes: [] as [null | string, string][],
-  speak: [] as [null | string, string][]
-}))
-
-vi.mock('@/lib/gemini-live', () => ({
-  GeminiLiveSession: class {
-    activeDelegationId: null | string = null
-    close = vi.fn()
-    connected = true
-    dropQueuedSpeech = vi.fn(() => (transport.dropped += 1))
-    instruct = vi.fn()
-    progress = vi.fn()
-    sessionId: null | string = null
-    setMuted = vi.fn()
-    speak = vi.fn((id: null | string, text: string) => transport.speak.push([id, text]))
-    think = vi.fn((id: null | string, text: string) => transport.notes.push([id, text]))
-    wrapUp = vi.fn()
-    contextWindow = () => []
-
-    constructor(handlers: VoiceLiveHandlers) {
-      transport.handlers.push(handlers)
-    }
-
-    async start(): Promise<void> {}
-  }
-}))
+vi.mock('@/lib/gemini-live', async () => (await import('./use-voice-live-conversation.busy-mode.fixture')).geminiLiveMock())
+vi.mock('@/lib/voice-live', async importOriginal =>
+  (await import('./use-voice-live-conversation.busy-mode.fixture')).voiceLiveMock(importOriginal)
+)
 
 describe('Live voice: busy_input_mode keeps a running turn for a newer request', () => {
-  beforeEach(() => {
-    transport.handlers.length = 0
-    transport.speak.length = 0
-    transport.notes.length = 0
-  })
-  afterEach(cleanup)
+  useTransportReset()
 
   /** A call whose voice handed off `Run the slow build`, now running (busy). */
   async function runningCall(
@@ -158,118 +133,7 @@ describe('Live voice: busy_input_mode keeps a running turn for a newer request',
 })
 
 describe('Live voice: each queued request is its own owner admission', () => {
-  beforeEach(() => {
-    transport.handlers.length = 0
-    transport.speak.length = 0
-    transport.notes.length = 0
-  })
-  afterEach(cleanup)
-
-  /** A call in a fake chat: the owner's turn starts by admission (what `turnAdmissionId` and
-   *  `turnAnchorId` record live), real reply windows and collection. */
-  async function admissionChat({
-    busyInputMode = 'queue' as 'queue' | 'steer',
-    held = [] as string[],
-    onSteer = undefined as undefined | ((text: string, mode?: 'interrupt' | 'steer') => Promise<boolean>),
-    refuse = [] as string[],
-    untracked = [] as string[]
-  } = {}) {
-    const continuesTurn = (message: ChatMessage) => message.voiceAside === true
-    // The running turn's commentary: what the newest message says.
-    const commentary = (message: ChatMessage | undefined) => (message?.parts[0] as undefined | { text: string })?.text
-    const chat = { messages: [] as ChatMessage[], spoken: null as null | string, starts: [] as TurnStart[] }
-    const onInterrupt = vi.fn()
-    // The chat's `prompt.cancel`; a chat switch gives the hook another one.
-    const cancels = { current: vi.fn<(admissionId: string) => Promise<unknown> | void>() }
-    const cancelAdmission = cancels.current
-    // Each admission's receipt status (`prompt.receipt`); queued unless set.
-    const receipts = new Map<string, string>()
-    // A receipt read can be held in flight (`receiptGate.hold()`) until `receiptGate.open()`.
-    const receiptGate = {
-      held: null as null | Promise<void>,
-      hold: () => void (receiptGate.held = new Promise<void>(resolve => (receiptGate.open = resolve))),
-      open: () => {}
-    }
-
-    const admissionStatus = vi.fn(async (admission: string) => {
-      const asked = receipts.get(admission) ?? 'queued'
-      await receiptGate.held
-
-      return asked
-    })
-    // Acks held back (`held`) until `ack(name)`.
-    const acks = new Map<string, () => void>()
-
-    // Each spoken request is admitted as `adm-<request's first word>`, or refused.
-    const onSubmit = vi.fn((text: string, _context?: string): LiveAdmission | Promise<LiveAdmission> => {
-      const name = text.split(' ')[0].toLowerCase()
-      const admitted: LiveAdmission = refuse.includes(name)
-        ? false
-        : { admissionId: untracked.includes(name) ? null : `adm-${name}` }
-
-      return held.includes(name) ? new Promise(resolve => acks.set(name, () => resolve(admitted))) : admitted
-    })
-
-    const hook = renderHook(
-      ({ busy }: { busy: boolean }) =>
-        useVoiceLiveConversation({
-          busy,
-          admissionStatus,
-          busyInputMode,
-          cancelAdmission: cancels.current,
-          consumePendingResponse: turn => {
-            chat.spoken = inTurnWindow(chat.messages, turn).findLast(message => message.role === 'assistant')?.id ?? chat.spoken
-          },
-          enabled: true,
-          mode: 'gemini-live',
-          onInterrupt,
-          onSteer,
-          onSubmit,
-          pendingResponse: turn => collectUnspokenTurnSpeech(inTurnWindow(chat.messages, turn), chat.spoken, continuesTurn),
-          seedHistory: () => [],
-          turnProgress: () => ({ commentary: commentary(chat.messages.at(-1)), stepsDone: 0, tool: null }),
-          turnStarts: () => chat.starts
-        }),
-      { initialProps: { busy: false } }
-    )
-
-    await act(async () => {
-      await hook.result.current.start()
-    })
-    // The current call's handlers (a new call registers its own).
-    const handlersNow = () => transport.handlers.at(-1)!
-    const heard = [{ endMs: 1_000, speaker: 'user' as const, startMs: 0, text: 'Run the slow build' }]
-    const push = (id: string, role: 'assistant' | 'user', text: string) =>
-      chat.messages.push({ id, parts: [{ text, type: 'text' }], role } as ChatMessage)
-    const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms))
-
-    const say = (id: string, request: string, action: 'ask' | 'cancel' = 'ask') =>
-      act(async () => {
-        void handlersNow().onDelegation(id, heard, { action, request })
-        await Promise.resolve()
-        await Promise.resolve()
-      })
-
-    /** The owner starts `admission`'s turn: its prompt row, then the stamped start. */
-    const start = (admission: string, row: string, text: string) => {
-      push(row, 'user', text)
-      chat.starts.push({ admissionId: admission, anchor: { id: row } })
-      hook.rerender({ busy: true })
-    }
-
-    const idle = () => hook.rerender({ busy: false })
-    const said = (id: string) => transport.speak.filter(([to]) => to === id).map(([, text]) => text).join(' ')
-    const speaking = (on: boolean) => act(() => handlersNow().onSpeakingChange?.(on))
-
-    const ack = (name: string) =>
-      act(async () => {
-        acks.get(name)?.()
-        await Promise.resolve()
-        await Promise.resolve()
-      })
-
-    return { ack, cancelAdmission, cancels, chat, handlersNow, hook, idle, receiptGate, receipts, onInterrupt, onSubmit, push, said, say, speaking, start, wait }
-  }
+  useAdmissionChatSetup()
 
   /** Voice A (`Run the slow build`) handed off and running. */
   async function runningA(options?: Parameters<typeof admissionChat>[0]) {
@@ -280,15 +144,6 @@ describe('Live voice: each queued request is its own owner admission', () => {
 
     return chat
   }
-
-  beforeEach(() => {
-    vi.useFakeTimers()
-    transport.dropped = 0
-    clearNotifications()
-  })
-  afterEach(() => {
-    vi.useRealTimers()
-  })
 
   // A answers after B queued (then a quiet gap, or B's turn at once), then B answers: each is said
   // under its own delegation, and A's speech is never dropped when B takes over.
@@ -317,6 +172,52 @@ describe('Live voice: each queued request is its own owner admission', () => {
     expect(said('del-2')).toContain('The linter is clean.')
     expect(said('del-2')).not.toContain('build passed')
     expect(transport.dropped).toBe(0)
+  })
+
+  // Final review on #173912 (GPT-Live, queue mode): A finished while the voice read its first
+  // sentence, so its second waits in the transport's queue; B started and streamed, then the user
+  // stopped B. Only B's own hand-offs are dropped: A's queued sentence is still said, as on main.
+  it("stopping a reply never drops a finished earlier reply's queued speech", async () => {
+    const { chat, idle, push, say, start, wait } = await runningA({ mode: 'gpt-live' })
+    // The voice keeps producing output (it is reading), every 200 ms for `ms`.
+    const reading = async (ms: number) => {
+      for (let at = 0; at < ms; at += 200) {
+        gptLive.voice()
+        await wait(200)
+      }
+    }
+
+    await say('del-2', 'Check the tests')
+    push('a-1', 'assistant', 'The build passed. The release')
+    await wait(2_000)
+
+    expect(gptLive.sent).toEqual([['del-1', 'The build passed.']])
+
+    await reading(400)
+    ;(chat.messages.at(-1)!.parts[0] as { text: string }).text = 'The build passed. The release is ready.'
+    idle()
+    await reading(3_000)
+    start('adm-check', 'u-b', 'Check the tests')
+    push('b-1', 'assistant', 'Tests found failures. More details soon. And')
+    await reading(1_000)
+
+    // Still reading A's first sentence: A's second and B's first wait in the queue.
+    expect(gptLive.sent).toEqual([['del-1', 'The build passed.']])
+    expect(transport.speak.map(([, text]) => text)).toEqual([
+      'The build passed.',
+      'The release is ready.',
+      'Tests found failures. More details soon.'
+    ])
+
+    // The user stops B; the voice then finishes A's first sentence.
+    Object.assign(chat.messages.at(-1)!, { interrupted: true })
+    idle()
+    await wait(5_000)
+
+    expect(gptLive.sent).toEqual([
+      ['del-1', 'The build passed.'],
+      ['del-1', 'The release is ready.']
+    ])
   })
 
   // C queued after B's row showed, while A still holds the call (its answer waits for quiet).
@@ -782,6 +683,99 @@ describe('Live voice: each queued request is its own owner admission', () => {
 
   // The recorded turn starts stay bounded: once no request needs them, settled starts are dropped
   // (a running request keeps its own start and the next one, its window's end).
+  // Stop behaves as on main: the stopped request ends once its turn settles. Then B, cancelled from
+  // the queue before it starts, lets the call go too, and B said again later is a new request.
+  it.each(['queue', 'steer'] as const)(
+    'after a Stop, a request cancelled before it starts and said again later is sent again (%s)',
+    async mode => {
+      const { chat, hook, idle, onSubmit, receipts, say, wait } = await runningA({ busyInputMode: mode })
+      chat.messages.push({ id: 'a-1', interrupted: true, parts: [{ text: 'The build is', type: 'text' }], role: 'assistant' } as ChatMessage)
+      idle()
+      await wait(3_000)
+
+      expect(hook.result.current.status).toBe('listening')
+
+      await say('del-2', 'And also run the linter')
+      receipts.set('adm-and', 'terminal')
+      await wait(9_000)
+
+      expect(hook.result.current.status).toBe('listening')
+
+      await say('del-3', 'And also run the linter')
+
+      expect(onSubmit).toHaveBeenCalledTimes(3)
+    }
+  )
+
+  // A legacy gateway's call (its ack names no admission): after a Stop the request is over, so a
+  // typed turn run in the same chat afterwards is never read out as the voice's answer.
+  it('after a Stop on a legacy call, a typed turn in the same chat is not spoken', async () => {
+    const { chat, hook, idle, push, say, wait } = await admissionChat({ untracked: ['run'] })
+    await say('del-1', 'Run the slow build')
+    push('u-a', 'user', 'Run the slow build')
+    hook.rerender({ busy: true })
+    await wait(500)
+    chat.messages.push({ id: 'a-1', interrupted: true, parts: [{ text: 'The build is', type: 'text' }], role: 'assistant' } as ChatMessage)
+    idle()
+    await wait(3_000)
+
+    expect(hook.result.current.status).toBe('listening')
+
+    push('u-t', 'user', 'Summarise the log')
+    hook.rerender({ busy: true })
+    await wait(500)
+    push('t-1', 'assistant', 'The typed answer.')
+    idle()
+    await wait(5_000)
+
+    expect(transport.speak.map(([, text]) => text).join(' ')).not.toContain('typed answer')
+  })
+
+  // Gemini answers a tool call before it transcribes the words: the late transcript never makes
+  // the same request again 1 s later a second submit. The same words said again while that request
+  // still runs (no Stop) are, as on main, the running request: not submitted again.
+  it('a late transcript belongs to the hand-off it came before', async () => {
+    const { handlersNow, onSubmit, start, wait } = await admissionChat()
+    const ask = (id: string, context: { endMs: number; speaker: 'assistant' | 'user'; startMs: number; text: string }[]) =>
+      act(async () => {
+        void handlersNow().onDelegation(id, context, { action: 'ask', request: 'Run the slow build' })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+    const late = { endMs: 1_000, speaker: 'user' as const, startMs: 0, text: 'Run the slow build' }
+    await ask('del-1', [])
+    start('adm-run', 'u-a', 'Run the slow build')
+    await wait(1_000)
+    await ask('del-2', [late])
+
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    const ack = { endMs: 2_000, speaker: 'assistant' as const, startMs: 1_500, text: 'On it.' }
+    await ask('del-3', [late, ack, { endMs: 4_000, speaker: 'user', startMs: 3_000, text: 'Run the slow build' }])
+
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  // A new call starts with no reply state of the last one: the same request, handed off before its
+  // transcript arrives, is not taken for the last call's.
+  it("a call started again never takes a request for the last call's", async () => {
+    const { handlersNow, hook, onSubmit, say } = await admissionChat()
+    await say('del-1', 'Run the slow build')
+    await act(async () => {
+      await hook.result.current.end()
+    })
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    await act(async () => {
+      void handlersNow().onDelegation('del-2', [], { action: 'ask', request: 'Run the slow build' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+  })
+
   it('settled turn starts are pruned', async () => {
     const { chat, idle, push, said, say, start, wait } = await runningA()
     push('a-1', 'assistant', 'The build passed.')

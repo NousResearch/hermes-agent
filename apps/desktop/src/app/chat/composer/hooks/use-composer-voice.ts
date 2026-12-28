@@ -247,8 +247,9 @@ export function useComposerVoice({
     }
   }, [capturing, surfaceId])
 
-  // The chat's reply readers: auto-speak's newest reply, and a voice turn's unspoken speech.
-  const { consumePendingResponse, pendingResponse, pendingTurnResponse } = voiceReplyReaders(
+  // The chat's reply readers: auto-speak's newest reply, a voice turn's unspoken speech, and
+  // a live voice's answer (the turn's text after its last tool call).
+  const { consumePendingResponse, pendingLiveAnswer, pendingResponse, pendingTurnResponse } = voiceReplyReaders(
     () => $messages.get(),
     sessionId,
     () => busyRef.current
@@ -644,7 +645,7 @@ export function useComposerVoice({
     onSubmit: onCall(submitLiveDelegation, DROPPED_SUBMIT),
     admissionStatus,
     cancelAdmission,
-    pendingResponse: pendingTurnResponse,
+    pendingResponse: pendingLiveAnswer,
     seedHistory: seedLiveHistory,
     // Admission tracking only where the owner admits prompts (a legacy gateway's ack names none).
     turnStarts: serverOwnsComposerQueue(sessionId ?? sessionKey) ? turnStarts : undefined

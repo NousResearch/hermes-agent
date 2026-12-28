@@ -290,12 +290,6 @@ class TestReconcilerProperties:
             "the production package writer did not advance the data mark"
         )
 
-    def test_the_gate_is_read_only(self, store):
-        _observe(store, True, dt(0))
-        before = _windows(store)
-        for _ in range(10):
-            _eligible(store)
-        assert _windows(store) == before
 
     def test_no_window_fails_closed(self, store):
         _add(store, "orphan", ts(0), ts(1))

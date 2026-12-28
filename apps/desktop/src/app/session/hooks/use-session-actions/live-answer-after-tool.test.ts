@@ -58,6 +58,33 @@ describe('preserveLocalPendingTurnMessages', () => {
 })
 
 describe('overlayConcurrentMessageChanges', () => {
+  it('does not mistake tool narration for a settled answer that opens with the same words', () => {
+    const prompt = msg('1-user', 'user', 'check it', { rowId: 1 })
+    const tool = {
+      type: 'tool-call',
+      toolName: 'read_file',
+      toolCallId: 'call-1',
+      args: {},
+      argsText: '{}',
+      result: 'ok'
+    } as const
+    const narration = msg('2-assistant', 'assistant', '', {
+      rowId: 2,
+      parts: [{ type: 'text', text: 'Checked.' }, tool]
+    })
+    const live = msg('assistant-stream-1', 'assistant', '', {
+      pending: false,
+      rowId: 2,
+      persistedTurn: { complete: true, row_ids: [1, 2, 3, 4], user_row_id: 1, final_assistant_row_id: 4 },
+      parts: [tool, { type: 'text', text: 'Checked. No issues found.', sourceRowId: 4 }]
+    })
+
+    const rows = overlayConcurrentMessageChanges([prompt, narration], [prompt], [prompt, live])
+
+    expect(rows.flatMap(row => row.parts)).toEqual([...prompt.parts, ...narration.parts, live.parts[1]])
+    expect(rows.map(row => row.rowId)).toEqual([1, 2, 4])
+  })
+
   // The same race while the reply still streams: the narration sealed into its
   // own bubble, so the live answer row opens on the tool call and its text is
   // only the answer, never a prefix of the folded bubble's.

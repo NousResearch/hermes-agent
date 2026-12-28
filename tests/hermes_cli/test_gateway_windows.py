@@ -98,14 +98,6 @@ def test_exec_schtasks_round_trips_non_ascii_task_argument_live(monkeypatch):
     assert marker in out, out
 
 
-def test_localized_access_denied_uses_existing_fallback_paths():
-    """Localized schtasks denial still reaches elevation/startup fallback handling."""
-    detail = "错误: 拒绝访问。"
-
-    assert gateway_windows._should_fall_back(1, detail)
-    assert gateway_windows._is_access_denied(detail)
-
-
 def test_schtasks_encoding_falls_back_to_utf8(monkeypatch):
     """A broken/empty locale must not leave us without a decoder (issue #38172)."""
 

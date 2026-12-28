@@ -9,7 +9,7 @@ import copy
 import json
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any, Literal, Optional
 
 from persistence import AuthorityRefusal, DelegationId, JsonValue, SessionId
@@ -347,8 +347,9 @@ class DelegationLedger:
             delivery_state=DeliveryState(row["delivery_state"]), delivery_attempts=row["delivery_attempts"],
             origin_session_id=row["origin_session_id"] or "")
 
-    def list_finished_delegations(self, *, origin_ui_session_id: str = '', parent_session_id: str = '', limit: int = 20, now: Optional[float] = None) -> tuple[FinishedDelegationRow, ...]:
-        selectors = [(column, value) for column, value in (("origin_ui_session_id", origin_ui_session_id), ("parent_session_id", parent_session_id)) if value]
+    def list_finished_delegations(self, *, origin_ui_session_id: str = '', parent_session_id: str = '', limit: int = 20, now: Optional[float] = None, parent_session_ids: Collection[str] = ()) -> tuple[FinishedDelegationRow, ...]:
+        parents = sorted({parent_session_id, *parent_session_ids} - {''})
+        selectors = [(column, value) for column, value in (("origin_ui_session_id", origin_ui_session_id), *(("parent_session_id", p) for p in parents)) if value]
         if not selectors:
             return ()
         cutoff = (now if now is not None else time.time()) - DELEGATION_FAILURE_WINDOW_SECONDS

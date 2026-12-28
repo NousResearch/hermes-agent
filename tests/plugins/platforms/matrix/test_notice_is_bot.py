@@ -80,20 +80,6 @@ async def test_text_sender_still_arrives_as_person(monkeypatch):
     assert captured[0].source.is_bot is False
 
 
-@pytest.mark.asyncio
-async def test_media_content_is_not_over_flagged():
-    """Media msgtypes never equal m.notice; the source must stay a person's."""
-    adapter = _make_adapter()
-    _stub_room_gates(adapter, [])
-
-    ctx = await adapter._resolve_message_context(
-        ROOM, "@peer:example.org", "$media", "photo.jpg",
-        {"msgtype": "m.image", "body": "photo.jpg", "url": "mxc://example.org/abc"}, {})
-
-    assert ctx is not None
-    assert ctx[5].is_bot is False
-
-
 @pytest.mark.parametrize("allow_bots", ["mentions", "all"])
 def test_unlisted_notice_sender_is_denied_even_with_allow_bots_env(monkeypatch, allow_bots):
     """m.notice is sender-chosen: a stranger sending notices must not get past

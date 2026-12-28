@@ -1,6 +1,7 @@
 /** Typed results and events of the gateway's JSON-RPC methods, as a client reads them. */
 import type { UsageModelData } from './billing-types.js'
 import type {
+  ApprovalJob,
   ConnectionRequestPayload,
   GatewayEvent,
   GatewayEventMap,
@@ -53,9 +54,15 @@ export interface CanonicalSharedPrompt {
 
 export interface CanonicalApprovalPrompt extends CanonicalSharedPrompt {
   allow_permanent?: boolean
+  /** The card to draw (`gateway/session_pending_controls.py` copies the approval `kind`); absent = command. */
+  approval_kind?: string
   choices?: string[]
   command?: string
   description?: string
+  /** A batched schedule card's jobs; the answer's `include` names the ones kept (absent = all). */
+  jobs?: ApprovalJob[]
+  /** A job Hermes suggested: a message typed over the card is sent instead of answering it; absent = required. */
+  optional?: boolean
   smart_denied?: boolean
   /** Which policy asked and what the chat's and profile's saved choices already cover. */
   why?: string

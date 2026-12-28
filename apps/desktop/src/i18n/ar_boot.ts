@@ -34,8 +34,13 @@ export const arBoot = {
       gatewayConnectionLost: 'انقطع الاتصال بالبوابة',
       gatewayConnectionLostDetail:
         'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
+      machineUpdating: machine => `يجري تحديث Hermes على ${machine}`,
+      machineUpdatingDetail: 'ستفتح محادثاته من جديد عند انتهاء التحديث. يعيد Hermes الاتصال تلقائيًا.',
       gatewaySignInRequired: 'تسجيل الدخول للبوابة مطلوب',
       ipcBridgeUnavailable: 'جسر IPC لسطح المكتب غير متاح.'
+    },
+    causes: {
+      savedState: 'لا يستطيع هذا الإصدار من Hermes قراءة جزء من عملك المحفوظ، لذلك لم يبدأ التشغيل.'
     },
     failure: {
       title: 'تعذر تشغيل Hermes',
@@ -53,6 +58,9 @@ export const arBoot = {
       cloudDownDiscord: 'الحصول على مساعدة عبر Discord',
       openLogs: 'فتح السجلات',
       repairHint: 'يعيد الإصلاح تشغيل المثبت وقد يستغرق بضع دقائق على جهاز جديد.',
+      savedStateGuide: 'فتح دليل الاسترداد',
+      savedStateHint:
+        'إذا انتقلت مؤخرًا إلى إصدار أقدم من Hermes، فأعد تثبيت الإصدار الأحدث. وإلا فاتبع الدليل لاستعادة محادثاتك من قبل التحديث.',
       remoteSignInHint: signInLabel =>
         `يسجّل الخروج من جلسة المتصفح البعيدة المحفوظة، ثم يفتح ${signInLabel}. استخدم البوابة المحلية للتبديل إلى الخلفية المضمنة.`,
       signOutAndSignIn: 'تسجيل الخروج وإعادة تسجيل الدخول',
@@ -76,6 +84,11 @@ export const arBoot = {
   },
   remoteDisplayBanner: {
     message: reason => `العرض البرمجي نشط — تم اكتشاف شاشة بعيدة (${reason}). تم تعطيل تسريع GPU لمنع الوميض.`
+  },
+  previewDraft: {
+    discardTitle: 'تجاهل التغييرات غير المحفوظة؟',
+    discardBody: label => `يحتوي ${label} على تعديلات لم تُحفظ. إغلاق التبويب يتجاهلها.`,
+    discardConfirm: 'تجاهل التغييرات'
   },
   butterbar: {
     goTo: (index, total) => `عرض الإشعار ${index} من ${total}`,
@@ -265,6 +278,11 @@ export const arBoot = {
     viewDocs: 'عرض مستندات التثبيت',
     installTo: 'سيتم التثبيت في',
     retryAfterRun: 'لقد شغّلته -- إعادة المحاولة',
+    chooseCloudAgents: 'اختر الوكلاء الذين تريد الاتصال بهم. سيفتح أول وكيل تختاره الآن.',
+    runLocally: 'تشغيل Hermes محليًا',
+    fullDesktopDownload: 'افتح صفحة تنزيل تطبيق سطح المكتب الكامل.',
+    remoteAccessOff: 'وصول الوكلاء البعيدين إلى هذا الكمبيوتر معطّل افتراضيًا.',
+    changeCloudAccount: 'استخدام حساب أو فريق آخر',
     failedTitle: 'فشل التثبيت',
     settingUpTitle: 'جار إعداد وكيل Hermes',
     finishingTitle: 'جار الإنهاء',
@@ -365,6 +383,8 @@ export const arBoot = {
     reopenVerification: 'إعادة فتح صفحة التحقق',
     copy: 'نسخ',
     defaultModel: 'النموذج الافتراضي',
+    defaultReadyDesc: 'يمكنك تغيير النموذج الافتراضي الآن أو في أي وقت من محرر الرسائل.',
+    defaultUnchangedDesc: 'لم يتم تغيير النموذج الافتراضي. النماذج الجديدة جاهزة في منتقي النماذج.',
     freeTier: 'الطبقة المجانية',
     pro: 'مدفوع',
     free: 'مجاني',
@@ -404,6 +424,7 @@ export const arBoot = {
   TranslationOverrides,
   | 'boot'
   | 'remoteDisplayBanner'
+  | 'previewDraft'
   | 'butterbar'
   | 'promptNotices'
   | 'keepAwakeOffer'

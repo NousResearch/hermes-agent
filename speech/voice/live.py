@@ -61,7 +61,12 @@ from hermes_cli.urllib_security import open_credentialed_url
 from hermes_constants import get_hermes_home
 from speech.voice import live_auth
 from speech.voice.live_auth import LiveCredential
-from speech.voice.live_policy import LIVE_PERSONA, MissingLiveCredential, voice_section
+from speech.voice.live_policy import (
+    LIVE_PERSONA,
+    MissingLiveCredential,
+    voice_live_turn_note,  # re-exported: the tools.voice_live compat move resolves it here
+    voice_section,
+)
 from tools import managed_tool_gateway, tool_backend_helpers
 
 logger = logging.getLogger(__name__)

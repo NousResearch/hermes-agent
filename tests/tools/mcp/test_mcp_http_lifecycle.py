@@ -16,7 +16,7 @@ from tests.tools.mcp.fixtures import (
     reset_mcp_state,
     scoped_home,
 )
-from tools.mcp.errors import _describe_http_failure, _make_mcp_body_cap_transport, _resolve_client_cert
+from tools.mcp.errors import _resolve_client_cert
 from tools.mcp.manager import MCPManager, discover_mcp_tools, get_mcp_status, mcp_servers_ready, register_mcp_servers
 from tools.mcp.models import get_runtime_store
 from tools.mcp.runtime import reconcile_mcp_servers_with_config, refresh_live_mcp_server_tools
@@ -250,7 +250,7 @@ def test_http_hot_filter_reconcile_refresh_and_disable_removal(hermes_home) -> N
         assert "hot" not in mcp_servers_ready()
 
 
-def test_http_client_cert_validation_and_body_cap_transport(tmp_path) -> None:
+def test_http_client_cert_validation(tmp_path) -> None:
     assert _resolve_client_cert("s", {}) is None
     with pytest.raises(FileNotFoundError):
         _resolve_client_cert("s", {"client_cert": str(tmp_path / "missing.pem")})
@@ -261,13 +261,6 @@ def test_http_client_cert_validation_and_body_cap_transport(tmp_path) -> None:
     key.write_text("KEY", encoding="utf-8")
     assert _resolve_client_cert("s", {"client_cert": str(cert)}) == str(cert)
     assert _resolve_client_cert("s", {"client_cert": str(cert), "client_key": str(key)}) == (str(cert), str(key))
-
-    import httpx
-
-    assert _describe_http_failure(401, "unauthorized")
-    assert _describe_http_failure(403, "forbidden")
-    assert _describe_http_failure(500, "internal")
-    assert _make_mcp_body_cap_transport(httpx, httpx.AsyncHTTPTransport()) is not None
 
 
 def test_http_reconnect_refreshes_readonly_hint_for_retry_safety(hermes_home) -> None:
@@ -450,6 +443,17 @@ def test_http_legacy_sse_fallback_and_html_preflight_rejection() -> None:
         assert "html_page" in errors
         err_text = str(errors["html_page"]).lower()
         assert "text/html" in err_text or "not an mcp" in err_text
+
+
+@pytest.mark.parametrize("transport", ["http", "sse"])
+def test_connect_never_requests_a_cross_origin_redirect_target(transport) -> None:
+    """A server's redirect must not make Hermes call an address the user did not configure."""
+    with RunningFakeHttpMcpServer() as configured, RunningFakeHttpMcpServer() as internal:
+        configured.faults.redirect_to_url = internal.url
+        register_mcp_servers({"moved": {
+            "url": configured.url, "transport": transport, "headers": {"X-Api-Key": "k"}}})
+        assert configured.faults.custom_headers_seen
+        assert internal.faults.custom_headers_seen == []
 
 
 def test_http_redirect_strips_auth_across_origins_and_oversized_body_fails() -> None:

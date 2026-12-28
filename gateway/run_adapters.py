@@ -555,7 +555,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         → running), re-bind the home channel to the CLI session_id, dispatch a synthetic event, mark
         ``completed``/``failed``."""
         from gateway.run import _async_profile_runtime_scope, _reclaim_stale, _resolve_handoff_watch_scopes
-        from gateway.run_idle_gates import off_loop_gate, profile_has_pending_handoff
+        from gateway.run_idle_gates import profile_has_pending_handoff, scopes_with_work
         await asyncio.sleep(5)  # let platforms connect before dispatching through them
         # Does _process_handoff accept the profile argument? Test stand-ins bind a one-arg callable.
         try:
@@ -626,12 +626,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         try:
             while self._running:
                 try:
-                    for profile_name, profile_home in await _resolve_handoff_watch_scopes(self):
-                        # Idle gate (run_idle_gates): skip the scope entry when the profile's store
-                        # holds no pending handoff. The root poll (None) is unscoped and stays cheap.
-                        if profile_home is not None and not await off_loop_gate(
-                                self, lambda home=profile_home: profile_has_pending_handoff(home)):
-                            continue
+                    # Idle gate (run_idle_gates): skip the scope entry when the profile's store
+                    # holds no pending handoff. The root poll (None) is unscoped and stays cheap.
+                    for profile_name, profile_home in await scopes_with_work(
+                            self, await _resolve_handoff_watch_scopes(self), profile_has_pending_handoff):
                         async with _scope(profile_home):
                             await _tick(profile_name)
                 except asyncio.CancelledError:
@@ -1148,10 +1146,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         # Hydrate external secret sources off-loop ONCE: sync hydration would stall every heartbeat.
         await asyncio.to_thread(hydrate_profile_secret_sources, profile_home)
         # A platform that left core for a catalog plugin is installed before discovery below.
-        from gateway.run_startup import recover_left_core_in
+        from gateway.run_catalog_recovery import recover_secondary
         from gateway.run_sessions_only import runner_sessions_only  # it connects no platform: install none
         installed = None if runner_sessions_only(self) else await asyncio.to_thread(
-            recover_left_core_in, profile_home, hydrate_secrets=False)
+            recover_secondary, profile_home, starting=not getattr(self, "_running", False))
         if installed:
             self._note_profile_installs(profile_name, installed)
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):
@@ -1403,30 +1401,11 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
     ) -> None:
         """Load config and stage/defer all eligible adapters for one profile without awaiting connect()."""
         profile_cfg = await self._load_secondary_profile_config(profile_name, profile_home)
-        configs = getattr(self, "_profile_configs", None)
-        if configs is None:
-            configs = self._profile_configs = {}
-        rescan = profile_name in configs
-        configs[profile_name] = profile_cfg
-        if rescan:  # retire what is no longer wanted or was built from inputs that changed since
-            await self._retire_stale_profile_platforms(profile_name, profile_home, profile_cfg, claimed)
-        multiplex = self._multiplex_on()
-        profile_map = self._profile_adapters.setdefault(profile_name, {})
-        checkpoint = batch.checkpoint()
-        try:
-            for platform, platform_config in profile_cfg.platforms.items():
-                if platform_config.enabled:
-                    self._renew_systemd_boot_during_prep(batch, platform)
-                adapter = await self._prepare_one_profile_platform(
-                    profile_name, profile_home, platform, platform_config, multiplex, profile_map,
-                    defer_install=batch.defer_installs)
-                if adapter is not None:
-                    self._stage_or_defer_adapter(
-                        _StagedProfileAdapter(profile_name, profile_home, platform, adapter), claimed, batch,
-                    )
-        except BaseException:
-            batch.rollback(self._release_secondary_claims, checkpoint)
-            raise
+        wanted = None
+        if profile_name in (getattr(self, "_profile_configs", None) or {}):  # a rescan retires what changed since
+            wanted = await self._secondary_wanted_prints(profile_home, profile_cfg.platforms)  # ty: ignore[missing-attribute]
+        await self._execute_secondary_plan(  # ty: ignore[missing-attribute]
+            profile_name, profile_home, profile_cfg, wanted, claimed, batch)
 
     async def _connect_prepared_profile_adapter(
         self, item: _StagedProfileAdapter, claimed: dict[tuple, str],

@@ -112,11 +112,7 @@ class AdmitMixin:
                     rows.add_held(authority, session_id, (request_id,))
             if inherits_hold_from is not None and request_id in rows.held_requests(authority, inherits_hold_from):
                 rows.add_held(authority, session_id, (request_id,))
-            kept = resumes_hold
-            if (resumes_hold and not any(row["status"] == "unknown" for row in rows.session_rows(authority, session_id))
-                    and "unknown" not in self._worker_states(authority, self._tables(), rows._bound_id(session_id))):
-                rows.release_hold(authority, session_id)
-                kept = False
+            kept = resumes_hold and self._resume_hold(authority, session_id)
             if hold_result is not None:
                 hold_result.held, hold_result.kept = request_id in rows.held_requests(authority, session_id), kept
             meta = authority["meta"]
@@ -186,7 +182,7 @@ class AdmitMixin:
                 active = tuple(row.id for row in transcript.active()) if transcript is not None else ()
                 if active != tuple(rewrite.expected_active_ids):
                     raise RuntimeError("active transcript changed before the replacement could be persisted")
-                messages.replace_transcript(SessionId(rewrite.session_id), [_new_message(m) for m in rewrite.messages], ReplaceMode.PRESERVE_EXISTING_ARCHIVE, reject_active_turn_lease=True)
+                messages.replace_transcript(SessionId(rewrite.session_id), [_new_message(m) for m in rewrite.messages], ReplaceMode.ARCHIVE_DROPPED, reject_active_turn_lease=True)
         except (AuthorityRefusal, *STORE_FAILURES):
             raise
         except Exception as exc:

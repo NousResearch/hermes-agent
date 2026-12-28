@@ -4,6 +4,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
 
+import { SubagentSection } from './subagent-section'
+
 import { ComposerStatusStack } from './index'
 
 vi.mock('@/lib/use-enter-animation', () => ({ useEnterAnimation: () => undefined }))
@@ -16,6 +18,17 @@ vi.stubGlobal(
     unobserve() {}
   }
 )
+
+it('does not time a queued task seeded with an event timestamp when switching chats', () => {
+  const seed = { goal: 'Still waiting', id: 'parked', startedAt: Date.now() - 65000, status: 'queued' as const }
+  const { container } = render(
+    <MemoryRouter>
+      <SubagentSection defaultCollapsed={false} seedCount={1} seedTasks={[seed]} sessionId={null} />
+    </MemoryRouter>
+  )
+  expect(screen.getByText('Still waiting')).toBeTruthy()
+  expect(container.textContent).not.toMatch(/\d+:\d\d/)
+})
 
 afterEach(() => {
   cleanup()
@@ -82,19 +95,6 @@ it('collapses a single worker and its selected detail using the caret, preservin
   fireEvent.click(header)
   expect(view.container.querySelector('[data-slot="composer-subagent-detail"]')).toBeTruthy()
   expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Keep this draft')
-})
-
-it('retires the live frame only after every child settles, without depending on the parent busy state', () => {
-  upsertSubagent('owner', { subagent_id: 'child', goal: 'Live task' })
-  render(
-    <MemoryRouter initialEntries={['/settings']}>
-      <ComposerStatusStack queue={null} sessionId="owner" />
-    </MemoryRouter>
-  )
-  fireEvent.click(screen.getByRole('button', { name: /1 Subagent/ }))
-  expect(screen.getByText('Live task')).toBeTruthy()
-  act(() => upsertSubagent('owner', { subagent_id: 'child', status: 'completed' }, false, 'subagent.complete'))
-  expect(screen.queryByText('Live task')).toBeNull()
 })
 
 it('reveals a truncated subagent goal on hover without disturbing the row', () => {

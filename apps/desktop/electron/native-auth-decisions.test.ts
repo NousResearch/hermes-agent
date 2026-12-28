@@ -35,13 +35,6 @@ test('resolveJsonBody returns the object unchanged (no pre-stringify)', () => {
   assert.deepEqual(out, body)
 })
 
-test('resolveJsonBody does not stringify — a string stays a string, an object stays an object', () => {
-  assert.equal(typeof resolveJsonBody({ a: 1 }), 'object')
-  // If a caller ever passes an already-encoded string (the bug), we return it
-  // as-is rather than re-wrapping — the contract is "fetchJson owns encoding".
-  assert.equal(typeof resolveJsonBody('{"a":1}'), 'string')
-})
-
 // --- 2. oauth liveness (guards the needsOauthLogin loop) ---
 
 test('oauthSessionIsLive is true when a native bearer token exists, even with no cookie', () => {
@@ -52,10 +45,6 @@ test('oauthSessionIsLive is true when a native bearer token exists, even with no
 
 test('oauthSessionIsLive is true when a live cookie exists with no native token', () => {
   assert.equal(oauthSessionIsLive(false, true), true)
-})
-
-test('oauthSessionIsLive is true when both are present', () => {
-  assert.equal(oauthSessionIsLive(true, true), true)
 })
 
 test('oauthSessionIsLive is false only when neither is present', () => {

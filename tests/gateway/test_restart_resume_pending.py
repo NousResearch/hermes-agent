@@ -28,7 +28,7 @@ import asyncio
 import logging
 import os
 import time
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import datetime, timezone, UTC
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -97,111 +97,6 @@ def _result_row(call_id):
     return {"role": "tool", "tool_call_id": call_id, "content": "done"}
 
 
-def _build_agent_history(history: list) -> list:
-    """Mirror gateway/run.py's ``history → agent_history`` conversion.
-
-    This is the transformation that strips ``timestamp`` off tool/tool_call
-    rows before the agent sees them.  Tests that check the freshness gate
-    must go through this conversion so they exercise the *real* data the
-    note-injection code sees.
-    """
-    agent_history: list = []
-    for msg in history:
-        role = msg.get("role")
-        if not role or role in {"session_meta", "system"}:
-            continue
-        has_tool_calls = "tool_calls" in msg
-        has_tool_call_id = "tool_call_id" in msg
-        is_tool_message = role == "tool"
-        if has_tool_calls or has_tool_call_id or is_tool_message:
-            agent_history.append({k: v for k, v in msg.items() if k != "timestamp"})
-        else:
-            content = msg.get("content")
-            if content:
-                agent_history.append({"role": role, "content": content})
-    return agent_history
-
-
-def _simulate_note_injection(
-    history: list,
-    user_message: str,
-    resume_entry: SessionEntry | None,
-    *,
-    agent_history: list | None = None,
-    window_secs: float | None = None,
-) -> str:
-    """Mirror the note-injection logic in gateway/run.py _run_agent().
-
-    The freshness signal reads ``history[-1].timestamp`` (the raw transcript
-    row), NOT ``agent_history[-1].timestamp`` (which has been stripped).
-    Tests pass the raw ``history`` — ``agent_history`` is derived from it
-    via the real conversion if not supplied explicitly.
-    """
-    if agent_history is None:
-        agent_history = _build_agent_history(history)
-
-    window = (
-        float(window_secs)
-        if window_secs is not None
-        else _auto_continue_freshness_window()
-    )
-    interruption_is_fresh = _is_fresh_gateway_interruption(
-        _last_transcript_timestamp(history),
-        window_secs=window,
-    )
-
-    message = user_message
-    resume_mark_is_fresh = False
-    if resume_entry is not None and getattr(resume_entry, "resume_pending", False):
-        resume_mark_is_fresh = _is_fresh_gateway_interruption(
-            getattr(resume_entry, "last_resume_marked_at", None),
-            window_secs=window,
-        )
-    is_resume_pending = bool(
-        resume_entry is not None
-        and getattr(resume_entry, "resume_pending", False)
-        and (interruption_is_fresh or resume_mark_is_fresh)
-    )
-    has_fresh_tool_tail = bool(
-        agent_history
-        and agent_history[-1].get("role") == "tool"
-        and interruption_is_fresh
-    )
-
-    if is_resume_pending:
-        reason = getattr(resume_entry, "resume_reason", None) or "restart_timeout"
-        # Real production note builder — extracted to module scope in
-        # gateway/run.py so tests exercise the actual strings.
-        message = build_resume_recovery_note(reason, message)
-    elif has_fresh_tool_tail:
-        message = (
-            "[System note: A new message has arrived. The conversation "
-            "history contains pending tool outputs from an interrupted turn. "
-            "IGNORE those pending results. Address the user's NEW message "
-            "below FIRST. Do NOT re-execute old tool calls from the history.]\n\n"
-            + message
-        )
-
-    # Empty-turn safety net: mirrors gateway/run.py — a blank
-    # auto-resume turn on a resume_pending session must never reach the model.
-    if (
-        isinstance(message, str)
-        and not message.strip()
-        and resume_entry is not None
-        and getattr(resume_entry, "resume_pending", False)
-    ):
-        sn_reason = getattr(resume_entry, "resume_reason", None) or "restart_timeout"
-        message = build_resume_recovery_note(sn_reason, "")
-    return message
-
-
-# ---------------------------------------------------------------------------
-# SessionEntry field + serialization
-# ---------------------------------------------------------------------------
-
-
-
-
 # ---------------------------------------------------------------------------
 # SessionStore.mark_resume_pending / clear_resume_pending
 # ---------------------------------------------------------------------------
@@ -266,18 +161,6 @@ class TestGetOrCreateResumePending:
 
 
 class TestResumePendingSystemNote:
-    def _pending_entry(self, reason="restart_timeout") -> SessionEntry:
-        now = datetime.now()
-        return SessionEntry(
-            session_key="agent:main:telegram:dm:1",
-            session_id="sid",
-            created_at=now,
-            updated_at=now,
-            resume_pending=True,
-            resume_reason=reason,
-            last_resume_marked_at=now,
-        )
-
     def test_empty_message_noninteractive_note_continues_task(self):
         """Non-interactive platforms (webhook, API server): nobody can answer
         'what next?', so the resumed turn must complete the interrupted work
@@ -612,160 +495,6 @@ class TestResumePendingSystemNote:
         assert "[System note:" in message
 
 
-    def test_resume_pending_fires_without_tool_tail(self):
-        """Key improvement over PR #9934: the restart-resume note fires
-        even when the transcript's last role is NOT ``tool``."""
-        entry = self._pending_entry()
-        history = [
-            {"role": "user", "content": "run a long thing", "timestamp": time.time() - 10},
-            {"role": "assistant", "content": "ok, starting...", "timestamp": time.time()},
-        ]
-        result = _simulate_note_injection(history, "ping", resume_entry=entry)
-        assert "[System note:" in result
-        assert "gateway restart" in result
-
-
-    def test_no_resume_pending_preserves_tool_tail_note(self):
-        """Regression: the old PR #9934 tool-tail behaviour is unchanged."""
-        history = [
-            {"role": "assistant", "content": None, "tool_calls": [
-                {"id": "c1", "function": {"name": "x", "arguments": "{}"}},
-            ], "timestamp": time.time() - 1},
-            {"role": "tool", "tool_call_id": "c1", "content": "result",
-             "timestamp": time.time()},
-        ]
-        result = _simulate_note_injection(history, "ping", resume_entry=None)
-        assert "[System note:" in result
-        assert "pending tool outputs" in result
-
-    def test_stale_resume_pending_does_not_inject_restart_note(self):
-        """Old restart markers must not revive an unrelated stale task.
-
-        The transcript's last row is from an hour ago — well outside the
-        default 1h freshness window (fixture uses window=1800 to exercise
-        the stale path without tying the test to the production default).
-        """
-        entry = self._pending_entry()
-        entry.last_resume_marked_at = datetime.now() - timedelta(hours=1)
-
-        history = [
-            {"role": "assistant", "content": "old in progress",
-             "timestamp": time.time() - 3600},
-        ]
-        result = _simulate_note_injection(
-            history=history,
-            user_message="start a new task",
-            resume_entry=entry,
-            window_secs=1800,
-        )
-        assert result == "start a new task"
-
-
-    def test_stale_tool_tail_does_not_inject_auto_continue_note(self):
-        """The core bug fix: stale tool-tail must not revive a dead task.
-
-        Uses window_secs=1800 (30 min) to verify the gate fires at 1h —
-        keeps the test stable regardless of the production default.
-        """
-        history = [
-            {"role": "assistant", "content": None, "tool_calls": [
-                {"id": "c1", "function": {"name": "x", "arguments": "{}"}},
-            ], "timestamp": time.time() - 3601},
-            {
-                "role": "tool",
-                "tool_call_id": "c1",
-                "content": "stale result",
-                "timestamp": time.time() - 3600,
-            },
-        ]
-        result = _simulate_note_injection(
-            history,
-            "start a new task",
-            resume_entry=None,
-            window_secs=1800,
-        )
-        assert result == "start a new task"
-
-    def test_stale_tool_tail_with_production_data_shape(self):
-        """Regression guard for #16802: exercise the REAL production path
-        where ``agent_history`` has been stripped of timestamps.
-
-        The original PR #16802 fix read ``agent_history[-1].get("timestamp")``
-        — which is always ``None`` at runtime because the gateway strips
-        ``timestamp`` off tool/tool_call rows in ``history → agent_history``.
-        This test builds a stale history, runs it through the real
-        ``_build_agent_history`` conversion, then asserts:
-
-          1. The stripped ``agent_history`` carries NO timestamp (protects
-             against someone "fixing" the original PR by re-adding the
-             stripped field — which would break the API contract).
-          2. The freshness gate still correctly classifies the transcript
-             as stale because the signal is read from ``history`` BEFORE
-             the strip.
-          3. No auto-continue note is injected.
-        """
-        history = [
-            {"role": "assistant", "content": None, "tool_calls": [
-                {"id": "c1", "function": {"name": "x", "arguments": "{}"}},
-            ], "timestamp": time.time() - 7201},
-            {
-                "role": "tool",
-                "tool_call_id": "c1",
-                "content": "stale result",
-                "timestamp": time.time() - 7200,  # 2 hours old
-            },
-        ]
-        agent_history = _build_agent_history(history)
-
-        # Invariant 1: strip contract preserved
-        assert agent_history[-1]["role"] == "tool"
-        assert "timestamp" not in agent_history[-1], (
-            "agent_history tool rows must NOT carry a timestamp — the "
-            "freshness gate must read from raw history, not agent_history"
-        )
-
-        # Invariant 2+3: stale classification, no note injection
-        result = _simulate_note_injection(
-            history,
-            "start a new task",
-            resume_entry=None,
-            agent_history=agent_history,
-        )
-        assert result == "start a new task"
-
-    def test_freshness_gate_disabled_via_zero_window(self):
-        """window_secs=0 restores pre-fix behaviour (always inject)."""
-        history = [
-            {"role": "assistant", "content": None, "tool_calls": [
-                {"id": "c1", "function": {"name": "x", "arguments": "{}"}},
-            ], "timestamp": time.time() - 86400},
-            {
-                "role": "tool",
-                "tool_call_id": "c1",
-                "content": "day-old result",
-                "timestamp": time.time() - 86400,  # 24 hours old
-            },
-        ]
-        result = _simulate_note_injection(
-            history, "ping", resume_entry=None, window_secs=0,
-        )
-        assert "[System note:" in result
-        assert "pending tool outputs" in result
-
-    def test_legacy_history_without_timestamps_still_injects(self):
-        """Transcripts predating timestamp persistence must keep the old
-        behaviour — freshness unknown → treat as fresh."""
-        history = [
-            {"role": "assistant", "content": None, "tool_calls": [
-                {"id": "c1", "function": {"name": "x", "arguments": "{}"}},
-            ]},
-            {"role": "tool", "tool_call_id": "c1", "content": "result"},
-        ]
-        result = _simulate_note_injection(history, "ping", resume_entry=None)
-        assert "[System note:" in result
-        assert "pending tool outputs" in result
-
-
 # ---------------------------------------------------------------------------
 # Freshness helpers
 # ---------------------------------------------------------------------------
@@ -803,6 +532,9 @@ class TestFreshnessHelpers:
         assert _is_fresh_gateway_interruption(
             now - 3600, now=now, window_secs=3600,
         ) is True
+        # A zero window disables the gate; a row without a timestamp counts as fresh.
+        assert _is_fresh_gateway_interruption(now - 86400, now=now, window_secs=0) is True
+        assert _is_fresh_gateway_interruption(None, now=now, window_secs=3600) is True
 
 
     def test_last_transcript_timestamp_skips_meta(self):

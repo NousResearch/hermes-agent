@@ -47,6 +47,7 @@ import {
   settleRemotePinWrite,
   watchSessionPins
 } from './session-pin-sync'
+import { keepUnchangedRows } from './session-row-identity'
 
 const row = (id: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
   ({ id, message_count: 1, source: 'cli', started_at: 0, title: id, ...extra }) as SessionInfo
@@ -463,6 +464,81 @@ describe('watchSessionPins', () => {
     expect($pinnedSessionIds.get()).toEqual(['shared'])
   })
 
+  it('settles an ssh unpin as this window’s when the roster folds it to the local install', async () => {
+    const installIdOf = (connectionId: string) =>
+      connectionId === 'ssh' || connectionId === 'local' ? 'gw-shared' : undefined
+    $pinnedSessionIds.set(['shared'])
+    await flush()
+
+    // The sidebar PATCHed the chat over `ssh`, which reaches the same gateway the local pin set follows.
+    settleRemotePinWrite(row('shared', { connection_id: 'ssh', pinned: true }), false, undefined, installIdOf)
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+
+    // A list page fetched before the PATCH still carries the pinned row; the guard must outrank it.
+    $sessions.set([row('shared', { pinned: true })])
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the local route', { connectionId: 'local' }],
+    ['the locked primary route', { connectionId: null, routeLocked: true as const }]
+  ])('clears a journaled pin when an ssh route on the same install unpins the chat (%s)', async (_label, route) => {
+    const installIdOf = (connectionId: string) =>
+      connectionId === 'ssh' || connectionId === 'local' ? 'gw-shared' : undefined
+    $sessions.set([row('shared', { connection_id: 'local', pinned: true })])
+    $pinnedSessionIds.set(['shared'])
+    await flush()
+    patch.mockClear()
+
+    // A header menu pinned the same chat through the local route while the sidebar's write is out.
+    updatePinIntent('shared', { ...route, pinned: true, profile: 'default', rev: 1 })
+    const captured = capturePinEdits(row('shared', { connection_id: 'ssh', pinned: true }), installIdOf)
+
+    // The sidebar's PATCH landed on the same chat over `ssh`, the gateway's second route.
+    settleRemotePinWrite(row('shared', { connection_id: 'ssh', pinned: true }), false, captured, installIdOf)
+    await flush()
+
+    // The unpin settles the local edit too: nothing is left for the pull to re-adopt and re-PATCH pinned.
+    expect(readPinIntents().shared).toBeUndefined()
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect(patch).not.toHaveBeenCalled()
+    updatePinIntent('shared', null)
+  })
+
+  it('sees a local toggle made while an ssh route’s PATCH is out as superseding it', () => {
+    const installIdOf = (connectionId: string) =>
+      connectionId === 'ssh' || connectionId === 'local' ? 'gw-shared' : undefined
+    const sshRow = row('shared', { connection_id: 'ssh', profile: 'default', pinned: true })
+    updatePinIntent('shared', { connectionId: 'local', pinned: true, profile: 'default', rev: 1 })
+    const captured = capturePinEdits(sshRow, installIdOf)
+
+    expect(captured.superseded()).toBe(false)
+
+    // The user pinned the same chat again through the local route, the same gateway's other route.
+    updatePinIntent('shared', { connectionId: 'local', pinned: true, profile: 'default', rev: 2 })
+
+    expect(captured.superseded()).toBe(true)
+    updatePinIntent('shared', null)
+  })
+
+  it('keeps a distinct install out of this window’s pin set', async () => {
+    const installIdOf = (connectionId: string) => (connectionId === 'other-gateway' ? 'gw-other' : 'gw-local')
+    $pinnedSessionIds.set(['shared'])
+    await flush()
+
+    settleRemotePinWrite(row('shared', { connection_id: 'other-gateway', pinned: true }), false, undefined, installIdOf)
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual(['shared'])
+    expect($unconfirmedPinWrites.get().has('shared')).toBe(false)
+  })
+
   it('keeps the pin when the id resolves to a same-id chat in the active profile', async () => {
     $activeGatewayProfile.set('work')
     $sessions.set([row('twin', { profile: 'work', pinned: true }), row('twin', { profile: 'home', pinned: false })])
@@ -521,13 +597,6 @@ describe('watchSessionPins remote pull', () => {
     } finally {
       $activeGatewayProfile.set('default')
     }
-  })
-
-  it('adopts a pin another app made', async () => {
-    $sessions.set([row('remote', { pinned: true })])
-    await flush()
-
-    expect($pinnedSessionIds.get()).toContain('remote')
   })
 
   it('adopts a remote pin on the durable lineage root, not the live tip', async () => {
@@ -596,19 +665,6 @@ describe('watchSessionPins remote pull', () => {
     expect(patch).toHaveBeenCalledWith('sticky', false, undefined)
   })
 
-  it('keeps a deferred pin (row not yet loaded) when a stale page finally arrives', async () => {
-    $pinnedSessionIds.set(['deferred'])
-    await flush()
-    expect(patch).not.toHaveBeenCalled()
-
-    // The page that loads the row still predates our intent.
-    $sessions.set([row('deferred', { pinned: false })])
-    await flush()
-
-    expect($pinnedSessionIds.get()).toContain('deferred')
-    expect(patch).toHaveBeenCalledWith('deferred', true, undefined)
-  })
-
   it('ignores a stale page that contradicts a write still in flight', async () => {
     let settle: (v: { ok: boolean }) => void = () => {}
 
@@ -651,6 +707,31 @@ describe('watchSessionPins remote pull', () => {
 
     expect($pinnedSessionIds.get()).toContain('acked')
     expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('lets a page that reads like the painted row confirm the write', async () => {
+    $sessions.set([row('kept')])
+    $pinnedSessionIds.set(['kept'])
+    await flush()
+    await flush()
+    expect($sessions.get()[0]?.pinned ?? true).toBe(true)
+
+    // The refresh keeps rows that did not change, but this one carries our own mark.
+    $sessions.set([row('kept', { pinned: false })])
+    $pinnedSessionIds.set([])
+    $pinnedSessionIds.set(['kept'])
+    await flush()
+    await flush()
+    const painted = $sessions.get()
+    const page = [row('kept', { pinned: true })]
+    expect(painted[0]).toEqual(expect.objectContaining({ id: 'kept', pinned: true }))
+    expect(keepUnchangedRows(painted, page)[0]).toBe(page[0])
+
+    $sessions.set(keepUnchangedRows(painted, page))
+    await flush()
+    expect($unconfirmedPinWrites.get().has('kept')).toBe(false)
+    // Confirmed: the next equal page keeps the row, so it does not redraw.
+    expect(keepUnchangedRows(page, [row('kept', { pinned: true })])[0]).toBe(page[0])
   })
 
   it('releases the guard once a page confirms the written value', async () => {
@@ -745,30 +826,6 @@ describe('watchSessionPins remote pull', () => {
 
       expect($pinnedSessionIds.get()).toEqual(['B'])
       expect($unconfirmedPinWrites.get().has('A')).toBe(false)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('does not resurrect a batch of shift-click unpins after the guard', async () => {
-    vi.useFakeTimers()
-
-    try {
-      $sessions.set([row('s1', { pinned: true }), row('s2', { pinned: true }), row('s3', { pinned: true })])
-      await flush()
-      expect($pinnedSessionIds.get()).toEqual(['s1', 's2', 's3'])
-
-      // Rapid, one-at-a-time unpins (shift+click each row).
-      $pinnedSessionIds.set(['s2', 's3'])
-      $pinnedSessionIds.set(['s3'])
-      $pinnedSessionIds.set([])
-      await flush()
-
-      vi.advanceTimersByTime(11_000)
-      $sessions.set([...$sessions.get()])
-      await flush()
-
-      expect($pinnedSessionIds.get()).toEqual([])
     } finally {
       vi.useRealTimers()
     }

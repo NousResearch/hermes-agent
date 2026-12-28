@@ -14,6 +14,7 @@ from session_rules.turns import (
 )
 from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items, visible_commentary
 from agent.stream_diag import note_first_output
+from hermes_cli.gc_pace import note_streaming
 
 # Model-only compaction frames a reply must never open with: the handoff and the merged carrier's header.
 ECHOED_FRAMES = (_HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER)
@@ -314,6 +315,9 @@ class StreamDeliveryMixin:
 
     def _fire_streamed_codex_commentary(self, text: str) -> None:
         """Deliver a completed live Codex commentary message immediately."""
+        if self._stream_writer_superseded():
+            self._note_dropped_stream_writer("_fire_streamed_codex_commentary")
+            return
         if getattr(self, "interim_assistant_callback", None) is None or not isinstance(text, str):
             return
         visible = self._visible_commentary(text)
@@ -475,6 +479,7 @@ class StreamDeliveryMixin:
         delivered = self._deliver_to_stream_callbacks(text)
         self._enqueue_stream_hook("on_stream_delta", delta=text, kind="text")
         if delivered:
+            note_streaming()
             self._record_streamed_assistant_text(text)
 
     def _fire_reasoning_delta(self, text: str, *, inline: bool = False) -> None:
@@ -482,15 +487,18 @@ class StreamDeliveryMixin:
 
         ``inline`` marks text recovered from ``<think>`` blocks in content; any other call is a native
         provider reasoning delta and stops inline forwarding for the rest of this model response."""
-        if not inline:
-            self._native_reasoning_streamed = True
         if self._stream_writer_superseded():
-            # Single-writer guard (#65991): fence out a superseded stream's reasoning deltas the same way as
-            # content deltas.
+            # Single-writer guard (#65991): fence out a superseded stream's reasoning deltas BEFORE
+            # mutating ``_native_reasoning_streamed`` so a late attempt cannot silence active inline
+            # ``<think>`` forwarding.
             self._note_dropped_stream_writer("_fire_reasoning_delta")
             return
+        if not inline:
+            self._native_reasoning_streamed = True
         if not inline or getattr(self, "reasoning_callback", None) is not None:  # inline <think>: only where shown
             note_first_output(self, "reasoning")
+        if getattr(self, "reasoning_callback", None) is not None:
+            note_streaming()
         self._call_quietly(self.reasoning_callback, text)
         # Resolve the opt-in once per stream, not per token: each lookup took _CONFIG_LOCK and
         # serialized every streaming thread in the process behind a config cache hit.
@@ -509,6 +517,9 @@ class StreamDeliveryMixin:
 
     def _fire_tool_gen_started(self, tool_name: str) -> None:
         """Notify the display layer that the model is generating tool call arguments (spinner for large payloads)."""
+        if self._stream_writer_superseded():
+            self._note_dropped_stream_writer("_fire_tool_gen_started")
+            return
         note_first_output(self, "tool")
         self._call_quietly(self.tool_gen_callback, tool_name)
 

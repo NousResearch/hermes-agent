@@ -1,0 +1,17 @@
+name: arabybot
+title: ArabyBot
+repo: https://github.com/arabybot/arabybot-mcp
+sha: 97486f7ce8773c9e5ddb69a94c72ae1b8a162d0e
+description: "Two writing skills for WhatsApp Business, in Arabic and English: a message template that follows Meta's rules (category, variables, samples and buttons, and why a template was refused), and a reply to a customer in the customer's own Arabic dialect. Agent Plugins v1 package (plugin.json + skills/), text only. Disclosure — no code, no hooks, no server, no network calls, no account and no key; the user copies the text and sends it. ArabyBot, the maker, sells a WhatsApp Business service that the skills do not need."
+maintainer: ArabyBot
+tier: community
+category: general
+docs_url: https://arabybot.com/tools/whatsapp-template-checker?lang=en
+version: "1.2.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

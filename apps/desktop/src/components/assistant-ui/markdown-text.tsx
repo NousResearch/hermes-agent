@@ -18,7 +18,7 @@ import {
   useDeferredValue,
   useMemo
 } from 'react'
-import { defaultRemarkPlugins } from 'streamdown'
+import { defaultRemarkPlugins, useIsCodeFenceIncomplete } from 'streamdown'
 
 import { ExpandableBlock } from '@/components/chat/expandable-block'
 import {
@@ -29,8 +29,10 @@ import {
 } from '@/components/chat/media-attachment'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import { chunkByLines, SyntaxHighlighter } from '@/components/chat/shiki-highlighter'
+import { ShowInFolder } from '@/components/chat/show-in-folder'
 import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { ErrorBoundary } from '@/components/error-boundary'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useContributions } from '@/contrib'
 import { useMediaImage } from '@/hooks/use-media-image'
 import { detectArtifact } from '@/lib/artifact-detect'
@@ -52,6 +54,7 @@ import {
   mediaPathFromMarkdownHref,
   validImageDimensions
 } from '@/lib/media'
+import { isWebKitEngine } from '@/lib/platform'
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { remarkSoftBreaks } from '@/lib/remark-soft-breaks'
 import { remarkWrittenListNumbers } from '@/lib/remark-written-list-numbers'
@@ -62,6 +65,7 @@ import { cn } from '@/lib/utils'
 import { useForcedTextDirection } from '@/store/text-direction'
 
 import { ArtifactCard } from './artifact-card'
+import { CachedPluginBlock } from './cached-plugin-block'
 import { SessionRefLink } from './directive-text'
 import { detectEmbed, extractAlert, MarkdownAlert, RichCodeBlock, UrlEmbed } from './embeds'
 import { GithubPrLink } from './github-pr-link'
@@ -101,7 +105,15 @@ const REMARK_PLUGINS = [
 // identity is stable across renders.
 function preprocessWithTailRepair(text: string): string {
   try {
-    return tailBoundedRemend(preprocessMarkdown(text))
+    const markdown = preprocessMarkdown(text)
+
+    // A single line without repairable syntax needs no completion. Remend
+    // also trims a trailing space, even on an otherwise plain line.
+    if (!markdown.endsWith(' ') && !/[\r\n\\`*_~[\]<>$]/.test(markdown)) {
+      return markdown
+    }
+
+    return tailBoundedRemend(markdown)
   } catch {
     return text
   }
@@ -441,7 +453,8 @@ function MarkdownImageContent({
         Couldn&apos;t load {name}.{' '}
         <button className="ref font-medium text-foreground" onClick={open} type="button">
           Open image
-        </button>
+        </button>{' '}
+        <ShowInFolder className="inline-grid align-middle" path={rawSrc} />
         {openFailed && <OpenMediaFailedNote name={name} />}
       </span>
     )
@@ -475,6 +488,7 @@ function MarkdownImageContent({
               ? 'absolute left-0 top-0 block h-full w-fit'
               : 'block w-fit max-w-[min(100%,var(--image-preview-max-width))]'
           }
+          filePath={rawSrc}
           onError={event => {
             image.onError()
             onError?.(event)
@@ -560,7 +574,11 @@ function HugeTextFallback({ containerClassName, text }: { containerClassName?: s
       <ExpandableBlock className="p-2">
         {chunks.map((chunk, index) => (
           <div
-            className="whitespace-pre-wrap wrap-anywhere [content-visibility:auto]"
+            className={cn(
+              'whitespace-pre-wrap wrap-anywhere',
+              // Wrapped lines make the height estimate wrong; see TurnRow (thread/list.tsx) for WebKit.
+              !isWebKitEngine() && '[content-visibility:auto]'
+            )}
             key={index}
             style={{ containIntrinsicSize: `auto ${chunk.lines * 16}px` }}
           >
@@ -609,15 +627,21 @@ function MarkdownParagraph({
   if (resolved) {
     return (
       <>
-        {resolved.map((segment, index) =>
-          segment.kind === 'directive' ? (
-            <TranscriptDirectiveLeaf key={index} streaming={streaming} text={segment.source} />
-          ) : (
+        {resolved.map((segment, index) => {
+          if (segment.kind === 'directive') {
+            return <TranscriptDirectiveLeaf key={index} streaming={streaming} text={segment.source} />
+          }
+
+          if (segment.kind === 'pending') {
+            return <Skeleton aria-hidden className="h-10 w-full max-w-sm" data-directive-pending="" key={index} />
+          }
+
+          return (
             <p className={paragraphClass} key={index} {...props}>
               {segment.text.trim()}
             </p>
           )
-        )}
+        })}
       </>
     )
   }
@@ -666,6 +690,11 @@ interface MarkdownCodeBlockProps extends SyntaxHighlighterProps {
 // which stays plain while streaming and highlights once the stream ends.
 function MarkdownCodeBlock({ artifacts, previewOnly, ...props }: MarkdownCodeBlockProps) {
   const streaming = useContext(MarkdownStreamingContext)
+  // Scope the pulsing glow/mask to a fence that is still open at the stream tail
+  // so closed fences drop their animated compositor layer while the rest of the
+  // reply streams; `defer` stays message-scoped so Shiki waits until settlement.
+  const fenceIncomplete = useIsCodeFenceIncomplete()
+  const fenceStreaming = streaming && fenceIncomplete
   const artifact = artifacts ? detectArtifact(props.language, props.code) : null
 
   if (artifact) {
@@ -674,13 +703,13 @@ function MarkdownCodeBlock({ artifacts, previewOnly, ...props }: MarkdownCodeBlo
 
   // Foreign text never draws: a ```svg or ```mermaid fence shows its source.
   if (previewOnly) {
-    return <SyntaxHighlighter {...props} defer={streaming} />
+    return <SyntaxHighlighter {...props} defer={streaming} streaming={fenceStreaming} />
   }
 
   return (
     <RichCodeBlock
       code={props.code}
-      fallback={<SyntaxHighlighter {...props} defer={streaming} />}
+      fallback={<SyntaxHighlighter {...props} defer={streaming} streaming={fenceStreaming} />}
       language={props.language}
       streaming={streaming}
     />
@@ -847,6 +876,7 @@ function MarkdownTextSurface({
       <MarkdownStreamingContext value={isStreaming}>
         <TextMessagePartProvider isRunning={isStreaming} text={text}>
           <StreamdownTextPrimitive
+            BlockComponent={CachedPluginBlock}
             components={components}
             containerClassName={cn(MARKDOWN_CONTAINER_CLASS_NAME, containerClassName)}
             containerProps={surfaceContainerProps}

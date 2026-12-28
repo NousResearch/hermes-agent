@@ -152,23 +152,6 @@ async def test_every_limit_and_order_pages_exactly_the_full_read(tmp_path, monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('order', ['oldest', 'latest'])
-@pytest.mark.parametrize('limit', [1, 2])
-async def test_identical_uidless_handoffs_on_two_carriers_are_one_row(tmp_path, monkeypatch, order, limit):
-    """Two carriers hold the same uid-less handoff: it is shown once, before the first, on every page split."""
-    with _session(tmp_path, monkeypatch) as (db, _authority, owner, ref, target):
-        try:
-            for role in ('user', 'assistant'):
-                _append(db, target, role, _merged('wrapped text', 'same'), _compressed_summary=True)
-            _write(db, 'UPDATE messages SET message_uid = NULL WHERE session_id = ?', (target,))
-            whole = (await _call(owner, 'session.transcript', session_id=ref.session_id, limit=100))['result']['rows']
-            assert [row['row_kind'] for row in whole] == ['compaction', 'message', 'message'], whole
-            assert await _every_page(owner, ref.session_id, limit, order) == whole
-        finally:
-            await owner.close()
-
-
-@pytest.mark.asyncio
 # Six items: a newest-first walk ends on its last page, so the re-wrap lands before one of the others; an
 # oldest-first walk reads one more, empty page.
 @pytest.mark.parametrize(('order', 'limit', 'at'), [(order, limit, at) for order in ('oldest', 'latest')
@@ -204,7 +187,7 @@ async def test_two_uidless_carriers_of_one_handoff_show_it_once_whatever_their_c
             _write(db, 'UPDATE messages SET message_uid = NULL WHERE session_id = ?', (target,))
             whole = (await _call(owner, 'session.transcript', session_id=ref.session_id, limit=100,
                                  order=order))['result']['rows']
-            assert Counter(row['row_kind'] for row in whole) == {'compaction': 1, 'message': 2}
+            assert [row['row_kind'] for row in whole] == ['compaction', 'message', 'message'], whole
             assert await _every_page(owner, ref.session_id, limit, order) == whole
         finally:
             await owner.close()

@@ -136,8 +136,12 @@ class _MovingAuthServer:
 
         asyncio.run(_get())
 
-    def login_wipe(self) -> None:  # what `hermes mcp login` clears before its flow
-        HermesTokenStorage(self.name).remove(keep_metadata=True)
+    def login_wipe(self) -> None:  # what a new sign-in starts from: no grant or client, the metadata kept
+        storage = HermesTokenStorage(self.name)
+        metadata = storage._meta_path().read_bytes() if storage._meta_path().exists() else None
+        storage.remove()
+        if metadata is not None:
+            storage._meta_path().write_bytes(metadata)
 
     def device_login(self) -> None:  # `hermes mcp login --flow device`: unlike the browser flow, no wipe first
         asyncio.run(login_device(self.name, self.MCP_URL, self._configured_oauth()))

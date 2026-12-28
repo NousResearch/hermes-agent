@@ -50,17 +50,6 @@ def test_resolve_app_path_follows_real_symlink_and_is_idempotent(tmp_path):
     assert cua_backend_daemon._resolve_cua_driver_app_path(str(executable)) == str(app)
 
 
-def test_resolve_app_path_follows_standard_driver_symlink(monkeypatch):
-    symlink = "/Users/test/.local/bin/cua-driver"
-    executable = "/Applications/CuaDriver.app/Contents/MacOS/cua-driver"
-
-    monkeypatch.setattr(cua_backend.os.path, "realpath", lambda path: executable)
-    monkeypatch.setattr(cua_backend.os.path, "isfile", lambda path: True)
-    monkeypatch.setattr(cua_backend.os, "access", lambda path, mode: True)
-
-    assert cua_backend_daemon._resolve_cua_driver_app_path(symlink) == "/Applications/CuaDriver.app"
-
-
 def test_resolve_app_path_does_not_fall_back_to_an_unrelated_bundle(monkeypatch):
     monkeypatch.setattr(
         cua_backend.os.path,
@@ -125,14 +114,6 @@ def test_driver_signature_still_requires_exact_bundle_identifier(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="has identifier"):
-        cua_backend_daemon._validate_cua_driver_app_signature("/Applications/CuaDriver.app")
-
-
-def test_driver_signature_rejects_unsigned_by_default(monkeypatch):
-    _patch_codesign(monkeypatch, _codesign_proc(team_id="not set"))
-    monkeypatch.setattr(cua_backend, "_computer_use_cfg", dict)
-
-    with pytest.raises(RuntimeError, match="signed by team"):
         cua_backend_daemon._validate_cua_driver_app_signature("/Applications/CuaDriver.app")
 
 

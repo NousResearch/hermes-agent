@@ -1,13 +1,13 @@
 name: hopper
 repo: https://github.com/mykeura/hopper
-sha: 68427cf7770b393b6b4b694722d24431058fbd3f
-description: Add and manage custom OpenRouter models in Hermes without modifying the core catalog.
+sha: ebc64e10ed0b1d8a5fe465bc0f4349454f0a3197
+description: "Add and manage custom OpenRouter models in Hermes without modifying the core catalog. Disclosure — Uses your OpenRouter key for potentially billed chat requests to OpenRouter or your configured OPENROUTER_BASE_URL relay. Stores model IDs in the active home’s plugin-data/hopper/models.txt or HOPPER_MODELS_FILE. CLI edits invalidate Hopper’s cached list, directly rewriting provider_models_cache.json if the host helper is unavailable. Reset empties the list."
 maintainer: mykeura
 tier: community
 category: models
 docs_url: https://github.com/mykeura/hopper#readme
-version: "1.4.0"
-requires_hermes: ">=0.21"
+version: "1.7.1"
+requires_hermes: ">=0.22.6"
 capabilities:
   provides_tools: []
   provides_hooks: []

@@ -245,7 +245,7 @@ describe('the popover task list', () => {
           session_id: sid,
           subagents: 2,
           tasks: [
-            { goal: 'Verifying token contrast', started_at: 200, status: 'queued', subagent_id: 'tokens' },
+            { goal: 'Verifying token contrast', started_at: null, status: 'queued', subagent_id: 'tokens' },
             { goal: 'Checking contrast on 14 screens', started_at: 100, status: 'running', subagent_id: 'audit' }
           ]
         }
@@ -268,7 +268,7 @@ describe('the popover task list', () => {
       )
     )
 
-    expect(screen.getByRole('tooltip').textContent).toContain('2 subagents running')
+    expect(screen.getByRole('tooltip').textContent).toContain('2 Subagents')
     const rows = screen.getAllByRole('listitem')
 
     expect(rows.map(item => item.querySelector('.portal-subagent-popover-goal')?.textContent)).toEqual([
@@ -281,7 +281,7 @@ describe('the popover task list', () => {
     ])
     expect(rows.map(item => item.querySelector('.portal-subagent-popover-state')?.textContent)).toEqual([
       'Running',
-      'Running'
+      'Queued'
     ])
   })
 

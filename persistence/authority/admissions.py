@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, Literal, NewType, Protocol, runtime_checkable
 
@@ -42,6 +42,8 @@ __all__ = [
     "QueuedFold",
     "QueuedReplacement",
     "RetryRewriteRefused",
+    "SteerEvidence",
+    "SteerTransfers",
     "TranscriptRewrite",
     "TurnBoundary",
     "UnheldMedia",
@@ -54,6 +56,11 @@ __all__ = [
 
 #: Opaque identity of one admission row (the SQLite backend mints ``uuid4().hex``).
 AdmissionId = NewType("AdmissionId", str)
+
+
+# False returns an unread correction to the queue. True is a legacy delivery without finer evidence.
+SteerEvidence = Literal["consumed", "needs_confirmation", "unknown"]
+SteerTransfers = Mapping[str, bool | SteerEvidence]
 
 
 class AdmissionIntent(StrEnum):
@@ -110,6 +117,9 @@ class AdmissionRecord:
     outcome: str | None
     owner_epoch: int | None
     generation: int | None
+    #: Epoch seconds of the claim that made the row ``started``, kept when it ends; ``None`` while queued and for a row
+    #: claimed before the store recorded it.
+    started_at: float | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         # The stored intent and status are CHECK-constrained sets: built from a row they become their enums (equal to the
@@ -294,7 +304,7 @@ class CarrierRewind:
 
 @dataclass(frozen=True, slots=True)
 class ActiveReplace:
-    """The ``/retry`` replacement of the active transcript: the active rows become ``messages``, when the active ids are still ``expected_active_ids``."""
+    """The ``/retry`` replacement of the active transcript: the active rows become ``messages`` and the rows it drops are marked removed, when the active ids are still ``expected_active_ids``."""
 
     session_id: str
     messages: tuple[Mapping[str, Any], ...]
@@ -363,7 +373,7 @@ class AdmissionRepository(Protocol):
         """
         ...
 
-    def settle(self, *, epoch: int, admission_id: str, generation: int, outcome: Literal['completed', 'interrupted', 'rejected', 'failed'], result: Mapping[str, Any] | None = None, transfers: Mapping[str, bool] | None = None, boundary: TurnBoundary | None = None) -> AdmissionRecord:
+    def settle(self, *, epoch: int, admission_id: str, generation: int, outcome: Literal['completed', 'interrupted', 'rejected', 'failed'], result: Mapping[str, Any] | None = None, transfers: SteerTransfers | None = None, boundary: TurnBoundary | None = None) -> AdmissionRecord:
         """Settle a started admission.
 
         Order: outcome (``invalid_params``); epoch; the row (``not_found``); its session (``not_found``); the composite fence (started, owned by ``epoch``, at ``generation``, the session at ``generation``; else ``stale_generation``); then: its workers retire, ``boundary`` closes the turn on the current physical transcript, ``result`` is stored compacted and encoded, the row goes terminal, the steering ``transfers`` settle (delivered ones ``steered`` on ``completed`` else ``interrupted``, undelivered ones queued again), the session revision bumps. Every member of the row's execution settles identically in the same write: ``boundary`` closes the turn once, ``result`` is stored for each member (compacted against that member's own text), every member goes terminal with ``outcome``.
@@ -390,7 +400,11 @@ class AdmissionRepository(Protocol):
         """Queue a transfer whose text never reached the claim's agent again at its original ``seq``; False when the claim's settlement already decided it."""
         ...
 
-    def mark_unknown(self, *, epoch: int, admission_id: str, generation: int, transfers: Mapping[str, bool] | None = None) -> Literal['unknown', 'terminal']:
+    def send_next(self, *, epoch: int, admission_id: str) -> tuple[AdmissionRecord, bool]:
+        """Move a queued admission ahead of the ordinary FIFO: :meth:`claim` takes it next, alone, as a ``redirect``. The same write releases the session's queue hold unless an ``unknown`` admission or worker fences it; the bool is True when that fence kept the hold. Order: epoch, the row (``not_found``), a row not queued refuses ``admission_started``. The latest pick outranks every queued ``redirect`` before it: it takes the first of their ``seq`` places and they move back one in order; with no other ``redirect`` its ``seq`` is unchanged. The submission's digest is unchanged, so an exact retry of its ``admit`` still replays it."""
+        ...
+
+    def mark_unknown(self, *, epoch: int, admission_id: str, generation: int, transfers: SteerTransfers | None = None) -> Literal['unknown', 'terminal']:
         """Mark this owner's started admission ``unknown`` after its settlement failed: another owner or generation refuses ``stale_generation``; a terminal or unknown row answers its status; a queued row refuses ``stale_generation``; else the row and every other started member of its execution go ``unknown``, its transfers settle (delivered ones ``interrupted``, others queued again) and the session revision bumps."""
         ...
 
@@ -464,8 +478,16 @@ class AdmissionRepository(Protocol):
         """The request ids of the session's queue hold (:meth:`hold_queue`); empty when nothing is held."""
         ...
 
-    def latest_admission(self, *, session_id: str, payload_marker: str) -> AdmissionRecord | None:
-        """The session's newest row by ``seq``, of any status, whose decoded payload holds the top-level key ``payload_marker``; ``None`` when no row does."""
+    def steer_evidence(self, *, admission_id: str) -> SteerEvidence | None:
+        """The delivery evidence a transfer that reached the claim's agent and then ended ``interrupted`` settled with (``settle``/``mark_unknown`` take it as the truthy ``transfers`` value; a bare ``True`` is ``unknown``): ``consumed`` when a model response came back from a request carrying it, ``needs_confirmation`` when it was sent and none came back. ``None`` for any other admission. It never changes the outcome."""
+        ...
+
+    def latest_admission(self, *, session_id: str, payload_marker: str, accept: Callable[[Mapping[str, Any]], bool] | None = None) -> AdmissionRecord | None:
+        """The session's newest row by ``seq``, of any status, whose decoded payload holds the top-level key ``payload_marker`` and, when given, passes ``accept`` (a pure test of that payload); ``None`` when no row does. Reading stops at the answer."""
+        ...
+
+    def admitting(self, *, session_id: str, identity: str) -> AdmissionRecord | None:
+        """The session's first row by ``seq``, of any status, admitted by a producer (principal ``automation:...``) whose automation descriptor admits ``identity`` (``session_rules.automation.admits_identity``): its own, or a member of its completion batch. ``None`` when no row does. A person's inputs are never read."""
         ...
 
     def settled_result(self, *, admission_id: str, epoch: int | None = None, generation: int | None = None) -> AdmissionResult | None:

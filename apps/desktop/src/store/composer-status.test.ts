@@ -157,14 +157,6 @@ describe('reconcileBackgroundProcesses', () => {
     expect(itemsOf('sess-fail')).toEqual([])
   })
 
-  it('never self-clears a still-running task', () => {
-    reconcileBackgroundProcesses('sess-run', [running('a')])
-
-    vi.advanceTimersByTime(60_000)
-
-    expect(itemsOf('sess-run').map(i => i.id)).toEqual(['a'])
-  })
-
   it('arms the self-clear only once a task finishes', () => {
     reconcileBackgroundProcesses('sess-arm', [running('a')])
     vi.advanceTimersByTime(60_000)

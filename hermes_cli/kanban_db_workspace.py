@@ -14,7 +14,7 @@ import subprocess
 import time
 import unicodedata
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from typing import TYPE_CHECKING
 import contextlib
 
@@ -100,16 +100,24 @@ def _conn_uses_path(
         rows = conn.execute(_OTHER_LIVE_PATHS_SQL, (task_id,)).fetchall()
     else:
         rows = conn.execute(_ANY_LIVE_PATHS_SQL).fetchall()
+    # A board's default directory can be shared by hundreds of tasks. Keep the
+    # first few hundred successful resolutions for this scan only. SQL DISTINCT
+    # can spill unique paths to disk before we even check the first match.
+    checked: set[str] = set()
     for row in rows:
         other = row["workspace_path"]
-        if not other:
+        if not other or other in checked:
             continue
         try:
             other_key = _path_key(Path(other).expanduser().resolve(strict=False))
         except OSError:
             continue
-        if other_key == key:
+        # Recursive cleanup also removes a live task's directory below this one.
+        # Use path components so a sibling such as work-2 does not pin work.
+        if Path(other_key).is_relative_to(key):
             return True
+        if len(checked) < 256:
+            checked.add(other)
     return False
 
 
@@ -163,7 +171,8 @@ def _workspace_in_use_by_other(
 
     ``gc``, completion and deferred parent cleanup used to ``rmtree`` a shared
     ``workspace_path`` as soon as one of its tasks went terminal. Compare the
-    resolved path: a row may store ``~`` or a symlinked spelling.
+    resolved paths for equality or a live descendant: a row may store
+    ``~`` or a symlinked spelling.
 
     The connection covers one board. A ready task on a named board can point
     at the same directory. If that set of databases cannot be read, refuse
@@ -336,6 +345,58 @@ def _scratch_workspace(conn: sqlite3.Connection, task_id: str) -> Optional[Path]
     return Path(row["workspace_path"]).expanduser()
 
 
+def _anchor_relative_artifacts(
+    conn: sqlite3.Connection, task_id: str, metadata: Optional[dict], caller_cwd: Optional[str] = None,
+) -> Optional[dict]:
+    """``metadata`` with relative ``artifacts`` made absolute under the task's own workspace, whatever
+    directory the completing process runs in. An entry that leaves the workspace (``..``, a symlink)
+    stays as declared, so staging and the notifier refuse it; URLs are not paths.
+
+    ``caller_cwd`` is the folder the worker stands in, when the entry point knows it. Inside the
+    workspace, a file that exists only relative to it is the one meant. If the workspace root holds a
+    different file of that name, raise: cleanup deletes whichever one is not picked."""
+    if not isinstance(metadata, dict):
+        return metadata
+    declared = metadata.get("artifacts")
+    row = conn.execute("SELECT workspace_path FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if not isinstance(declared, (list, tuple)) or not row or not row["workspace_path"]:
+        return metadata
+    workspace = Path(row["workspace_path"]).expanduser()
+    root = workspace.resolve()
+    stands_in = Path(caller_cwd).expanduser().resolve() if caller_cwd else root
+    bases = [workspace]
+    if stands_in != root and stands_in.is_relative_to(root):
+        bases.append(workspace / stands_in.relative_to(root))
+    anchored: dict[Any, Any] = {}  # resolved file -> entry: one file listed under two names is sent once
+    for item in declared:
+        key: Any = str(item)
+        if isinstance(item, str) and item.strip() and "://" not in item:
+            path = Path(item.strip()).expanduser()
+            inside = [p for p in (base / path for base in bases) if p.resolve().is_relative_to(root)]
+            files = {p.resolve(): p for p in inside if p.is_file()}
+            if len(files) > 1:
+                raise _kb.ArtifactPreservationError(
+                    f"{item!r} could be either of two files: {' or '.join(map(str, files.values()))}. "
+                    "List the full path of the one you mean")
+            if inside:
+                chosen = next(iter(files.values()), inside[0])
+                item, key = str(chosen), chosen.resolve()
+        anchored.setdefault(key, item)
+    return {**metadata, "artifacts": list(anchored.values())}
+
+
+def _artifact_event_fields(metadata: Any) -> dict[str, list[str]]:
+    """Handoff event fields for the declared files; ``missing_artifacts`` names those that cannot be
+    delivered because no such file was found, so the notifier and ``kanban show`` can say so."""
+    declared = _kb._cleaned_artifact_paths(metadata)
+    missing = [
+        item for item in declared
+        if "://" not in item and not (Path(item).expanduser().is_absolute() and Path(item).expanduser().is_file())
+    ]
+    fields = {"artifacts": declared, "missing_artifacts": missing}
+    return {key: paths for key, paths in fields.items() if paths}
+
+
 def _is_managed_scratch_path(p: Path) -> bool:
     """True iff *p* is a STRICT descendant of a kanban-managed ``workspaces/``
     root (``HERMES_KANBAN_WORKSPACES_ROOT``, ``<kanban_home>/kanban/workspaces``,
@@ -426,7 +487,7 @@ def _cleanup_worktree_workspace(
     it. The auto-generated ``wt/<task-id>`` branch is deleted with it; custom
     branches are kept. Best-effort."""
     try:
-        from hermes_cli.worktree_ops import _worktree_has_unpushed_commits, _worktree_is_dirty
+        from hermes_cli.worktree_ops import _worktree_has_unpushed_commits, _worktree_is_dirty, removal_blocked
     except Exception:
         return  # CLI safety predicates unavailable — preserve
     try:
@@ -444,6 +505,12 @@ def _cleanup_worktree_workspace(
                 "Preserving worktree for task %s: dirty or unpushed work at %s",
                 task_id, wp,
             )
+            return
+        # Git's dirty guard ignores ignored paths: a stopped subagent's nested worktree under
+        # ``.worktrees/`` (or any embedded repository) would be deleted with this tree.
+        blocked = removal_blocked(str(wp))
+        if blocked:
+            _kb._log.info("Preserving worktree for task %s at %s: %s", task_id, wp, blocked[1])
             return
         # Windows cannot delete a directory while this process has its current
         # directory inside it. Completed workers normally run from their own

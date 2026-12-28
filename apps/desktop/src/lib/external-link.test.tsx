@@ -354,17 +354,6 @@ describe('external link helpers', () => {
     expect(bridge).not.toHaveBeenCalled()
   })
 
-  it('still resolves a title when no label was authored', async () => {
-    const bridge = installTitleBridge('Homelab Ops Issue 101')
-
-    render(<PrettyLink href={FORGEJO_URL} />)
-
-    await waitFor(() => {
-      expect(screen.getByTitle(FORGEJO_URL).textContent).toContain('Homelab Ops Issue 101')
-    })
-    expect(bridge).toHaveBeenCalledTimes(1)
-  })
-
   it('normalizes scheme-less links before opening', () => {
     installDesktopBridge()
 

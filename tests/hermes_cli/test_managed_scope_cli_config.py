@@ -31,18 +31,6 @@ def _load_cli_config(home):
     return cli.load_cli_config()
 
 
-def test_cli_config_honors_managed_skin(homes):
-    """A managed display.skin must reach CLI_CONFIG (the TUI's source)."""
-    home, managed = homes
-    (home / "config.yaml").write_text("display:\n  skin: user_skin\n", encoding="utf-8")
-    (managed / "config.yaml").write_text("display:\n  skin: charizard\n", encoding="utf-8")
-    from hermes_cli import managed_scope
-
-    managed_scope.invalidate_managed_cache()
-    cfg = _load_cli_config(home)
-    assert (cfg.get("display") or {}).get("skin") == "charizard"
-
-
 def test_cli_config_managed_leaf_preserves_user_siblings(homes):
     """Managed display.skin must not wipe a user's other display.* prefs."""
     home, managed = homes

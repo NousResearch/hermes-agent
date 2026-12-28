@@ -270,17 +270,17 @@ async function verifyMediumSheetAndCompactDrawer(page: Page): Promise<void> {
   await expect(page.locator('[data-overlay-surface][data-page-surface]')).toBeVisible()
   await expect(page.locator('[data-slot="global-nav-resize-handle"]')).toBeHidden()
 
-  const navToggle = page.locator('[data-slot="overlay-nav-toggle"]')
+  const navToggle = page.locator('[data-slot="overlay-chrome-compact"] [data-slot="compact-nav-toggle"]')
   await expect(navToggle).toBeVisible()
-  const back = page.locator('[data-slot="overlay-chrome-start"]').getByRole('button', { name: 'Back' })
+  const back = page.locator('[data-slot="overlay-chrome-compact"]').getByRole('button', { name: 'Back' })
   const heading = page.locator('[data-slot="overlay-main"] .portal-page-header')
   await expect(back).toBeVisible()
   await expect(heading).toBeVisible()
   const [toggleBox, backBox, headerBox] = await Promise.all([navToggle.boundingBox(), back.boundingBox(), heading.boundingBox()])
-  expect(toggleBox!.x + toggleBox!.width).toBeLessThan(backBox!.x)
+  expect(toggleBox!.x + toggleBox!.width).toBeLessThanOrEqual(backBox!.x)
+  expect(Math.min(toggleBox!.width, toggleBox!.height)).toBeGreaterThanOrEqual(44)
   for (const box of [toggleBox!, backBox!]) {
-    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(40)
-    expect(box.y + box.height).toBeLessThan(headerBox!.y)
+    expect(box.y + box.height).toBeLessThanOrEqual(headerBox!.y)
   }
   await navToggle.click()
   await expect(page.locator('[data-slot="global-nav"]')).toBeVisible()

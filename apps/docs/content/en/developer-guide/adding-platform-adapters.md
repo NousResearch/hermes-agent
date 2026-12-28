@@ -4,6 +4,11 @@ sidebar_position: 9
 
 # Adding a Platform Adapter
 
+:::caution[Legacy native API]
+`ctx.register_platform` is deprecated for new Python plugins. Use `plugin.platform(...)` with [`Platform` and `PlatformAdapter`](./plugins/sdk/platform.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Existing plugins keep loading, and this page documents their API. The built-in path for core contributors is unchanged.
+:::
+
 This guide covers adding a new messaging platform to the Hermes gateway. A platform adapter connects Hermes to an external messaging service (Telegram, Discord, WeCom, etc.) so users can interact with the agent through that service.
 
 :::tip

@@ -76,7 +76,6 @@ describe('ProjectTree context-menu clicks', () => {
 
     // Radix portals the menu to document.body — outside the row's DOM.
     const copyPath = await screen.findByText('Copy path')
-    expect(copyPath.closest('[data-radix-popper-content-wrapper]') === null || true).toBeTruthy()
     fireEvent.click(copyPath)
 
     expect(onPreviewFile).not.toHaveBeenCalled()

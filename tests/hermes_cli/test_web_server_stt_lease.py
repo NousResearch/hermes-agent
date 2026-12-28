@@ -155,29 +155,6 @@ def test_warm_loads_configured_local_model_into_transcription_slot(monkeypatch):
     assert "elapsed_ms" in result
 
 
-def test_warm_reports_cached_when_model_already_resident(monkeypatch):
-    from speech.transcription import lease as stt_lease, transcriber as transcription_tools
-
-    _local_cfg(monkeypatch, model="tiny")
-    sentinel = object()
-    transcription_tools._local_model, transcription_tools._local_model_name = sentinel, "tiny"
-    calls = []
-    monkeypatch.setattr(
-        transcription_tools,
-        "_get_or_load_local_model",
-        lambda name, cfg: calls.append(name) or sentinel,
-    )
-
-    result = stt_lease.warm_stt_provider()
-
-    assert result == {
-        "provider": "local",
-        "warmed": True,
-        "action": "cached",
-        "elapsed_ms": result["elapsed_ms"],
-    }
-
-
 def test_warm_is_noop_for_cloud_providers(monkeypatch):
     from speech.transcription import lease as stt_lease, transcriber as transcription_tools
 

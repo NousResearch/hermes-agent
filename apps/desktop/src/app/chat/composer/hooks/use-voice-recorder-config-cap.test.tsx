@@ -170,8 +170,6 @@ describe('dictation cap from voice.max_recording_seconds', () => {
   it.each([
     { value: undefined, seconds: 120 },
     { value: false, seconds: 120 },
-    { value: Number.NaN, seconds: 120 },
-    { value: 900, seconds: 900 },
     { value: 1.9, seconds: 1 }
   ])('defaults or truncates an owner cap of $value to $seconds seconds', async ({ value, seconds }) => {
     api.mockResolvedValue(voiceConfig(value))

@@ -172,9 +172,14 @@ class DoctorAdmin(AdminFile):
         ``deadline_s`` (optional): abort the scan once that many seconds elapse and
         return ``"check-incomplete: exceeded <N>s"``; ``None`` never aborts it.
         """
+        return self.integrity_findings(deadline_s=deadline_s, limit=1)[0]
+
+    def integrity_findings(self, *, deadline_s: Optional[float] = None, limit: int = 100, quick: bool = True) -> tuple[str, ...]:
+        """``integrity_check`` with up to ``limit`` complaints, one entry each. ``quick=False`` runs the full
+        ``PRAGMA integrity_check``, which also compares every index with its table. Never raises."""
         path = self.db_path
         if not path.exists():
-            return "absent"
+            return ("absent",)
         deadline_at: Optional[float] = None
         if deadline_s is not None:
             try:
@@ -184,16 +189,18 @@ class DoctorAdmin(AdminFile):
         try:
             from hermes_cli.sqlite_safe_read import connect_tracked  # tracked: raw byte probes must see this reader
 
-            with closing(connect_tracked(str(path), tracking_path=path)) as conn:
+            uri = path.resolve().as_uri() + "?mode=rw"
+            with closing(connect_tracked(uri, uri=True, tracking_path=path)) as conn:
                 _install_integrity_check_lease(conn, phase=_INTEGRITY_CHECK_LEASE_PHASE, deadline_at=deadline_at)
-                row = conn.execute("PRAGMA quick_check(1)").fetchone()
+                pragma = "quick_check" if quick else "integrity_check"
+                rows = conn.execute(f"PRAGMA {pragma}({max(1, int(limit))})").fetchall()
         except Exception as exc:  # health: allow BLE001 -- every failure is reported as a string; the check never raises
             if (deadline_at is not None and isinstance(exc, sqlite3.OperationalError)
                     and "interrupt" in str(exc).lower()):
-                limit = max(0.0, float(deadline_s)) if deadline_s is not None else 0.0
-                return f"check-incomplete: exceeded {limit:g}s"
-            return f"check-failed: {exc}"
-        return "check-failed: no result" if not row or row[0] is None else str(row[0])
+                limit_s = max(0.0, float(deadline_s)) if deadline_s is not None else 0.0
+                return (f"check-incomplete: exceeded {limit_s:g}s",)
+            return (f"check-failed: {exc}",)
+        return tuple(str(row[0]) for row in rows if row and row[0] is not None) or ("check-failed: no result",)
 
     def journal_mode(self) -> Optional[str]:
         """On-disk journal mode via one ``PRAGMA journal_mode`` read on a short-lived
@@ -201,7 +208,8 @@ class DoctorAdmin(AdminFile):
         try:
             from hermes_cli.sqlite_safe_read import connect_tracked
 
-            with closing(connect_tracked(str(self.db_path), timeout=1.0, tracking_path=self.db_path)) as conn:
+            uri = self.db_path.resolve().as_uri() + "?mode=rw"
+            with closing(connect_tracked(uri, uri=True, timeout=1.0, tracking_path=self.db_path)) as conn:
                 return _on_disk_journal_mode(conn) or None
         except Exception:
             logger.debug("Could not read state.db journal mode", exc_info=True)

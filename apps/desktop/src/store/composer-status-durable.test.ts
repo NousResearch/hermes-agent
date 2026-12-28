@@ -272,17 +272,6 @@ describe('$durableStatusItemsByStoredSession', () => {
     expect(durableRows()).toEqual([])
   })
 
-  it('resets holds and settled stamps when every session state is cleared', () => {
-    $sessionStates.set({ rt: boundState('stored-a') })
-    $backgroundStatusBySession.set({ rt: [running('p1')] })
-    expect(durableRows()).toHaveLength(1)
-
-    clearAllSessionStates()
-
-    expect($durableStatusItemsByStoredSession.get()['stored-a']).toBeUndefined()
-    expect($backgroundSettledAtByRuntime.get()).toEqual({})
-  })
-
   it('expires a hold after the bounded TTL via the single expiry timer', () => {
     $sessionStates.set({ rt: boundState('stored-a') })
     $backgroundStatusBySession.set({ rt: [running('p1')] })

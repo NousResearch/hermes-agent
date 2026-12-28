@@ -11,7 +11,8 @@ Persistent sandbox dirs outlive their container, and root refuses some host-owne
 at "dubious ownership", ssh at "Bad owner" on ``~/.ssh/config``. So the handback records the exact
 paths it changes beside the dirs (on the host, outside every mount), and the next container that
 mounts them gives exactly those paths back to root before its first command. Files the user added
-on the host in between keep their owner. Every walk is ``find -P`` (no symlinks followed) and prunes
+on the host in between keep their owner. Every walk uses ``find -P`` (no symlinks followed).
+Walks with the original container's mounts prune
 each mount Docker reports nested under the sandbox paths (read-only skills, credentials, caches,
 ``docker_volumes`` and ``docker_extra_args`` binds), so host data outside the sandbox dir is never touched.
 
@@ -214,7 +215,8 @@ def strip_sandbox_privileges(docker_exe: str, container_id: str, info: Optional[
     target = _throwaway(container_id, info, [a for src, dst in mounts
                                              for a in ("--mount", f"type=bind,src={src},dst={dst}")])
     # Only the sandbox dirs are mounted, so PATH (reset to system dirs) finds the image's own tools.
-    walk = ["find", *walk_argv(mounts, [m["Destination"] for m in info.get("Mounts") or []], [])[1:]]
+    # Live-only mounts don't cover the underlying sandbox files in this throwaway.
+    walk = ["find", *walk_argv(mounts, [], [])[1:]]
     argv = (["/bin/sh", "-c", _SAME_OWNER_CHOWN, "sh", *walk] if _may_set_file_caps(info)
             else [*walk, "-type", "f", "-perm", "/6000", "-exec", "chmod", "ug-s", "{}", "+"])
     try:

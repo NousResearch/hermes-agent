@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { evaluate } from '@mdx-js/mdx';
 import { applyMdxPreset } from 'fumadocs-mdx/config';
@@ -26,14 +25,6 @@ async function render(value, filePath, viewing = components) {
 async function renderMdx(value) {
   const module = await evaluate(value, { ...options, ...runtime, format: 'mdx' });
   return renderToStaticMarkup(createElement(module.default, { components }));
-}
-/** The exact bytes of one fenced block from a real corpus page. */
-function fenceFrom(page, marker) {
-  const start = page.indexOf(marker);
-  assert.ok(start !== -1, `fence marker not found: ${marker}`);
-  const end = page.indexOf('\n```', start + marker.length);
-  assert.ok(end !== -1, `closing fence not found after: ${marker}`);
-  return page.slice(start, end + 4);
 }
 
 test('the configured compiler preserves native Markdown disclosures', async () => {
@@ -90,14 +81,6 @@ test('a port inside a heading keeps its text and its deep-link anchor', async ()
   const html = await render('### "iron-proxy did not bind \\<bind-host\\>:9090 within 5s"');
   assert.match(html, /bind-host&gt;:9090 within 5s/);
   assert.match(html, /id="iron-proxy-did-not-bind-bind-host9090-within-5s"/);
-});
-
-test('the real docker.md fences keep their filename labels', async () => {
-  const page = readFileSync(new URL('../content/en/user-guide/docker.md', import.meta.url), 'utf8');
-  const conf = await render(fenceFrom(page, '```conf title="asound.conf"'));
-  assert.match(conf, /<pre[^>]*title="asound\.conf"/);
-  const dockerfile = await render(fenceFrom(page, '```dockerfile title="Dockerfile.audio"'));
-  assert.match(dockerfile, /<pre[^>]*title="Dockerfile\.audio"/);
 });
 
 test('fence titles with spaces and quoted paths survive the raw re-parse', async () => {

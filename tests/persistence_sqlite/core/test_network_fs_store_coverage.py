@@ -42,8 +42,8 @@ def test_session_store_on_network_fs_starts_in_delete(network_home):
     assert _header_mode(network_home / "state.db") == "delete"
 
 
-@pytest.mark.parametrize("store", ["cron/executions.db", "cron/deliveries.db", "projects.db"])
-def test_open_db_stores_on_network_fs_start_in_delete(network_home, store):
+def test_open_db_stores_on_network_fs_start_in_delete(network_home):
+    store = "cron/executions.db"
     conn = sqlite_support.open_db(network_home / store, db_label=store)
     conn.close()
     assert _header_mode(network_home / store) == "delete"

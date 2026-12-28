@@ -580,6 +580,11 @@ def test_custom_provider_alias_uses_proven_canonical_upstream(monkeypatch):
     )
 
 
+def test_custom_alias_requires_exact_profile_base_hostname():
+    for host in ("proxy.ai-gateway.vercel.sh", "ai-gateway.vercel.sh.example.org"):
+        assert models_pricing.resolve_pricing_provider("custom:vercel", base_url=f"https://{host}/v1") == ""
+
+
 def test_apply_pricing_uses_custom_row_endpoint_identity(monkeypatch):
     """The picker prices an actual OpenRouter row but leaves a canonical-named proxy unpriced."""
     expected = {"vendor/model": {"prompt": "0.000003", "completion": "0.000015"}}

@@ -188,6 +188,13 @@ export async function updateMachine(
   // The confirm names what the machine says now (asked even when no socket holds it open).
   const fresh = await refreshMachineVersion(row, { interactive: true })
 
+  // A cold machine's refusal is known only once that ask connected to it.
+  if (fresh.state === 'known' && fresh.blocker) {
+    notify({ message: copy.updateOnRemote, title: row.label })
+
+    return
+  }
+
   const confirmed = await confirm({
     cancelLabel,
     confirmLabel: copy.update,
@@ -288,12 +295,16 @@ export function MachineUpdateAction({ row }: { row: DesktopRegistryConnection })
   const version = useStore($machineVersions)[row.id]
   const [busy, setBusy] = useState(false)
   const badge = machineUpdateBadge(version, copy)
+  // The window's own machine updates through its own gateway, which the SSH updater's refusal is not about.
+  const thisWindow = useWindowMachineId() === row.id
   // This device's update is the app's: a release already staged in the background installs on restart.
   const staged = Boolean(useStore($updateStatus)?.preparedVersion) && version?.state === 'known' && version.viaApp
 
   if (!badge || version?.state !== 'known') {
     return null
   }
+
+  const blocked = Boolean(version.blocker) && !thisWindow
 
   const run = async () => {
     setBusy(true)
@@ -308,20 +319,17 @@ export function MachineUpdateAction({ row }: { row: DesktopRegistryConnection })
   return (
     <span className="flex items-center gap-2" data-slot="machine-update">
       <Pill tone="warn">{badge}</Pill>
-      {version.blocker ? (
-        <span
-          className="text-xs text-(--ui-text-tertiary)"
-          data-slot="machine-update-hint"
-          title={version.blocker.message}
-        >
+      {blocked && (
+        <span className="text-xs text-(--ui-text-tertiary)" data-slot="machine-update-hint">
           {copy.updateOnRemote}
         </span>
-      ) : version.updatable ? (
+      )}
+      {version.updatable && !blocked && (
         <Button disabled={busy} onClick={() => void run()} size="sm" variant="outline">
           {busy ? <Loader2 className="animate-spin" /> : null}
           {busy ? copy.updating : staged ? t.updates.restartToUpdate : copy.update}
         </Button>
-      ) : null}
+      )}
     </span>
   )
 }

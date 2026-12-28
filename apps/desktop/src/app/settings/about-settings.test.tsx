@@ -3,7 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 import { ConfirmHost } from '@/components/confirm-host'
-import type { DesktopUpdatePrestagePreference, DesktopUpdateStatus, DesktopVersionInfo, HermesConnection } from '@/global'
+import type {
+  DesktopRegistryConnection,
+  DesktopUpdatePrestagePreference,
+  DesktopUpdateStatus,
+  DesktopVersionInfo,
+  HermesConnection
+} from '@/global'
 import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
@@ -33,6 +39,7 @@ import {
 import { connectionTargetKey } from '../../../electron/connection-target'
 
 import { AboutSettings } from './about-settings'
+import { MachineUpdateAction } from './machine-version'
 import { machineVersionCopy } from './machine-version-copy'
 import { settingsPagesCopy } from './settings-pages-copy'
 
@@ -505,6 +512,13 @@ describe('AboutSettings', (): void => {
             onlyTargets: [{ id: 'studio', target: connectionTargetKey(studio) }]
           })
         )
+
+        // The window's own machine updates through its own gateway, so it keeps its Update.
+        cleanup()
+        $connection.set({ ...connection('remote'), connectionId: 'mac-mini' })
+        render(<MachineUpdateAction row={mac as DesktopRegistryConnection} />)
+        expect(screen.getByRole('button', { name: machineCopy.update })).toBeTruthy()
+        expect(screen.queryByText(machineCopy.updateOnRemote)).toBeNull()
       } finally {
         vi.unstubAllGlobals()
       }

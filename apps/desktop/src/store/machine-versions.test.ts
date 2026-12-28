@@ -38,7 +38,6 @@ const check = (over: Partial<BackendUpdateCheckResponse> = {}): BackendUpdateChe
 })
 
 const BEHIND = check({ behind: -1, current_version: '1.0.2', update_available: true })
-const BLOCKER = { message: 'Skipped: run `hermes update` on the remote.', reason: 'remote-gateway-attached' }
 
 const row = (id: string, over: Partial<DesktopRegistryConnection> = {}): DesktopRegistryConnection => ({
   id,
@@ -132,38 +131,27 @@ describe('each machine reports its own version', () => {
     expect($machinesBehind.get()).toEqual([{ current: '1.0.2', id: 'cloudy', label: 'cloudy', target: '1.0.3' }])
   })
 
-  it('keeps the badge on a machine main will not update, but never offers it to Update all', () => {
-    const blocked = machineVersionFrom(mapBackendCheck(BEHIND), false, BLOCKER)
+  it('asks why an SSH machine is refused only once its own answer proves it is connected', async () => {
+    const mini = row('mini', { kind: 'ssh' })
+    const blocker = { message: 'Skipped', reason: 'remote-gateway-attached' }
+    let connected = false
+    vi.stubGlobal('window', {
+      hermesDesktop: { connections: { updateBlockers: async () => (connected ? { mini: blocker } : {}) } }
+    })
+    checkHermesUpdate.mockImplementation(async () => {
+      connected = true
 
-    expect(blocked).toMatchObject({ behind: true, blocker: BLOCKER, updatable: false })
-    $connectionsRegistry.set({
-      connections: [row('studio', { kind: 'ssh' })],
-      launchMode: 'primary',
-      primary: 'local',
-      version: 2
-    } as never)
-    $machineVersions.set({ studio: blocked })
-
-    expect($machinesBehind.get()).toEqual([])
-    expect(updateAllPlan([row('studio', { kind: 'ssh' })], { studio: blocked }).run).toEqual([])
-  })
-
-  it('reads main’s live drain blocker into an SSH answer before any Update click', async () => {
-    const updateBlockers = vi.fn(async () => ({ 'ssh-box': BLOCKER }))
-    vi.stubGlobal('window', { hermesDesktop: { connections: { updateBlockers } } })
-    checkHermesUpdate.mockResolvedValue(BEHIND)
+      return BEHIND
+    })
+    $connectionsRegistry.set({ connections: [mini], launchMode: 'primary', primary: 'local', version: 2 } as never)
 
     try {
-      const version = await refreshMachineVersion(row('ssh-box', { kind: 'ssh' }), { sleep: noSleep })
+      const version = await refreshMachineVersion(mini, { interactive: true, sleep: noSleep })
 
-      expect(version).toMatchObject({ behind: true, blocker: BLOCKER, updatable: false })
-      expect($machineVersions.get()['ssh-box']).toMatchObject({ blocker: BLOCKER, updatable: false })
-      expect(updateBlockers).toHaveBeenCalledTimes(1)
-
-      // A URL remote has no Desktop-managed drain, so it never asks.
-      updateBlockers.mockClear()
-      await refreshMachineVersion(row('lan-box', { kind: 'remote' }), { sleep: noSleep })
-      expect(updateBlockers).not.toHaveBeenCalled()
+      expect(version).toMatchObject({ behind: true, blocker })
+      expect(updateAllPlan([mini], { mini: version }).run).toEqual([])
+      // The update is still news: the sidebar leads to the row that says how to install it.
+      expect($machinesBehind.get().map(machine => machine.id)).toEqual(['mini'])
     } finally {
       vi.unstubAllGlobals()
     }

@@ -23,6 +23,9 @@ LOOKALIKE = "URL host name with lookalike letters from another alphabet (possibl
     "wget \"http://P\u0410Y.test\"",
     "curl https://\u043f\u03b1\u0439.test/",  # Cyrillic with Greek
     "curl https://a,b.p\u0430y.test/",  # punctuation in an earlier label does not end the host
+    "curl 'https://a]b.p\u0430y.test/'",
+    "curl 'https://\u0440\u0430\u0443.test]\u043e\u043a'",  # text after the host is not its top-level domain
+    "curl 'https://\u0440\u0430\u0443.test\u2014\u043f\u0440\u0438\u0432\u0435\u0442'",
 ])
 def test_lookalike_host_is_flagged(command):
     assert detect_dangerous_command(command)[:2] == (True, LOOKALIKE)
@@ -43,6 +46,15 @@ def test_lookalike_host_is_flagged(command):
     "curl https://example.test/p\u0430y?q=\u0440\u0430\u0443",  # path and query are not the host
     "git commit -m 'docs: https://example.test\u2014\u043e\u043f\u0438\u0441\u0430\u043d\u0438\u0435'",  # prose touching the link
     "printf %s 'https://example.test,\u043f\u0440\u0438\u043c\u0435\u0440 \u00abhttps://example.test\u00bb\u043e\u043f'",
+    "git commit -m 'docs: https://example.test\u2014\u043e\u043f\u0438\u0441\u0430\u043d\u0438\u0435-API'",
+    "git commit -m '[https://example.test]\u043e\u043f\u0438\u0441\u0430\u043d\u0438\u0435'",
+    "git commit -m '**https://example.test**\u043f\u0440\u0438\u043c\u0435\u0440 {https://example.test}\u043e\u043a'",
+    "git commit -m '~https://example.test~\u043e\u043a https://example.test=\u043e\u043a https://example.test^\u043e\u043a'",
+    "git commit -m '[https://example.test]\u0441\u043c.\u0434\u0430\u043b\u0435\u0435'",  # more dots after the bracket
+    "git commit -m 'https://example.test]\u043e\u043e'",  # the trailing text is only lookalikes
+    "git commit -m \"docs: \\\"https://example.test\\\"\u0440\u0430\u0443\"",
+    "gh pr create --body \"\\`https://example.test\\`\u0438 \u0434\u0430\u043b\u0435\u0435\"",  # a markdown code span
+    "curl https://xn--p" + "y" * 70 + "-8q9c.test/",  # too long for a DNS label
     "curl https://example.test/ -o \u043e\u0442\u0447\u0435\u0442_v2.json",
 ])
 def test_ordinary_hosts_stay_quiet(command):

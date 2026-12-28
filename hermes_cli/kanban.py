@@ -55,6 +55,8 @@ def _parse_metadata_flag(raw: Optional[str]) -> tuple[Optional[dict], int]:
             raise ValueError("must be a JSON object")
     except (ValueError, json.JSONDecodeError) as exc:
         return None, _err(f"kanban: --metadata: {exc}", 2)
+    # Set by the board while it stages files; taken from here it would register any file as its attachment.
+    metadata.pop("_staged_artifacts", None)
     return metadata, 0
 
 

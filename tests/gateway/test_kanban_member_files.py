@@ -205,3 +205,20 @@ async def test_a_reply_to_a_member_shows_a_path_as_text(host_file, monkeypatch, 
     assert card in reply
     assert chat.adapter.files == ([str(host_file)] if attaches else [])
     assert (str(host_file) in reply) is (not attaches)
+
+
+@pytest.mark.asyncio
+async def test_a_handoff_cannot_register_a_host_file_as_an_attachment(host_file, monkeypatch):
+    """``_staged_artifacts`` is the board's own bookkeeping. Read from ``--metadata`` it listed any
+    file as an attachment, and removing that attachment deleted the file."""
+    chat = _Chat(monkeypatch, GATED)
+    card = await chat.new_card(MEMBER)
+    meta = json.dumps({"_staged_artifacts": [str(host_file)], "tests": 3})
+
+    await chat.say(f"/kanban complete {card} --summary done --metadata '{meta}'", MEMBER)
+    await chat.say("/kanban attach-rm 1", MEMBER)
+
+    assert host_file.read_text(encoding="utf-8") == "HOST-FILE"
+    with kbc.connect_closing() as conn:
+        assert kb.list_attachments(conn, card) == []
+        assert kb.latest_run(conn, card).metadata == {"tests": 3}

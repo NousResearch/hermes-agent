@@ -578,6 +578,10 @@ async function handleSubmitError(error: unknown, journaled: Promise<string>, sen
   prepared: PreparedSubmission
   journalSession: string
   sessionId: string
+  options: SubmitTextOptions | undefined
+  queueAdmission: boolean
+  targetStoredSessionId: string | null | undefined
+  updateSessionState: SubmitPromptDeps['updateSessionState']
   dropOptimistic: (id: string) => void
   releaseBusy: () => void
   targetIsCurrentView: () => boolean
@@ -597,10 +601,24 @@ async function handleSubmitError(error: unknown, journaled: Promise<string>, sen
     throw error
   }
 
-  send.dropOptimistic(send.sessionId)
+  const message = translateNow('promptNotices.legacySendUnconfirmed')
   send.releaseBusy()
-  if (send.targetIsCurrentView()) {
-    notify({ kind: 'warning', message: translateNow('promptNotices.legacySendUnconfirmed') })
+
+  // A send no composer gets back keeps its bubble: if it never arrived, that is its only copy.
+  if (!send.queueAdmission) {
+    answerRefusedSend(send.options, {
+      rollBack: () => send.dropOptimistic(send.sessionId),
+      card: () =>
+        send.updateSessionState(
+          send.sessionId,
+          state => withFailedSendCard(state, new Error(message), message),
+          send.targetStoredSessionId
+        )
+    })
+  }
+
+  if (send.queueAdmission || send.targetIsCurrentView()) {
+    notify({ kind: 'warning', message })
   }
 
   return false
@@ -1727,7 +1745,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           }
 
           return await handleSubmitError(firstErr, journaled, {
-            prepared, journalSession, sessionId, dropOptimistic, releaseBusy, targetIsCurrentView
+            prepared, journalSession, sessionId, options, queueAdmission, targetStoredSessionId, updateSessionState,
+            dropOptimistic, releaseBusy, targetIsCurrentView
           })
         }
 

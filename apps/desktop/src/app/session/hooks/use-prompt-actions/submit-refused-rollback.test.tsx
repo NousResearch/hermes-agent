@@ -120,6 +120,22 @@ it('a dropped submit reply needs a resume, without reporting a refusal or sendin
   expect(journaledPendingSessions()).toContain('stored-a')
 })
 
+it.each([
+  ['redesign, no composer to refill', true, {}],
+  ['classic', false, { composerScope: 'stored-a' }]
+])('a dropped submit reply keeps the only copy of the words (%s)', async (_name, redesign, options) => {
+  $shellChoice.set(redesign)
+  const { result, state } = refusedSend(() => { throw new GatewayTransportError('disconnected', 'socket dropped') })
+
+  await act(async () => {
+    expect(await result.current('hello', { ...options, submission_id: 'lost-kept' })).toBe(false)
+  })
+
+  expect(state().messages.filter(message => message.role === 'user')).toHaveLength(1)
+  expect(state().messages.flatMap(message => message.error ?? [])).toEqual([en.promptNotices.legacySendUnconfirmed])
+  expect(failureToasts()).toHaveLength(0)
+})
+
 it('redesign: a send nothing gives back keeps its bubble and the in-thread error card', async () => {
   $shellChoice.set(true)
   const { result, state } = refusedSend()

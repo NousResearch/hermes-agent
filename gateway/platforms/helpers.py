@@ -531,6 +531,19 @@ def _answered_status(exc: Optional[BaseException], status: Optional[int]) -> Opt
     return status
 
 
+def answer_lost(exc: Optional[BaseException]) -> bool:
+    """True when a request left and no answer of the platform's own came back: it may have been carried out."""
+    if (status := _answered_status(exc, None)) is not None:
+        return status in (408, 502, 504)
+    if exc is None or request_never_left(exc):
+        return False
+    while exc is not None:
+        if isinstance(exc, OSError) or any(cls.__name__ in ("TransportError", "ClientError") for cls in type(exc).__mro__):
+            return True  # timeouts and resets; httpx's and aiohttp's, by name: neither is imported here
+        exc = exc.__cause__
+    return False
+
+
 def failed_send(exc: Optional[BaseException] = None, *, status: Optional[int] = None, error: str = "") -> Any:
     """The ``SendResult`` of a send that raised ``exc`` or was answered with HTTP ``status``.
     ``raw_response`` tells ``send_chunks`` what it may do: ``never_landed`` when the request never left or the

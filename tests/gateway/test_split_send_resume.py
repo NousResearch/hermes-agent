@@ -1,6 +1,7 @@
 """A long reply goes out as several messages. When one of them fails, the parts already in the chat are never sent
 again, and the rest is either sent or reported as failed; a failed reply's later redelivery sends only the rest."""
 
+import asyncio
 import re
 from types import SimpleNamespace
 
@@ -129,6 +130,12 @@ async def _matrix(chat, _start):
     return adapter, _closed
 
 
+async def _matrix_encrypted(chat, start):
+    adapter, close = await _matrix(chat, start)
+    adapter._encryption, adapter._client = True, SimpleNamespace(crypto=SimpleNamespace(share_keys=_closed))
+    return adapter, close
+
+
 async def _slack(chat, _start):
     from plugins.platforms.slack.adapter import SlackAdapter
     adapter = SlackAdapter(PlatformConfig(enabled=True, token="x"))
@@ -168,7 +175,7 @@ async def _teams(chat, _start):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["refused", "unanswered"])
-@pytest.mark.parametrize("make", [_whatsapp, _signal, _mattermost, _matrix, _slack, _discord, _teams])
+@pytest.mark.parametrize("make", [_whatsapp, _signal, _mattermost, _matrix, _matrix_encrypted, _slack, _discord, _teams])
 async def test_failed_part_never_repeats_the_others_nor_hides_the_rest(make, failure, http_chat, monkeypatch):
     monkeypatch.setattr(base.random, "uniform", lambda *_: 0)
     chat = Chat(failure)
@@ -220,3 +227,37 @@ async def test_redelivery_sends_only_what_did_not_arrive(failure, http_chat, mon
     assert "line 0000" not in "".join(sent_later)
     assert set(chat.lines()) == {f"{i:04d}" for i in range(LINES)}
     assert ("Recovered reply" in sent_later[0]) is (failure == "unanswered")
+
+
+@pytest.mark.asyncio
+async def test_mattermost_does_not_read_another_chats_answer():
+    """Chat B gets an HTTP 500 while chat A still waits; A's connection then drops. A's message may have arrived."""
+    from plugins.platforms.mattermost.adapter import MattermostAdapter
+    waiting, answered = asyncio.Event(), asyncio.Event()
+
+    async def handle(request):
+        if (await request.json())["channel_id"] == "B":
+            return web.json_response({"message": "internal"}, status=500)
+        waiting.set()
+        await answered.wait()
+        request.transport.close()
+        return web.Response()
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", handle)
+    server = web.AppRunner(app)
+    await server.setup()
+    await web.TCPSite(server, "127.0.0.1", 0).start()
+    url = f"http://127.0.0.1:{server.addresses[0][1]}"
+    adapter = MattermostAdapter(PlatformConfig(enabled=True, token="t", extra={"url": url}))
+    adapter._session = aiohttp.ClientSession()
+    try:
+        first = asyncio.create_task(adapter.send("A", "hello"))
+        await waiting.wait()
+        refused = await adapter.send("B", "hello")
+        answered.set()
+        dropped = await first
+    finally:
+        await adapter._session.close()
+        await server.cleanup()
+    assert refused.raw_response["never_landed"] is True
+    assert dropped.raw_response["never_landed"] is False

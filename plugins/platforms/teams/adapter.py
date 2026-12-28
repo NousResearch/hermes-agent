@@ -74,7 +74,7 @@ TextBlock: Any = None
 HttpMethod = str  # type: ignore[assignment,misc]
 
 from gateway.config import Platform, PlatformConfig
-from gateway.platforms.helpers import MessageDeduplicator, authorization_ready, failed_send, send_chunks
+from gateway.platforms.helpers import MessageDeduplicator, answer_lost, authorization_ready, failed_send, send_chunks
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt, SendResult, cache_image_from_url, cache_media_bytes_async,
     describe_proxy_error, env_proxy_for_redaction)
@@ -973,8 +973,7 @@ class TeamsAdapter(BasePlatformAdapter):
                         result = await app.reply(chat_id, reply_to, chunk)
                     except Exception as reply_err:  # health: allow BLE001 -- the SDK has no typed HTTP errors
                         # Group chats 400 on threaded sends → fall back on any error, unless the reply may be there already.
-                        import httpx
-                        if isinstance(reply_err, (OSError, httpx.TransportError)) and not request_never_left(reply_err):
+                        if answer_lost(reply_err):
                             raise
                         logger.debug("Teams reply() failed, falling back to flat send: %s", reply_err)
                         result = await app.send(chat_id, chunk)

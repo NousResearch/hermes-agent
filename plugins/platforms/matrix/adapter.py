@@ -78,7 +78,7 @@ from gateway.platforms.base import (
     SendResult, resolve_proxy_url, proxy_kwargs_for_aiohttp, safe_proxy_url_for_log, ssrf_redirect_guard, describe_proxy_error,
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
-from gateway.platforms.helpers import ThreadParticipationTracker, authorization_ready, failed_send, hash_for_log, send_chunks
+from gateway.platforms.helpers import ThreadParticipationTracker, answer_lost, authorization_ready, failed_send, hash_for_log, send_chunks
 from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
 from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
@@ -1279,7 +1279,7 @@ class MatrixAdapter(BasePlatformAdapter):
                 event_id = await self._send_room_message(chat_id, msg_content)
                 logger.info("Matrix: sent event %s to %s", event_id, chat_id)
             except Exception as exc:  # health: allow BLE001 -- any send error becomes the failed SendResult the retry policy reads
-                if not (self._encryption and getattr(self._client, "crypto", None)):
+                if answer_lost(exc) or not (self._encryption and getattr(self._client, "crypto", None)):
                     logger.error("Matrix: failed to send to %s: %s", chat_id, exc)
                     return failed_send(exc)
                 try:  # E2EE error: retry once after sharing keys

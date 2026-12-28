@@ -166,15 +166,14 @@ class MattermostAdapter(BasePlatformAdapter):
         return {"Authorization": f"Bearer {self._token}"}
 
     async def _api(self, method: str, path: str, payload: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-        """{method} /api/v4/{path}; POST also records _last_post_status/_last_post_error."""
+        """{method} /api/v4/{path}; POST also records _last_post_status/_error/_exc, all at once and
+        right before it returns, so the caller reads its own and not another chat's."""
         import aiohttp
         if ".." in path:
             logger.error("MM API path traversal blocked: %s", path)
             return {}
         url = f"{self._base_url}/api/v4/{path.lstrip('/')}"
         is_post = method == "POST"
-        if is_post:
-            self._last_post_status, self._last_post_error, self._last_post_exc = None, "", None
         kwargs: dict[str, Any] = {"headers": self._headers()}
         if payload is not None:
             kwargs["json"] = payload
@@ -182,18 +181,19 @@ class MattermostAdapter(BasePlatformAdapter):
             kwargs["timeout"] = aiohttp.ClientTimeout(total=30)
         try:
             async with getattr(self._session, method.lower())(url, **kwargs) as resp:
-                if is_post:
-                    self._last_post_status = resp.status
                 if resp.status >= 400:
                     body = await resp.text()
                     if is_post:
-                        self._last_post_error = body or ""
+                        self._last_post_status, self._last_post_error, self._last_post_exc = resp.status, body or "", None
                     logger.error("MM API %s %s → %s: %s", method, path, resp.status, body[:200])  # health: allow HX017 -- server error body, not a message
                     return {}
-                return await resp.json()
+                data = await resp.json()
+                if is_post:
+                    self._last_post_status, self._last_post_error, self._last_post_exc = resp.status, "", None
+                return data
         except aiohttp.ClientError as exc:
             if is_post:
-                self._last_post_error, self._last_post_exc = str(exc), exc
+                self._last_post_status, self._last_post_error, self._last_post_exc = None, str(exc), exc
             logger.error("MM API %s %s network error: %s", method, path, exc)
             return {}
 

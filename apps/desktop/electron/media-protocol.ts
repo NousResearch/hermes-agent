@@ -1,7 +1,7 @@
 import { fileUrlToNativePath, isRootedPosixPath } from '../../shared/src/file-url'
 
 import { httpStatusError, readStatusCode } from './api-transport'
-import { LOCAL_CONNECTION_ID } from './connection-registry'
+import { isUrlOverrideBackend, type RegistryBackendRequestScope } from './connection-config'
 import { isMissingFileError } from './hardening'
 import { type GatewayEndpoint, nativeGatewayHttpHeaders } from './local-gateway'
 import { requestWithOauthFallback } from './oauth-rest-request'
@@ -42,15 +42,13 @@ export interface MediaRemoteScope {
   profile?: string
 }
 
-export interface MediaRemoteConnection {
+export interface MediaRemoteConnection extends RegistryBackendRequestScope {
   authMode?: 'native' | 'oauth' | 'token'
   baseUrl: string
   gatewayEndpoint?: GatewayEndpoint
   headers?: Record<string, string>
   mode?: 'local' | 'remote'
   token?: null | string
-  sharedPrimary?: boolean
-  sharedRemote?: boolean
 }
 
 type MediaRequestMethod = 'GET' | 'HEAD'
@@ -185,22 +183,19 @@ export function remoteMediaEndpoint(baseUrl: string, filePath: string, profile?:
   return url.toString()
 }
 
-/** The gateway request for a clip, naming the profile and chat that own it. */
-function clipEndpoint(connection: MediaRemoteConnection, target: MediaProtocolTarget): string {
-  const onThisMachine = connection.mode !== 'remote'
+/** The gateway requests for a clip, in order. The first names the chat that owns it, for a file only
+ *  that chat's Docker sandbox has. A gateway answers 404 for a chat it does not know (a new one, or one
+ *  from before the profile's override), so an absolute path is then asked for without the chat. */
+function clipEndpoints(connection: MediaRemoteConnection, target: MediaProtocolTarget): string[] {
+  const { filePath, profile, sessionId } = target
+  // Shared backends serve every profile, so the clip names its owner's profile per request.
+  const shared = connection.mode !== 'remote' || connection.sharedRemote || connection.sharedPrimary
+  const endpoint = (named: boolean, chat?: string) =>
+    remoteMediaEndpoint(connection.baseUrl, filePath, named ? profile : undefined, chat)
 
-  // A `local` owner names its chat for its own gateway. An SSH/URL override may not know that chat
-  // and would refuse the clip, so there only a session-relative path still names it.
-  const namesSession =
-    onThisMachine || target.connectionId !== LOCAL_CONNECTION_ID || !ABSOLUTE_PATH_RE.test(target.filePath)
+  const plain = endpoint(Boolean(shared), ABSOLUTE_PATH_RE.test(filePath) ? undefined : sessionId)
 
-  return remoteMediaEndpoint(
-    connection.baseUrl,
-    target.filePath,
-    // Shared backends serve every profile, so the clip names its owner's profile per request.
-    onThisMachine || connection.sharedRemote || connection.sharedPrimary ? target.profile : undefined,
-    namesSession ? target.sessionId : undefined
-  )
+  return sessionId ? [...new Set([endpoint(shared || isUrlOverrideBackend(connection), sessionId), plain])] : [plain]
 }
 
 /** Whether only the local gateway can have a clip this disk does not: a Docker agent's container path
@@ -208,6 +203,70 @@ function clipEndpoint(connection: MediaRemoteConnection, target: MediaProtocolTa
  *  network share is not one. */
 function isSandboxClip(target: MediaProtocolTarget, nativePath: null | string, error: unknown): boolean {
   return Boolean(target.sessionId && nativePath && isRootedPosixPath(nativePath) && isMissingFileError(error))
+}
+
+/** One clip request with the credentials its gateway takes. */
+async function fetchFromGateway(
+  dependencies: MediaProtocolDependencies,
+  connection: MediaRemoteConnection,
+  endpoint: string,
+  headers: Headers,
+  method: MediaRequestMethod
+): Promise<Response> {
+  // The gateway's configured extra headers (access-proxy gates) travel on
+  // every remote request; forwarded range/cache negotiation headers win.
+  for (const [name, value] of Object.entries(connection.headers ?? {})) {
+    if (!headers.has(name)) {
+      headers.set(name, value)
+    }
+  }
+
+  if (connection.authMode === 'oauth') {
+    return await requestWithOauthFallback(connection.baseUrl, {
+      ensureNativeAccessToken: dependencies.ensureRemoteBearer,
+      requestWithBearer: bearer => {
+        headers.set('authorization', `Bearer ${bearer}`)
+
+        return dependencies.fetchRemote(endpoint, headers, method)
+      },
+      requestWithCookie: async () => {
+        const response = await dependencies.fetchRemoteWithCookies(endpoint, headers, method)
+
+        // Fetch resolves HTTP errors; translate only the auth verdict so
+        // the shared fallback can preserve a failed native refresh.
+        if (response.status === 401 || response.status === 403) {
+          await response.body?.cancel()
+          throw httpStatusError(response.status, 'Remote media authentication unavailable')
+        }
+
+        return response
+      }
+    })
+  }
+
+  if (connection.gatewayEndpoint) {
+    // Attached host gateways mint a single-use grant per Range/HEAD request.
+    const nativeHeaders = await nativeGatewayHttpHeaders(
+      { baseUrl: connection.baseUrl, gatewayEndpoint: connection.gatewayEndpoint },
+      endpoint,
+      undefined,
+      method
+    )
+
+    for (const [name, value] of Object.entries(nativeHeaders)) {
+      headers.set(name, value)
+    }
+
+    return await dependencies.fetchRemote(endpoint, headers, method)
+  }
+
+  if (!connection.token) {
+    return new Response('Remote media authentication unavailable', { status: 401 })
+  }
+
+  headers.set('x-hermes-session-token', connection.token)
+
+  return await dependencies.fetchRemote(endpoint, headers, method)
 }
 
 export function createMediaProtocolHandler(dependencies: MediaProtocolDependencies) {
@@ -274,62 +333,19 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
         }
       }
 
-      const endpoint = clipEndpoint(connection, target)
+      const [first, ...rest] = clipEndpoints(connection, target)
+      let response = await fetchFromGateway(dependencies, connection, first, headers, method)
 
-      // The gateway's configured extra headers (access-proxy gates) travel on
-      // every remote request; forwarded range/cache negotiation headers win.
-      for (const [name, value] of Object.entries(connection.headers ?? {})) {
-        if (!headers.has(name)) {
-          headers.set(name, value)
-        }
-      }
-
-      if (connection.authMode === 'oauth') {
-        return await requestWithOauthFallback(connection.baseUrl, {
-          ensureNativeAccessToken: dependencies.ensureRemoteBearer,
-          requestWithBearer: bearer => {
-            headers.set('authorization', `Bearer ${bearer}`)
-
-            return dependencies.fetchRemote(endpoint, headers, method)
-          },
-          requestWithCookie: async () => {
-            const response = await dependencies.fetchRemoteWithCookies(endpoint, headers, method)
-
-            // Fetch resolves HTTP errors; translate only the auth verdict so
-            // the shared fallback can preserve a failed native refresh.
-            if (response.status === 401 || response.status === 403) {
-              await response.body?.cancel()
-              throw httpStatusError(response.status, 'Remote media authentication unavailable')
-            }
-
-            return response
-          }
-        })
-      }
-
-      if (connection.gatewayEndpoint) {
-        // Attached host gateways mint a single-use grant per Range/HEAD request.
-        const nativeHeaders = await nativeGatewayHttpHeaders(
-          { baseUrl: connection.baseUrl, gatewayEndpoint: connection.gatewayEndpoint },
-          endpoint,
-          undefined,
-          method
-        )
-
-        for (const [name, value] of Object.entries(nativeHeaders)) {
-          headers.set(name, value)
+      for (const endpoint of rest) {
+        if (response.status !== 404) {
+          break
         }
 
-        return await dependencies.fetchRemote(endpoint, headers, method)
+        await response.body?.cancel()
+        response = await fetchFromGateway(dependencies, connection, endpoint, headers, method)
       }
 
-      if (!connection.token) {
-        return new Response('Remote media authentication unavailable', { status: 401 })
-      }
-
-      headers.set('x-hermes-session-token', connection.token)
-
-      return await dependencies.fetchRemote(endpoint, headers, method)
+      return response
     } catch (error) {
       const status = readStatusCode(error)
 

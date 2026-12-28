@@ -9284,6 +9284,7 @@ function profileRouteOptions(
     primaryProfile: primaryProfileKey(),
     localPrimaryOwner: primaryProfilePin.localOwner,
     profileRemoteOverride: Boolean(urlOverride || sshOverride),
+    profileUrlOverride: Boolean(urlOverride && !urlOverride.launcher && !sshOverride),
     // The primary profile's own backend resolves to a remote host (its
     // per-profile override, env, or global). Unknown sub-profiles on that
     // gateway must route THROUGH it, not spawn local backends (#88296).

@@ -333,13 +333,32 @@ describe('resolveMediaPlaybackSrc', () => {
 
     setSessionOwnerResolver(id => (id === 'sess-vps' ? { connectionId: 'vps', profile: 'research' } : null))
     await expect(resolveMediaPlaybackSrc('/home/user/clip.mp4', undefined, 'sess-vps')).resolves.toBe(
-      'hermes-media://remote/%2Fhome%2Fuser%2Fclip.mp4?connectionId=vps&profile=research'
+      'hermes-media://remote/%2Fhome%2Fuser%2Fclip.mp4?connectionId=vps&profile=research&sessionId=sess-vps'
     )
 
     $connection.set({ connectionId: 'vps', mode: 'remote', profile: 'default' } as never)
     await expect(resolveMediaPlaybackSrc('/tmp/local.mp4', { connectionId: 'local', profile: 'work' })).resolves.toBe(
       'hermes-media://remote/%2Ftmp%2Flocal.mp4?connectionId=local&profile=work'
     )
+  })
+
+  it("reads an image from a local profile's own remote override, never this disk (#174620)", async () => {
+    const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,bG9jYWw=')
+    const api = vi.fn(async (_request: { path: string }) => ({ dataUrl: 'data:image/png;base64,cmVtb3Rl' }))
+    const getConnectionConfig = vi.fn(async (profile: string) => ({ mode: profile === 'second' ? 'remote' : 'local' }))
+    vi.stubGlobal('window', { hermesDesktop: { api, getConnectionConfig, readFileDataUrl } })
+    $connection.set({ mode: 'remote', profile: 'second' } as never)
+
+    await expect(
+      resolveMediaDisplaySrc('/opt/data/x.png', { connectionId: 'local', profile: 'second' })
+    ).resolves.toBe('data:image/png;base64,cmVtb3Rl')
+    expect(readFileDataUrl).not.toHaveBeenCalled()
+    expect(api.mock.calls[0]?.[0]).toMatchObject({ connectionId: 'local', profile: 'second' })
+
+    await expect(
+      resolveMediaDisplaySrc('/opt/data/x.png', { connectionId: 'local', profile: 'work' })
+    ).resolves.toBe('data:image/png;base64,bG9jYWw=')
+    expect(api).toHaveBeenCalledOnce()
   })
 
   it('names the owning session on Electron playback of a session-relative clip (#167008)', async () => {
@@ -357,7 +376,7 @@ describe('resolveMediaPlaybackSrc', () => {
     $connection.set({ authMode: 'oauth', mode: 'remote', profile: 'default' } as never)
     setSessionOwnerResolver(id => (id === 'sess-local' ? { connectionId: 'local', profile: 'laptop' } : null))
 
-    const ownerResolved = 'hermes-media://remote/%2Ftmp%2Fclip.mp4?connectionId=local&profile=laptop'
+    const ownerResolved = 'hermes-media://remote/%2Ftmp%2Fclip.mp4?connectionId=local&profile=laptop&sessionId=sess-local'
 
     await expect(
       resolveMediaPlaybackSrc('/tmp/clip.mp4', { connectionId: 'local', profile: 'laptop' }, 'sess-local')

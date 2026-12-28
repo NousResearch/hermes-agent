@@ -702,6 +702,25 @@ test('pathForRegistryBackendRequest uses the resolved registry backend scope', (
   )
 })
 
+test('a file request naming a chat names its profile on that profile\'s URL override only (#174620)', () => {
+  const chatFile = '/api/fs/read-data-url?path=%2Fworkspace%2Fa.png&session_id=s1'
+  const override = { mode: 'remote', remoteKind: 'url', source: 'profile' }
+  const routed = { primaryProfile: 'default', profileRemoteOverride: true }
+
+  assert.equal(pathForRegistryBackendRequest(chatFile, 'second', override), `${chatFile}&profile=second`)
+  assert.equal(
+    pathWithGlobalRemoteProfile(chatFile, 'second', { ...routed, profileUrlOverride: true }),
+    `${chatFile}&profile=second`
+  )
+
+  // No chat named, an SSH tunnel running as the profile, and a launcher that refuses its own name.
+  const file = '/api/fs/read-data-url?path=%2Fsrv%2Fa.png'
+  assert.equal(pathForRegistryBackendRequest(file, 'second', override), file)
+  assert.equal(pathForRegistryBackendRequest(chatFile, 'second', { ...override, remoteKind: 'ssh' }), chatFile)
+  assert.equal(pathForRegistryBackendRequest(chatFile, 'second', { ...override, launcher: { plugin: 'p' } }), chatFile)
+  assert.equal(pathWithGlobalRemoteProfile(chatFile, 'second', routed), chatFile)
+})
+
 test('a /api/profiles/<name>/… path already names its profile: no ambient scope is appended (#140791)', () => {
   for (const backend of [{ mode: 'local' }, { sharedPrimary: true }, { sharedRemote: true }]) {
     for (const ambient of ['default', '__all__', 'beta']) {

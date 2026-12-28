@@ -42,3 +42,19 @@ export async function resolveAgentHostPath(path: string, scope?: DesktopFsSessio
     return null
   }
 }
+
+/** Whether a "This device" profile is routed to another gateway by its own saved override. Reads the
+ *  saved setting only: an image on this disk must not wait for a gateway. */
+export async function profileRunsElsewhere(profile?: null | string): Promise<boolean> {
+  if (!profile) {
+    return false
+  }
+
+  try {
+    const config = await window.hermesDesktop?.getConnectionConfig?.(profile)
+
+    return Boolean(config && config.mode !== 'local')
+  } catch {
+    return false
+  }
+}

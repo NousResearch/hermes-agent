@@ -795,16 +795,26 @@ def _resolve_prefixed_describe_name(name: str, by_name: dict[str, Any]) -> Optio
     The deferred catalog groups tools under a "<group> tools (N):" heading,
     so the model invents "<group>.<tool>" (#147998). An exact name always
     wins; otherwise try the suffix after each dot, longest first, against
-    the deferrable catalog. A suffix match is an exact key match, not a
-    substring search, so it cannot resolve to a different tool, and
-    describe is read-only, so a resolved name cannot invoke anything."""
+    the deferrable catalog. The discarded qualifier must match the
+    candidate's catalog group (its toolset, or the listing label derived
+    from it): "other_group.<tool>" must not silently resolve to a tool
+    that belongs to a different group. Connector-prefixed names never
+    take this local fallback, so a dotted connector request reaches the
+    connector result/diagnostic instead of a same-suffix local tool."""
     if name in by_name:
         return name
+    if is_connector_name(name):
+        return None
     for index, char in enumerate(name):
         if char == ".":
             candidate = name[index + 1:]
             if candidate and candidate in by_name:
-                return candidate
+                qualifier = name[:index]
+                toolset = _registry_toolset(candidate) or ""
+                groups = {toolset, _listing_group_label(toolset)} if toolset else set()
+                groups |= {group.replace("-", "_") for group in groups}
+                if qualifier in groups:
+                    return candidate
     return None
 
 

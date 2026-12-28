@@ -452,12 +452,20 @@ class TestBatchedDescribe:
             "Get meal suggestions.")
         result = json.loads(dispatch_tool_describe(
             {"names": ["get_meal_suggestions",
-                       "meal_manager.does_not_exist_zzz"]},
+                       "meal_manager.does_not_exist_zzz",
+                       "other_group.get_meal_suggestions",
+                       "connectors__meal__get_meal_suggestions"]},
             current_tool_defs=[tool_def],
             config=ToolSearchConfig.from_raw({}),
         ))
         assert list(result["tools"]) == ["get_meal_suggestions"]
-        assert result["not_found"] == ["meal_manager.does_not_exist_zzz"]
+        # A known suffix under the wrong qualifier, and a connector-prefixed
+        # name ending in a known local tool, must not resolve locally.
+        assert result["not_found"] == [
+            "meal_manager.does_not_exist_zzz",
+            "other_group.get_meal_suggestions",
+            "connectors__meal__get_meal_suggestions",
+        ]
 
     def test_unregistered_core_name_is_not_found(self, issue_defs, monkeypatch):
         from tools import registry as registry_module

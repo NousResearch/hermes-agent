@@ -13,11 +13,16 @@ from pathlib import Path
 
 import pytest
 
-from gateway.config import Platform
+from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent
+from gateway.profile_routing import ProfileRoute
+from gateway.relay.adapter import RelayAdapter
 from gateway.relay.adapter_inbound_media import localize_inbound_media
+from gateway.relay.descriptor import CapabilityDescriptor
 from gateway.relay.media import RelayMediaClient
+from gateway.run import GatewayRunner
 from gateway.session import SessionSource
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from utils import url_safety
 
@@ -227,3 +232,77 @@ async def test_a_lookup_that_fails_only_at_connect_is_a_failure_too(internal, mo
     monkeypatch.setattr(url_safety, "_getaddrinfo", resolve)
     event = await _localized("http://cdn.example/a.png")
     assert (event.media_urls, event.text) == (["http://cdn.example/a.png"], "look")
+
+
+@pytest.fixture
+def multiplexed(tmp_path, monkeypatch, internal):
+    """``build(primary, work)``: a relay adapter of a gateway serving both profiles, each with its own
+    ``allow_private_urls``. Only the primary has relay credentials; chat ``routed`` is routed to ``work``."""
+    root, work = tmp_path / ".hermes", tmp_path / ".hermes" / "profiles" / "work"
+    work.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setattr("gateway.run._hermes_home", root)
+    monkeypatch.setattr(url_safety, "_allow_private_resolved", False)
+
+    def build(primary: bool, routed: bool) -> RelayAdapter:
+        (root / "config.yaml").write_text(
+            f"security: {{allow_private_urls: {str(primary).lower()}}}\n"
+            f"gateway: {{relay_url: 'ws://127.0.0.1:{internal.server_port}/relay', relay_id: gw1, relay_secret: sec}}\n")
+        (work / "config.yaml").write_text(f"security: {{allow_private_urls: {str(routed).lower()}}}\n")
+        config = GatewayConfig(sessions_dir=tmp_path / "sessions")
+        config.multiplex_profiles = True
+        config._runtime_profile_homes = (("default", root), ("work", work))
+        config.profile_routes = [ProfileRoute(name="r", platform="telegram", profile="work", chat_id="routed")]
+        adapter = RelayAdapter(PlatformConfig(enabled=True),
+                               CapabilityDescriptor(1, "telegram", "F", 4096, False, True, False, "plain", "chars"))
+        adapter.gateway_runner = GatewayRunner(config)
+        adapter.gateway_runner.adapters[Platform.RELAY] = adapter
+        return adapter
+
+    return build
+
+
+async def _arrive(adapter, monkeypatch, *urls, chat_id="c1", profile=None) -> MessageEvent:
+    """The event as the adapter hands it on from the socket reader."""
+    seen = []
+
+    async def handle_message(event):
+        seen.append(event)
+
+    monkeypatch.setattr(adapter, "handle_message", handle_message)
+    event = _event(*urls)
+    event.source.chat_id, event.source.profile = chat_id, profile
+    await adapter._on_inbound(event)
+    assert seen == [event]
+    return event
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", [{"profile": "work"}, {"chat_id": "routed"}], ids=["stamped", "route"])
+@pytest.mark.parametrize("routed", [True, False])
+async def test_the_opt_out_is_the_routed_profiles(internal, multiplexed, monkeypatch, routed, target):
+    adapter = multiplexed(not routed, routed)
+    url, rehost = (f"http://127.0.0.1:{internal.server_port}{path}" for path in ("/x.png", "/relay/media/m1"))
+    event = await _arrive(adapter, monkeypatch, url, rehost, **target)  # the first media message: client not built yet
+    fetched = ["/x.png"] * routed + ["/relay/media/m1"]
+    assert [path for path, _headers in internal.seen] == fetched
+    assert [Path(path).read_bytes() for path in event.media_urls] == [PNG] * len(fetched)
+    own = await _arrive(adapter, monkeypatch, url)  # and the primary's own chat keeps the primary's setting
+    assert len(internal.seen) == len(fetched) + (not routed)
+    for path in event.media_urls + own.media_urls:
+        Path(path).unlink()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [None, OSError, ConfigBackendUnavailable], ids=["unserved", "unreadable", "backend-down"])
+async def test_a_profile_that_cannot_be_bound_fetches_nothing(internal, multiplexed, monkeypatch, failure):
+    adapter = multiplexed(True, True)
+    if failure:
+        async def prepare(_home):
+            raise failure("down")
+
+        monkeypatch.setattr("gateway.profile_scope_prefetch.prepare_profile_scope", prepare)
+    urls = [f"http://127.0.0.1:{internal.server_port}{path}" for path in ("/x.png", "/relay/media/m1")]
+    event = await _arrive(adapter, monkeypatch, *urls, profile="work" if failure else "ghost")
+    assert internal.seen == [] and event.media_urls == []

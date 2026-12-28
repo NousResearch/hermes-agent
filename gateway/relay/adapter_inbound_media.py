@@ -4,6 +4,8 @@ import logging
 from typing import Optional
 
 from gateway.platforms.base_media_flags import pad_inline_flags
+from gateway.profile_routing import ProfileRouteRejected
+from hermes_cli.config_backend import ConfigBackendUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -12,6 +14,28 @@ def _is_web_url(url: str) -> bool:
     """The wire names attachments by URL. Anything else (a bare path, ``file:``) must not stay in
     ``media_urls``, where every later step reads an absolute path as a file already saved here."""
     return url.lower().startswith(("http://", "https://"))
+
+
+async def localize_for_route(adapter, event) -> None:
+    """``localize_inbound_media`` under the config of the profile *event* is routed to: the relay
+    reader runs it before admission binds that profile, and whether a private address may be
+    fetched is that profile's setting. A profile that cannot be bound fetches nothing."""
+    if not getattr(event, "media_urls", None):
+        return
+    # Before the scope: the relay URL and credentials are the receiving adapter's, not the route's.
+    client = adapter._get_media_client()
+    enter = getattr(getattr(adapter, "gateway_runner", None), "_async_profile_scope_for_source", None)
+    if getattr(event, "source", None) is None or not callable(enter):
+        await localize_inbound_media(event, lambda: client)
+        return
+    try:
+        async with enter(event.source):  # pins no identity on the source: admission does that
+            await localize_inbound_media(event, lambda: client)
+    except ProfileRouteRejected:  # logged where it was raised; admission refuses the event
+        _keep_media(event, [])
+    except (Exception, ConfigBackendUnavailable) as exc:  # health: allow BLE001 -- an unreadable profile costs the attachments, never the message
+        logger.warning("relay attachments not fetched, the routed profile could not be bound: %s", exc)
+        _keep_media(event, [])
 
 
 async def _may_stay_a_url(url: str) -> bool:

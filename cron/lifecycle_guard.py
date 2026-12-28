@@ -1435,7 +1435,9 @@ def _read_referenced_script_isolated(
     try:
         result = bounded_probe_run(
             _reader_argv(path, _capped_read_limit(max_bytes)), timeout=_WORKER_TIMEOUT_S, text=False,
-            raise_on_spawn_failure=True,
+            # A pipe, never the null device: `bash /dev/stdin < x.sh` names the shell's stdin, and the
+            # reader would open its own instead. A pipe is refused; /dev/null would pass as empty.
+            input=b"", raise_on_spawn_failure=True,
         )
     except Exception:
         # Deliberate catch-all: any spawn failure, not only OSError, must fail closed.
@@ -1639,7 +1641,8 @@ def _contains_unsafe_gateway_action(
             need = _CHECKED_AS_SHELL if by_shell else _CHECKED_AS_RUN
         else:
             need = _CHECKED_AS_SOFT if soft else _CHECKED_AS_MENTION
-        if not _claim_visit(visited, resolved, need):
+        # /dev/stdin resolves to /dev/null when that is this process's stdin; the shell's is another.
+        if not _claim_visit(visited, script_path if resolved == Path(os.devnull) else resolved, need):
             continue
         # A stronger re-check of a file a mention already read re-walks that text: no second read,
         # and its first re-scan is free if that text passed its own first charge (see charge_text).

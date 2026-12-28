@@ -29,8 +29,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from approval import gate
+from approval import gate, gateway_wait
 from approval.prompt import request_elicitation_consent
+from approval.schedule_card import has_required_approval, typed_answer_targets
 from gateway.platforms.base_exec_approval import approval_kind_of
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
 from tests.waiting import async_wait_until, wait_until
@@ -266,6 +267,57 @@ def test_a_form_whose_call_is_over_leaves_the_approval_queue(chat_turn, hermes_h
     assert result.action == "cancel"
     # ``timeout`` is the reason that makes a chat say the request expired.
     assert not still_queued and settled == ["timeout"]                                   # F8
+
+
+def test_an_ended_form_takes_no_answer_before_its_waiter_notices(chat_turn, hermes_home, monkeypatch):
+    """The waiter polls about once a second. In that window a typed answer goes to the live request, a tap on the
+    dead card reports nothing settled, and the card is still marked expired afterwards."""
+    hermes_home.write_config({"approvals": {"approvers": [APPROVER], "approvers_only": True, "timeout": 25}})
+    over, noticing = threading.Event(), threading.Event()
+    real_poll = gateway_wait._poll_event
+
+    def poll(event, session_key, **kwargs):
+        noticing.wait(10)  # the waiter is between two polls until the test lets it look
+        return real_poll(event, session_key, **kwargs)
+
+    monkeypatch.setattr(gateway_wait, "_poll_event", poll)
+    requests, settled, answers = [], [], {}
+
+    def notify(data):
+        gate.register_gateway_settle(SESSION, data["request_id"], settled.append)
+        requests.append(data["request_id"])
+
+    def ask(name, ended):
+        answers[name] = request_elicitation_consent(name, "Approval requested", ended=ended)
+
+    gate.register_gateway_notify(SESSION, notify)
+    threads = [threading.Thread(target=ask, args=args, daemon=True)
+               for args in (("form", over.is_set), ("live", lambda: False))]
+    try:
+        for count, thread in enumerate(threads, 1):
+            thread.start()
+            wait_until(lambda: len(requests) == count, what=f"card {count}")
+        form, live = requests
+        over.set()
+        gate.restrict_gateway_approval_card_to_deny(SESSION, form, restricted=False)
+        assert gate.resolve_gateway_approval_card(SESSION, "once", form) == 0
+        assert not gate.has_pending_request(SESSION, form)
+        assert [d["request_id"] for d in gate.list_gateway_approvals(SESSION)] == [live]
+        assert [d["request_id"] for d in gate.list_gateway_approval_authority(SESSION)] == [live]
+        assert (gate.get_pending_gateway_approval(SESSION) or {}).get("request_id") == live
+        assert typed_answer_targets(SESSION, target=None, resolve_all=True) == [live]
+        assert gate.resolve_gateway_approval(SESSION, "once") == 1                       # a bare /approve
+        # Only the dead form is left: a plain "no" is conversation again, not a /deny.
+        assert not gate.has_blocking_approval(SESSION) and not has_required_approval(SESSION)
+        noticing.set()
+        for thread in threads:
+            thread.join(10)
+        ask("late", over.is_set)  # its call was over before the card could be raised
+    finally:
+        noticing.set()
+        gate.unregister_gateway_notify(SESSION)
+    assert answers == {"form": "cancel", "live": "accept", "late": "cancel"}
+    assert sorted(settled) == ["resolved", "timeout"] and len(requests) == 2
 
 
 def test_a_form_stays_open_after_its_call_returned_a_result(monkeypatch):

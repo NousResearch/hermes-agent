@@ -26,7 +26,7 @@ logger = logging.getLogger("approval.gate")
 
 class _ApprovalEntry:
     """One pending dangerous-command approval inside a gateway session."""
-    __slots__ = ("authority", "cancelled", "card_deny_only", "data", "event", "expired", "identity", "include",
+    __slots__ = ("authority", "cancelled", "card_deny_only", "data", "ended", "event", "expired", "identity", "include",
                  "name_required", "observers", "owner", "reason", "result", "settle", "text_deny_only")
 
     def __init__(self, data: dict):
@@ -37,6 +37,8 @@ class _ApprovalEntry:
         # redacted text in ``data``. Kept off ``data`` like ``authority``.
         self.identity = _identity_digest(data.get("command", ""))
         self.event = threading.Event()
+        # True once whoever asked stopped waiting: the entry takes no answer from then on (``live_entries``).
+        self.ended: Callable[[], bool] | None = None
         self.data = dict(data)
         self.data.setdefault("request_id", uuid.uuid4().hex)
         # Born Deny-only: a card tap may only deny until a renderer proves its card shows the whole
@@ -62,6 +64,13 @@ class _ApprovalEntry:
         self.cancelled: str | None = None
         # The prompt timed out unanswered; followers woken by its event adopt that timeout.
         self.expired = False
+
+
+def live_entries(queue: list) -> list:
+    """The entries of *queue* an answer can still reach, oldest first. One whose asker stopped waiting stays
+    queued until its waiter next polls (about a second), only so that its card is marked expired: an answer
+    in that window belongs to a live request. Caller holds ``approval.gate._lock``."""
+    return [e for e in queue if e.ended is None or not e.ended()]
 
 
 def _identity_digest(text) -> str:
@@ -192,12 +201,14 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     card could not fully name) is consent for this one call, so neither a parallel call nor any
     answer to another prompt may decide it.
 
-    *ended* turns true when whoever asked stopped waiting: the prompt then expires at once, so a later
-    bare ``/approve`` answers a live request. Pass it only with ``coalesce=False``: a follower's own
+    *ended* turns true when whoever asked stopped waiting: the prompt then takes no answer and expires, so
+    a later bare ``/approve`` answers a live request; already true, nothing is asked. Pass it only with ``coalesce=False``: a follower's own
     request may outlive the leader's."""
     from approval import gate as _approval
     from agent.terminal_approval_batch import approval_published, preparing_terminal_approval, register_prepared_approval
 
+    if ended is not None and ended():
+        return {"resolved": False, "choice": None, "reason": None}
     primary_key = approval_data.get("pattern_key", "")
     if surface == "gateway":
         surface = _ctx.gateway_approval_surface()
@@ -218,7 +229,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     if not coalesce:
         # Unique per request: no follower can join it, and it joins no leader.
         entry.identity = _identity_digest(f"uncoalesced:{entry.data['request_id']}")
-    entry.owner = owner
+    entry.owner, entry.ended = owner, ended
     # Captured before the entry is published: a coalesced follower can find it while the pre-request
     # hooks still run, and must wait this same timeout rather than re-read a since-edited config.
     timeout_s = entry.data["timeout_s"] = _ctx._get_approval_timeout()

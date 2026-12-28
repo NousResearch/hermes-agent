@@ -7,6 +7,7 @@ import asyncio
 from collections.abc import Mapping
 from functools import partial
 import logging
+import os
 from pathlib import Path
 import time
 
@@ -29,6 +30,7 @@ from gateway.session_bot_mailbox import (mailbox_lock, read_receipt, write_recei
 _CANONICAL_RECEIPT_STATUSES = frozenset({
     'canonical', 'queued', 'claimed', 'ambiguous', 'settled', 'failed', 'cancelled',
 })
+_TERMINAL_MIGRATION_STATUSES = frozenset({'settled', 'failed', 'cancelled'})
 _BOT_DM_MAX_CHARS = MESSAGE_MAX_CHARS + 200
 _PRODUCER_MAX_CHARS = 1024 * 1024
 
@@ -79,11 +81,56 @@ def _warn_malformed(path, problem):
     logging.getLogger(__name__).warning("Skipping malformed Bot mailbox receipt %s (%s)", path, problem)
 
 
-def _scan_records(root, pins=None):
+def _is_terminal_non_legacy(record):
+    """Terminal canonical/refused receipt: immutable identity, never a legacy ticket or pin."""
+    return ((bool(record.get('admission_id')) or record.get('refused') is True)
+            and record.get('status') in _TERMINAL_MIGRATION_STATUSES)
+
+
+def _migration_terminal_cache(authority, home):
+    """Per-home ``filename -> (mtime_ns, ctime_ns, size, ino)`` snapshot of verified terminal receipts."""
+    caches = getattr(authority, '_bot_migration_terminal_cache', None)
+    if not isinstance(caches, dict):
+        return {}
+    return dict(caches.get(str(Path(home).resolve())) or ())
+
+
+def _store_migration_terminal_cache(authority, home, entries):
+    try:
+        caches = getattr(authority, '_bot_migration_terminal_cache', None)
+        if not isinstance(caches, dict):
+            caches = {}
+            authority._bot_migration_terminal_cache = caches
+        caches[str(Path(home).resolve())] = entries
+    except AttributeError:
+        pass
+
+
+def _scan_records(root, pins=None, *, skip_terminal=None, next_terminal=None):
     """Bulk mailbox scan: isolate unreadable/malformed records; exact-id reads still fail closed.
     An owner scan passes ``pins``: pre-admission pins land there with their mtime, unwarned, since
-    only the owner can tell whether their admission committed (``_scan_owner_receipts``)."""
-    for path in root.glob('*.json'):
+    only the owner can tell whether their admission committed (``_scan_owner_receipts``).
+    When ``skip_terminal`` is supplied (``_migrate``), unchanged terminal canonical/refused
+    receipts are skipped by ``(mtime_ns, ctime_ns, size, ino)`` without opening or JSON-parsing them (#177650)."""
+    try:
+        with os.scandir(root) as entries_iter:
+            entries = [entry for entry in entries_iter if entry.name.endswith('.json')]
+    except FileNotFoundError:
+        return
+    for entry in entries:
+        name = entry.name
+        sig = None
+        if skip_terminal is not None or next_terminal is not None:
+            try:
+                st = entry.stat()
+                sig = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+            except OSError:
+                sig = None
+            if skip_terminal is not None and sig is not None and skip_terminal.get(name) == sig:
+                if next_terminal is not None:
+                    next_terminal[name] = sig
+                continue
+        path = Path(entry.path)
         try:
             record = _read(path)
             problem = None if record is None else _record_shape_error(path, record)
@@ -96,6 +143,8 @@ def _scan_records(root, pins=None):
             _warn_malformed(path, problem)
             continue
         if record is not None:
+            if next_terminal is not None and sig is not None and _is_terminal_non_legacy(record):
+                next_terminal[name] = sig
             yield path, record
 
 
@@ -104,7 +153,7 @@ def _scan_records(root, pins=None):
 _PIN_GRACE_SECONDS = 300
 
 
-async def _scan_owner_receipts(authority, home):
+async def _scan_owner_receipts(authority, home, *, skip_terminal_cache=False):
     """The owner's bulk scan, under the mailbox lock ``_admit`` holds. A pre-admission pin past the
     grace window whose ``bot:<key>`` never committed (refused by an older build, a death before the
     commit, a transient refusal on the legacy migration path) is withdrawn as ``_admit`` withdraws
@@ -119,7 +168,10 @@ async def _scan_owner_receipts(authority, home):
     the grace window the pin is requeued and released, and a failed requeue is re-read by the next
     scan (gone, admitted or a ticket again), so the barrier never outlives the pin."""
     pins, barrier = [], None
-    root, records = await scan_receipts(home, pins)
+    skip_terminal = _migration_terminal_cache(authority, home) if skip_terminal_cache else None
+    next_terminal = {}
+    root, records = await scan_receipts(home, pins, skip_terminal=skip_terminal, next_terminal=next_terminal)
+    _store_migration_terminal_cache(authority, home, next_terminal)
     for path, record, mtime in pins:
         key, age, legacy = record['delivery_id'], time.time() - mtime, 'owner' in record
         if (record['profile_home'] != str(home)
@@ -716,7 +768,7 @@ def relay_operation(connection, operation, params):
 async def _migrate(authority, actor, home, root):
     # FIFO: a legacy ticket queued after an unresolved legacy pin waits for that pin's requeue. An
     # owner-state refusal below raises out of the pass, so nothing after the refused ticket runs.
-    root, records, barrier = await _scan_owner_receipts(authority, home)
+    root, records, barrier = await _scan_owner_receipts(authority, home, skip_terminal_cache=True)
     legacy = [(path, record) for path, record in records
               if record and 'owner' in record and not record.get('admission_id')
               and record['status'] in {'queued', 'claimed'}

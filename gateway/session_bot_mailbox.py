@@ -80,10 +80,10 @@ async def write_receipt(home, record, *, expect=_UNCHECKED):
     return await _mailbox_io(_write_receipt, home, record, expect)
 
 
-def _scan_receipts(home, pins=None):
+def _scan_receipts(home, pins=None, skip_terminal=None, next_terminal=None):
     from gateway.session_bot import _scan_records
     with _locked(home) as root:
-        return root, list(_scan_records(root, pins))
+        return root, list(_scan_records(root, pins, skip_terminal=skip_terminal, next_terminal=next_terminal))
 
 
 def _withdraw_pin(home, key):
@@ -143,9 +143,9 @@ async def refuse_pin(home, key):
     return await _mailbox_io(_refuse_pin, home, key)
 
 
-async def scan_receipts(home, pins=None):
+async def scan_receipts(home, pins=None, *, skip_terminal=None, next_terminal=None):
     """Bulk scan; an owner scan passes ``pins`` to collect pre-admission pins instead of warning."""
-    return await _mailbox_io(_scan_receipts, home, pins)
+    return await _mailbox_io(_scan_receipts, home, pins, skip_terminal, next_terminal)
 
 
 def remember_receipt(authority, home, record):

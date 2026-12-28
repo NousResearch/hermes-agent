@@ -7,7 +7,6 @@ RPCs over the real recorder and a fake PortAudio that only knows whether each st
 
 import types
 
-import numpy as np
 import pytest
 
 from gateway.config import Platform
@@ -15,6 +14,8 @@ from gateway.session_config import local_voice_transition
 from hermes_cli import voice
 from tui_gateway import server
 from tui_gateway.transport import bind_transport, reset_transport
+
+np = pytest.importorskip("numpy")
 
 _TRANSPORT = types.SimpleNamespace(_closed=False, write=lambda _obj: True, close=lambda: None)
 

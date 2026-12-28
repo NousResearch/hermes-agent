@@ -1,13 +1,13 @@
 name: web-omniroute
 repo: https://github.com/drewbitt/hermes-web-omniroute
-sha: 5cd74b7260e66f53cb93cb0f0b10f14286738c16
+sha: b2064d7a7fa7e1a30429f5e11b0853a29ccdead1
 description: "OmniRoute web search + page extraction backend for Hermes' web_search and web_extract tools. Routes calls through a self-hosted OmniRoute gateway (/api/v1/search, /api/v1/web/fetch) with optional saved-combo routing (ordered provider fallback) or a pinned provider. Disclosure — sends queries, result limits, URLs and the OMNIROUTE_API_KEY (or OMNIROUTE_CLIENT_KEY) bearer token to the configured OmniRoute instance; no tools, hooks, background processes, file writes or self-updater; config comes from environment variables through Hermes' profile-scoped lookup."
 maintainer: drewbitt
 tier: community
 category: web
 title: "OmniRoute Web Search"
 docs_url: https://github.com/drewbitt/hermes-web-omniroute#readme
-version: "0.2.2"
+version: "0.2.3"
 platforms: []
 requires_hermes: ">=0.19"
 capabilities:

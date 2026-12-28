@@ -28,6 +28,7 @@ from gateway.platforms.event import MessageEvent, TextReply
 from gateway.session import AsyncSessionStore, is_single_principal_session
 from gateway.session_detached import chat_running_key
 from gateway.session_transcript import TranscriptReadError
+from gateway.slash_access import policy_for_runner_source
 from gateway.slash_commands_goals import GatewayGoalCommandsMixin
 from gateway.slash_commands_model import GatewayModelCommandsMixin
 from gateway.slash_commands_session import GatewaySessionCommandsMixin
@@ -425,7 +426,6 @@ class GatewaySlashCommandsMixin(
     async def _handle_kanban_command(self, event: MessageEvent) -> str:
         """Handle /kanban — delegate to the shared kanban CLI (DB work in a thread pool). Allowed
         while an agent runs: the board is profile-agnostic and never touches agent state."""
-        from gateway.slash_access import policy_for_runner_source
         from hermes_cli.config_backend import ConfigBackendUnavailable
         from hermes_cli.kanban import run_slash
 

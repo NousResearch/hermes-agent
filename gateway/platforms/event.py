@@ -456,6 +456,12 @@ class MessageEvent:
         return args.replace("\u2014\u2014", "--").replace("\u2014", "--").replace("\u2013", "-")
 
 
+class TextReply(str):
+    """Handler reply sent as the text it is: the send path attaches no file or image it names. For a
+    reply quoting text whose writer may not have files of this machine sent. A ``str``, like
+    ``EphemeralReply``, so everything that treats handler results as text still does."""
+
+
 def shared_sender_suffix(event: MessageEvent) -> str:
     """Batch-key suffix naming the sender: two members addressing the bot inside one batch window
     of a shared session are two requests with two actors, never one merged turn under the first

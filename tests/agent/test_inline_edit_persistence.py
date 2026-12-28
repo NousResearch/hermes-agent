@@ -37,7 +37,7 @@ def _attach_store(agent, home: Path, session_id: str):
 def test_edit_preview_is_durable_before_emission_and_display_only(
     tmp_path, monkeypatch, executor_mode, edit,
 ):
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent import secret_scope
     from agent.turn_context import build_api_messages
     from terminal_backends.local import LocalEnvironment

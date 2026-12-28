@@ -51,7 +51,7 @@ def compress_preview_fields(messages, request) -> dict:
 async def prepare_compress(authority, live, payload, prepared):
     from gateway.session_persistence import authority_persistence
     from gateway.session_policy import restore_policy, policy_scope
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.agent_init import _parse_config_int
     from agent.message_metadata import data_use_requirement
     from agent.model_metadata import estimate_request_tokens_rough
@@ -208,7 +208,7 @@ def _plugin_engine(authority, policy, config, model, runtime, resident, target, 
     gets the engine its frozen policy names, selected and bound the way agent init does, so a
     plugin engine compresses its own history instead of having it rewritten underneath it. That
     engine becomes ``owner``'s, which holds the plugin's SessionDB until ``_end_engine``."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     if resident is not None:
         engine = getattr(resident, 'context_compressor', None)
         return None if engine is None or isinstance(engine, ContextCompressor) else engine

@@ -55,6 +55,9 @@ export interface SessionCommandEnv<C extends { arg: string }> {
   attachments?: SubmitTextOptions['attachments']
   prepareSlashMessage?: ReturnType<typeof createSlashMessage>
   onMessageAccepted?: () => void
+  /** Resolve (and adopt) an existing chat's owner when it was not known
+   *  synchronously, so rewind/read/submit all name the same backend. */
+  resolveOwner?: (runtimeId?: null | string) => Promise<void>
   /** Text the user should have back (a side send whose delivery is unknown, the message /undo removed)
    *  returns, with any unconsumed files, to the draft the command was typed in. */
   returnUnsent?: (text: string) => void
@@ -363,6 +366,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
       }
 
       try {
+        await env.resolveOwner?.(out.sessionId)
         const rewound = await rewind(out, Number(arg || 1), 'undo')
 
         if (!rewound) {
@@ -396,6 +400,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
       }
 
       try {
+        await env.resolveOwner?.(out.sessionId)
         const attached = Boolean(env.attachments?.length)
         const rewound = await rewind(out, 1, 'retry', attached)
 

@@ -39,10 +39,10 @@ import shutil
 import subprocess
 import sys
 import time
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 from dataclasses import dataclass, field
 
-from html import escape as _html_escape
+from html import escape as _html_escape, unescape as _html_unescape
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
 
@@ -78,7 +78,8 @@ from gateway.platforms.base import (
     SendResult, resolve_proxy_url, proxy_kwargs_for_aiohttp, safe_proxy_url_for_log, ssrf_redirect_guard, describe_proxy_error,
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
-from gateway.platforms.helpers import ThreadParticipationTracker, authorization_ready, hash_for_log
+from gateway.platforms.helpers import (
+    MD_LINK_LABEL, ThreadParticipationTracker, authorization_ready, hash_for_log, unescape_md_link_label)
 from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
 from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
@@ -173,6 +174,10 @@ def _normalize_matrix_bang_command(text: str) -> str:
         return text
     return f"/{resolved}{match.group(2) or ''}"
 
+
+# The user pill that opens ``formatted_body``, past any quoted reply: (linked user ID, visible label).
+_MATRIX_LEADING_PILL_RE = re.compile(
+    r"""\s*(?:<mx-reply>.*?</mx-reply>\s*)?(?:<p>\s*)?<a\s[^>]*?href=["']https://matrix\.to/#/([^"']+)["'][^>]*>(.*?)</a>""", re.IGNORECASE | re.DOTALL)
 
 # Reply fallback prefix: "> <@alice:example.org> quoted\n> more\n\nactual reply".
 _MATRIX_REPLY_FALLBACK_PILL_RE = re.compile(r"^>\s*<(@[^>]+)>\s*(.*)$")
@@ -1994,9 +1999,10 @@ class MatrixAdapter(BasePlatformAdapter):
             # pill; a hand-typed blockquote in a plain message is stripped whole as before.
             if relates_to.get("m.in_reply_to"):
                 quote_block, reply_text = _split_reply_fallback(body)
-                body = quote_block + self._strip_mention(reply_text)
+                # A bare display-name ping keeps its text, or the model would get an empty message.
+                body = quote_block + (self._strip_mention(reply_text, source_content) or self._strip_mention(reply_text))
             else:
-                body = self._strip_mention(body)
+                body = self._strip_mention(body, source_content) or self._strip_mention(body)
         # Real thread roots are preserved above; synthetic roots (this event) follow policy: DM
         # @mention threads / DM auto-thread, or room auto-thread unless session_scope pins the room.
         if not thread_id:
@@ -2082,7 +2088,7 @@ class MatrixAdapter(BasePlatformAdapter):
         # Dict lookup first: the mention regexes only run when a voice is parked or being gated
         # (both only happen under require_mention).
         if (self._parked_voices.pending(room_id, sender)
-                and not self._strip_mention(body).strip() and self._content_mentions_bot(body, source_content)):
+                and not self._strip_mention(body, source_content).strip() and self._content_mentions_bot(body, source_content)):
             limit = self._parked_voices.mark()  # never claim a voice sent after this mention
             await self._parked_voices.settle(room_id, sender)  # same-/sync-batch voice still gating
             parked = self._parked_voices.claim(room_id, sender, before=limit)
@@ -2826,7 +2832,7 @@ class MatrixAdapter(BasePlatformAdapter):
             return text
         protected, placeholders = self._protect_outbound_mention_regions(text)
         linked = _OUTBOUND_MENTION_RE.sub(lambda m: f"[{m.group(1)}](https://matrix.to/#/{m.group(1)})", protected)
-        for idx, original in enumerate(placeholders):
+        for idx, original in reversed(list(enumerate(placeholders))):  # a link holds the code stashed before it
             linked = linked.replace(f"\x00MENTION_PROTECTED{idx}\x00", original)
         return linked
 
@@ -2839,7 +2845,7 @@ class MatrixAdapter(BasePlatformAdapter):
             placeholders.append(fragment)
             return f"\x00MENTION_PROTECTED{idx}\x00"
         protected = text or ""
-        for pattern in (r"```[\s\S]*?```", r"`[^`\n]+`", r"\[[^\]]+\]\([^)]+\)"):
+        for pattern in (r"```[\s\S]*?```", r"`[^`\n]+`", r"\[" + MD_LINK_LABEL + r"\]\([^)]+\)"):
             protected = re.sub(pattern, lambda match: _protect(match.group(0)), protected)
         return protected, placeholders
 
@@ -2881,19 +2887,38 @@ class MatrixAdapter(BasePlatformAdapter):
         """``@bot:server`` -> ``bot``; empty when the user ID has no server part."""
         return self._user_id.split(":")[0].lstrip("@") if self._user_id and ":" in self._user_id else ""
 
-    def _strip_mention(self, body: str) -> str:
-        """Strip explicit ``@user:server`` / ``@localpart`` tokens only — never bare localpart
-        words, or "Hermes Agent" would become "Agent"."""
+    def _strip_leading_pill(self, body: str, formatted_body: Any) -> str:
+        """Drop our own mention pill from the start of ``body``. Clients write a pill there as the bare
+        display name (``Hermes Bot: !stop``), which hides the command behind it. The label is read from
+        the matrix.to link to us that opens ``formatted_body``, so a name typed as prose is never touched."""
+        if not self._user_id or not isinstance(formatted_body, str):
+            return body
+        pill = _MATRIX_LEADING_PILL_RE.match(formatted_body)
+        if not pill or unquote(_html_unescape(pill[1])).split("?", 1)[0] != self._user_id:
+            return body
+        name = _html_unescape(re.sub(r"<[^<>]+>", "", pill[2])).strip().lstrip("@").strip()
+        # Only as an address: before ":" or ",", before a command, or alone ("Hermes Bot's reply" is prose).
+        rest = body.lstrip().removeprefix("@").lstrip()
+        if not name or not rest.startswith(name):
+            return body
+        rest = rest[len(name):].lstrip()
+        if rest[:1] in (":", ","):
+            return rest[1:].lstrip()
+        return rest if not rest or re.match(r"[!/][A-Za-z]", rest) else body
+
+    def _strip_mention(self, body: str, content: Optional[dict] = None) -> str:
+        """Strip our leading pill and explicit ``@user:server`` / ``@localpart`` tokens only — never
+        bare localpart words, or "Hermes Agent" would become "Agent"."""
         if not body:
             return ""
-        if self._user_id:
-            body = body.replace(self._user_id, "")
-        localpart = self._user_localpart()
-        if localpart:
-            body = re.sub(r'(?<![\w])@' + re.escape(localpart) + r'\b', '', body, flags=re.IGNORECASE)
-        # Normalize spacing after mention removal.
-        body = re.sub(r'[ \t]{2,}', ' ', body)
-        body = re.sub(r'\s+([,.;:!?])', r'\1', body)
+        body = self._strip_leading_pill(body, (content or {}).get("formatted_body"))
+        tokens = [re.escape(self._user_id)] if self._user_id else []
+        if localpart := self._user_localpart():
+            tokens.append(r'(?<![\w])@' + re.escape(localpart) + r'\b')
+        for token in tokens:
+            # Only the mention's own spacing goes ("hi @bot, x" -> "hi, x"); indentation stays.
+            body = re.sub(r'[ \t]*' + token + r'(?=[,.;:!?])', '', body, flags=re.IGNORECASE)
+            body = re.sub(r'(?<!\S)' + token + r'[ \t]*|' + token, '', body, flags=re.IGNORECASE)
         return body.strip()
 
     async def _get_display_name(self, room_id: str, user_id: str) -> str:
@@ -2958,9 +2983,9 @@ class MatrixAdapter(BasePlatformAdapter):
         result = re.sub(r"`([^`\n]+)`", lambda m: _protect_html(f"<code>{_html_escape(m.group(1))}</code>"), result)
         # Protect markdown links before escaping.
         result = re.sub(
-            r"\[([^\]]+)\]\(([^)]+)\)",
+            r"\[(" + MD_LINK_LABEL + r")\]\(([^)]+)\)",
             lambda m: _protect_html(
-                f'<a href="{MatrixAdapter._sanitize_link_url(m.group(2))}">{_html_escape(m.group(1))}</a>'),
+                f'<a href="{MatrixAdapter._sanitize_link_url(m.group(2))}">{_html_escape(unescape_md_link_label(m.group(1)))}</a>'),
             result)
         result = "".join(p if p.startswith("\x00PROTECTED") else _html_escape(p)
                          for p in re.split(r"(\x00PROTECTED\d+\x00)", result))
@@ -3008,7 +3033,7 @@ class MatrixAdapter(BasePlatformAdapter):
         result = re.sub(r"\n", "<br>\n", result)
         result = re.sub(r"<br>\n(</?(?:pre|blockquote|h[1-6]|ul|ol|li|hr))", r"\n\1", result)
         result = re.sub(r"(</(?:pre|blockquote|h[1-6]|ul|ol|li)>)<br>", r"\1", result)
-        for idx, original in enumerate(placeholders):
+        for idx, original in reversed(list(enumerate(placeholders))):  # a link holds the code stashed before it
             result = result.replace(f"\x00PROTECTED{idx}\x00", original)
         return result
 

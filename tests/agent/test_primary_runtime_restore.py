@@ -79,7 +79,7 @@ def _make_agent(
         # empty test model (32K) trips agent_init's 64K floor and fails the
         # test on network behavior, not code under test.
         patch(
-            "agent.context_compressor.get_model_context_length",
+            "agent.compaction.context_compressor.get_model_context_length",
             return_value=200_000,
         ),
         patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),

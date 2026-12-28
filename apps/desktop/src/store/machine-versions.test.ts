@@ -131,6 +131,21 @@ describe('each machine reports its own version', () => {
     expect($machinesBehind.get()).toEqual([{ current: '1.0.2', id: 'cloudy', label: 'cloudy', target: '1.0.3' }])
   })
 
+  it('keeps the installed version when a check the user asked for times out', async () => {
+    const local = row('local', { kind: 'local', url: undefined })
+    const clientStatus = atom<DesktopUpdateStatus | null>({ behind: 0, supported: true, updateAvailable: false })
+    checkHermesUpdate.mockResolvedValue(check({ current_version: '1.0.5' }))
+    startMachineVersionWatch({ backendStatus: atom<DesktopUpdateStatus | null>(null), clientStatus })
+    $connectionsRegistry.set({ connections: [local], launchMode: 'primary', primary: 'local', version: 2 } as never)
+    await vi.waitFor(() => expect($machineVersions.get().local).toMatchObject({ current: '1.0.5' }))
+
+    checkHermesUpdate.mockRejectedValue(new Error('Timed out connecting to Hermes backend after 8000ms'))
+    const answer = await refreshMachineVersion(local, { force: true, interactive: true })
+
+    expect(answer).toMatchObject({ state: 'known', current: '1.0.5' })
+    expect($machineVersions.get().local).toMatchObject({ state: 'known', current: '1.0.5', viaApp: true })
+  })
+
   it('asks why an SSH machine is refused only once its own answer proves it is connected', async () => {
     const mini = row('mini', { kind: 'ssh' })
     const blocker = { message: 'Skipped', reason: 'remote-gateway-attached' }

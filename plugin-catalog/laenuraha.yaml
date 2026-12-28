@@ -1,0 +1,19 @@
+name: laenuraha
+title: Laenuraha.ee
+repo: https://github.com/meelis545/laenuraha-mcp
+sha: 3bd7239114e23cf0fb3cb434e4129c8b0d4a4f5f
+version: "1.0.0"
+description: "Check which applicant requirements Estonian consumer lenders publish through Laenuraha.ee's hosted MCP server (Streamable HTTP at https://laenuraha.ee/mcp, no sign-in, no keys in config): age limits, minimum income, income type, residence, payment defaults, bank statement and refinancing. It separates requirements that are met, not met and not published, with the source and check date of each value. Explanations in Estonian or Russian. Three read-only tools and one workflow skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to laenuraha.ee. A call can carry an age, an income and yes or no answers about the applicant; the server does not store them, only daily totals of calls per tool, result type and response time range. Cloudflare hosts it and uses the IP address for a one-minute rate limit. The register covers selected lenders; the operator also runs comparison sites that may earn referral fees from the same lenders, which can affect who is included, not the order or the values. It takes no applications and gives no credit decisions. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Credit Season OÜ
+tier: community
+category: tools
+docs_url: https://laenuraha.ee/mcp-server/
+requires_hermes: ">=0.21.6"
+image: https://raw.githubusercontent.com/meelis545/laenuraha-mcp/3bd7239114e23cf0fb3cb434e4129c8b0d4a4f5f/icon.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -75,6 +75,77 @@ def compaction_agent_scope(source: Optional[SessionSource], session_key: str) ->
     return scope
 
 
+# Setup/prefix rows rather than conversation: the agent rebuilds its own system prompt, and a
+# transcript meta row is logging-only — neither reaches the model, but both are the head a
+# fail-closed payload keeps.
+_HYGIENE_SETUP_ROLES = ("system", "session_meta")
+
+
+def _carried_handoff_rows(rows: list[Any]) -> list[Any]:
+    """The rows of a dropped span that stand in for everything before them: its newest compaction
+    summary and its newest provider checkpoint. Without them the model loses the original request
+    and every standing instruction, not just old steps.
+
+    A row carrying tool calls keeps their results, and an assistant row keeps the user row before it,
+    so the payload never opens on assistant(tool_calls) (#121880).
+    """
+    from session_rules.checkpoints import is_usable_checkpoint
+    from session_rules.turns import _is_context_summary_message
+
+    def newest(test) -> int | None:
+        return next((i for i in range(len(rows) - 1, -1, -1) if isinstance(rows[i], dict) and test(rows[i])), None)
+
+    keep: set[int] = set()
+    for index in (newest(_is_context_summary_message),
+                  newest(lambda row: any(is_usable_checkpoint(item) for item in row.get("codex_reasoning_items") or ()))):
+        if index is None:
+            continue
+        while index > 0 and rows[index].get("role") == "tool":  # a summary merged into a result keeps its round
+            index -= 1
+        keep.add(index)
+        if rows[index].get("role") != "assistant":
+            continue
+        opener = next((i for i in range(index - 1, -1, -1) if rows[i].get("role") == "user"), None)
+        if opener is not None:
+            keep.add(opener)
+        if rows[index].get("tool_calls"):
+            for i in range(index + 1, len(rows)):
+                if rows[i].get("role") != "tool":
+                    break
+                keep.add(i)
+    return [rows[i] for i in sorted(keep)]
+
+
+def bound_model_input_without_hygiene(history: list[Any], limit: int) -> list[Any]:
+    """Fail-closed in-context bound for a turn where hygiene has not landed (#111988).
+
+    Keeps leading setup rows, the compaction summary/checkpoint the cut would drop, and the newest
+    tail starting at a ``user`` turn, total <= ``limit`` (no tail when no user turn fits).
+    Deterministic and payload-only; returns ``history`` unchanged when nothing needs dropping.
+    """
+    if len(history) <= limit:
+        return history
+    head_end = 0
+    while (head_end < len(history) and isinstance(history[head_end], dict)
+           and history[head_end].get("role") in _HYGIENE_SETUP_ROLES):
+        head_end += 1
+    head_end = min(head_end, limit - 1)
+
+    def tail_from(start: int) -> int:
+        # Start the kept tail at a user turn: never open on a tool result or assistant(tool_calls) (#121880).
+        while start < len(history) and isinstance(history[start], dict) and history[start].get("role") != "user":
+            start += 1
+        return start
+
+    tail_start = tail_from(len(history) - (limit - head_end))
+    carried = _carried_handoff_rows(history[head_end:tail_start])
+    if carried and head_end + len(carried) < limit:
+        # The carried rows take their room from the oldest end of the tail.
+        tail_start = max(tail_start, tail_from(len(history) - (limit - head_end - len(carried))))
+        return history[:head_end] + carried + history[tail_start:]
+    return history[:head_end] + history[tail_start:]
+
+
 class GatewayTurnHygieneMixin:
     async_session_store: AsyncSessionStore
 
@@ -953,7 +1024,6 @@ class GatewayTurnHygieneMixin:
     def _bound_hygiene_payload(history, hs, session_entry):
         """``bound_model_input_without_hygiene`` over ``hs.hard_msg_limit``, with one INFO line when the
         cut is real. Below the limit this is the identity — no allocation, no behaviour change."""
-        from gateway.run_turn import bound_model_input_without_hygiene
         bounded = bound_model_input_without_hygiene(history, hs.hard_msg_limit)
         if bounded is not history:
             logger.info(

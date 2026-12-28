@@ -380,7 +380,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
       return listAllProfileSessions(MESSAGING_SECTION_LIMIT, 1, 'exclude', 'recent', sessionProfile, {
-        excludeSources: MESSAGING_EXCLUDED_SOURCES
+        excludeSources: MESSAGING_EXCLUDED_SOURCES,
+        perConnection: true
       })
     }
 
@@ -489,7 +490,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
         return listAllProfileSessions(loaded + SIDEBAR_SESSIONS_PAGE_SIZE, 1, 'exclude', 'recent', sessionProfile, {
-          source: platform
+          source: platform,
+          perConnection: true
         })
       }
 

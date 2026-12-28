@@ -369,7 +369,9 @@ class _DatedCheckout:
         import subprocess as sp
         env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                "GIT_COMMITTER_EMAIL": "t@t", "GIT_AUTHOR_DATE": at, "GIT_COMMITTER_DATE": at}
-        return sp.run(["git", *args], cwd=self.root, check=True, env=env, input=stdin, capture_output=True, text=True).stdout
+        # Bytes: text mode would turn a raw commit's line endings into CRLF on Windows.
+        return sp.run(["git", *args], cwd=self.root, check=True, env=env, capture_output=True,
+                      input=stdin.encode() if stdin is not None else None).stdout.decode()
 
     def commit(self, name: str, at: str) -> None:
         (self.root / name).write_text(at)

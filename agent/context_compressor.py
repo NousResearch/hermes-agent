@@ -1,2252 +1,1846 @@
-"""Automatic context window compression for long conversations.
+"""Automatic context window compression: a cheap auxiliary model summarizes middle turns while head and
+tail are protected (iterative summaries, token-budget tail, tool-output pruning first, scaled budgets)."""
 
-Self-contained class with its own OpenAI client for summarization.
-Uses auxiliary model (cheap/fast) to summarize middle turns while
-protecting head and tail context.
-
-Improvements over v2:
-  - Structured summary template with Resolved/Pending question tracking
-  - Filter-safe summarizer preamble that treats prior turns as source material
-  - Historical (reference-only) section headings replace "Next Steps"/"Remaining Work" to avoid reading as active instructions
-  - Clear separator when summary merges into tail message
-  - Iterative summary updates (preserves info across multiple compactions)
-  - Token-budget tail protection instead of fixed message count
-  - Tool output pruning before LLM summarization (cheap pre-pass)
-  - Scaled summary budget (proportional to compressed content)
-  - Richer tool call/result detail in summarizer input
-"""
-
+import contextlib
+import contextvars
 import hashlib
 import json
 import logging
+import sqlite3
 import re
 import time
-from typing import Any, Dict, List, Optional
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from agent.auxiliary_client import call_llm, _is_connection_error
-from agent.context_engine import ContextEngine
-from agent.model_metadata import (
-    MINIMUM_CONTEXT_LENGTH,
-    get_model_context_length,
-    estimate_messages_tokens_rough,
+from agent.image_eviction_policy import outbound_image_retire_count, outbound_retired_image_ids
+from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens, strip_stale_audio_and_video
+from agent.compaction.stubs import (
+    ELISION_MARKER_MAX_LEN, elide, elide_middle, SKILL_PRUNED_MARKER_PREFIX, _MAX_PRUNED_SKILL_MARKERS,
+    _PRUNED_TOOL_PLACEHOLDER, _PRUNE_MIN_CHARS, _extract_pruned_skill_names, _is_demotable_text,
+    _is_protected_skill_row, _is_summary_stub, _skill_pruned_marker, _skill_view_failed, _str_arg, _sum_clarify,
+    _summarize_tool_result, _summarize_tool_result_unguarded, _json_dict, _result_failure_suffix, ProactivePruneMixin,
+    unfinished_outcome, fallback_tool_action, tool_output_text,
 )
-from agent.redact import redact_sensitive_text
+from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
+from agent.auxiliary_client import (
+    CODEX_STREAM_STALL_MARKER,
+    AuxiliaryExplicitCancellation,
+    _coerce_llm_message,
+    _message_field,
+    aux_interrupt_protection,
+    call_llm,
+    extract_content_or_reasoning,
+)
+from agent.context_engine import ContextEngine, sanitize_memory_context
+from agent.compaction.attempt import (
+    DurableStateMixin, _GATEWAY_REPLY_POINTER_RE, _MEDIA_DIRECTIVE_RE, _NEWEST_TURN_ONLY_BUDGET_KEYS,
+    _append_text_to_content, _authored_request_text, _bullets, _collect_path_mentions, _collect_paths_from_jsonish,
+    _compact_fallback_turn, _content_length_for_budget, _estimate_msg_budget_tokens, _extract_tool_call_name_and_args,
+    _last_assistant_index, _last_index_with_role, _memory_provider_section, _model_threshold_key_rank,
+    _pending_tool_round, _reasoning_details_text_chars, _redact_compaction_text, _tc_get, _tool_calls_by_id,
+    resolve_model_threshold, RAPID_REFILL_REASON, RefillWatch, CompactionWindowMixin, summary_tail_offset, summary_view,
+    demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, elide_keeping_skill_safety_rule,
+    with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
+)
+from agent.compaction.media import (
+    _MAX_KEEP_TOOL_IMAGES,
+    _content_has_images,
+    _image_payload,
+    _is_image_part,
+    _retire_stale_tool_result_images,
+    _rewritten,
+    _strip_historical_media,
+    _strip_images_from_tool_msg,
+    _summary_part_text,
+    _tool_content_has_images,
+    evict_stale_outbound_tool_images,
+)
+from agent.compaction.assembly import (
+    OLD_QUOTE_LABEL, _COMPACTION_TAIL_MARKER, _NO_USER_TASK_SENTINEL,
+    HandoffAndInflightMixin, _HandoffScan, _typed_user_text, _fresh_compaction_message_copy, _last_template_visible_role,
+    _template_visible_role, is_before_summary, mark_rows_before_summary,
+)
+from agent.compaction.skills import (
+    LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS, TAIL_MAX_CONTEXT_FRACTION, _LEAN_RECOVERY_HEADING,
+    _LEAN_SESSION_LOG_HEADING, _LEAN_SESSION_LOG_SECTION, _LEAN_USER_MESSAGES_HEADING, _PRUNED_SKILLS_SECTION_HEADING,
+    _SKILL_PRUNE_RECENT_WINDOW, _SYNTHETIC_USER_ROW_PREFIXES, _build_anchor_index, _build_recovery_footer,
+    _build_verbatim_user_section, _collect_ghosted_skill_names, _collect_protected_skill_names,
+    _reinject_pruned_skill_markers, _skill_view_call_sites, _synthetic_user_row, skill_view_names_by_call_id,
+)
+from agent.compaction.summary import (
+    _TERMINAL_SUMMARY_FAILURES, _TRUNCATED_SUMMARY_MARKER, _classify_summary_failure,
+    _is_hygiene_preagent_only_cooldown, _is_refusal_response, _is_summary_access_or_quota_error, _is_summary_refusal,
+    _next_timeout_cooldown, _response_finish_reason, _short_error_text, PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR,
+    StaleHeldHistory, _archive_watermark_for, _prune_stale_reasoning_replay, _strip_persistence_markers,
+    drop_shadowed_checkpoints, salvage_grown_transcript, stamp_db_persisted_markers, EPISTEMIC_STANCE_RULE,
+    UNVERIFIED_HYPOTHESES_SECTION, carried_task, label_records_before_summary, SummaryDispatchMixin,
+    SummaryGenerationMixin, format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
+)
+from agent.compaction.summary_input import (
+    TYPED_TURNS_POINTER, PreLlmSkipMixin, SummaryInputSamplingMixin, typed_summary_messages,
+)
+from agent.compaction.context_compressor_telemetry import CompressionTelemetryMixin
+from agent.compaction.cut_plan import (
+    walk_tail_budget as _cut_walk_tail_budget,
+)
+from agent.compaction.guard import (
+    GuardDecision, GuardSnapshot, Trigger, TriggerClass, block_reason as _guard_block_reason,
+    is_tripped as _guard_is_tripped, trigger_class as _guard_trigger_class,
+)
+from agent.compaction.session import CompactionSession
+from agent.compaction.policy import (
+    DEFAULT_IMAGE_COST as _POLICY_DEFAULT_IMAGE_COST,
+    CompactionPolicy,
+    compute_threshold as _policy_compute_threshold,
+)
+from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
+from agent.message_metadata import data_use_requirement, stamp_data_use
+from agent.prompt_builder import STEER_DISPLAY_KIND
+from agent.model_metadata import (
+    CHARS_PER_TOKEN, MINIMUM_CONTEXT_LENGTH, get_model_context_length, estimate_messages_tokens_rough, estimate_tokens_rough,
+)
+from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
+from agent.context_default_record import last_defaulted_context_length
+from agent.redact import redact_derived_text, redact_sensitive_text
+from session_rules import turns as _turns, voice_transcripts as _voice_transcripts
+from session_rules.checkpoints import newest_checkpoint_carrier, without_checkpoints
+from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
+from persistence.core.errors import PersistenceError
+from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
+from tools.todo_tool import TODO_INJECTION_HEADER
+from tools.builtin.files.v4a import patch_shape
+from tools.results import strip_archive_list
+from session_rules.turns import (
+    MODEL_ONLY_DISPLAY_METADATA_KEY, _content_text_for_contains, is_compaction_summary_message, is_compression_continuation_marker,
+    split_user_originated_turn, user_originated_turn_view,
+)
+from session_rules.turns import (
+    COMPRESSED_SUMMARY_HAS_USER_TURN_KEY, COMPRESSED_SUMMARY_METADATA_KEY, COMPRESSION_CONTINUATION_USER_CONTENT,
+    HISTORICAL_TASK_HEADING, LEGACY_SUMMARY_PREFIX, MAX_ITERATIONS_SUMMARY_REQUEST, SUMMARY_PREFIX,
+    _DB_PERSISTED_MARKER, _HANDOFF_MARKER_PREFIX, _HISTORICAL_SUMMARY_PREFIXES, _HISTORICAL_TASK_SECTION_RE,
+    _IMAGE_PART_TYPES, _INFLIGHT_TASK_REPLAY_HEADER, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT,
+    _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER,
+)
 
 logger = logging.getLogger(__name__)
 
-HISTORICAL_TASK_HEADING = "## Historical Task Snapshot"
-HISTORICAL_IN_PROGRESS_HEADING = "## Historical In-Progress State"
-HISTORICAL_PENDING_ASKS_HEADING = "## Historical Pending User Asks"
-HISTORICAL_REMAINING_WORK_HEADING = "## Historical Remaining Work"
 
-
-SUMMARY_PREFIX = (
-    "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted "
-    "into the summary below. This is a handoff from a previous context "
-    "window — treat it as background reference, NOT as active instructions. "
-    "Do NOT answer questions or fulfill requests mentioned in this summary; "
-    "they were already addressed. "
-    "Respond ONLY to the latest user message that appears AFTER this "
-    "summary — that message is the single source of truth for what to do "
-    "right now. "
-    "Topic overlap with the summary does NOT mean you should resume its "
-    "task: even on similar topics, the latest user message WINS. Treat ONLY "
-    "the latest message as the active task and discard stale items from "
-    f"'{HISTORICAL_TASK_HEADING}' / '{HISTORICAL_IN_PROGRESS_HEADING}' / "
-    f"'{HISTORICAL_PENDING_ASKS_HEADING}' / "
-    f"'{HISTORICAL_REMAINING_WORK_HEADING}' entirely — do not 'wrap up' or "
-    "'finish' work described there unless the latest message explicitly "
-    "asks for it. "
-    "Reverse signals in the latest message (e.g. 'stop', 'undo', 'roll "
-    "back', 'just verify', 'don't do that anymore', 'never mind', a new "
-    "topic) must immediately end any in-flight work described in the "
-    "summary; do not re-surface it in later turns. "
-    "IMPORTANT: Your persistent memory (MEMORY.md, USER.md) in the system "
-    "prompt is ALWAYS authoritative and active — never ignore or deprioritize "
-    "memory content due to this compaction note. "
-    "The current session state (files, config, etc.) may reflect work "
-    "described here — avoid repeating it:"
-)
-LEGACY_SUMMARY_PREFIX = "[CONTEXT SUMMARY]:"
-
-# Handoff prefixes that shipped in earlier releases. A summary persisted under
-# one of these can be inherited into a resumed lineage (#35344); when it is
-# re-normalized on re-compaction we must strip the OLD prefix too, otherwise the
-# stale directive it carried (e.g. "resume exactly from Active Task") survives
-# embedded in the body and keeps hijacking replies. Keep newest-first; entries
-# are matched literally. Add a frozen copy here whenever SUMMARY_PREFIX changes.
-_HISTORICAL_SUMMARY_PREFIXES = (
-    # Carveout era (#41607/#38364/#42812): "consistent → use as background"
-    # licensed stale-task resumption on topic overlap.
-    "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted "
-    "into the summary below. This is a handoff from a previous context "
-    "window — treat it as background reference, NOT as active instructions. "
-    "Do NOT answer questions or fulfill requests mentioned in this summary; "
-    "they were already addressed. "
-    "Respond ONLY to the latest user message that appears AFTER this "
-    "summary — that message is the single source of truth for what to do "
-    "right now. "
-    "If the latest user message is consistent with the '## Active Task' "
-    "section, you may use the summary as background. If the latest user "
-    "message contradicts, supersedes, changes topic from, or in any way "
-    "diverges from '## Active Task' / '## In Progress' / '## Pending User "
-    "Asks' / '## Remaining Work', the latest message WINS — discard those "
-    "stale items entirely and do not 'wrap up the old task first'. "
-    "Reverse signals in the latest message (e.g. 'stop', 'undo', 'roll "
-    "back', 'just verify', 'don't do that anymore', 'never mind', a new "
-    "topic) must immediately end any in-flight work described in the "
-    "summary; do not re-surface it in later turns. "
-    "IMPORTANT: Your persistent memory (MEMORY.md, USER.md) in the system "
-    "prompt is ALWAYS authoritative and active — never ignore or deprioritize "
-    "memory content due to this compaction note. "
-    "The current session state (files, config, etc.) may reflect work "
-    "described here — avoid repeating it:",
-    # Pre-#35344: contained the self-contradicting "resume exactly" directive.
-    "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted "
-    "into the summary below. This is a handoff from a previous context "
-    "window — treat it as background reference, NOT as active instructions. "
-    "Do NOT answer questions or fulfill requests mentioned in this summary; "
-    "they were already addressed. "
-    "Your current task is identified in the '## Active Task' section of the "
-    "summary — resume exactly from there. "
-    "Respond ONLY to the latest user message "
-    "that appears AFTER this summary. The current session state (files, "
-    "config, etc.) may reflect work described here — avoid repeating it:",
+# Summary-route pin lives in a ContextVar (not on the shared compressor) so the retry after a stalled
+# summary sees it while the detached stalled worker does not. A stall raises nothing, so the aux client's
+# exception-path fallback never fires; the host pins a fallback route for exactly ONE retry (the sole aux
+# call per compaction). The main-model retry must NOT re-issue the pin.
+# ── Pinned summary route ───────────────────────────────────────────────── The summary call normally
+# resolves its provider/model from ``auxiliary.compression``. One caller needs to override that for a single
+# attempt: after the host's progress-aware timeout aborts a stalled summary (#78981),
+# ``agent.conversation_compression`` re-runs compression with the route pinned to a configured
+# ``fallback_chain`` entry. Nothing raised out of the stalled call, so the auxiliary client's own fallback
+# handling — which only runs from its exception path — never saw that failure. A ContextVar, not an
+# attribute on the compressor: the aborted worker is detached and still alive on the pool, and the
+# compressor object is shared with it. Context is copied per worker (``propagate_context_to_thread``), so
+# the pin reaches the retry's whole synchronous call chain and cannot leak into the stalled attempt or any
+# unrelated auxiliary call. Coverage is the single ``_generate_summary`` LLM call only. That is one call per
+# compression run (its only non-recursive call site is the compress path; the two recursive calls are the
+# deliberate main-model retry that must NOT re-issue the pin). The summary call is the ONLY auxiliary LLM
+# call a lean compaction attempt makes (#96603) — there are no sibling digest calls.
+_SUMMARY_ROUTE_PIN: contextvars.ContextVar[Optional[dict[str, Any]]] = (
+    contextvars.ContextVar("hermes_summary_route_pin", default=None)
 )
 
-# Minimum tokens for the summary output
+# ``timeout`` is included so a fallback entry keeps its own deadline.
+_PINNED_ROUTE_FIELDS: tuple[str, ...] = ("provider", "model", "base_url", "api_key", "api_mode", "timeout")
+
+
+@contextlib.contextmanager
+def pin_summary_route(route: Optional[dict[str, Any]]):
+    """Pin the next summary LLM call to an explicit route; ``None`` is a no-op. Re-entrant: restores the prior pin."""
+    token = _SUMMARY_ROUTE_PIN.set(route if isinstance(route, dict) else None)
+    try:
+        yield
+    finally:
+        _SUMMARY_ROUTE_PIN.reset(token)
+
+
+def take_pinned_summary_route() -> Optional[dict[str, Any]]:
+    """Read and consume the pinned summary route (single use: the main-model retry must not re-issue it)."""
+    route = _SUMMARY_ROUTE_PIN.get()
+    if route is not None:
+        _SUMMARY_ROUTE_PIN.set(None)
+    return route
+
+
+# Pinned route that names NO summary model: compress() skips the summary LLM and inserts its deterministic
+# fallback summary instead (``abort_on_summary_failure`` still aborts). The host pins it when the summary
+# route stalls again after a stall-class backoff already burned one idle window (#112420), so a provably
+# unhealthy route degrades once instead of re-entering the same silent stream every turn.
+DETERMINISTIC_SUMMARY_ROUTE: dict[str, Any] = {"label": "deterministic fallback summary", "deterministic": True}
+
+
+def take_deterministic_summary_pin() -> bool:
+    """Consume the pin when it is the deterministic sentinel; a real route (or no pin) is left in place."""
+    route = _SUMMARY_ROUTE_PIN.get()
+    if not (isinstance(route, dict) and route.get("deterministic") is True):
+        return False
+    _SUMMARY_ROUTE_PIN.set(None)
+    return True
+
+
+def _pinned_summary_call_kwargs() -> dict[str, Any]:
+    """Consume the pinned route as explicit ``call_llm`` keyword arguments."""
+    route = take_pinned_summary_route() or {}
+    return {field: route[field] for field in _PINNED_ROUTE_FIELDS if route.get(field) not in (None, "")}
+
+
+# Bounded probe: catch the restored head plus a few stacked handoff/ack turns
+# without treating arbitrary summary-looking live-tail rows as proof of a resume.
+_RESTART_HANDOFF_PROBE_EXTRA_MESSAGES = 4
+
+
 _MIN_SUMMARY_TOKENS = 2000
-# Proportion of compressed content to allocate for summary
 _SUMMARY_RATIO = 0.20
-# Absolute ceiling for summary tokens (even on very large context windows)
-_SUMMARY_TOKENS_CEILING = 12_000
+# Summaries above ~10K tokens are themselves a context-pressure source.
+_SUMMARY_TOKENS_CEILING = 10_000
 
-# Placeholder used when pruning old tool results
-_PRUNED_TOOL_PLACEHOLDER = "[Old tool output cleared to save context space]"
+# Prompt-side char cap on the serialized turn block (~40K tokens; head+tail kept,
+# see _bound_summary_input). NEVER add a max_tokens wire cap on the summary call.
+_SUMMARY_INPUT_MAX_CHARS = 160_000
 
-# Chars per token rough estimate
-_CHARS_PER_TOKEN = 4
-# Flat token cost per attached image part.  Real cost varies by provider and
-# dimensions (Anthropic ≈ width×height/750, GPT-4o up to ~1700 for
-# high-detail 2048×2048, Gemini 258/tile), but 1600 is a realistic ceiling
-# that keeps compression budgeting honest for multi-image conversations.
-# Matches Claude Code's IMAGE_TOKEN_ESTIMATE constant.
-_IMAGE_TOKEN_ESTIMATE = 1600
-# Same figure expressed in the char-budget currency the rest of the
-# compressor speaks in.  Used when accumulating message "content length"
-# for tail-cut decisions.
-_IMAGE_CHAR_EQUIVALENT = _IMAGE_TOKEN_ESTIMATE * _CHARS_PER_TOKEN
+_CHARS_PER_TOKEN = CHARS_PER_TOKEN
 _SUMMARY_FAILURE_COOLDOWN_SECONDS = 600
 
-# Hard ceiling for the deterministic summary-failure handoff.  The fallback is
-# only meant to preserve continuity anchors from the dropped window, not to
-# become another unbounded transcript copy after the LLM summarizer failed.
+# Fallback handoff preserves continuity anchors only, not a transcript copy.
 _FALLBACK_SUMMARY_MAX_CHARS = 8_000
+_FALLBACK_PREVIOUS_SUMMARY_MAX_CHARS = 3_000
 _FALLBACK_TURN_MAX_CHARS = 700
 _AUTO_FOCUS_MAX_TURNS = 3
 _AUTO_FOCUS_TURN_MAX_CHARS = 260
 _AUTO_FOCUS_MAX_CHARS = 700
-
-
-_PATH_MENTION_RE = re.compile(r"(?:/|~/?|[A-Za-z]:\\)[^\s`'\")\]}<>]+")
-
-
-def _dedupe_append(items: list[str], value: str, *, limit: int) -> None:
-    value = value.strip()
-    if value and value not in items and len(items) < limit:
-        items.append(value)
-
-
-def _extract_tool_call_name_and_args(tool_call: Any) -> tuple[str, str]:
-    """Return a best-effort ``(name, arguments)`` pair for dict/object tool calls."""
-    if isinstance(tool_call, dict):
-        fn = tool_call.get("function") or {}
-        return str(fn.get("name") or "unknown"), str(fn.get("arguments") or "")
-
-    fn = getattr(tool_call, "function", None)
-    if fn is None:
-        return "unknown", ""
-    return str(getattr(fn, "name", None) or "unknown"), str(getattr(fn, "arguments", None) or "")
-
-
-def _extract_tool_call_id(tool_call: Any) -> str:
-    if isinstance(tool_call, dict):
-        return str(tool_call.get("id") or "")
-    return str(getattr(tool_call, "id", "") or "")
-
-
-def _collect_path_mentions(text: str, relevant_files: list[str], *, limit: int = 12) -> None:
-    for match in _PATH_MENTION_RE.findall(text):
-        _dedupe_append(relevant_files, match.rstrip(".,:;"), limit=limit)
-
-
-def _content_length_for_budget(raw_content: Any) -> int:
-    """Return the effective char-length of a message's content for token budgeting.
-
-    Plain strings: ``len(content)``. Multimodal lists: sum of text-part
-    ``len(text)`` plus a flat ``_IMAGE_CHAR_EQUIVALENT`` per image part
-    (``image_url`` / ``input_image`` / Anthropic-style ``image``). This
-    keeps the compressor from treating a turn with 5 attached images as
-    near-zero tokens just because the text part is empty.
-    """
-    if isinstance(raw_content, str):
-        return len(raw_content)
-    if not isinstance(raw_content, list):
-        return len(str(raw_content or ""))
-
-    total = 0
-    for p in raw_content:
-        if isinstance(p, str):
-            total += len(p)
-            continue
-        if not isinstance(p, dict):
-            total += len(str(p))
-            continue
-        ptype = p.get("type")
-        if ptype in {"image_url", "input_image", "image"}:
-            total += _IMAGE_CHAR_EQUIVALENT
-        else:
-            # text / input_text / tool_result-with-text / anything else with
-            # a text field.  Ignore the raw base64 payload inside image_url
-            # dicts — dimensions don't matter, only whether it's an image.
-            total += len(p.get("text", "") or "")
-    return total
-
-
-def _content_text_for_contains(content: Any) -> str:
-    """Return a best-effort text view of message content.
-
-    Used only for substring checks when we need to know whether we've already
-    appended a note to a message. Keeps multimodal lists intact elsewhere.
-    """
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, dict):
-                text = item.get("text")
-                if isinstance(text, str):
-                    parts.append(text)
-        return "\n".join(part for part in parts if part)
-    return str(content)
-
-
-def _append_text_to_content(content: Any, text: str, *, prepend: bool = False) -> Any:
-    """Append or prepend plain text to message content safely.
-
-    Compression sometimes needs to add a note or merge a summary into an
-    existing message. Message content may be plain text or a multimodal list of
-    blocks, so direct string concatenation is not always safe.
-    """
-    if content is None:
-        return text
-    if isinstance(content, str):
-        return text + content if prepend else content + text
-    if isinstance(content, list):
-        text_block = {"type": "text", "text": text}
-        return [text_block, *content] if prepend else [*content, text_block]
-    rendered = str(content)
-    return text + rendered if prepend else rendered + text
-
-
-def _strip_image_parts_from_parts(parts: Any) -> Any:
-    """Strip image parts from an OpenAI-style content-parts list.
-
-    Returns a new list with image_url / image / input_image parts replaced
-    by a text placeholder, or None if the list had no images (callers
-    skip the replacement in that case). Used by the compressor to prune
-    old computer_use screenshots.
-    """
-    if not isinstance(parts, list):
-        return None
-    had_image = False
-    out = []
-    for part in parts:
-        if not isinstance(part, dict):
-            out.append(part)
-            continue
-        ptype = part.get("type")
-        if ptype in {"image", "image_url", "input_image"}:
-            had_image = True
-            out.append({"type": "text", "text": "[screenshot removed to save context]"})
-        else:
-            out.append(part)
-    return out if had_image else None
-
-
-def _truncate_tool_call_args_json(args: str, head_chars: int = 200) -> str:
-    """Shrink long string values inside a tool-call arguments JSON blob while
-    preserving JSON validity.
-
-    The ``function.arguments`` field on a tool call is a JSON-encoded string
-    passed through to the LLM provider; downstream providers strictly
-    validate it and return a non-retryable 400 when it is not well-formed.
-    An earlier implementation sliced the raw JSON at a fixed byte offset and
-    appended ``...[truncated]`` — which routinely produced strings like::
-
-        {"path": "/foo/bar", "content": "# long markdown
-        ...[truncated]
-
-    i.e. an unterminated string and a missing closing brace. MiniMax, for
-    example, rejects this with ``invalid function arguments json string``
-    and the session gets stuck re-sending the same broken history on every
-    turn. See issue #11762 for the observed loop.
-
-    This helper parses the arguments, shrinks long string leaves inside the
-    parsed structure, and re-serialises. Non-string values (paths, ints,
-    booleans) are preserved intact. If the arguments are not valid JSON
-    to begin with — some model backends use non-JSON tool arguments — the
-    original string is returned unchanged rather than replaced with
-    something neither we nor the backend can parse.
-    """
-    try:
-        parsed = json.loads(args)
-    except (ValueError, TypeError):
-        return args
-
-    def _shrink(obj: Any) -> Any:
-        if isinstance(obj, str):
-            if len(obj) > head_chars:
-                return obj[:head_chars] + "...[truncated]"
-            return obj
-        if isinstance(obj, dict):
-            return {k: _shrink(v) for k, v in obj.items()}
-        if isinstance(obj, list):
-            return [_shrink(v) for v in obj]
-        return obj
-
-    shrunken = _shrink(parsed)
-    # ensure_ascii=False preserves CJK/emoji instead of bloating with \uXXXX
-    return json.dumps(shrunken, ensure_ascii=False)
-
-
-_IMAGE_PART_TYPES = frozenset({"image_url", "input_image", "image"})
-
-
-def _is_image_part(part: Any) -> bool:
-    """True if ``part`` is a multimodal image content block.
-
-    Recognizes all three shapes the agent handles:
-      - OpenAI chat.completions: ``{"type": "image_url", "image_url": ...}``
-      - OpenAI Responses API:    ``{"type": "input_image", "image_url": "..."}``
-      - Anthropic native:        ``{"type": "image", "source": {...}}``
-    """
-    if not isinstance(part, dict):
-        return False
-    return part.get("type") in _IMAGE_PART_TYPES
-
-
-def _content_has_images(content: Any) -> bool:
-    """True if a message's ``content`` is a multimodal list with image parts."""
-    if not isinstance(content, list):
-        return False
-    return any(_is_image_part(p) for p in content)
-
-
-def _strip_images_from_content(content: Any) -> Any:
-    """Return a copy of ``content`` with every image part replaced by a
-    short text placeholder.
-
-    - String content is returned unchanged.
-    - Non-list, non-string content is returned unchanged.
-    - List content: image parts become ``{"type": "text", "text": "[Attached
-      image — stripped after compression]"}``; other parts are preserved as-is.
-
-    Input is never mutated.
-    """
-    if not isinstance(content, list):
-        return content
-    if not any(_is_image_part(p) for p in content):
-        return content
-
-    new_parts: List[Any] = []
-    for p in content:
-        if _is_image_part(p):
-            new_parts.append({
-                "type": "text",
-                "text": "[Attached image — stripped after compression]",
-            })
-        else:
-            new_parts.append(p)
-    return new_parts
-
-
-def _strip_historical_media(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Replace image parts in older messages with placeholder text.
-
-    The anchor is the *last* user message that has any image content. Every
-    message before that anchor gets its image parts replaced with a short
-    placeholder so the outgoing request stops re-shipping the same multi-MB
-    base-64 image blobs on every turn.
-
-    If no user message carries images, the list is returned unchanged.
-    If the only user message with images is the very first one (nothing
-    earlier to strip), the list is returned unchanged.
-
-    Shallow copies of touched messages only; input is never mutated.
-    Port of Kilo-Org/kilocode#9434 (adapted for the OpenAI-style message
-    shape the hermes compressor emits).
-    """
-    if not messages:
-        return messages
-
-    # Find the newest user message that carries at least one image part.
-    # We anchor on image-bearing user messages (not all user messages) so
-    # a plain text follow-up after a big-image turn still strips the old
-    # image — matching the problem kilocode#9434 set out to solve.
-    anchor = -1
-    for i in range(len(messages) - 1, -1, -1):
-        msg = messages[i]
-        if not isinstance(msg, dict):
-            continue
-        if msg.get("role") != "user":
-            continue
-        if _content_has_images(msg.get("content")):
-            anchor = i
-            break
-
-    if anchor <= 0:
-        # No image-bearing user message, or it's the very first message —
-        # nothing before it to strip.
-        return messages
-
-    changed = False
-    result: List[Dict[str, Any]] = []
-    for i, msg in enumerate(messages):
-        if i >= anchor or not isinstance(msg, dict):
-            result.append(msg)
-            continue
-        content = msg.get("content")
-        if not _content_has_images(content):
-            result.append(msg)
-            continue
-        new_msg = msg.copy()
-        new_msg["content"] = _strip_images_from_content(content)
-        result.append(new_msg)
-        changed = True
-
-    return result if changed else messages
-
-
-def _summarize_tool_result(tool_name: str, tool_args: str, tool_content: str) -> str:
-    """Create an informative 1-line summary of a tool call + result.
-
-    Used during the pre-compression pruning pass to replace large tool
-    outputs with a short but useful description of what the tool did,
-    rather than a generic placeholder that carries zero information.
-
-    Returns strings like::
-
-        [terminal] ran `npm test` -> exit 0, 47 lines output
-        [read_file] read config.py from line 1 (1,200 chars)
-        [search_files] content search for 'compress' in agent/ -> 12 matches
-    """
-    try:
-        args = json.loads(tool_args) if tool_args else {}
-    except (json.JSONDecodeError, TypeError):
-        args = {}
-
-    content = tool_content or ""
-    content_len = len(content)
-    line_count = content.count("\n") + 1 if content.strip() else 0
-
-    if tool_name == "terminal":
-        cmd = args.get("command", "")
-        if len(cmd) > 80:
-            cmd = cmd[:77] + "..."
-        exit_match = re.search(r'"exit_code"\s*:\s*(-?\d+)', content)
-        exit_code = exit_match.group(1) if exit_match else "?"
-        return f"[terminal] ran `{cmd}` -> exit {exit_code}, {line_count} lines output"
-
-    if tool_name == "read_file":
-        path = args.get("path", "?")
-        offset = args.get("offset", 1)
-        return f"[read_file] read {path} from line {offset} ({content_len:,} chars)"
-
-    if tool_name == "write_file":
-        path = args.get("path", "?")
-        written_lines = args.get("content", "").count("\n") + 1 if args.get("content") else "?"
-        return f"[write_file] wrote to {path} ({written_lines} lines)"
-
-    if tool_name == "search_files":
-        pattern = args.get("pattern", "?")
-        path = args.get("path", ".")
-        target = args.get("target", "content")
-        match_count = re.search(r'"total_count"\s*:\s*(\d+)', content)
-        count = match_count.group(1) if match_count else "?"
-        return f"[search_files] {target} search for '{pattern}' in {path} -> {count} matches"
-
-    if tool_name == "patch":
-        path = args.get("path", "?")
-        mode = args.get("mode", "replace")
-        return f"[patch] {mode} in {path} ({content_len:,} chars result)"
-
-    if tool_name in {"browser_navigate", "browser_click", "browser_snapshot",
-                     "browser_type", "browser_scroll", "browser_vision"}:
-        url = args.get("url", "")
-        ref = args.get("ref", "")
-        detail = f" {url}" if url else (f" ref={ref}" if ref else "")
-        return f"[{tool_name}]{detail} ({content_len:,} chars)"
-
-    if tool_name == "web_search":
-        query = args.get("query", "?")
-        return f"[web_search] query='{query}' ({content_len:,} chars result)"
-
-    if tool_name == "web_extract":
-        urls = args.get("urls", [])
-        url_desc = urls[0] if isinstance(urls, list) and urls else "?"
-        if isinstance(urls, list) and len(urls) > 1:
-            url_desc += f" (+{len(urls) - 1} more)"
-        return f"[web_extract] {url_desc} ({content_len:,} chars)"
-
-    if tool_name == "delegate_task":
-        goal = args.get("goal", "")
-        if len(goal) > 60:
-            goal = goal[:57] + "..."
-        return f"[delegate_task] '{goal}' ({content_len:,} chars result)"
-
-    if tool_name == "execute_code":
-        code_preview = (args.get("code") or "")[:60].replace("\n", " ")
-        if len(args.get("code", "")) > 60:
-            code_preview += "..."
-        return f"[execute_code] `{code_preview}` ({line_count} lines output)"
-
-    if tool_name in {"skill_view", "skills_list", "skill_manage"}:
-        name = args.get("name", "?")
-        return f"[{tool_name}] name={name} ({content_len:,} chars)"
-
-    if tool_name == "vision_analyze":
-        question = args.get("question", "")[:50]
-        return f"[vision_analyze] '{question}' ({content_len:,} chars)"
-
-    if tool_name == "memory":
-        action = args.get("action", "?")
-        target = args.get("target", "?")
-        return f"[memory] {action} on {target}"
-
-    if tool_name == "todo":
-        return "[todo] updated task list"
-
-    if tool_name == "clarify":
-        return "[clarify] asked user a question"
-
-    if tool_name == "text_to_speech":
-        return f"[text_to_speech] generated audio ({content_len:,} chars)"
-
-    if tool_name == "cronjob":
-        action = args.get("action", "?")
-        return f"[cronjob] {action}"
-
-    if tool_name == "process":
-        action = args.get("action", "?")
-        sid = args.get("session_id", "?")
-        return f"[process] {action} session={sid}"
-
-    # Generic fallback
-    first_arg = ""
-    for k, v in list(args.items())[:2]:
-        sv = str(v)[:40]
-        first_arg += f" {k}={sv}"
-    return f"[{tool_name}]{first_arg} ({content_len:,} chars result)"
-
-
-class ContextCompressor(ContextEngine):
-    """Default context engine — compresses conversation context via lossy summarization.
-
-    Algorithm:
-      1. Prune old tool results (cheap, no LLM call)
-      2. Protect head messages (system prompt + first exchange)
-      3. Protect tail messages by token budget (most recent ~20K tokens)
-      4. Summarize middle turns with structured LLM prompt
-      5. On subsequent compactions, iteratively update the previous summary
-    """
+_ACTIVE_TASK_MAX_CHARS = 1400
+# Hard floor of verbatim recent messages when the budget is exhausted; using the
+# full protect_last_n would recreate the nothing-compactable large-tool-output case.
+_MAX_TAIL_MESSAGE_FLOOR = 8
+
+# Under pressure, demote large tool outputs even inside the protected region but
+# keep this many trailing messages verbatim.
+_PRESSURE_KEEP_RECENT_MESSAGES = 3
+# Newest image-bearing tool results kept verbatim; older image payloads retire
+# even inside protect_last_n (matches the Anthropic adapter's keep-window).
+# Native vision_analyze / computer_use screenshots that sit inside the protected tail cannot be demoted by
+# pass 2, so they ride every later request until anti-thrash disables compression (#92699).
+# Compaction window only. The send path's same-valued OUTBOUND_IMAGE_FLOOR (agent/image_eviction_policy.py)
+# is a satisfiability floor with different semantics; do not merge the two.
+
+# Below this window the threshold is floored (raise-only): at 50% the incompressible
+# floor eats the reclaimed headroom and compaction re-fires every 1-2 turns.
+_SMALL_CTX_WINDOW_LIMIT = 512_000
+_SMALL_CTX_THRESHOLD_PERCENT = 0.75
+
+
+
+
+# Per-section summarizer instructions, keyed by "the transcript has a real user turn". Wording
+# is deliberately plain: Azure/OpenAI content filters have flagged stronger "injection" /
+# "do not respond" framing. Prompt text is byte-pinned — restructure code around it only.
+
+
+class ContextCompressor(
+    SummaryGenerationMixin,
+    HandoffAndInflightMixin,
+    SummaryDispatchMixin, SummaryInputSamplingMixin, PreLlmSkipMixin, CompressionTelemetryMixin,
+    ProactivePruneMixin, CompactionWindowMixin, DurableStateMixin, ContextEngine,
+):
+    """Default context engine: prune tool results, protect head/tail, summarize the middle
+    with an LLM, and iteratively update the previous summary on later compactions."""
 
     @property
     def name(self) -> str:
         return "compressor"
 
+    @staticmethod
+    def _summary_call_llm():
+        return call_llm
+
+    @staticmethod
+    def _summary_monotonic() -> float:
+        return time.monotonic()
+
+    @staticmethod
+    def _take_pinned_summary_call_kwargs() -> dict[str, Any]:
+        return _pinned_summary_call_kwargs()
+
     def on_session_reset(self) -> None:
         """Reset all per-session state for /new or /reset."""
         super().on_session_reset()
-        self._context_probed = False
-        self._context_probe_persistable = False
-        self._previous_summary = None
-        self._last_summary_error = None
+        self._forget_prepared_summary()
+        self._reset_session_compaction_state()
+
+    def _emit_init_summary_once(self) -> None:
+        """Emit the init log line once, on first context-length resolution (keeps __init__ non-blocking)."""
+        if not getattr(self, "_log_init_summary", False):
+            return
+        self._log_init_summary = False
+        logger.info(
+            "Context compressor initialized: model=%s context_length=%d threshold=%d (%.0f%%) "
+            "target_ratio=%.0f%% tail_budget=%d provider=%s base_url=%s",
+            self.model, self._resolved_context_length, self.threshold_tokens,
+            self.threshold_percent * 100, self.summary_target_ratio * 100,
+            self.tail_token_budget,
+            self.provider or "none", self.base_url or "none",
+        )
+
+    def _resolve_context_length(self) -> int:
+        """Resolve and cache the model's context length on first access."""
+        if self._resolved_context_length is None:
+            self._resolved_context_length = get_model_context_length(
+                self.model, base_url=self.base_url, api_key=self.api_key, config_context_length=self._config_context_length,
+                provider=self.provider, custom_providers=self.custom_providers)
+            self._context_default = (self.model, self.base_url, last_defaulted_context_length())  # agent.compaction.anchors label
+            # Raise-only small-context floor; must run after context_length resolves and before threshold_tokens derives.
+            self.threshold_percent = self._effective_threshold_percent(self._resolved_context_length, self._base_threshold_percent)
+            self._emit_init_summary_once()
+        return self._resolved_context_length
+
+    @property
+    def context_length(self) -> int:
+        return self._resolve_context_length()
+
+    @context_length.setter
+    def context_length(self, value: int) -> None:
+        # Re-assigning the SAME window must not wipe runtime corrections to derived budgets.
+        if value == getattr(self, "_resolved_context_length", None):
+            return
+        self._resolved_context_length = value
+        # Re-apply the raise-only floor so percent and tokens derive from the same window.
+        _base = getattr(self, "_base_threshold_percent", None)
+        if _base is not None:
+            self.threshold_percent = self._effective_threshold_percent(value, _base)
+        self._threshold_tokens = self._tail_token_budget = self._max_summary_tokens = None
+        self._emit_init_summary_once()
+
+    @property
+    def threshold_tokens(self) -> int:
+        if self._threshold_tokens is None:
+            # Resolve the window first: it may floor threshold_percent as a side effect.
+            _ctx = self.context_length
+            self._threshold_tokens = self._compute_threshold_tokens(_ctx, self.threshold_percent, self.max_tokens)
+            self._apply_threshold_tokens_cap()
+        return self._threshold_tokens
+
+    @threshold_tokens.setter
+    def threshold_tokens(self, value: int) -> None:
+        self._threshold_tokens = value
+
+    @property
+    def tail_token_budget(self) -> int:
+        if self._tail_token_budget is None:
+            if getattr(self, "tail_mode", "lean") == "lean":
+                # Lean mode: tail is a small clamped recency window; the summary carries continuity.
+                budget = lean_tail_budget(self.context_length, self.threshold_tokens)
+            else:
+                budget = int(self.threshold_tokens * self.summary_target_ratio)
+            if self.context_length > 0:
+                budget = min(budget, int(self.context_length * TAIL_MAX_CONTEXT_FRACTION))
+            self._tail_token_budget = max(1, budget)
+        return self._tail_token_budget
+
+    @tail_token_budget.setter
+    def tail_token_budget(self, value: int) -> None:
+        self._tail_token_budget = value
+
+    @property
+    def policy(self) -> CompactionPolicy:
+        """Frozen ``CompactionPolicy`` snapshot reflecting this compressor's resolved window and budgets."""
+        ctx = self.context_length
+        learned = self.__dict__.get("_learned_image_tokens")
+        img_cost = learned if isinstance(learned, int) and learned > 0 else _POLICY_DEFAULT_IMAGE_COST
+        return CompactionPolicy(
+            enabled=True,
+            context_length=ctx,
+            threshold=self.threshold_tokens,
+            tail_budget=self.tail_token_budget,
+            protect_first_n=self.protect_first_n,
+            protect_last_n=self.protect_last_n,
+            max_attempts=3,
+            abort_on_failure=bool(self.abort_on_summary_failure),
+            input_window=self._effective_input_window(ctx, self.max_tokens),
+            image_cost=img_cost,
+        )
+
+    @property
+    def compaction_session(self) -> CompactionSession:
+        """The session every automatic admission is decided by: its window follows :attr:`policy`
+        (not the base ``engine_policy``) and its latches are adopted from this compressor's durable
+        fields on every read."""
+        session = self._compaction_session
+        if session is None:
+            session = self._compaction_session = CompactionSession(self.policy)
+        else:
+            session.rebase(self.policy)
+        session.guard_snapshot = self._guard_snapshot()
+        return session
+
+    @property
+    def max_summary_tokens(self) -> int:
+        if self._max_summary_tokens is None:
+            self._max_summary_tokens = min(int(self.context_length * 0.05), _SUMMARY_TOKENS_CEILING)
+        return self._max_summary_tokens
+
+    @max_summary_tokens.setter
+    def max_summary_tokens(self, value: int) -> None:
+        self._max_summary_tokens = value
+
+    def on_session_end(self, session_id: str, messages: list[dict[str, Any]]) -> None:
+        """Clear all per-session compaction state at a real session boundary.
+        Session end (CLI exit, gateway expiry, id rotation) — NOT /new or /reset. Every per-session
+        flag/counter can contaminate the next live session (suppressed compression, stale cooldowns,
+        misleading warnings), so the whole surface is reset here.
+
+        Session end (CLI exit, gateway expiry, session-id rotation) goes through this method rather than
+        ``on_session_reset()`` (/new, /reset). The original fix (#38788) only cleared ``_previous_summary``,
+        but the same cross-session contamination risk applies to every per-session variable that
+        ``on_session_reset()`` clears: stale ``_ineffective_compression_count`` can suppress compression in
+        a subsequent live session; ``_summary_failure_cooldown_until`` can block summary generation;
+        ``_last_compress_aborted`` can make callers think compression is still aborted;
+        ``_last_aux_model_failure_*`` can surface stale error warnings; ``_last_summary_dropped_count`` /
+        ``_last_summary_fallback_used`` can produce misleading user warnings.
+        """
+        self._save_prepared_summary()
+        self._reset_session_compaction_state()
+
+    def _reset_real_usage_pairing(self) -> None:
+        """Forget the real-usage state read by real_usage_pending()."""
+        self.last_real_prompt_tokens = self.last_compression_rough_tokens = 0
+        self.awaiting_real_usage_after_compression = self._provider_omits_usage = False
+
+    def _reset_session_compaction_state(self) -> None:
+        """Shared per-session reset for /new, /reset and session end."""
+        if self._compaction_session is not None:
+            self._compaction_session.reset()
+        # A handoff may carry role="user" only for alternation, so role alone can't prove a human turn existed.
+        self._previous_summary = self._summary_has_user_turn = self._last_summary_error = None
+        self._last_aux_model_failure_error = self._last_aux_model_failure_model = None
+        # The model the aux lane actually resolved for the most recent summary call (an ``auto`` route
+        # may differ from ``summary_model``/``model``). Recorded so a failed auto-resolved model is
+        # named in the user-visible warning and falls back to the main model (#116472).
+        self._last_aux_resolved_model = None
+        self._consecutive_timeout_failures = self._consecutive_truncation_failures = 0
+        # Sustained-overload escalation bookkeeping (#123167): per-session, reset by success.
+        self._consecutive_overload_aborts = 0
+        self._last_summary_overload_degraded = False
+        # Turns unrecoverably dropped by a static fallback, so callers can warn.
         self._last_summary_dropped_count = 0
-        self._last_summary_fallback_used = False
-        self._last_aux_model_failure_error = None
-        self._last_aux_model_failure_model = None
+        self._last_summary_fallback_used = self._last_feasibility_skip = False
         self._last_compression_savings_pct = 100.0
         self._ineffective_compression_count = 0
-        self._summary_failure_cooldown_until = 0.0  # transient errors must not block a fresh session
-        self.last_real_prompt_tokens = 0
-        self.last_compression_rough_tokens = 0
-        self.last_rough_tokens_when_real_prompt_fit = 0
-        self.awaiting_real_usage_after_compression = False
+        # Wall-clock probe deadline; 0.0 = unarmed (durable copy re-read via _load_anti_thrash_recovery_deadline).
+        self._anti_thrash_recovery_deadline = self._structural_no_op_backoff_until = 0.0
+        self._structural_no_op_len = 0
+        # Observability only; never feeds the strike latch or the fallback streak.
+        self._prellm_skip_count = 0
+        # Only a healthy completed summary resets this; ordinary fitting responses do not.
+        self._fallback_compression_streak = 0
+        # Wall-clock time of the next summary-model probe while the fallback streak benches it; 0.0 = unarmed.
+        self._fallback_probe_at = 0.0
+        # Armed at a completed boundary; consumed by the next real prompt count in update_from_response().
+        self._verify_compaction_cleared_threshold, self._refill_watch = False, RefillWatch()
+        # Lets the boundary wrapper tell a completed rewrite from a no-op without inferring from length.
+        self._last_compression_made_progress = False
+        # Transient summary errors must not block a fresh session.
+        self._summary_failure_cooldown_until = 0.0
+        # True while the local cooldown failed to persist: an empty durable row then means unknown, not cleared.
+        self._cooldown_persist_failed = False
+        # Callers read this to know compression was attempted but aborted (freeze until manual /compress).
+        self._last_compress_aborted = self._last_compress_refused_would_grow = False
+        self._context_probed = self._context_probe_persistable = False
+        self._reset_real_usage_pairing()
+        self._last_compression_telemetry = self._active_compression_telemetry = None
+        self._compression_telemetry_seed = None
+        self._reset_proactive_prune_rearm()
 
-    def on_session_end(self, session_id: str, messages: List[Dict[str, Any]]) -> None:
-        """Clear per-session compaction state at a real session boundary.
+    def bind_session_state(self, session_db: Any = None, session_id: str = "", *, persistence: Any = None) -> None:
+        """Bind the current session row so durable cooldowns can round-trip. ``persistence`` is the storage
+        interface handle beside ``session_db``; binding the same store again without one keeps its handle."""
+        if (session_id or "") != self._session_id:
+            self._save_prepared_summary()
+        if persistence is None and session_db is not None and session_db is getattr(self, "_session_db", None):
+            persistence = getattr(self, "_persistence", None)
+        self._session_db, self._persistence = session_db, persistence
+        self._session_id = session_id or ""
+        self._summary_failure_cooldown_until = 0.0
+        self._cooldown_persist_failed = False
+        self._last_summary_error = None
+        self._consecutive_truncation_failures = self._fallback_compression_streak = self._consecutive_overload_aborts = 0
+        self._consecutive_timeout_failures = self._persisted_timeout_streak()
+        self._ineffective_compression_count = self._prellm_skip_count = 0
+        self._anti_thrash_recovery_deadline = self._structural_no_op_backoff_until = self._fallback_probe_at = 0.0
+        self._reset_proactive_prune_rearm()
+        self.get_active_compression_failure_cooldown()
+        self._load_fallback_compression_streak()
+        self._load_ineffective_compression_count()
+        self._load_anti_thrash_recovery_deadline()
+        self._load_fallback_probe_at()
+        self._load_consecutive_overload_aborts()
+        self._load_proactive_prune_rearm_tokens()
 
-        ``_previous_summary`` is per-session iterative-summary state. It is
-        cleared on ``on_session_reset()`` (/new, /reset), but session *end*
-        (CLI exit, gateway expiry, session-id rotation) goes through
-        ``on_session_end()`` instead — which inherited a no-op from
-        ``ContextEngine``. Without clearing here, a cron/background session's
-        summary could survive on a reused compressor instance and leak into the
-        next live session via the ``_generate_summary()`` iterative-update path
-        (#38788). ``compress()`` already guards the leak at the point of use;
-        this is defense-in-depth that drops the stale summary the moment the
-        owning session ends.
+    def on_session_start(self, session_id: str, **kwargs) -> None:
+        """Bind session-scoped compression state for a new or resumed session."""
+        super().on_session_start(session_id, **kwargs)
+        boundary_reason = kwargs.get("boundary_reason")
+        old_session_id = kwargs.get("old_session_id")
+        if "session_db" in kwargs:
+            session_db, persistence = kwargs["session_db"], kwargs.get("persistence")
+        else:
+            session_db, persistence = getattr(self, "_session_db", None), getattr(self, "_persistence", None)
+        previous_fallback_streak = self._fallback_compression_streak
+        previous_ineffective_count = self._ineffective_compression_count
+        previous_overload_aborts = self._consecutive_overload_aborts
+        previous_probe_at = self._fallback_probe_at
+        if boundary_reason == "compression" and old_session_id:
+            # Parent row carries the streak/strike state across the rotation.
+            def _parent(method: str, label: str, current: int) -> int:
+                found, value = self._durable_read(method, label, int, 0, session_db=session_db, session_id=old_session_id,
+                                                  persistence=persistence)
+                return value if found and value is not None else current
+
+            previous_fallback_streak = _parent(
+                "get_compression_fallback_streak", "compression parent fallback streak", previous_fallback_streak,
+            )
+            previous_ineffective_count = _parent(
+                "get_compression_ineffective_count", "compression parent ineffective count", previous_ineffective_count,
+            )
+            previous_overload_aborts = _parent(
+                "get_compression_overload_streak", "compression parent overload streak", previous_overload_aborts,
+            )
+        self.bind_session_state(session_db, session_id, persistence=persistence)
+        if boundary_reason == "compression":
+            # Rotation creates a fresh child row first; carry the streak until boundary bookkeeping persists it.
+            self._fallback_compression_streak = previous_fallback_streak
+            # The bench probe deadline lives in the model-config blob, which the child row lacks.
+            self._set_fallback_probe_at(previous_probe_at)
+            # No later bookkeeping writes the strike counter, so persist it onto the child row now (#54923).
+            if self._ineffective_compression_count != previous_ineffective_count:
+                self._ineffective_compression_count = previous_ineffective_count
+                self._persist_ineffective_compression_count()
+            # Same for the sustained-overload budget: nothing else writes the child row at the boundary.
+            if self._consecutive_overload_aborts != previous_overload_aborts:
+                self._consecutive_overload_aborts = previous_overload_aborts
+                self._persist_consecutive_overload_aborts()
+
+    def _load_proactive_prune_rearm_tokens(self) -> None:
+        """Restore the cache-boundary runway and the cold-prune credit for a resumed durable session."""
+        for key in (PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY):  # attr == key
+            self._load_durable(key, "get_session_model_config_value", "proactive prune runway", int, 0, key, 0)
+
+    def _clear_durable_proactive_prune_rearm(self) -> None:
+        """Best-effort removal of the persisted prune-runway keys; transcript untouched."""
+        self._durable_write("patch_session_model_config", "proactive prune runway clear", dict(PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR))
+
+    def _persist_fallback_compression_streak(self) -> None:
+        self._durable_write("set_compression_fallback_streak", "compression fallback streak", self._fallback_compression_streak)
+
+    def _load_consecutive_overload_aborts(self) -> None:
+        """Restore the sustained-overload budget so a fresh compressor bound to a resumed session
+        inherits it (#123167 review P1; same contract as the fallback streak, #100185)."""
+        self._load_durable("_consecutive_overload_aborts", "get_compression_overload_streak", "compression overload streak", int, 0)
+
+    def _persist_consecutive_overload_aborts(self) -> None:
+        self._durable_write("set_compression_overload_streak", "compression overload streak", self._consecutive_overload_aborts)
+
+    def _clear_terminal_summary_failures(self) -> None:
+        """Clear every terminal summary-failure flag."""
+        for flag, _class, _msg in _TERMINAL_SUMMARY_FAILURES:
+            setattr(self, flag, False)
+
+    def _reset_consecutive_overload_aborts(self) -> None:
+        """Zero the sustained-overload budget and ALWAYS write the row: the in-memory count is not
+        authoritative when two agents share a session, so skipping the write would let another
+        agent's streak survive a success or runtime switch."""
+        self._consecutive_overload_aborts = 0
+        self._persist_consecutive_overload_aborts()
+
+    def _increment_consecutive_overload_aborts(self) -> None:
+        """Count one overload abort. The bound row is bumped atomically and is authoritative, so two
+        agents on one session cannot lose a strike; memory-only when unbound or the row is missing."""
+        found, streak = self._durable_read(
+            "increment_compression_overload_streak", "compression overload streak increment", int, 0,
+        )
+        self._consecutive_overload_aborts = streak if found and streak else self._consecutive_overload_aborts + 1
+
+    def _load_ineffective_compression_count(self) -> None:
+        """Load the durable anti-thrash strike count so a restart never disarms a guard."""
+        self._load_durable("_ineffective_compression_count", "get_compression_ineffective_count", "compression ineffective count", int, 0)
+
+    def _persist_ineffective_compression_count(self) -> None:
+        self._durable_write("set_compression_ineffective_count", "compression ineffective count", self._ineffective_compression_count)
+
+    def _load_anti_thrash_recovery_deadline(self) -> None:
+        """Restore the durable recovery deadline (wall-clock epoch); missing storage leaves it disarmed.
+
+        See #100185.
         """
-        self._previous_summary = None
+        self._load_durable("_anti_thrash_recovery_deadline", "get_compression_recovery_deadline", "compression recovery deadline", float, 0.0)
+
+    def _set_anti_thrash_recovery_deadline(self, deadline: float) -> None:
+        """Set the recovery deadline, persisting on change only (0 = disarmed)."""
+        if deadline == self._anti_thrash_recovery_deadline:
+            return
+        self._anti_thrash_recovery_deadline = deadline
+        self._durable_write("set_compression_recovery_deadline", "compression recovery deadline", deadline)
+
+    def _record_ineffective_compression_verdict(self, count: int) -> None:
+        """Set the anti-thrash strike counter; persists only on change."""
+        if count == self._ineffective_compression_count:
+            return
+        self._ineffective_compression_count = count
+        self._persist_ineffective_compression_count()
+
+    def _record_structural_no_op(self, reason: str, n_messages: int = 0) -> None:
+        """Defer retries after a structural no-op WITHOUT striking the anti-thrash breaker.
+        Nothing eligible existed, so nothing was "ineffective"; striking would permanently disarm
+        auto-compaction on short sessions. The backoff still stops per-turn re-scans. It is a
+        verdict about THIS transcript shape: a serving process that keeps the compressor across
+        turns (the gateway daemon) lifts it as soon as the transcript has grown (``compress``)."""
+        self._structural_no_op_backoff_until = time.monotonic() + self._STRUCTURAL_NO_OP_BACKOFF_SECONDS
+        self._structural_no_op_len = int(n_messages or 0)
+        if not self.quiet_mode:
+            logger.warning(
+                "Compression skipped (%s): retrying in %.0fs (structural no-op backoff)", reason,
+                self._STRUCTURAL_NO_OP_BACKOFF_SECONDS,
+            )
+
+    def record_rejected_compaction(self) -> None:
+        """One ineffective strike for a pre-commit rejection; no real-usage arming or streak change (nothing committed)."""
+        self._record_ineffective_compression_verdict(self._ineffective_compression_count + 1)
+        if not self.quiet_mode:
+            logger.warning(
+                "Compaction rejected before commit (would grow the transcript); ineffective_compression_count=%d",
+                self._ineffective_compression_count,
+            )
+
+    def record_completed_compaction(self, *, used_fallback: bool = False, feasibility_skip: bool = False) -> None:
+        """Record one completed boundary; ``feasibility_skip`` is streak-neutral but still arms the real-usage verdict."""
+        # A completed boundary proves compressibility: lift any structural no-op backoff.
+        self._structural_no_op_backoff_until = 0.0
+        self._verify_compaction_cleared_threshold = True
+        if feasibility_skip:
+            # A deliberate pre-LLM summary skip (#60451, benched model) is not a summary-quality verdict: it must
+            # neither extend a fallback streak (the streak decides whether the summary model is called)
+            # nor reset one (a skip proves nothing about the summary model's health).
+            if not self.quiet_mode:
+                logger.info(
+                    "Compaction completed via pre-LLM summary skip; fallback_compression_streak unchanged (%d)",
+                    self._fallback_compression_streak,
+                )
+            return
+        if used_fallback:
+            self._fallback_compression_streak += 1
+            if not self.quiet_mode:
+                logger.warning(
+                    "Compaction completed with a deterministic fallback summary. fallback_compression_streak=%d",
+                    self._fallback_compression_streak,
+                )
+        elif self._fallback_compression_streak:
+            self._fallback_compression_streak = 0
+        self._persist_fallback_compression_streak()
+        # Any completed boundary (incl. the degraded fallback) settles the overload budget (#123167).
+        self._reset_consecutive_overload_aborts()
+
+    def get_active_compression_failure_cooldown(self, *, refresh: bool = False) -> Optional[dict[str, Any]]:
+        """Return the live compression-failure cooldown for the bound session."""
+        if refresh:
+            # Rollback must distinguish an authoritative empty row from a failed read; the return value can't.
+            self._last_cooldown_refresh_was_authoritative = None
+        now_mono = time.monotonic()
+        local_state = None
+        local_remaining = self._summary_failure_cooldown_until - now_mono
+        if local_remaining > 0:
+            local_state = {
+                "cooldown_until": time.time() + local_remaining, "remaining_seconds": local_remaining,
+                "error": self._last_summary_error,
+            }
+            if not refresh:
+                return local_state
+        session_db = getattr(self, "_session_db", None)
+        store = self._store_interface()
+        getter = getattr(session_db, "get_compression_failure_cooldown", None) if session_db and store is None else None
+        if not getattr(self, "_session_id", "") or (getter is None and store is None):
+            return local_state
+        try:
+            if store is not None:
+                now = time.time()
+                cooldown = store.messages.read_compression_cooldown(self._session_id, now)
+                state = None if cooldown is None else {
+                    "cooldown_until": cooldown.until, "remaining_seconds": cooldown.until - now, "error": cooldown.error}
+            else:
+                state = getter(self._session_id) if callable(getter) else None
+        except Exception as exc:
+            if refresh:
+                self._last_cooldown_refresh_was_authoritative = False
+            if isinstance(exc, (sqlite3.Error, PersistenceError)):
+                logger.debug("compression failure cooldown lookup failed: %s", exc)
+            return local_state
+        if refresh:
+            self._last_cooldown_refresh_was_authoritative = True
+        remaining_seconds = float(state.get("remaining_seconds") or 0.0) if state else 0.0
+        if remaining_seconds <= 0:
+            # Local cooldown never reached the DB, so an empty row is not evidence it was cleared; keep local.
+            if refresh and local_state is not None and self._cooldown_persist_failed:
+                return local_state
+            if refresh:
+                self._summary_failure_cooldown_until, self._last_summary_error = 0.0, None
+            return None
+        # Hygiene-only cooldowns share the column but are not a 429/aux fault; the in-agent compressor may run.
+        # A hygiene write may have overwritten an aux-model row; drop the in-memory cooldown too.
+        # Hygiene watchdog timeouts and turn-hold deferrals persist the same column so the pre-agent pass
+        # can skip (#74136), but they are not evidence of a 429/aux-model fault. The in-conversation
+        # compressor has its own budget and must still be allowed to run (#86972).
+        if _is_hygiene_preagent_only_cooldown(state.get("error")):
+            self._summary_failure_cooldown_until, self._last_summary_error = 0.0, None
+            return None
+        self._summary_failure_cooldown_until = now_mono + remaining_seconds
+        self._last_summary_error = state.get("error")
+        self._cooldown_persist_failed = False
+        return {
+            "cooldown_until": float(state.get("cooldown_until") or 0.0), "remaining_seconds": remaining_seconds,
+            "error": self._last_summary_error,
+        }
+
+    def _record_compression_failure_cooldown(self, cooldown_seconds: float, error: Optional[str]) -> None:
+        # Never shorten a longer live deadline; record the latest error text only.
+        self._summary_failure_cooldown_until = max(self._summary_failure_cooldown_until, time.monotonic() + float(cooldown_seconds))
+        # A later stall or timeout records the latest error text but keeps the later of the two clocks. See
+        # #96775.
+        self._last_summary_error = error
+        cooldown_until = time.time() + max(0.0, self._summary_failure_cooldown_until - time.monotonic())
+        if not getattr(self, "_session_db", None) or not getattr(self, "_session_id", ""):
+            return
+        # A store without the recorder or a failed write both leave the durable row unauthoritative.
+        self._cooldown_persist_failed = not self._durable_write(
+            "record_compression_failure_cooldown", "compression failure cooldown", cooldown_until, error,
+        )
+
+    def record_timeout_failure(self, error: str, failure_kind: str = "timeout") -> None:
+        """Consecutive timeout/stall via the ladder; error persisted as ``backoff:<kind>:strategy=<tail_mode>`` for restarts."""
+        stamped = f"backoff:{failure_kind or 'timeout'}:strategy={getattr(self, 'tail_mode', None) or 'unknown'}: {error}"
+        seconds = float(_next_timeout_cooldown(self))
+        # The first rung (60s) is shorter than the default idle stall window (120s): the next oversized turn
+        # re-entered the same silent route ~1 min after burning the full window (#112420). A stall cooldown
+        # can never be shorter than the window that just failed to show progress.
+        with contextlib.suppress(Exception):
+            from agent.conversation_compression import resolve_context_compression_timeouts
+            idle, _ceiling = resolve_context_compression_timeouts()
+            seconds = max(seconds, float(idle))
+        self._record_compression_failure_cooldown(seconds, stamped)
+
+    def _clear_compression_failure_cooldown(self) -> None:
+        # Fence check BEFORE cooldown-clear: a late cancelled worker must not undo the host's timeout cooldown.
+        # Class-qualified helper calls: tests bind this single method onto a bare stub.
+        if ContextCompressor._compression_cancelled(self):
+            logger.info("Skipping compression cooldown clear: host already cancelled this compression attempt")
+            return
+        self._summary_failure_cooldown_until, self._last_summary_error = 0.0, None
+        self._consecutive_timeout_failures = self._consecutive_truncation_failures = 0
+        self._cooldown_persist_failed = False
+        ContextCompressor._durable_write(self, "clear_compression_failure_cooldown", "compression failure cooldown clear")
+
+    def _compression_cancelled(self) -> bool:
+        """Read the host-owned cooperative cancellation signal, if installed."""
+        # #76354 review F4: fence check BEFORE cooldown-clear. A late worker whose host already timed out
+        # (and recorded a timeout cooldown) must not undo that cooldown when its summary eventually
+        # succeeds. The hook is installed by compress_context for the duration of the fenced call; when it
+        # reports cancellation, keep the host's cooldown.
+        cancelled_check = getattr(self, "_compression_cancelled_check", None)
+        if not callable(cancelled_check):
+            return False
+        try:
+            return bool(cancelled_check())
+        except Exception:
+            logger.debug("compression cancellation check failed", exc_info=True)
+            return False
+
+    def _derive_trigger(self, model: str, context_length: int, provider: str) -> tuple[float, float, int]:
+        """``(base_percent, effective_percent, threshold_tokens)`` for a model/window, from the raw config
+        value so a switch away from an overridden model falls back correctly. Pure: the one place the
+        trigger math lives, shared by ``update_model`` and the switch guard's preview so the number the
+        guard quotes is the number the compressor installs (#83450). Excludes the auxiliary-summariser
+        ceiling, which the feasibility probe re-derives per runtime."""
+        base_percent = resolve_model_threshold(model, self.model_thresholds, self._config_threshold_percent, provider)
+        effective_percent = self._effective_threshold_percent(context_length, base_percent)
+        threshold = self._compute_threshold_tokens(context_length, effective_percent, self.max_tokens)
+        cap = self._effective_threshold_cap(context_length)
+        if cap is not None:
+            threshold = min(threshold, cap)
+        return base_percent, effective_percent, threshold
+
+    def _effective_threshold_cap(self, context_length: int) -> int | None:
+        """The configured ``threshold_tokens`` cap clamped to the window; None when no cap is configured."""
+        cap = self.threshold_tokens_cap
+        return min(cap, context_length) if cap is not None and cap > 0 else None
+
+    def preview_threshold_tokens(self, model: str, context_length: int, provider: str = "") -> int:
+        """The trigger ``update_model`` would install, without mutating state."""
+        return self._derive_trigger(model, context_length, provider)[2]
 
     def update_model(
-        self,
-        model: str,
-        context_length: int,
-        base_url: str = "",
-        api_key: Any = "",
-        provider: str = "",
-        api_mode: str = "",
+        self, model: str, context_length: int, base_url: str = "", api_key: Any = "", provider: str = "",
+        api_mode: str = "", max_tokens: int | None = None,
     ) -> None:
         """Update model info after a model switch or fallback activation."""
-        self.model = model
-        self.base_url = base_url
-        self.api_key = api_key
-        self.provider = provider
-        self.api_mode = api_mode
+        runtime_changed = (model, provider, base_url, api_mode) != (self.model, self.provider, self.base_url, self.api_mode)
+        self.model, self.base_url, self.api_key, self.provider, self.api_mode = model, base_url, api_key, provider, api_mode
         self.context_length = context_length
-        self.threshold_tokens = max(
-            int(context_length * self.threshold_percent),
-            MINIMUM_CONTEXT_LENGTH,
-        )
-        # Recalculate token budgets for the new context length so the
-        # compressor stays calibrated after a model switch (e.g. 200K → 32K).
-        target_tokens = int(self.threshold_tokens * self.summary_target_ratio)
-        self.tail_token_budget = target_tokens
-        self.max_summary_tokens = min(
-            int(context_length * 0.05), _SUMMARY_TOKENS_CEILING,
-        )
+        # max_tokens=None means "unspecified": keep the existing output reservation.
+        # A switch that genuinely changes the output budget passes the new value explicitly. (#43547)
+        if max_tokens is not None:
+            self.max_tokens = self._coerce_max_tokens(max_tokens)
+        if runtime_changed:
+            # The aux ceiling was probed against the previous main runtime (an "auto" aux route follows the
+            # main model); the caller re-runs the feasibility probe. A same-runtime recompute (overflow-reported
+            # window, grown local window, tier cap) keeps it: the summariser did not change (#114707).
+            self._aux_context_ceiling = None
+        self._base_threshold_percent, self.threshold_percent, self.threshold_tokens = self._derive_trigger(
+            model, context_length, provider)
+        self._apply_threshold_tokens_cap()
+        # Reset to None so the property recomputes via the mode-aware path (not the legacy formula).
+        self._tail_token_budget = None
+        _ = self.tail_token_budget  # eager recompute, same timing as before
+        self.max_summary_tokens = min(int(context_length * 0.05), _SUMMARY_TOKENS_CEILING)
+        # Old usage cannot price a new model; clear without arming the post-compaction latch.
+        self.last_prompt_tokens = self.last_completion_tokens = self.last_total_tokens = 0
+        self._reset_real_usage_pairing()
+        # Strikes were judged against the previous threshold; void them durably too.
+        self._record_ineffective_compression_verdict(0)
+        self._refill_watch.reset()
+        self._prellm_skip_count = 0
+        if runtime_changed:
+            self._fallback_compression_streak = 0
+            self._persist_fallback_compression_streak()
+            # Cooldowns are scoped to the failed model/provider; a switch gets an immediate attempt.
+            self._clear_compression_failure_cooldown()
+            # The overload budget rode those cooldowns; a new runtime restarts it too.
+            self._reset_consecutive_overload_aborts()
+        self._verify_compaction_cleared_threshold = self._last_compression_made_progress = False
+        # Runway was computed against the previous model's trigger; clear the durable copy too.
+        self._reset_proactive_prune_rearm()
+        self._clear_durable_proactive_prune_rearm()
+
+    # When the MINIMUM_CONTEXT_LENGTH floor binds on a small window, trigger near the top instead.
+    _MIN_CTX_TRIGGER_RATIO = 0.85
+
+    # Anti-thrash recovery: after this long blocked, allow ONE probe (counters drop to 1 strike).
+    # Anti-thrash recovery window (#14694): once the ineffective breaker trips, automatic
+    # compaction stays blocked for this long, then ONE probe attempt is allowed (the count drops to 1 strike,
+    # so another ineffective pass re-trips immediately). Long enough that a genuinely incompressible session
+    # isn't compacting in a loop; short enough that a session which has since grown real compressible
+    # material recovers well before it rides into the provider's hard context limit.
+    _ANTI_THRASH_RECOVERY_SECONDS = 300.0
+
+    # Structural no-op (nothing eligible) is not an ineffective attempt: defer retries instead of striking.
+    _STRUCTURAL_NO_OP_BACKOFF_SECONDS = 300.0
+
+    @staticmethod
+    def _coerce_max_tokens(value: Any) -> int | None:
+        """Normalize max_tokens to a positive int, or None for "no reservation"."""
+        try:
+            ivalue = int(value) if value is not None else 0
+        except (TypeError, ValueError):
+            return None
+        return ivalue if ivalue > 0 else None
+
+    # Same normalization: a threshold_tokens cap is a positive int, or None for "no cap".
+    _coerce_threshold_tokens_cap = _coerce_max_tokens
+
+    def _apply_threshold_tokens_cap(self) -> None:
+        """Clamp threshold_tokens to the configured cap (itself clamped to the context length) and to the
+        auxiliary summariser's window when the feasibility probe installed one."""
+        cap = self._effective_threshold_cap(self.context_length)
+        if cap is not None and cap < self.threshold_tokens:
+            self.threshold_tokens = cap
+        # Durable, so every recomputation honours it rather than a one-time assignment (#114707).
+        _aux_ceiling = getattr(self, "_aux_context_ceiling", None)
+        if isinstance(_aux_ceiling, int) and 0 < _aux_ceiling < self.threshold_tokens:
+            self.threshold_tokens = _aux_ceiling
+
+    @staticmethod
+    def _effective_threshold_percent(context_length: int, threshold_percent: float) -> float:
+        """Raise-only small-context threshold floor: models under 512K trigger at >= 75%."""
+        if context_length and context_length < _SMALL_CTX_WINDOW_LIMIT:
+            return max(threshold_percent, _SMALL_CTX_THRESHOLD_PERCENT)
+        return threshold_percent
+
+    @staticmethod
+    def _effective_input_window(context_length: int, max_tokens: int | None) -> int:
+        """Usable input budget: the window minus the output reservation, or the whole window when the reservation
+        is unset or leaves nothing."""
+        effective_window = context_length - (max_tokens or 0)
+        return effective_window if effective_window > 0 else context_length
+
+    @staticmethod
+    def _compute_threshold_tokens(
+        context_length: int, threshold_percent: float, max_tokens: int | None = None,
+    ) -> int:
+        """Compute the compaction trigger in tokens from the effective input budget.
+        Delegates to :func:`agent.compaction.policy.compute_threshold` (single decision owner)."""
+        effective_window = ContextCompressor._effective_input_window(context_length, max_tokens)
+        return _policy_compute_threshold(effective_window, threshold_percent)
 
     def __init__(
-        self,
-        model: str,
-        threshold_percent: float = 0.50,
-        protect_first_n: int = 3,
-        protect_last_n: int = 20,
-        summary_target_ratio: float = 0.20,
-        quiet_mode: bool = False,
-        summary_model_override: str = None,
-        base_url: str = "",
-        api_key: str = "",
-        config_context_length: int | None = None,
-        provider: str = "",
-        api_mode: str = "",
-        abort_on_summary_failure: bool = False,
+        self, model: str, threshold_percent: float = 0.50, protect_first_n: int = 3, protect_last_n: int = 20,
+        summary_target_ratio: float = 0.20, quiet_mode: bool = False, summary_model_override: str | None = None,
+        base_url: str = "", api_key: str = "", config_context_length: int | None = None, provider: str = "",
+        api_mode: str = "", abort_on_summary_failure: bool = False, max_tokens: int | None = None,
+        model_thresholds: dict[str, float] | None = None, threshold_tokens_cap: Any = None,
+        proactive_prune_tokens: int = 0, proactive_prune_min_result_chars: int = 8000,
+        proactive_prune_min_reclaim_tokens: int = 4096, min_tail_user_messages: int = 1, tail_mode: str = "lean",
+        custom_providers: list | None = None,
     ):
-        self.model = model
-        self.base_url = base_url
-        self.api_key = api_key
-        self.provider = provider
-        self.api_mode = api_mode
-        self.threshold_percent = threshold_percent
-        self.protect_first_n = protect_first_n
-        self.protect_last_n = protect_last_n
+        self.model, self.base_url, self.api_key, self.provider, self.api_mode = model, base_url, api_key, provider, api_mode
+        # "lean" = small clamped tail + verbatim-user summary section; "legacy" = 0.20*window tail.
+        self.tail_mode = tail_mode if tail_mode in ("legacy", "lean") else "lean"
+        # Per-model context_length overrides live in custom_providers; without them deferred
+        # resolution falls back to the hardcoded family catalog (#83324).
+        self.custom_providers = custom_providers or None
+        # Per-model overrides (longest substring match wins); floor applied on top.
+        self.model_thresholds = model_thresholds or {}
+        # Raw config value, before override/floor; fallback when switching to a model with no override.
+        self._config_threshold_percent = threshold_percent
+        self._base_threshold_percent = resolve_model_threshold(model, self.model_thresholds, threshold_percent, provider)
+        self.threshold_percent = self._base_threshold_percent
+        # Effective trigger = min(ratio threshold, cap); re-applied in update_model().
+        self.threshold_tokens_cap = self._coerce_threshold_tokens_cap(threshold_tokens_cap)
+        # Aux summariser window installed by the feasibility probe; None until it runs.
+        self._aux_context_ceiling: int | None = None
+        self.protect_first_n, self.protect_last_n = protect_first_n, protect_last_n
+        # Proactive prune runs independently of the full-compression trigger. 0 = disabled.
+        self.proactive_prune_tokens = int(proactive_prune_tokens or 0)
+        # Floor at 200 chars: below that a summary can exceed what it replaces and pass 2 re-summarizes
+        # its own output every turn. Configured 0 keeps the 8000 default via `or`.
+        self.proactive_prune_min_result_chars = max(_PRUNE_MIN_CHARS, int(proactive_prune_min_result_chars or 8000))
+        # Every commit breaks the prompt-cache prefix; require a meaningful reclaim batch so fires are episodic.
+        self.proactive_prune_min_reclaim_tokens = max(0, int(proactive_prune_min_reclaim_tokens or 0))
+        # Rearm after a committed prune only once the prompt regrows; cold prunes credit the next warm gate.
+        self._proactive_prune_rearm_tokens = self._proactive_prune_cold_credit = 0
+        # Dedup key for the over-threshold "reclamation no-oped" warning
+        # (#101889) so a tool loop riding above the threshold warns once per
+        # distinct reason + rearm snapshot instead of every iteration.
+        self._last_reclaim_block_warn: tuple[str, int] | None = None
+        self.min_tail_user_messages = min_tail_user_messages
         self.summary_target_ratio = max(0.10, min(summary_target_ratio, 0.80))
         self.quiet_mode = quiet_mode
-        # When True, summary-generation failure aborts compression entirely
-        # (returns messages unchanged, sets _last_compress_aborted=True).
-        # When False (default = historical behavior), insert a
-        # deterministic "summary unavailable" handoff and drop the middle window.
+        # Usable input = context_length - max_tokens; only a positive int counts as a reservation.
+        self.max_tokens = self._coerce_max_tokens(max_tokens)
+        # True: summary failure aborts (messages unchanged); False: insert deterministic handoff and drop middle.
+        # Output-token reservation: the provider carves max_tokens out of the context window, so the usable
+        # input budget is context_length - max_tokens. None = provider default => assume no reservation.
+        # (#43547) Coerce defensively: only a positive int is a real reservation; any other value (None,
+        # non-numeric, <=0) means "no reservation" so the threshold arithmetic never sees a non-int (e.g. a
+        # test MagicMock).
         self.abort_on_summary_failure = abort_on_summary_failure
 
-        self.context_length = get_model_context_length(
-            model, base_url=base_url, api_key=api_key,
-            config_context_length=config_context_length,
-            provider=provider,
-        )
-        # Floor: never compress below MINIMUM_CONTEXT_LENGTH tokens even if
-        # the percentage would suggest a lower value.  This prevents premature
-        # compression on large-context models at 50% while keeping the % sane
-        # for models right at the minimum.
-        self.threshold_tokens = max(
-            int(self.context_length * threshold_percent),
-            MINIMUM_CONTEXT_LENGTH,
-        )
+        # Deferred: get_model_context_length() may issue a sync HTTP probe that must not block construction.
+        # The small-context threshold floor and the absolute threshold cap both need the resolved window, so
+        # they are applied on first resolution (see _resolve_context_length / the threshold_tokens property)
+        # instead of here. update_model() re-derives the floor for a new window from
+        # _config_threshold_percent (the raw config value snapshotted above), so switching small -> large
+        # correctly drops back to the configured value. See #32221.
+        self._config_context_length = config_context_length
+        self._configured_threshold_percent = self.threshold_percent
+        self._resolved_context_length: int | None = None
+        self._threshold_tokens = self._tail_token_budget = self._max_summary_tokens = None
         self.compression_count = 0
-
-        # Derive token budgets: ratio is relative to the threshold, not total context
-        target_tokens = int(self.threshold_tokens * self.summary_target_ratio)
-        self.tail_token_budget = target_tokens
-        self.max_summary_tokens = min(
-            int(self.context_length * 0.05), _SUMMARY_TOKENS_CEILING,
-        )
-
-        if not quiet_mode:
-            logger.info(
-                "Context compressor initialized: model=%s context_length=%d "
-                "threshold=%d (%.0f%%) target_ratio=%.0f%% tail_budget=%d "
-                "provider=%s base_url=%s",
-                model, self.context_length, self.threshold_tokens,
-                threshold_percent * 100, self.summary_target_ratio * 100,
-                self.tail_token_budget,
-                provider or "none", base_url or "none",
-            )
+        # The "initialized" log reports resolved token budgets, which would force the deferred
+        # get_model_context_length() probe to run inside __init__ and re-introduce the exact synchronous
+        # blocking this change removes (#32221). Emit it on first context-length resolution instead so
+        # construction stays non-blocking on every path (not just quiet).
+        self._log_init_summary = not quiet_mode
         self._context_probed = False  # True after a step-down from context error
-
-        self.last_prompt_tokens = 0
-        self.last_completion_tokens = 0
-        self.last_real_prompt_tokens = 0
-        self.last_compression_rough_tokens = 0
-        self.last_rough_tokens_when_real_prompt_fit = 0
-        self.awaiting_real_usage_after_compression = False
-
+        self.last_prompt_tokens = self.last_completion_tokens = 0
+        self._reset_real_usage_pairing()
         self.summary_model = summary_model_override or ""
+        self._session_db: Any = None
+        self._persistence: Any = None
+        self._session_id: str = ""
+        # Per-session state (also reset by /new, /reset and session end).
+        self._reset_session_compaction_state()
+        # Terminal summary failures (access/quota, network, empty content, finish_reason=length): compress()
+        # must ABORT and preserve the session regardless of abort_on_summary_failure (see _TERMINAL_SUMMARY_FAILURES).
+        self._clear_terminal_summary_failures()
 
-        # Stores the previous compaction summary for iterative updates
-        self._previous_summary: Optional[str] = None
-        # Anti-thrashing: track whether last compression was effective
-        self._last_compression_savings_pct: float = 100.0
-        self._ineffective_compression_count: int = 0
-        self._summary_failure_cooldown_until: float = 0.0
-        self._last_summary_error: Optional[str] = None
-        # When summary generation fails and a static fallback is inserted,
-        # record how many turns were unrecoverably dropped so callers
-        # (gateway hygiene, /compress) can surface a visible warning.
-        self._last_summary_dropped_count: int = 0
-        self._last_summary_fallback_used: bool = False
-        # When summary generation fails we now ABORT compression entirely
-        # and return the original messages unchanged instead of dropping
-        # the middle window with a static placeholder.  Callers inspect
-        # this flag to know "compression was attempted but aborted, freeze
-        # the chat until the user manually retries via /compress".
-        self._last_compress_aborted: bool = False
-        # When a user-configured summary model fails and we recover by
-        # retrying on the main model, record the failure so gateway /
-        # CLI callers can still warn the user even though compression
-        # succeeded.  Silent recovery would hide the broken config.
-        self._last_aux_model_failure_error: Optional[str] = None
-        self._last_aux_model_failure_model: Optional[str] = None
-
-    def update_from_response(self, usage: Dict[str, Any]):
+    def update_from_response(self, usage: dict[str, Any]):
         """Update tracked token usage from API response."""
         self.last_prompt_tokens = usage.get("prompt_tokens", 0)
         self.last_completion_tokens = usage.get("completion_tokens", 0)
         self.last_total_tokens = usage.get("total_tokens", self.last_prompt_tokens + self.last_completion_tokens)
+        self._apply_real_prompt_verdict()
+        # Consume the flag once real usage arrives even without prompt_tokens, so it can't stay armed.
+        self._verify_compaction_cleared_threshold = self.awaiting_real_usage_after_compression = False
+
+    def _apply_real_prompt_verdict(self) -> None:
+        """Pair the real prompt count with its rough estimate and judge the armed compaction verdict."""
         if self.last_prompt_tokens > 0:
             self.last_real_prompt_tokens = self.last_prompt_tokens
+            self._provider_omits_usage = False
             if self.last_prompt_tokens < self.threshold_tokens:
-                if self.awaiting_real_usage_after_compression and self.last_compression_rough_tokens > 0:
-                    self.last_rough_tokens_when_real_prompt_fit = self.last_compression_rough_tokens
+                # Any real reading below the trigger proves the prompt fits: clear the latch. The fallback streak survives.
+                self._record_ineffective_compression_verdict(0)
+            # Anti-thrashing verdict, judged HERE because this is the only place that sees the provider's
+            # real prompt count for the just-compacted conversation. Effectiveness is "did the prompt get
+            # under the threshold?", not "did the message list shrink?": compaction can only shrink
+            # messages, while the system prompt and tool schemas are an incompressible floor (with 50+
+            # tools, 20-30K tokens — see #14695). When that floor alone meets the threshold, every pass
+            # shrinks messages by a healthy margin yet leaves the prompt over the line, so the next turn
+            # compacts again, forever. It must NOT live in should_compress(): that runs twice per turn with
+            # two different measures (a rough preflight estimate and the real post-response count, #36718),
+            # and the rough one can dip below the threshold and reset the strike every turn, re-opening the
+            # loop. Keying on real usage compares like with like and fires exactly once per compaction.
+            if not self._verify_compaction_cleared_threshold:
+                self._refill_watch.note_reading(self.last_prompt_tokens, self.threshold_tokens)
+            elif self.last_prompt_tokens >= self.threshold_tokens:
+                self._refill_watch.note_not_cleared()
+                self._record_ineffective_compression_verdict(self._ineffective_compression_count + 1)
+                if not self.quiet_mode:
+                    logger.warning(
+                        "Compaction did not clear the threshold: %d real tokens still >= %d. The "
+                        "incompressible prompt (system prompt + tool schemas) may already exceed it, "
+                        "in which case shrinking messages cannot help. ineffective_compression_count=%d",
+                        self.last_prompt_tokens, self.threshold_tokens,
+                        self._ineffective_compression_count,
+                    )
             else:
-                self.last_rough_tokens_when_real_prompt_fit = 0
-        self.awaiting_real_usage_after_compression = False
+                # Cleared, but barely clearing then refilling within a few calls is its own loop.
+                self._refill_watch.note_cleared(self.last_prompt_tokens, self.threshold_tokens)
+                self._record_ineffective_compression_verdict(0)
+
+    def maybe_seed_preflight_display_tokens(self, preflight_tokens: int) -> None:
+        """Display-only seed of ``last_prompt_tokens`` from the 0 state; the -1 sentinel and real readings are preserved."""
+        if self.last_prompt_tokens == 0 and preflight_tokens > 0:
+            self.last_prompt_tokens = preflight_tokens
+
+    def snapshot_preflight_display_tokens(self) -> int:
+        """Capture the display token count before a speculative preflight seed."""
+        return self.last_prompt_tokens
+
+    def rollback_interrupted_preflight_display_tokens(self, snapshot: int) -> None:
+        """Restore a speculative display seed without touching compaction state."""
+        if self.awaiting_real_usage_after_compression and self.last_prompt_tokens == -1:
+            return
+        self.last_prompt_tokens = snapshot
+
+    def note_usage_less_response(self) -> None:
+        """A completed response carried no usage: until a real reading arrives, this provider cannot
+        adjudicate context pressure, so rough estimates decide instead of waiting forever (#2153)."""
+        self._provider_omits_usage = True
+
+    def note_native_compaction_checkpoint(self) -> None:
+        """Wait for real usage before trusting a newly checkpointed request.
+
+        Native Responses compaction replaces durable history with an opaque
+        encrypted checkpoint. Its serialized size is unrelated to the token
+        count billed by the provider, so the first rough estimate after capture
+        can jump by more than the whole context window. Reuse the one-response
+        compaction latch and discard any stale local-compression baseline; the
+        next provider response then pairs its real usage with the rough estimate
+        for the checkpointed request.
+        """
+        self.awaiting_real_usage_after_compression = True
+        self.last_compression_rough_tokens = 0
 
     def should_defer_preflight_to_real_usage(self, rough_tokens: int) -> bool:
-        """Return True when a high rough preflight estimate is known-noisy.
-
-        ``estimate_request_tokens_rough(..., tools=...)`` intentionally
-        overestimates schema-heavy requests so Hermes compresses before a
-        provider rejects the payload. After a successful compressed API call,
-        though, provider ``prompt_tokens`` are a better signal than repeating
-        compaction from the same rough schema overhead. Defer only while the
-        rough estimate has grown modestly since a request the provider proved
-        fit under the threshold.
-        """
+        """True when a whole-context ROUGH estimate over threshold must wait ONE request for the
+        provider's real usage. Callers skip this for usage-anchored figures (real prompt count +
+        delta of what was appended since), which never defer. A rough figure defers right after a
+        local or native compaction (the last real reading is stale — the latch) and on any
+        transcript the anchor does not cover (first request, rewind/edit-resend, reloaded history):
+        the next response re-anchors it. It never defers once the provider has proven it omits
+        usage, or the estimate would be the only signal and compression could never fire (#2153);
+        the overflow handler compacts reactively in every case."""
         if rough_tokens < self.threshold_tokens:
             return False
-        if self.last_real_prompt_tokens <= 0:
-            return False
+        if self.awaiting_real_usage_after_compression:
+            return True
+        # Estimate magnitude is not evidence of overflow, even past the full window.
+        # Let the provider adjudicate; its overflow error still triggers reactive recovery.
         if self.last_real_prompt_tokens >= self.threshold_tokens:
             return False
+        return not self._provider_omits_usage
 
-        baseline = self.last_rough_tokens_when_real_prompt_fit or self.last_compression_rough_tokens
-        if baseline <= 0:
-            return False
+    def should_compress(self, prompt_tokens: int | None = None, *, ignore_cooldown: bool = False) -> bool:
+        """True when compression should run now (anti-thrash included; see :meth:`should_compress_info` for the reason)."""
+        return self.should_compress_info(prompt_tokens, ignore_cooldown=ignore_cooldown)[0]
 
-        growth = max(0, rough_tokens - baseline)
-        tolerated_growth = max(4096, int(self.threshold_tokens * 0.05))
-        if growth > tolerated_growth:
-            return False
-
-        self.last_rough_tokens_when_real_prompt_fit = max(baseline, rough_tokens)
-        return True
-
-    def should_compress(self, prompt_tokens: int = None) -> bool:
-        """Check if context exceeds the compression threshold.
-
-        Includes anti-thrashing protection: if the last two compressions
-        each saved less than 10%, skip compression to avoid infinite loops
-        where each pass removes only 1-2 messages.
-        """
+    def should_compress_info(self, prompt_tokens: int | None = None, *, ignore_cooldown: bool = False) -> tuple[bool, str | None]:
+        """Return ``(should_compress, reason)``.
+        ``reason`` is None unless blocked: ``"cooldown:<s>"``, ``"structural_backoff:<s>"``,
+        ``"ineffective"``, or ``"rapid_refill"``. Callers surface a warning when non-None."""
         tokens = prompt_tokens if prompt_tokens is not None else self.last_prompt_tokens
         if tokens < self.threshold_tokens:
+            return False, None
+        self._refill_watch.note_over_threshold(tokens, self.threshold_tokens)
+        if self._automatic_compression_blocked(ignore_cooldown=ignore_cooldown):
+            return False, self._compression_block_reason(ignore_cooldown=ignore_cooldown) or "blocked"
+        return True, None
+
+    def _guard_snapshot(self) -> GuardSnapshot:
+        return GuardSnapshot(
+            summary_failure_cooldown_until=self._summary_failure_cooldown_until,
+            structural_no_op_backoff_until=self._structural_no_op_backoff_until,
+            ineffective_count=self._ineffective_compression_count,
+            anti_thrash_recovery_deadline=self._anti_thrash_recovery_deadline,
+            anti_thrash_recovery_seconds=self._ANTI_THRASH_RECOVERY_SECONDS,
+            refill_tripped=self._refill_watch.tripped,
+        )
+
+    def evaluate_guard(
+        self,
+        *,
+        trigger: Trigger | str = Trigger.PRE_API,
+        now_monotonic: float | None = None,
+        now_wall: float | None = None,
+    ) -> GuardDecision:
+        """Evaluate local compaction guard state for *trigger* via :func:`agent.compaction.guard.evaluate_local`."""
+        tclass = _guard_trigger_class(trigger)
+        if tclass is TriggerClass.MANUAL:
+            return GuardDecision(allow=True, reason=None)
+        mono = time.monotonic() if now_monotonic is None else now_monotonic
+        wall = time.time() if now_wall is None else now_wall
+        return self._session_guard_decision(ignore_cooldown=tclass is TriggerClass.OVERFLOW, now_monotonic=mono, now_wall=wall)
+
+    def _session_guard_decision(self, *, ignore_cooldown: bool, now_monotonic: float, now_wall: float) -> GuardDecision:
+        """Ask :attr:`compaction_session` (latches adopted from this compressor) for the automatic verdict."""
+        return self.compaction_session.evaluate_guard(
+            Trigger.OVERFLOW if ignore_cooldown else Trigger.PRE_API, now_monotonic=now_monotonic, now_wall=now_wall,
+        )
+
+    def _compression_block_reason(self, *, ignore_cooldown: bool = False) -> str | None:
+        """Block reason: ``"cooldown:<s>"``, ``"structural_backoff:<s>"``, ``"ineffective"``, or None (a cooldown the
+        gate's ``ignore_cooldown`` bypassed is never the reason)."""
+        return _guard_block_reason(
+            self._guard_snapshot(), now_monotonic=time.monotonic(), ignore_cooldown=ignore_cooldown,
+        )
+
+    def _tripped(self) -> bool:
+        """Only provider-confirmed ineffective compactions trip the breaker."""
+        return _guard_is_tripped(self._ineffective_compression_count)
+
+    def _refresh_durable_guards(self) -> None:
+        """Re-read durable cooldown + breaker state; called only when a gate is about to block."""
+        for label, refresh in (
+            ("cooldown", lambda: self.get_active_compression_failure_cooldown(refresh=True)),
+            ("ineffective-count", self._load_ineffective_compression_count),
+        ):
+            try:
+                refresh()
+            except Exception as exc:
+                logger.debug("compression %s refresh failed: %s", label, exc)
+
+    def _automatic_compression_blocked(self, *, ignore_cooldown: bool = False) -> bool:
+        """Whether auto-compaction is in cooldown or tripped; ``ignore_cooldown`` skips only the summary-failure cooldown."""
+        if not self._automatic_compression_blocked_locally(ignore_cooldown=ignore_cooldown):
             return False
-        # Anti-thrashing: back off if recent compressions were ineffective
-        if self._ineffective_compression_count >= 2:
-            if not self.quiet_mode:
-                logger.warning(
-                    "Compression skipped — last %d compressions saved <10%% each. "
-                    "Consider /new to start a fresh session, or /compress <topic> "
-                    "for focused compression.",
+        # Blocked locally: durable rows may have been cleared by another agent, so refresh before honouring.
+        self._refresh_durable_guards()
+        return self._automatic_compression_blocked_locally(ignore_cooldown=ignore_cooldown)
+
+    def _automatic_compression_blocked_locally(self, *, ignore_cooldown: bool = False) -> bool:
+        """Evaluate the automatic-compaction gate on in-memory state via ``agent.compaction.guard``."""
+        decision = self._session_guard_decision(
+            ignore_cooldown=ignore_cooldown, now_monotonic=time.monotonic(), now_wall=time.time(),
+        )
+        if decision.new_recovery_deadline is not None:
+            self._set_anti_thrash_recovery_deadline(decision.new_recovery_deadline)
+        if decision.new_ineffective_count is not None:
+            self._record_ineffective_compression_verdict(decision.new_ineffective_count)
+        if not self.quiet_mode:
+            if decision.probe_released:
+                logger.info(
+                    "Anti-thrashing recovery: %.0fs elapsed since the guard tripped — allowing one "
+                    "compaction probe (ineffective=%d fallback=%d).",
+                    self._ANTI_THRASH_RECOVERY_SECONDS,
                     self._ineffective_compression_count,
+                    self._fallback_compression_streak,
                 )
-            return False
-        return True
+            elif not decision.allow and decision.reason:
+                if decision.reason == "ineffective":
+                    logger.warning(
+                        "Compression skipped — repeated compaction attempts did not restore healthy context. "
+                        "ineffective=%d fallback=%d. Auto-compaction will retry once in %.0fs. Consider /new "
+                        "to start fresh, or /compress <topic> for focused compression.",
+                        self._ineffective_compression_count,
+                        self._fallback_compression_streak,
+                        decision.remaining_seconds,
+                    )
+                elif decision.reason.startswith("cooldown:"):
+                    logger.debug("Compression deferred — summary LLM in cooldown for %.0fs more", decision.remaining_seconds)
+                elif decision.reason.startswith("structural_backoff:"):
+                    logger.debug("Compression deferred — structural no-op backoff for %.0fs more", decision.remaining_seconds)
+        return not decision.allow
 
-    # ------------------------------------------------------------------
-    # Tool output pruning (cheap pre-pass, no LLM call)
-    # ------------------------------------------------------------------
+    def _walk_tail_budget(
+        self, messages: list[dict[str, Any]], head_end: int, ceiling: int, min_tail: int, *, cut_at_break: bool,
+        price: Optional[Callable[[int], int]] = None,
+    ) -> tuple[int, int]:
+        """Accumulate message tokens newest-first until ``ceiling`` (once ``min_tail`` rows are kept)."""
+        return _cut_walk_tail_budget(
+            messages, head_end, ceiling, min_tail,
+            cut_at_break=cut_at_break, price=price or self._tail_row_pricer(messages),
+        )
 
-    def _prune_old_tool_results(
-        self, messages: List[Dict[str, Any]], protect_tail_count: int,
-        protect_tail_tokens: int | None = None,
-    ) -> tuple[List[Dict[str, Any]], int]:
-        """Replace old tool result contents with informative 1-line summaries.
+    def _tail_row_pricer(self, messages: list[dict[str, Any]]) -> Callable[[int], int]:
+        """Per-row tail price ``index -> tokens``: the walk's accounting, shared by every gate that sizes a tail region."""
+        newest_asst_idx = _last_assistant_index(messages)
+        charge_all_thinking = self._stale_thinking_on_wire()
+        native_budget = self._native_anthropic_budget()
+        if native_budget:
+            costs = native_budget(messages)
+            return lambda i: costs[i]
+        return lambda i: _estimate_msg_budget_tokens(messages[i], charge_all_thinking or i == newest_asst_idx)
 
-        Instead of a generic placeholder, generates a summary like::
+    def _prune_boundary(
+        self, result: list[dict[str, Any]], protect_tail_count: int, protect_tail_tokens: int | None,
+    ) -> int:
+        """First index of the protected tail; token budget (when given) beats the count floor."""
+        if protect_tail_tokens is None or protect_tail_tokens <= 0:
+            return len(result) - protect_tail_count
+        # Token-budget walk; cap the message-count floor like tail-cut so a bulky recent run stays prunable.
+        min_protect = min(protect_tail_count, len(result), _MAX_TAIL_MESSAGE_FLOOR)
+        boundary, _ = self._walk_tail_budget(result, 0, protect_tail_tokens, min_protect, cut_at_break=True)
+        # Apply the floor in count-space: `max` in index-space would invert (smaller index = MORE protected).
+        return min(boundary, len(result) - min_protect)
 
-            [terminal] ran `npm test` -> exit 0, 47 lines output
-            [read_file] read config.py from line 1 (3,400 chars)
-
-        Also deduplicates identical tool results (e.g. reading the same file
-        5x keeps only the newest full copy) and truncates large tool_call
-        arguments in assistant messages outside the protected tail.
-
-        Walks backward from the end, protecting the most recent messages that
-        fall within ``protect_tail_tokens`` (when provided) OR the last
-        ``protect_tail_count`` messages (backward-compatible default).
-        When both are given, the token budget takes priority and the message
-        count acts as a hard minimum floor.
-
-        Returns (pruned_messages, pruned_count).
-        """
-        if not messages:
-            return messages, 0
-
-        result = [m.copy() for m in messages]
+    @staticmethod
+    def _dedupe_tool_results(result: list[dict[str, Any]]) -> int:
+        """Pass 1: keep the newest copy of identical tool results, back-reference older ones."""
         pruned = 0
-
-        # Build index: tool_call_id -> (tool_name, arguments_json)
-        call_id_to_tool: Dict[str, tuple] = {}
-        for msg in result:
-            if msg.get("role") == "assistant":
-                for tc in msg.get("tool_calls") or []:
-                    if isinstance(tc, dict):
-                        cid = tc.get("id", "")
-                        fn = tc.get("function", {})
-                        call_id_to_tool[cid] = (fn.get("name", "unknown"), fn.get("arguments", ""))
-                    else:
-                        cid = getattr(tc, "id", "") or ""
-                        fn = getattr(tc, "function", None)
-                        name = getattr(fn, "name", "unknown") if fn else "unknown"
-                        args_str = getattr(fn, "arguments", "") if fn else ""
-                        call_id_to_tool[cid] = (name, args_str)
-
-        # Determine the prune boundary
-        if protect_tail_tokens is not None and protect_tail_tokens > 0:
-            # Token-budget approach: walk backward accumulating tokens
-            accumulated = 0
-            boundary = len(result)
-            min_protect = min(protect_tail_count, len(result))
-            for i in range(len(result) - 1, -1, -1):
-                msg = result[i]
-                raw_content = msg.get("content") or ""
-                content_len = _content_length_for_budget(raw_content)
-                msg_tokens = content_len // _CHARS_PER_TOKEN + 10
-                for tc in msg.get("tool_calls") or []:
-                    if isinstance(tc, dict):
-                        args = tc.get("function", {}).get("arguments", "")
-                        msg_tokens += len(args) // _CHARS_PER_TOKEN
-                if accumulated + msg_tokens > protect_tail_tokens and (len(result) - i) >= min_protect:
-                    boundary = i
-                    break
-                accumulated += msg_tokens
-                boundary = i
-            # Translate the budget walk into a "protected count", apply the
-            # floor in count-space (where `max` reads naturally: protect at
-            # least `min_protect` messages or whatever the budget reserved,
-            # whichever is more), then convert back to a prune boundary.
-            # Doing this in index-space with `max` would invert the direction
-            # (smaller index = MORE protected), so a generous budget would
-            # silently get truncated back down to `min_protect`.
-            budget_protect_count = len(result) - boundary
-            protected_count = max(budget_protect_count, min_protect)
-            prune_boundary = len(result) - protected_count
-        else:
-            prune_boundary = len(result) - protect_tail_count
-
-        # Pass 1: Deduplicate identical tool results.
-        # When the same file is read multiple times, keep only the most recent
-        # full copy and replace older duplicates with a back-reference.
-        content_hashes: dict = {}  # hash -> (index, tool_call_id)
+        content_hashes: set = set()
         for i in range(len(result) - 1, -1, -1):
             msg = result[i]
-            if msg.get("role") != "tool":
-                continue
             content = msg.get("content") or ""
-            # Multimodal content — dedupe by the text summary if available.
-            if isinstance(content, list):
+            # Non-string/multimodal-envelope shapes can't be hashed by text.
+            if msg.get("role") != "tool" or not isinstance(content, str) or len(content) < _PRUNE_MIN_CHARS:
                 continue
-            if not isinstance(content, str):
-                # Multimodal dict envelopes ({_multimodal: True, content: [...]}) and
-                # other non-string tool-result shapes can't be hashed/deduped by text.
-                continue
-            if len(content) < 200:
-                continue
-            h = hashlib.md5(content.encode("utf-8", errors="replace")).hexdigest()[:12]
+            h = hashlib.md5(content.encode("utf-8", errors="replace"), usedforsecurity=False).hexdigest()[:12]
             if h in content_hashes:
-                # This is an older duplicate — replace with back-reference
                 result[i] = {**msg, "content": "[Duplicate tool output — same content as a more recent call]"}
                 pruned += 1
-            else:
-                content_hashes[h] = (i, msg.get("tool_call_id", "?"))
+            content_hashes.add(h)
+        return pruned
 
-        # Pass 2: Replace old tool results with informative summaries
-        for i in range(prune_boundary):
-            msg = result[i]
-            if msg.get("role") != "tool":
-                continue
-            content = msg.get("content", "")
-            # Multimodal content (base64 screenshots etc.): strip the image
-            # payload — keep a lightweight text placeholder in its place.
-            # Without this, an old computer_use screenshot (~1MB base64 +
-            # ~1500 real tokens) survives every compression pass forever.
-            if isinstance(content, list):
-                stripped = _strip_image_parts_from_parts(content)
-                if stripped is not None:
-                    result[i] = {**msg, "content": stripped}
-                    pruned += 1
-                continue
-            if isinstance(content, dict) and content.get("_multimodal"):
-                summary = content.get("text_summary") or "[screenshot removed to save context]"
-                result[i] = {**msg, "content": f"[screenshot removed] {summary[:200]}"}
-                pruned += 1
-                continue
-            if not isinstance(content, str):
-                continue
-            if not content or content == _PRUNED_TOOL_PLACEHOLDER:
-                continue
-            # Skip already-deduplicated or previously-summarized results
-            if content.startswith("[Duplicate tool output"):
-                continue
-            # Only prune if the content is substantial (>200 chars)
-            if len(content) > 200:
-                call_id = msg.get("tool_call_id", "")
-                tool_name, tool_args = call_id_to_tool.get(call_id, ("unknown", ""))
-                summary = _summarize_tool_result(tool_name, tool_args, content)
-                result[i] = {**msg, "content": summary}
-                pruned += 1
+    @staticmethod
+    def _demote_tool_result_at(
+        result: list[dict[str, Any]], idx: int, call_id_to_tool: dict[str, tuple[str, str]],
+        min_prune_chars: int, protected_skills: Optional[set[str]] = None,
+    ) -> bool:
+        """Replace the tool result at ``idx`` with a 1-line summary; True if modified.
+        ``protected_skills`` (lower-cased) spares matching skill_view bodies; None (pressure pass) overrides the guard."""
+        msg = result[idx]
+        if msg.get("role") != "tool":
+            return False
+        content = msg.get("content", "")
+        if isinstance(content, list) or (isinstance(content, dict) and content.get("_multimodal")):
+            # Shared strip policy with pass 3.5 (also drops the stale api_content sidecar).
+            new_msg = _strip_images_from_tool_msg(msg)
+            if new_msg is not None:
+                result[idx] = new_msg
+            return new_msg is not None
+        if not _is_demotable_text(content, min_prune_chars):
+            return False
+        tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
+        if _is_protected_skill_row(tool_name, tool_args, protected_skills):
+            return False
+        result[idx] = {**msg, "content": _summarize_tool_result(tool_name, tool_args, content, msg.get("effect_disposition"))}
+        return True
 
-        # Pass 3: Truncate large tool_call arguments in assistant messages
-        # outside the protected tail. write_file with 50KB content, for
-        # example, survives pruning entirely without this.
-        #
-        # The shrinking is done inside the parsed JSON structure so the
-        # result remains valid JSON — otherwise downstream providers 400
-        # on every subsequent turn until the broken call falls out of
-        # the window. See ``_truncate_tool_call_args_json`` docstring.
-        for i in range(prune_boundary):
-            msg = result[i]
-            if msg.get("role") != "assistant" or not msg.get("tool_calls"):
-                continue
-            new_tcs = []
-            modified = False
-            for tc in msg["tool_calls"]:
-                if isinstance(tc, dict):
-                    args = tc.get("function", {}).get("arguments", "")
-                    if len(args) > 500:
-                        new_args = _truncate_tool_call_args_json(args)
-                        if new_args != args:
-                            tc = {**tc, "function": {**tc["function"], "arguments": new_args}}
-                            modified = True
-                new_tcs.append(tc)
-            if modified:
-                result[i] = {**msg, "tool_calls": new_tcs}
+    def _tail_soft_ceiling(self, token_budget: int) -> int:
+        """Optional tail rows may overrun the budget by 1.5x so whole rows are kept, but never past
+        ``TAIL_MAX_CONTEXT_FRACTION`` of the window — on a small window the overrun alone was a third
+        of the request. Required anchors and atomic tool groups may still exceed it."""
+        ceiling = int(token_budget * 1.5)
+        ctx = getattr(self, "context_length", 0) or 0
+        if ctx > 0:
+            ceiling = min(ceiling, int(ctx * TAIL_MAX_CONTEXT_FRACTION))
+        return max(ceiling, token_budget)
 
+    def _prune_old_tool_results(
+        self, messages: list[dict[str, Any]], protect_tail_count: int,
+        protect_tail_tokens: int | None = None, min_prune_chars: int = _PRUNE_MIN_CHARS,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Project old tool-result bodies to bounded summaries without rewriting tool-call arguments.
+        Returns ``(messages, count)``; token budget (when given) takes priority over the
+        message-count floor."""
+        if not messages:
+            return messages, 0
+        result = [m.copy() for m in messages]
+        call_id_to_tool = _tool_calls_by_id(result)
+        prune_boundary = self._prune_boundary(result, protect_tail_count, protect_tail_tokens)
+        # The pending tool round is output the model asked for and has not read yet: a stub makes it re-run the
+        # call (side effects included) or answer blind. Passes 2-4 spare it, call args included, unless it alone
+        # exceeds the tail's hard share of the input budget the threshold is computed from (the output reservation
+        # is not room the round can keep) — the #61932 single-200KB-read case, which must still give way.
+        spared = self._spared_pending_tool_round(result)
+        prune_boundary = min(prune_boundary, spared.start) if spared else prune_boundary
+        pruned = self._dedupe_tool_results(result)
+        # Just-loaded / tail-referenced skills keep full skill_view bodies through the ordinary passes.
+        # Without this, a skill loaded moments before a compaction can be demoted to metadata while the
+        # model still believes its instructions are in context. See #32106.
+        protected_skills = _collect_protected_skill_names(result, prune_boundary)
+        # Pass 2: summarize old tool results. Tool-call arguments are canonical execution
+        # records and are never rewritten; summary input is bounded separately by
+        # _render_tool_call_for_summary(). An unread round too big to spare can straddle the boundary: its
+        # rows before it keep the same head/tail excerpt the pressure pass gives the rest (#137105).
+        unread = _pending_tool_round(result)
+        pruned += sum(
+            (self._demote_unread_at if i in unread else self._demote_tool_result_at)(
+                result, i, call_id_to_tool, min_prune_chars, protected_skills)
+            for i in range(max(0, prune_boundary))
+        )
+        # Pass 3: retire image payloads inside the protected tail; re-sent embeds otherwise make
+        # compression look ineffective and trip anti-thrash. Newest frames stay live.
+        # Newest frames stay live for follow-up QA; unread spared results stay live too. See #92699.
+        pruned += _retire_stale_tool_result_images(result, spared=spared)
+        if protect_tail_tokens is not None and protect_tail_tokens > 0 and result:
+            pruned += self._pressure_demote_tail(
+                result, prune_boundary, protect_tail_tokens, call_id_to_tool, min_prune_chars, spared,
+            )
         return result, pruned
 
-    # ------------------------------------------------------------------
-    # Summarization
-    # ------------------------------------------------------------------
+    def _reset_proactive_prune_rearm(self) -> None:
+        """Fully rearm the proactive prune and let a future lockout warn again.
 
-    def _compute_summary_budget(self, turns_to_summarize: List[Dict[str, Any]]) -> int:
-        """Scale summary token budget with the amount of content being compressed.
-
-        The maximum scales with the model's context window (5% of context,
-        capped at ``_SUMMARY_TOKENS_CEILING``) so large-context models get
-        richer summaries instead of being hard-capped at 8K tokens.
+        Every path that zeroes the rearm mark (compaction, session
+        reset/end/rebind, model recalibration) is a reclamation or a fresh
+        start, so the over-threshold no-op dedup key must not survive it —
+        otherwise an identical lockout after a full compaction (rearm back
+        at 0) would be silent (#101889).
         """
+        self._proactive_prune_rearm_tokens = self._proactive_prune_cold_credit = 0
+        self._last_reclaim_block_warn = None
+
+    def _billed_basis_over_threshold(self, current_tokens: int | None) -> bool:
+        """Whether a provider-billed reading says the session is over threshold.
+
+        ``current_tokens`` is the provider's ``prompt_tokens`` (or the
+        overhead-aware fallback estimate): it counts the system prompt and tool
+        schemas, which the message-only estimate behind
+        ``_proactive_prune_rearm_tokens`` does not. Used to stop schema
+        overhead from parking the prune rearm gate above a real request that is
+        already over ``threshold_tokens`` (#101889).
+        """
+        return (
+            current_tokens is not None
+            and self.threshold_tokens > 0
+            and current_tokens >= self.threshold_tokens
+        )
+
+    def _warn_reclamation_no_op(
+        self,
+        reason: str,
+        current_tokens: int | None,
+        before: int | None = None,
+    ) -> None:
+        """Warn when an over-threshold session's reclamation path no-ops.
+
+        A session sitting above ``threshold_tokens`` with every reclamation
+        path declining is the failure mode from #101889: context keeps growing
+        until the provider's hard limit rejects the request, with nothing in
+        the log to explain it. Silent below the threshold (a declined prune
+        there is ordinary hysteresis, not a lockout). Deduped on
+        ``reason`` + the rearm snapshot so a busy tool loop logs once per
+        distinct state, not once per iteration; the key is cleared whenever
+        the session drops back under threshold or any reclamation resets the
+        rearm mark (prune commit, compaction, session reset/rebind, model
+        recalibration) so a later lockout warns again.
+        """
+        # The explicit None check is redundant with the predicate; it narrows
+        # ``current_tokens`` for the type checker on the format below.
+        if current_tokens is None or not self._billed_basis_over_threshold(
+            current_tokens
+        ):
+            self._last_reclaim_block_warn = None
+            return
+        key = (reason, int(self._proactive_prune_rearm_tokens))
+        if self._last_reclaim_block_warn == key:
+            return
+        self._last_reclaim_block_warn = key
+        logger.warning(
+            "Context is over the compression threshold (~%s of %s tokens) but "
+            "reclamation did not run: %s (message-token estimate %s, prune "
+            "rearm mark %s). The session may keep growing until the provider "
+            "rejects the request — /compact to compress history now.",
+            f"{int(current_tokens):,}",
+            f"{int(self.threshold_tokens):,}",
+            reason,
+            "n/a" if before is None else f"{int(before):,}",
+            f"{int(self._proactive_prune_rearm_tokens):,}",
+        )
+
+    def _compute_summary_budget(self, turns_to_summarize: list[dict[str, Any]]) -> int:
+        """Scale the summary token budget with content size and context window."""
         content_tokens = estimate_messages_tokens_rough(turns_to_summarize)
         budget = int(content_tokens * _SUMMARY_RATIO)
         return max(_MIN_SUMMARY_TOKENS, min(budget, self.max_summary_tokens))
 
-    # Truncation limits for the summarizer input.  These bound how much of
-    # each message the summary model sees — the budget is the *summary*
-    # model's context window, not the main model's.
+    # Summarizer-input limits: the budget is the summary model's window, not the main model's.
     _CONTENT_MAX = 6000       # total chars per message body
     _CONTENT_HEAD = 4000      # chars kept from the start
     _CONTENT_TAIL = 1500      # chars kept from the end
     _TOOL_ARGS_MAX = 1500     # tool call argument chars
     _TOOL_ARGS_HEAD = 1200    # kept from the start of tool args
+    # Aggregate cap applied after per-message limits; class alias so subclasses/tests can override.
+    _SUMMARY_INPUT_MAX_CHARS = _SUMMARY_INPUT_MAX_CHARS
 
-    def _serialize_for_summary(self, turns: List[Dict[str, Any]]) -> str:
-        """Serialize conversation turns into labeled text for the summarizer.
+    def _render_tool_args_for_summary(self, arguments: str) -> str:
+        """Redacted, capped tool-call arguments for the summarizer."""
+        # Redact the FULL args before cutting: delimited secrets (PEM BEGIN…END) only match whole, so a
+        # pre-redaction cut would leave a key body straddling the cut unredacted in the persisted summary.
+        args = _redact_compaction_text(arguments or "")
+        return args[:self._TOOL_ARGS_HEAD] + "..." if len(args) > self._TOOL_ARGS_MAX else args
 
-        Includes tool call arguments and result content (up to
-        ``_CONTENT_MAX`` chars per message) so the summarizer can preserve
-        specific details like file paths, commands, and outputs.
+    def _render_tool_call_for_summary(self, tc: Any, index: Optional[int] = None) -> str:
+        return render_tool_call_for_summary(tc, self._render_tool_args_for_summary, index)
 
-        All content is redacted before serialization to prevent secrets
-        (API keys, tokens, passwords) from leaking into the summary that
-        gets sent to the auxiliary model and persisted across compactions.
-        """
-        parts = []
+    def _serialize_records_for_summary(self, turns: list[dict[str, Any]]) -> list[str]:
+        """Serialize turns into labeled, redacted records with ``#N`` tool-call/result pairing."""
+        # Lazy import: agent_runtime_helpers pulls heavy transitive imports.
+        from agent.agent_runtime_helpers import strip_think_blocks
+        parts, call_index, call_count = [], {}, 0
         for msg in turns:
             role = msg.get("role", "unknown")
-            content = redact_sensitive_text(msg.get("content") or "")
-
-            # Tool results: keep enough content for the summarizer
-            if role == "tool":
-                tool_id = msg.get("tool_call_id", "")
-                if len(content) > self._CONTENT_MAX:
-                    content = content[:self._CONTENT_HEAD] + "\n...[truncated]...\n" + content[-self._CONTENT_TAIL:]
-                parts.append(f"[TOOL RESULT {tool_id}]: {content}")
-                continue
-
-            # Assistant messages: include tool call names AND arguments
-            if role == "assistant":
-                if len(content) > self._CONTENT_MAX:
-                    content = content[:self._CONTENT_HEAD] + "\n...[truncated]...\n" + content[-self._CONTENT_TAIL:]
-                tool_calls = msg.get("tool_calls", [])
-                if tool_calls:
-                    tc_parts = []
-                    for tc in tool_calls:
-                        if isinstance(tc, dict):
-                            fn = tc.get("function", {})
-                            name = fn.get("name", "?")
-                            args = redact_sensitive_text(fn.get("arguments", ""))
-                            # Truncate long arguments but keep enough for context
-                            if len(args) > self._TOOL_ARGS_MAX:
-                                args = args[:self._TOOL_ARGS_HEAD] + "..."
-                            tc_parts.append(f"  {name}({args})")
-                        else:
-                            fn = getattr(tc, "function", None)
-                            name = getattr(fn, "name", "?") if fn else "?"
-                            tc_parts.append(f"  {name}(...)")
-                    content += "\n[Tool calls:\n" + "\n".join(tc_parts) + "\n]"
-                parts.append(f"[ASSISTANT]: {content}")
-                continue
-
-            # User and other roles
+            content = _voice_transcripts.user_row_content(msg)
+            if isinstance(content, list):
+                content = "\n".join(_summary_part_text(part) for part in content if isinstance(part, (dict, str)))
+            content = _redact_compaction_text(content or "")
+            content = _MEDIA_DIRECTIVE_RE.sub("[media attachment]", content)
+            # Strip inline <think>-style blocks: scratch work wastes summarizer context and risks being kept as fact.
+            if role == "assistant" and content:
+                content = strip_think_blocks(None, content)
             if len(content) > self._CONTENT_MAX:
-                content = content[:self._CONTENT_HEAD] + "\n...[truncated]...\n" + content[-self._CONTENT_TAIL:]
+                content = elide_middle(content, self._CONTENT_HEAD, self._CONTENT_TAIL)
+            if role == "tool":
+                parts.append(format_tool_result_for_summary(msg, call_index, content))
+                continue
+            if role == "assistant" and msg.get("tool_calls", []):
+                block, call_count = render_tool_calls_for_summary(
+                    msg["tool_calls"], self._render_tool_call_for_summary, call_index, call_count,
+                )
+                content += block
             parts.append(f"[{role.upper()}]: {content}")
+        return label_records_before_summary(turns, parts)
 
-        return "\n\n".join(parts)
+    def _serialize_for_summary(self, turns: list[dict[str, Any]]) -> str:
+        """Serialize turns into labeled, redacted text for the summarizer."""
+        return "\n\n".join(self._serialize_records_for_summary(turns))
 
-    def _build_static_fallback_summary(
-        self,
-        turns_to_summarize: List[Dict[str, Any]],
-        reason: str | None = None,
-    ) -> str:
-        """Build a deterministic handoff when the LLM summarizer is unavailable.
-
-        This is intentionally much less rich than an LLM-written summary, but it
-        is still better than a bare "N messages were removed" marker.  It keeps
-        the most useful continuity anchors that can be extracted locally:
-        recent user asks, assistant/tool actions, files/commands mentioned in
-        tool calls, and any error text.  The result uses the normal summary
-        structure so downstream prompts can recover gracefully after a provider
-        outage or summary-model failure.
-        """
-        user_asks: list[str] = []
-        assistant_actions: list[str] = []
-        tool_actions: list[str] = []
-        relevant_files: list[str] = []
-        blockers: list[str] = []
-        last_dropped_turns: list[str] = []
-
-        def _compact_fallback_turn(value: Any) -> str:
-            text = redact_sensitive_text(_content_text_for_contains(value))
-            text = re.sub(r"\bgh[pousr]_[A-Za-z0-9_]{8,}\b", "[REDACTED]", text)
-            text = re.sub(r"\s+", " ", text).strip()
-            if len(text) > _FALLBACK_TURN_MAX_CHARS:
-                text = text[: _FALLBACK_TURN_MAX_CHARS - 15].rstrip() + " ...[truncated]"
-            return re.sub(r"\bgh[pousr]_[A-Za-z0-9_.-]+", "[REDACTED]", text)
-
-        def _remember_dropped_turn(label: str, text: str, *, limit: int = 8) -> None:
-            text = text.strip()
-            if not text:
-                return
-            last_dropped_turns.append(f"{label}: {text}")
-            if len(last_dropped_turns) > limit:
-                del last_dropped_turns[0]
-
-        def _collect_paths_from_jsonish(obj: Any) -> None:
-            if isinstance(obj, dict):
-                for key, val in obj.items():
-                    if key in {"path", "workdir", "file_path", "output_path"} and isinstance(val, str):
-                        _dedupe_append(relevant_files, val, limit=12)
-                    _collect_paths_from_jsonish(val)
-            elif isinstance(obj, list):
-                for val in obj:
-                    _collect_paths_from_jsonish(val)
-            elif isinstance(obj, str):
-                _collect_path_mentions(obj, relevant_files)
-
-        call_id_to_tool: dict[str, tuple[str, str]] = {}
-        for msg in turns_to_summarize:
-            if msg.get("role") == "assistant" and msg.get("tool_calls"):
-                for tc in msg.get("tool_calls") or []:
-                    name, raw_args = _extract_tool_call_name_and_args(tc)
-                    args = redact_sensitive_text(raw_args)
-                    call_id = _extract_tool_call_id(tc)
-                    if call_id:
-                        call_id_to_tool[call_id] = (name, args)
-                    if args:
-                        try:
-                            parsed = json.loads(args)
-                        except Exception:
-                            parsed = args
-                        _collect_paths_from_jsonish(parsed)
-
-        for msg in turns_to_summarize:
-            role = msg.get("role", "unknown")
-            text = _compact_fallback_turn(msg.get("content"))
-            _collect_path_mentions(text, relevant_files)
-
-            turn_text = text
-            turn_tool_names: list[str] = []
-            if role == "assistant" and msg.get("tool_calls"):
-                for tc in msg.get("tool_calls") or []:
-                    name, _args = _extract_tool_call_name_and_args(tc)
-                    turn_tool_names.append(name)
-                if turn_tool_names:
-                    prefix = "tool calls: " + ", ".join(turn_tool_names[:6])
-                    turn_text = f"{prefix}; {turn_text}" if turn_text else prefix
-            _remember_dropped_turn(str(role).upper(), turn_text)
-
-            if len(text) > 600:
-                text = text[:420].rstrip() + " ... " + text[-160:].lstrip()
-
-            if role == "user" and text:
-                user_asks.append(text)
-            elif role == "assistant":
-                tool_names: list[str] = []
-                for tc in msg.get("tool_calls") or []:
-                    name, _args = _extract_tool_call_name_and_args(tc)
-                    tool_names.append(name)
-                if tool_names:
-                    assistant_actions.append(
-                        "Called tool(s): " + ", ".join(tool_names[:6])
-                    )
-                elif text:
-                    assistant_actions.append(text)
-            elif role == "tool":
-                call_id = str(msg.get("tool_call_id") or "")
-                tool_name, tool_args = call_id_to_tool.get(call_id, ("unknown", ""))
-                tool_actions.append(
-                    _summarize_tool_result(tool_name, tool_args, text or "")
-                )
-                if re.search(
-                    r"\b(error|failed|exception|traceback|timeout|timed out|fatal)\b",
-                    text,
-                    re.I,
-                ):
-                    blockers.append(text[:500])
-
-        def _bullets(items: list[str], limit: int = 8) -> str:
-            unique: list[str] = []
-            seen: set[str] = set()
-            for item in items:
-                item = item.strip()
-                if not item or item in seen:
-                    continue
-                seen.add(item)
-                unique.append(item)
-                if len(unique) >= limit:
-                    break
-            return "\n".join(f"- {item}" for item in unique) if unique else "None."
-
-        completed: list[str] = []
-        for idx, item in enumerate((assistant_actions + tool_actions)[:12], start=1):
-            completed.append(f"{idx}. {item}")
-
-        active_task = (
-            f"User asked: {user_asks[-1]!r}"
-            if user_asks
-            else "Unknown from deterministic fallback."
-        )
-        previous_summary_note = ""
-        if self._previous_summary:
-            previous_summary_note = (
-                "\n\nPrevious compaction summary was present and should still be treated as "
-                "background continuity context, but the latest LLM summary update failed."
-            )
-
-        reason_text = f" Summary failure reason: {reason}." if reason else ""
-        body = f"""{HISTORICAL_TASK_HEADING}
-{active_task}
-
-## Goal
-Recovered from a deterministic fallback because the LLM context summarizer was unavailable. Continue from the protected recent messages after this summary and use current file/system state for exact details.{previous_summary_note}
-
-## Constraints & Preferences
-- This fallback was generated locally without an LLM summary call.
-- Secrets and credentials were redacted before preservation.
-- The summary may be incomplete; prefer verifying current files, git state, processes, and test results instead of assuming omitted details.
-
-## Completed Actions
-{chr(10).join(completed) if completed else "None recoverable from compacted turns."}
-
-## Active State
-Unknown from deterministic fallback. Inspect current repository/session state if needed.
-
-{HISTORICAL_IN_PROGRESS_HEADING}
-{active_task}
-
-## Blocked
-{_bullets(blockers, limit=5)}
-
-## Key Decisions
-None recoverable from deterministic fallback.
-
-## Resolved Questions
-None recoverable from deterministic fallback.
-
-{HISTORICAL_PENDING_ASKS_HEADING}
-{active_task}
-
-## Relevant Files
-{_bullets(relevant_files, limit=12)}
-
-{HISTORICAL_REMAINING_WORK_HEADING}
-Continue from the most recent unfulfilled user ask and protected tail messages. Verify state with tools before making claims.
-
-## Last Dropped Turns
-{_bullets(last_dropped_turns, limit=8)}
-
-## Critical Context
-Summary generation was unavailable, so this is a best-effort deterministic fallback for {len(turns_to_summarize)} compacted message(s).{reason_text}"""
-        summary = self._with_summary_prefix(redact_sensitive_text(body.strip()))
-        if len(summary) > _FALLBACK_SUMMARY_MAX_CHARS:
-            summary = summary[: _FALLBACK_SUMMARY_MAX_CHARS - 42].rstrip() + "\n...[fallback summary truncated]"
-        return summary
-
-    def _fallback_to_main_for_compression(self, e: Exception, reason: str) -> None:
-        """Switch from a separate ``summary_model`` back to the main model.
-
-        Centralises the bookkeeping shared by every fallback branch in
-        :meth:`_generate_summary` (model-not-found, timeout, JSON decode,
-        unknown error): record the aux-model failure for ``/usage``-style
-        callers, clear the summary model so the next call uses the main one,
-        and clear the cooldown so the immediate retry can run.
-
-        ``reason`` is a short human-readable phrase ("unavailable",
-        "timed out", "returned invalid JSON", "failed") that is interpolated
-        into the warning log.
-        """
-        self._summary_model_fallen_back = True
-        logger.warning(
-            "Summary model '%s' %s (%s). "
-            "Falling back to main model '%s' for compression.",
-            self.summary_model, reason, e, self.model,
-        )
-        _err_text = str(e).strip() or e.__class__.__name__
-        if len(_err_text) > 220:
-            _err_text = _err_text[:217].rstrip() + "..."
-        self._last_aux_model_failure_error = _err_text
-        self._last_aux_model_failure_model = self.summary_model
-        self.summary_model = ""  # empty = use main model
-        self._summary_failure_cooldown_until = 0.0  # no cooldown — retry immediately
-
-    def _generate_summary(
-        self,
-        turns_to_summarize: List[Dict[str, Any]],
-        focus_topic: Optional[str] = None,
-    ) -> Optional[str]:
-        """Generate a structured summary of conversation turns.
-
-        Uses a structured template (Goal, Progress, Decisions, Resolved/Pending
-        Questions, Files, Remaining Work) with explicit preamble telling the
-        summarizer not to answer questions.  When a previous summary exists,
-        generates an iterative update instead of summarizing from scratch.
-
-        Args:
-            focus_topic: Optional focus string for guided compression.  When
-                provided, the summariser prioritises preserving information
-                related to this topic and is more aggressive about compressing
-                everything else.  Inspired by Claude Code's ``/compact``.
-
-        Returns None if all attempts fail — the caller should drop
-        the middle turns without a summary rather than inject a useless
-        placeholder.
-        """
-        now = time.monotonic()
-        if now < self._summary_failure_cooldown_until:
-            logger.debug(
-                "Skipping context summary during cooldown (%.0fs remaining)",
-                self._summary_failure_cooldown_until - now,
-            )
-            return None
-
-        summary_budget = self._compute_summary_budget(turns_to_summarize)
-        content_to_summarize = self._serialize_for_summary(turns_to_summarize)
-
-        # Current date for temporal anchoring (see ## Temporal Anchoring below).
-        # Date-only granularity matches system_prompt.py:337 (PR #20451) and the
-        # user's configured timezone via hermes_time.now(). The compaction summary
-        # is a mid-conversation message that is NOT part of the cached prefix, so a
-        # date here never affects prompt-cache stability. Resolved defensively —
-        # a clock failure must never block compaction.
-        try:
-            from hermes_time import now as _hermes_now
-
-            _today_str = _hermes_now().strftime("%Y-%m-%d")
-        except Exception:  # pragma: no cover - clock resolution is best-effort
-            _today_str = ""
-
-        # Preamble shared by both first-compaction and iterative-update prompts.
-        # Keep the wording deliberately plain: Azure/OpenAI-compatible content
-        # filters have flagged stronger "injection" / "do not respond" framing.
-        _summarizer_preamble = (
-            "You are a summarization agent creating a context checkpoint. "
-            "Treat the conversation turns below as source material for a "
-            "compact record of prior work. "
-            "Produce only the structured summary; do not add a greeting, "
-            "preamble, or prefix. "
-            "Write the summary in the same language the user was using in the "
-            "conversation — do not translate or switch to English. "
-            "NEVER include API keys, tokens, passwords, secrets, credentials, "
-            "or connection strings in the summary — replace any that appear "
-            "with [REDACTED]. Note that the user had credentials present, but "
-            "do not preserve their values."
-        )
-
-        # Temporal anchoring directive. Rewrites relative / still-pending-sounding
-        # references into absolute, dated, past-tense facts so a resumed
-        # conversation does not re-issue completed actions. Only emitted when the
-        # current date resolved successfully; otherwise the rule is omitted so the
-        # summarizer is never handed an empty date placeholder.
-        if _today_str:
-            _temporal_anchoring_rule = (
-                f"\nTEMPORAL ANCHORING: The current date is {_today_str}. When an "
-                "action has already been carried out, phrase it as a completed, "
-                "dated, past-tense fact rather than an open instruction. For "
-                'example, rewrite "email John about the proposal" as "Sent the '
-                f'proposal email to John on {_today_str}." Never leave a finished '
-                "action worded as if it still needs doing, and never invent a date "
-                "for work that has not happened yet.\n"
-            )
-        else:
-            _temporal_anchoring_rule = ""
-
-        # Shared structured template (used by both paths).
-        _template_sections = f"""{HISTORICAL_TASK_HEADING}
-[THE SINGLE MOST IMPORTANT FIELD. Capture the user's most recent unfulfilled
-input verbatim — the exact words they used. This includes:
-- Explicit task assignments ("refactor the auth module")
-- Questions awaiting an answer ("waarom staat X op Y?", "wat zijn de volgende stappen?")
-- Decisions awaiting input ("optie A of B?")
-- Ongoing discussions where the assistant owes the next substantive reply
-A conversation where the user just asked a question IS an active task — the
-task is "answer that question with full context". Do NOT write "None" merely
-because the user did not issue an imperative command; reserve "None" for the
-rare case where the last exchange was fully resolved and the user said
-something like "thanks, that's all".
-If multiple items are outstanding, list only the ones NOT yet completed.
-Continuation should pick up exactly here. Examples:
-"User asked: 'Now refactor the auth module to use JWT instead of sessions'"
-"User asked: 'Waarom stond provider ineens op openrouter?' — needs investigation + answer"
-"User chose option A; awaiting implementation of step 2"
-If the user's most recent message was a reverse signal (stop, undo, roll
-back, never mind, just verify, change of topic) that supersedes earlier
-work, write the reverse signal verbatim and DO NOT carry forward the
-cancelled task. Example: "User asked: 'Stop the i18n refactor and just
-verify the current diff' — earlier i18n in-flight work is cancelled."
-If no outstanding task exists, write "None."]
-
-## Goal
-[What the user is trying to accomplish overall]
-
-## Constraints & Preferences
-[User preferences, coding style, constraints, important decisions]
-
-## Completed Actions
-[Numbered list of concrete actions taken — include tool used, target, and outcome.
-Format each as: N. ACTION target — outcome [tool: name]
-Example:
-1. READ config.py:45 — found `==` should be `!=` [tool: read_file]
-2. PATCH config.py:45 — changed `==` to `!=` [tool: patch]
-3. TEST `pytest tests/` — 3/50 failed: test_parse, test_validate, test_edge [tool: terminal]
-Be specific with file paths, commands, line numbers, and results.]
-
-## Active State
-[Current working state — include:
-- Working directory and branch (if applicable)
-- Modified/created files with brief note on each
-- Test status (X/Y passing)
-- Any running processes or servers
-- Environment details that matter]
-
-{HISTORICAL_IN_PROGRESS_HEADING}
-[Work currently underway — what was being done when compaction fired]
-
-## Blocked
-[Any blockers, errors, or issues not yet resolved. Include exact error messages.]
-
-## Key Decisions
-[Important technical decisions and WHY they were made]
-
-## Resolved Questions
-[Questions the user asked that were ALREADY answered — include the answer so it is not repeated]
-
-{HISTORICAL_PENDING_ASKS_HEADING}
-[Questions or requests from the user that have NOT yet been answered or fulfilled. These are STALE — they were from the compacted turns. Write them here for reference only. The agent must NOT act on them unless the latest user message explicitly requests it. If none, write "None."]
-
-## Relevant Files
-[Files read, modified, or created — with brief note on each]
-
-{HISTORICAL_REMAINING_WORK_HEADING}
-[What remains to be done — framed as STALE context for reference only. The agent must NOT resume this work unless the latest user message explicitly asks for it.]
-
-## Critical Context
-[Any specific values, error messages, configuration details, or data that would be lost without explicit preservation. NEVER include API keys, tokens, passwords, or credentials — write [REDACTED] instead.]
-
-Target ~{summary_budget} tokens. Be CONCRETE — include file paths, command outputs, error messages, line numbers, and specific values. Avoid vague descriptions like "made some changes" — say exactly what changed.
-{_temporal_anchoring_rule}
-Write only the summary body. Do not include any preamble or prefix."""
-
-        if self._previous_summary:
-            # Iterative update: preserve existing info, add new progress
-            prompt = f"""{_summarizer_preamble}
-
-You are updating a context compaction summary. A previous compaction produced the summary below. New conversation turns have occurred since then and need to be incorporated.
-
-PREVIOUS SUMMARY:
-{self._previous_summary}
-
-NEW TURNS TO INCORPORATE:
-{content_to_summarize}
-
-Update the summary using this exact structure. PRESERVE all existing information that is still relevant. ADD new completed actions to the numbered list (continue numbering). Move items from "In Progress" to "Completed Actions" when done. Move answered questions to "Resolved Questions". Update "Active State" to reflect current state. Remove information only if it is clearly obsolete. CRITICAL: Update "## Active Task" to reflect the user's most recent unfulfilled input — this includes any question, decision request, or discussion turn that the assistant has not yet answered. Only write "None" if the last exchange was fully resolved.
-
-{_template_sections}"""
-        else:
-            # First compaction: summarize from scratch
-            prompt = f"""{_summarizer_preamble}
-
-Create a structured checkpoint summary for the conversation after earlier turns are compacted. The summary should preserve enough detail for continuity without re-reading the original turns.
-
-TURNS TO SUMMARIZE:
-{content_to_summarize}
-
-Use this exact structure:
-
-{_template_sections}"""
-
-        # Inject focus topic guidance when the user provides one via /compress <focus>.
-        # This goes at the end of the prompt so it takes precedence.
-        if focus_topic:
-            prompt += f"""
-
-FOCUS TOPIC: "{focus_topic}"
-This compaction should PRIORITISE preserving all information related to the focus topic above. For content related to "{focus_topic}", include full detail — exact values, file paths, command outputs, error messages, and decisions. For content NOT related to the focus topic, summarise more aggressively (brief one-liners or omit if truly irrelevant). The focus topic sections should receive roughly 60-70% of the summary token budget. Even for the focus topic, NEVER preserve API keys, tokens, passwords, or credentials — use [REDACTED]."""
-
-        try:
-            call_kwargs = {
-                "task": "compression",
-                "main_runtime": {
-                    "model": self.model,
-                    "provider": self.provider,
-                    "base_url": self.base_url,
-                    "api_key": self.api_key,
-                    "api_mode": self.api_mode,
-                },
-                "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": int(summary_budget * 1.3),
-                # timeout resolved from auxiliary.compression.timeout config by call_llm
-            }
-            if self.summary_model:
-                call_kwargs["model"] = self.summary_model
-            response = call_llm(**call_kwargs)
-            content = response.choices[0].message.content
-            # Handle cases where content is not a string (e.g., dict from llama.cpp)
-            if not isinstance(content, str):
-                content = str(content) if content else ""
-            # Redact the summary output as well — the summarizer LLM may
-            # ignore prompt instructions and echo back secrets verbatim.
-            summary = redact_sensitive_text(content.strip())
-            # Store for iterative updates on next compaction
-            self._previous_summary = summary
-            self._summary_failure_cooldown_until = 0.0
-            self._summary_model_fallen_back = False
-            self._last_summary_error = None
-            return self._with_summary_prefix(summary)
-        except RuntimeError:
-            # No provider configured — long cooldown, unlikely to self-resolve
-            self._summary_failure_cooldown_until = time.monotonic() + _SUMMARY_FAILURE_COOLDOWN_SECONDS
-            self._last_summary_error = "no auxiliary LLM provider configured"
-            logger.warning("Context compression: no provider available for "
-                            "summary. Middle turns will be dropped without summary "
-                            "for %d seconds.",
-                            _SUMMARY_FAILURE_COOLDOWN_SECONDS)
-            return None
-        except Exception as e:
-            # If the summary model is different from the main model and the
-            # error looks permanent (model not found, 503, 404), fall back to
-            # using the main model instead of entering cooldown that leaves
-            # context growing unbounded.  (#8620 sub-issue 4)
-            _status = getattr(e, "status_code", None) or getattr(getattr(e, "response", None), "status_code", None)
-            _err_str = str(e).lower()
-            _is_model_not_found = (
-                _status in {404, 503}
-                or "model_not_found" in _err_str
-                or "does not exist" in _err_str
-                or "no available channel" in _err_str
-            )
-            _is_timeout = (
-                _status in {408, 429, 502, 504}
-                or "timeout" in _err_str
-            )
-            # Non-JSON / malformed-body responses from misconfigured providers
-            # or proxies (e.g. an HTML 502 page returned with
-            # ``Content-Type: application/json``) bubble up as
-            # ``json.JSONDecodeError`` from the OpenAI SDK's ``response.json()``,
-            # or as a wrapping ``APIResponseValidationError`` whose message
-            # carries the substring "expecting value".  Treat these like a
-            # transient provider failure: one retry on the main model, then a
-            # short cooldown.  Issue #22244.
-            _is_json_decode = (
-                isinstance(e, json.JSONDecodeError)
-                or "expecting value" in _err_str
-            )
-            # httpcore / httpx streaming premature-close errors surface as
-            # ConnectionError subclasses or plain Exception with characteristic
-            # substrings ("incomplete chunked read", "peer closed connection",
-            # "response ended prematurely", "unexpected eof").  These are
-            # transient network events; treat them like a timeout so we fall
-            # back to the main model instead of entering a 60-second cooldown.
-            # See issue #18458.
-            _is_streaming_closed = _is_connection_error(e)
-            if _is_json_decode and not _is_model_not_found and not _is_timeout:
-                logger.error(
-                    "Context compression failed: auxiliary LLM returned a "
-                    "non-JSON response. provider=%s summary_model=%s "
-                    "main_model=%s base_url=%s err=%s",
-                    self.provider or "auto",
-                    self.summary_model or "(main)",
-                    self.model,
-                    self.base_url or "default",
-                    e,
-                )
-            if (
-                (_is_model_not_found or _is_timeout or _is_json_decode or _is_streaming_closed)
-                and self.summary_model
-                and self.summary_model != self.model
-                and not getattr(self, "_summary_model_fallen_back", False)
-            ):
-                if _is_json_decode:
-                    _reason = "returned invalid JSON"
-                elif _is_model_not_found:
-                    _reason = "unavailable"
-                elif _is_streaming_closed:
-                    _reason = "closed stream prematurely"
-                else:
-                    _reason = "timed out"
-                self._fallback_to_main_for_compression(e, _reason)
-                return self._generate_summary(turns_to_summarize, focus_topic=focus_topic)  # retry immediately
-
-            # Unknown-error best-effort retry on main model.  Losing N turns of
-            # context is almost always worse than one extra summary attempt, so
-            # if we haven't already fallen back and the summary model differs
-            # from the main model, try once more on main before entering
-            # cooldown.  Errors that DID match _is_model_not_found above are
-            # already handled by the fast-path retry; this branch catches
-            # everything else (400s, provider-specific "no route" strings,
-            # aggregator rejections, etc.) where auto-retry is still safer
-            # than dropping the turns.
-            if (
-                self.summary_model
-                and self.summary_model != self.model
-                and not getattr(self, "_summary_model_fallen_back", False)
-            ):
-                self._fallback_to_main_for_compression(e, "failed")
-                return self._generate_summary(turns_to_summarize, focus_topic=focus_topic)
-
-            # Transient errors (timeout, rate limit, network, JSON decode,
-            # streaming premature-close) — shorter cooldown for JSON decode and
-            # streaming-closed since those conditions can self-resolve quickly.
-            _transient_cooldown = 30 if (_is_json_decode or _is_streaming_closed) else 60
-            self._summary_failure_cooldown_until = time.monotonic() + _transient_cooldown
-            err_text = str(e).strip() or e.__class__.__name__
-            if len(err_text) > 220:
-                err_text = err_text[:217].rstrip() + "..."
-            self._last_summary_error = err_text
-            logger.warning(
-                "Failed to generate context summary: %s. "
-                "Further summary attempts paused for %d seconds.",
-                e,
-                _transient_cooldown,
-            )
-            return None
-
-    @staticmethod
-    def _strip_summary_prefix(summary: str) -> str:
-        """Return summary body without the current, legacy, or any historical
-        handoff prefix.
-
-        Historical prefixes must be stripped too: a handoff persisted under an
-        older prefix can be inherited into a resumed lineage (#35344), and if we
-        only re-prepend the current prefix without removing the old one, the
-        stale directive it carried stays embedded in the body.
-        """
-        text = (summary or "").strip()
-        for prefix in (SUMMARY_PREFIX, LEGACY_SUMMARY_PREFIX, *_HISTORICAL_SUMMARY_PREFIXES):
-            if text.startswith(prefix):
-                return text[len(prefix):].lstrip()
-        return text
-
-    @classmethod
-    def _with_summary_prefix(cls, summary: str) -> str:
-        """Normalize summary text to the current compaction handoff format."""
-        text = cls._strip_summary_prefix(summary)
-        return f"{SUMMARY_PREFIX}\n{text}" if text else SUMMARY_PREFIX
-
-    @staticmethod
-    def _is_context_summary_content(content: Any) -> bool:
-        text = _content_text_for_contains(content).lstrip()
-        if text.startswith(SUMMARY_PREFIX) or text.startswith(LEGACY_SUMMARY_PREFIX):
-            return True
-        return any(text.startswith(p) for p in _HISTORICAL_SUMMARY_PREFIXES)
-
-    @classmethod
-    def _derive_auto_focus_topic(
-        cls,
-        messages: List[Dict[str, Any]],
-    ) -> Optional[str]:
-        """Infer a compact focus hint from the most recent real user turns."""
-        candidates: list[str] = []
-        for idx in range(len(messages) - 1, -1, -1):
-            msg = messages[idx]
-            if msg.get("role") != "user":
-                continue
-            content = msg.get("content")
-            if cls._is_context_summary_content(content):
-                continue
-            text = redact_sensitive_text(_content_text_for_contains(content).strip())
-            if not text:
-                continue
-            text = " ".join(text.split())
-            if len(text) > _AUTO_FOCUS_TURN_MAX_CHARS:
-                text = text[: _AUTO_FOCUS_TURN_MAX_CHARS - 1].rstrip() + "…"
-            candidates.append(text)
-            if len(candidates) >= _AUTO_FOCUS_MAX_TURNS:
-                break
-
-        if not candidates:
-            return None
-
-        candidates.reverse()
-        focus = "Recent user focus:\n" + "\n".join(f"- {item}" for item in candidates)
-        if len(focus) > _AUTO_FOCUS_MAX_CHARS:
-            focus = focus[: _AUTO_FOCUS_MAX_CHARS - 1].rstrip() + "…"
-        return focus
-
-    @classmethod
-    def _find_latest_context_summary(
-        cls,
-        messages: List[Dict[str, Any]],
-        start: int,
-        end: int,
-    ) -> tuple[Optional[int], str]:
-        """Find the newest handoff summary inside a compression window."""
-        for idx in range(end - 1, start - 1, -1):
-            content = messages[idx].get("content")
-            if cls._is_context_summary_content(content):
-                return idx, cls._strip_summary_prefix(_content_text_for_contains(content))
-        return None, ""
-
-    # ------------------------------------------------------------------
-    # Tool-call / tool-result pair integrity helpers
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _get_tool_call_id(tc) -> str:
-        """Extract the call ID from a tool_call entry (dict or SimpleNamespace)."""
-        if isinstance(tc, dict):
-            return tc.get("call_id", "") or tc.get("id", "") or ""
-        return getattr(tc, "call_id", "") or getattr(tc, "id", "") or ""
-
-    def _sanitize_tool_pairs(self, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Fix orphaned tool_call / tool_result pairs after compression.
-
-        Two failure modes:
-        1. A tool *result* references a call_id whose assistant tool_call was
-           removed (summarized/truncated).  The API rejects this with
-           "No tool call found for function call output with call_id ...".
-        2. An assistant message has tool_calls whose results were dropped.
-           The API rejects this because every tool_call must be followed by
-           a tool result with the matching call_id.
-
-        This method removes orphaned results and inserts stub results for
-        orphaned calls so the message list is always well-formed.
-        """
-        surviving_call_ids: set = set()
-        for msg in messages:
-            if msg.get("role") == "assistant":
-                for tc in msg.get("tool_calls") or []:
-                    cid = self._get_tool_call_id(tc)
-                    if cid:
-                        surviving_call_ids.add(cid)
-
-        result_call_ids: set = set()
-        for msg in messages:
-            if msg.get("role") == "tool":
-                cid = msg.get("tool_call_id")
-                if cid:
-                    result_call_ids.add(cid)
-
-        # 1. Remove tool results whose call_id has no matching assistant tool_call
-        orphaned_results = result_call_ids - surviving_call_ids
-        if orphaned_results:
-            messages = [
-                m for m in messages
-                if not (m.get("role") == "tool" and m.get("tool_call_id") in orphaned_results)
-            ]
-            if not self.quiet_mode:
-                logger.info("Compression sanitizer: removed %d orphaned tool result(s)", len(orphaned_results))
-
-        # 2. Add stub results for assistant tool_calls whose results were dropped
-        missing_results = surviving_call_ids - result_call_ids
-        if missing_results:
-            patched: List[Dict[str, Any]] = []
-            for msg in messages:
-                patched.append(msg)
-                if msg.get("role") == "assistant":
-                    for tc in msg.get("tool_calls") or []:
-                        cid = self._get_tool_call_id(tc)
-                        if cid in missing_results:
-                            patched.append({
-                                "role": "tool",
-                                "content": "[Result from earlier conversation — see context summary above]",
-                                "tool_call_id": cid,
-                            })
-            messages = patched
-            if not self.quiet_mode:
-                logger.info("Compression sanitizer: added %d stub tool result(s)", len(missing_results))
-
-        return messages
-
-    def _align_boundary_forward(self, messages: List[Dict[str, Any]], idx: int) -> int:
-        """Push a compress-start boundary forward past any orphan tool results.
-
-        If ``messages[idx]`` is a tool result, slide forward until we hit a
-        non-tool message so we don't start the summarised region mid-group.
-        """
-        while idx < len(messages) and messages[idx].get("role") == "tool":
-            idx += 1
-        return idx
-
-    def _protect_head_size(self, messages: List[Dict[str, Any]]) -> int:
-        """Total count of head messages to protect.
-
-        ``protect_first_n`` is defined as *additional* messages protected
-        beyond the system prompt.  The system prompt (if present at index 0)
-        is always implicitly protected — it's load-bearing context that
-        must never be summarised away.  This keeps semantics stable across
-        call paths where the system prompt may or may not be included in
-        the ``messages`` list (e.g. the gateway ``/compress`` handler
-        strips it before calling compress()).
-
-        Examples:
-          protect_first_n=0 → system prompt only (or nothing if no system msg)
-          protect_first_n=3 → system + first 3 non-system messages
-        """
-        head = 0
-        if messages and messages[0].get("role") == "system":
-            head = 1
-        return head + self.protect_first_n
-
-    def _align_boundary_backward(self, messages: List[Dict[str, Any]], idx: int) -> int:
-        """Pull a compress-end boundary backward to avoid splitting a
-        tool_call / result group.
-
-        If the boundary falls in the middle of a tool-result group (i.e.
-        there are consecutive tool messages before ``idx``), walk backward
-        past all of them to find the parent assistant message.  If found,
-        move the boundary before the assistant so the entire
-        assistant + tool_results group is included in the summarised region
-        rather than being split (which causes silent data loss when
-        ``_sanitize_tool_pairs`` removes the orphaned tail results).
-        """
-        if idx <= 0 or idx >= len(messages):
-            return idx
-        # Walk backward past consecutive tool results
-        check = idx - 1
-        while check >= 0 and messages[check].get("role") == "tool":
-            check -= 1
-        # If we landed on the parent assistant with tool_calls, pull the
-        # boundary before it so the whole group gets summarised together.
-        if check >= 0 and messages[check].get("role") == "assistant" and messages[check].get("tool_calls"):
-            idx = check
-        return idx
-
-    # ------------------------------------------------------------------
-    # Tail protection by token budget
-    # ------------------------------------------------------------------
-
-    def _find_last_user_message_idx(
-        self, messages: List[Dict[str, Any]], head_end: int
-    ) -> int:
-        """Return the index of the last user-role message at or after *head_end*, or -1."""
-        for i in range(len(messages) - 1, head_end - 1, -1):
-            if messages[i].get("role") == "user":
-                return i
-        return -1
-
-    def _ensure_last_user_message_in_tail(
-        self,
-        messages: List[Dict[str, Any]],
-        cut_idx: int,
-        head_end: int,
-    ) -> int:
-        """Guarantee the most recent user message is in the protected tail.
-
-        Context compressor bug (#10896): ``_align_boundary_backward`` can pull
-        ``cut_idx`` past a user message when it tries to keep tool_call/result
-        groups together.  If the last user message ends up in the *compressed*
-        middle region the LLM summariser writes it into "Historical Pending User Asks",
-        but ``SUMMARY_PREFIX`` tells the next model to respond only to user
-        messages *after* the summary — so the task effectively disappears from
-        the active context, causing the agent to stall, repeat completed work,
-        or silently drop the user's latest request.
-
-        Fix: if the last user-role message is not already in the tail
-        (``messages[cut_idx:]``), walk ``cut_idx`` back to include it.  We
-        then re-align backward one more time to avoid splitting any
-        tool_call/result group that immediately precedes the user message.
-        """
-        last_user_idx = self._find_last_user_message_idx(messages, head_end)
-        if last_user_idx < 0:
-            # No user message found beyond head — nothing to anchor.
-            return cut_idx
-
-        if last_user_idx >= cut_idx:
-            # Already in the tail; nothing to do.
-            return cut_idx
-
-        # The last user message is in the middle (compressed) region.
-        # Pull cut_idx back to it directly — a user message is already a
-        # clean boundary (no tool_call/result splitting risk), so there is no
-        # need to call _align_boundary_backward here; doing so would
-        # unnecessarily pull the cut further back into the preceding
-        # assistant + tool_calls group.
-        if not self.quiet_mode:
-            logger.debug(
-                "Anchoring tail cut to last user message at index %d "
-                "(was %d) to prevent active-task loss after compression",
-                last_user_idx,
-                cut_idx,
-            )
-        # Safety: never go back into the head region.
-        return max(last_user_idx, head_end + 1)
-
-    def _find_tail_cut_by_tokens(
-        self, messages: List[Dict[str, Any]], head_end: int,
-        token_budget: int | None = None,
-    ) -> int:
-        """Walk backward from the end of messages, accumulating tokens until
-        the budget is reached. Returns the index where the tail starts.
-
-        ``token_budget`` defaults to ``self.tail_token_budget`` which is
-        derived from ``summary_target_ratio * context_length``, so it
-        scales automatically with the model's context window.
-
-        Token budget is the primary criterion.  A hard minimum of 3 messages
-        is always protected, but the budget is allowed to exceed by up to
-        1.5x to avoid cutting inside an oversized message (tool output, file
-        read, etc.).  If even the minimum 3 messages exceed 1.5x the budget
-        the cut is placed right after the head so compression still runs.
-
-        Never cuts inside a tool_call/result group.  Always ensures the most
-        recent user message is in the tail (see ``_ensure_last_user_message_in_tail``).
-        """
-        if token_budget is None:
-            token_budget = self.tail_token_budget
-        n = len(messages)
-        # Hard minimum: always keep at least 3 messages in the tail
-        min_tail = min(3, n - head_end - 1) if n - head_end > 1 else 0
-        soft_ceiling = int(token_budget * 1.5)
-        accumulated = 0
-        cut_idx = n  # start from beyond the end
-
-        for i in range(n - 1, head_end - 1, -1):
-            msg = messages[i]
-            raw_content = msg.get("content") or ""
-            content_len = _content_length_for_budget(raw_content)
-            msg_tokens = content_len // _CHARS_PER_TOKEN + 10  # +10 for role/metadata
-            # Include tool call arguments in estimate
-            for tc in msg.get("tool_calls") or []:
-                if isinstance(tc, dict):
-                    args = tc.get("function", {}).get("arguments", "")
-                    msg_tokens += len(args) // _CHARS_PER_TOKEN
-            # Stop once we exceed the soft ceiling (unless we haven't hit min_tail yet)
-            if accumulated + msg_tokens > soft_ceiling and (n - i) >= min_tail:
-                break
-            accumulated += msg_tokens
-            cut_idx = i
-
-        # If the backward walk never broke early because the entire transcript
-        # fits within soft_ceiling, accumulated now holds the total transcript
-        # size.  Without intervention _ensure_last_user_message_in_tail pushes
-        # cut_idx forward to include the last user message, and the caller's
-        # compress_start >= compress_end guard either returns unchanged (no-op)
-        # or compresses a single message — both of which trigger the infinite
-        # compaction loop described in #40803.
-        #
-        # Fix: when the whole transcript fits in soft_ceiling, compute a
-        # meaningful cut point using the raw (non-inflated) budget so that
-        # compression actually summarizes a worthwhile middle section.
-        if cut_idx <= head_end and accumulated <= soft_ceiling and accumulated > 0:
-            # The entire compressable region fits in the soft ceiling.
-            # Re-walk with the raw budget (no 1.5x multiplier) to find a
-            # split that gives the summarizer something useful.
-            raw_budget = token_budget
-            raw_accumulated = 0
-            for j in range(n - 1, head_end - 1, -1):
-                raw_msg = messages[j]
-                raw_content = raw_msg.get("content") or ""
-                raw_len = _content_length_for_budget(raw_content)
-                raw_tok = raw_len // _CHARS_PER_TOKEN + 10
-                for tc in raw_msg.get("tool_calls") or []:
-                    if isinstance(tc, dict):
-                        args = tc.get("function", {}).get("arguments", "")
-                        raw_tok += len(args) // _CHARS_PER_TOKEN
-                if raw_accumulated + raw_tok > raw_budget and (n - j) >= min_tail:
-                    cut_idx = j
-                    break
-                raw_accumulated += raw_tok
-                cut_idx = j
-            # If the raw-budget walk also consumed everything (very small
-            # transcript), fall through — the existing fallback logic below
-            # will still force a minimal cut after head_end.
-
-        # Ensure we protect at least min_tail messages
-        fallback_cut = n - min_tail
-        cut_idx = min(cut_idx, fallback_cut)
-
-        # If the token budget would protect everything (small conversations),
-        # force a cut after the head so compression can still remove middle turns.
-        if cut_idx <= head_end:
-            cut_idx = max(fallback_cut, head_end + 1)
-
-        # Align to avoid splitting tool groups
-        cut_idx = self._align_boundary_backward(messages, cut_idx)
-
-        # Ensure the most recent user message is always in the tail so the
-        # active task is never lost to compression (fixes #10896).
-        cut_idx = self._ensure_last_user_message_in_tail(messages, cut_idx, head_end)
-
-        return max(cut_idx, head_end + 1)
-
-    # ------------------------------------------------------------------
-    # ContextEngine: manual /compress preflight
-    # ------------------------------------------------------------------
-
-    def has_content_to_compress(self, messages: List[Dict[str, Any]]) -> bool:
-        """Return True if there is a non-empty middle region to compact.
-
-        Overrides the ABC default so the gateway ``/compress`` guard can
-        skip the LLM call when the transcript is still entirely inside
-        the protected head/tail.
-        """
-        compress_start = self._align_boundary_forward(messages, self._protect_head_size(messages))
-        compress_end = self._find_tail_cut_by_tokens(messages, compress_start)
-        return compress_start < compress_end
-
-    # ------------------------------------------------------------------
-    # Main compression entry point
-    # ------------------------------------------------------------------
-
-    def compress(self, messages: List[Dict[str, Any]], current_tokens: int = None, focus_topic: str = None, force: bool = False) -> List[Dict[str, Any]]:
-        """Compress conversation messages by summarizing middle turns.
-
-        Algorithm:
-          1. Prune old tool results (cheap pre-pass, no LLM call)
-          2. Protect head messages (system prompt + first exchange)
-          3. Find tail boundary by token budget (~20K tokens of recent context)
-          4. Summarize middle turns with structured LLM prompt
-          5. On re-compression, iteratively update the previous summary
-
-        After compression, orphaned tool_call / tool_result pairs are cleaned
-        up so the API never receives mismatched IDs.
-
-        Args:
-            focus_topic: Optional focus string for guided compression.  When
-                provided, the summariser will prioritise preserving information
-                related to this topic and be more aggressive about compressing
-                everything else.  Inspired by Claude Code's ``/compact``.
-            force: If True, clear any active summary-failure cooldown before
-                running so a manual ``/compress`` can retry immediately after
-                an auto-compression abort.  Auto-compress callers pass False.
-        """
-        # Reset per-call summary failure state — callers inspect these fields
-        # after compress() returns to decide whether to surface a warning.
+    def _begin_compress_attempt(self, current_tokens: Optional[int], force: bool) -> dict[str, Any]:
+        """Reset per-call result state (callers read it after compress()) and open telemetry."""
         self._last_summary_dropped_count = 0
         self._last_summary_fallback_used = False
+        self._last_feasibility_skip = False
         self._last_summary_error = None
         self._last_aux_model_failure_error = None
         self._last_aux_model_failure_model = None
         self._last_compress_aborted = False
+        self._last_compress_refused_would_grow = False
+        self._last_summary_overload_degraded = False
+        self._last_compression_made_progress = False
+        # Do NOT reset the *_failure flags: the cooldown early-return doesn't re-assert them, so a
+        # reset would fall through to the destructive static fallback (#29559). Success clears them.
+        telemetry = self._begin_compression_telemetry(current_tokens=current_tokens)
+        telemetry["chunk_count"] = 0
+        # Manual /compress bypasses the failure cooldown and the structural no-op backoff (#93022).
+        if force:
+            self._clear_compression_failure_cooldown()
+            self._structural_no_op_backoff_until = 0.0
+        return telemetry
 
-        # Manual /compress (force=True) bypasses the failure cooldown so the
-        # user can retry immediately after an auto-compress abort.  Without
-        # this, /compress would silently no-op for 30-60s after a failure.
-        if force and self._summary_failure_cooldown_until > 0.0:
-            self._summary_failure_cooldown_until = 0.0
+    def _structural_no_op_result(self, telemetry: dict[str, Any], failure_class: str, reason: str,
+                                 n_messages: int = 0) -> None:
+        """Nothing eligible to compress: transient backoff (#93022), never an ineffectiveness strike."""
+        telemetry["failure_class"] = failure_class
+        self._last_compression_savings_pct = 0.0
+        self._record_structural_no_op(reason, n_messages)
+
+    def lift_structural_backoff_if_grown(self, n_messages: int) -> None:
+        """A structural no-op said "nothing eligible among N messages"; more messages is new evidence."""
+        if self._structural_no_op_backoff_until and n_messages > getattr(self, "_structural_no_op_len", 0):
+            self._structural_no_op_backoff_until = 0.0
+
+    def _drop_blank_echoes(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Remove blank platform echoes trailing the latest actionable user turn."""
+        blank = self._blank_echo_indices_after(messages, self._find_last_user_message_idx(messages, 0))
+        return [m for idx, m in enumerate(messages) if idx not in blank] if blank else messages
+
+    def _log_compression_start(
+        self, display_tokens: int, compress_start: int, compress_end: int, n_turns: int, tail_msgs: int,
+    ) -> None:
+        logger.info(
+            "Context compression triggered (%d tokens >= %d threshold)", display_tokens, self.threshold_tokens,
+        )
+        logger.info(
+            "Model context limit: %d tokens (%.0f%% = %d)",
+            self.context_length, self.threshold_percent * 100, self.threshold_tokens,
+        )
+        logger.info(
+            "Summarizing turns %d-%d (%d turns), protecting %d head + %d tail messages",
+            compress_start + 1, compress_end, n_turns, compress_start, tail_msgs,
+        )
+
+    def _abort_on_summary_failure(
+        self, telemetry: dict[str, Any], n_skipped: int, previous_summary_before_scan: Optional[str],
+    ) -> bool:
+        """Abort (messages unchanged) on a terminal failure or when configured to; True when aborted.
+        Access/quota, network, truncated and empty-content failures ALWAYS abort (#29559); an overload
+        aborts only until the sustained-overload escalation (#123167); otherwise
+        ``abort_on_summary_failure`` decides between abort and the static fallback."""
+        terminal_failure = next(
+            ((failure_class, message) for flag, failure_class, message in _TERMINAL_SUMMARY_FAILURES if getattr(self, flag)),
+            None,
+        )
+        if terminal_failure is None and not self.abort_on_summary_failure:
+            return False
+        self._last_summary_dropped_count = 0  # nothing actually dropped
+        self._last_summary_fallback_used = False
+        self._last_compress_aborted = True
+        failure_class, message = terminal_failure or (
+            "summary_generation_aborted",
+            "Summary generation failed — aborting compression (compression.abort_on_summary_failure=true). "
+            "%d message(s) preserved unchanged. Conversation is frozen until the next /compress or /new.",
+        )
+        telemetry["failure_class"] = failure_class
+        # Roll back the self-heal rehydration so the aborted attempt is a true no-op (#57835). Only the
+        # attempt still owning summary work may roll back: a detached stale attempt (reachable here via
+        # the deterministic summary pin) must not revert the fallback's _previous_summary.
+        from agent.conversation_compression import _caller_attempt_is_current
+
+        if _caller_attempt_is_current(self):
+            self._previous_summary = previous_summary_before_scan
+        if not self.quiet_mode:
+            logger.warning(message, n_skipped)
+        return True
+
+    _COMPRESSION_NOTE = "[Note: Some earlier conversation turns have been compacted into a handoff summary to preserve context space. The current session state may still reflect earlier work, so build on that summary and state rather than re-doing work. Your persistent memory (MEMORY.md, USER.md) remains fully authoritative regardless of compaction.]"
+
+    def _assemble_head(self, messages: list[dict[str, Any]], compress_start: int) -> list[dict[str, Any]]:
+        """Protected head with the compaction note on the system prompt and stale handoffs stripped."""
+        compressed = []
+        for i in range(compress_start):
+            # Head handoff already lives in _previous_summary: strip it (standalone dropped, merged
+            # keeps prior-tail text). Merged rows hold real user text — never blanket-skip.
+            msg = _fresh_compaction_message_copy(messages[i])
+            if i == 0 and msg.get("role") == "system":
+                existing = msg.get("content")
+                if self._COMPRESSION_NOTE not in _content_text_for_contains(existing):
+                    sep = "\n\n" if isinstance(existing, str) and existing else ""
+                    msg["content"] = _append_text_to_content(existing, sep + self._COMPRESSION_NOTE)
+            stripped = self._strip_context_summary_handoff_message(msg)
+            if stripped is not None:
+                compressed.append(stripped)
+        return compressed
+
+    def _fallback_summary_for_window(
+        self, telemetry: dict[str, Any], turns_to_summarize: list[dict[str, Any]],
+        n_dropped: int, feasibility_skip: bool,
+    ) -> str:
+        """Deterministic fallback so the model gets recoverable continuity anchors."""
+        if not self.quiet_mode and feasibility_skip:
+            logger.info("Pre-LLM summary skip — inserting deterministic fallback context summary")
+        elif not self.quiet_mode:
+            logger.warning("Summary generation failed — inserting deterministic fallback context summary")
+        self._last_summary_dropped_count = n_dropped
+        self._last_summary_fallback_used = True
+        telemetry["fallback_used"] = True
+        # Feasibility skip is deliberate, not aux-model breakage — keep the telemetry class distinct.
+        # An escalated overload outranks the aux->main retry's earlier aux_model_fallback label.
+        telemetry["failure_class"] = "summary_overload_degraded" if self._last_summary_overload_degraded else (
+            telemetry.get("failure_class") or ("feasibility_skip" if feasibility_skip else "summary_generation_failed")
+        )
+        summary = self._build_static_fallback_summary(
+            turns_to_summarize,
+            # A stale error from an earlier failure must not be embedded in a feasibility-skip fallback.
+            reason=None if feasibility_skip else self._last_summary_error,
+        )
+        # The fallback row replaces the older handoff in the transcript, and the next compaction drops
+        # handoff rows from its window as "already folded into _previous_summary". Publish it like a
+        # real summary so its anchors reach the next summarizer instead of the stale in-memory one.
+        self._previous_summary = self._strip_summary_prefix(summary)
+        return summary
+
+    def _assemble_tail(
+        self, messages: list[dict[str, Any]], compress_end: int, tail_start: int, summary_indices: set,
+    ) -> list[dict[str, Any]]:
+        """Protected tail with already-folded handoff rows dropped and merged handoffs unwrapped."""
+        tail_messages: list[dict[str, Any]] = []
+        # Start at tail_start, not compress_end: the rehydration scan may have advanced it (#57835).
+        for i in range(max(compress_end, tail_start), len(messages)):
+            if i in summary_indices and i >= tail_start and not messages[i].get("tool_calls"):
+                continue  # already folded into _previous_summary; don't re-emit
+            stripped = self._strip_context_summary_handoff_message(_fresh_compaction_message_copy(messages[i]))
+            if stripped is not None:
+                tail_messages.append(stripped)
+        return tail_messages
+
+    @staticmethod
+    def _summary_placement(
+        compressed: list[dict[str, Any]], tail_messages: list[dict[str, Any]], compress_start: int,
+    ) -> tuple[str, bool, bool, Optional[int]]:
+        """Pick the summary row's role so template-visible alternation holds.
+        Returns ``(summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx)``. Roles
+        read the assembled (post-strip) head/tail and are TEMPLATE-VISIBLE: Mistral-strict templates
+        skip tool rows for alternation, so alternate against what the template counts."""
+        last_head_role: Optional[str] = "user"
+        if compressed:
+            # None = all-exempt head: the summary opens the visible sequence and must be "user".
+            last_head_role = _last_template_visible_role(compressed)
+        first_tail_visible_idx, first_tail_role = next(
+            ((idx, role) for idx, role in enumerate(map(_template_visible_role, tail_messages)) if role is not None),
+            (None, None),
+        )
+        # System-only head: the summary is the first visible message and Anthropic requires role=user
+        # (#52160). Zero-user-turn guard (#58753): if no user row with non-empty TEXT survives, the
+        # summary must be role="user" or OpenAI-compatible backends reject. Image-only rows don't count.
+        force_user_leading = compress_start == 0 or last_head_role == "system" or not any(
+            m.get("role") == "user" and bool(_content_text_for_contains(m.get("content")).strip())
+            for m in (*compressed, *tail_messages)
+        )
+        # Alternate against head first, then tail; None (all-exempt head) means "user".
+        summary_role = "user" if last_head_role in {None, "assistant", "tool"} or force_user_leading else "assistant"
+        merge_into_tail = False
+        # Flip on a tail collision only if that doesn't collide with the head. All-exempt head pins "user";
+        # flipping would open the visible sequence with "assistant". Neither alternates: merge into the first tail row.
+        if first_tail_role is not None and summary_role == first_tail_role:
+            flipped = "assistant" if summary_role == "user" else "user"
+            if flipped != last_head_role and last_head_role is not None and not force_user_leading:
+                summary_role = flipped
+            else:
+                merge_into_tail = bool(tail_messages)
+        return summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx
+
+    def _merge_summary_into_tail_row(
+        self, msg: dict[str, Any], summary: str, summary_role: str, force_user_leading: bool,
+    ) -> None:
+        """Fold the summary into a carried tail row (in place) when no standalone role alternates."""
+        old_content = msg.get("content", "")
+        if force_user_leading and summary_role == "user":
+            # Anthropic/Bedrock: summary must lead the first visible message; the real request
+            # follows the end marker.
+            prefix, suffix = summary + "\n\n" + _SUMMARY_END_MARKER + "\n\n", ""
+            msg["content"] = _append_text_to_content(old_content, prefix, prepend=True)
+        else:
+            # Old tail content is kept as delimited reference BEFORE the summary; the end marker goes last.
+            prefix = _MERGED_PRIOR_CONTEXT_HEADER + "\n"
+            suffix = "\n\n" + _MERGED_SUMMARY_DELIMITER + "\n\n" + summary + "\n\n" + _SUMMARY_END_MARKER
+            msg["content"] = _append_text_to_content(
+                _append_text_to_content(old_content, suffix, prepend=False), prefix, prepend=True,
+            )
+        # Frontends use this to detect a summary-prefixed message.
+        msg[COMPRESSED_SUMMARY_METADATA_KEY], msg[COMPRESSED_SUMMARY_HAS_USER_TURN_KEY] = True, bool(self._summary_has_user_turn)
+        # The converters replay native sidecars instead of content: carry the added text into them.
+        carry_summary_into_replay_sidecars(msg, prefix=prefix, suffix=suffix)
+
+    def _finalize_compressed(
+        self, compressed: list[dict[str, Any]], messages: list[dict[str, Any]], n_messages: int,
+        spare_pending_images: bool, pruned_count: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Post-assembly cleanup: orphan pairs, media, savings, markers, replay prune, mem trim."""
+        # Sanitize before replay: a trailing user row would strip pending tool calls (#79278).
+        compressed = self._sanitize_tool_pairs(compressed)
+        spared = _pending_tool_round(compressed) if spare_pending_images else range(0)
+        inflight_row = self._find_inflight_user_task(messages)
+        inflight = self._task_for_restatement(messages, inflight_row)
+        # A steer carries the turn: its ask and earlier steers need restating too (a pinned brief keeps its head row).
+        turn = self._find_inflight_turn_requests(messages, inflight_row) if inflight is inflight_row else None
+        if self.pin_task_turn and turn is not None and turn.ask is messages[self._protect_head_size(messages) - 1]:
+            turn = None
+        compressed = self._reappend_inflight_user_task(compressed, inflight)
+        compressed = self._restate_inflight_turn_requests(compressed, turn)
+        self.compression_count += 1
+        # Replace image parts in all compressed messages before the newest image-bearing user turn with a
+        # short text placeholder. Without this, tail messages keep their original multi-MB base-64 image
+        # payloads forever, which can push every subsequent API request past the provider's body-size limit
+        # and wedge the session. Port of Kilo-Org/kilocode#9434.
+        compressed = _strip_historical_media(strip_stale_audio_and_video(compressed, spared=spared), spared=spared)
+
+        # Like-for-like savings: current_tokens includes system prompt/tool schemas, new_estimate is
+        # messages-only; comparing them fakes ~96% savings and kills the anti-thrashing guard.
+        # Message-only savings are diagnostic; the verdict belongs to the next provider prompt count.
+        pre_estimate = estimate_messages_tokens_rough(messages)
+        saved_estimate = pre_estimate - estimate_messages_tokens_rough(compressed)
+        savings_pct = (saved_estimate / pre_estimate * 100) if pre_estimate > 0 else 0
+        self._last_compression_savings_pct = savings_pct
+        if not self.quiet_mode:
+            logger.info("Compressed: %d -> %d messages (~%d tokens saved, %.0f%%)", n_messages, len(compressed), saved_estimate, savings_pct)
+            logger.info("Compression #%d complete", self.compression_count)
+
+        # Invariant (#57491): no compacted message leaves compress() with a persistence marker.
+        _strip_persistence_markers(compressed)
+        _pruned_replay = _prune_stale_reasoning_replay(compressed)
+        if _pruned_replay and not self.quiet_mode:
+            logger.info("Pruned stale replay items from %d assistant message(s) during compaction", _pruned_replay)
+        self._record_compression_effect(n_messages, compressed, pre_estimate, pruned_count, _pruned_replay)
+        self._last_compression_made_progress = True
+
+        # Compaction frees the biggest allocation: hand pages back to the OS (glibc/config-gated,
+        # rate-limited, #70782). debug, not warning: compression must never fail because of a trim.
+        try:
+            # A successful compaction just freed the largest allocation a long session ever drops (the
+            # compressed-away message dicts), which makes this the natural point to hand allocator pages
+            # back to the OS. #76905's trim lifecycle covers the gateway/TUI housekeeping loops but not the
+            # CLI compression path, so RSS keeps the pre-compaction high-water mark until exit. (#70782)
+            from hermes_cli.mem_trim import trim_memory
+            trim_memory(reason="post-compression", collect=False)  # a full GC freezes every thread (#146375)
+        except Exception as exc:
+            logger.debug("post-compression memory trim failed: %s: %s", type(exc).__name__, exc)
+
+        self._reset_proactive_prune_rearm()
+        return compressed
+
+    def compress(
+        self, messages: list[dict[str, Any]], current_tokens: Optional[int] = None, focus_topic: Optional[str] = None,
+        force: bool = False, memory_context: str = "", bypass_cooldown: bool = False, fresh_summary: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Summarize the middle turns: prune tool-result bodies (tool-call args untouched), protect head and a
+        token-budget tail from the pruned copy, summarize, then clean orphaned tool pairs. ``force`` clears the failure cooldown and bypasses
+        the feasibility skip; ``bypass_cooldown`` runs the summary LLM without clearing the cooldown.
+
+        Args: focus_topic: Optional focus string for guided compression. When provided, the summariser will
+        prioritise preserving information related to this topic and be more aggressive about compressing
+        everything else. Inspired by Claude Code's ``/compact``. force: If True (manual ``/compress``), clear any
+        summary-failure cooldown so it can retry right after an auto-compression abort, and bypass the pre-LLM
+        feasibility skip. A ready prepared summary that fits is still spliced. memory_context: Optional
+        provider-supplied context to preserve in the summary prompt. Whitespace-only values are ignored.
+        bypass_cooldown: If True, run the summary LLM even while the summary-failure cooldown is armed,
+        WITHOUT clearing it (#100661). Set by provider-proven overflow recovery, which is already bounded by
+        the caller's attempt budget. fresh_summary: write a new summary even when a prepared one fits (``/compress
+        here N`` chose its own boundary); a plain forced ``/compress`` splices a ready prepared summary.
+        """
+        # A detached stale attempt must not even reset per-call state the fallback owns. Staleness that
+        # arises mid-compress is caught by the write-point gates below; this covers stale-at-entry.
+        from agent.conversation_compression import _raise_if_stale_attempt
+
+        _raise_if_stale_attempt(self)
+        telemetry = self._begin_compress_attempt(current_tokens, force)
+        telemetry["has_focus_topic"] = bool(focus_topic)
         n_messages = len(messages)
         # Only need head + 3 tail messages minimum (token budget decides the real tail size)
         _min_for_compress = self._protect_head_size(messages) + 3 + 1
         if n_messages <= _min_for_compress:
-            if not self.quiet_mode:
-                logger.warning(
-                    "Cannot compress: only %d messages (need > %d)",
-                    n_messages, _min_for_compress,
-                )
+            self._structural_no_op_result(
+                telemetry, "insufficient_messages", f"only {n_messages} messages (need > {_min_for_compress})",
+                n_messages,
+            )
             return messages
-
         display_tokens = current_tokens if current_tokens else self.last_prompt_tokens or estimate_messages_tokens_rough(messages)
-
-        # Phase 1: Prune old tool results (cheap, no LLM call)
-        messages, pruned_count = self._prune_old_tool_results(
-            messages, protect_tail_count=self.protect_last_n,
-            protect_tail_tokens=self.tail_token_budget,
-        )
+        spare_pending_images = bool(self._spared_pending_tool_round(messages))
+        # Unpruned copy for no-op/abort returns (history stays lossless) and finalize; head/tail are
+        # assembled and measured from the pruned copy (#61932).
+        canonical_messages = self._drop_blank_echoes(messages)
+        # Phases 1-2: prune (cheap, no LLM call), drop blank echoes, determine boundaries on the pruned
+        # copy so a pressure-demoted tail can compress (#61932)
+        messages, pruned_count, compress_start, compress_end = self._plan_compaction_window(messages)
         if pruned_count and not self.quiet_mode:
             logger.info("Pre-compression: pruned %d old tool result(s)", pruned_count)
-
-        # Phase 2: Determine boundaries
-        compress_start = self._protect_head_size(messages)
-        compress_start = self._align_boundary_forward(messages, compress_start)
-
-        # Use token-budget tail protection instead of fixed message count
-        compress_end = self._find_tail_cut_by_tokens(messages, compress_start)
-
+        n_messages = len(messages)
         if compress_start >= compress_end:
-            # No compressable window — the entire transcript fits within
-            # the tail budget (soft_ceiling).  Without recording this as
-            # an ineffective compression the anti-thrashing guard in
-            # should_compress() never fires and every subsequent turn
-            # re-triggers a no-op compression loop.  (#40803)
-            self._ineffective_compression_count += 1
-            self._last_compression_savings_pct = 0.0
-            if not self.quiet_mode:
-                logger.warning(
-                    "Compression skipped: compress_start (%d) >= compress_end (%d) "
-                    "— transcript fits within tail budget, nothing to compress. "
-                    "ineffective_compression_count=%d",
-                    compress_start, compress_end,
-                    self._ineffective_compression_count,
-                )
-            return messages
-
-        turns_to_summarize = messages[compress_start:compress_end]
-        # A persisted handoff summary can sit in the protected head after a
-        # resume (commonly immediately after the system prompt). Search from
-        # the first non-system message through the compression window so we can
-        # rehydrate iterative-summary state without serializing that handoff as
-        # a new turn. Protected messages after the handoff remain live context,
-        # so only summarize messages that are both after the handoff and inside
-        # the current compression window.
-        summary_search_start = 1 if messages and messages[0].get("role") == "system" else 0
-        summary_idx, summary_body = self._find_latest_context_summary(
-            messages,
-            summary_search_start,
-            compress_end,
-        )
-        if summary_idx is not None:
-            if summary_body and not self._previous_summary:
-                self._previous_summary = summary_body
-            turns_to_summarize = messages[max(compress_start, summary_idx + 1):compress_end]
-        elif self._previous_summary:
-            # No handoff summary found in the current messages, but
-            # _previous_summary is non-empty — it was set by a different
-            # (now-ended) session (e.g., a cron job, a prior /new).  Discard
-            # it so _generate_summary() does not inject cross-session content
-            # into the summarizer prompt via the iterative-update path.
-            self._previous_summary = None
-
-        if not self.quiet_mode:
-            logger.info(
-                "Context compression triggered (%d tokens >= %d threshold)",
-                display_tokens,
-                self.threshold_tokens,
+            self._record_compression_regions(
+                head_messages=messages[:compress_start], middle_messages=[], tail_messages=messages[compress_end:],
             )
-            logger.info(
-                "Model context limit: %d tokens (%.0f%% = %d)",
-                self.context_length,
-                self.threshold_percent * 100,
-                self.threshold_tokens,
-            )
-            tail_msgs = n_messages - compress_end
-            logger.info(
-                "Summarizing turns %d-%d (%d turns), protecting %d head + %d tail messages",
-                compress_start + 1,
-                compress_end,
-                len(turns_to_summarize),
-                compress_start,
-                tail_msgs,
-            )
-
-        # Phase 3: Generate structured summary
-        summary_focus_topic = focus_topic or self._derive_auto_focus_topic(messages)
-        summary = self._generate_summary(turns_to_summarize, focus_topic=summary_focus_topic)
-
-        # If summary generation failed, behavior splits on
-        # ``abort_on_summary_failure`` (config: compression.abort_on_summary_failure):
-        #   True  → ABORT compression entirely. Return messages unchanged
-        #           and set _last_compress_aborted=True so callers can warn
-        #           the user and stop the auto-compress retry loop.
-        #   False → Fall through to the default fallback path below: insert
-        #           a deterministic "summary unavailable" handoff and drop
-        #           the middle window.  Records _last_summary_fallback_used /
-        #           _last_summary_dropped_count for gateway hygiene to
-        #           surface a warning.
-        # Default is False (historical behavior).
-        if not summary and self.abort_on_summary_failure:
-            n_skipped = compress_end - compress_start
-            self._last_summary_dropped_count = 0  # nothing actually dropped
-            self._last_summary_fallback_used = False
-            self._last_compress_aborted = True
-            if not self.quiet_mode:
-                logger.warning(
-                    "Summary generation failed — aborting compression "
-                    "(compression.abort_on_summary_failure=true). "
-                    "%d message(s) preserved unchanged. Conversation is "
-                    "frozen until the next /compress or /new.",
-                    n_skipped,
-                )
-            return messages
-
-        # Phase 4: Assemble compressed message list
-        compressed = []
-        for i in range(compress_start):
-            msg = messages[i].copy()
-            if i == 0 and msg.get("role") == "system":
-                existing = msg.get("content")
-                _compression_note = "[Note: Some earlier conversation turns have been compacted into a handoff summary to preserve context space. The current session state may still reflect earlier work, so build on that summary and state rather than re-doing work. Your persistent memory (MEMORY.md, USER.md) remains fully authoritative regardless of compaction.]"
-                if _compression_note not in _content_text_for_contains(existing):
-                    msg["content"] = _append_text_to_content(
-                        existing,
-                        "\n\n" + _compression_note if isinstance(existing, str) and existing else _compression_note,
-                    )
-            compressed.append(msg)
-
-        # If LLM summary failed, insert a deterministic fallback so the model
-        # gets at least locally recoverable continuity anchors instead of a
-        # content-free "N messages were removed" marker.
-        if not summary:
-            if not self.quiet_mode:
-                logger.warning("Summary generation failed — inserting deterministic fallback context summary")
-            n_dropped = compress_end - compress_start
-            self._last_summary_dropped_count = n_dropped
-            self._last_summary_fallback_used = True
-            summary = self._build_static_fallback_summary(
-                turns_to_summarize,
-                reason=self._last_summary_error,
-            )
-
-        _merge_summary_into_tail = False
-        last_head_role = messages[compress_start - 1].get("role", "user") if compress_start > 0 else "user"
-        first_tail_role = messages[compress_end].get("role", "user") if compress_end < n_messages else "user"
-        # Pick a role that avoids consecutive same-role with both neighbors.
-        # Priority: avoid colliding with head (already committed), then tail.
-        if last_head_role in {"assistant", "tool"}:
-            summary_role = "user"
-        else:
-            summary_role = "assistant"
-        # If the chosen role collides with the tail AND flipping wouldn't
-        # collide with the head, flip it.
-        if summary_role == first_tail_role:
-            flipped = "assistant" if summary_role == "user" else "user"
-            if flipped != last_head_role:
-                summary_role = flipped
-            else:
-                # Both roles would create consecutive same-role messages
-                # (e.g. head=assistant, tail=user — neither role works).
-                # Merge the summary into the first tail message instead
-                # of inserting a standalone message that breaks alternation.
-                _merge_summary_into_tail = True
-
-        # When the summary lands as a standalone role="user" message,
-        # weak models read the verbatim "## Active Task" quote of a past
-        # user request as fresh input (#11475, #14521). Append the explicit
-        # end marker — the same one used in the merge-into-tail path — so
-        # the model has a clear "summary above, not new input" signal.
-        if not _merge_summary_into_tail and summary_role == "user":
-            summary = (
-                summary
-                + "\n\n--- END OF CONTEXT SUMMARY — "
-                "respond to the message below, not the summary above ---"
-            )
-
-        if not _merge_summary_into_tail:
-            compressed.append({"role": summary_role, "content": summary})
-
-        for i in range(compress_end, n_messages):
-            msg = messages[i].copy()
-            if _merge_summary_into_tail and i == compress_end:
-                merged_prefix = (
-                    summary
-                    + "\n\n--- END OF CONTEXT SUMMARY — "
-                    "respond to the message below, not the summary above ---\n\n"
-                )
-                msg["content"] = _append_text_to_content(
-                    msg.get("content"),
-                    merged_prefix,
-                    prepend=True,
-                )
-                _merge_summary_into_tail = False
-            compressed.append(msg)
-
-        self.compression_count += 1
-
-        compressed = self._sanitize_tool_pairs(compressed)
-
-        # Replace image parts in all compressed messages before the newest
-        # image-bearing user turn with a short text placeholder. Without
-        # this, tail messages keep their original multi-MB base-64 image
-        # payloads forever, which can push every subsequent API request
-        # past the provider's body-size limit and wedge the session.
-        # Port of Kilo-Org/kilocode#9434.
-        compressed = _strip_historical_media(compressed)
-
-        new_estimate = estimate_messages_tokens_rough(compressed)
-        saved_estimate = display_tokens - new_estimate
-
-        # Anti-thrashing: track compression effectiveness
-        savings_pct = (saved_estimate / display_tokens * 100) if display_tokens > 0 else 0
-        self._last_compression_savings_pct = savings_pct
-        if savings_pct < 10:
-            self._ineffective_compression_count += 1
-        else:
-            self._ineffective_compression_count = 0
-
-        if not self.quiet_mode:
-            logger.info(
-                "Compressed: %d -> %d messages (~%d tokens saved, %.0f%%)",
+            self._structural_no_op_result(
+                telemetry, "no_compressible_window",
+                f"compress_start ({compress_start}) >= compress_end ({compress_end}) - transcript fits within tail budget",
                 n_messages,
-                len(compressed),
-                saved_estimate,
-                savings_pct,
             )
-            logger.info("Compression #%d complete", self.compression_count)
+            return canonical_messages
+        prepared = self._take_prepared_summary(
+            messages, compress_start, fresh=bool(fresh_summary or focus_topic or bypass_cooldown),
+            provider_context=bool(memory_context.strip()),
+        )
+        compress_end = prepared.compress_end if prepared is not None else compress_end
+        # Summarize first, archive after: the summarizer reads the ORIGINAL rows; _commit_window writes later.
+        plan, messages = messages, summary_view(messages, canonical_messages, compress_start, compress_end)
+        turns_to_summarize = messages[compress_start:compress_end]
+        scan = self._scan_window_handoffs(messages, compress_start, compress_end, turns_to_summarize)
+        turns_to_summarize = scan.turns_to_summarize
+        self._record_compression_regions(
+            head_messages=messages[:compress_start], middle_messages=turns_to_summarize, tail_messages=messages[compress_end:],
+        )
+        telemetry["chunk_count"] = 1 if turns_to_summarize else 0
+        if not turns_to_summarize:
+            # Window is only handoff rows (#59496): skip the aux call; _previous_summary is KEPT —
+            # it came from this transcript.
+            self._structural_no_op_result(
+                telemetry, "empty_post_handoff_window",
+                f"window {compress_start}-{compress_end} holds only already-summarized handoffs",
+                n_messages,
+            )
+            return canonical_messages
+        if not self.quiet_mode:
+            self._log_compression_start(
+                display_tokens, compress_start, compress_end, len(turns_to_summarize), n_messages - scan.tail_start,
+            )
 
+        # Phase 3: Generate structured summary (or skip the LLM when the middle is too small to matter)
+        # Choke point for staleness that arose during phases 1-2: everything below writes shared state
+        # (feasibility counters, fallback diagnostics, finalize's cursor/rearm resets), and the inner
+        # _summarize_window/_generate_summary gates cover staleness arising during the LLM call itself.
+        from agent.conversation_compression import _raise_if_stale_attempt
+
+        _raise_if_stale_attempt(self)
+        feasibility_skip = not (force or prepared) and (
+            self._fallback_streak_skip(telemetry)
+            or self._feasibility_skip(telemetry, turns_to_summarize, compress_start, compress_end)
+        )
+        summary = None  # pre-LLM summary skip (feasibility or benched model): no LLM call; Phase 4 inserts the deterministic fallback
+        if prepared:
+            # The pass ran this window through _generate_summary; adopt its result as an inline call would.
+            summary = self._adopt_prepared_summary(prepared)
+        elif not feasibility_skip:
+            summary = self._summarize_window(
+                messages, turns_to_summarize, scan, focus_topic, memory_context, bypass_cooldown,
+            )
+            if not summary and self._abort_on_summary_failure(
+                telemetry, compress_end - compress_start, scan.previous_summary_before,
+            ):
+                return canonical_messages
+        if not summary:
+            summary = self._fallback_summary_for_window(
+                telemetry, turns_to_summarize, compress_end - compress_start, feasibility_skip,
+            )
+        # Phase 4: the summary exists, so archive what the compaction drops or shortens, then assemble.
+        messages, pruned_count = self._commit_window(canonical_messages, plan, pruned_count, compress_start, compress_end)
+        compressed = self._assemble_with_archive_list(messages, compress_start, compress_end, scan, summary)
+        return self._finalize_compressed(compressed, canonical_messages, n_messages, spare_pending_images, pruned_count)
+
+    def _assemble_compressed(
+        self, messages: list[dict[str, Any]], compress_start: int, compress_end: int, scan: _HandoffScan, summary: str,
+    ) -> list[dict[str, Any]]:
+        """Head + summary + tail from the pruned copy: its tool-result demotions are what let an oversized
+        head/tail compress at all (#61932); tool-call arguments are never rewritten by pruning."""
+        compressed = self._assemble_head(messages, compress_start)
+        tail_messages = self._assemble_tail(messages, compress_end, scan.tail_start, scan.summary_indices)
+        summary, compressed, tail_messages = with_skill_safety_rule(summary, compressed, tail_messages)
+        summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx = (
+            self._summary_placement(compressed, tail_messages, compress_start)
+        )
+        summarized = messages[compress_start:scan.tail_start]  # what the summary replaces (a handoff can sit past the window): it keeps their data_use
+        if not merge_into_tail:
+            # Anchor timestamp to the summarized span so background compaction does not bump MAX(messages.timestamp) to now (#166359).
+            summary_ts = max((float(ts) for m in messages[compress_start:compress_end] if isinstance(m, dict)
+                              and not isinstance(ts := m.get("timestamp"), bool) and isinstance(ts, (int, float)) and ts > 0), default=None)
+            compressed.append({"role": summary_role, "content": summary + "\n\n" + _SUMMARY_END_MARKER,
+                               COMPRESSED_SUMMARY_METADATA_KEY: True, COMPRESSED_SUMMARY_HAS_USER_TURN_KEY: bool(self._summary_has_user_turn),
+                               **({"timestamp": summary_ts} if summary_ts is not None else {})})
+            stamp_data_use(compressed[-1], sorted(data_use_requirement(summarized)))
+        merge_target_idx = first_tail_visible_idx if force_user_leading and first_tail_visible_idx is not None else 0
+        # Never emit leading exempt tool rounds ahead of a merged user turn on a system-only head (#121880).
+        tail_offset = summary_tail_offset(compressed, merge_into_tail, force_user_leading, first_tail_visible_idx)
+        for tail_idx, msg in enumerate(tail_messages[tail_offset:], start=tail_offset):
+            if isinstance(msg, dict):
+                msg[_COMPACTION_TAIL_MARKER] = True  # archive_and_compact treats originals as superseded (#86366)
+            if merge_into_tail and tail_idx == merge_target_idx:
+                self._merge_summary_into_tail_row(msg, summary, summary_role, force_user_leading)
+                stamp_data_use(msg, sorted(data_use_requirement([msg, *summarized, *tail_messages[:tail_offset]])))
+            compressed.append(msg)
         return compressed
+
+
+def is_user_originated_turn(message: Any) -> bool:
+    """True for human-authored user turns (not compaction scaffolding); dispatchers must use this, not a bare role check."""
+    return user_originated_turn_view(message) is not None

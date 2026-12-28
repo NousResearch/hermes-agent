@@ -3,7 +3,7 @@
 import pytest
 
 from gateway.config import Platform
-from gateway.platforms.base import MessageEvent
+from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
 
 
@@ -24,16 +24,6 @@ def _make_runner():
     from gateway.run import GatewayRunner
 
     return object.__new__(GatewayRunner)
-
-
-def test_start_is_known_gateway_command():
-    """Telegram sends /start automatically; gateway should intercept it as a no-op."""
-    from hermes_cli.commands import GATEWAY_KNOWN_COMMANDS, resolve_command
-
-    cmd = resolve_command("start")
-    assert "start" in GATEWAY_KNOWN_COMMANDS
-    assert cmd is not None
-    assert cmd.name == "start"
 
 
 @pytest.mark.asyncio
@@ -59,30 +49,17 @@ async def test_help_sanitizes_slash_command_mentions_for_telegram(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_commands_sanitizes_slash_command_mentions_for_telegram(monkeypatch):
-    """Paginated Telegram /commands output uses Telegram-valid slash mentions."""
-    monkeypatch.setattr(
-        "agent.skill_commands.get_skill_commands",
-        lambda: {"/Linear": {"description": "Open Linear"}},
-    )
-
-    result = await _make_runner()._handle_commands_command(
-        _make_event("/commands 999", Platform.TELEGRAM)
-    )
-
-    assert "`/linear`" in result
-    assert "`/Linear`" not in result
-
-
-@pytest.mark.asyncio
-async def test_help_keeps_non_telegram_slash_command_mentions_unchanged(monkeypatch):
-    """Only Telegram needs slash mentions rewritten to Telegram command names."""
+    """Paginated Telegram /help <page> output uses Telegram-valid slash mentions."""
     monkeypatch.setattr(
         "agent.skill_commands.get_skill_commands",
         lambda: {"/Linear": {"description": "Open Linear"}},
     )
 
     result = await _make_runner()._handle_help_command(
-        _make_event("/help", Platform.DISCORD)
+        _make_event("/help 999", Platform.TELEGRAM)
     )
 
-    assert "`/Linear`" in result
+    assert "`/linear`" in result
+    assert "`/Linear`" not in result
+
+

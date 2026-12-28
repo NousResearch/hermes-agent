@@ -1,0 +1,17 @@
+name: font-controls
+title: Persian Hermes
+repo: https://github.com/Goodrich347/hermes-font-controls
+sha: 85a27144be16c19b228aa8c8b4598376b1691164
+description: "Persian and English typography for Hermes Desktop: favorite font chips (Persian and English), font files imported from Finder and cached locally, a separate Latin face, separate text sizes for replies and your own messages, line height and weights, tab and session title sizes, and chat width. Icon-only status bar popover. Disclosure — enabled by default; injects a stylesheet that restyles the Desktop chat transcript, composer width, tab strip and sidebar session titles (fonts, sizes, weights, line height, width) keyed on app data-slot selectors, so a Desktop update can break the styling; imported font files are cached in the plugin's own browser storage; settings stay in plugin storage, no network."
+maintainer: Goodrich347
+tier: community
+category: desktop
+requires_hermes: ">=0.21.3"
+docs_url: https://github.com/Goodrich347/hermes-font-controls#readme
+version: "2.5.1"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

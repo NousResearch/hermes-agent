@@ -1,0 +1,46 @@
+name: hermes-switchyard
+title: Hermes Switchyard
+repo: https://github.com/bgrablin/hermes-switchyard
+sha: 92934946e025240bf07d85e98fc162654c8dd193
+subdir: ""
+description: "Hermes Switchyard preloads relevant skills and trims large tool results. Run /switchyard wow to see how many turns had a verified skill preload, how much context was trimmed and what providers reported in costs. Disclosure — sends data to the hosted Jev decision service through TypeSafe or OpenRouter with your key, on by default once a key is set: trimming of large GitHub, web and MCP results sends up to 4,000 scrubbed characters of your current message and fixed field labels, never tool arguments or results; with 40 or more skills, or a list you set, skill routing sends up to 4,000 scrubbed characters of your message with skill names and descriptions, and staging sends short redacted summaries, tool or extension signals and shortlisted skills; the explicit tools send what they are given; scrubbing cannot catch every secret, so use only public or sanitized data, or set public_or_sanitized_data_ack and automatic_skill_public_or_sanitized_data_ack to false to decline; setup saves your key and turns on the plugin's toolset and its cache-locked compaction in your Hermes configuration unless you pass --no-cache-locked-compaction; that compaction sends structural metadata about chat messages, and redacted excerpts only if you allow them; full tool results and activity records are kept in private local files; local activity notices are on by default and make no network calls; off by default: adaptive reasoning effort, where every effort change can lose the provider's prompt cache, speculative verification, which runs the commands you approved in private snapshots, subagent routing, source prefetch, which can send up to 80,000 bytes from named files, computer use, which can send page content or unmasked window titles and control text, an experimental approval reviewer that can decide commands automatically, a session-only model switch you click to apply, and an optional proxy, where a proxy that inspects TLS can read your key and the data sent."
+maintainer: bgrablin
+tier: community
+category: tools
+requires_hermes: ">=0.21.3"
+docs_url: https://github.com/bgrablin/hermes-switchyard/blob/92934946e025240bf07d85e98fc162654c8dd193/docs/SETUP.md
+version: "0.7.1"
+image: https://raw.githubusercontent.com/bgrablin/hermes-switchyard/92934946e025240bf07d85e98fc162654c8dd193/docs/assets/hermes-switchyard-overview.png
+screenshots:
+- https://raw.githubusercontent.com/bgrablin/hermes-switchyard/92934946e025240bf07d85e98fc162654c8dd193/docs/assets/switchyard-inline-notice.png
+- https://raw.githubusercontent.com/bgrablin/hermes-switchyard/92934946e025240bf07d85e98fc162654c8dd193/docs/assets/hermes-switchyard-performance.png
+readme: true
+platforms:
+- linux
+- macos
+- windows
+capabilities:
+  provides_tools:
+  - jev_assess
+  - jev_computer_use
+  - jev_skill_select
+  - jev_skill_select_many
+  - jev_model_route
+  - jev_model_route_approved
+  - jev_session_search_rerank
+  provides_hooks:
+  - pre_tool_call
+  - transform_tool_result
+  - pre_llm_call
+  - post_llm_call
+  - post_tool_call
+  - post_api_request
+  - on_tool_start
+  - on_skill_lifecycle
+  - on_session_delete
+  - subagent_start
+  - subagent_stop
+  provides_middleware:
+  - llm_request
+  - tool_execution
+  requires_env: []

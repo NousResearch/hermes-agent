@@ -837,12 +837,13 @@ def _blocked_redirect_error(url: str) -> SSRFConnectionBlocked:
 
 def _spells_blocked_address(hostname: str) -> bool:
     """True when *hostname* means an address the policy refuses without any lookup: a ``localhost``
-    name, or an IPv4 address in the short, hex, octal or integer form a resolver may accept."""
+    name, or an IPv4 address in the short, hex, octal or integer form a resolver may accept. A bare
+    ``0x`` part is 0 to a WHATWG URL parser, which a proxy may use, but glibc does not read it."""
     if hostname == "localhost" or hostname.endswith(".localhost"):
         ip = ipaddress.IPv4Address("127.0.0.1")
     else:
         try:
-            ip = ipaddress.IPv4Address(socket.inet_aton(hostname))
+            ip = ipaddress.IPv4Address(socket.inet_aton(re.sub(r"(?<![^.])0x(?![^.])", "0", hostname)))
         except (OSError, ValueError):
             return False
     return _resolved_ip_block_reason(ip, _global_allow_private_urls()) is not None

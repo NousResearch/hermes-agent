@@ -15,14 +15,8 @@ import { useSessionView } from '../../session-view'
 import type { ComposerAtCompletionSource } from '../contrib'
 import { COMPOSER_AREAS } from '../contrib'
 
-import {
-  completionOwner,
-  completionOwnerKey,
-  draftPathKey,
-  draftPathTarget,
-  requestCompletion,
-  requestDraftPaths
-} from './completion-route'
+import { completionOwner, completionOwnerKey, requestCompletion } from './completion-route'
+import { draftPathKey, draftPathTarget, requestDraftPaths } from './draft-path-target'
 import type { CompletionEntry, CompletionPayload } from './use-live-completion-adapter'
 import { useLiveCompletionAdapter } from './use-live-completion-adapter'
 

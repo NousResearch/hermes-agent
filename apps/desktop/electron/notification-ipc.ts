@@ -2,6 +2,7 @@ import { BrowserWindow, ipcMain, Notification } from 'electron'
 
 import { createEventDeduper } from './event-dedupe'
 import { resolveNotificationAction } from './notification-actions'
+import { createNotificationLaunches } from './notification-launch'
 import type { createLinuxNotifications } from './notification-linux'
 import { createNotificationRegistry } from './notification-registry'
 import type { HermesNotification } from './notification-types'
@@ -11,50 +12,13 @@ interface NotificationHost {
   focusWindow: (window: BrowserWindow) => void
   platform?: NodeJS.Platform
   windowsStore?: boolean
+  execPath?: string
 }
 
-// XML 1.0 forbids most control characters and unpaired surrogates (a title or body
-// cut mid-emoji) outright, so they are dropped before escaping.
-const xmlText = (value: string): string =>
-  value
-    // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF\uFFFE\uFFFF]/gu, '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-
-// An MSIX toast click activates the app instead of emitting `click`, so the toast
-// itself has to name the chat to open: a `hermes://open/<id>` protocol launch.
-function sessionToastXml(title: string, body: string, sessionId: string, silent: boolean): string {
-  const launch = `hermes://open/${encodeURIComponent(sessionId)}`
-  const audio = silent ? '<audio silent="true"/>' : ''
-
-  return (
-    `<toast activationType="protocol" launch="${xmlText(launch)}">` +
-    '<visual><binding template="ToastGeneric">' +
-    `<text>${xmlText(title)}</text><text>${xmlText(body)}</text>` +
-    `</binding></visual>${audio}</toast>`
-  )
-}
-
-// Only a plain "open this chat" toast: buttons, icons and plugin callbacks cannot
-// be expressed by the launch URL and keep the options-built toast.
-function withSessionLaunch<
-  T extends { title: string; body: string; silent: boolean; icon?: string; actions: unknown[] }
->(options: T, payload: HermesNotification | undefined, isMsix: boolean): T & { toastXml?: string } {
-  if (
-    !isMsix ||
-    !payload?.focusSessionId ||
-    options.actions.length ||
-    options.icon ||
-    payload.activate ||
-    payload.notifyId
-  ) {
-    return options
-  }
-
-  return { ...options, toastXml: sessionToastXml(options.title, options.body, payload.focusSessionId, options.silent) }
+interface NativeNotifications {
+  dispose: () => void
+  /** Answers a toast click that came back as a link (null), or returns the link to route as usual. */
+  followLaunchLink: (url: string) => string | null
 }
 
 const flashingWindows = new WeakSet<BrowserWindow>()
@@ -79,8 +43,9 @@ export function registerNativeNotifications({
   getMainWindow,
   focusWindow,
   platform = process.platform,
-  windowsStore = Boolean(process.windowsStore)
-}: NotificationHost): { dispose: () => void } {
+  windowsStore = Boolean(process.windowsStore),
+  execPath = process.execPath
+}: NotificationHost): NativeNotifications {
   const dedupeIntervalMs = 1000
   const isDuplicateNotification = createEventDeduper(dedupeIntervalMs)
   const deliveries = new Map<string, Promise<boolean>>()
@@ -114,6 +79,7 @@ export function registerNativeNotifications({
   }
 
   const notifications = createNotificationRegistry({ releaseOnClose: isLinux })
+  const launches = createNotificationLaunches(execPath)
   const supported = () => isLinux || Notification.isSupported()
 
   ipcMain.handle('hermes:notify', async (event, payload: HermesNotification) => {
@@ -151,9 +117,11 @@ export function registerNativeNotifications({
     // Register the shared delivery promise synchronously before any async import so
     // concurrent peer renderers on the first Linux toast await the same outcome.
     const delivery = (async () => {
+      const launch = isMsix ? launches.describe(options, payload?.focusSessionId) : undefined
+
       const notification = isLinux
         ? (await getLinuxNotifications()).create(options)
-        : new Notification(withSessionLaunch(options, payload, isMsix))
+        : new Notification(launch ? { ...options, toastXml: launch.toastXml } : options)
 
       notification.on('click', () => {
         const window = targetWindow()
@@ -212,6 +180,14 @@ export function registerNativeNotifications({
       })
       notifications.retain(notification)
 
+      if (launch) {
+        launches.prune(notifications.has)
+        launches.track(launch.ticket, {
+          notification,
+          reachable: () => targetWindow()?.isDestroyed() === false
+        })
+      }
+
       // The toast is transient; flash the taskbar/dock entry until the window is focused.
       requestAttention(targetWindow())
 
@@ -235,6 +211,7 @@ export function registerNativeNotifications({
   ipcMain.handle('hermes:notify:supported', () => (isLinux ? getLinuxNotifications().then(linux => linux.available()) : supported()))
 
   return {
+    followLaunchLink: launches.follow,
     dispose: () => {
       disposed = true
       linuxController?.dispose()

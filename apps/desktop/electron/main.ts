@@ -14879,7 +14879,7 @@ ipcMain.handle('hermes:ambient:claim', (_event: IpcMainInvokeEvent, key: unknown
 
 const nativeNotifications = registerNativeNotifications({
   getMainWindow: (): BrowserWindow | null => mainWindow,
-  focusWindow
+  focusWindow: activateWindow
 })
 
 // Data-URL file load cap (composer attach + local previews). Main owns the
@@ -16263,6 +16263,12 @@ function handleDeepLink(url) {
     return
   }
 
+  url = nativeNotifications.followLaunchLink(url)
+
+  if (url === null) {
+    return rememberLog('[deeplink] notification click handled')
+  }
+
   if (handleLaunchDeepLink(url, DEEPLINK_SCHEMES, launchTarget())) {
     return rememberLog('[deeplink] launch link handled (content ignored)')
   }
@@ -16313,17 +16319,8 @@ function handleDeepLink(url) {
   // pane from the main process.
   if (kind === 'close-preview') {
     if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) {
-        mainWindow.restore()
-      }
-
-      // #130810: a tray-hidden primary reports invisible but not minimized;
-      // without an explicit show the focus below lands on a hidden window.
-      if (!mainWindow.isVisible()) {
-        mainWindow.show()
-      }
-
-      mainWindow.focus()
+      // #130810: also un-hides a tray-hidden primary.
+      activateWindow(mainWindow)
 
       if (mainWindow.isFullScreen()) {
         mainWindow.setFullScreen(false)

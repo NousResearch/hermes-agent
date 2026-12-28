@@ -7,8 +7,11 @@
 * **#175918**: a provider-proven overflow is never refused by the tripped ineffective breaker: the
   guard spends the breaker's probation probe on it (one strike dropped), so a resumed session whose
   breaker was left tripped compacts instead of ending ``compression_exhausted`` (the gateway's
-  auto-reset). Elective passes keep honouring the breaker, and they never spend the turn's last
-  compression attempt, so an overflow always gets one recovery pass before the cap can end the turn.
+  auto-reset). Elective passes keep honouring the breaker and keep the full attempt cap.
+* The rapid-refill pause holds only requests that still fit: a crossing past the whole window lifts it,
+  since a provider that truncates silently would never reject the request and start recovery.
+* After an in-place commit the compressor drops its cached previous summary, so a pass that follows
+  another writer's compaction summarises from that writer's newer handoff, not a stale copy.
 
 No ``unittest.mock`` and no monkeypatching: the agent runs against a local chat-completions server
 whose replies are scripted from the request itself (usage = a fixed prompt floor + bytes/4 of the
@@ -19,6 +22,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import tempfile
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -30,7 +34,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from agent.compaction.attempt import RAPID_REFILL_STRIKES
+from agent.compaction.attempt import RAPID_REFILL_STRIKES, RefillWatch
 from agent.compaction.guard import (
     INEFFECTIVE_BREAKER_STRIKES,
     GuardSnapshot,
@@ -40,7 +44,6 @@ from agent.compaction.guard import (
 )
 from agent.compaction.policy import CompactionPolicy
 from agent.compaction.session import CompactionSession
-from agent.compaction.turn.preflight_flow import attempt_budget_admits
 
 _SETTINGS = settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 _AGENT_SETTINGS = settings(
@@ -66,6 +69,7 @@ class LoopbackProvider:
     tool_paths: list[str] = field(default_factory=list)
     prompts: list[Any] = field(default_factory=list)
     events: list[str] = field(default_factory=list)  # "summary" / "overflow" / "reply", in arrival order
+    summary_requests: list[str] = field(default_factory=list)  # each summariser request, lower-cased
     summaries: int = 0
     overflows: int = 0
 
@@ -103,7 +107,9 @@ class LoopbackProvider:
             if "tools" not in body and "summarization agent creating a context checkpoint" in text:
                 self.summaries += 1
                 self.events.append("summary")
-                prompt, message = 500, {"role": "assistant", "content": _SUMMARY_TEXT}
+                self.summary_requests.append(text)
+                prompt = 500
+                message = {"role": "assistant", "content": f"SUMMARY-{self.summaries} marker.\n" + _SUMMARY_TEXT}
             else:
                 prompt = self.floor + len(json.dumps(body["messages"])) // 4
                 if self.window is not None and prompt > self.window:
@@ -262,26 +268,29 @@ def test_session_owner_applies_the_probe_then_elective_sees_one_strike(strikes: 
     assert session.evaluate_guard(Trigger.PRE_API, now_monotonic=now, now_wall=now).allow
 
 
-# -- #175918: elective passes leave the turn's last attempt to overflow recovery ------------------------
+# -- the rapid-refill pause never holds a request past the whole window ----------------------------------
+
+
+def _tripped_watch(threshold: int) -> RefillWatch:
+    watch = RefillWatch()
+    for _ in range(RAPID_REFILL_STRIKES):
+        watch.note_cleared(threshold - threshold // 50, threshold)
+        watch.note_reading(threshold - threshold // 60, threshold)
+        watch.note_over_threshold(threshold + threshold // 100, threshold)
+    assert watch.tripped
+    return watch
 
 
 @_SETTINGS
-@given(cap=st.integers(1, 10), attempts=st.integers(0, 12))
-def test_attempt_budget_reserves_the_last_attempt_for_overflow(cap: int, attempts: int) -> None:
-    assert attempt_budget_admits(attempts, cap, provider_overflow=True) is (attempts < cap)
-    reserve = 1 if cap > 1 else 0
-    assert attempt_budget_admits(attempts, cap, provider_overflow=False) is (attempts < cap - reserve)
-
-
-@_SETTINGS
-@given(cap=st.integers(2, 10), plan=st.lists(st.booleans(), max_size=30))
-def test_no_elective_sequence_spends_the_overflow_attempt(cap: int, plan: list[bool]) -> None:
-    attempts = 0
-    for refund in plan:  # each elective pass that is admitted spends one; a lock skip refunds it
-        if attempt_budget_admits(attempts, cap, provider_overflow=False):
-            attempts += 0 if refund else 1
-    assert attempts <= cap - 1
-    assert attempt_budget_admits(attempts, cap, provider_overflow=True)
+@given(threshold=st.integers(10_000, 500_000), extra=st.integers(0, 400_000), spare=st.integers(1, 400_000))
+def test_refill_pause_lifts_only_past_the_whole_window(threshold: int, extra: int, spare: int) -> None:
+    window = threshold + spare
+    held = _tripped_watch(threshold)
+    held.note_over_threshold(min(window - 1, threshold + extra), threshold, window)
+    assert held.tripped  # still fits the window: the pause holds
+    lifted = _tripped_watch(threshold)
+    lifted.note_over_threshold(window + extra, threshold, window)
+    assert not lifted.tripped and lifted.strikes == 0
 
 
 # -- #175334: flushing memory for a compaction keeps the guard latches; a session end wipes them -------
@@ -298,29 +307,31 @@ def _drive_marginal_refills(cc: Any, cycles: int) -> None:
         cc.should_compress(t + t // 100)
 
 
-def test_memory_flush_keeps_latches_and_session_end_wipes_them(tmp_path: Path, provider_factory: Any) -> None:
-    provider = provider_factory(floor=1_000)
-    db, history = _store(tmp_path, "latches", rows=4, chars=100)
-    agent = _agent(provider, db, "latches", window=128_000, threshold=40_000)
-    cc = agent.context_compressor
-
-    @_AGENT_SETTINGS
-    @given(refills=st.integers(0, RAPID_REFILL_STRIKES - 1), rejections=st.integers(0, 3))
-    def check(refills: int, rejections: int) -> None:
-        agent.commit_memory_session(history)  # a real boundary: start every example clean
-        _drive_marginal_refills(cc, refills)
-        for _ in range(rejections):
-            cc.record_rejected_compaction()
-        watch, strikes, count = cc._refill_watch, cc._refill_watch.strikes, cc._ineffective_compression_count
-        assert (strikes, count) == (refills, rejections)
-        agent.flush_memory_session(history)
-        assert cc._refill_watch is watch and watch.strikes == strikes
-        assert cc._ineffective_compression_count == count
-        agent.commit_memory_session(history)
-        assert cc._refill_watch.strikes == 0 and not cc._refill_watch.tripped
-        assert cc._ineffective_compression_count == 0
-
-    check()
+@_AGENT_SETTINGS
+@given(refills=st.integers(0, RAPID_REFILL_STRIKES - 1), rejections=st.integers(0, 3))
+def test_memory_flush_keeps_latches_and_session_end_wipes_them(refills: int, rejections: int) -> None:
+    # Each example gets its own store and agent: no saved state crosses generated draws.
+    with tempfile.TemporaryDirectory(prefix="refill-latches-") as home:
+        provider = LoopbackProvider(floor=1_000)
+        db, history = _store(Path(home), "latches", rows=4, chars=100)
+        agent = _agent(provider, db, "latches", window=128_000, threshold=40_000)
+        try:
+            cc = agent.context_compressor
+            _drive_marginal_refills(cc, refills)
+            for _ in range(rejections):
+                cc.record_rejected_compaction()
+            watch, strikes, count = cc._refill_watch, cc._refill_watch.strikes, cc._ineffective_compression_count
+            assert (strikes, count) == (refills, rejections)
+            agent.flush_memory_session(history)
+            assert cc._refill_watch is watch and watch.strikes == strikes
+            assert cc._ineffective_compression_count == count
+            agent.commit_memory_session(history)
+            assert cc._refill_watch.strikes == 0 and not cc._refill_watch.tripped
+            assert cc._ineffective_compression_count == 0
+        finally:
+            agent.close()
+            db.close()
+            provider.close()
 
 
 # -- end to end through real compactions ---------------------------------------------------------------
@@ -382,3 +393,42 @@ def test_overflow_after_elective_passes_still_gets_a_recovery_pass(tmp_path: Pat
         assert "summary" in events[first_overflow:] and events.count("overflow") >= 2, events
     else:
         assert result.get("completed"), (events, result.get("final_response"))
+
+
+def test_pass_after_another_writer_summarises_from_its_newer_handoff(tmp_path: Path, provider_factory: Any) -> None:
+    """Two agents on one session (separate store handles): A compacts, B compacts, A compacts again. A's
+    third pass must carry B's summary forward; a summary cached in A since its own first pass must not
+    replace it. Each summary the provider writes is numbered (SUMMARY-n)."""
+    from persistence.conversation.messages import NewMessage
+    from persistence_assembly import open_persistence, profile_scope
+
+    provider = provider_factory(floor=1_000)
+    db_a, _ = _store(tmp_path, "shared", rows=16, chars=4_000)
+    db_b = open_persistence(profile_scope(home=tmp_path / "state"), eager=True)
+    agent_a = _agent(provider, db_a, "shared", window=128_000, threshold=10_000, prepare_ahead=False)
+    agent_b = _agent(provider, db_b, "shared", window=128_000, threshold=10_000, prepare_ahead=False)
+
+    def grow(db: Any, start: int) -> None:
+        for i in range(start, start + 12):
+            db.messages.append("shared", NewMessage(role="user" if i % 2 == 0 else "assistant",
+                                                    content=f"later record {i} " + "w" * 4_000))
+
+    def compact(agent: Any, db: Any) -> None:
+        rows = [m.as_openai_message() for m in db.messages.read_conversation("shared")]
+        before = provider.summaries
+        agent._compress_context(rows, "sys", approx_tokens=60_000, task_id="t", trigger="turn_start_threshold")
+        assert provider.summaries == before + 1, provider.events
+
+    try:
+        compact(agent_a, db_a)
+        grow(db_b, 100)
+        compact(agent_b, db_b)
+        grow(db_a, 200)
+        compact(agent_a, db_a)
+        third = provider.summary_requests[-1]
+        assert "summary-2 marker" in third, "A's third pass lost B's newer summary"
+        stored = json.dumps([m.as_openai_message() for m in db_a.messages.read_conversation("shared")])
+        assert "SUMMARY-3 marker" in stored
+    finally:
+        agent_b.close()
+        db_b.close()

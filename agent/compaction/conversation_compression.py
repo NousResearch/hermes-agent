@@ -1140,7 +1140,12 @@ def _commit_compaction(
             # The session continues on the same id, so this is a memory flush, never the engine's
             # session end: that reset would erase the guard latches and attempt telemetry (#175334).
             agent.flush_memory_session(original_messages)
-            from agent.compaction.context_compressor import PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, stamp_db_persisted_markers
+            from agent.compaction.context_compressor import (
+                PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, ContextCompressor, stamp_db_persisted_markers,
+            )
+            if isinstance(agent.context_compressor, ContextCompressor):
+                # The transcript, not this compressor, owns the newest handoff: re-read it next pass.
+                agent.context_compressor.forget_transcript_summary()
             from hermes_cli.partial_compress import rejoin_compressed_head_and_tail
             # In-place compaction: same session_id; soft-archive old turns (active=0, still
             # searchable) + insert `compressed` atomically; no pre-flush (tail already in).

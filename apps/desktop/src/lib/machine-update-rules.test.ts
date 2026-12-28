@@ -75,6 +75,16 @@ const CASES: Case[] = [
   // Steps: a receipt stage is recorded when it ends, so the step shown is the one after it.
   { expected: { phase: 'updating', step: null }, name: 'running, no stages', seen: answered() },
   { expected: { step: 1 }, name: 'nothing ended yet', seen: answered({}, stages()) },
+  {
+    expected: { step: 1 },
+    name: 'the machine keeps receipts, and ours is not written yet',
+    seen: answered({}, { ...stages('apply', 'deps', 'build'), action_id: 'b2' })
+  },
+  {
+    expected: { step: null },
+    name: 'receipts of an older Hermes name no action',
+    seen: answered({}, { stages: [] })
+  },
   { expected: { step: 2 }, name: 'the snapshot ended', seen: answered({}, stages('plan', 'snapshot')) },
   {
     expected: { step: 3 },

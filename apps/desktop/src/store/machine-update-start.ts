@@ -6,14 +6,13 @@
  */
 
 import type { DesktopConnectionUpdateResult, DesktopRegistryConnection } from '@/global'
-import { isLive } from '@/lib/machine-update-rules'
 import {
-  $machineUpdateRuns,
   adoptMachineUpdate,
   beginMachineUpdate,
   dropMachineUpdate,
   failMachineUpdate,
-  followMachineUpdate
+  followMachineUpdate,
+  isMachineUpdating
 } from '@/store/machine-update-progress'
 import { recheckAfterUpdate } from '@/store/machine-versions'
 
@@ -82,14 +81,10 @@ export async function startMachineUpdates(
     return results
   }
 
-  const underWay = (row: DesktopRegistryConnection) => {
-    const run = $machineUpdateRuns.get()[row.id]
-
-    return run !== undefined && isLive(run)
-  }
-
   // Asked one by one: a machine that takes its time to answer must not hold up the others' rows.
-  const followed = rows.filter(row => row.kind === 'remote' && !underWay(row)).map(row => startFollowed(row, ask))
+  const followed = rows
+    .filter(row => row.kind === 'remote' && !isMachineUpdating(row.id))
+    .map(row => startFollowed(row, ask))
 
   const remote = await Promise.all([
     startOthers(

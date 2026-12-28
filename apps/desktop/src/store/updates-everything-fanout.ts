@@ -17,6 +17,7 @@ import { translateNow } from '@/i18n'
 import { currentShellWording, resolveTranslations } from '@/i18n/registry'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { $connectionsRegistry, refreshConnectionsRegistry } from '@/store/connections'
+import { isMachineUpdating } from '@/store/machine-update-progress'
 import { startMachineUpdates, type UpdateAllBridge } from '@/store/machine-update-start'
 import { blockedMachines, refreshMachineVersion, uncheckedMachines, updateAllPlan } from '@/store/machine-versions'
 import { notify } from '@/store/notifications'
@@ -91,7 +92,10 @@ export async function runEverythingFanOut(excludeIds: string[]): Promise<void> {
   const bridge = window.hermesDesktop?.connections
   const registry = $connectionsRegistry.get() ?? (await refreshConnectionsRegistry().catch(() => null))
   const remaining = (registry?.connections ?? []).filter(
-    connection => !excludeIds.includes(connection.id) && !isAgentToolsOnlyConnection(connection)
+    connection =>
+      !excludeIds.includes(connection.id) &&
+      !isAgentToolsOnlyConnection(connection) &&
+      !isMachineUpdating(connection.id)
   )
   const updateAll = bridge?.updateAll
 

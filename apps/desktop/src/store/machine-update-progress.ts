@@ -11,7 +11,9 @@ import { randomUuid } from '@hermes/shared'
 import { atom, type ReadableAtom } from 'nanostores'
 
 import { getActionStatus, getUpdateReceipt } from '@/api/system'
+import { machineUpdateCopy, machineUpdateView } from '@/app/settings/machine-update-copy'
 import type { DesktopRegistryConnection } from '@/global'
+import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { isAuthRejection } from '@/lib/auth-rejection'
 import { redactBrowserLogText } from '@/lib/browser-client-log-redaction'
 import {
@@ -26,6 +28,7 @@ import { readKey, writeKey } from '@/lib/storage'
 import { receiptProvesOutcome } from '@/lib/update-proof'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $machineVersions, refreshMachineVersion } from '@/store/machine-versions'
+import { notify } from '@/store/notifications'
 import type { UpdateReceiptDetail } from '@/types/hermes'
 
 import { connectionTargetKey } from '../../electron/connection-target'
@@ -41,8 +44,8 @@ const SLEEP_GAP_MS = 60_000
 const SAVE_WATCHED_EVERY_MS = 30_000
 const VERSION_WAIT_MS = 5 * 60_000
 const MESSAGE_MAX = 200
-/** Silence after which the row says it is trying to reach the machine. */
-export const QUIET_MS = 60_000
+// A silence this long shows on the row, so the other windows need to know of it.
+const QUIET_MS = 60_000
 
 // The request never left this computer, so no update can have started.
 const NEVER_SENT_RE =
@@ -128,6 +131,27 @@ function publish(id: string, run: MachineUpdateRun | undefined): void {
   }
 
   $runs.set(withRun($runs.get(), id, run))
+
+  if (run && previous?.runId === run.runId && isLive(previous)) {
+    announceEnd(run)
+  }
+}
+
+/** One toast for a result that needs the user, from the window that saw it. Success stays quiet. */
+function announceEnd(run: MachineUpdateRun): void {
+  if (isLive(run) || run.phase === 'cancelled' || (run.phase === 'done' && !run.owed)) {
+    return
+  }
+
+  const row = $connectionsRegistry.get()?.connections.find(({ id }) => id === run.connectionId)
+  const message = $messages.get()[run.runId]
+
+  notify({
+    id: `machine-update:${run.runId}`,
+    kind: 'warning',
+    message: machineUpdateView(run, machineUpdateCopy(getRuntimeI18nLocale()), { message }).text,
+    title: row?.label
+  })
 }
 
 const runById = (runId: string) => Object.values($runs.get()).find(run => run.runId === runId)
@@ -456,6 +480,13 @@ export function stopMachineUpdateFollowing(): void {
   sending.clear()
   $runs.set({})
   $messages.set({})
+}
+
+/** Whether this machine's update is under way (another must not be started). */
+export function isMachineUpdating(connectionId: string): boolean {
+  const run = $runs.get()[connectionId]
+
+  return run !== undefined && isLive(run)
 }
 
 // ── Starting and ending a run ───────────────────────────────────────────────

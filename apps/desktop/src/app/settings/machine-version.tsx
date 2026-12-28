@@ -7,10 +7,12 @@ import type { DesktopConnectionUpdateResult, DesktopRegistryConnection } from '@
 import { type Translations, useI18n } from '@/i18n'
 import { sortConnectionsForDisplay } from '@/lib/connection-display'
 import { Loader2 } from '@/lib/icons'
+import { isLive, type MachineUpdateRun } from '@/lib/machine-update-rules'
 import { confirm } from '@/store/confirm'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { checkMachineUpdateAgain, isMachineUpdating } from '@/store/machine-update-progress'
 import { startMachineUpdates } from '@/store/machine-update-start'
 import {
   $machineVersions,
@@ -27,6 +29,8 @@ import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import { $updateStatus, confirmRunningWork, openUpdateOverlayFor, startActiveUpdate } from '@/store/updates'
 
+import { type MachineUpdateCopy, useMachineUpdateCopy } from './machine-update-copy'
+import { useMachineUpdateRun } from './machine-update-line'
 import {
   blockedMachineNotice,
   machinePlanCopy,
@@ -251,10 +255,16 @@ export function useUpdateAllMachines(connections: readonly DesktopRegistryConnec
     // The plan reads these answers, not the shared cache a newer background probe may own.
     const answers = await refreshMachineVersions({ interactive: true }).finally(() => setBusy(false))
     // The confirm names the machines in the order both lists show them.
-    const plan = updateAllPlan(sortConnectionsForDisplay(connections), answers)
+    const idle = sortConnectionsForDisplay(connections).filter(({ id }) => !isMachineUpdating(id))
+    const plan = updateAllPlan(idle, answers)
     const planCopy = machinePlanCopy(locale, redesign, s)
 
     if (plan.run.length === 0) {
+      // The machines still updating say so on their own rows.
+      if (idle.length < connections.length) {
+        return
+      }
+
       notifyNothingToUpdate(plan, planCopy, s.updateAll)
 
       return
@@ -290,25 +300,68 @@ export function useUpdateAllMachines(connections: readonly DesktopRegistryConnec
   return { available: Boolean(updateAll) && connections.length > 1, busy, run }
 }
 
-/** A row's waiting update: its badge and, when the app may update that machine, its Update action. */
+/** The row's menu takes the keyboard's place when its update button goes. */
+function handFocusToRowMenu(button: HTMLButtonElement | null) {
+  return () => {
+    if (button && button === document.activeElement) {
+      button
+        .closest('[data-slot="settings-row"]')
+        ?.querySelector<HTMLElement>('.gateway-connection-menu')
+        ?.focus()
+    }
+  }
+}
+
+/** What a row's button does for the run it shows; with none, the version decides. */
+function runButton(run: MachineUpdateRun | undefined, copy: MachineUpdateCopy): null | string {
+  if (!run) {
+    return null
+  }
+
+  return isLive(run)
+    ? copy.buttonUpdating
+    : run.phase === 'failed'
+      ? copy.buttonRetry
+      : run.phase === 'unknown' || run.phase === 'sign-in'
+        ? copy.buttonCheck
+        : null
+}
+
+/** A row's waiting update: its badge and, when the app may update that machine, its Update action.
+ *  While an update of it runs (or ended badly) the button is that run's. */
 export function MachineUpdateAction({ row }: { row: DesktopRegistryConnection }) {
   const { t } = useI18n()
   const copy = useMachineVersionCopy()
+  const updateCopy = useMachineUpdateCopy()
   const version = useStore($machineVersions)[row.id]
+  const updateRun = useMachineUpdateRun(row.id)
   const [busy, setBusy] = useState(false)
-  const badge = machineUpdateBadge(version, copy)
+  const live = updateRun !== undefined && isLive(updateRun)
+  const ofRun = runButton(updateRun, updateCopy)
+  const badge = ofRun ? null : machineUpdateBadge(version, copy)
   // The window's own machine updates through its own gateway, which the SSH updater's refusal is not about.
   const thisWindow = useWindowMachineId() === row.id
   // This device's update is the app's: a release already staged in the background installs on restart.
   const staged = Boolean(useStore($updateStatus)?.preparedVersion) && version?.state === 'known' && version.viaApp
 
-  if (!badge || version?.state !== 'known') {
+  // A finished update has nothing left to offer, whatever the version read before it still says.
+  if (updateRun?.phase === 'done' || (!ofRun && !badge)) {
     return null
   }
 
-  const blocked = Boolean(version.blocker) && !thisWindow
+  const blocked = !ofRun && version?.state === 'known' && Boolean(version.blocker) && !thisWindow
 
   const run = async () => {
+    if (busy || live) {
+      return
+    }
+
+    if (updateRun?.phase === 'unknown' || updateRun?.phase === 'sign-in') {
+      checkMachineUpdateAgain(row.id)
+
+      return
+    }
+
     setBusy(true)
 
     try {
@@ -318,18 +371,30 @@ export function MachineUpdateAction({ row }: { row: DesktopRegistryConnection })
     }
   }
 
+  const label = ofRun ?? (staged ? t.updates.restartToUpdate : copy.update)
+  const asking = busy && !live
+
   return (
     <span className="flex items-center gap-2" data-slot="machine-update">
-      <Pill tone="warn">{badge}</Pill>
+      {badge && <Pill tone="warn">{badge}</Pill>}
       {blocked && (
         <span className="text-xs text-(--ui-text-tertiary)" data-slot="machine-update-hint">
           {copy.updateOnRemote}
         </span>
       )}
-      {version.updatable && !blocked && (
-        <Button disabled={busy} onClick={() => void run()} size="sm" variant="outline">
-          {busy ? <Loader2 className="animate-spin" /> : null}
-          {busy ? copy.updating : staged ? t.updates.restartToUpdate : copy.update}
+      {(ofRun || (version?.state === 'known' && version.updatable && !blocked)) && (
+        // Disabled in name only: a disabled button would drop the keyboard's place in the list.
+        <Button
+          aria-disabled={busy || live}
+          aria-label={`${asking ? copy.updating : label}: ${row.label}`}
+          className="aria-disabled:cursor-default aria-disabled:opacity-50"
+          onClick={() => void run()}
+          ref={handFocusToRowMenu}
+          size="sm"
+          variant="outline"
+        >
+          {asking ? <Loader2 className="animate-spin" /> : null}
+          {asking ? copy.updating : label}
         </Button>
       )}
     </span>

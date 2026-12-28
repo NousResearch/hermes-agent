@@ -148,8 +148,14 @@ function judgeRunning(run: MachineUpdateRun, seen: SeenStatus): MachineUpdateRun
 }
 
 /** Steps only move forward, and only this run's own receipt moves them. */
-function laterStep(run: MachineUpdateRun, receipt: UpdateReceiptDetail | null): MachineUpdateStep | null {
-  const seen = receipt && run.actionId && receipt.action_id === run.actionId ? stepFromStages(receipt.stages) : null
+function laterStep(run: MachineUpdateRun, receipt: null | UpdateReceiptDetail): MachineUpdateStep | null {
+  // Unread, or from a Hermes that does not say whose receipt it is.
+  if (!run.actionId || receipt?.action_id === undefined) {
+    return run.step
+  }
+
+  // Still an earlier run's: this machine records steps, and ours has ended none yet.
+  const seen = receipt.action_id === run.actionId ? stepFromStages(receipt.stages) : 1
 
   return seen === null || (run.step ?? 0) > seen ? run.step : seen
 }

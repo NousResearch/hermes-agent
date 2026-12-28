@@ -67,6 +67,7 @@ import { $projectTree, allProjectTreeSessions } from './project-tree'
 import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait'
 import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
 import { migrateResumeLastSessionForProfile } from './resume-last-session'
+import { roomMemberStoredId } from './room-views'
 import { projectRuntimeStatus, type RuntimeStatus } from './runtime-status'
 import {
   $activeSessionId,
@@ -1691,9 +1692,7 @@ export function storedSessionIdForRuntimeId(sessionId: string): null | string {
   // the same tick, while the resume sets the runtime active before the view
   // republishes the mirror. The composer's control read lands in that gap
   // and, with nothing to translate, never reaches the stored-id hint.
-  const selected = $selectedStoredSessionId.get()
-
-  return sessionId === $activeSessionId.get() && selected ? selected : null
+  return (sessionId === $activeSessionId.get() && $selectedStoredSessionId.get()) || roomMemberStoredId(sessionId)
 }
 
 const BOT_CHAT_SCOPE_KEY = 'hermes.desktop.botChatSessions.v1'

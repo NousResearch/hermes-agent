@@ -98,6 +98,7 @@ const NO_MEMBERS: CanonicalRoomMember[] = []
 const NO_OVERVIEW_OPEN = atom(false)
 const NO_OVERVIEW_KEY = atom<null | string>(null)
 const usePortalShell = 'usePortalShell' in sdk ? sdk.usePortalShell : undefined
+const trackRoomView = 'trackRoomView' in sdk ? sdk.trackRoomView : undefined
 
 function useGroupOverviewBridge({
   binding,
@@ -238,6 +239,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const [binding] = useState(() => ({ ...initialBinding }))
   const labels = useCanonicalGroupLabels()
   const methods = useGroupMethods(binding, visible)
+  // The bots of this group chat open pages beside it only while a window has it open.
+  useEffect(() => trackRoomView?.(binding.roomId, visible), [binding, visible])
   const [state, setState] = useState<RoomState | null>(null)
   const [events, setEvents] = useState<RoomEvent[]>([])
   const [error, setError] = useState('')

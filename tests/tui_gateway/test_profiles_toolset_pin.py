@@ -46,3 +46,30 @@ def test_empty_pin_clears_the_pin_and_falls_back_to_the_platform_default():
     _toolsets, pinned = _describe_toolsets(cfg)
     assert pinned is None
     assert set(_get_platform_tools(cfg, "cli", include_default_mcp_servers=False)) != {"web"}
+
+
+def _described_enabled(cfg: dict) -> tuple[set[str], set[str], set[str] | None]:
+    toolsets, pinned = _describe_toolsets(cfg)
+    return {t["name"] for t in toolsets if t["enabled"]}, {t["name"] for t in toolsets}, pinned
+
+
+@pytest.mark.parametrize("pin", [["hermes-cli"], ["hermes"]])
+def test_describe_expands_a_composite_pin_like_the_runtime(pin):
+    from tools.toolsets import _get_platform_tools
+
+    cfg = {"platform_toolsets": {"cli": pin}}
+    enabled, listed, pinned = _described_enabled(cfg)
+    assert pinned is not None
+    assert {"web", "terminal", "file"} <= enabled
+    assert enabled == set(_get_platform_tools(cfg, "cli", include_default_mcp_servers=False)) & listed
+
+
+@pytest.mark.parametrize(("pin", "extra", "expected"), [
+    (["web", "terminal"], {}, {"web", "terminal"}),
+    ([], {}, set()),
+    (["web", "terminal"], {"agent": {"disabled_toolsets": ["web"]}}, {"terminal"}),
+])
+def test_describe_reports_an_explicit_pin_after_disabled_toolsets(pin, extra, expected):
+    enabled, _listed, pinned = _described_enabled({"platform_toolsets": {"cli": pin}, **extra})
+    assert pinned is not None
+    assert enabled == expected

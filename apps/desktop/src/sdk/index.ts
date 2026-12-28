@@ -1871,6 +1871,7 @@ export {
 export { cn } from '@/lib/utils'
 export { $artifactRegistry, artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 export { gatewayActivationEpoch, useGatewayActivationEpoch } from '@/store/gateway'
+export { takeAnnouncedTurn } from '@/store/native-notifications'
 export {
   type OverviewContribution,
   publishOverviewContribution,

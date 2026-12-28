@@ -15,8 +15,8 @@ export interface RosterChromeMessages {
 export const ROSTER_CHROME = {
   'en': {
     title: "Bots",
-    toastsOn: "Activity toasts on — click to silence",
-    toastsOff: "Activity toasts off — click to enable",
+    toastsOn: "Activity notifications on — click to silence",
+    toastsOff: "Activity notifications off — click to enable",
     newMenu: "New…",
     filter: "Filter roster",
     filtersActive: count => `Filter roster, ${count} active`,

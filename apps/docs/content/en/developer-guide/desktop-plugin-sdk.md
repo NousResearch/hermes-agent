@@ -1621,7 +1621,7 @@ busy flag.
 ```ts
 host.notify({ kind, message, title?, detail?, action? })  // toast; returns id
 host.notifyError(error, fallbackMessage)                   // toast an error
-ctx.os.notify({ title, body?, silent?, icon?, activate?, onActivate?, actions? })
+ctx.os.notify({ title, body?, tag?, silent?, icon?, activate?, onActivate?, actions? })
                                            // native OS notification (attributed to your plugin)
 ctx.os.openExternal(url)                   // OS default handler (browser, mail, spotify:) → Promise<boolean>
 ctx.os.revealPath(path)                    // reveal in Finder / Explorer → Promise<boolean>

@@ -16,6 +16,7 @@ import {
   host,
   markSessionUnreadFinished,
   setBotChatUnreadOwners,
+  takeAnnouncedTurn,
   waitForBotChatReply
 } from '@hermes/plugin-sdk'
 
@@ -44,7 +45,8 @@ import { botCanonicalSessionId, hydrateRosterBot } from './row-helpers'
 import { bumpBotOpenGeneration, getBotOpenGeneration, getPluginCtx } from './shared'
 import type { CanonicalSession, RosterRow } from './types'
 
-/** User pref: toast on every new bot activity. Default OFF — a busy roster
+/** User pref: announce every new bot activity, as a toast and, while Hermes is in the background, as an
+ *  OS notification. Default OFF — a busy roster
  *  (cron runs, bot-to-bot chatter) turns the toasts into a firehose, and the
  *  unread badge already carries the signal. Persisted via ctx.storage. */
 export const $activityToasts = atom(false)
@@ -599,6 +601,8 @@ export function trackInboundActivity(roster: RosterRow[]) {
 
 function notifyActivity(bot: RosterRow, key: string, activity: NonNullable<ReturnType<typeof botActivitySession>>) {
   const canonical = activity === bot.canonical_session
+  const id = activitySessionId(activity)
+  const announced = takeAnnouncedTurn([activity.id, id])
   if (isActivityOnScreen(bot, activity, canonical)) {
     if (canonical) {
       void refreshOpenBotChat(bot)
@@ -609,7 +613,6 @@ function notifyActivity(bot: RosterRow, key: string, activity: NonNullable<Retur
 
   // Compression rotates Bot Chat's tip. Use the root for its dot, but never
   // attribute an advance in a visible side session to that hidden chat.
-  const id = activitySessionId(activity)
   if (id) {
     const connection = canonical && botUnreadConnection(bot)
     if (connection) {
@@ -630,11 +633,18 @@ function notifyActivity(bot: RosterRow, key: string, activity: NonNullable<Retur
   if ($activityToasts.get()) {
     const label = displayName(bot, meta)
     const inbound = /^Message from/i.test(preview)
-    host.notify({
-      kind: 'info',
-      title: inbound ? `\uD83E\uDD16 New message for ${label}` : `${label} has new activity`,
-      message: preview.slice(0, 140) || 'Open the chat to see it.'
-    })
+    const title = inbound ? `\uD83E\uDD16 New message for ${label}` : `${label} has new activity`
+    const message = preview.slice(0, 140) || 'Open the chat to see it.'
+    host.notify({ kind: 'info', title, message })
+    if (!announced) {
+      getPluginCtx()?.os?.notify({
+        title,
+        body: message,
+        tag: `${key}:${activity.last_active ?? ''}`,
+        onActivate: () =>
+          canonical || !id ? void openRosterBot(bot) : host.openSession(id, { profile: botUnreadProfile(bot) })
+      })
+    }
   }
 }
 

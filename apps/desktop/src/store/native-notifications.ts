@@ -369,6 +369,21 @@ export function turnDoneNotificationWouldFire(sessionId: string): boolean {
   return nativeNotificationPasses({ kind: 'turnDone', sessionId }) && hostCanNotify()
 }
 
+// Stored chats whose finished turn already sent its own OS notification.
+const announcedTurns = new Set<string>()
+
+function noteAnnouncedTurn({ kind, sessionId }: NativeNotificationInput): void {
+  if (sessionId && TURN_COMPLETION_KINDS.has(kind)) {
+    announcedTurns.add(storedSessionIdForRuntimeId(sessionId) ?? sessionId)
+  }
+}
+
+/** Whether the turn that just finished in this stored chat (any of its *ids*) already sent its own OS
+ *  notification. Answers yes once per turn, so a roster poll that sees the same reply later stays quiet. */
+export function takeAnnouncedTurn(ids: (null | string | undefined)[]): boolean {
+  return ids.filter(id => id && announcedTurns.delete(id)).length > 0
+}
+
 /** Returns true when the notification passed every guard and was handed to the
  *  OS bridge — callers registering per-notification state (plugin handlers)
  *  must only do so on true, or suppressed/throttled notifications leak it. */
@@ -383,6 +398,8 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
   if (throttled(throttleKey, Date.now(), input.coalesceTtlMs)) {
     return false
   }
+
+  noteAnnouncedTurn(input)
 
   const namedKey = input.sessionId ? (input.namedTitleKey ?? NAMED_TITLE_KEYS[input.kind]) : undefined
   const title =
@@ -429,6 +446,9 @@ export interface PluginNativeNotificationInput {
   title: string
   body?: string
   silent?: boolean
+  /** What this notification is about (one message, one job). Different tags never replace each other,
+   *  and one tag is shown once a minute, however many windows send it. */
+  tag?: string
   /** Absolute filesystem path for the notification icon. */
   icon?: string
   /**
@@ -510,6 +530,7 @@ export function dispatchPluginNativeNotification(pluginId: string, input: Plugin
     actions,
     activate,
     body: input.body,
+    ...(input.tag ? { coalesceKey: `plugin:${pluginId}:${input.tag}`, coalesceTtlMs: 60_000 } : {}),
     global: true,
     icon: input.icon,
     kind: 'plugin',

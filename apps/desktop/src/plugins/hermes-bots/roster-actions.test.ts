@@ -18,7 +18,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RosterRow } from './types'
 
-const { hostMock, markUnreadMock, storageMock } = vi.hoisted(() => {
+const { hostMock, markUnreadMock, osNotifyMock, storageMock, takeAnnouncedTurnMock } = vi.hoisted(() => {
   let focused = ''
   let focusedOwner: { connectionId: string; profile: string } | null = null
 
@@ -39,7 +39,9 @@ const { hostMock, markUnreadMock, storageMock } = vi.hoisted(() => {
       }
     },
     markUnreadMock: vi.fn(),
-    storageMock: { get: vi.fn(), set: vi.fn() }
+    osNotifyMock: vi.fn(),
+    storageMock: { get: vi.fn(), set: vi.fn() },
+    takeAnnouncedTurnMock: vi.fn(() => false)
   }
 })
 
@@ -53,6 +55,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
     host: hostMock,
     markSessionUnreadFinished: markUnreadMock,
     queryClient: { invalidateQueries: vi.fn() },
+    takeAnnouncedTurn: takeAnnouncedTurnMock,
     useQuery: vi.fn(),
     useValue: vi.fn()
   }
@@ -61,7 +64,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
 vi.mock('./shared', () => ({
   bumpBotOpenGeneration: vi.fn(),
   getBotOpenGeneration: vi.fn(),
-  getPluginCtx: () => ({ storage: storageMock }),
+  getPluginCtx: () => ({ os: { notify: osNotifyMock }, storage: storageMock }),
   ID: 'hermes-bots'
 }))
 
@@ -236,6 +239,27 @@ describe('new activity after the seed', () => {
 
     expect(hostMock.notify).toHaveBeenCalledTimes(1)
     expect(hostMock.notify.mock.calls[0][0]).toMatchObject({ kind: 'info', message: 'a plain update' })
+  })
+
+  it('opted in, sends the OS notification too, unless the finished turn already sent its own', async () => {
+    const { $activityToasts, trackInboundActivity } = await loadActions()
+
+    trackInboundActivity([chatting('researcher', 5000)])
+    trackInboundActivity([chatting('researcher', 6000, 'while off')])
+    expect(osNotifyMock).not.toHaveBeenCalled()
+
+    $activityToasts.set(true)
+    trackInboundActivity([chatting('researcher', 7000, 'the nightly report')])
+    expect(osNotifyMock).toHaveBeenCalledTimes(1)
+    expect(osNotifyMock.mock.calls[0][0]).toMatchObject({
+      body: 'the nightly report',
+      title: expect.stringMatching(/researcher/i)
+    })
+
+    takeAnnouncedTurnMock.mockReturnValueOnce(true)
+    trackInboundActivity([chatting('researcher', 8000, 'an answer')])
+    expect(hostMock.notify).toHaveBeenCalledTimes(2)
+    expect(osNotifyMock).toHaveBeenCalledTimes(1)
   })
 
   it('titles a bot-to-bot delivery differently from ordinary activity', async () => {

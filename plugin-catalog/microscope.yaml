@@ -1,9 +1,9 @@
 name: microscope
 title: Microscope Memory
 repo: https://github.com/silentnoisehun/microscope-memory
-sha: 09003ee68e3b1941c1b1ad9aaf620453b35bc9b7
+sha: 0644930c961ba332d0394f83d48ed4f77af0b57e
 subdir: integrations/hermes
-version: "0.2.0"
+version: "0.2.1"
 description: >-
   Living local memory home for a Hermes agent: layered memory, corrections kept beside the
   original, a hard rule that a dream is never fact, candle embeddings mandatory, and a
@@ -17,12 +17,13 @@ description: >-
   locale, Hugging Face cache settings, MICROSCOPE_CONFIG) and reads/writes only its own
   home directory; backup/export tools write only into that home's backups/exports folders.
   The optional daemon is a long-running background process the user installs explicitly.
-  The binary is obtained separately from the Microscope Memory repo; each agent gets its
-  own empty home.
+  The binary is obtained separately from the Microscope Memory repo; each profile gets its own empty home (<profile>/microscope-home).
+  Minimum microscope-mem release: v2.1.3, the first release containing the pinned
+  embedding-model revision.
 maintainer: silentnoisehun
 tier: community
 category: memory
-docs_url: https://github.com/silentnoisehun/microscope-memory/blob/09003ee68e3b1941c1b1ad9aaf620453b35bc9b7/integrations/hermes/README.md
+docs_url: https://github.com/silentnoisehun/microscope-memory/blob/0644930c961ba332d0394f83d48ed4f77af0b57e/integrations/hermes/README.md
 readme: true
 platforms: []
 capabilities:

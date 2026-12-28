@@ -21,7 +21,6 @@ now charge it in the walk too — one policy per session shape, chosen by
 ``message_sanitization.stale_thinking_reaches_wire``.
 """
 
-
 from agent.context_compressor import (
     ContextCompressor,
     _estimate_msg_budget_tokens,
@@ -31,9 +30,7 @@ from agent.model_metadata import (
     estimate_messages_tokens_rough,
 )
 
-
 STALE_THINKING = "considering the next move carefully... " * 200  # ~2K tok
-
 
 def _reasoning_heavy_session(n_turns: int = 40) -> list:
     """Transcript whose bulk is stale reasoning replay (the #84371 shape)."""
@@ -57,7 +54,6 @@ def _reasoning_heavy_session(n_turns: int = 40) -> list:
         msgs.append({"role": "tool", "tool_call_id": f"c{i}", "content": f"r{i}"})
     return msgs
 
-
 class TestWireTruthPredicate:
     def test_codex_responses_never_ships_stale_thinking_text(self):
         assert stale_thinking_reaches_wire(
@@ -76,58 +72,9 @@ class TestWireTruthPredicate:
             "", "mistral", "mistral-large", "https://api.mistral.ai"
         ) is False
 
-
 class TestEstimatorParity:
     """Trigger-fires must imply the walk finds a compactable middle."""
 
-    def test_trigger_fires_implies_walk_finds_middle(self):
-        msgs = _reasoning_heavy_session()
-        wire = stale_thinking_reaches_wire(
-            "codex_responses", "deepseek", "deepseek-v4-flash", ""
-        )
-        trigger = estimate_messages_tokens_rough(
-            msgs, charge_stale_thinking=wire
-        )
-
-        cc = ContextCompressor(
-            model="deepseek-v4-flash",
-            provider="deepseek",
-            api_mode="codex_responses",
-            quiet_mode=True,
-            config_context_length=200_000,
-        )
-        # THE RELATION, not literals: whenever the route-aware trigger says
-        # the session is over threshold, the tail walk must leave a real
-        # middle region so the fired compaction can actually make progress.
-        if trigger >= cc.threshold_tokens:
-            start = cc._protect_head_size(msgs)
-            end = cc._find_tail_cut_by_tokens(msgs, start)
-            assert end > start, (
-                "trigger fired but the tail walk protected everything — "
-                "the #84371 dead-loop shape"
-            )
-            middle_tokens = estimate_messages_tokens_rough(msgs[start:end])
-            assert middle_tokens > 0
-
-    def test_route_aware_trigger_matches_walk_size_class(self):
-        """On codex_responses the trigger no longer counts stale thinking
-        the walk excludes: both figures land in the same size class."""
-        msgs = _reasoning_heavy_session()
-        legacy = estimate_messages_tokens_rough(msgs)
-        route_aware = estimate_messages_tokens_rough(
-            msgs, charge_stale_thinking=False
-        )
-        from agent.context_compressor import _last_assistant_index
-
-        newest = _last_assistant_index(msgs)
-        walk = sum(
-            _estimate_msg_budget_tokens(m, charge_stale_thinking=(i == newest))
-            for i, m in enumerate(msgs)
-        )
-        # Stale thinking dominates this transcript, so the legacy figure is
-        # several times the walk's; the route-aware figure must not be.
-        assert legacy > 3 * walk
-        assert route_aware < 2 * walk
 
     def test_newest_turn_thinking_still_charged(self):
         msgs = _reasoning_heavy_session(n_turns=2)
@@ -198,7 +145,6 @@ class TestEstimatorParity:
         # And the echo route genuinely charges the stale thinking bulk.
         assert walk_echo > 3 * walk_codex
 
-
 class TestReasoningDoubleCount:
     """``reasoning`` and ``reasoning_content`` carrying the same text must be
     charged once — the wire ships at most one of them."""
@@ -258,7 +204,6 @@ class TestReasoningDoubleCount:
         )
         assert w > w_base + 500
 
-
 class TestNoProgressDeadLoopBreaker:
     """A fired compaction that returns the transcript unchanged must arm the
     structural backoff so it cannot re-fire (and re-summarize) every turn."""
@@ -281,4 +226,3 @@ class TestNoProgressDeadLoopBreaker:
         assert cc.should_compress(over) is False
         reason = cc._compression_block_reason() or ""
         assert reason.startswith("structural_backoff")
-

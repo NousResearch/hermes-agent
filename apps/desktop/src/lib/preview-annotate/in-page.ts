@@ -1,12 +1,17 @@
 /**
  * Guest-page comment overlay. Injected as source into the preview webview —
  * no imports, no module constants, every value the body needs lives inside
- * `annotateInPage`. Same contract as `watchInPage`.
+ * `annotateInPageCore` or arrives as its argument: the secret-control rule is
+ * `secretKit`, shared with the act engine and injected next to it. Same
+ * contract as `watchInPage`.
  *
  * pointer-events on the host capture clicks while mode is on; hit-testing
  * briefly disables them so elementFromPoint sees the real page. Teardown
  * removes the host entirely so nothing can stick over the page.
  */
+
+import { secretKit } from '../preview-secret'
+import type { SecretKit } from '../preview-secret'
 
 export const ANNOTATE_HOST_TAG = 'hermes-annotate'
 
@@ -54,7 +59,12 @@ export interface AnnotateInPage {
   wait: () => Promise<AnnotatePageEvent>
 }
 
+/** In-process entry point (tests, the host). Not stringified, free to import. */
 export function annotateInPage(doc: Document): AnnotateInPage {
+  return annotateInPageCore(doc, secretKit())
+}
+
+function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
   const win = doc.defaultView
   // Literals, not imports: this function is stringified into the guest page.
   const blue = '#2F80ED'
@@ -259,63 +269,117 @@ export function annotateInPage(doc: Document): AnnotateInPage {
    * whatever the page put there: a filled password box, a token in a hidden
    * input, an api-key data attribute. Redaction happens on a clone here, in
    * the guest, so the secret never reaches the host, the composer, or the
-   * model — the same reason `browser_type` masks what it types.
+   * model. Same reason `browser_type` masks what it types.
+   *
+   * Walk every descendant, not just form controls. A comment on a parent of a
+   * `data-api-key` node still serializes that child. Also clear the live
+   * `.value` of secret-shaped fields: typed passwords and secret textareas do
+   * not always show up as attributes. Target text is taken from this same
+   * clone so a textarea body cannot leak after the HTML is clean.
    */
-  const markupOf = (el: Element): string => {
+  const { echoes, isSecretControl, looksSecret, repeats, ties } = secrets
+
+  const clearControlValue = (node: Element): void => {
+    const tag = node.tagName.toLowerCase()
+
+    if (tag === 'input' || tag === 'select') {
+      const field = node as HTMLInputElement
+      field.value = '[redacted]'
+      node.setAttribute('value', '[redacted]')
+    }
+
+    if (tag === 'textarea') {
+      const field = node as HTMLTextAreaElement
+      field.value = '[redacted]'
+      node.textContent = '[redacted]'
+    }
+
+    // A select's options are its possible contents; anything else secret
+    // (a contenteditable, a `data-secret` node) holds them as text.
+    if (tag !== 'input' && tag !== 'textarea') {
+      node.textContent = tag === 'select' ? '' : '[redacted]'
+    }
+  }
+
+  const redactClone = (el: Element): Element | null => {
     let clone: Element
 
     try {
       clone = el.cloneNode(true) as Element
     } catch {
-      return ''
+      return null
     }
 
+    // Classified on the live nodes, not the copies: whether a box was ever a
+    // password is remembered per element, and the copy is a new element.
+    const originals: Element[] = [el]
     const nodes: Element[] = [clone]
-    const nested = clone.querySelectorAll('input, textarea, select, [data-secret]')
+    const liveNested = el.querySelectorAll('*')
+    const nested = clone.querySelectorAll('*')
 
     for (let i = 0; i < nested.length; i++) {
+      originals.push(liveNested[i])
       nodes.push(nested[i])
     }
 
-    for (const node of nodes) {
-      const tag = node.tagName.toLowerCase()
-      const type = (node.getAttribute('type') || '').toLowerCase()
-      const secretField = tag === 'input' && (type === 'password' || type === 'hidden')
-      const names = node.getAttributeNames()
+    // A password field's label, hint, output or legend can show what the
+    // field holds. The page may have changed since the last pick, so the ties
+    // are looked up afresh for each one.
+    const tied = ties(doc)
 
-      for (const name of names) {
-        const lower = name.toLowerCase()
+    nodes.forEach((node, i) => {
+      const live = originals[i]
+      const held = tied(live)
 
-        if (lower === 'value' && (secretField || node.getAttribute('value'))) {
-          node.setAttribute(name, secretField ? '[redacted]' : node.getAttribute(name) || '')
-        }
+      for (const name of node.getAttributeNames()) {
+        const value = node.getAttribute(name) || ''
 
-        if (/key|token|secret|password|auth|session|credential/.test(lower)) {
+        if (looksSecret(name) || echoes(live, value) || repeats(held, value)) {
           node.setAttribute(name, '[redacted]')
         }
       }
 
-      if (secretField) {
-        node.setAttribute('value', '[redacted]')
+      if (isSecretControl(live)) {
+        clearControlValue(node)
+      }
+    })
+
+    // Innermost first, so only the smallest part that repeats the contents is
+    // blanked. A copy can be split across text nodes, hence the whole text.
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const held = tied(originals[i])
+
+      if (held.length && repeats(held, nodes[i].textContent || '')) {
+        const texts = doc.createTreeWalker(nodes[i], 4)
+
+        for (let text = texts.nextNode(); text; text = texts.nextNode()) {
+          text.nodeValue = ''
+        }
+
+        nodes[i].insertBefore(doc.createTextNode('[redacted]'), nodes[i].firstChild)
       }
     }
 
-    const html = clone.outerHTML || ''
+    return clone
+  }
 
+  const budgetHtml = (html: string): string => {
     if (html.length <= htmlBudget) {
       return html
     }
 
-    // Keep the opening tag — where the classes and props live — over the tail.
+    // Keep the opening tag, where the classes and props live, over the tail.
     return `${html.slice(0, htmlBudget - 1)}…`
   }
 
   const identityOf = (el: Element): AnnotatePageIdentity => {
-    const text = (el.textContent || '').replace(/\s+/g, ' ').trim()
+    const clone = redactClone(el)
+    const html = clone ? budgetHtml(clone.outerHTML || '') : ''
+    const text = ((clone ?? el).textContent || '').replace(/\s+/g, ' ').trim()
 
     return {
       css: readCss(el),
-      html: markupOf(el),
+      html,
       selector: cssPath(el),
       tag: el.tagName.toLowerCase(),
       text: text.length > 80 ? `${text.slice(0, 79)}…` : text
@@ -845,5 +909,5 @@ export function annotateInPage(doc: Document): AnnotateInPage {
 
 /** Source for `executeJavaScript` — the guest page has no module graph. */
 export function annotateInPageSource(): string {
-  return `(${annotateInPage.toString()})(document)`
+  return `(${annotateInPageCore.toString()})(document, (${secretKit.toString()})())`
 }

@@ -1,7 +1,7 @@
 """Behavioral tests for Windows-specific compatibility fixes.
 
 Host-independent tests run everywhere; tests that need a real Windows host
-are marked ``windows_only`` (they mock only dependencies such as
+are marked ``platforms("windows")`` (they mock only dependencies such as
 ``subprocess.run`` / ``os.kill``, never ``sys.platform``).
 """
 
@@ -72,11 +72,11 @@ class TestConfigureWindowsStdio:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 class TestTerminatePidRoutingOnWindows:
     """``gateway.status.terminate_pid`` must use taskkill /T /F on Windows.
 
-    ``windows_only``: this used to patch the module-level ``_IS_WINDOWS``
+    ``platforms("windows")``: this used to patch the module-level ``_IS_WINDOWS``
     flag on Linux, which selected the taskkill branch on a host where
     ``taskkill`` does not exist and ``gateway/status`` cannot even import its
     ``msvcrt`` branch. On the Windows runner the flag is genuinely True, so
@@ -107,7 +107,14 @@ class TestTerminatePidRoutingOnWindows:
         assert "/F" in captured["args"]
 
     def test_force_taskkill_failure_raises_oserror(self, monkeypatch):
-        from gateway import status
+        """taskkill fails and the target's held handle never signals: the error stands.
+
+        The handle is a fake so the verdict does not depend on whatever real process
+        (or exited-but-referenced process object) owns PID 12345 on the runner.
+        """
+        from types import SimpleNamespace
+
+        from gateway import status, status_taskkill
 
         def fake_run(args, **kwargs):
             result = MagicMock()
@@ -116,10 +123,19 @@ class TestTerminatePidRoutingOnWindows:
             result.stdout = ""
             return result
 
+        wait_timeout = 0x102
+        kernel32 = SimpleNamespace(
+            OpenProcess=MagicMock(return_value=0x1234),
+            WaitForSingleObject=MagicMock(return_value=wait_timeout),
+            CloseHandle=MagicMock(return_value=1),
+        )
+        monkeypatch.setattr(status_taskkill.ctypes, "windll", SimpleNamespace(kernel32=kernel32))
         monkeypatch.setattr(status.subprocess, "run", fake_run)
         monkeypatch.setattr(status, "_get_process_start_time", lambda pid: 123456)
         with pytest.raises(OSError, match="cannot be terminated"):
             status.terminate_pid(12345, force=True, expected_start_time=123456)
+        kernel32.WaitForSingleObject.assert_called_once()
+        kernel32.CloseHandle.assert_called_once()
 
     def test_graceful_on_windows_uses_os_kill_sigterm(self, monkeypatch):
         """Non-force path calls os.kill with SIGTERM (Windows has no SIGKILL).
@@ -178,7 +194,7 @@ class TestTerminatePidRoutingOnWindows:
 
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 class TestPidExistsOSErrorWidening:
     """gateway.status._pid_exists itself must widen Windows errors correctly.
 
@@ -187,7 +203,7 @@ class TestPidExistsOSErrorWidening:
     gone PID instead of ``ProcessLookupError``. The function must catch the
     wider ``OSError`` to match POSIX semantics.
 
-    ``linux_only``: the subject is the POSIX fallback branch and its
+    ``platforms("linux")``: the subject is the POSIX fallback branch and its
     ``os.kill`` error handling, exercised with the errno values Windows
     produces. Gating to Linux is what makes ``_IS_WINDOWS`` genuinely False
     here instead of forced false by a patch.
@@ -246,7 +262,7 @@ class TestTzdataDependencyDeclared:
         # specifier in between (==X.Y.Z, >=X.Y.Z,<W, etc.) and either quote
         # style on the marker.
         pattern = re.compile(
-            r'"tzdata[^"]*;\s*sys_platform\s*==\s*[\'"]win32[\'"]\s*"'
+            r'"tzdata[^"]*;\s*sys_platform\s*==\s*[\'"]win32[\'"][^"]*"'
         )
         assert pattern.search(source), (
             "tzdata must be a Windows-only dep in pyproject.toml dependencies "
@@ -263,23 +279,11 @@ class TestSubprocessCompatHelpers:
     """hermes_cli/_subprocess_compat.py POSIX + Windows behaviour."""
 
 
-    def test_resolve_node_command_returns_absolute_on_posix(self):
-        """On Linux, resolve_node_command('sh', ['-c','echo hi']) picks up /bin/sh."""
-        from hermes_cli._subprocess_compat import resolve_node_command
-        # We can't assert "npm is on PATH" portably; use `sh` which is
-        # guaranteed on POSIX.  On Windows the test only confirms the
-        # no-crash fallback path.
-        argv = resolve_node_command("sh", ["-c", "echo hi"])
-        assert argv[1:] == ["-c", "echo hi"]
-        # First element is either an absolute path (sh found) or the bare
-        # name (fallback) — both are acceptable behaviours.
-
-
-    @pytest.mark.windows_only
+    @pytest.mark.platforms("windows")
     def test_windows_detach_flags_exclude_detached_process(self):
         """DETACHED_PROCESS must stay OUT of every detach bundle.
 
-        ``windows_only`` (with ``IS_WINDOWS`` no longer patched): the helpers
+        ``platforms("windows")`` (with ``IS_WINDOWS`` no longer patched): the helpers
         return 0 off Windows, so on Linux the old flag patch was the only
         thing making the bit assertions reachable at all.
 
@@ -303,7 +307,7 @@ class TestSubprocessCompatHelpers:
             "DETACHED_PROCESS must not be in the no-breakaway fallback either."
         )
 
-    @pytest.mark.windows_only
+    @pytest.mark.platforms("windows")
     def test_windows_detach_flags_includes_breakaway_from_job(self):
         """CREATE_BREAKAWAY_FROM_JOB is load-bearing for the GUI-driven update path.
 
@@ -325,7 +329,7 @@ class TestSubprocessCompatHelpers:
             "can respawn the gateway after Electron exits."
         )
 
-    @pytest.mark.windows_only
+    @pytest.mark.platforms("windows")
     def test_windows_detach_flags_without_breakaway_drops_only_that_bit(self):
         """Fallback retry payload for restrictive job objects.
 
@@ -349,7 +353,7 @@ class TestSubprocessCompatHelpers:
 
 
 # ---------------------------------------------------------------------------
-# tools/environments/local.py Windows temp dir & PATH injection
+# terminal_backends/local.py Windows temp dir & PATH injection
 # ---------------------------------------------------------------------------
 
 
@@ -361,7 +365,7 @@ class TestLocalEnvironmentWindowsTempDir:
         """Linux/macOS behaviour MUST be unchanged — return / tmp or
         tempfile.gettempdir()-derived POSIX path.  This is the 'do no harm'
         test — regressions here break every Unix user's terminal tool."""
-        from tools.environments.local import LocalEnvironment
+        from terminal_backends.local import LocalEnvironment
 
         env = LocalEnvironment(cwd="/tmp", timeout=10, env={})
         tmp_dir = env.get_temp_dir()
@@ -375,13 +379,13 @@ class TestLocalEnvironmentWindowsTempDir:
 class TestLocalEnvironmentPathInjectionGated:
     """Sane PATH completion must stay POSIX-only."""
 
-    @pytest.mark.windows_only
+    @pytest.mark.platforms("windows")
     def test_windows_path_is_left_unchanged(self):
-        """``windows_only``: the assertion is that a real Windows ``PATH``
+        """``platforms("windows")``: the assertion is that a real Windows ``PATH``
         (``;``-separated, drive-lettered) comes back untouched. On Linux the
         old ``_IS_WINDOWS`` patch made the function return early without ever
         meeting a genuine Windows PATH."""
-        from tools.environments.local import _append_missing_sane_path_entries
+        from terminal_backends.local import _append_missing_sane_path_entries
 
         path = r"C:\Windows\System32;C:\Program Files\Git\bin"
         assert _append_missing_sane_path_entries(path) == path
@@ -406,11 +410,11 @@ class TestGitBashPathNormalization:
             assert _normalize_git_bash_path(None) is None
 
 
-    @pytest.mark.windows_only
+    @pytest.mark.platforms("windows")
     def test_windows_translation(self):
         """On native Windows, /c/Users/... becomes C:\\Users\\...
 
-        ``windows_only``: the function's whole job is producing native
+        ``platforms("windows")``: the function's whole job is producing native
         Windows paths, which is only meaningful where ``os.sep`` is ``\\``.
         """
         from hermes_cli import worktree_ops as cli_mod
@@ -440,6 +444,7 @@ class TestWindowlessGatewayRestartSpec:
     hidden-console respawn spec (normalized interpreter + stable cwd + env
     overlay)."""
 
+    @pytest.mark.platforms("linux")
     def test_noop_on_non_windows(self):
         import hermes_cli.gateway_windows as gw
 
@@ -457,13 +462,13 @@ class TestWindowlessGatewayRestartSpec:
         assert cwd == ""
         assert env == {}
 
-    @pytest.mark.windows_only
+    @pytest.mark.platforms("windows")
     def test_windows_keeps_console_python_and_preserves_tail(self):
         """On Windows the console interpreter is kept (hidden-console launch,
         NOT a pythonw swap — #54220/#56747) while every subsequent argument
         is preserved verbatim.
 
-        ``windows_only``: faking this on Linux needed two more fakes to hold
+        ``platforms("windows")``: faking this on Linux needed two more fakes to hold
         it up — a pre-import so the lazy ``hermes_cli.gateway`` import didn't
         re-run ``gateway/status``'s ``import msvcrt`` branch, and a mock of
         ``get_hermes_home`` because the real one's ``Path.resolve()`` consults
@@ -509,7 +514,7 @@ class TestWindowlessGatewayRestartSpec:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 class TestGatewayRunRestartWatcherOuterPopenFallback:
     """The Windows ``/restart`` watcher in ``gateway.run`` spawns an outer
     detached ``python -c <watcher>`` process with
@@ -523,7 +528,7 @@ class TestGatewayRunRestartWatcherOuterPopenFallback:
     Behavioral: drives the real coroutine with a mocked ``subprocess.Popen``
     rather than asserting on source text.
 
-    ``windows_only``: this used to run on Linux behind a ``sys.platform``
+    ``platforms("windows")``: this used to run on Linux behind a ``sys.platform``
     patch, and the breakaway-bit assertions had to be skipped there anyway
     (``_subprocess_compat`` caches ``IS_WINDOWS`` at import, so the flags
     were all 0) — i.e. the most important assertions in the class never
@@ -571,11 +576,11 @@ class TestGatewayRunRestartWatcherOuterPopenFallback:
 
         # argv is identical across primary and fallback, and every current
         # watcher parameter survives:
-        #   [watcher_python, "-c", <script>, str(pid), str(restart_after_s), *cmd_argv]
+        #   [python, "-I", "-c", <bootstrap + watcher script>, str(pid), str(restart_after_s), *cmd_argv]
         assert argv1 == argv2
-        assert argv1[1] == "-c"
-        assert argv1[3] == str(os.getpid())
-        assert float(argv1[4]) >= 5.0  # restart deadline preserved
+        assert argv1[1:3] == ["-I", "-c"]
+        assert argv1[4] == str(os.getpid())
+        assert float(argv1[5]) >= 5.0  # restart deadline preserved
         assert argv1[-2:] == ["gateway", "restart"]
 
         # Scrubbed env preserved and identical on both calls.

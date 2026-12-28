@@ -1,9 +1,42 @@
-import { reconnectBackoffDelayMs } from '@hermes/shared'
+import { isStableOpen, pluginSocketPathFor, reconnectBackoffDelayMs } from '@hermes/shared'
+import type { ReadableAtom } from 'nanostores'
 
 import type { HermesConnection } from '@/global'
+import { hostHas } from '@/lib/host-capabilities'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 
-import { getApiRequestConnection, getApiRequestProfile, hermesApi, profileScoped } from './client'
+import {
+  $apiRequestScope,
+  getApiRequestConnection,
+  getApiRequestProfile,
+  hermesApi,
+  type OwnerScope,
+  profileScoped
+} from './client'
+
+/** The (connection, profile) a plugin's backend call goes to. */
+interface PluginRequestScope {
+  connectionId: null | string
+  profile: null | string
+}
+
+// The agent a plugin is used for (`$focusedAgentOwner`), pushed from store/focused-agent — the same
+// no-store-import seam as setSessionOwnerResolver. Unset (no store loaded), calls ride the ambient scope.
+let $pluginOwner: null | ReadableAtom<null | OwnerScope> = null
+
+export function setPluginRequestOwner(owner: null | ReadableAtom<null | OwnerScope>): void {
+  $pluginOwner = owner
+}
+
+/** The agent the plugin is used for when known, else the window's ambient scope. */
+function pluginRequestScope(): PluginRequestScope {
+  const owner = $pluginOwner?.get()
+
+  return {
+    connectionId: owner?.connectionId || getApiRequestConnection(),
+    profile: owner?.profile || getApiRequestProfile()
+  }
+}
 
 /** Resolve the ACTIVE backend's connection descriptor, (connectionId,
  *  profile)-scoped — mirroring how store/profile resolves $connection: a
@@ -19,10 +52,9 @@ import { getApiRequestConnection, getApiRequestProfile, hermesApi, profileScoped
  *  openSecondary bounds the same *For/plain pair.
  *
  *  Exported for tests. */
-export async function activeConnection(): Promise<HermesConnection> {
+export async function activeConnection(scope: PluginRequestScope = pluginRequestScope()): Promise<HermesConnection> {
   const getConnectionFor = window.hermesDesktop.getConnectionFor
-  const connectionId = getApiRequestConnection()
-  const profile = getApiRequestProfile()
+  const { connectionId, profile } = scope
 
   if (connectionId && getConnectionFor) {
     return withTimeout(
@@ -66,15 +98,18 @@ function pluginPathSuffix(caller: string, path: string): string {
 /** The plugin REST door. Every call is scoped BY CONSTRUCTION to the plugin's
  *  own backend namespace — `path` is relative to `/api/plugins/<pluginId>`
  *  ('/board' → `/api/plugins/kanban/board`), so a plugin can't address another
- *  plugin's API or a core route through it. Profile-aware like every desktop
- *  REST call. Broader reach (core endpoints, another namespace) is the future
- *  declared-capability seam; today the namespace IS the boundary. */
+ *  plugin's API or a core route through it. It goes to the backend of the agent
+ *  the plugin is used for (ENGINEERING.md § Plugin scoping), else the ambient
+ *  profile like every desktop REST call. Broader reach (core endpoints, another
+ *  namespace) is the future declared-capability seam; today the namespace IS
+ *  the boundary. */
 export async function pluginRest<T>(pluginId: string, path: string, opts: PluginRestOptions = {}): Promise<T> {
   if (!window.hermesDesktop?.api) {
     throw new Error('Hermes desktop bridge unavailable')
   }
 
   const suffix = pluginPathSuffix('pluginRest', path)
+  const owner = $pluginOwner?.get()
 
   return hermesApi<T>({
     path: `/api/plugins/${pluginId}${suffix}`,
@@ -82,39 +117,167 @@ export async function pluginRest<T>(pluginId: string, path: string, opts: Plugin
     body: opts.body,
     upload: opts.upload,
     timeoutMs: opts.timeoutMs,
-    ...profileScoped()
+    ...profileScoped(),
+    ...(owner?.profile ? { profile: owner.profile } : {}),
+    ...(owner?.connectionId ? { connectionId: owner.connectionId } : {})
   })
 }
+
+/** Refusals in a row that do not clear by themselves before the socket stops for its current
+ *  (connection, profile) scope. Every attempt is gateway traffic that keeps an idle-exit gateway awake. */
+const MAX_REFUSED_PLUGIN_DIALS = 5
+
+/** What a plugin socket dials: a URL, a subprotocol-authenticated dial, null to stay on polling,
+ *  or main's named refusal. */
+type PluginSocketTarget = null | string | { protocols: string[]; url: string } | { refused: 'permission' }
+
+/** The target a plugin socket dials, or null to stay on polling. A local Electron gateway
+ *  (`authMode: 'native'`) mints a one-use URL whose native grant rides a header; the browser
+ *  Webapp (`!hostHas('urlTokenAuth')`) mints a single-use scoped ticket carried via subprotocol
+ *  (never in the URL); OAuth remotes in native Electron resolve null (polling fallback). */
+async function pluginSocketUrl(
+  connection: HermesConnection,
+  pluginId: string,
+  suffix: string,
+  scope: PluginRequestScope
+): Promise<PluginSocketTarget> {
+  if (connection.authMode === 'native' || !hostHas('urlTokenAuth')) {
+    const mint = window.hermesDesktop.getPluginWsUrl
+
+    // An IPC round-trip (Electron) or same-origin ticket mint (Webapp) with no deadline of its
+    // own, bounded like activeConnection().
+    return mint
+      ? withTimeout(
+          mint({ connectionId: scope.connectionId, path: suffix, pluginId, profile: scope.profile }),
+          RECONNECT_ATTEMPT_TIMEOUT_MS,
+          `Timed out preparing plugin socket "${pluginId}"`
+        )
+      : null
+  }
+
+  if (connection.authMode === 'oauth') {
+    return null
+  }
+
+  // The agent rides as `?profile=` like every other plugin socket's: a token remote serving several
+  // agents otherwise opens this one on its launch profile while `ctx.rest` reaches the focused one.
+  const url = new URL(
+    `${connection.baseUrl.replace(/^http/, 'ws')}${pluginSocketPathFor(`/api/plugins/${pluginId}${suffix}`, scope.profile)}`
+  )
+
+  url.searchParams.set('token', connection.token)
+
+  return url.toString()
+}
+
+const scopeKey = (scope: PluginRequestScope) => `${scope.connectionId ?? ''}\n${scope.profile ?? ''}`
 
 /** The plugin WebSocket door — the live twin of `pluginRest`, scoped the same
  *  way: `path` is relative to `/api/plugins/<pluginId>` ('/events' → the
  *  plugin's own event stream). Token-mode backends auth via the same query
- *  credential the app's own sockets use; OAuth remotes resolve null (callers
- *  keep their polling fallback — every consumer must have one anyway, since a
- *  socket can drop). Auto-reconnects with backoff until disposed. */
+ *  credential the app's own sockets use, a local gateway via the native grant
+ *  its REST twin uses; OAuth remotes resolve null (callers keep their polling
+ *  fallback — every consumer must have one anyway, since a socket can drop).
+ *
+ *  Auto-reconnects with capped backoff until disposed. A dial that never opens,
+ *  or a connection descriptor or grant that can't be resolved yet, keeps
+ *  retrying: the browser cannot tell a refused upgrade from a gateway that is
+ *  restarting, draining or being re-ensured. It stops after
+ *  MAX_REFUSED_PLUGIN_DIALS refusals in a row that do not clear by themselves:
+ *  main refusing the grant mint for a permission reason, or a server that
+ *  accepts and closes at once. A connection or profile change drops a dial
+ *  still resolving for the old scope, closes a socket bound to it, resets the
+ *  count and dials for the new scope. */
 export function pluginSocket(pluginId: string, path: string, onMessage: (data: unknown) => void): () => void {
   const suffix = pluginPathSuffix('pluginSocket', path)
+  const $owner = $pluginOwner
 
   let socket: null | WebSocket = null
   let disposed = false
   let attempt = 0
+  let refused = 0
+  let scope = scopeKey(pluginRequestScope())
+  // Bumped on every connection or profile change. A lookup, backoff timer or socket started under an
+  // older generation belongs to another scope: its result is dropped and never counts as a refusal.
+  let generation = 0
 
-  const connect = async () => {
-    const connection = await activeConnection().catch(() => null)
-
-    // No bridge / OAuth cookie auth (WS tickets are single-use, core-managed):
-    // stay on the polling fallback rather than half-working.
-    if (disposed || !connection || connection.authMode === 'oauth') {
+  const retry = (dial: number, refusal: boolean) => {
+    if (disposed || dial !== generation) {
       return
     }
 
-    const base = connection.baseUrl.replace(/^http/, 'ws')
-    const join = suffix.includes('?') ? '&' : '?'
-    socket = new WebSocket(
-      `${base}/api/plugins/${pluginId}${suffix}${join}token=${encodeURIComponent(connection.token)}`
-    )
+    refused = refusal ? refused + 1 : refused
 
-    socket.onmessage = event => {
+    if (refused >= MAX_REFUSED_PLUGIN_DIALS) {
+      return
+    }
+
+    // Full-jitter exponential backoff: same rationale as the gateway
+    // socket reconnect loops — an immediate-retry loop across many
+    // desktop clients floods the gateway with connection attempts
+    // during a restart.
+    window.setTimeout(() => {
+      if (dial === generation) {
+        void connect()
+      }
+    }, reconnectBackoffDelayMs(attempt, { baseDelayMs: 500, capMs: 30_000 }))
+    attempt += 1
+  }
+
+  const connect = async () => {
+    const dial = generation
+    const stale = () => disposed || dial !== generation
+
+    // No bridge: stay on the polling fallback.
+    if (!window.hermesDesktop?.getConnection) {
+      return
+    }
+
+    const dialScope = pluginRequestScope()
+    let connection: HermesConnection
+
+    try {
+      connection = await activeConnection(dialScope)
+    } catch {
+      // The descriptor can't be resolved yet or the lookup timed out (gateway starting, draining,
+      // or re-ensured after a stale ticket): a connection failure, like a dial that never opened.
+      return retry(dial, false)
+    }
+
+    if (stale() || !connection) {
+      return
+    }
+
+    let target: PluginSocketTarget
+
+    try {
+      target = await pluginSocketUrl(connection, pluginId, suffix, dialScope)
+    } catch {
+      // The local mint or ticket request failed or timed out (owner away, re-ensuring): a connection failure.
+      return retry(dial, false)
+    }
+
+    if (stale() || !target) {
+      return
+    }
+
+    if (typeof target === 'object' && 'refused' in target) {
+      return retry(dial, true)
+    }
+
+    const current = typeof target === 'string' ? new WebSocket(target) : new WebSocket(target.url, target.protocols)
+    socket = current
+    let openedAt: null | number = null
+
+    current.onopen = () => {
+      openedAt = Date.now()
+    }
+
+    current.onmessage = event => {
+      if (stale()) {
+        return
+      }
+
       attempt = 0
 
       try {
@@ -124,24 +287,53 @@ export function pluginSocket(pluginId: string, path: string, onMessage: (data: u
       }
     }
 
-    socket.onclose = () => {
-      socket = null
-
-      if (!disposed) {
-        // Full-jitter exponential backoff: same rationale as the gateway
-        // socket reconnect loops — an immediate-retry loop across many
-        // desktop clients floods the gateway with connection attempts
-        // during a restart.
-        window.setTimeout(() => void connect(), reconnectBackoffDelayMs(attempt, { baseDelayMs: 500, capMs: 30_000 }))
-        attempt += 1
+    current.onclose = () => {
+      if (socket === current) {
+        socket = null
       }
+
+      if (stale()) {
+        return
+      }
+
+      // Only a socket that stayed up resets the ladder. An accept-then-close server
+      // (Kanban on an archived board) is up and answering, so it counts as a refusal.
+      if (isStableOpen(openedAt)) {
+        attempt = 0
+        refused = 0
+      }
+
+      retry(dial, openedAt !== null && !isStableOpen(openedAt))
     }
   }
+
+  // Another connection or profile is another gateway or another consent. A socket bound to the
+  // old scope would show that profile's stream in this view: close it, and dial for the new scope
+  // with a fresh count.
+  const rescope = () => {
+    const next = scopeKey(pluginRequestScope())
+
+    if (next === scope || disposed) {
+      return
+    }
+
+    scope = next
+    generation += 1
+    attempt = 0
+    refused = 0
+    const old = socket
+    socket = null
+    old?.close()
+    void connect()
+  }
+
+  const unlisten = [$apiRequestScope.listen(rescope), ...($owner ? [$owner.listen(rescope)] : [])]
 
   void connect()
 
   return () => {
     disposed = true
+    unlisten.forEach(stop => stop())
     socket?.close()
   }
 }

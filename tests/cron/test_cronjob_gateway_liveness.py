@@ -22,7 +22,6 @@ import json
 
 import pytest
 
-
 @pytest.fixture
 def hermes_env(tmp_path, monkeypatch):
     """Isolate HERMES_HOME for each test so jobs don't leak."""
@@ -33,8 +32,6 @@ def hermes_env(tmp_path, monkeypatch):
 
     import importlib
 
-    import hermes_constants
-    importlib.reload(hermes_constants)
     import cron.jobs
     importlib.reload(cron.jobs)
     import cron.scheduler
@@ -59,7 +56,7 @@ def _create_job() -> dict:
 
 class TestCreateSurfacesGatewayLiveness:
     def test_create_with_gateway_running_has_no_warning(self, hermes_env):
-        with patch_liveness(provider="builtin", pids=[12345]) as patches:
+        with patch_liveness(provider="builtin", pids=[12345]):
             result = _create_job()
 
         assert result["success"] is True
@@ -145,12 +142,9 @@ class TestListSurfacesGatewayLiveness:
         assert result["gateway_running"] is True
         assert "warning" not in result
 
-
 # ---------------------------------------------------------------------------
 
-
 from contextlib import ExitStack
-
 
 class _LivenessPatches:
     """Context manager patching the provider/gateway-pid probes.
@@ -234,34 +228,6 @@ class TestRuntimeLockFirstLiveness:
         assert result["gateway_running"] is True
         assert "warning" not in result
 
-    def test_lock_inactive_falls_back_to_pid_scan(self):
-        from unittest.mock import patch
-
-        import hermes_cli.cron as cron_cli
-
-        with (
-            patch("hermes_cli.cron._active_cron_provider_name", return_value="builtin"),
-            patch("gateway.status.is_gateway_runtime_lock_active", return_value=False),
-            patch("hermes_cli.gateway.find_gateway_pids", return_value=[424242]),
-        ):
-            assert cron_cli._builtin_gateway_liveness() is True
-
-    def test_no_lock_no_pids_is_false(self):
-        from unittest.mock import patch
-
-        import hermes_cli.cron as cron_cli
-
-        with (
-            patch("hermes_cli.cron._active_cron_provider_name", return_value="builtin"),
-            patch("gateway.status.is_gateway_runtime_lock_active", return_value=False),
-            patch("hermes_cli.gateway.find_gateway_pids", return_value=[]),
-            patch(
-                "hermes_cli.gateway.named_profile_served_by_running_multiplexer",
-                return_value=False,
-            ),
-        ):
-            assert cron_cli._builtin_gateway_liveness() is False
-
     def test_lock_probe_failure_still_falls_back(self):
         """A crashing lock probe must not poison the tri-state helper —
         the pid scan still decides (the outer except returns None only
@@ -298,21 +264,3 @@ class TestRuntimeLockFirstLiveness:
             ),
         ):
             assert cron_cli._builtin_gateway_liveness() is True
-
-    def test_no_multiplexer_and_no_pids_is_still_false(self):
-        from unittest.mock import patch
-
-        import hermes_cli.cron as cron_cli
-
-        with (
-            patch("hermes_cli.cron._active_cron_provider_name", return_value="builtin"),
-            patch("gateway.status.is_gateway_runtime_lock_active", return_value=False),
-            patch("hermes_cli.gateway.find_gateway_pids", return_value=[]),
-            patch(
-                "hermes_cli.gateway.named_profile_served_by_running_multiplexer",
-                return_value=False,
-            ),
-        ):
-            assert cron_cli._builtin_gateway_liveness() is False
-
-

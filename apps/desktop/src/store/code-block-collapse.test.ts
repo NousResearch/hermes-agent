@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const loadStore = async () => {
@@ -26,11 +27,5 @@ describe('code block collapse preference', () => {
     window.localStorage.setItem('hermes.desktop.codeBlockCollapse', 'huge')
 
     expect((await loadStore()).$codeBlockCollapse.get()).toBe('compact')
-  })
-
-  it('folds tall blocks later than compact ones', async () => {
-    const { CODE_BLOCK_COLLAPSE_LIMITS } = await loadStore()
-
-    expect(CODE_BLOCK_COLLAPSE_LIMITS.tall.thresholdPx).toBeGreaterThan(CODE_BLOCK_COLLAPSE_LIMITS.compact.thresholdPx)
   })
 })

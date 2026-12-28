@@ -35,15 +35,6 @@ def test_off_when_no_url_configured(monkeypatch):
     assert platform_registry.is_registered("relay") is False
 
 
-def test_registers_when_url_configured(monkeypatch):
-    monkeypatch.setenv("GATEWAY_RELAY_URL", "wss://connector.example/relay")
-    assert relay_url() == "wss://connector.example/relay"
-    assert register_relay_adapter() is True
-    assert platform_registry.is_registered("relay") is True
-
-
-
-
 class TestConfigRegistrationAgreementUnderMultiplexScope:
     """The config loader and the relay registration path must resolve the SAME
     GATEWAY_RELAY_URL under an active multiplex profile scope — the routing

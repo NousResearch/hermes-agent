@@ -20,6 +20,8 @@ export interface EffectiveSshRoute {
 export interface OpaqueProfileRoute {
   connectionId: string
   mode: 'local' | 'remote'
+  /** Present only when this route belongs to the window's authoritative primary connection. */
+  primary?: true
   profile: string
   targetProfile: string
 }
@@ -31,6 +33,8 @@ interface RegistryProfileRouteAgent {
 
 interface RegistryProfileRouteSource {
   [field: string]: unknown
+  /** An SSH machine with no Hermes: there is nothing on it to dial. */
+  agentToolsOnly?: boolean
   id: string
   kind: 'cloud' | 'local' | 'remote' | 'ssh'
   remoteProfile?: string
@@ -39,7 +43,26 @@ interface RegistryProfileRouteSource {
 interface BuildRegistryProfileRoutesOptions {
   agents: RegistryProfileRouteAgent[]
   legacyRoutes?: OpaqueProfileRoute[]
+  primaryConnectionId?: string
   sources: RegistryProfileRouteSource[]
+}
+
+/** A keyed route read must not dial unrelated sources or silently change owners. */
+export function profileRouteConnections<T extends RegistryProfileRouteSource>(
+  sources: T[],
+  connectionId?: unknown
+): T[] {
+  if (connectionId === undefined) {
+    return sources
+  }
+
+  const source = typeof connectionId === 'string' && sources.find(candidate => candidate.id === connectionId)
+
+  if (!source) {
+    throw new Error('Profile route connection is unavailable')
+  }
+
+  return [source]
 }
 
 interface BuildOpaqueProfileRoutesOptions {
@@ -100,7 +123,7 @@ export function undialedSshRouteSeeds(
   const dialed = new Set(agents.map(agent => agent.connectionId))
 
   return sources
-    .filter(source => source.kind === 'ssh' && !dialed.has(source.id))
+    .filter(source => source.kind === 'ssh' && !source.agentToolsOnly && !dialed.has(source.id))
     .map(source => ({
       connectionId: source.id,
       // remoteProfile is the backend target, not the source-local route. Keep
@@ -257,6 +280,7 @@ export async function buildOpaqueProfileRoutes({
  */
 export function buildRegistryProfileRoutes({
   agents,
+  primaryConnectionId,
   sources
 }: BuildRegistryProfileRoutesOptions): OpaqueProfileRoute[] {
   const sourceById = new Map(sources.map(source => [source.id, source]))
@@ -278,6 +302,7 @@ export function buildRegistryProfileRoutes({
       routes.push({
         connectionId: source.id,
         mode: 'local',
+        ...(source.id === primaryConnectionId ? { primary: true } : {}),
         profile,
         targetProfile: profile
       })
@@ -288,6 +313,7 @@ export function buildRegistryProfileRoutes({
     routes.push({
       connectionId: source.id,
       mode: 'remote',
+      ...(source.id === primaryConnectionId ? { primary: true } : {}),
       profile,
       targetProfile: source.kind === 'ssh' && source.remoteProfile ? normalizeProfile(source.remoteProfile) : profile
     })

@@ -196,7 +196,7 @@ def test_resolve_credentials_quarantines_dead_tokens_on_terminal_refresh_failure
     def _capture_save(s, **_kwargs):
         saved_states.append(dict(s))
 
-    def _terminal_refresh(_state):
+    def _terminal_refresh(_state, **_kwargs):
         raise AuthError(
             "invalid_grant",
             provider="minimax-oauth",
@@ -204,7 +204,7 @@ def test_resolve_credentials_quarantines_dead_tokens_on_terminal_refresh_failure
             relogin_required=True,
         )
 
-    with patch("hermes_cli.auth.get_provider_auth_state", return_value=stale_state), \
+    with patch("hermes_cli.auth._load_provider_state_with_source", return_value=(stale_state, None)), \
          patch("hermes_cli.auth._refresh_minimax_oauth_state", side_effect=_terminal_refresh), \
          patch("hermes_cli.auth._minimax_save_auth_state", side_effect=_capture_save):
         with pytest.raises(AuthError) as exc_info:
@@ -299,7 +299,7 @@ def test_token_provider_returns_current_access_token_when_fresh():
 
     provider = build_minimax_oauth_token_provider()
 
-    with patch("hermes_cli.auth.get_provider_auth_state", return_value=state), \
+    with patch("hermes_cli.auth._load_provider_state_with_source", return_value=(state, None)), \
          patch("httpx.Client") as mock_client_class:
         token = provider()
         # No network call should happen — token is fresh.
@@ -341,7 +341,7 @@ def test_token_provider_quarantines_state_on_terminal_refresh():
     saved_states: list[dict] = []
 
     provider = build_minimax_oauth_token_provider()
-    with patch("hermes_cli.auth.get_provider_auth_state", return_value=state), \
+    with patch("hermes_cli.auth._load_provider_state_with_source", return_value=(state, None)), \
          patch("httpx.Client") as mock_client_class, \
          patch(
              "hermes_cli.auth._minimax_save_auth_state",
@@ -377,7 +377,7 @@ def test_resolve_returns_callable_when_as_token_provider_true():
         "expires_at": _future_iso(3600),
     }
 
-    with patch("hermes_cli.auth.get_provider_auth_state", return_value=state):
+    with patch("hermes_cli.auth._load_provider_state_with_source", return_value=(state, None)):
         creds = resolve_minimax_oauth_runtime_credentials(as_token_provider=True)
 
     assert callable(creds["api_key"])
@@ -721,6 +721,20 @@ def test_profiles_sharing_the_root_grant_refresh_it_once_in_the_root(shared_mini
     saved = _saved_minimax(root)
     assert (saved["access_token"], saved["refresh_token"]) == ("tok-r2", "r2")
     assert [_saved_minimax(p) for p in profiles] == [{}, {}]
+
+
+def test_a_refresh_is_saved_where_the_grant_was_read_even_if_a_later_lookup_misses(shared_minimax_grant, monkeypatch):
+    """The store is decided once, before the single-use token is spent: a root lookup that comes back
+    empty after the request must not divert the new pair to the profile."""
+    from hermes_cli import auth
+
+    root, profiles, portal = shared_minimax_grant
+    load_root = auth._load_global_auth_store
+    monkeypatch.setattr(auth, "_load_global_auth_store", lambda: {} if portal.refresh_calls else load_root())
+
+    assert _token_in(profiles[0]) == "tok-r2"
+    assert _saved_minimax(root)["refresh_token"] == "r2"
+    assert _saved_minimax(profiles[0]) == {}
 
 
 def test_a_dead_shared_grant_is_cleared_in_the_root(shared_minimax_grant):

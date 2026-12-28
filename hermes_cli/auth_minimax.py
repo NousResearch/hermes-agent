@@ -13,6 +13,7 @@ import json
 import time
 import uuid
 from datetime import datetime, timezone, UTC
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional, TYPE_CHECKING
 from hermes_cli.auth_constants import (
     AuthError, MINIMAX_OAUTH_GRANT_TYPE, MINIMAX_OAUTH_REFRESH_SKEW_SECONDS, MINIMAX_OAUTH_SCOPE,
@@ -158,7 +159,8 @@ def _minimax_poll_token(
     raise _minimax_err("MiniMax OAuth timed out before authorization completed.", "timeout")
 
 
-def _minimax_save_auth_state(auth_state: dict[str, Any], *, set_active: bool = True) -> None:
+def _minimax_save_auth_state(
+        auth_state: dict[str, Any], *, set_active: bool = True, source_path: Optional[Path] = None) -> None:
     """Persist MiniMax OAuth state to Hermes auth store (~/.hermes/auth.json).
 
     ``set_active=False`` rewrites credentials without making minimax-oauth the
@@ -166,20 +168,17 @@ def _minimax_save_auth_state(auth_state: dict[str, Any], *, set_active: bool = T
     rewrites credentials, not the user's choice of provider); only
     ``_minimax_oauth_login`` — the user just chose the provider — sets active.
 
-    A login belongs to the active profile; a rewrite goes back to the store the grant was read
-    from. A named profile may be using the root's grant: saving the rotated single-use pair in the
-    profile would leave the root, and every other profile reading it, with a spent refresh token.
+    ``source_path`` is the store a rewritten grant was read from (default: the active profile's). A
+    named profile may be using the root's grant: saving the rotated single-use pair in the profile
+    would leave the root, and every other profile reading it, with a spent refresh token.
     """
     from hermes_cli.auth import (
-        _auth_store_lock, _load_auth_store, _provider_state_transaction, _save_auth_store,
-        _save_provider_state_to_source, _store_provider_state,
-    )
-    if not set_active:
-        with _provider_state_transaction("minimax-oauth") as (auth_store, _state, source_path):
-            _save_provider_state_to_source(auth_store, "minimax-oauth", auth_state, source_path)
-        return
+        _auth_store_lock, _load_auth_store, _save_auth_store, _save_provider_state_to_source, _store_provider_state)
     with _auth_store_lock():
         auth_store = _load_auth_store()
+        if source_path is not None:
+            _save_provider_state_to_source(auth_store, "minimax-oauth", auth_state, source_path)
+            return
         _store_provider_state(auth_store, "minimax-oauth", auth_state, set_active=set_active)
         _save_auth_store(auth_store)
 
@@ -244,8 +243,10 @@ def _minimax_oauth_login(*, region: str = "global", open_browser: bool = True, t
     return auth_state
 
 
-def _refresh_minimax_oauth_state(state: dict[str, Any], *, timeout_seconds: float = 15.0, force: bool = False) -> dict[str, Any]:
-    """Refresh MiniMax OAuth access token if close to expiry (or forced)."""
+def _refresh_minimax_oauth_state(
+        state: dict[str, Any], *, timeout_seconds: float = 15.0, force: bool = False,
+        source_path: Optional[Path] = None) -> dict[str, Any]:
+    """Refresh MiniMax OAuth access token if close to expiry (or forced); saved to *source_path*, where it was read."""
     from hermes_cli.auth import _minimax_save_auth_state
     if not state.get("refresh_token"):
         raise _minimax_err("MiniMax OAuth state has no refresh_token; please re-login.", "no_refresh_token", relogin=True)
@@ -283,19 +284,20 @@ def _refresh_minimax_oauth_state(state: dict[str, Any], *, timeout_seconds: floa
     }
     # set_active=False: an aux-triggered refresh rewrites credentials, not the user's
     # choice of provider (same rule as _save_provider_state_to_source).
-    _minimax_save_auth_state(new_state, set_active=False)
+    _minimax_save_auth_state(new_state, set_active=False, source_path=source_path)
     return new_state
 
 
-def _minimax_oauth_quarantine_on_terminal_refresh(state: dict[str, Any], exc: AuthError) -> None:
-    """Wipe dead tokens from auth.json after a terminal refresh failure (fail fast, no network retry)."""
+def _minimax_oauth_quarantine_on_terminal_refresh(
+        state: dict[str, Any], exc: AuthError, source_path: Optional[Path]) -> None:
+    """Wipe dead tokens from the auth.json they were read from after a terminal refresh failure (fail fast, no network retry)."""
     from hermes_cli.auth import _minimax_save_auth_state, _quarantine_flat_oauth_state
     if not (exc.relogin_required and state.get("refresh_token")):
         return
     _quarantine_flat_oauth_state(state, "minimax-oauth", exc)
     try:
         # set_active=False: wiping dead tokens is hygiene, not a provider choice.
-        _minimax_save_auth_state(state, set_active=False)
+        _minimax_save_auth_state(state, set_active=False, source_path=source_path)
     except Exception as _save_exc:
         logger.debug("MiniMax OAuth: failed to persist quarantined state: %s", _save_exc)
 
@@ -314,20 +316,18 @@ def _minimax_fresh_state() -> dict[str, Any]:
     a waiter adopts the rotated pair instead of timing out (codex pattern).
     """
     from hermes_cli.auth import (
-        AUTH_LOCK_TIMEOUT_SECONDS, _provider_state_transaction, _refresh_minimax_oauth_state,
-        get_provider_auth_state,
-    )
-    with _provider_state_transaction("minimax-oauth", max(AUTH_LOCK_TIMEOUT_SECONDS, 15.0 + 5.0)):
-        state = get_provider_auth_state("minimax-oauth")
+        AUTH_LOCK_TIMEOUT_SECONDS, _provider_state_transaction, _refresh_minimax_oauth_state)
+    with _provider_state_transaction(
+            "minimax-oauth", max(AUTH_LOCK_TIMEOUT_SECONDS, 15.0 + 5.0)) as (_store, state, source_path):
         if not state or not state.get("access_token"):
             raise _minimax_err(
                 "Not logged into MiniMax OAuth. Run `hermes model` and select MiniMax (OAuth).",
                 "not_logged_in", relogin=True,
             )
         try:
-            return _refresh_minimax_oauth_state(state)
+            return _refresh_minimax_oauth_state(state, source_path=source_path)
         except AuthError as exc:
-            _minimax_oauth_quarantine_on_terminal_refresh(state, exc)
+            _minimax_oauth_quarantine_on_terminal_refresh(state, exc, source_path)
             raise
 
 

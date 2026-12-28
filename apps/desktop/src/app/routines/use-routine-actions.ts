@@ -2,11 +2,10 @@ import { useEffect, useState } from 'react'
 
 import { cancelCronJobRun, type CronJob, pauseCronJob, resumeCronJob, triggerCronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { $cronJobs } from '@/store/cron'
 import { notify, notifyError } from '@/store/notifications'
 
 import { truncateText } from '../cron/job-state'
-import { jobLastCancelReason, jobRunInFlight } from '../cron/run-control'
+import { jobRunInFlight } from '../cron/run-control'
 import { useCronTriggerController } from '../cron/use-cron-trigger-controller'
 
 import { routinePaused, routineTitle } from './routine-model'
@@ -82,14 +81,9 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
         return
       }
 
-      // A run stopped mid-flight already got its "cancelled" toast from Stop. The trigger response
-      // carries no execution, so read it from the list mutate just refreshed. When that refresh
-      // failed the list still holds the attempt from before the click, which says nothing here.
-      const key = routineKey(job)
-      const latest = $cronJobs.get().find(candidate => routineKey(candidate) === key)
-      const isNewRun = latest?.latest_execution?.id !== job.latest_execution?.id
-
-      if (!latest || !isNewRun || jobLastCancelReason(latest) === null) {
+      // A run stopped mid-flight already got its "cancelled" toast from Stop. A new last_run_at
+      // tells this run from an earlier stopped one.
+      if (run.value.last_status !== 'cancelled' || run.value.last_run_at === job.last_run_at) {
         notify({ kind: 'success', title: c.triggered, message: title(job) })
       }
     } catch (err) {

@@ -613,17 +613,14 @@ def _refuse_unreadable(budget: _LifecycleScanBudget, path: Path, reason: str) ->
 
 # --- shell tokenization -----------------------------------------------------------------------
 
-# `name()`: the parentheses of a function definition hold nothing but blanks.
-_EMPTY_PARENTHESES = re.compile(r"\([ \t]*\)")
-
-
 def _parenthesis_continues_word(text: str, index: int, escaped_at: int) -> bool:
     """Whether the ``(`` at *index*, which directly follows a word character, belongs to that word:
-    ``$(...)``, ``<(...)``, ``a=(...)`` and patterns such as ``@(a|b)`` do. In a function definition
-    (``name()``) it does not, even when an escaped ``$``, ``<``, ``>`` or ``=`` (last escaped
-    character: *escaped_at*) ends the name."""
-    expansion = text[index - 1] in "$<>=" and escaped_at != index - 1
-    return expansion or not _EMPTY_PARENTHESES.match(text, index)
+    ``$(...)``, ``<(...)``, ``a=(...)`` and extended glob patterns such as ``@(a|b)`` do. Any other one
+    opens a subshell (``then(``, ``time -p(``, a lone ``!(``) or a function definition (``name()``),
+    as does one after an escaped character (last one: *escaped_at*)."""
+    if text[index - 1] not in "$<>=?*+@!" or escaped_at == index - 1:
+        return False
+    return text[index - 1] != "!" or not (index == 1 or text[index - 2] in " \t\n`" or text[index - 2] in _CONTROL_CHARS)
 
 
 def _mask_shell_comments(text: str) -> str:
@@ -638,9 +635,12 @@ def _mask_shell_comments(text: str) -> str:
     This is deliberately a conservative comment model rather than exact shell
     emulation.  In particular, redirects are not treated as word boundaries,
     so text after a redirect-adjacent ``#`` remains visible to the guard.  A ``)``
-    that closes a ``(`` opened inside a word (``$(...)``, ``<(...)``, ``a=(...)``)
+    that closes a ``(`` opened inside a word (``$(...)``, ``<(...)``, ``a=(...)``, a ``=~`` pattern)
     does not end that word, so a ``#`` right after it is literal too; the two must
     pair up within *text*. The ``)`` of a function definition (``name()``) ends the word.
+    An opening backtick starts a word, and the closing one ends a comment inside the pair.
+    An unquoted newline becomes ``;``: ``shlex`` reads it as a blank, but the next line is
+    a new command.
     """
     masked = list(text)
     in_single = False
@@ -649,17 +649,15 @@ def _mask_shell_comments(text: str) -> str:
     escaped_at = -1
     comment = False
     word_start = True
+    in_backticks = False
+    in_pattern = False  # the word after "=~"
     opened_mid_word: list[bool] = []  # one entry per open "("
 
     for index, char in enumerate(text):
-        if comment:
-            if char == "\n":
-                masked[index] = ";"  # shlex reads a newline as a blank, but the next line is a new command
-                comment = False
-                word_start = True
-            else:
-                masked[index] = " "
+        if comment and not (char == "\n" or (char == "`" and in_backticks and text[index - 1] != "\\")):
+            masked[index] = " "
             continue
+        comment = False
         if in_single:
             if char == "'":
                 in_single = False
@@ -690,8 +688,18 @@ def _mask_shell_comments(text: str) -> str:
             comment = True
             continue
         if char == "(":
-            opened_mid_word.append(not word_start and _parenthesis_continues_word(text, index, escaped_at))
-        if char == ")" and opened_mid_word:
+            opened_mid_word.append(
+                in_pattern or (not word_start and _parenthesis_continues_word(text, index, escaped_at)))
+        if char in " \t":
+            in_pattern = text.endswith("=~", 0, index) or (in_pattern and text[index - 1] in " \t")
+        elif char in ";&\n":
+            in_pattern = False
+        if char == "\n":
+            masked[index] = ";"
+        if char == "`":
+            in_backticks = not in_backticks
+            word_start = in_backticks
+        elif char == ")" and opened_mid_word:
             word_start = not opened_mid_word.pop()
         elif char in " \t\n" or char in _CONTROL_CHARS:  # the shell's blanks; str.isspace() is wider
             word_start = True

@@ -163,10 +163,44 @@ def test_quoted_current_profile_next_to_a_data_argument_is_recognised(monkeypatc
     # Empty parentheses inside a word.
     ("a=()#x; sh {script}", True),
     ("cat <()#x; sh {script}", True),
-    # An extended glob pattern is part of the word.
+    # An extended glob pattern is part of the word, also an empty one.
     ("ls @(a)#x; sh {script}", True),
+    ("printf x@()#tag; sh {script}", True),
+    ("ls x!(a)#x; sh {script}", True),
+    # So is a group in a regular expression.
+    ("[[ $x =~ ^(a|b)#1 ]] && sh {script}", True),
+    ("[[ $x =~  (a|b)#1 ]] && sh {script}", True),
+    ("echo =~ ;f()#; sh {script}\n{{ :; }}", False),
+    # A subshell glued to a keyword, name or option: a real comment.
+    ("coproc(true)#don't\nsh {script} # don't", True),
+    ("coproc P(true)#don't\nsh {script} # don't", True),
+    ("time -p(true)#don't\nsh {script} # don't", True),
+    ("if true; then(true)#don't\nfi\nsh {script} # don't", True),
+    ("!(true)#don't\nsh {script} # don't", True),
+    ("true;!(true)#don't\nsh {script} # don't", True),
+    ("time -p(true)#; sh {script}", False),
 ])
 def test_hash_after_a_closing_parenthesis(tmp_path, command, blocked):
+    from cron.lifecycle_guard import scan_gateway_lifecycle
+
+    script = tmp_path / "restart.sh"
+    script.write_text("#!/bin/sh\nhermes gateway restart\n", encoding="utf-8")
+
+    assert scan_gateway_lifecycle(command.format(script=script), cwd=str(tmp_path))[0] is blocked
+
+
+@pytest.mark.parametrize("command, blocked", [
+    # An opening backtick starts a word, so the "#" starts a comment ...
+    ("echo `#don't`\nsh {script} # don't", True),
+    ("echo `(true)#don't`\nsh {script} # don't", True),
+    ("echo `# ; sh {script} `", False),
+    ("echo `# note \\`; sh {script} ; `", False),
+    # ... which ends at the closing backtick.
+    ("echo `# note`; sh {script}", True),
+    # A closing backtick does not end the word.
+    ("echo `date` `date`#x; sh {script}", True),
+])
+def test_hash_next_to_a_backtick(tmp_path, command, blocked):
     from cron.lifecycle_guard import scan_gateway_lifecycle
 
     script = tmp_path / "restart.sh"

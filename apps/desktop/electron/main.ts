@@ -10929,7 +10929,7 @@ function installPreviewGuestEscapeHatch() {
  * Give the preview pane's `<webview>` guests a preload and a file:// gate (preview-file-scope.ts) — and ONLY
  * those guests. The pane's webview is the one `webview` tag in the app and it always carries a preview-family
  * partition, so the partition is the ownership key: any future webview that does not opt into that partition
- * inherits nothing from this mechanism.
+ * gets no preload at all, not even one it names itself; web security stays on for every guest.
  *
  * The preload (preview-guest-preload-entry.ts) never opens anything itself.
  * It forwards a clicked `_blank` anchor to the host renderer via

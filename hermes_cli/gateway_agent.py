@@ -136,7 +136,7 @@ def _stage_clip(connection, session_id, path):
 
 
 class _CompressorView:
-    """``agent.context_compressor`` as the status bar / banner read it (plain attributes)."""
+    """``agent.compaction.context_compressor`` as the status bar / banner read it (plain attributes)."""
 
     def __init__(self):
         self.last_prompt_tokens = 0
@@ -819,7 +819,7 @@ class GatewayAgent:
         The gateway's own report (``summary``: flags and note (with the reason)) is kept for ``compress_now``;
         a ``noop`` answer (a failed summary or nothing removable) committed nothing, so the history,
         the tail and the compression count stay as they were."""
-        from agent.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
         from agent.compaction.conversation_compression import COMPACTION_STATUS
         from hermes_cli.gateway_client import COMPRESS_RPC_TIMEOUT
         payload = {}

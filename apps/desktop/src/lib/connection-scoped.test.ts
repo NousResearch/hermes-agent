@@ -77,6 +77,14 @@ describe('connectionScopeSuffix for an SSH connection', () => {
     ])
   })
 
+  it('survives a fresh tunnel port when the route carries no registry id', () => {
+    const at = (port: number) => ({ ...ssh('', port), connectionId: undefined })
+
+    expect(connectionScopeSuffix(at(52940))).toBe(connectionScopeSuffix(at(57535)))
+    expect(sidebarSnapshotMachineKey(at(52940) as never)).toBe(sidebarSnapshotMachineKey(at(57535) as never))
+    expect(connectionScopeSuffix(at(57535))).not.toBe(connectionScopeSuffix(ssh('pro-1', 57535)))
+  })
+
   it('leaves a URL connection keyed on its address', () => {
     expect(connectionScopeSuffix({ ...remote('default'), connectionId: 'gw', remoteKind: 'url' }, false)).toBe(
       `.remote.${encodeURIComponent('https://gw.example:8443')}`

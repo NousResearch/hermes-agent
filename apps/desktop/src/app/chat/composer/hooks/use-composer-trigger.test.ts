@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { rememberDesktopCommandsCatalog } from '@/lib/desktop-slash-commands'
 
+import { implicitSlashAcceptIndex } from '../composer-utils'
 import { composerPlainText, renderComposerContents, RICH_INPUT_SLOT } from '../rich-editor'
 
 import { sameTriggerState, useComposerTrigger } from './use-composer-trigger'
@@ -208,6 +209,29 @@ describe('useComposerTrigger — free-text slash arguments', () => {
 
     act(() => hook.result.current.moveTriggerActive(1))
     expect(hook.result.current.triggerActiveExplicit).toBe(true)
+  })
+
+  it('takes the row the pointer moved to, but never one that only slid under a resting pointer', () => {
+    const rows = ['/compress', '/review', '/resume']
+    const editor = mountEditor('/review')
+
+    const { hook } = mountTrigger(
+      editor,
+      rows.map(row => item(row, 'Commands'))
+    )
+
+    const enterTakes = () => {
+      const { trigger, triggerActive, triggerActiveExplicit } = hook.result.current
+
+      return rows[implicitSlashAcceptIndex(trigger!.query, rows, triggerActive, triggerActiveExplicit) ?? -1]
+    }
+
+    act(() => hook.result.current.refreshTrigger())
+    act(() => hook.result.current.hoverTriggerActive(2))
+    expect(enterTakes()).toBe('/review')
+
+    act(() => hook.result.current.hoverTriggerActive(2, true))
+    expect(enterTakes()).toBe('/resume')
   })
 
   it('drops a deliberate selection once the query moves on', () => {

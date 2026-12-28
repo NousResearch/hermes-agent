@@ -787,6 +787,14 @@ class GatewayGoalsMixin:
         # this a `hermes pause` would still start agent turns. Not claiming the tick keeps it due.
         if check_paused("loop", logger):
             return
+        # Only past the gates, and only a read: a paused or busy scan must not try the receipt every few seconds.
+        if not busy and route.get("chat_id") and source.platform == Platform.LOCAL:  # a route-less loop's chat is open
+            from gateway.session_local_recovery import local_session_deleted
+            if await self._run_in_executor_with_context(local_session_deleted, self, session_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                # The chat was deleted: nothing can ever run this loop, and it would come due forever (#155582).
+                logger.warning("loop wakeup: clearing the loop of %s: its chat was deleted", sid)
+                await self._run_in_executor_with_context(mgr.clear)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                return
         # fire_tick()/complete_tick() are writes (BEGIN IMMEDIATE) taking the SessionDB writer lock; a slow
         # writer elsewhere holding it while the loop thread blocked froze the gateway until the watchdog
         # fired. The context-preserving executor keeps the profile HERMES_HOME override under multiplex.

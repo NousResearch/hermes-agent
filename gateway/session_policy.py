@@ -472,9 +472,27 @@ def present_sections(config):
     return config
 
 
+def create_workspace(params):
+    """``(cwd, named)``: the folder a ``session.create`` with these params works in, and whether the client
+    named it. Profile scope required. An unsent chat's ``complete.path`` lists this same folder."""
+    from agent.runtime_cwd import resolve_agent_cwd
+    from hermes_constants import get_hermes_home
+    cwd_named = 'cwd' in params
+    cwd = params['cwd'] if cwd_named else str(resolve_agent_cwd())
+    if params.get('cwd_explicit') is False and cwd_named:
+        if not isinstance(cwd, str) or not _stored_cwd_is_absolute(cwd):
+            _refuse('cwd', 'must be an absolute path to an existing directory')
+        if (profile_cwd := _profile_workspace_cwd(get_hermes_home())) is not None:
+            cwd = profile_cwd
+        elif not Path(cwd).is_absolute() or not Path(cwd).is_dir():
+            cwd, cwd_named = str(resolve_agent_cwd()), False
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
+        _refuse('cwd', 'must be an absolute path to an existing directory')
+    return cwd, cwd_named
+
+
 def build_policy(params, config, *, private_secrets=None, profile_terminal=True, workspace_posture=False,
                  client_local=False, inferred_provider=None):
-    from agent.runtime_cwd import resolve_agent_cwd
     from terminal_backends.terminal_scope import build_profile_terminal_scope, default_terminal_scope
     from hermes_constants import get_hermes_home
 
@@ -496,17 +514,7 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     model = params.get('model')
     if 'model' in params and (not isinstance(model, str) or not model.strip()):
         _refuse('model', 'must be a non-empty string')
-    cwd_named = 'cwd' in params
-    cwd = params['cwd'] if cwd_named else str(resolve_agent_cwd())
-    if params.get('cwd_explicit') is False and cwd_named:
-        if not isinstance(cwd, str) or not _stored_cwd_is_absolute(cwd):
-            _refuse('cwd', 'must be an absolute path to an existing directory')
-        if (profile_cwd := _profile_workspace_cwd(get_hermes_home())) is not None:
-            cwd = profile_cwd
-        elif not Path(cwd).is_absolute() or not Path(cwd).is_dir():
-            cwd, cwd_named = str(resolve_agent_cwd()), False
-    if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
-        _refuse('cwd', 'must be an absolute path to an existing directory')
+    cwd, cwd_named = create_workspace(params)
     row_cwd = params.get('row_cwd')
     if 'row_cwd' in params and (not isinstance(row_cwd, str) or (row_cwd and not Path(row_cwd).is_absolute())):
         _refuse('row_cwd', 'must be an absolute path when set')

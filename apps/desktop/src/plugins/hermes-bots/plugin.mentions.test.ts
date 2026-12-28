@@ -240,6 +240,25 @@ describe('Bot Chat reset guard', () => {
       }
     }
   })
+
+  it('compacts a Bot Chat restored at launch, before any agent is clicked (#172337)', async () => {
+    live.owner = { connectionId: 'local', profile: 'default' }
+    const { handler } = await contributions()
+    const { $lastRoster } = await import('./data')
+
+    // A hidden chat restored by its id has no owner on record.
+    live.owner = null
+    $lastRoster.set([
+      { name: 'default', canonical_session: { id: 'default-chat' } },
+      { name: 'writer', canonical_session: { earlier_ids: ['old-root'], id: 'bot-tip', resolved_id: 'bot-tip' } }
+    ])
+
+    live.stored = 'old-root'
+    expect(await handler({ text: '/new' })).toEqual({ text: '/compact' })
+
+    live.stored = 'scratch-chat'
+    expect(await handler({ text: '/new' })).toEqual({ text: '/new' })
+  })
 })
 
 describe('@-mention completions', () => {

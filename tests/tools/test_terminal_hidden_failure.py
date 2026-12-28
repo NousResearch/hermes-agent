@@ -134,6 +134,24 @@ def test_excerpt_is_scrubbed_before_clipping():
     assert "opaque" not in excerpt and "other" not in excerpt
 
 
+@pytest.mark.parametrize("line", [
+    "ValueError: missing column: title in " + json.dumps([{"id": i, "text": "word " * 8} for i in range(150)]),
+    "x" * 1500 + ": error: missing column: title in " + "word " * 1500,
+    "ValueError: missing column: title in " + "word " * 900 + "https://bot:" + "hunter2" * 20 + "@example.com",
+])
+def test_a_very_long_error_line_is_shown_in_part(line):
+    excerpt = terminal_tool_result._hidden_failure(f"start\n{line}\nend", "start\nend")
+    assert excerpt and "missing column: title" in excerpt and len(excerpt) <= 480 and excerpt in line
+
+
+def test_a_secret_cut_off_at_the_end_of_a_very_long_line_is_not_shown():
+    start = "word " * 890 + "https://bot:"  # the read ends inside the password, so nothing there masks it
+    line = start + "hunter2" * 40 + "@example.com: error: missing"
+    masked = "x" * 4000 + ": error: missing column at " + start[-400:] + "hunter2" * 40 + "@example.com"
+    for text in (line, masked):
+        assert "hunter2" not in (terminal_tool_result._hidden_failure(f"start\n{text}\nend", "start\nend") or "")
+
+
 def test_no_promoted_output_when_redaction_is_disabled(monkeypatch):
     monkeypatch.setattr("agent.redact._redact_enabled", lambda: False)
     assert terminal_tool_result._hidden_failure("error: private detail", "head") is None

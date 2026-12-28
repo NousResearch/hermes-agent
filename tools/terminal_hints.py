@@ -193,15 +193,24 @@ def _exception_rank(body: str) -> int:
     return 2 if re.search(r"[a-z0-9][A-Z]", leaf) else 1
 
 
+# Longer lines are read to here and 512 characters on: a secret cut in two at that end is never shown.
+LINE_CHARS = 4096
+
+
+def failure_excerpt(line: str, size: int) -> str:
+    """At most *size* characters of a diagnostic, with the error itself in them."""
+    match = _DIAGNOSTIC_LINE.search(line) or _FAILURE_SHAPES.search(line)
+    start = max(0, match.start() - 100) if match and match.end() > size else 0
+    return line[start:start + size]
+
+
 def failure_lines(redacted_output: str) -> Iterator[str]:
     """Yield diagnostics in order, skipping Python's uninformative traceback header."""
     # Avoid splitting a multi-megabyte log into a list or matching against a minified blob.
     tb_remaining = 0
     maybe, maybe_rank = "", 0  # best line so far that might name the current traceback's exception
     for match in re.finditer(r"[^\r\n]+", redacted_output):
-        if match.end() - match.start() > 4096:
-            continue
-        line = match.group()
+        line = match.group()[:LINE_CHARS + 512]
         body = _TB_GUTTER_RE.sub("", line, count=1) if line.lstrip().startswith(("|", "+")) else line
         is_header = body.strip() in _TB_HEADERS
         if tb_remaining and not is_header and not body[:1].isspace():

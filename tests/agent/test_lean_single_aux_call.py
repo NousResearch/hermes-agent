@@ -18,6 +18,7 @@ import pytest
 from agent.context_compressor import (
     ContextCompressor,
     _LEAN_ANCHOR_HEADING,
+    _build_anchor_index,
     _LEAN_RECOVERY_HEADING,
     _LEAN_SESSION_LOG_HEADING,
 )
@@ -40,6 +41,21 @@ def _mk_compressor(**overrides):
         _ = c.context_length
     c._session_id = "sess-lean-1call"
     return c
+
+
+@pytest.mark.parametrize("previous", [None, "Earlier summary"])
+@pytest.mark.parametrize("lean", [True, False])
+@pytest.mark.parametrize("size", [500, 60_000])
+def test_session_log_shares_the_summary_target(previous, lean, size):
+    c = _mk_compressor(tail_mode="lean" if lean else "legacy")
+    c._previous_summary = previous
+    turns = [{"role": "user", "content": "Keep issue #12345. " * size}]
+    budget = c._compute_summary_budget(turns)
+    prompt = c._build_summary_prompt("turns", budget, None, "", True)[0]["content"]
+    assert f"Target ~{budget} tokens" in prompt
+    assert (_LEAN_SESSION_LOG_HEADING in prompt) is lean
+    if lean:
+        assert f"up to ~{budget // 3} tokens" in prompt
 
 
 def _llm_response(text):
@@ -77,6 +93,27 @@ SUMMARY_BODY = (
 )
 
 
+def test_branch_and_error_scanners_match_their_patterns():
+    """The ``str.find`` scanners yield exactly ``finditer``'s matches: boundaries, overlaps, cut tails."""
+    import random
+
+    from agent.compaction.anchors import _BRANCH, _ERROR, _branch_matches, _error_matches
+    parts = ["fix/", "feat/", "ent/", "agent/", "docs", "/", "abc", "x" * 59, "Error", "ValueError", "aError",
+             "Exception", "TracebackError", "ENOSPC", "SIGKILL", "_", "9", "é", "ß", " — ", " ", "\n", ":", "y" * 88]
+    rnd = random.Random(11)
+    for _ in range(4000):
+        text = "".join(rnd.choice(parts) for _ in range(rnd.randint(0, 14)))
+        for pattern, scan in ((_BRANCH, _branch_matches), (_ERROR, _error_matches)):
+            assert [m.span() for m in scan(text)] == [m.span() for m in pattern.finditer(text)], repr(text)
+
+
+def test_file_anchors_skip_long_nonmatches_without_losing_paths():
+    # Repeated word boundaries used to make a failed search restart at every slash.
+    text = 'ab/' * 8192 + 'miss.txt 路径/a.py ../lib/b.ts 路径/a.py x/a.md/y.rs'
+    result = _build_anchor_index([{'role': 'assistant', 'content': text}])
+    assert 'files: 路径/a.py(x2), x/a.md/y.rs, lib/b.ts' in result
+
+
 class TestLeanSingleAuxiliaryCall:
     def test_exactly_one_call_llm_per_lean_attempt(self):
         c = _mk_compressor()
@@ -93,28 +130,6 @@ class TestLeanSingleAuxiliaryCall:
         # THE contract: one auxiliary request per compaction attempt, total.
         assert main_call.call_count + aux_call.call_count == 1
 
-    def test_session_log_heading_lands_in_summary(self):
-        c = _mk_compressor()
-        turns = _big_region(n_rounds=5)
-        with patch(
-            "agent.context_compressor.call_llm",
-            return_value=_llm_response(SUMMARY_BODY),
-        ):
-            summary = c._generate_summary(turns)
-        assert _LEAN_SESSION_LOG_HEADING in summary
-
-    def test_prompt_requests_session_log_section(self):
-        c = _mk_compressor()
-        turns = _big_region(n_rounds=5)
-        with patch(
-            "agent.context_compressor.call_llm",
-            return_value=_llm_response(SUMMARY_BODY),
-        ) as mock_call:
-            c._generate_summary(turns)
-        prompt = mock_call.call_args.kwargs["messages"][0]["content"]
-        assert _LEAN_SESSION_LOG_HEADING in prompt
-        # The digest HARD RULES carried over into the single request.
-        assert "PRESERVE EXACTLY" in prompt
 
     def test_anchor_index_and_recovery_footer_present(self):
         c = _mk_compressor()
@@ -137,7 +152,7 @@ class TestLeanSingleAuxiliaryCall:
         ) as mock_call:
             c._generate_summary(turns)
         assert mock_call.call_count == 1
-        prompt = mock_call.call_args.kwargs["messages"][0]["content"]
+        prompt = "\n".join(m["content"] for m in mock_call.call_args.kwargs["messages"])
         # Bounded input with explicit elision markers, not a second request.
         assert len(prompt) <= c._SUMMARY_INPUT_MAX_CHARS + 20_000
         assert "chars elided" in prompt
@@ -145,23 +160,22 @@ class TestLeanSingleAuxiliaryCall:
 
 class TestSampledSummaryInput:
     def test_small_input_passes_through(self):
-        content = "abc" * 100
-        assert ContextCompressor._sample_summary_input(content) == content
+        records = ["[USER]: abc" * 100] * 3
+        assert ContextCompressor._sample_summary_records(records)[0] == "\n\n".join(records)
 
     def test_sampling_is_bounded_ordered_and_marked(self):
         # Distinct decade markers let us verify oldest-to-newest order and
         # uniform coverage across the whole region.
-        content = "".join(
-            f"<seg{i:02d}>" + ("x" * 50_000) for i in range(10)
-        )
-        out = ContextCompressor._sample_summary_input(content)
+        records = [f"<seg{i:02d}>" + ("x" * 50_000) for i in range(10)]
+        out, _coverage = ContextCompressor._sample_summary_records(records)
         assert len(out) <= ContextCompressor._SUMMARY_INPUT_MAX_CHARS
         assert "chars elided" in out
         seen = [i for i in range(10) if f"<seg{i:02d}>" in out]
         # Coverage reaches past the head AND includes the newest end.
         assert seen == sorted(seen)
         assert any(i >= 5 for i in seen)
-        assert ("<seg09>" in out) or (content[-500:] in out)
+        # The newest record anchors the last slice, so its token must be present outright.
+        assert "<seg09>" in out
 
     def test_legacy_mode_keeps_head_tail_bound(self):
         c = _mk_compressor(tail_mode="legacy")
@@ -172,7 +186,7 @@ class TestSampledSummaryInput:
         ) as mock_call:
             c._generate_summary(turns)
         assert mock_call.call_count == 1
-        prompt = mock_call.call_args.kwargs["messages"][0]["content"]
+        prompt = "\n".join(m["content"] for m in mock_call.call_args.kwargs["messages"])
         assert "summary input truncated" in prompt
 
 

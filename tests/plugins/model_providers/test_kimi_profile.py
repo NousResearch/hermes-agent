@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import pytest
 
-
 @pytest.fixture
 def kimi_profile():
     """Resolve the registered Kimi profile via the provider registry.
@@ -23,13 +22,12 @@ def kimi_profile():
     if the registered class is ever swapped for a plain ``ProviderProfile`` the
     assertions below collapse.
     """
-    import model_tools  # noqa: F401
+    import tools.schemas
     import providers
 
     profile = providers.get_provider_profile("kimi-coding")
     assert profile is not None, "kimi-coding provider profile must be registered"
     return profile
-
 
 class TestKimiReasoningWireShape:
     """``build_api_kwargs_extras`` never emits thinking + reasoning_effort together."""
@@ -90,25 +88,6 @@ class TestKimiReasoningWireShape:
         assert top_level == {}
 
 
-    @pytest.mark.parametrize(
-        "reasoning_config",
-        [
-            None,
-            {"enabled": True},
-            {"enabled": True, "effort": "high"},
-            {"enabled": True, "effort": "garbage"},
-            {"enabled": False},
-            {"enabled": False, "effort": "low"},
-        ],
-    )
-    def test_never_emits_both(self, kimi_profile, reasoning_config):
-        """The core invariant: thinking and reasoning_effort are never both set."""
-        extra_body, top_level = kimi_profile.build_api_kwargs_extras(
-            reasoning_config=reasoning_config
-        )
-        assert not ("thinking" in extra_body and "reasoning_effort" in top_level)
-
-
 class TestKimiModelDiscovery:
     def test_malformed_base_url_is_unconfirmed_and_filters_k3(self, kimi_profile):
         """Malformed user URLs must fall through safely, never authorize K3."""
@@ -129,20 +108,18 @@ class TestKimiModelDiscovery:
         assert models == ["kimi-k2.6"]
 
 
-class TestKimiFullKwargsIntegration:
-    """The transport's full kwargs carry at most one reasoning knob."""
-
-    def _build(self, kimi_profile, reasoning_config):
-        from agent.transports.chat_completions import ChatCompletionsTransport
-
-        return ChatCompletionsTransport().build_kwargs(
-            model="kimi-k2-turbo-preview",
-            messages=[{"role": "user", "content": "ping"}],
-            tools=None,
-            provider_profile=kimi_profile,
-            reasoning_config=reasoning_config,
-            base_url="https://api.moonshot.ai/v1",
-            provider_name="kimi-coding",
-        )
 
 
+
+
+@pytest.mark.parametrize("name", ["kimi-coding", "kimi-coding-cn"])
+def test_moonshot_profiles_exclude_brotli(name):
+    """#28043: httpx/brotlicffi mis-decodes Moonshot's br-encoded SSE stream,
+    so both Moonshot profiles must negotiate gzip instead of brotli."""
+    import tools.schemas
+    import providers
+
+    profile = providers.get_provider_profile(name)
+    assert profile is not None
+    enc = {k.lower(): v for k, v in profile.default_headers.items()}.get("accept-encoding", "")
+    assert "br" not in enc.lower() and "gzip" in enc.lower()

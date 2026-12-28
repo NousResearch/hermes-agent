@@ -140,18 +140,30 @@ async def test_websocket_loop_reconnects_when_read_goes_silent(monkeypatch, capl
 
     Reproduces the #98097 shape: a socket stuck in CLOSE_WAIT yields no
     frame and no error, so without a read-side bound the loop would wait
-    forever while the gateway keeps reporting "connected".
+    forever while the gateway keeps reporting "connected". The receive here
+    also ignores cancellation (#112049), which held the bound hostage as long
+    as it was an ``asyncio.wait_for``.
     """
     import logging
 
     adapter = _make_adapter()
     monkeypatch.setattr(_buzz_mod, "_WS_READ_IDLE_TIMEOUT", 0.05)
     caplog.set_level(logging.WARNING)
+    states = []
+    monkeypatch.setattr(adapter, "_write_runtime_status_safe", lambda status, **kw: states.append(kw["platform_state"]))
 
     sockets = []
+    release_parked_receive = asyncio.Event()
 
     async def dead_anext():
-        await asyncio.Event().wait()  # never yields, never raises
+        # Some transports do not acknowledge cancellation while their receive
+        # call is parked.  ``asyncio.wait_for`` then waits for this coroutine
+        # to finish, so its own timeout cannot return.
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await release_parked_receive.wait()
+            raise
 
     def fake_connect(*args, **kwargs):
         ws = _ScriptedWebSocket(dead_anext)
@@ -168,15 +180,118 @@ async def test_websocket_loop_reconnects_when_read_goes_silent(monkeypatch, capl
         while len(sockets) < 2 and time.monotonic() < deadline:
             await asyncio.sleep(0.02)
     finally:
+        release_parked_receive.set()
         task.cancel()
         try:
             await asyncio.wait_for(task, 5.0)
-        except (asyncio.CancelledError, asyncio.TimeoutError):
+        except (TimeoutError, asyncio.CancelledError):
             pass
 
     assert len(sockets) >= 2, "idle read watchdog did not force a reconnect"
     assert sockets[0].exited, "the silent connection was not closed before reconnecting"
     assert any("went silent" in record.message for record in caplog.records)
+    assert states[:2] == ["retrying", "connected"], f"health must flip to retrying and back, got {states}"
+
+
+@pytest.mark.asyncio
+async def test_websocket_loop_reconnects_when_discovery_send_sees_closed_socket(monkeypatch):
+    """A send-side ConnectionClosed proves the socket is dead even while the read is parked.
+
+    #112049: the discovery sweep logged ``ConnectionClosedError`` for hours while
+    ``_ws_read_loop`` sat on a receive that never returned; the sweep must end the
+    connection so the reconnect path runs instead of retrying next tick forever.
+    """
+    from websockets.exceptions import ConnectionClosedError
+
+    adapter = _make_adapter()
+    adapter.poll_interval = 0.02
+    monkeypatch.setattr(_buzz_mod, "_MIN_POLL_INTERVAL", 0.02)
+    monkeypatch.setattr(_buzz_mod, "_DM_DISCOVERY_EVERY", 1)
+    monkeypatch.setattr(_buzz_mod, "_WS_READ_IDLE_TIMEOUT", 30.0)  # far away: only the send side can end this
+
+    sockets = []
+
+    async def silent_anext():
+        sockets[-1].dead = True  # the read loop is now parked; the relay side is gone
+        await asyncio.Event().wait()
+
+    async def rediscover(websocket, subscriptions):
+        await websocket.send(json.dumps(["REQ", "hermes-buzz-dm-1", {}]))
+
+    monkeypatch.setattr(adapter, "_rediscover_and_subscribe", rediscover)
+
+    def fake_connect(*args, **kwargs):
+        ws = _ScriptedWebSocket(silent_anext)
+        ws.dead = False
+        real_send = ws.send
+
+        async def send(raw):
+            if ws.dead:
+                raise ConnectionClosedError(None, None)
+            await real_send(raw)
+
+        ws.send = send
+        sockets.append(ws)
+        return ws
+
+    import websockets as _ws_mod
+
+    monkeypatch.setattr(_ws_mod, "connect", fake_connect)
+
+    task = asyncio.create_task(adapter._websocket_loop())
+    try:
+        deadline = time.monotonic() + 5.0
+        while len(sockets) < 2 and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+    finally:
+        task.cancel()
+        try:
+            await asyncio.wait_for(task, 5.0)
+        except (TimeoutError, asyncio.CancelledError):
+            pass
+
+    assert len(sockets) >= 2, "a closed socket seen by the discovery sweep did not force a reconnect"
+    assert sockets[0].exited, "the dead connection was not closed before reconnecting"
+
+
+@pytest.mark.asyncio
+async def test_websocket_loop_backs_off_and_publishes_retrying_on_clean_relay_close(monkeypatch):
+    """A relay that accepts, then cleanly closes after subscribe, is a disconnect like any other.
+
+    StopAsyncIteration used to return from the read loop without raising, so the
+    loop reconnected in a hot loop with no backoff and health stayed "connected".
+    """
+    adapter = _make_adapter()
+    states = []
+    monkeypatch.setattr(adapter, "_write_runtime_status_safe", lambda status, **kw: states.append(kw["platform_state"]))
+
+    async def clean_close():
+        raise StopAsyncIteration
+
+    sockets = []
+
+    def fake_connect(*args, **kwargs):
+        ws = _ScriptedWebSocket(clean_close)
+        sockets.append(ws)
+        return ws
+
+    import websockets as _ws_mod
+
+    monkeypatch.setattr(_ws_mod, "connect", fake_connect)
+
+    task = asyncio.create_task(adapter._websocket_loop())
+    try:
+        await asyncio.sleep(0.3)
+    finally:
+        task.cancel()
+        try:
+            await asyncio.wait_for(task, 5.0)
+        except (TimeoutError, asyncio.CancelledError):
+            pass
+
+    assert len(sockets) == 1, f"clean close must back off before reconnecting, got {len(sockets)} connects in 0.3s"
+    assert sockets[0].exited, "the closed connection was not exited before backing off"
+    assert states == ["retrying"], f"a clean relay close must publish retrying, got {states}"
 
 
 @pytest.mark.asyncio
@@ -259,85 +374,6 @@ async def test_websocket_auth_uses_credentials_owner_tag():
 
 
 @pytest.mark.asyncio
-async def test_websocket_loop_drops_restricted_channel_without_reconnect():
-    """A CLOSED frame with 'restricted: not a channel member' must silently
-    drop the offending subscription and continue — not raise ConnectionError
-    and trigger a reconnect loop.
-
-    Regression test for the 1.6 s flood caused by the relay immediately
-    rejecting a private-channel subscription.
-    """
-    import sys
-    from unittest.mock import patch, MagicMock
-    from contextlib import asynccontextmanager
-
-    adapter = _make_adapter(extra={"channels": [CHANNEL]})
-    adapter._channel_state[CHANNEL] = {"chat_type": "group", "last_ts": 0, "seen": {}}
-    adapter._ws_ready = asyncio.Event()
-
-    sub_id = "hermes-buzz-0"
-    messages = [json.dumps(["CLOSED", sub_id, "restricted: not a channel member"])]
-    idx = 0
-
-    class _FakeWs:
-        sent = []
-
-        async def send(self, raw):
-            self.sent.append(json.loads(raw))
-
-        def __aiter__(self):
-            return self
-
-        async def __anext__(self):
-            nonlocal idx
-            if idx < len(messages):
-                val = messages[idx]
-                idx += 1
-                return val
-            # Stall so the task stays alive for our assertions.
-            await asyncio.sleep(10)
-            raise StopAsyncIteration
-
-    @asynccontextmanager
-    async def _fake_connect(*_a, **_kw):
-        yield _FakeWs()
-
-    async def _noop_auth(self_inner, ws):
-        pass
-
-    async def _noop_subscribe(self_inner, ws):
-        return {sub_id: CHANNEL}
-
-    fake_ws_mod = MagicMock()
-    fake_ws_mod.connect = _fake_connect
-
-    with (
-        patch.dict(sys.modules, {"websockets": fake_ws_mod}),
-        patch.object(type(adapter), "_authenticate_websocket", _noop_auth),
-        patch.object(type(adapter), "_subscribe_websocket", _noop_subscribe),
-    ):
-        adapter._ws_ready = asyncio.Event()
-        adapter._ws_ready.set()
-        adapter._ws_active = True
-        task = asyncio.create_task(adapter._websocket_loop())
-        await asyncio.sleep(0.1)
-
-    assert CHANNEL in adapter._restricted_channels, (
-        "restricted channel should be recorded in _restricted_channels"
-    )
-    assert CHANNEL not in adapter._channel_state, (
-        "channel_state entry should be removed for a restricted channel"
-    )
-    assert not task.done(), "websocket_loop must not exit/reconnect on a restricted CLOSED"
-
-    task.cancel()
-    try:
-        await task
-    except (asyncio.CancelledError, Exception):
-        pass
-
-
-@pytest.mark.asyncio
 async def test_websocket_loop_reconnects_on_non_restricted_closed():
     """A CLOSED frame that is NOT 'restricted' must NOT add the channel to
     _restricted_channels — it is a transient error and the loop should reconnect.
@@ -411,8 +447,6 @@ def test_restricted_channels_skipped_during_subscribe():
     adapter = _make_adapter()
     adapter._channel_state[CHANNEL] = {"chat_type": "group", "last_ts": 0, "seen": {}}
     adapter._restricted_channels.add(CHANNEL)
-
-    subscriptions = {}
 
     class _CountingWs:
         sent = []

@@ -33,13 +33,13 @@ def build_hooks_parser(subparsers, *, cmd_hooks: Callable) -> None:
 
     _hk_revoke = hooks_subparsers.add_parser(
         "revoke", aliases=["remove", "rm"],
-        help="Remove a command's allowlist entries (takes effect on next restart)")
+        help="Remove a command's allowlist entries (a running gateway drops it within about 30 seconds)")
     _hk_revoke.add_argument(
         "command", help="The exact command string to revoke (as declared in config.yaml)")
 
     hooks_subparsers.add_parser(
         "doctor",
-        help="Check each configured hook: exec bit, allowlist, mtime drift, "
+        help="Check each configured hook: exec bit, allowlist, script changed since approval, "
             "JSON validity, and synthetic run timing")
 
     hooks_parser.set_defaults(func=cmd_hooks)

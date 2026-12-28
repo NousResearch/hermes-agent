@@ -10,14 +10,11 @@ from __future__ import annotations
 
 import json
 import re
-import sqlite3
 import time
-from contextlib import contextmanager
-from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Mapping
+
 
 IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
-DbPath = Path | str
 
 
 def identifier(
@@ -92,81 +89,3 @@ def utf8_len(*parts: str) -> int:
 def clock(now: float | None) -> float:
     """``now`` as a float, or the current wall clock when ``None``."""
     return time.time() if now is None else float(now)
-
-
-def open_sqlite(path: DbPath, *, timeout: float = 10) -> sqlite3.Connection:
-    """Row-factory connection with foreign keys on; no journal or schema work."""
-    conn = sqlite3.connect(path, timeout=timeout)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
-    return conn
-
-
-def connect(
-    db_path: DbPath, *, db_label: str, ready: Callable[[sqlite3.Connection], bool],
-    initialize: Callable[[sqlite3.Connection], None], lock_retries: int = 1) -> sqlite3.Connection:
-    """Open the shared root store: WAL, foreign keys, then ``initialize`` in one IMMEDIATE txn if not ``ready``.
-
-    Multiple profile gateways share this database, so every draft-schema transition
-    is serialized in SQLite itself: a crash rolls back the whole DDL/data migration and
-    another process can safely retry it. Only the transient "database is locked" class
-    from the journal-mode pragma is retried (it may ignore the busy timeout while another
-    first opener initializes the DB, especially on Windows).
-    """
-    from hermes_state_wal import apply_wal_with_fallback
-    path = Path(db_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=10)
-    conn.row_factory = sqlite3.Row
-    try:
-        for attempt in range(lock_retries):
-            try:
-                apply_wal_with_fallback(conn, db_label=db_label)
-                break
-            except sqlite3.OperationalError as exc:
-                if str(exc).lower() != "database is locked" or attempt + 1 == lock_retries:
-                    raise
-                time.sleep(0.01 * (2**attempt))
-        conn.execute("PRAGMA foreign_keys=ON")
-        if not ready(conn):
-            conn.execute("BEGIN IMMEDIATE")
-            initialize(conn)
-            conn.commit()
-    except Exception:
-        conn.rollback()
-        conn.close()
-        raise
-    return conn
-
-
-def fenced_update(conn: sqlite3.Connection, sql: str, params: tuple, error: Exception) -> None:
-    """Run a compare-and-swap UPDATE; anything but exactly one row means the fence was lost."""
-    if conn.execute(sql, params).rowcount != 1:
-        raise error
-
-
-def table_exists(conn: sqlite3.Connection, table: str) -> bool:
-    row = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
-    return row is not None
-
-
-def table_columns(conn: sqlite3.Connection, table: str) -> frozenset[str]:
-    return frozenset(row[1] for row in conn.execute(f"PRAGMA table_info({table})"))
-
-
-@contextmanager
-def transaction(
-    connect: Callable[[DbPath], sqlite3.Connection], db_path: DbPath, *, immediate: bool
-) -> Iterator[sqlite3.Connection]:
-    """Open via ``connect``, optionally ``BEGIN IMMEDIATE``, commit on success, always close."""
-    conn = connect(db_path)
-    try:
-        if immediate:
-            conn.execute("BEGIN IMMEDIATE")
-        yield conn
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()

@@ -181,7 +181,11 @@ def test_certified_fast_lane_ignores_legacy_cap_and_preserves_reasoning():
 
     request = client.chat.completions.create.call_args.kwargs
     assert "max_tokens" not in request
-    assert request["extra_body"]["reasoning"] == {"enabled": False}
+    # Task-level ``none`` reaches the wire in the Ollama profile's native disable shape
+    # (top-level reasoning_effort + think=False), not as a pass-through extra_body.reasoning.
+    assert request["reasoning_effort"] == "none"
+    assert request["extra_body"]["think"] is False
+    assert "reasoning" not in request["extra_body"]
 
 
 def test_uncertified_effective_primary_route_does_not_receive_fast_cap():
@@ -192,39 +196,6 @@ def test_uncertified_effective_primary_route_does_not_receive_fast_cap():
         "model": "qwen3:8b",
         "reasoning_effort": "none",
         "max_output_tokens": 1400,
-    }
-    client = MagicMock()
-    client.base_url = "http://127.0.0.1:11434/v1"
-    response = object()
-    client.chat.completions.create.return_value = response
-
-    with (
-        patch("agent.auxiliary_client._get_auxiliary_task_config", return_value=config),
-        patch(
-            "agent.auxiliary_client._get_cached_client",
-            return_value=(client, "server-selected-model"),
-        ),
-        patch("agent.auxiliary_client._validate_llm_response", return_value=response),
-    ):
-        assert call_llm(
-            task="compression",
-            messages=[{"role": "user", "content": "summary request"}],
-        ) is response
-
-    request = client.chat.completions.create.call_args.kwargs
-    assert "max_tokens" not in request
-    assert "max_completion_tokens" not in request
-    assert "reasoning" not in request.get("extra_body", {})
-
-
-def test_legacy_boolean_cap_does_not_bypass_route_certification():
-    from agent.auxiliary_client import call_llm
-
-    config = {
-        "provider": "ollama",
-        "model": "qwen3:8b",
-        "reasoning_effort": "none",
-        "max_output_tokens": True,
     }
     client = MagicMock()
     client.base_url = "http://127.0.0.1:11434/v1"
@@ -293,36 +264,6 @@ def test_bedrock_converse_ttfp_waits_for_the_nonstreaming_response():
     assert timings["time_to_first_progress_ms"] >= timings["provider_dispatch_ms"]
 
 
-def test_summary_model_override_cap_uses_the_actual_primary_request():
-    from agent.auxiliary_client import call_llm
-
-    config = {
-        "provider": "ollama",
-        "model": "qwen3:8b",
-        "reasoning_effort": "none",
-        "max_output_tokens": 1400,
-    }
-    client = MagicMock()
-    client.base_url = "http://127.0.0.1:11434/v1"
-    response = object()
-    client.chat.completions.create.return_value = response
-
-    with (
-        patch("agent.auxiliary_client._get_auxiliary_task_config", return_value=config),
-        patch("agent.auxiliary_client._get_cached_client", return_value=(client, "qwen3:14b")),
-        patch("agent.auxiliary_client._validate_llm_response", return_value=response),
-    ):
-        assert call_llm(
-            task="compression",
-            model="qwen3:14b",
-            messages=[{"role": "user", "content": "summary request"}],
-        ) is response
-
-    request = client.chat.completions.create.call_args.kwargs
-    assert request["model"] == "qwen3:14b"
-    assert "max_tokens" not in request
-
-
 def test_fallback_reasoning_requires_independent_route_certification():
     from agent.auxiliary_client import _call_fallback_candidate_sync
 
@@ -371,11 +312,13 @@ def test_fallback_reasoning_requires_independent_route_certification():
     assert "max_tokens" not in uncertified
     assert "max_completion_tokens" not in uncertified
     assert "reasoning" not in uncertified.get("extra_body", {})
+    assert "think" not in uncertified.get("extra_body", {})
     assert "max_tokens" not in certified
-    assert certified["extra_body"]["reasoning"] == {
-        "enabled": False,
-        "effort": "none",
-    }
+    # Ollama's native disable shape (top-level reasoning_effort + think=False) replaces the
+    # pass-through ``extra_body.reasoning`` the certified route used to forward.
+    assert certified["reasoning_effort"] == "none"
+    assert certified["extra_body"]["think"] is False
+    assert "reasoning" not in certified["extra_body"]
 
 
 def test_reasoning_effort_aliases_certify_like_none():

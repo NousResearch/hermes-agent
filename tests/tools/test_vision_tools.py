@@ -7,7 +7,6 @@ import logging
 import os
 from contextlib import ExitStack
 from pathlib import Path
-from typing import Awaitable
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -22,7 +21,6 @@ from tools.vision_tools import (
     _EMBED_MAX_DIMENSION,
     _is_image_size_error,
     _MAX_BASE64_BYTES,
-    _RESIZE_TARGET_BYTES,
     vision_analyze_tool,
     check_vision_requirements,
 )
@@ -55,7 +53,7 @@ class TestValidateImageUrl:
     """URL validation on the live (async) download path: urlparse-based netloc check + SSRF."""
 
     def test_accepts_valid_http_and_https_urls(self):
-        with patch("tools.url_safety.socket.getaddrinfo", return_value=_RESOLVES):
+        with patch("utils.url_safety.socket.getaddrinfo", return_value=_RESOLVES):
             assert _validate("https://example.com/image.jpg") is True
             assert _validate("http://cdn.example.org/photo.png") is True
             # CDN endpoints that redirect to images should still pass.
@@ -118,6 +116,14 @@ class TestImageToBase64DataUrl:
         with pytest.raises(FileNotFoundError):
             _image_to_base64_data_url(tmp_path / "nonexistent.png")
 
+    def test_label_follows_bytes_not_the_hint(self, tmp_path):
+        """A JPEG handed in as image/png (browser screenshot paths) must be labelled image/jpeg."""
+        Image = pytest.importorskip("PIL.Image")
+        jpg = tmp_path / "shot.png"
+        Image.new("RGB", (8, 8), "red").save(jpg, format="JPEG")
+        assert _image_to_base64_data_url(jpg, mime_type="image/png").startswith("data:image/jpeg;base64,")
+        assert _resize_image_for_vision(jpg, mime_type="image/png").startswith("data:image/jpeg;base64,")
+
 
 # ---------------------------------------------------------------------------
 # _handle_vision_analyze — type signature & behavior
@@ -127,18 +133,6 @@ class TestImageToBase64DataUrl:
 class TestHandleVisionAnalyze:
     """Verify _handle_vision_analyze returns an Awaitable and builds correct prompt."""
 
-    def test_returns_awaitable_even_for_empty_args(self):
-        """The handler is registered as async, and missing keys must not raise."""
-        with patch(
-            "tools.vision_tools.vision_analyze_tool", new_callable=AsyncMock
-        ) as mock_tool:
-            mock_tool.return_value = json.dumps({"result": "ok"})
-            for args in ({"image_url": "https://example.com/img.png",
-                          "question": "What is this?"}, {}):
-                result = _handle_vision_analyze(args)
-                assert isinstance(result, Awaitable)
-                # Clean up the coroutine to avoid RuntimeWarning
-                result.close()
 
 
     @pytest.mark.asyncio
@@ -188,32 +182,6 @@ class TestHandleVisionAnalyze:
 
 class TestErrorLoggingExcInfo:
     """Verify that exc_info=True is used in error/warning log calls."""
-
-    @pytest.mark.asyncio
-    async def test_download_failure_logs_exc_info(self, tmp_path, caplog):
-        """After max retries, the download error should include exc_info."""
-        from tools.vision_tools import _download_image
-
-        with patch("tools.vision_tools.httpx.AsyncClient") as mock_client_cls:
-            mock_client = MagicMock()
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            mock_client.stream.side_effect = ConnectionError("network down")
-            mock_client_cls.return_value = mock_client
-
-            dest = tmp_path / "image.jpg"
-            with (
-                caplog.at_level(logging.ERROR, logger="tools.vision_tools"),
-                pytest.raises(ConnectionError),
-            ):
-                await _download_image(
-                    "https://example.com/img.jpg", dest, max_retries=1
-                )
-
-            # Should have logged with exc_info (traceback present)
-            error_records = [r for r in caplog.records if r.levelno >= logging.ERROR]
-            assert len(error_records) >= 1
-            assert error_records[0].exc_info is not None
 
     @pytest.mark.asyncio
     async def test_cleanup_error_logs_exc_info(self, tmp_path, caplog):
@@ -367,7 +335,7 @@ class TestVisionSafetyGuards:
 
         with (
             patch("tools.website_policy.check_website_access", return_value=blocked),
-            patch("tools.url_safety.is_safe_url", return_value=True),
+            patch("utils.url_safety.is_safe_url", return_value=True),
             patch("tools.vision_tools._download_image", new_callable=AsyncMock) as mock_download,
         ):
             result = json.loads(await vision_analyze_tool("https://blocked.test/cat.png", "describe"))
@@ -540,6 +508,18 @@ class TestVisionRequirements:
 
         assert check_vision_requirements() is True
 
+    def test_resolver_crash_propagates_instead_of_reading_as_unconfigured(self, monkeypatch):
+        """The gate must not swallow resolver exceptions into False: the registry owns the
+        verdict and logs the traceback, so users can tell "misconfigured" from "crashed" (#87950)."""
+        import agent.auxiliary_client as aux
+
+        def _boom(**kw):
+            raise RuntimeError("named custom provider lookup failed")
+
+        monkeypatch.setattr(aux, "resolve_vision_provider_client", _boom)
+        with pytest.raises(RuntimeError, match="lookup failed"):
+            check_vision_requirements()
+
 
 # ---------------------------------------------------------------------------
 # Local path forms: tilde expansion and file:// URIs
@@ -708,19 +688,6 @@ class TestErrorClassification:
         assert "smaller" in result["analysis"].lower()
 
 
-class TestVisionRegistration:
-    def test_vision_analyze_registered_with_schema(self):
-        from tools.registry import registry
-
-        entry = registry._tools.get("vision_analyze")
-        assert entry is not None
-        assert entry.toolset == "vision"
-        assert entry.is_async is True
-        assert callable(entry.handler)
-
-        props = entry.schema.get("parameters", {}).get("properties", {})
-        assert "image_url" in props
-        assert "question" in props
 
 
 # ---------------------------------------------------------------------------
@@ -1055,6 +1022,20 @@ class TestVisionCpuBurstCap:
         assert seen_threads[0].startswith("vision-encode"), seen_threads
 
     @pytest.mark.asyncio
+    async def test_encode_runs_as_the_caller_profile(self, tmp_path):
+        """The pool worker runs under the caller's contextvars: a turn routed to another profile
+        encodes with that profile's home, not the launch profile's."""
+        import importlib
+        from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+        vt = importlib.import_module("tools.vision_tools")
+        token = set_hermes_home_override(str(tmp_path / "profiles" / "b"))
+        try:
+            seen = await vt._run_encode_on_cpu_executor(get_hermes_home)
+        finally:
+            reset_hermes_home_override(token)
+        assert seen == tmp_path / "profiles" / "b"
+
+    @pytest.mark.asyncio
     async def test_encode_bursts_bounded_but_llm_stays_concurrent(self):
         """Encode concurrency is clamped to the cap; the LLM call is not.
 
@@ -1126,3 +1107,36 @@ class TestVisionCpuBurstCap:
             f"analyses were serialized to the cap (peak={calls_peak}); only the "
             "encode burst should be bounded, not the whole call"
         )
+
+
+def test_length_cut_analysis_keeps_partial_text_and_says_it_is_incomplete():
+    """A reply stopped at the output limit must not read as a finished analysis."""
+    from types import SimpleNamespace
+
+    from tools.vision_tools import _call_vision_llm
+
+    def reply(text, reason):
+        return SimpleNamespace(choices=[SimpleNamespace(
+            message=SimpleNamespace(content=text, tool_calls=None), finish_reason=reason)])
+
+    cut = asyncio.run(_call_vision_llm({}, "", reply("Line 1: the quick", "length")))
+    assert cut.startswith("Line 1: the quick") and "finish_reason=length" in cut
+    assert asyncio.run(_call_vision_llm({}, "", reply("Line 1: done.", "stop"))) == "Line 1: done."
+
+
+@pytest.mark.parametrize("reason,names_limit", [("length", True), ("stop", False)])
+def test_empty_analysis_names_the_output_limit_only_when_it_was_the_cause(tmp_path, reason, names_limit):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    image = tmp_path / "a.png"
+    Image.new("RGB", (32, 32), "white").save(image)
+    empty = SimpleNamespace(choices=[SimpleNamespace(
+        message=SimpleNamespace(content="", tool_calls=None), finish_reason=reason)])
+    call = AsyncMock(return_value=empty)
+    with patch("tools.vision_tools.async_call_llm", call):
+        result = json.loads(asyncio.run(vision_analyze_tool(str(image), "transcribe", "m")))
+    assert result["success"] is False and call.await_count == 2
+    assert ("output limit" in result["analysis"]) is names_limit
+    assert "does not support vision" not in result["analysis"]

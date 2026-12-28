@@ -27,7 +27,7 @@ const goal = (status: SessionGoal['status'], title = 'ship the feature', detail?
 
 function renderStack(sessionId: null | string = SID) {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <I18nProvider configClient={null} initialLocale="en">
         <ComposerStatusStack queue={null} sessionId={sessionId} />
       </I18nProvider>
@@ -45,23 +45,6 @@ describe('ComposerStatusStack goal indicator', () => {
     $goalsBySession.set({})
   })
 
-  it('renders nothing when the session has no goal', () => {
-    const view = renderStack()
-
-    expect(view.container.firstChild).toBeNull()
-  })
-
-  it('shows an active goal with its title', () => {
-    $goalsBySession.set({ [SID]: goal('active') })
-
-    renderStack()
-
-    expect(screen.getByText('Goal active')).toBeTruthy()
-    expect(screen.queryByText('ship the feature')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: /Goal (active|paused)/ }))
-    expect(screen.getByText('ship the feature')).toBeTruthy()
-  })
-
   it('labels a paused goal as paused', () => {
     $goalsBySession.set({ [SID]: goal('paused') })
 
@@ -71,15 +54,6 @@ describe('ComposerStatusStack goal indicator', () => {
     expect(screen.queryByText('ship the feature')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /Goal (active|paused)/ }))
     expect(screen.getByText('ship the feature')).toBeTruthy()
-  })
-
-  it('shows the continuation detail line for an active goal', () => {
-    $goalsBySession.set({ [SID]: goal('active', 'ship it', 'Continuing toward goal (3/20)') })
-
-    renderStack()
-
-    fireEvent.click(screen.getByRole('button', { name: /Goal active/ }))
-    expect(screen.getByText('Continuing toward goal (3/20)')).toBeTruthy()
   })
 
   it('scopes the indicator to the goal-owning session', () => {

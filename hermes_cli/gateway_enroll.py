@@ -14,7 +14,9 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Optional
+from typing import NoReturn, Optional
+
+from hermes_cli.urllib_security import open_tls_or_loopback_url, require_tls_or_loopback
 
 
 def _default_gateway_id() -> str:
@@ -57,7 +59,8 @@ def _post_enroll(
     timeout: float = 15.0,
 ) -> dict:
     """POST to the connector's ``/relay/enroll``; return ``{secret, deliveryKey, tenant, gatewayId}``.
-    Raises RuntimeError with a user-facing message on any non-2xx / transport failure."""
+    Raises RuntimeError with a user-facing message on any non-2xx / transport failure (the opener
+    refuses a plaintext URL or redirect hop off loopback as a transport failure)."""
     url = f"{connector_base_url.rstrip('/')}/relay/enroll"
     data = json.dumps({"enrollmentToken": enrollment_token, "gatewayId": gateway_id}).encode("utf-8")
     req = urllib.request.Request(
@@ -71,7 +74,7 @@ def _post_enroll(
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_tls_or_loopback_url(req, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode())
     except urllib.error.HTTPError as exc:
         detail = ""
@@ -99,7 +102,7 @@ def _post_enroll(
     return payload
 
 
-def _fail(*lines: str) -> None:
+def _fail(*lines: str) -> NoReturn:
     for line in lines:
         print(line)
     sys.exit(1)
@@ -132,6 +135,15 @@ def cmd_gateway_enroll(args) -> None:
         _fail(
             "✗ No connector URL. Pass --connector-url <url> (or set GATEWAY_RELAY_URL "
             "/ gateway.relay_url in config.yaml)."
+        )
+    # Before the identity token is resolved: that may refresh it with the IdP.
+    try:
+        require_tls_or_loopback(connector_base_url)
+    except ValueError as exc:
+        _fail(
+            f"✗ Enrollment failed: connector URL {exc}. Enrollment sends your identity and "
+            "enrollment tokens and receives the relay secret; use the connector's wss:// or "
+            "https:// address."
         )
 
     gateway_id = (getattr(args, "gateway_id", None) or _default_gateway_id()).strip()
@@ -224,24 +236,13 @@ def _warn_if_secondary_multiplex_profile() -> bool:
         except ValueError:
             return False  # default profile or custom layout — not a secondary
 
-        # Multiplex precedence mirrors gateway.config: recognized env override wins, else a RAW read
-        # of the DEFAULT root's config.yaml (the active profile's load_gateway_config() is the wrong
-        # owner and runs the full enablement pass, whose log output has no place in enroll output).
-        from gateway.config import _env_multiplex_profiles_override
-        env_multiplex = _env_multiplex_profiles_override()
-        if env_multiplex is False:
+        # The LIVE default gateway's served record, else the operator's explicit flag (env override
+        # wins, then a RAW read of the DEFAULT root's config.yaml — the active profile's
+        # load_gateway_config() is the wrong owner and runs the full enablement pass, whose log output
+        # has no place in enroll output). An unset flag is settled by the gateway at boot, not here.
+        from hermes_cli.gateway_multiplex_mode import default_gateway_multiplexes
+        if not default_gateway_multiplexes(default_root):
             return False
-        if env_multiplex is not True:
-            cfg_path = default_root / "config.yaml"
-            if not cfg_path.exists():
-                return False
-            from hermes_cli.config import read_user_config_raw
-            cfg = read_user_config_raw(cfg_path) or {}
-            if not bool(
-                cfg.get("multiplex_profiles")
-                or (cfg.get("gateway", {}) or {}).get("multiplex_profiles")
-            ):
-                return False
 
         print(
             "  ⚠ This profile is a SECONDARY profile of a multiplexed gateway.\n"

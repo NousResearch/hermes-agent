@@ -15,6 +15,7 @@ const { host } = vi.hoisted(() => ({ host: {} as Record<string, unknown> }))
 vi.mock('@hermes/plugin-sdk', async () => {
   const { pluginSdkMock } = await import('./group-test-utils')
   const base = await pluginSdkMock(host)
+  const { en } = await import('@/i18n/en')
 
   return {
     ...base,
@@ -24,7 +25,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
     Input: (props: React.ComponentProps<'input'>) => <input {...props} />,
     RowButton: (props: React.ComponentProps<'button'>) => <button type="button" {...props} />,
     Textarea: (props: React.ComponentProps<'textarea'>) => <textarea {...props} />,
-    useI18n: () => ({ t: (_key: string, fallback: string) => fallback }),
+    useI18n: () => ({ t: en }),
     // The plugin bundle normally lands via `ctx.i18n.register` at load, so
     // without this every localized label renders empty.
     usePluginI18n: () => translateBots
@@ -86,14 +87,6 @@ afterEach(() => {
 })
 
 describe('the @-token at the caret', () => {
-  it('opens the popover on a token that begins a word', async () => {
-    const { input } = await mount()
-
-    typeInto(input, 'hey @al')
-
-    expect(options().some(label => label.startsWith('@alpha'))).toBe(true)
-  })
-
   it('offers @everyone and @all as the room-wide broadcast quick picks', async () => {
     const { input } = await mount()
 
@@ -173,8 +166,6 @@ describe('insertion', () => {
   })
 })
 
-// #89884: the composer used to be a single-line Input whose form submitted on
-// every Enter, so multi-line room prompts were impossible.
 describe('keyboard (#89884)', () => {
   it('submits on Enter and leaves Shift+Enter to the textarea', async () => {
     const { input, onSubmitDraft } = await mount('a room prompt')
@@ -209,5 +200,49 @@ describe('keyboard (#89884)', () => {
     fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
 
     expect(onSubmitDraft).not.toHaveBeenCalled()
+  })
+})
+
+// #91706: a command approval in a room could be SELECTED but never sent — the
+// footer "Respond" button sat off-screen or under an overflowing code block.
+// Approvals are a closed choice set, so the click itself is the answer.
+describe('approval card (#91706)', () => {
+  const entry = {
+    at: 1,
+    choices: ['once', 'session', 'always', 'deny'],
+    command: 'rm -rf /tmp/scratch',
+    group: 'Core',
+    kind: 'approval' as const,
+    member: 'alpha',
+    memberKey: 'alpha',
+    multiSelect: false,
+    question: '',
+    requestId: 'req-1',
+    sessionId: 'sid-1',
+    thread: 't1'
+  }
+
+  it('submits the clicked choice at once, with no second Respond click', async () => {
+    const answer = vi.fn(async () => undefined)
+    vi.doMock('./group-turns', () => ({ answerGroupClarify: answer }))
+    vi.doMock('./group-chat', () => ({ appendGroupChatEntry: vi.fn() }))
+
+    try {
+      const { GroupClarifyCard } = await import('./group-chat-parts')
+
+      render(<GroupClarifyCard entry={entry} members={MEMBERS} />)
+
+      expect(screen.queryByRole('button', { name: 'Respond' })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+      // A second click while the first is in flight must not double-submit.
+      fireEvent.click(screen.getByRole('button', { name: 'Allow this session' }))
+
+      await vi.waitFor(() => expect(answer).toHaveBeenCalledTimes(1))
+      expect(answer).toHaveBeenCalledWith(entry, MEMBERS[0], 'once')
+    } finally {
+      vi.doUnmock('./group-turns')
+      vi.doUnmock('./group-chat')
+      vi.resetModules()
+    }
   })
 })

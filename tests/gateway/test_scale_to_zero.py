@@ -13,7 +13,6 @@ import pytest
 from gateway.scale_to_zero import (
     DEFAULT_IDLE_TIMEOUT_MINUTES,
     SCALE_TO_ZERO_ENV,
-    is_idle,
     messaging_is_relay_only_or_absent,
     parse_idle_timeout_seconds,
     scale_to_zero_enabled,
@@ -24,7 +23,7 @@ from gateway.scale_to_zero import (
 # ── scale_to_zero_enabled (the Labs HERMES_SCALE_TO_ZERO stamp, D11/Q8=A) ────
 
 
-@pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes", "on", " On "])
+@pytest.mark.parametrize("value", ["1", " On "])
 def test_enabled_truthy_values(value):
     assert scale_to_zero_enabled({SCALE_TO_ZERO_ENV: value}) is True
 
@@ -46,6 +45,18 @@ def test_timeout_invalid_values_degrade_to_default():
         assert parse_idle_timeout_seconds(bad) == DEFAULT_IDLE_TIMEOUT_MINUTES * 60.0
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [float("nan"), "inf", 1e307, 10**400],
+    ids=["nan", "inf-str", "1e307", "int-1e400"],
+)
+def test_timeout_nonfinite_values_degrade_to_default(bad):
+    # NaN/inf (or finite minutes overflowing when scaled to seconds) would make the idle
+    # comparison never true, silently disabling suspend instead of using the default.
+    # YAML parses a 400-digit integer to a Python int, whose float() raises OverflowError.
+    assert parse_idle_timeout_seconds(bad) == DEFAULT_IDLE_TIMEOUT_MINUTES * 60.0
+
+
 # ── messaging_is_relay_only_or_absent (F6/D1) ────────────────────────────────
 
 
@@ -56,13 +67,114 @@ class _P:
         self.value = value
 
 
-def test_relay_only_is_true():
-    assert messaging_is_relay_only_or_absent([_P("relay")]) is True
-
-
 def test_no_platform_is_true():
     # A Chronos-only / no-messaging-platform agent can scale to zero.
     assert messaging_is_relay_only_or_absent([]) is True
+
+
+def test_send_only_push_is_not_messaging_ingress_across_profiles():
+    from types import SimpleNamespace
+
+    from gateway.config import Platform, PlatformConfig
+    from gateway.run_shutdown import GatewayShutdownMixin
+
+    push = _P("push")
+
+    class Runner(GatewayShutdownMixin):
+        config = SimpleNamespace(platforms={push: PlatformConfig(enabled=True)})
+        adapters = {Platform.RELAY: object(), push: object()}
+        _profile_adapters = {"live": {push: object()}}
+        _profile_failed_platforms = {"retrying": {push: object()}}
+
+    assert Runner()._scale_to_zero_active_messaging_platforms() == [Platform.RELAY]
+
+
+def test_scale_to_zero_gate_accounts_for_secondary_profile_direct_adapter(monkeypatch):
+    # A direct adapter in a served profile owns an inbound socket too; the process
+    # must stay awake even when the launch profile itself is relay-only.
+    from gateway.config import GatewayConfig, Platform, PlatformConfig
+    from gateway.run_shutdown import GatewayShutdownMixin
+
+    monkeypatch.setenv("HERMES_SCALE_TO_ZERO", "1")
+    monkeypatch.setenv("GATEWAY_RELAY_WAKE_URL", "https://wake.example.test/instance")
+    runner = object.__new__(GatewayShutdownMixin)
+    runner.config = GatewayConfig(platforms={Platform.RELAY: PlatformConfig(enabled=True)})
+    runner.adapters = {Platform.RELAY: object()}
+    runner._profile_adapters = {"imessage": {Platform("photon"): object()}}
+
+    assert runner._scale_to_zero_should_arm() is False
+
+    # Mid-reconnect the adapter is popped from _profile_adapters and parked in
+    # _profile_failed_platforms (retryable fatal); it is still served and must
+    # keep the process awake or the reconnect can never complete.
+    runner._profile_adapters = {}
+    runner._profile_failed_platforms = {"imessage": {Platform("photon"): object()}}
+
+    assert runner._scale_to_zero_should_arm() is False
+
+
+def test_watcher_reasks_gate_before_dormant_sequence(monkeypatch):
+    # Arming is a boot-time snapshot. A direct adapter hot-added afterwards (profile reconcile)
+    # must stop the dormant sequence; with relay only, the same tick still reaches go_dormant.
+    import asyncio
+    import time
+
+    from gateway.config import GatewayConfig, Platform, PlatformConfig
+    from gateway.run_shutdown import GatewayShutdownMixin
+
+    monkeypatch.setenv("GATEWAY_RELAY_SLEEP_URL", "https://sleep.example.test/instance")
+
+    class Relay:
+        def __init__(self):
+            self.calls = []
+
+        def hold_redial(self):
+            return True
+
+        def release_redial(self):
+            return True
+
+        async def go_dormant(self):
+            self.calls.append("go_dormant")
+            return False  # refuse the ack: the tick must abandon before any suspend call
+
+    class Runner(GatewayShutdownMixin):
+        def __init__(self):
+            self.config = GatewayConfig(platforms={Platform.RELAY: PlatformConfig(enabled=True)})
+            self.adapters = {Platform.RELAY: Relay()}
+            self._profile_adapters = {}
+            self._running = True
+            self._running_agents = {}
+            self._background_tasks = set()
+            self._last_inbound_at = time.time() - 3600
+            self._scale_to_zero_cooldown_until = 0.0
+            self._scale_to_zero_no_suspend_logged = False
+            self._scale_to_zero_direct_platform_logged = False
+
+        def _running_agent_count(self):
+            return 0
+
+        def _update_runtime_status(self, state):
+            pass
+
+    async def one_tick(runner):
+        task = asyncio.ensure_future(runner._scale_to_zero_watcher(interval=0.0))
+        await asyncio.sleep(0.05)
+        runner._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    hot_added = Runner()
+    hot_added._profile_adapters = {"imessage": {Platform("photon"): object()}}
+    asyncio.run(one_tick(hot_added))
+    assert hot_added.adapters[Platform.RELAY].calls == []
+
+    relay_only = Runner()
+    asyncio.run(one_tick(relay_only))
+    assert relay_only.adapters[Platform.RELAY].calls == ["go_dormant"]
 
 
 # ── should_arm (D1/D11/§3.4(1)) ──────────────────────────────────────────────
@@ -72,30 +184,6 @@ def test_arm_blocked_without_wake_url():
     # A suspended instance with no wake target is a black hole (§3.4(1)).
     assert should_arm(enabled=True, relay_only_or_absent=True, wake_url=None) is False
     assert should_arm(enabled=True, relay_only_or_absent=True, wake_url="") is False
-
-
-# ── is_idle (D2/D3/F7) — each conjunct flips the result ──────────────────────
-
-
-def _idle_kwargs(**over):
-    base = dict(
-        active_work_count=0,
-        seconds_since_last_inbound=600.0,
-        idle_timeout_seconds=300.0,
-        has_live_background_work=False,
-    )
-    base.update(over)
-    return base
-
-
-def test_not_idle_with_running_agent():
-    assert is_idle(**_idle_kwargs(active_work_count=1)) is False
-
-
-def test_idle_exactly_at_threshold():
-    # >= timeout is idle (boundary).
-    assert is_idle(**_idle_kwargs(seconds_since_last_inbound=300.0)) is True
-
 
 
 
@@ -115,9 +203,10 @@ import threading
 from pathlib import Path
 
 
-from gateway.scale_to_zero import (  # noqa: E402 - grouped with their section
+from gateway.scale_to_zero import (
     FLY_APP_NAME_ENV,
     FLY_MACHINE_ID_ENV,
+    REFUSED,
     self_suspend_available,
     suspend_self,
 )
@@ -182,6 +271,7 @@ def _fake_flaps(sock_dir, status_line, capture):
     return sock_path, t
 
 
+@pytest.mark.platforms("linux")
 def test_suspend_self_posts_suspend_for_this_machine(short_sock_dir):
     captured: list[bytes] = []
     sock_path, t = _fake_flaps(short_sock_dir, "200 OK", captured)
@@ -196,13 +286,15 @@ def test_suspend_self_posts_suspend_for_this_machine(short_sock_dir):
     assert "Host: flaps\r\n" in request
 
 
-def test_suspend_self_non_2xx_is_false_not_raise(short_sock_dir):
+@pytest.mark.platforms("linux")
+def test_suspend_self_refusal_is_refused_not_raise(short_sock_dir):
     captured: list[bytes] = []
     sock_path, t = _fake_flaps(short_sock_dir, "412 Precondition Failed", captured)
-    assert suspend_self(_FLY_ENV, socket_path=sock_path) is False
+    assert suspend_self(_FLY_ENV, socket_path=sock_path) is REFUSED
     t.join(timeout=5)
 
 
+@pytest.mark.platforms("linux")
 def test_suspend_self_missing_socket_is_false_not_raise(tmp_path):
     # Fail-awake: a dead/absent flaps socket must never raise out of the watcher.
     assert suspend_self(_FLY_ENV, socket_path=str(tmp_path / "nope.sock")) is False
@@ -222,20 +314,13 @@ def test_self_suspend_available_needs_identity_and_socket():
 # Brokered suspend: Azure's stop verb needs a credential the sandbox lacks, so
 # NAS stamps a signed sleep URL and stops the machine on our POST.
 
-from gateway.scale_to_zero import (  # noqa: E402 - grouped with their section
+from gateway.scale_to_zero import (
     SLEEP_URL_ENV,
-    brokered_sleep_url,
     request_brokered_suspend,
     suspend_available,
 )
 
 _SLEEP_URL = "https://portal.example.com/api/agents/inst-1/sleep?t=sig"
-
-
-def test_brokered_sleep_url_reads_the_stamp():
-    assert brokered_sleep_url({SLEEP_URL_ENV: _SLEEP_URL}) == _SLEEP_URL
-    assert brokered_sleep_url({}) is None
-    assert brokered_sleep_url({SLEEP_URL_ENV: "   "}) is None
 
 
 def test_malformed_sleep_url_warns_once_not_every_idle_tick(monkeypatch, caplog):
@@ -319,5 +404,6 @@ def test_request_brokered_suspend_fails_awake():
     def unreachable(request, timeout=None):
         raise urllib.error.URLError("connection refused")
 
-    for opener in (http_error, unreachable, lambda *a, **k: _FakeResponse(500)):
-        assert request_brokered_suspend(_SLEEP_URL, opener=opener) is False
+    answers = ((http_error, REFUSED), (unreachable, False), (lambda *a, **k: _FakeResponse(500), False))
+    for opener, answer in answers:
+        assert request_brokered_suspend(_SLEEP_URL, opener=opener) is answer

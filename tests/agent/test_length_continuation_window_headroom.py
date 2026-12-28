@@ -21,8 +21,8 @@ from hermes_constants import FINISH_REASON_LENGTH
 def loop_agent():
     from run_agent import AIAgent
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(
@@ -42,7 +42,7 @@ def loop_agent():
 
 
 def _length_response(content: str, prompt_tokens: int):
-    from tests.run_agent.test_run_agent import _mock_assistant_msg
+    from tests.agent.test_run_agent import _mock_assistant_msg
     return SimpleNamespace(
         id="resp",
         model="test/model",

@@ -20,18 +20,11 @@ from unittest.mock import patch
 
 import pytest
 
-linux_only = pytest.mark.linux_only
+linux_only = pytest.mark.platforms("linux")
 
 
 class TestAncestorDetectionGuard:
     """_is_pid_ancestor_of_current_process is the deadlock discriminator."""
-
-    def test_own_pid_is_ancestor(self):
-        import os
-
-        from hermes_cli.gateway import _is_pid_ancestor_of_current_process
-
-        assert _is_pid_ancestor_of_current_process(os.getpid()) is True
 
     def test_parent_pid_is_ancestor(self):
         import os
@@ -97,7 +90,7 @@ class TestSelfRestartFireAndForget:
 
         with patch.object(gw.os, "kill"), patch.object(
             gw, "_wait_for_pid_exit",
-            side_effect=lambda pid, t: waited.append((pid, t)) or True,
+            side_effect=lambda pid, t, **_: waited.append((pid, t)) or True,
         ):
             ok = gw._graceful_restart_via_sigusr1(4242, drain_timeout=7.0)
 
@@ -131,7 +124,7 @@ class TestDrainOrSignalTriage:
         monkeypatch.setattr(
             gw,
             "_graceful_restart_via_sigusr1",
-            lambda pid, drain_timeout: calls["drain"].append((pid, drain_timeout))
+            lambda pid, drain_timeout, **_: calls["drain"].append((pid, drain_timeout))
             or True,
         )
         return calls

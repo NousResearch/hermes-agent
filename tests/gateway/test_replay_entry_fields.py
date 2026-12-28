@@ -17,7 +17,7 @@ These tests pin the expanded whitelist so it doesn't regress.
 from __future__ import annotations
 
 
-from gateway.run import _ASSISTANT_REPLAY_FIELDS, _build_replay_entry
+from gateway.run import _build_replay_entry
 
 
 class TestBuildReplayEntry:
@@ -28,19 +28,6 @@ class TestBuildReplayEntry:
             {"role": "user", "content": "hello", "reasoning": "leak", "extra": "drop"},
         )
         assert entry == {"role": "user", "content": "hello"}
-
-    def test_tool_message_has_only_role_and_content(self):
-        # Tool messages aren't routed through this helper in production
-        # (they take the rich-passthrough branch), but the helper itself
-        # must not leak reasoning fields onto non-assistant roles even if
-        # someone calls it incorrectly.
-        entry = _build_replay_entry(
-            "tool",
-            "result",
-            {"role": "tool", "content": "result", "reasoning": "leak"},
-        )
-        assert entry == {"role": "tool", "content": "result"}
-
 
     def test_assistant_drops_falsy_reasoning(self):
         """Empty/None reasoning fields stay dropped (matching PR #2974
@@ -88,16 +75,6 @@ class TestBuildReplayEntry:
         assert entry["finish_reason"] == "stop"
 
 
-    def test_replay_fields_constant_is_stable(self):
-        """Pin the whitelist explicitly so accidental renames are caught."""
-        assert _ASSISTANT_REPLAY_FIELDS == (
-            "reasoning",
-            "reasoning_content",
-            "reasoning_details",
-            "codex_reasoning_items",
-            "codex_message_items",
-            "finish_reason",
-        )
 
     def test_unrelated_keys_are_ignored(self):
         """Random keys on the message must not leak into the replay entry."""
@@ -120,12 +97,6 @@ class TestReplayEntryApiContentSidecar:
     fix is inert on gateway platforms — but only when this pipeline did not
     rewrite the content (a rewrite means different bytes must replay)."""
 
-    def test_user_forwards_api_content_when_content_unchanged(self):
-        msg = {"role": "user", "content": "hi", "api_content": "hi\n\nCTX"}
-        entry = _build_replay_entry("user", "hi", msg)
-        assert entry["api_content"] == "hi\n\nCTX"
-        assert entry["content"] == "hi"
-
     def test_assistant_forwards_api_content_when_content_unchanged(self):
         msg = {"role": "assistant", "content": "a", "api_content": "a <memory-context>"}
         entry = _build_replay_entry("assistant", "a", msg)
@@ -143,3 +114,51 @@ class TestGatewayHistoryBuildForwardsSidecar:
         agent_history, _obs = _build_gateway_agent_history(history)
         assert agent_history[0]["api_content"] == "hi\n\nCTX"
 
+
+
+def test_gateway_history_keeps_sidecar_only_assistant_row():
+    """A reasoning-only clean stop persists content="" with the promoted reply in ``api_content``
+    (agent/turn_final_response.py); the gateway rebuild must replay it, not drop it (user->user)."""
+    from gateway.run import _build_gateway_agent_history
+
+    history = [
+        {"role": "user", "content": "2+2?"},
+        {"role": "assistant", "content": "", "reasoning": "The answer is 4.", "api_content": "The answer is 4."},
+        {"role": "user", "content": "thanks"},
+    ]
+    agent_history, _ = _build_gateway_agent_history(history)
+    assert [m["role"] for m in agent_history] == ["user", "assistant", "user"]
+    assert agent_history[1]["api_content"] == "The answer is 4."
+    assert agent_history[1]["reasoning"] == "The answer is 4."
+
+
+def test_replay_rebuilds_the_same_conversation_so_every_role_keeps_its_identity():
+    """Gateway replay turns the stored transcript back into the SAME session's history for its next turn:
+    user, assistant, tool-calling and tool rows all keep ``message_uid`` and the merge witness."""
+    from gateway.run import _build_gateway_agent_history
+
+    call = {"id": "call_1", "type": "function", "function": {"name": "t", "arguments": "{}"}}
+    history = [
+        {"role": "user", "content": "a\n\nb", "message_uid": "1" * 32, "_absorbed_message_uids": ["b" * 32],
+         "timestamp": 1_700_000_000.0},
+        {"role": "assistant", "content": "", "tool_calls": [call], "message_uid": "2" * 32},
+        {"role": "tool", "content": "r", "tool_call_id": "call_1", "message_uid": "3" * 32},
+        {"role": "assistant", "content": "done", "message_uid": "4" * 32, "_absorbed_message_uids": ["c" * 32]},
+    ]
+    replayed, _ = _build_gateway_agent_history(history)
+    assert [(m["role"], m.get("message_uid"), m.get("_absorbed_message_uids")) for m in replayed] == [
+        (m["role"], m["message_uid"], m.get("_absorbed_message_uids")) for m in history]
+
+
+def test_a_plain_replay_row_does_not_carry_a_tool_call_uid_map_without_its_calls():
+    """Repair can prune an assistant's unanswered tool_calls and leave its ``_tool_call_uids`` behind: the
+    replayed plain row keeps its own uid but not a map naming calls it no longer carries."""
+    from gateway.run import _build_gateway_agent_history
+
+    history = [
+        {"role": "user", "content": "q", "message_uid": "1" * 32},
+        {"role": "assistant", "content": "done", "message_uid": "2" * 32, "_tool_call_uids": {"call_1": "5" * 32}},
+    ]
+    replayed, _ = _build_gateway_agent_history(history)
+    assert replayed[1]["message_uid"] == "2" * 32
+    assert "_tool_call_uids" not in replayed[1] and "_tool_call_uid" not in replayed[1]

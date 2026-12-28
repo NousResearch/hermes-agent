@@ -101,19 +101,16 @@ Good for users who prefer SSH or already have keys set up.
 
 **Step 1: Check for existing SSH keys**
 
-```bash
-ls -la ~/.ssh/id_*.pub 2>/dev/null || echo "No SSH keys found"
-```
+`search_files` with `target="files"`, `pattern="id_*.pub"`, `path="~/.ssh"`; no match means no SSH keys.
 
 **Step 2: Generate a key if needed**
 
 ```bash
 # Generate an ed25519 key (modern, secure, fast)
 ssh-keygen -t ed25519 -C "their-email@example.com" -f ~/.ssh/id_ed25519 -N ""
-
-# Display the public key for them to add to GitHub
-cat ~/.ssh/id_ed25519.pub
 ```
+
+`read_file` `~/.ssh/id_ed25519.pub` and show them the public key to add to GitHub.
 
 Tell the user to add the public key at: **https://github.com/settings/keys**
 - Click "New SSH key"
@@ -263,7 +260,7 @@ If git credentials are already configured (via credential.helper store), the tok
 
 ```bash
 # Read from git credential store
-uv run python "${HERMES_HOME:-$HOME/.hermes}/skills/github/github-auth/scripts/git-credential-token.py"
+uv run python "${HERMES_HOME:-$HOME/.hermes}/skills/software-development/github/scripts/git-credential-token.py"
 ```
 
 ### Helper: Detect Auth Method
@@ -280,7 +277,7 @@ elif _hermes_env="${HERMES_HOME:-$HOME/.hermes}/.env"; [ -f "$_hermes_env" ] && 
   export GITHUB_TOKEN=$(grep "^GITHUB_TOKEN=" "$_hermes_env" | head -1 | cut -d= -f2 | tr -d '\n\r')
   echo "AUTH_METHOD=curl"
 elif grep -q "github.com" ~/.git-credentials 2>/dev/null; then
-  export GITHUB_TOKEN=$(uv run python "${HERMES_HOME:-$HOME/.hermes}/skills/github/github-auth/scripts/git-credential-token.py")
+  export GITHUB_TOKEN=$(uv run python "${HERMES_HOME:-$HOME/.hermes}/skills/software-development/github/scripts/git-credential-token.py")
   echo "AUTH_METHOD=curl"
 else
   echo "AUTH_METHOD=none"

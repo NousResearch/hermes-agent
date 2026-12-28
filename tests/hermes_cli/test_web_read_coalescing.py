@@ -30,7 +30,7 @@ async def test_profiles_burst_leaves_threadpool_status_responsive(monkeypatch):
     release = threading.Event()
     calls = []
 
-    def slow_profiles():
+    def slow_profiles(**_kwargs):  # the router passes ``lazy_skill_count=True``
         calls.append(1)
         assert release.wait(3)
         return ["example"]
@@ -63,6 +63,6 @@ async def test_profiles_burst_leaves_threadpool_status_responsive(monkeypatch):
                 release.set()
                 responses = await asyncio.gather(*tasks)
             assert all(r.status_code == 200 for r in responses)
-            assert all(r.json() == {"profiles": [{"name": "example"}]} for r in responses)
+            assert all(r.json() == {"profiles": [{"name": "example"}], "unfinished_deletes": []} for r in responses)
     finally:
         limiter.total_tokens = previous

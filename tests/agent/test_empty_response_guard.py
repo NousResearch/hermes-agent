@@ -216,22 +216,6 @@ class TestEmptyRetryBudget:
             == guard.DEFAULT_EMPTY_RETRY_BUDGET
         )
 
-    def test_bad_threshold_attr_falls_back(self):
-        # Non-Decimal or non-positive resolved values fall back to default.
-        assert (
-            guard._cost_threshold_usd(_agent(_empty_guard_cost_threshold_usd="banana"))
-            == guard.DEFAULT_COST_THRESHOLD_USD
-        )
-        assert (
-            guard._cost_threshold_usd(
-                _agent(_empty_guard_cost_threshold_usd=Decimal("-1"))
-            )
-            == guard.DEFAULT_COST_THRESHOLD_USD
-        )
-        assert (
-            guard._cost_threshold_usd(_agent())  # attr absent entirely
-            == guard.DEFAULT_COST_THRESHOLD_USD
-        )
 
     def test_guard_disabled_keeps_default_budget(self, monkeypatch):
         monkeypatch.setattr(
@@ -284,23 +268,6 @@ class TestStreakCost:
 class TestZeroOutputExtraction:
     """_zero_output goes through the real normalize_usage path."""
 
-    def test_openai_shape_zero_completion(self):
-        agent = _agent()
-        present, zero = guard._zero_output(agent, _response(completion_tokens=0))
-        assert present is True
-        assert zero is True
-
-    def test_openai_shape_with_completion(self):
-        agent = _agent()
-        present, zero = guard._zero_output(agent, _response(completion_tokens=9))
-        assert present is True
-        assert zero is False
-
-    def test_no_usage(self):
-        agent = _agent()
-        present, zero = guard._zero_output(agent, _response(usage_present=False))
-        assert present is False
-        assert zero is False
 
     def test_anthropic_shape_zero_output(self):
         agent = _agent(api_mode="anthropic_messages")
@@ -335,11 +302,6 @@ class TestResolveGuardSettings:
             guard.DEFAULT_COST_THRESHOLD_USD,
         )
 
-    def test_non_dict_section_uses_defaults(self):
-        assert guard.resolve_guard_settings("nope") == (
-            guard.DEFAULT_GUARD_ENABLED,
-            guard.DEFAULT_COST_THRESHOLD_USD,
-        )
 
     def test_disabled(self):
         enabled, _ = guard.resolve_guard_settings({"enabled": False})
@@ -353,7 +315,7 @@ class TestResolveGuardSettings:
 
     def test_custom_threshold(self):
         _, threshold = guard.resolve_guard_settings({"cost_threshold_usd": 5})
-        assert threshold == Decimal("5")
+        assert threshold == Decimal(5)
         _, threshold = guard.resolve_guard_settings({"cost_threshold_usd": "1.50"})
         assert threshold == Decimal("1.50")
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { blobDedupeKey, detectTrigger, extractClipboardImageBlobs } from './text-utils'
+import { detectTrigger, extractClipboardImageBlobs } from './text-utils'
 
 describe('detectTrigger', () => {
   it('detects a bare slash trigger with an empty query', () => {
@@ -164,10 +164,6 @@ describe('detectTrigger', () => {
     expect(detectTrigger('hello there /personality alic')).toBeNull()
     expect(detectTrigger('run /tools enable foo')).toBeNull()
   })
-
-  it('still anchors at-mention triggers strictly at the token edge', () => {
-    expect(detectTrigger('@file:path with space')).toBeNull()
-  })
 })
 
 describe('extractClipboardImageBlobs', () => {
@@ -252,13 +248,5 @@ describe('extractClipboardImageBlobs', () => {
     } as unknown as DataTransfer
 
     expect(extractClipboardImageBlobs(clipboard)).toEqual([])
-  })
-})
-
-describe('blobDedupeKey', () => {
-  it('uses file metadata for File blobs', () => {
-    const file = new File([], 'a.png', { type: 'image/png', lastModified: 42 })
-
-    expect(blobDedupeKey(file)).toBe('file:a.png:0:image/png:42')
   })
 })

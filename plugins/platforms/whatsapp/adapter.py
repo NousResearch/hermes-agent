@@ -1309,7 +1309,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         """Multiple-choice clarify as a native poll (the pick arrives as message text for the normal intercept); else text prompt."""
         clean_choices = [str(choice).strip() for choice in (choices or []) if str(choice).strip()]
         if 2 <= len(clean_choices) <= 12:
-            result = await self.send_poll(chat_id, str(question or "").strip(), clean_choices, selectable_count=1)
+            result = await self.send_poll(chat_id, self.format_poll_question(str(question or "")), clean_choices, selectable_count=1)
             if result.success:
                 return result
             logger.warning("[%s] Native WhatsApp clarify poll failed; falling back to text: %s", self.name, result.error)

@@ -295,6 +295,18 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
                 result = result.replace(f"\x00{tag}{i}\x00", original)
         return result
 
+    def format_poll_question(self, content: str) -> str:
+        result, blocks = _stash(r"(`{2,})[\s\S]*?(?<!`)\1(?!`)", self._sanitize_outbound_text(content), "BLOCK")
+        result, codes = _stash(r"`[^`\n]+`", result, "CODE")
+        result = re.sub(r"(?<![^\s(])\*\*(?=[\w\"'\x00])([^*\n]*[^\s*/])\*\*(?![\w/*.][\w*])", r"\1", result)
+        result = re.sub(r"^#{1,6}\s+", "", result, flags=re.MULTILINE)
+        result = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r"\1 (\2)", result)
+        for i, original in enumerate(codes):
+            result = result.replace(f"\x00CODE{i}\x00", original[1:-1])
+        for i, original in enumerate(blocks):
+            result = result.replace(f"\x00BLOCK{i}\x00", original)
+        return result.strip()
+
 
 def locate_whatsapp_bridge_dir(project_root: Optional[Path] = None) -> Path:
     """Read-only bridge lookup for diagnostics: resolve_whatsapp_bridge_dir()'s choice without its write

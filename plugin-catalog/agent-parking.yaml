@@ -1,6 +1,6 @@
 name: agent-parking
 repo: https://github.com/hi4c0ck/agent-parking
-sha: 1917129d92b56e431a7bfa979362a205b5b80fe2
+sha: a7804e0c5e73759f58b62da5361c1e6a7074a628
 description: >-
   Visual Hermes Desktop control panel for profile park/wake state, activity, and an optional 8-bit Drive mode.
   Disclosure — Local-only: reads Hermes profile configs, gateway state, read-only session databases, cron metadata, Desktop Local Storage LevelDB, avatar assets and OS process memory; writes the park/wake audit log, profile avatar files and local avatar cache; park/wake invokes the local Hermes CLI (gateway stop/start, 45-second timeout) on a bounded two-worker in-process pool; optional avatar decoding invokes ffmpeg (30-second timeout); no third-party network calls, telemetry or stored credentials; parking unserves the profile's adapters and excludes its cron jobs until woken.
@@ -8,12 +8,12 @@ maintainer: hi4c0ck
 title: Agent Parking
 tier: community
 category: desktop
-version: "0.2.1"
+version: "0.2.2"
 requires_hermes: ">=0.21.6"
-image: https://raw.githubusercontent.com/hi4c0ck/agent-parking/1917129d92b56e431a7bfa979362a205b5b80fe2/docs/media/catalogue-banner.jpg
+image: https://raw.githubusercontent.com/hi4c0ck/agent-parking/a7804e0c5e73759f58b62da5361c1e6a7074a628/docs/media/catalogue-banner.jpg
 screenshots:
-  - https://raw.githubusercontent.com/hi4c0ck/agent-parking/1917129d92b56e431a7bfa979362a205b5b80fe2/docs/media/parking-lot-overview.jpg
-  - https://raw.githubusercontent.com/hi4c0ck/agent-parking/1917129d92b56e431a7bfa979362a205b5b80fe2/docs/media/profile-bays-detail.jpg
+  - https://raw.githubusercontent.com/hi4c0ck/agent-parking/a7804e0c5e73759f58b62da5361c1e6a7074a628/docs/media/parking-lot-overview.jpg
+  - https://raw.githubusercontent.com/hi4c0ck/agent-parking/a7804e0c5e73759f58b62da5361c1e6a7074a628/docs/media/profile-bays-detail.jpg
 readme: true
 capabilities:
   provides_tools: []

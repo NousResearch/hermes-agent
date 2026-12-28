@@ -30,11 +30,11 @@ from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, cla
 from agent.error_surface import auth_kind
 from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _messages_carry_images,
-    _sanitize_messages_non_ascii,
-    _sanitize_messages_surrogates, _sanitize_structure_non_ascii, _sanitize_structure_surrogates,
-    _strip_non_ascii, _uncommon_format_inline_image, _undecodable_inline_image, record_reasoning_field_rejection,
-    strip_request_images,
+    _sanitize_messages_non_ascii, _sanitize_messages_surrogates, _sanitize_structure_non_ascii,
+    _sanitize_structure_surrogates, _strip_non_ascii, _uncommon_format_inline_image,
+    _undecodable_inline_image, record_reasoning_field_rejection, strip_request_images,
 )
+from agent.transports.chat_completions import failed_finish_reason
 from agent.thinking_timeout_guidance import build_thinking_timeout_guidance, is_thinking_timeout
 from agent.vision_message_prep import _provider_model_key
 from agent.turn_failure_copy import (
@@ -1591,8 +1591,7 @@ def validate_response_shape(agent: Any, response: Any) -> tuple[bool, list[str]]
             "Codex response.output is empty after stream backfill "
             "(status=%s, incomplete_details=%s, model=%s). %s",
             getattr(response, "status", None), getattr(response, "incomplete_details", None),
-            getattr(response, "model", None),
-            f"api_mode={agent.api_mode} provider={agent.provider}",
+            getattr(response, "model", None), f"api_mode={agent.api_mode} provider={agent.provider}",
         )
         return True, ["response.output is empty"]
     if agent.api_mode == "anthropic_messages":
@@ -1603,6 +1602,8 @@ def validate_response_shape(agent: Any, response: Any) -> tuple[bool, list[str]]
         detail = "response has no 'choices' attribute"
     elif response.choices is None:
         detail = "response.choices is None"
+    elif response.choices and (failed := failed_finish_reason(response)):
+        detail = f"provider ended the reply with finish_reason={failed}"
     else:
         detail = "response.choices is empty"
     return True, [detail]
@@ -1878,10 +1879,13 @@ def route_classified_error(
             "compaction_disabled": True,
         }, "context_overflow", False))
 
-    # Anthropic 429 "Extra usage is required for long context requests" is a
-    # subscription-tier limit, not transient: cap at 200k and compress.
+    # Anthropic 429 "Extra usage is required for long context requests" is a subscription-tier limit, not
+    # transient: cap at 200k and compress. Already capped and resent through a summary cooldown: defer.
     if classified.reason == FailoverReason.long_context_tier:
+        from agent.compaction.turn.preflight_flow import cooldown_resend_deferral
         old_ctx = _cap_long_context_tier(agent)
+        if deferred := cooldown_resend_deferral(agent, messages, conversation_history, api_call_count):
+            return _verdict("return", deferred)
         compression_attempts += 1
         if compression_attempts <= max_compression_attempts:
             original_len = len(messages)
@@ -1919,11 +1923,8 @@ def route_classified_error(
                 return _verdict("break")
         # Compression exhausted or didn't help: fall through to normal error handling.
 
-    # Eager fallback: rate-limit/billing switch immediately (primary won't recover in
-    # the retry window); transport errors get 1 retry first.
+    # Eager fallback: rate-limit/billing switch now (primary won't recover in time); transport errors retry once.
     is_rate_limited = classified.reason in _RATE_LIMIT_REASONS
-    # Some relays wrap upstream output-cap 400s as 429 (rate_limit). Only the max_tokens
-    # clamp fixes it. Parsed once; gates the eager-fallback exemption and overflow entry.
     # Relay-wrapped output-cap errors: some gateways wrap an upstream "[400]: max_tokens (...) exceeds
     # model's maximum output tokens (...)" as HTTP 429, which classifies as rate_limit. The failure is a
     # deterministic request-shape problem — falling back to another provider (or burning generic retries)

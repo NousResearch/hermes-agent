@@ -1875,6 +1875,7 @@ export const esOverrides = {
       updateAllConfirmDesc:
         'Hermes se actualiza y reinicia en cada uno de estos. Los turnos en curso se detienen hasta que vuelva.',
       updateSkippedCloud: 'Administrado por Hermes Cloud',
+      updateSkippedRunningWork: 'Aún no se actualizó: todavía hay trabajo en curso aquí',
       updateSkippedTargetChanged: 'No actualizado: ahora apunta a una dirección distinta de la que confirmaste',
       updateUpToDate: 'Al día',
       updateAvailableShort: 'Actualización disponible',

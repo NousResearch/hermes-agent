@@ -1875,6 +1875,7 @@ export const deOverrides = {
       updateAllConfirmDesc:
         'Hermes wird auf jedem dieser Systeme aktualisiert und neu gestartet. Laufende Turns stoppen, bis es wieder da ist.',
       updateSkippedCloud: 'Wird von Hermes Cloud verwaltet',
+      updateSkippedRunningWork: 'Noch nicht aktualisiert: Hier läuft noch Arbeit',
       updateSkippedTargetChanged: 'Nicht aktualisiert: Die Verbindung zeigt jetzt auf eine andere Adresse als die bestätigte',
       updateUpToDate: 'Aktuell',
       updateAvailableShort: 'Update verfügbar',

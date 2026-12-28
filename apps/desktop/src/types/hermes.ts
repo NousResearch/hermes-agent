@@ -766,11 +766,14 @@ export interface SessionInfo {
    *  survive a refresh (#113273). Undefined against older backends; treat
    *  as visible. */
   hidden?: boolean
-  /** Derived read state (backend watermark: `last_read_at` vs `last_active`,
+  /** Derived read state (backend watermark: `last_read_at` vs the newest message,
    *  see `session_unread` in persistence/sqlite/conversation/_store/sessions.py). True when the conversation was
    *  explicitly marked unread or a response arrived after it was last read.
    *  Undefined against a backend predating the flag; treat as read. */
   unread?: boolean
+  /** The watermark itself, shared by every device: null = never tracked (reads as read), 0 = marked
+   *  unread by hand. Undefined against a backend that does not send it. */
+  last_read_at?: null | number
   preview: null | string
   source: null | string
   started_at: number

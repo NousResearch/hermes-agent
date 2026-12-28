@@ -348,11 +348,14 @@ def _automatic_compression_gate_blocks(agent: Any, bypass_cooldown: bool, *, inc
         return None
     reason, reason_fn = None, getattr(compressor, "_compression_block_reason", None)
     if callable(reason_fn):  # engines predating it name no reason
+        reason = "unknown"
         with _swallow('compression block-reason read failed', exc_info=True):
             reason = (
                 reason_fn(ignore_cooldown=True) if ignore and accepts_keyword_argument(reason_fn, "ignore_cooldown")
                 else reason_fn()
             )
+        if reason is None:
+            return None  # the latch lapsed after the verdict read: nothing blocks the pass now
     reason = reason if isinstance(reason, str) and reason else "unknown"
     _mark_compression_blocked_transient(agent, compressor, reason)
     return reason
@@ -1549,6 +1552,8 @@ def compress_context(
     _adopted = current and _adopt_if_parent_rotated(
         agent, lease, messages, system_message, attempt=attempt, approx_tokens=approx_tokens)
     if _adopted:
+        if _adopted[0] is not messages:  # the adopted chat was compacted elsewhere: earlier reads may be gone
+            _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=_adopted[0])
         return _adopted
     # A contender queued behind a committed compaction holds pre-commit history (#134239).
     if not (current and _rows_known) or held_history_predates_commit(
@@ -1692,6 +1697,9 @@ def compress_context(
         agent._last_compression_outcome = (
             committed_outcome if lifecycle.history_kept else CompressionOutcome("commit_failed"))
         if lifecycle.history_kept:
+            from agent.compaction.turn.preflight_flow import note_overflow_progress
+
+            note_overflow_progress(agent)  # every committed compaction, whichever path asked for it
             _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=compressed)
             with contextlib.suppress(Exception):
                 from tools.vision_tools_history_budget import forget_compacted_attachments

@@ -1237,6 +1237,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       updateAllConfirmTitle: string
       updateAllConfirmDesc: string
       updateSkippedCloud: string
+      updateSkippedRunningWork: string
       updateSkippedTargetChanged: string
       updateUpToDate: string
       updateAvailableShort: string

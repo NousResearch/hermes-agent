@@ -1447,6 +1447,7 @@ export const en: Translations = {
       updateAllConfirmDesc:
         'Hermes updates and restarts on each of these. Turns running on them stop until it is back.',
       updateSkippedCloud: 'Managed by Hermes Cloud',
+      updateSkippedRunningWork: 'Not updated yet: work is still running here',
       updateSkippedTargetChanged: 'Not updated: it now points at a different address than the one you confirmed',
       updateUpToDate: 'Up to date',
       updateAvailableShort: 'Update available',

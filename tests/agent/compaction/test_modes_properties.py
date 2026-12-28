@@ -291,7 +291,7 @@ def test_prepared_window_never_matches_when_a_covered_message_changes(planned, d
         assume("message_uid" in row)
         row["message_uid"] += "-other"
     else:
-        assume(row["role"] != "tool" and "message_uid" not in row)
+        assume(row["role"] != "tool")
         row["content"] += " edited"
     assert _code(prepared._mismatch(window, changed, _SESSION, window.compress_start)) == {"role": "shape_changed", "uid": "rewound", "text": "text_changed"}[change]
 

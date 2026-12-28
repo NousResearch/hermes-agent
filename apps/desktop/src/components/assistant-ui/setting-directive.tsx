@@ -160,10 +160,11 @@ function SettingControl({ owner, place, settingKey }: SettingControlProps) {
         <fieldset className="min-w-0" disabled={locked}>
           <ConfigField
             descriptionExtra={
-              <>
-                {locked && <span data-slot="setting-locked">{settingDirectiveCopy(locale).locked}</span>}
+              locked ? (
+                <span data-slot="setting-locked">{settingDirectiveCopy(locale).locked}</span>
+              ) : (
                 <SettingLink bare owner={owner} place={place} />
-              </>
+              )
             }
             enumOptions={options}
             onChange={change}
@@ -172,6 +173,12 @@ function SettingControl({ owner, place, settingKey }: SettingControlProps) {
             value={value ?? configFieldValue(config, settingKey)}
           />
         </fieldset>
+        {/* Outside the disabled group, or the link would be dead with the control. */}
+        {locked && (
+          <div className="pb-3">
+            <SettingLink bare owner={owner} place={place} />
+          </div>
+        )}
       </SettingsCard>
     </PageCard>
   )

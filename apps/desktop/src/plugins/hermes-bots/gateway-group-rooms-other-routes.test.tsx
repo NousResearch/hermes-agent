@@ -10,7 +10,6 @@
  */
 
 import type * as HermesSdk from '@hermes/plugin-sdk'
-import { host } from '@hermes/plugin-sdk'
 import { cleanup, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -99,9 +98,10 @@ it('lists another gateway\'s rooms beside the active one\'s, same-name rooms as 
 })
 
 it('a relayed Webapp pop-out asks only its pinned gateway, never the hub it is served from', async () => {
+  const { host } = await import('@hermes/plugin-sdk')
   const active = host.state.connectionId as ReturnType<typeof atom<null | string>>
   active.set('studio')
-  document.documentElement.dataset.hermesDesktopHost = 'browser'
+  window.document.documentElement.dataset.hermesDesktopHost = 'browser'
   window.history.replaceState(null, '', '?win=secondary&connectionId=studio&profile=default')
 
   try {
@@ -111,7 +111,7 @@ it('a relayed Webapp pop-out asks only its pinned gateway, never the hub it is s
     expect([...new Set(requestProfile.mock.calls.map(([target]) => target.connectionId))]).toEqual(['studio'])
   } finally {
     active.set('local')
-    delete document.documentElement.dataset.hermesDesktopHost
+    delete window.document.documentElement.dataset.hermesDesktopHost
     window.history.replaceState(null, '', window.location.pathname)
   }
 })

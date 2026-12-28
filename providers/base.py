@@ -261,7 +261,7 @@ class ProviderProfile:
     # Return ``{"reason": <FailoverReason name>, ...hint flags}`` to override, ``None`` to decline.
     auth_handler: Callable[[str, Any], Any] | None = None
     refresh_credential: Callable[[Any], Any] | None = None
-    recheck_signed_out: Callable[[Any], Any] | None = None
+    recheck_signed_out: Callable[[Any], Any] | None = field(default=None, kw_only=True)
     classify_api_error: Callable[..., Any] | None = None
 
     # ── Vision support ────────────────────────────────────────

@@ -70,8 +70,12 @@ vi.mock('@/store/notifications', () => ({
 }))
 
 vi.mock('../../hooks/use-host-support', () => ({
-  useHostScopedQuery: (root: string, _profile: unknown, fetch: () => Promise<unknown>, options: { enabled?: boolean }) =>
-    useQuery({ enabled: options.enabled, queryFn: () => fetch(), queryKey: [root] }),
+  useHostScopedQuery: (
+    root: string,
+    _profile: unknown,
+    fetch: () => Promise<unknown>,
+    options: { enabled?: boolean }
+  ) => useQuery({ enabled: options.enabled, queryFn: () => fetch(), queryKey: [root] }),
   useHostSupport: () => ({ configFile: true, realBrowserProfile: mocks.realBrowserProfile })
 }))
 

@@ -39,12 +39,22 @@ export function RoomBotAvatar({ connectionId, member, name, size = 24 }: RoomBot
     })
 
     // Bare-name metadata belongs only to the legacy local store, never to a same-name remote member.
-    own = meta[`${connectionId}::${profile}`] ?? (bot ? botRosterMeta(bot, meta) : undefined) ??
+    own =
+      meta[`${connectionId}::${profile}`] ??
+      (bot ? botRosterMeta(bot, meta) : undefined) ??
       (connectionId === 'local' ? meta[profile] : undefined)
   }
 
   const appearance = botAppearance(name, own)
   const photo = appearance.image && !isBackfilledFacePng(appearance.image) ? appearance.image : null
 
-  return <BotBadge color={avatarColor(appearance.color, name)} image={photo} name={name} shape={appearance.shape} size={size} />
+  return (
+    <BotBadge
+      color={avatarColor(appearance.color, name)}
+      image={photo}
+      name={name}
+      shape={appearance.shape}
+      size={size}
+    />
+  )
 }

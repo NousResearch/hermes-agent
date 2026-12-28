@@ -12,12 +12,7 @@ import {
 import { ErrorState } from '@/components/ui/error-state'
 import { Loader } from '@/components/ui/loader'
 import { Progress } from '@/components/ui/progress'
-import type {
-  DesktopUpdateStage,
-  DesktopUpdateStatus,
-  DesktopVersionInfo,
-  UpdaterMechanismClient
-} from '@/global'
+import type { DesktopUpdateStage, DesktopUpdateStatus, DesktopVersionInfo, UpdaterMechanismClient } from '@/global'
 import { useI18n } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
 import { AlertCircle, Check, Copy, Terminal } from '@/lib/icons'
@@ -215,9 +210,7 @@ function withRunningWork(
   status: DesktopUpdateStatus | null,
   runningWork: readonly UpdateActiveWorkUnit[]
 ): DesktopUpdateStatus | null {
-  return runningWork.length > 0
-    ? { ...status, error: undefined, supported: true, updateAvailable: true }
-    : status
+  return runningWork.length > 0 ? { ...status, error: undefined, supported: true, updateAvailable: true } : status
 }
 
 export function UpdatesOverlay() {

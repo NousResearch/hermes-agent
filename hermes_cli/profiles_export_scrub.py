@@ -191,8 +191,9 @@ def _is_literal_credential(name: str, value: object, role: str) -> bool:
     if not role or value is None or isinstance(value, bool):
         return False
     text = getattr(value, "value", value)  # ``!!str 123`` loads as a TaggedScalar
-    if role == _NAMED and isinstance(text, str) and text.startswith(("/", "~/")):
-        line = f"{name or 'token'}: {text}"
+    path = re.sub(r"^\$\{[^}]+\}(?=/)", "", text) if isinstance(text, str) else ""  # ``${HOME}/…``
+    if role == _NAMED and path.startswith(("/", "~/")):
+        line = f"{name or 'token'}: {path}"
     elif role == _NAMED:
         return not (isinstance(text, str) and _NOT_A_CREDENTIAL_RE.fullmatch(text))
     else:

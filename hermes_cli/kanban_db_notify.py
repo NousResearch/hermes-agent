@@ -224,13 +224,18 @@ def _safe_sub_epoch(value: Any) -> int:
 def redacted_notify_sub(sub: dict, home_keys: set, homes_ok: bool) -> dict:
     """One ``kanban_notify_subs`` row reduced to dashboard verification metadata:
     no chat/thread/user ids or metadata VALUES cross the wire (allowlisted keys
-    plus a bounded count of the rest); missing ownership/type metadata reports
-    ``partial`` rather than a fabricated ``"dm"``/default; ``matches_home`` is
-    unknown (``None``) when the gateway config was unreadable (``homes_ok``
-    False) rather than a fabricated not-home."""
+    plus a bounded count of the rest). ``chat_type`` reports the caller-supplied
+    type the writer mirrors into ``delivery_metadata`` — the same evidence the
+    notifier's route gate reads; the stored column alone is NOT evidence (it
+    defaults to ``"dm"`` when no type was given), so a row without that metadata
+    copy reports ``null`` + ``partial`` rather than a fabricated ``"dm"``.
+    Missing ownership reports ``partial`` likewise; ``matches_home`` is unknown
+    (``None``) when the gateway config was unreadable (``homes_ok`` False)
+    rather than a fabricated not-home."""
     profile = sub.get("notifier_profile") or None
-    chat_type = sub.get("chat_type") or None
     metadata = sub.get("delivery_metadata") or {}
+    evidenced = metadata.get("chat_type")
+    chat_type = evidenced if isinstance(evidenced, str) and evidenced.strip() else None
     return {
         "platform": str(sub.get("platform") or ""),
         "delivery_mode": sub.get("delivery_mode") or None,

@@ -1350,14 +1350,19 @@ def list_task_notify_subs(task_id: str, board: Optional[str] = Query(None)):
     verification companion to the home-subscribe trio.
 
     Visibility is admin-wide: every notifier profile's rows on the resolved board,
-    behind the same dashboard auth gate as the trio (the ``notifier_profiles``
-    filter in ``list_notify_subs`` stays unused here, so this expands no access).
+    behind the same dashboard auth gate as the trio. The ``notifier_profiles``
+    ownership filter in ``list_notify_subs`` stays unused here: this route reads
+    every row the gate already authorizes (writes remain profile-scoped) rather
+    than widening what the gate permits. ``chat_type`` reports the caller-supplied
+    type the writer mirrors into delivery metadata; a row whose stored ``"dm"`` is
+    only the schema default reports ``null`` + ``partial``. ``info_partial``
+    covers the RETURNED rows; overflow is signalled separately by ``truncated``.
     Bounded at ``_NOTIFY_SUBS_CAP`` rows in deterministic order; ``count`` is the
-    rows returned and ``truncated`` marks overflow. 404 names a missing task
-    (distinguishable from a route-absent 404); ``count: 0`` + empty list when the
-    task has no subs; malformed legacy ``created_at`` passes through as stored
-    text and sorts first; unreadable gateway config marks ``matches_home``
-    unknown and the whole answer ``info_partial``.
+    rows returned. 404 names a missing task (distinguishable from a route-absent
+    404); ``count: 0`` + empty list when the task has no subs; malformed legacy
+    ``created_at`` passes through as stored text and sorts first; unreadable
+    gateway config marks ``matches_home`` unknown and the whole answer
+    ``info_partial``.
     """
     with _board_conn(board) as (board, conn):
         _require_task(conn, task_id)

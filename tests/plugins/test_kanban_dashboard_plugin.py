@@ -1049,7 +1049,9 @@ def test_notify_subs_cross_board_isolation(client):
 
 def test_notify_subs_lists_home_and_extra_routes(client, with_home_channels):
     """Home toggle (idempotent) + a CLI-style extra sub are all listed;
-    matches_home, has_thread/has_user_id and metadata keys-only are correct."""
+    matches_home, has_thread/has_user_id and metadata keys-only are correct.
+    The home row carries an owner stamp but no caller chat type: the stored
+    'dm' column default is not evidence, so it reports null + partial."""
     t = client.post("/api/plugins/kanban/tasks", json={"title": "notify"}).json()["task"]["id"]
     r = client.post(f"/api/plugins/kanban/tasks/{t}/home-subscribe/telegram")
     assert r.status_code == 200, r.text
@@ -1058,12 +1060,14 @@ def test_notify_subs_lists_home_and_extra_routes(client, with_home_channels):
                      chat_type="group", notifier_profile="ops",
                      delivery_mode="wake", delivery_metadata={"parent_chat_id": "1234567"})
     body = client.get(f"/api/plugins/kanban/tasks/{t}/notify-subs").json()
-    assert body["count"] == 2 and body["info_partial"] is False
+    assert body["count"] == 2 and body["info_partial"] is True
     home = [s for s in body["subscriptions"] if s["matches_home"]]
     extra = [s for s in body["subscriptions"] if not s["matches_home"]]
     assert len(home) == 1 and len(extra) == 1
     assert home[0]["has_thread"] is True and home[0]["notifier_profile"]
+    assert home[0]["chat_type"] is None and home[0]["partial"] is True
     assert extra[0]["has_user_id"] is True and extra[0]["delivery_mode"] == "wake"
+    assert extra[0]["chat_type"] == "group" and extra[0]["partial"] is False
     # add_notify_sub mirrors a supplied chat_type into the metadata copy; keys only.
     assert extra[0]["metadata_keys"] == ["chat_type", "parent_chat_id"]
 
@@ -1082,6 +1086,49 @@ def test_notify_subs_legacy_row_reports_null_and_partial(client):
     assert sub["chat_type"] is None and sub["notifier_profile"] is None
     assert sub["partial"] is True and body["info_partial"] is True
     assert sub["delivery_mode"] == "notify"  # stored column default, reported as stored
+
+
+def test_notify_subs_implicit_default_is_not_evidence(client):
+    """The verification gap, at the writer level: add_notify_sub stores 'dm' in
+    the column when no caller type is given but mirrors the supplied type into
+    delivery metadata only. An owner-stamped, type-less row therefore reports
+    null chat_type + partial (never a fabricated verified 'dm'); an explicitly
+    supplied 'dm' is evidence and reports verified."""
+    t_implicit = client.post("/api/plugins/kanban/tasks", json={"title": "imp"}).json()["task"]["id"]
+    t_explicit = client.post("/api/plugins/kanban/tasks", json={"title": "exp"}).json()["task"]["id"]
+    _seed_notify_sub(t_implicit, platform="telegram", chat_id="c-imp", notifier_profile="ops")
+    _seed_notify_sub(t_explicit, platform="telegram", chat_id="c-exp", chat_type="dm",
+                     notifier_profile="ops")
+    imp = client.get(f"/api/plugins/kanban/tasks/{t_implicit}/notify-subs").json()["subscriptions"][0]
+    exp = client.get(f"/api/plugins/kanban/tasks/{t_explicit}/notify-subs").json()["subscriptions"][0]
+    assert imp["chat_type"] is None and imp["partial"] is True
+    assert imp["metadata_keys"] == [] and imp["notifier_profile"] == "ops"
+    assert exp["chat_type"] == "dm" and exp["partial"] is False
+    assert exp["metadata_keys"] == ["chat_type"]
+
+
+def test_notify_subs_legacy_evidence_precedence_and_missing_mode(client):
+    """Direct-SQL legacy rows: a metadata copy overrides a stale default column;
+    a non-default column with no metadata is unverified (null + partial); an
+    empty delivery_mode reports null, never a fabricated mode."""
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "legacy-ev"}).json()["task"]["id"]
+    with kbc.connect() as conn:
+        conn.execute(
+            "INSERT INTO kanban_notify_subs (task_id, platform, chat_id, thread_id,"
+            " chat_type, notifier_profile, delivery_mode, delivery_metadata, created_at)"
+            " VALUES (?, 'telegram', 'ev-a', '', 'dm', 'ops', 'notify',"
+            " '{\"chat_type\": \"group\"}', 1)", (t,))
+        conn.execute(
+            "INSERT INTO kanban_notify_subs (task_id, platform, chat_id, thread_id,"
+            " chat_type, notifier_profile, delivery_mode, delivery_metadata, created_at)"
+            " VALUES (?, 'telegram', 'ev-b', '', 'group', 'ops', '', NULL, 2)", (t,))
+        conn.commit()
+    subs = client.get(f"/api/plugins/kanban/tasks/{t}/notify-subs").json()["subscriptions"]
+    by_created = {s["created_at"]: s for s in subs}
+    a, b = by_created[1], by_created[2]
+    assert a["chat_type"] == "group" and a["partial"] is False  # evidence beats stale column
+    assert b["chat_type"] is None and b["partial"] is True  # column alone is not evidence
+    assert b["delivery_mode"] is None  # missing mode reported as null
 
 
 def test_notify_subs_api_server_default_mode_reported(client):

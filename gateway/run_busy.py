@@ -1352,12 +1352,12 @@ class GatewayBusySessionMixin:
             sink.notices.append(text)  # a local slash.exec: the ack rides the client's directive
             return
         from gateway.bot_peer_notices import automatic_notices_allowed
+        from gateway.run import _interim_metadata
         try:
             adapter = self._delivery_adapter_for(source) if automatic_notices_allowed(source) else None
-            if adapter:
-                await adapter.send(
-                    str(source.chat_id), text, metadata=self._thread_metadata_for_source(source)
-                )
+            if adapter:  # interim: a relayed stream still open in this chat must not end with it
+                await adapter.send(str(source.chat_id), text,
+                                   metadata=_interim_metadata(self._thread_metadata_for_source(source)))
         except Exception:
             logger.debug("%s ack send failed", label, exc_info=True)
 

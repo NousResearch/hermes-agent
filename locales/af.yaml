@@ -777,6 +777,7 @@ gateway:
   clarify:
     hint_single: "Antwoord met die nommer, die opsieteks, of jou eie antwoord."
     hint_multi: "Veelvuldige keuses toegelaat — antwoord met die nommers geskei deur kommas of spasies (bv. \"1, 3\"), die opsieteks, of jou eie antwoord."
+    invalid_selection: "Dit is nie een van die opsies nie. Antwoord met 'n nommer van 1 tot {count}, die opsieteks, of jou eie antwoord."
     option_line: "  {index}. {choice}"
     question: "❓ {question}"
     answered: "✅ geantwoord: {response}"

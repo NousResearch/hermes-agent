@@ -777,6 +777,7 @@ gateway:
   clarify:
     hint_single: "Numarayı, seçenek metnini veya kendi yanıtınızı yazın."
     hint_multi: "Birden fazla seçim yapılabilir — numaraları virgül veya boşlukla ayırarak (örn. \"1, 3\"), seçenek metnini veya kendi yanıtınızı yazın."
+    invalid_selection: "Bu, seçeneklerden biri değil. 1 ile {count} arasında bir numara, seçenek metnini veya kendi yanıtınızı yazın."
     option_line: "  {index}. {choice}"
     question: "❓ {question}"
     answered: "✅ yanıtlandı: {response}"

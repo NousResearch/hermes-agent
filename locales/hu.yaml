@@ -787,6 +787,7 @@ gateway:
   clarify:
     hint_single: "Válaszolj a sorszámmal, az opció szövegével vagy a saját válaszoddal."
     hint_multi: "Több választás is lehetséges — válaszolj a sorszámokkal vesszővel vagy szóközzel elválasztva (pl. \"1, 3\"), az opció szövegével vagy a saját válaszoddal."
+    invalid_selection: "Ez nem szerepel a lehetőségek között. Válaszolj egy számmal 1 és {count} között, az opció szövegével vagy a saját válaszoddal."
     option_line: "  {index}. {choice}"
     question: "❓ {question}"
     answered: "✅ válasz: {response}"

@@ -777,6 +777,7 @@ gateway:
   clarify:
     hint_single: "請回覆編號、選項文字，或你自己的答案。"
     hint_multi: "可複選 — 請回覆以逗號或空格分隔的編號（例如「1, 3」）、選項文字，或你自己的答案。"
+    invalid_selection: "這不是可選的選項。請回覆 1 到 {count} 的編號、選項文字，或你自己的答案。"
     option_line: "  {index}. {choice}"
     question: "❓ {question}"
     answered: "✅ 已回答：{response}"

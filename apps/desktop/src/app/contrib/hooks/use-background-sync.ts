@@ -4,10 +4,7 @@ import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
 import { graftRefreshedTailOntoBackfill, olderPageReader } from '@/app/chat/transcript-backfill'
 import { extendRefreshPageToOverlap } from '@/app/chat/transcript-backfill-overlap'
-import {
-  isSessionRecentlyInterrupted,
-  recentInterruptRemainingMs
-} from '@/app/session/hooks/use-prompt-actions/utils'
+import { isSessionRecentlyInterrupted, recentInterruptRemainingMs } from '@/app/session/hooks/use-prompt-actions/utils'
 import { sessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
 import { preserveLocalPendingTurnMessages } from '@/app/session/hooks/use-session-actions/utils'
 import { getLatestSessionMessages, type ProfileScope } from '@/hermes'
@@ -41,12 +38,7 @@ import {
 } from '@/store/live-sync'
 import { syncAllProfileAvatarsFromGateway } from '@/store/portal-agent-avatar-sync'
 import { $onBattery, batteryPollInterval } from '@/store/power'
-import {
-  $profileScope,
-  ALL_PROFILES,
-  normalizeProfileKey,
-  refreshActiveProfile
-} from '@/store/profile'
+import { $profileScope, ALL_PROFILES, normalizeProfileKey, refreshActiveProfile } from '@/store/profile'
 import { refreshProjects, refreshProjectTree } from '@/store/projects'
 import {
   $activeSessionId,
@@ -201,7 +193,11 @@ function tileRuntimeOwnsLiveState(runtimeId: string): boolean {
 
   return Boolean(
     state &&
-      (state.busy || state.awaitingResponse || state.needsInput || state.turnLive || stopAwaitsItsReceipt(state, runtimeId))
+    (state.busy ||
+      state.awaitingResponse ||
+      state.needsInput ||
+      state.turnLive ||
+      stopAwaitsItsReceipt(state, runtimeId))
   )
 }
 
@@ -1418,10 +1414,13 @@ export function useBackgroundSync({
       const state = $sessionStates.get()[activeSessionId]
 
       if (stopHoldTimer === null && state && stopAwaitsItsReceipt(state, activeSessionId)) {
-        stopHoldTimer = setTimeout(() => {
-          stopHoldTimer = null
-          observe()
-        }, recentInterruptRemainingMs(activeSessionId) + 1)
+        stopHoldTimer = setTimeout(
+          () => {
+            stopHoldTimer = null
+            observe()
+          },
+          recentInterruptRemainingMs(activeSessionId) + 1
+        )
       }
     }
 

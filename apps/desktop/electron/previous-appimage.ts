@@ -137,7 +137,11 @@ export function copyAppImageStatus(userDataDir: string, from: string, to: string
 }
 
 /** Whether `build` has to leave the version it replaces to go back to. */
-function mustKeep({ wayBack, id, replacedBy, connected }: AppImageRecord, oldId: string, build: string | null): boolean {
+function mustKeep(
+  { wayBack, id, replacedBy, connected }: AppImageRecord,
+  oldId: string,
+  build: string | null
+): boolean {
   if (!wayBack || id === oldId) {
     return true
   }
@@ -168,7 +172,8 @@ export function replaceAppImage(
   const next = { ...connected, [fileId(result.activeAppImage) ?? '']: connected[runningId] ?? false }
 
   // Null when it could not be told at that time: by now another file can be there.
-  const previousId = result.previousId === undefined && result.previous ? fileId(result.previous) : result.previousId ?? null
+  const previousId =
+    result.previousId === undefined && result.previous ? fileId(result.previous) : (result.previousId ?? null)
 
   if (previousId && oldId in connected) {
     next[previousId] = connected[oldId]
@@ -193,7 +198,10 @@ export function replaceAppImage(
 }
 
 /** The start-up checks passed. Returns what to do once a window has connected, which proves this version works. */
-export function startAppImage({ userDataDir, build, running }: RunningAppImage, log: (message: string) => void): () => void {
+export function startAppImage(
+  { userDataDir, build, running }: RunningAppImage,
+  log: (message: string) => void
+): () => void {
   const runningId = fileId(running)
   const record = readRecord(userDataDir)
   const isWayBack = record.wayBack !== null && record.id === runningId
@@ -206,7 +214,11 @@ export function startAppImage({ userDataDir, build, running }: RunningAppImage, 
   return () => connects({ userDataDir, build, running }, runningId, log)
 }
 
-function connects({ userDataDir, build, running }: RunningAppImage, runningId: string | null, log: (message: string) => void): void {
+function connects(
+  { userDataDir, build, running }: RunningAppImage,
+  runningId: string | null,
+  log: (message: string) => void
+): void {
   const record = readRecord(userDataDir)
   previous = null
 

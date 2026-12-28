@@ -3,6 +3,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useRuntimeMessageRepository } from '@/app/chat/runtime-repository'
+import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
 import {
   applyBranchVisibility,
   applyReloadOptimistic,
@@ -12,6 +13,7 @@ import {
 import { markSessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
 import { type ChatMessage, chatMessageText, toChatMessages } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 import { sessionListFingerprint, sessionMessagesSignature } from '@/lib/session-signatures'
 import { $changeEventsAvailable, notifyProjectsChanged, notifySessionsChanged, resetLiveSync } from '@/store/live-sync'
 import {
@@ -942,6 +944,90 @@ describe('reconcileActiveTranscript', () => {
         expect(synced.parts).toContainEqual(expect.objectContaining({ type: 'tool-call', toolCallId: call.id }))
       }
     })
+  })
+
+  it.each(['B0', 'B1'])('browsing one refreshed turn leaves a later one on %s (#175927)', async later => {
+    const { state } = makeRefresh()
+
+    const stored = (start: number, ...texts: string[]) =>
+      toChatMessages(
+        texts.map((content, i) => ({ id: start + i, timestamp: i + 1, role: i % 2 ? 'assistant' : 'user', content }))
+      )
+
+    const { result, rerender } = renderHook(
+      ({ messages }) =>
+        useIncrementalExternalStoreRuntime({
+          messageRepository: useRuntimeMessageRepository(messages),
+          isRunning: false,
+          onNew: async () => undefined,
+          setMessages: next => {
+            state.messages = applyBranchVisibility({ ...state, messages }, next).messages
+          }
+        }),
+      { initialProps: { messages: stored(1, 'Q1', 'A0') } }
+    )
+
+    const show = (messages: ChatMessage[]) => {
+      state.messages = messages
+      rerender({ messages })
+    }
+
+    const refreshAnswer = (page: ChatMessage[], rebound: [number, null | number][]) => {
+      const plan = planReload(state.messages, state.messages.at(-1)!.id)!
+      const reloaded = rebindSurvivorRowIds(applyReloadOptimistic(state, plan).messages, new Map(rebound))
+      const prompt = { ...reloaded[plan.userIndex], rowId: page.at(-2)!.rowId }
+
+      show([
+        ...reloaded.with(plan.userIndex, prompt),
+        { ...page.at(-1)!, id: `assistant-stream-${page.length}`, branchGroupId: plan.branchGroupId }
+      ])
+      show(graftRefreshedTailOntoBackfill(page, state.messages))
+    }
+
+    const pick = (index: number, position: 'next' | 'previous') => {
+      act(() => result.current.thread.getMessageByIndex(index).switchToBranch({ position }))
+      show(state.messages)
+    }
+
+    const answers = () =>
+      [1, 3].map(index => {
+        if (index >= result.current.thread.getState().messages.length) {
+          return 'no answer shown'
+        }
+
+        const { branchCount, branchNumber, content } = result.current.thread.getMessageByIndex(index).getState()!
+
+        return [content.map(part => (part.type === 'text' ? part.text : '')).join(''), branchNumber, branchCount]
+      })
+
+    show(stored(1, 'Q1', 'A0'))
+    refreshAnswer(stored(3, 'Q1', 'A1'), [
+      [1, null],
+      [2, null]
+    ])
+    show(graftRefreshedTailOntoBackfill(stored(3, 'Q1', 'A1', 'Q2', 'B0'), state.messages))
+    refreshAnswer(stored(7, 'Q1', 'A1', 'Q2', 'B1'), [
+      [3, 7],
+      [4, 8],
+      [5, null],
+      [6, null]
+    ])
+
+    if (later === 'B0') {
+      pick(3, 'previous')
+    }
+
+    const second = [later, later === 'B0' ? 1 : 2, 2]
+
+    expect(answers()).toEqual([['A1', 2, 2], second])
+    pick(1, 'previous')
+    expect(answers()).toEqual([['A0', 1, 2], second])
+    pick(1, 'next')
+    expect(answers()).toEqual([['A1', 2, 2], second])
+    // The later turn's own arrows still leave the earlier turn alone.
+    pick(1, 'previous')
+    pick(3, later === 'B0' ? 'next' : 'previous')
+    expect(answers()).toEqual([['A0', 1, 2], later === 'B0' ? ['B1', 2, 2] : ['B0', 1, 2]])
   })
 
   it('keeps both forks when a later reload rebinds earlier rows (#175927)', async () => {

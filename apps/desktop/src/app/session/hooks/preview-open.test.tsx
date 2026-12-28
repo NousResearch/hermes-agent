@@ -115,7 +115,44 @@ describe('preview routing', () => {
       expect($previewTarget.get()?.path).toBe('/tmp/artifact-test.html')
     })
 
-    it('ignores an open from a session that is not the one on screen', async () => {
+    it('keeps an open from a hidden session as its own tab, shown once that chat is opened', async () => {
+      const { $sessionStates } = await import('@/store/session-states')
+      const states = $sessionStates.get()
+
+      $selectedStoredSessionId.set('stored-front')
+      $sessionStates.set({
+        ...states,
+        'hidden-runtime': { cwd: '/hidden-project', storedSessionId: 'stored-hidden' } as (typeof states)[string]
+      })
+      render(<Harness />)
+
+      try {
+        await emitPreviewOpen('/tmp/front.html')
+        await waitFor(() => expect($previewTarget.get()?.path).toBe('/tmp/front.html'))
+
+        await emitPreviewOpen('report.pdf', 'hidden-runtime')
+        await waitFor(() => expect($previewTabs.get()).toHaveLength(2))
+
+        // Nothing moves in the chat on screen.
+        expect($previewTarget.get()?.path).toBe('/tmp/front.html')
+        expect($previewTabs.get().map(tab => [tab.target.path, tab.sessionId])).toEqual([
+          ['/tmp/front.html', 'stored-front'],
+          ['report.pdf', 'stored-hidden']
+        ])
+        expect(window.hermesDesktop.normalizePreviewTarget).toHaveBeenLastCalledWith('report.pdf', '/hidden-project')
+
+        await act(async () => {
+          $activeSessionId.set('hidden-runtime')
+          $selectedStoredSessionId.set('stored-hidden')
+        })
+
+        expect($previewTarget.get()?.path).toBe('report.pdf')
+      } finally {
+        $sessionStates.set(states)
+      }
+    })
+
+    it('ignores an open from a hidden session with no stored id to own the tab', async () => {
       render(<Harness />)
 
       await act(async () => {

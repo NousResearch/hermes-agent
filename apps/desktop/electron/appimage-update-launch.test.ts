@@ -75,7 +75,12 @@ function updatedLaunch(running = 'Hermes.AppImage') {
   const cliLink = path.join(root, 'home', '.local', 'bin', 'hermes')
   const extraction = path.join(root, 'extraction')
 
-  for (const dir of [path.join(root, 'user-data'), path.dirname(image), path.dirname(cliLink), path.join(resources, 'agent-payload', 'bin')]) {
+  for (const dir of [
+    path.join(root, 'user-data'),
+    path.dirname(image),
+    path.dirname(cliLink),
+    path.join(resources, 'agent-payload', 'bin')
+  ]) {
     fs.mkdirSync(dir, { recursive: true })
   }
 

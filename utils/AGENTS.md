@@ -9,7 +9,7 @@ and it is never the fix for an import cycle.
 | Module | Subject |
 |---|---|
 | `files.py` | files on disk: atomic writes and replaces, temp files, file mode and owner, signatures and digests for caches, JSON and YAML file helpers |
-| `urls.py` | base URL hostname, path, origin, host matching |
+| `urls.py` | base URL hostname, path, origin, host matching; keeping the addresses in a text out of Markdown rules |
 | `env.py` | truthy values, numeric env vars, proxy env vars |
 | `git.py` | one git command run and returned: output as UTF-8 text, stdin closed; the caller passes argv, environment and timeout |
 | `url_safety.py` | the SSRF guard: which URLs Hermes may fetch, and httpx clients that check again at connect; the stated exception to test 3, since it reads the `security.*` URL policy keys |

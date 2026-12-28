@@ -25,7 +25,7 @@ def _compressor(**kw):
         model="test",
         quiet_mode=True,
         threshold_percent=0.50,
-        protect_first_n=2,
+        protect_first_n=0,  # the fixtures put large results right after the system row; head protection is pinned elsewhere
         protect_last_n=4,
     )
     defaults.update(kw)

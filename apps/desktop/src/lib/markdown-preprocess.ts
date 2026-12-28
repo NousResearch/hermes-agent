@@ -205,6 +205,7 @@ const CITATION_TRANSPORT_MARKER_RE =
 const SETTLED_PROSE_CACHE_MAX = 256
 const SETTLED_PROSE_CACHE_MAX_LEN = 32_768
 const settledProseCache = new Map<string, string>()
+
 // Markdown links whose target is a filesystem path on the agent's machine:
 // `[report](/home/user/report.md)`, `[notes](file:///srv/notes.txt)`,
 // `[todo](~/todo.md)`, `[log](C:\logs\run.txt)`. Negative lookbehind keeps
@@ -805,6 +806,8 @@ function routeFileLinksToPreview(text: string): string {
 // A marker survives only when this response's `Sources` section lists every id
 // it names (#110370), and then each id with a safe address becomes a citation
 // link carrying its listed title, host and quote (see lib/citation-sources).
+// Each pass runs only when its trigger character is present: this runs on
+// every prose segment of every streaming flush.
 function rewriteProseSegment(segment: string, sources: CitationSources, linksParked: boolean): string {
   let out = segment.includes('\\') ? preserveWindowsPaths(segment) : segment
 

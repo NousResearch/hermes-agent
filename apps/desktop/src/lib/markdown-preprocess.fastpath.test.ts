@@ -33,10 +33,23 @@ describe('preprocessMarkdown fast paths and settled prose cache', () => {
     const beforeSources = preprocessMarkdown(`${prefix}Tail prose.`)
     expect(beforeSources).not.toContain('[1]')
 
-    // Once Sources lands, the exact same settled prose segments must preserve [1].
+    // Once Sources lands, the exact same settled prose segments must keep [1],
+    // now as the citation link to the listed source.
     const withSources = preprocessMarkdown(`${prefix}## Sources\n\n[1] https://example.com/ref`)
-    expect(withSources).toContain('Claim one[1].')
-    expect(withSources).toContain('Claim two[1].')
+    expect(withSources).toContain('Claim one[\\[1\\]](#cite/1).')
+    expect(withSources).toContain('Claim two[\\[1\\]](#cite/1).')
+  })
+
+  it('does not reuse cached settled prose across a change in escaped-bracket encoding', () => {
+    const prefix = 'Use \\[x here.\n\n```ts\nconst a = 1\n```\n\n'
+
+    // Escaped `[` outside code becomes `&#x5B;` while the reply holds none.
+    expect(preprocessMarkdown(`${prefix}Tail.`)).toContain('Use &#x5B;x here.')
+
+    // A reply that already holds the reference keeps every escape as written.
+    const withReference = preprocessMarkdown(`${prefix}Tail &#x5B;.`)
+    expect(withReference).toContain('Use \\[x here.')
+    expect(withReference).not.toContain('Use &#x5B;x')
   })
 
   it('reuses cached settled prose between fences instead of re-running prose rewrites on tail growth', () => {

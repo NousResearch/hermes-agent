@@ -24,6 +24,7 @@ export interface CitationSource {
 // optionally bolded, colon optional. Mirrors `_SOURCES_HEADER_RE` in the
 // skill's scripts/sources.py.
 const SOURCES_HEADER_RE = /^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*)?sources:?(?:\*\*)?[ \t]*\r?$/i
+const SOURCES_QUICK_RE = /sources/i
 // `[3] https://…` (optionally behind a list marker or a `-`/`–`/`:` separator).
 const SOURCE_LIST_ENTRY_RE =
   /^[ \t]*(?:[-*+][ \t]+)?\[(\d+(?:\s*,\s*\d+)*)\][ \t]*(?:[-–:][ \t]*)?<?(https?:\/\/[^\s>]+)>?(.*)$/
@@ -358,6 +359,12 @@ const SECTION_END_RE = /^[ \t]{0,3}#{1,6}(?:[ \t]|$)/
  */
 export function collectCitationSources(text: string): Map<string, CitationSource | null> {
   const sources = new Map<string, CitationSource | null>()
+
+  // Every header spells `sources`; most replies never do, so skip the line scan.
+  if (!SOURCES_QUICK_RE.test(text)) {
+    return sources
+  }
+
   const lines = text.split(/\r?\n/)
   const code = markdownCodeLines(lines)
   const headerIndex = lastSourcesHeader(lines, code)

@@ -100,6 +100,7 @@ export function rebuildAroundCaret(editor: HTMLDivElement, tokenLength: number, 
 interface CompletionSource {
   adapter: Unstable_TriggerAdapter | null
   loading: boolean
+  error?: boolean
 }
 
 interface UseComposerTriggerOptions {
@@ -306,7 +307,7 @@ export function useComposerTrigger({
   // Suppress the "No matches" empty state once a slash command is past its name:
   // a no-arg command has nothing to offer, and a fully-typed arg commits on
   // Space/Tab — neither should dead-end on a popover.
-  const argStageEmpty = isEmptySlashArgumentStage(trigger, triggerItems.length > 0)
+  const argStageEmpty = isEmptySlashArgumentStage(trigger, triggerItems.length > 0) && !slash.error
 
   const slashArgumentMode =
     trigger?.kind === '/' && slashArgStage(trigger.query)

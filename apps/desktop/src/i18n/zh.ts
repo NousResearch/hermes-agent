@@ -3703,6 +3703,7 @@ export const zhOverrides = {
     wakeWordPausedVoice: phrase => `唤醒词:"${phrase}" — 语音对话期间暂停`,
     lookupLoading: '查找中…',
     lookupNoMatches: '没有匹配项。',
+    lookupFailed: '命令暂不可用。',
     lookupTry: '试试',
     lookupOr: '或',
     commonCommands: '常用命令',

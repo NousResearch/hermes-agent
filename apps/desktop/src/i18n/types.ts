@@ -3293,6 +3293,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     wakeWordPausedVoice: (phrase: string) => string
     lookupLoading: string
     lookupNoMatches: string
+    lookupFailed: string
     lookupTry: string
     lookupOr: string
     commonCommands: string

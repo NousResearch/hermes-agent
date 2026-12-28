@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 
 import { referenceKind, referenceStyle } from '@/components/assistant-ui/reference-kinds'
 import { composerPanelCard } from '@/components/chat/composer-dock'
+import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { Tip } from '@/components/ui/tooltip'
@@ -220,6 +221,8 @@ interface ComposerTriggerPopoverProps {
   items: readonly Unstable_TriggerItem[]
   kind: '@' | '/' | ':'
   loading: boolean
+  error?: boolean
+  onRetry?: () => void
   onHover: (index: number) => void
   onPick: (item: Unstable_TriggerItem) => void
   placement?: DrawerPlacement
@@ -246,6 +249,8 @@ export function ComposerTriggerPopover({
   items,
   kind,
   loading,
+  error,
+  onRetry,
   onHover,
   onPick,
   placement = 'top',
@@ -344,6 +349,12 @@ export function ComposerTriggerPopover({
             <GlyphSpinner ariaLabel={copy.lookupLoading} className="text-foreground/70" spinner="braille" />
             <span>{copy.lookupLoading}</span>
           </div>
+        ) : error ? (
+          <CompletionDrawerEmpty title={copy.lookupFailed}>
+            <Button onClick={onRetry} size="inline" type="button" variant="textStrong">
+              {t.common.retry}
+            </Button>
+          </CompletionDrawerEmpty>
         ) : (
           <CompletionDrawerEmpty title={copy.lookupNoMatches}>
             {kind === '@' ? (

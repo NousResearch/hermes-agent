@@ -105,6 +105,7 @@ export const zhHantChat = {
     wakeWordPausedVoice: phrase => `喚醒詞:「${phrase}」— 語音對話期間暫停`,
     lookupLoading: '查詢中…',
     lookupNoMatches: '沒有相符項目。',
+    lookupFailed: '命令暫時無法使用。',
     lookupTry: '試試',
     lookupOr: '或',
     commonCommands: '常用指令',

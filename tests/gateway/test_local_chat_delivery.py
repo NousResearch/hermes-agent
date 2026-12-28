@@ -352,3 +352,27 @@ async def test_a_wake_for_a_compressed_segment_reaches_the_chat_that_owns_it(tmp
     with pytest.raises(AuthorityRefusal):  # a copied chat_id is not lineage
         await admit_route_wake(runner, adapter, replace_source(source, chat_id='stranger'), 'STRANGER_WAKE', 'kanban-wake')
     assert not _admissions(authority, ref, 'STRANGER_WAKE')
+
+
+@pytest.mark.asyncio
+async def test_a_paused_loop_scan_never_tries_a_refused_receipt(tmp_path, monkeypatch, caplog):
+    """#155582 follow-up: under ``hermes pause`` a due loop on a chat whose receipt is refused stays due and quiet;
+    each scan used to retry the receipt before the pause gate, logging a refusal every few seconds."""
+    from agent.estop import disengage, engage
+    from hermes_cli.loops import LoopManager, load_loop, save_loop
+    runner, authority, ref, source, _repair = await _edited_chat(tmp_path, monkeypatch, 'row_without_receipt')
+    sid = ref.session_id
+    LoopManager(session_id=sid).set('check', interval_seconds=30)
+    loop = load_loop(sid)
+    loop.route = {'platform': 'local', 'chat_id': sid, 'chat_type': source.chat_type, 'user_id': source.user_id}
+    loop.next_due_at = 0
+    save_loop(sid, loop)
+    engage('test')
+    try:
+        for _ in range(5):
+            await runner._loop_wakeup_fire_one(sid, load_loop(sid), time.time(), set())
+    finally:
+        disengage()
+    assert caplog.text.count('receipt refused') == 0
+    assert load_loop(sid).status != 'cleared'  # refused is not deleted: the loop waits out the pause
+    assert sid not in authority.sessions  # a paused scan restores nothing

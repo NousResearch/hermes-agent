@@ -47,19 +47,10 @@ from agent.model_metadata import (
 )
 from agent.compaction.context_accounting import anchored_context_tokens, bind_image_token_cost, restore_usage_anchor
 from tools.connectors.data_use import record_data_use
-from agent.turn_author import parse_turn_author
+from agent.turn_author import hook_sender_id, parse_turn_author
 from agent.turn_surface_tools import bind_turn_tools, request_tools
 
 logger = logging.getLogger(__name__)
-
-
-def hook_sender_id(agent: Any) -> str:
-    """The messaging user hooks report for ``agent``'s turn, ``""`` for nobody. A delegated child has no gateway
-    identity of its own: it reports the sender it inherited at spawn. ``_sender_unknown``: a gateway wake in a
-    shared chat runs as its last speaker, who did not ask for it."""
-    if _str_attr(agent, "_sender_unknown") is True:
-        return ""
-    return _str_attr(agent, "_user_id") or _str_attr(agent, "_inherited_sender_id")
 
 
 def _str_attr(agent: Any, name: str) -> str:

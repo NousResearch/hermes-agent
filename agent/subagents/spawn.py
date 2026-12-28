@@ -68,6 +68,7 @@ from agent.subagents.results import (
     _apply_summary_budget, _build_child_preserving_parent_tools, _run_child_lifecycle, _summarize_tool_arguments,
     session_reset_epoch,
 )
+from agent.turn_author import hook_sender_id
 from tools.registry import tool_error
 
 _ROLES = frozenset({"leaf", "orchestrator"})
@@ -405,7 +406,6 @@ def _build_child_agent(
     # Hooks name the messaging user who asked for this child, pinned here. The parent agent knows that only when
     # its own turn spawns; a caller reusing a parent outside a turn (/review) passes ``sender_id``. Attribution
     # only: ``_user_id`` stays unset, so routing, session rows and memory scope are unchanged.
-    from agent.turn_context import hook_sender_id  # health: allow PLC0415 -- the turn loop reaches this module through its tools
     sender = hook_sender_id(parent_agent) if sender_id is None else sender_id
     # Another profile's plugins never see this profile's user, nor do that child's own children.
     child._inherited_sender_id = "" if leaves_profile(profile_home) else sender

@@ -170,6 +170,33 @@ def test_merge_split_rotate(report_pdf: Path, workdir: Path):
     assert all(p["rotation"] % 360 == 90 for p in meta["pages"])
 
 
+@pytest.fixture(scope="module", params=["stream", "array", "mixed"])
+def shared_content_pdf(request, workdir: Path) -> Path:
+    """Two pages sharing content: one stream, one array, or an array on page 1 whose stream is page 2's."""
+    from pypdf import PdfWriter
+    from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject
+    writer = PdfWriter()
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    resources = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F1 20 Tf 50 700 Td (SHAREDBODY) Tj ET")
+    first = writer.add_blank_page(595, 842)
+    first[NameObject("/Resources")] = resources
+    first.replace_contents(stream if request.param == "stream" else ArrayObject([stream]))
+    second = writer.add_blank_page(595, 842)
+    second[NameObject("/Resources")] = resources
+    shared = first.raw_get("/Contents")
+    second[NameObject("/Contents")] = shared.get_object()[0] if request.param == "mixed" else shared
+    out = workdir / f"shared_{request.param}.pdf"
+    with open(out, "wb") as fh:
+        writer.write(fh)
+    return out
+
+
 def test_watermark(report_pdf: Path, workdir: Path):
     # Build the stamp at mid-page so its text does not overlap existing
     # headings (overlapping glyphs confuse text extraction).
@@ -389,6 +416,20 @@ def test_stamp_text_rotated_opacity(report_pdf: Path, workdir: Path):
     from pypdf import PdfReader
     text = PdfReader(str(out)).pages[0].extract_text()
     assert "DRAFT" in text
+
+
+@pytest.mark.parametrize(("pages", "expected"), [("1", [1, 0]), ("2", [0, 1]), ("1-2", [1, 1])])
+def test_stamp_leaves_pages_sharing_content_alone(
+        shared_content_pdf: Path, workdir: Path, pages: str, expected: list[int]):
+    out = workdir / f"stamp_{pages}_{shared_content_pdf.name}"
+    run("pdf_stamp.py", str(shared_content_pdf), "-o", str(out),
+        "--text", "ONLYMARK", "--x", "200", "--y", "400", "--pages", pages)
+    from pypdf import PdfReader
+    texts = [page.extract_text() for page in PdfReader(str(out)).pages]
+    assert [t.count("ONLYMARK") for t in texts] == expected
+    assert [t.count("SHAREDBODY") for t in texts] == [1, 1]
+    # A leaked stamp can extract as replacement glyphs, so compare the whole text.
+    assert all(t.strip() == "SHAREDBODY" for t, n in zip(texts, expected, strict=True) if n == 0)
 
 
 def test_stamp_image(report_pdf: Path, sample_image: Path, workdir: Path):

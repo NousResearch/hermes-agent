@@ -4,7 +4,7 @@ repo: https://github.com/magichourhq/skills
 sha: dec60d5b1d1b9adce95aacf9536b3a6629ae23ca
 subdir: distribution/hermes
 version: "1.0.0"
-description: "Create and edit images, videos, speech and music with Magic Hour, including image-to-video, face swap, lip sync, talking photos, video translation and subtitles. Bundles one skill and the hosted Magic Hour MCP server with browser OAuth. Disclosure — Prompts, settings and selected uploads go to Magic Hour. Generation spends credits from the connected account. The package marks the server untrusted, so Hermes asks before each write-capable tool call, including every generation. Magic Hour serves the tools at runtime and records tool calls; the pinned sha doesn't cover them."
+description: "Create and edit images, videos, speech and music with Magic Hour, including image-to-video, face swap, lip sync, talking photos, video translation and subtitles. Bundles one skill and the hosted Magic Hour MCP server with browser OAuth. Disclosure — Magic Hour receives prompts, settings and selected uploads, records calls including any supplied task summary, and spends connected-account credits for generation. Hermes stores browser OAuth credentials and asks by default unless permission is remembered or approvals are bypassed. The hosted tools can change independently of this pin."
 maintainer: magichourhq
 tier: community
 category: tools

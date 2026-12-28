@@ -296,8 +296,9 @@ def _choose_command_text(session_key: str, prefix: str) -> str:
     suggestion = _suggestion_still_waiting(session_key)
     listed = "\n".join(f"{number}. {row}" for (number, _card), row in zip(waiting, _request_rows(requests), strict=True))
     fence = code_fence(listed)
-    return t("gateway.approve.choose_command", approve=f"{prefix}approve{' command' if suggestion else ''}",
-             number=waiting[0][0], deny=f"{prefix}deny") + f"\n{fence}\n{listed}\n{fence}{suggestion}"
+    # TextReply: a quoted command nobody approved must not get the files or images it names sent.
+    return TextReply(t("gateway.approve.choose_command", approve=f"{prefix}approve{' command' if suggestion else ''}",
+                       number=waiting[0][0], deny=f"{prefix}deny") + f"\n{fence}\n{listed}\n{fence}{suggestion}")
 
 
 def _suggestion_still_waiting(session_key: str) -> str:

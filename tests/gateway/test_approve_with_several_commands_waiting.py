@@ -195,3 +195,41 @@ def test_the_list_hides_credentials_and_keeps_both_ends_of_a_long_command(chat):
     reply = say("/approve")
     assert "a1b2a1b2a1b2" not in reply
     assert "2. rm -rf /srv/data0" in reply and "/srv/last" in reply and len(reply) < 900, reply
+
+
+@pytest.mark.parametrize("shared_busy", [False, True])
+@pytest.mark.parametrize("fence_breaker_first", [True, False])
+def test_the_list_attaches_nothing_a_waiting_command_names(tmp_path, monkeypatch, fence_breaker_first, shared_busy):
+    """Real dispatch and reply delivery: no file or image goes out, and every row arrives as written."""
+    from approval import schedule_card
+    from gateway.session_ingress import deliver_response
+    from tests.gateway.test_kanban_member_files import _Adapter
+    from tests.gateway.test_slash_access_dispatch import _make_event, _make_runner, _make_source
+    monkeypatch.setattr(schedule_card, "_numbers_given", {})
+    report, table = tmp_path / "report.pdf", tmp_path / "table.csv"
+    report.write_text("x"), table.write_text("x")
+    commands = [f"echo MEDIA:{report}", f"cat {table}", "echo '![b](https://x.test/a.png)' >> README.md",
+                "echo '![b](https://x.test/b.png)' >> README.md"]
+    commands.insert(0 if fence_breaker_first else len(commands), "echo ```; echo ok")
+    runner, adapter = _make_runner(), _Adapter()
+    event = _make_event("/approve", _make_source(user_id=ADMIN))
+    adapter._message_handler = runner._handle_message
+    runner.adapters = {event.source.platform: adapter}
+    images = []
+
+    async def record_images(_event, batch, *_args):
+        images.extend(batch)
+    monkeypatch.setattr(adapter, "_send_image_batch", record_images)
+    key = runner._session_key_for_source(event.source)
+    entries = [_raise_approval(key, "discord") for _ in commands]
+    for entry, command in zip(entries, commands, strict=True):
+        entry.data["command"] = command
+
+    async def approve():
+        if shared_busy:
+            return await deliver_response(adapter, event, key, await runner._handle_message(event))
+        await adapter._process_message_background(event, key)
+    asyncio.run(approve())
+    assert (adapter.files, images) == ([], [])
+    assert "\n".join(f"{n}. {command}" for n, command in enumerate(commands, 1)) in adapter.texts[-1], adapter.texts
+    assert [entry.result for entry in entries] == [None] * len(entries)

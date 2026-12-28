@@ -71,7 +71,7 @@ def check_api_turn(authority, ref, payload):
                 or (data['history'] is not None and not isinstance(data['history'], list))
                 or ('run_owner_scope' in data and not _valid_owner_scope(data['run_owner_scope']))):
             raise AuthorityRefusal('invalid_params')
-        if set(data['settings']) - set(_SETTING_KEYS):
+        if set(data['settings']) - {*_SETTING_KEYS, 'withhold_saved_memory'}:
             raise AuthorityRefusal('invalid_params')
     settings = payload.get('api_turn_v1', {}).get('settings') or api_settings(authority, ref)
     check_api_settings(adapter, settings)
@@ -167,6 +167,8 @@ def admit_api_steps(adapter, **kwargs):
     sid = authority.logical_owner(sid)
     authority._require_admission_open()
     settings = {key: kwargs.get(key) for key in _SETTING_KEYS}
+    if kwargs.get('withhold_saved_memory') is True:  # stored only when set: every other payload keeps its bytes
+        settings['withhold_saved_memory'] = True
     # Route credentials remain in the server's configuration, never admission JSON.
     route = settings.get('route')
     if route and route.get('api_key'):

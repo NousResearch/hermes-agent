@@ -15,6 +15,10 @@ from hermes_constants import hermes_home_key
 
 logger = logging.getLogger("gateway.run")
 
+# A gateway in proxy mode sends this with a turn whose chat it withholds the saved memory from, so the API
+# server that runs the turn does too. It can only take the memory away, never grant it.
+WITHHOLD_MEMORY_HEADER = "X-Hermes-Withhold-Memory"
+
 
 def privacy_setting_on(key: str, scope: Callable[[], AbstractContextManager] = nullcontext) -> bool:
     """``privacy.<key>`` of the profile *scope* binds (default: the one already bound). An absent file or
@@ -52,6 +56,8 @@ def withholds_saved_memory(runner: Any, source: Any) -> bool:
     from gateway.session_policy import active_policy
     execution = api_execution.get()
     settings = execution["settings"] if execution is not None else {}
+    if settings.get("withhold_saved_memory") is True:  # the gateway in front decided, by its own setting
+        return True
     if not privacy_setting_on("private_memory"):
         return False
     policy = active_policy()
@@ -60,6 +66,11 @@ def withholds_saved_memory(runner: Any, source: Any) -> bool:
     if str(source.user_id or "").startswith("system:"):
         return not known_owner_chat(runner, source.platform.value, source.chat_id)
     return not runner._is_private_owner_chat(source)
+
+
+def withhold_memory_headers(runner: Any, source: Any) -> dict[str, str]:
+    """What a proxied turn tells the API server that runs it (``WITHHOLD_MEMORY_HEADER``)."""
+    return {WITHHOLD_MEMORY_HEADER: "1"} if withholds_saved_memory(runner, source) else {}
 
 
 def _names_no_person(source: Any) -> bool:

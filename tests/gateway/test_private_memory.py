@@ -41,7 +41,7 @@ def home(tmp_path, monkeypatch):
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path, raising=False)
-    (tmp_path / "memories").mkdir()
+    (tmp_path / "memories").mkdir(exist_ok=True)
     (tmp_path / "memories" / "MEMORY.md").write_text(_NOTE, encoding="utf-8")
     (tmp_path / "memories" / "USER.md").write_text(_PROFILE, encoding="utf-8")
     (tmp_path / "config.yaml").write_text(_ON, encoding="utf-8")
@@ -440,3 +440,67 @@ def test_a_group_chat_member_on_this_gateway_withholds(hosted_owner, home, runne
         assert withholds_saved_memory(runner, source) is True
         (home / "config.yaml").write_text("model: {}\n", encoding="utf-8")
         assert withholds_saved_memory(runner, source) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source,sent", [(_source(), False), (_WITHHELD["owner-in-group"], True)], ids=["owner-dm", "group"])
+async def test_proxy_mode_tells_the_remote_whose_chat_it_is(runner, monkeypatch, source, sent):
+    from tests.gateway.test_proxy_mode import _FakeSession, _FakeSSEResponse, _patch_aiohttp
+
+    monkeypatch.setenv("GATEWAY_PROXY_URL", "http://host:8642")
+    runner.adapters = {}
+    session = _FakeSession(_FakeSSEResponse(sse_chunks=["data: [DONE]\n\n"]))
+    with _patch_aiohttp(session):
+        await runner._run_agent_via_proxy(message="hi", context_prompt="", history=[], source=source, session_id="s1")
+    assert ("X-Hermes-Withhold-Memory" in session.captured_headers) is sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("headers,withheld", [({"X-Hermes-Withhold-Memory": "1"}, True), ({}, False)], ids=["asked", "own-request"])
+async def test_the_api_server_withholds_when_the_gateway_in_front_asks(home, monkeypatch, headers, withheld):
+    """Even with its own setting off: the gateway in front knows the chat."""
+    from aiohttp.test_utils import TestClient, TestServer
+    from tests.gateway.test_api_server import _create_app, _make_routing_adapter, _patch_create_agent_runtime
+
+    (home / "config.yaml").write_text("model: {}\n", encoding="utf-8")
+    built = []
+
+    def agent(**kwargs):
+        built.append(kwargs["withhold_saved_memory"])
+        fake = MagicMock(session_prompt_tokens=0, session_completion_tokens=0, session_total_tokens=0)
+        fake.run_conversation.return_value = {"final_response": "ok", "messages": []}
+        return fake
+
+    _patch_create_agent_runtime(monkeypatch, {}, agent)
+    async with TestClient(TestServer(_create_app(_make_routing_adapter({})))) as client:
+        response = await client.post("/v1/chat/completions", headers=headers, json={
+            "model": "hermes-agent", "messages": [{"role": "user", "content": "hi"}]})
+        assert response.status == 200, await response.text()
+    assert built == [withheld]
+
+
+@pytest.mark.asyncio
+async def test_the_request_to_withhold_reaches_the_session_authority(api, monkeypatch):
+    admitted = AsyncMock(return_value=({"final_response": "ok"}, {}))
+    monkeypatch.setattr("gateway.session_api_turn.run_api_turn", admitted)
+    await api._run_agent(user_message="hi", conversation_history=[], withhold_saved_memory=True)
+    assert admitted.call_args.kwargs["withhold_saved_memory"] is True
+
+
+def test_an_admitted_api_turn_keeps_the_request_to_withhold(api, owner, runner, home):
+    from gateway.owner_privacy import withholds_saved_memory
+    from gateway.session_api_turn import admit_api_turn, api_execution, prepare_api_execution
+
+    (home / "config.yaml").write_text("model: {}\n", encoding="utf-8")
+    seen = {}
+    for sid, extra in (("asked", {"withhold_saved_memory": True}), ("own", {})):
+        _, ref, row = admit_api_turn(api, session_id=sid, user_message="hi", conversation_history=[], **extra)
+        # The admitted turn, then a later one of the session that carries no settings of its own.
+        for payload in (row["payload"], {"text": "wake"}):
+            token = api_execution.set(prepare_api_execution(owner, ref, payload))
+            try:
+                seen.setdefault(sid, []).append(withholds_saved_memory(runner, owner.sessions[sid].source))
+            finally:
+                api_execution.reset(token)
+        assert ("withhold_saved_memory" in row["payload"]["api_turn_v1"]["settings"]) is bool(extra)
+    assert seen == {"asked": [True, True], "own": [False, False]}

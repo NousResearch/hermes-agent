@@ -18,9 +18,10 @@ from gateway.platforms.api_server_room_grants import _json_error
 _ROOM_ONLY_FIELDS = frozenset({"hosted_room_dispatch", "_room_execution_policy"})
 
 
-def withholds_saved_memory(room_dispatch: Any) -> bool:
-    """A room turn answers a shared room; any other API request is the key holder's own (``privacy.private_memory``)."""
-    return room_dispatch is not None and privacy_setting_on("private_memory")
+def withholds_saved_memory(room_dispatch: Any, asked: bool = False) -> bool:
+    """A room turn answers a shared room; any other API request is the key holder's own (``privacy.private_memory``),
+    unless a gateway in front *asked* to withhold (``WITHHOLD_MEMORY_HEADER``)."""
+    return asked or (room_dispatch is not None and privacy_setting_on("private_memory"))
 
 
 async def _ensure_hosted_member_session(self, dispatch: Any) -> str:

@@ -695,7 +695,7 @@
     "agent/turn_recovery_codex.py getattr": 11,
     "agent/turn_recovery_codex.py hasattr": 2,
     "agent/turn_request_assembly.py getattr": 13,
-    "agent/turn_response_check.py getattr": 7,
+    "agent/turn_response_check.py getattr": 8,
     "agent/turn_response_check.py hasattr": 1,
     "agent/turn_response_intake.py getattr": 9,
     "agent/turn_response_intake.py hasattr": 1,

@@ -19,6 +19,7 @@ from agent.display import redact_tool_args_for_display
 from agent.reasoning_summaries import redact_reasoning_fields
 from agent.redact import redact_sensitive_text
 from agent.redact_phone_policy import redact_assistant_reply
+from agent.repetition_guard import RepeatedToolCallWatch
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
@@ -1065,6 +1066,7 @@ class _CodexResponseAssembler:
         # Phase per announced message item id: a delta that names its item keeps that item's phase even after a
         # later item (a function call) was announced, so commentary is never fused into the answer text.
         self.message_phases: dict[str, str | None] = {}
+        self.call_watch = RepeatedToolCallWatch()
 
     def _safe(self, cb: Callable | None, label: str, *args: Any) -> None:
         _call_guarded(cb, f"Codex stream {label} raised", args=args)
@@ -1162,10 +1164,11 @@ class _CodexResponseAssembler:
             self.active_summary_index = summary_index
         self._safe(self.on_reasoning_delta, "on_reasoning_delta", reasoning_text)
 
-    def _on_item_done(self, event: Any, event_type: str) -> None:
+    def _on_item_done(self, event: Any, event_type: str) -> bool:
+        """Record a finished item; True (stop reading) once the reply loops on one identical function call."""
         done_item = _event_field(event, "item")
         if done_item is None:
-            return
+            return False
         self.output_items.append(done_item)
         # Reuse the announced position when known (fresh tail sequence for unannounced items); the .done
         # event's own output_index wins over the announced one.
@@ -1209,6 +1212,15 @@ class _CodexResponseAssembler:
             if commentary_text:
                 self._safe(self.on_commentary_message, "on_commentary_message", commentary_text)
             self.commentary_text_deltas = []
+        if _event_field(done_item, "type", "") != "function_call":
+            return False
+        name = str(_event_field(done_item, "name", ""))
+        if not self.call_watch.feed(name, str(_event_field(done_item, "arguments", "") or "")):
+            return False
+        # Kept as a completed tool round: the duplicates collapse to one run before execution.
+        logger.warning("Stream cut: the '%s' tool call turned into a runaway repetition loop (model=%s).",
+                       name, self.model)
+        return True
 
     def _on_terminal(self, event: Any, event_type: str) -> bool:
         self.saw_terminal = True
@@ -1292,7 +1304,8 @@ class _CodexResponseAssembler:
         return SimpleNamespace(
             output=output, output_text="".join(self.text_deltas), usage=self.terminal_usage, status=self.terminal_status,
             id=self.terminal_response_id, model=self.model, incomplete_details=self.terminal_incomplete_details,
-            error=self.terminal_error, service_tier=self.terminal_service_tier)
+            error=self.terminal_error, service_tier=self.terminal_service_tier,
+            _repeated_call_cut=self.call_watch.looped)
 
 
 def _consume_codex_event_stream(
@@ -1617,7 +1630,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                     continue
                 _log_failure(exc)
                 raise
-            if not agent._interrupt_requested:
+            # A reply cut for looping is still being generated: draining would read the loop on.
+            if not agent._interrupt_requested and not final._repeated_call_cut:
                 _drain_for_finalizer(event_stream)
             if final.status in {"incomplete", "failed"}:
                 logger.warning("Codex Responses stream terminal status=%s "

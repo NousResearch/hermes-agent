@@ -91,6 +91,24 @@ def _has_meaningful_provider_data(provider_data: Any) -> bool:
     return any(_has_meaningful_value(value) for value in provider_data.values())
 
 
+# Replies in a row the stream may cut for looping on one tool call before the turn ends.
+MAX_REPEATED_CALL_CUTS = 3
+
+
+def _bound_repeated_call_cuts(agent: Any, response: Any, finish_reason: str) -> str:
+    """A cut reply normally goes on as a tool round, so the model can recover. One that keeps coming back
+    looping is stuck: hand it to the runaway-repetition stop instead of requesting forever."""
+    cut = getattr(response, "_repeated_call_cut", False) is True
+    if not cut:
+        agent._repeated_call_cuts = 0
+        return finish_reason
+    agent._repeated_call_cuts += 1
+    if agent._repeated_call_cuts <= MAX_REPEATED_CALL_CUTS:
+        return finish_reason
+    response._runaway_repetition = True
+    return "length"
+
+
 def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> tuple[str, bool]:
     """``(finish_reason, blank_stop)``. ``blank_stop``: a Chat ``stop`` with no tool call, no
     reasoning and only empty or whitespace text. Leave reasoning markup and rich content
@@ -222,6 +240,7 @@ def check_api_response(
     from agent.turn_usage import note_response_reasoning_tokens
     note_response_reasoning_tokens(agent, response)
     finish_reason, _blank_stop = _derive_finish_reason(agent, response, messages)
+    finish_reason = _bound_repeated_call_cuts(agent, response, finish_reason)
     from hermes_cli.observability.shared_metrics_harness import record_reply_finish
     record_reply_finish(agent, response, finish_reason)
 

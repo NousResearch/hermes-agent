@@ -115,9 +115,11 @@ FAILURE_REASON_USAGE_WINDOW = "usage_window"
 
 def pool_failure_reason(reason: Any, error_context: Optional[dict[str, Any]], billing_unverified: bool) -> str:
     """The pool's failure reason for a rotation (*reason* is a ``FailoverReason``). A usage-window 402
-    benches only the refused model; an ambiguous billing body is sized as transient, not a 1-hour bench."""
+    benches only the refused model, and so does a model that needs paid credits: buying them brings it back, so it
+    must not get the year-long entitlement bench. An ambiguous billing body is sized as transient, not 1 hour."""
     from agent.error_classifier import FailoverReason
-    if reason == FailoverReason.billing and (error_context or {}).get("usage_window"):
+    if (error_context or {}).get("model_credits") or (
+            reason == FailoverReason.billing and (error_context or {}).get("usage_window")):
         return FAILURE_REASON_USAGE_WINDOW
     if reason == FailoverReason.billing and billing_unverified:
         from agent.credential_pool import FAILURE_REASON_BILLING_UNVERIFIED

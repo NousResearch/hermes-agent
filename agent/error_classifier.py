@@ -179,6 +179,8 @@ _BILLING_ERROR_CODES = frozenset({
     # Nous paid model behind an empty credit balance arrives as a 404 (#115702).
     "insufficient_credits_for_paid_model",
 })
+# Anthropic ``error.details.error_code`` → our code: its monthly cap, and one model that needs paid credits.
+_DETAIL_WALL_CODES = {"enforced_spend_limit_reached": "monthly_cap", "credits_required": "model_credits"}
 
 # Transient rate limiting. Bedrock "Throttling error: Too many tokens" also
 # contains an overflow phrase; rate limit is matched first so throttle wins.
@@ -829,6 +831,7 @@ _ERROR_CODE_VERDICTS: dict[str, Verdict] = {
     **dict.fromkeys((*_CONTEXT_OVERFLOW_ERROR_CODES, "max_tokens_exceeded"), _V_CONTEXT_OVERFLOW),
     **dict.fromkeys(_MEMORY_CEILING_ERROR_CODES, _V_OVERLOADED),
     "invalid_encrypted_content": _V_INVALID_ENCRYPTED, "provider_policy_may_restrict": _V_POLICY_BLOCKED,
+    "monthly_cap": _V_BILLING, "model_credits": {**_V_MODEL_ENTITLEMENT, "error_context": {"model_credits": True}},
 }
 
 # Provider-native status codes that arrive as a bare ``{"error": {"code": …}}`` body
@@ -1430,10 +1433,9 @@ def _throttle_behind_auth_status(c: _Ctx) -> Optional[Verdict]:
 
 
 def _status_429(c: _Ctx) -> Verdict:
-    # A structured billing code is decisive (LiteLLM stamps ``terminal_quota_exhausted``, a hard cap, on
-    # 429s), and this handler always returns, so _by_error_code never sees the code.
-    if c.code in _BILLING_ERROR_CODES:
-        return _V_BILLING
+    # A structured wall code is decisive (LiteLLM's ``terminal_quota_exhausted``); _by_error_code never sees a 429's.
+    if c.code in _BILLING_ERROR_CODES or c.code in _DETAIL_WALL_CODES.values():
+        return _ERROR_CODE_VERDICTS[c.code]
     # Z.AI/Zhipu reuse 429 for server-wide overload: back off on the same key (#14038).
     if any(p in c.msg for p in _OVERLOADED_PATTERNS):
         return _V_OVERLOADED
@@ -1923,10 +1925,7 @@ def _status_code_from_body(body: Any) -> Optional[int]:
         return None
     error_obj = _error_obj(body)
     candidates = [error_obj.get(k) for k in ("status_code", "status", "http_status", "code")] + [body.get("code")]
-    return next(
-        (c for c in candidates if isinstance(c, int) and not isinstance(c, bool) and 400 <= c < 600),
-        None,
-    )
+    return next((c for c in candidates if isinstance(c, int) and not isinstance(c, bool) and 400 <= c < 600), None)
 
 
 def _extract_status_code(error: Exception) -> Optional[int]:
@@ -1969,8 +1968,10 @@ def _code_from_payload(payload: Any, top_keys: Sequence[str], peek_message: bool
 
 
 def _extract_error_code(body: dict) -> str:
-    """Extract an error code string from the response body."""
-    return _code_from_payload(body, ("code", "error_code", "errorCode"), True) if body else ""
+    """The body's error code; Anthropic's walls carry ``type: rate_limit_error`` like a throttle, so ``details`` wins."""
+    details = _error_payload(body).get("details")
+    wall = _DETAIL_WALL_CODES.get(str(details.get("error_code"))) if isinstance(details, dict) else None
+    return wall or (_code_from_payload(body, ("code", "error_code", "errorCode"), True) if body else "")
 
 
 def _extract_message(error: Exception, body: dict) -> str:

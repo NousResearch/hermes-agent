@@ -592,8 +592,9 @@ def _reject_all_turns(agent: Any, api_error: Exception) -> bool:
 def _pool_error_context(agent, classified: Any, error_context: Any) -> Any:
     """What the credential pool sees: a plan limit (usage-window 402) benches only the refused model on the
     credential, until its reset; every other failure passes the error context through unchanged."""
-    if not (getattr(classified, "error_context", None) or {}).get("usage_window"):
-        return error_context
+    context = getattr(classified, "error_context", None) or {}
+    if not context.get("usage_window"):
+        return {**(error_context or {}), "model_credits": True} if context.get("model_credits") else error_context
     return {**(error_context if isinstance(error_context, dict) else {}), "usage_window": True,
             **_usage_window_reset_context(agent)}
 
@@ -1178,7 +1179,7 @@ def nonretryable_client_error_result(
         return _billing_failure_result(
             classified=classified, summary=_nonretryable_summary, messages=messages,
             api_call_count=api_call_count, provider=provider, base_url=base_url, model=model,
-            usage_window=_usage_window_refusal(agent, classified, api_messages),
+            usage_window=_usage_window_refusal(agent, classified, api_messages), oauth=auth_kind(provider, agent) == "oauth",
         )
     if _welcome_hint:
         # A free-tier refusal is fully explained by its own sentence; the raw provider summary
@@ -1255,7 +1256,7 @@ def max_retries_exhausted_result(
         )
         # A plan limit (usage-window 402) carries its own refusal line: no portal fetch, no second copy.
         if not (classified.error_context or {}).get("usage_window"):
-            _billing_guidance = _billing_or_entitlement_message(**_billing_kw)
+            _billing_guidance = _billing_or_entitlement_message(**_billing_kw, oauth=auth_kind(provider, agent) == "oauth")
             _print_billing_or_entitlement_guidance(agent, **_billing_kw)
     elif is_rate_limited:
         _reset = reset_hint(api_error)

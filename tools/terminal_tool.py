@@ -768,7 +768,7 @@ def _cached_env_on_backend(key: Optional[str], backends: frozenset[str]) -> Any:
         logger.info("Not reusing the %s environment cached under %s: this call resolves to %s",
                     tag, key[:16], "/".join(sorted(backends)))
         return None
-    if env is not None and is_retired_env(env):  # the next env created here closes it (``close_retired_env``)
+    if env is not None and is_retired_env(env):  # the next env created here replaces it (``retire_env``)
         return None
     return env
 

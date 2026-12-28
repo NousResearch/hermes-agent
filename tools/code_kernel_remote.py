@@ -208,15 +208,12 @@ def shutdown_remote_kernels_where(owner_matches: Callable[[str], bool]) -> None:
     _REGISTRY.shutdown(owner_matches=owner_matches)
 
 
-def cell_running_in(env: Any) -> bool:
+def stop_idle_kernels_in(env: Any) -> None:
+    """Drop the kernels that live in *env*, a retired one; their owners' next call reports the loss. One that runs
+    a cell is stopped when that ends (``execute_in_remote_kernel``)."""
     with _REGISTRY.lock:
-        return any(kernel.env is env and kernel.attached for kernel in _REMOTE_KERNELS.values())
-
-
-def stop_kernels_in(env: Any) -> None:
-    """Stop the kernels that live in *env*, which is about to close; their owners' next call reports the loss."""
-    with _REGISTRY.lock:
-        doomed = [_REGISTRY.pop_lost(key, "gone") for key, kernel in list(_REMOTE_KERNELS.items()) if kernel.env is env]
+        dropped = [_REGISTRY.pop_lost(key, "gone") for key, kernel in list(_REMOTE_KERNELS.items()) if kernel.env is env]
+        doomed = [kernel for kernel in dropped if not kernel.attached]
     for kernel in doomed:
         kernel.kill()
 
@@ -330,7 +327,10 @@ def _acquire_remote_kernel(env, env_type: str, owner: str, task_env_id: str,
     if kernel is not None and reset:
         _REGISTRY.discard(key, kernel)
         kernel, state_reset = None, True
-    if kernel is not None and (is_retired_env(kernel.env) or not kernel.is_alive()):
+    if kernel is not None and is_retired_env(kernel.env):
+        stop_idle_kernels_in(kernel.env)
+        kernel, lost_why = None, "gone"
+    if kernel is not None and not kernel.is_alive():
         # Transport drop, container restart, self-reaped on idle, OOM — all
         # the same answer: report the loss, respawn fresh (kill is then only
         # best-effort dir cleanup; the process is already gone).
@@ -419,6 +419,8 @@ def execute_in_remote_kernel(
         with _REGISTRY.lock:
             kernel.attached -= 1
             kernel.last_used = time.monotonic()
+        if not kernel.attached and is_retired_env(kernel.env):
+            _REGISTRY.discard(key, kernel, lost="gone")
 
 
 def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task_env_id: str,

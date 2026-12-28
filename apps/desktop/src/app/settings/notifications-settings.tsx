@@ -35,6 +35,7 @@ import {
   setNativeNotifyEnabled,
   setNativeNotifyKind
 } from '@/store/native-notifications'
+import { $routineResultsMuted } from '@/store/notification-tray'
 import { notify } from '@/store/notifications'
 import { type PresenceInputAge, windowPresenceReporter } from '@/store/presence'
 import { usePortalShell } from '@/store/shell-variant'
@@ -197,6 +198,7 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
   const redesign = usePortalShell()
   const prefs = useStore($nativeNotifyPrefs)
   const muted = useStore($hapticsMuted)
+  const routineResultsMuted = useStore($routineResultsMuted)
   const completionSoundVariantId = useStore($completionSoundVariantId)
   const completionSoundVolume = useStore($completionSoundVolume)
   // Value the volume slider had when a key went down, so key-up previews only when that key moved it.
@@ -254,6 +256,18 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
       redesign={redesign}
       renderKind={renderKind}
     />
+  )
+
+  const trayCard = (
+    <SettingsCard classicClassName="">
+      <ToggleRow
+        checked={!routineResultsMuted}
+        description={copy.routineResultsInTrayDesc}
+        id={settingElementId(SETTING_IDS.notifications.routineResultsInTray)}
+        label={copy.routineResultsInTray}
+        onChange={on => $routineResultsMuted.set(!on)}
+      />
+    </SettingsCard>
   )
 
   const soundsCard = (
@@ -382,6 +396,11 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
               {testNotification}
             </SettingsGroup>
           )}
+          {showAlerts && (
+            <SettingsGroup meta={forHost(pages.savedHere)} title={copy.trayHeading}>
+              {trayCard}
+            </SettingsGroup>
+          )}
           <SettingsGroup title={t.settings.subpages.notificationSounds}>{soundsCard}</SettingsGroup>
           {showAlerts && (
             <SettingsDisclosure
@@ -408,6 +427,8 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
           {caption}
           {alertsCard}
           <PhonePresenceRow />
+          <SectionHeading icon={Bell} title={copy.trayHeading} />
+          {trayCard}
         </>
       )}
 

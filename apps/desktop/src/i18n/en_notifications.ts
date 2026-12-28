@@ -4,6 +4,10 @@ export const enNotifications = {
   intro: 'OS notifications (not in-app toasts). Per device.',
   enableAll: 'Enable notifications',
   enableAllDesc: 'Off silences every notification below.',
+  trayHeading: 'Notification tray',
+  routineResultsInTray: 'Show routine results',
+  routineResultsInTrayDesc:
+    'Show successful routine runs in the notification tray. Routine failures, other alerts and configured delivery are unaffected.',
   focusedHint: 'Completion alerts only fire while Hermes is in the background.',
   kinds: {
     approval: {

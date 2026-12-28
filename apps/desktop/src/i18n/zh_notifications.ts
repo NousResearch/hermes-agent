@@ -4,6 +4,9 @@ export const zhNotifications = {
   intro: '原生桌面通知，区别于应用内提示。设置按设备保存，每台电脑各自独立。',
   enableAll: '启用通知',
   enableAllDesc: '关闭后静音下方所有通知。',
+  trayHeading: '通知栏',
+  routineResultsInTray: '显示例行任务结果',
+  routineResultsInTrayDesc: '在通知栏显示成功完成的例行任务。任务失败、其他提醒和已配置的投递不受影响。',
   focusedHint: '完成提醒仅在 Hermes 处于后台时触发。',
   kinds: {
     approval: {

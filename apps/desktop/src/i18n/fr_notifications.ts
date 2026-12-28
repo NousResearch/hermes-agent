@@ -4,6 +4,10 @@ export const frNotifications = {
   intro: "Notifications système (pas les toasts de l'application). Par appareil.",
   enableAll: 'Activer les notifications',
   enableAllDesc: 'Désactivé coupe toutes les notifications ci-dessous.',
+  trayHeading: 'Centre de notifications',
+  routineResultsInTray: 'Afficher les résultats des routines',
+  routineResultsInTrayDesc:
+    'Affiche les routines réussies dans le centre de notifications. Les échecs, les autres alertes et la livraison configurée restent inchangés.',
   focusedHint: 'Les alertes de fin ne se déclenchent que quand Hermes est en arrière-plan.',
   kinds: {
     approval: {

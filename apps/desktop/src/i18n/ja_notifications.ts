@@ -4,6 +4,10 @@ export const jaNotifications = {
   intro: 'アプリ内トーストとは別の、ネイティブのデスクトップ通知です。設定は端末ごとに保存されます。',
   enableAll: '通知を有効にする',
   enableAllDesc: 'オフで以下の通知をすべて無効にします。',
+  trayHeading: '通知トレイ',
+  routineResultsInTray: 'ルーチンの結果を表示',
+  routineResultsInTrayDesc:
+    '正常に完了したルーチンを通知トレイに表示します。失敗やその他の通知、設定済みの配信先には影響しません。',
   focusedHint: '完了通知は Hermes がバックグラウンドにあるときのみ表示されます。',
   kinds: {
     approval: {

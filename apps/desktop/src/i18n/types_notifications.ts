@@ -4,6 +4,9 @@ export interface NotificationSettingsTranslations {
   intro: string
   enableAll: string
   enableAllDesc: string
+  trayHeading: string
+  routineResultsInTray: string
+  routineResultsInTrayDesc: string
   focusedHint: string
   kinds: Record<
     'approval' | 'backgroundDone' | 'credits' | 'inbox' | 'input' | 'plugin' | 'turnDone' | 'turnError',

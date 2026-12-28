@@ -42,8 +42,13 @@ def _accept_with_note(message: str) -> dict[str, Any]:
     return _verdict(True, True, True, message)
 
 
-def _reject(message: str) -> dict[str, Any]:
-    return _verdict(False, False, False, message)
+def _reject(message: str, *, overridable: bool = True) -> dict[str, Any]:
+    """Reject a request. ``overridable=False`` survives the config-declared-model fallback in
+    ``model_switch`` (catalog misses may be overridden; a managed planner refusal must not)."""
+    out = _verdict(False, False, False, message)
+    if not overridable:
+        out["overridable"] = False
+    return out
 
 
 def _soft_accept(message: Optional[str]) -> dict[str, Any]:
@@ -600,6 +605,21 @@ def _managed_refusal(model_id_lower: str) -> str:
     return ""
 
 
+def _is_managed_llamacpp_route(req: _Request) -> bool:
+    """True when validation targets the managed llama.cpp server.
+
+    A ``llamacpp`` alias can also resolve to a detected external server
+    (``local_runtime.endpoint.resolve_llamacpp_endpoint``); planner refusals only apply to the
+    managed route. An unset base_url is the managed alias path (the managed address is not
+    persisted into config)."""
+    url = (req.base_url or "").strip()
+    if not url:
+        return True
+    from hermes_cli.local_runtime.growth import is_managed_endpoint
+
+    return is_managed_endpoint(url)
+
+
 def _validate_managed_local(req: _Request) -> Optional[dict[str, Any]]:
     """The managed llama.cpp runtime: the staged library on disk is the source of truth, not the
     live listing. The router's model list is spawn-only (a GGUF landed after its start is
@@ -613,15 +633,18 @@ def _validate_managed_local(req: _Request) -> Optional[dict[str, Any]]:
     A staged file the launch planner REFUSED (it can't fit this machine — recorded in the preset
     INI) is on disk but not served: the router never registers it, so every request for it 400s
     ``model '<id>' not found``. Accepting it would persist a default that can never answer, so it
-    is rejected here with the planner's own reason."""
+    is rejected here with the planner's own reason — but only on the managed route. An external
+    llama-server offering the same id is not blocked by a local planner refusal."""
     from hermes_cli.local_runtime.bootstrap import staged_model_ids
 
     staged = {sid.lower() for sid in staged_model_ids()}
     wanted = req.lookup.strip().lower()
     if wanted in staged:
-        refusal = _managed_refusal(wanted)
-        if refusal:
-            return _reject(f"`{req.requested}` can't run on this machine: {refusal}")
+        if _is_managed_llamacpp_route(req):
+            refusal = _managed_refusal(wanted)
+            if refusal:
+                return _reject(
+                    f"`{req.requested}` can't run on this machine: {refusal}", overridable=False)
         return _accept_with_note(
             f"Note: `{req.requested}` was not found in the live /v1/models listing "
             "but is downloaded in the managed local-models library — accepted."

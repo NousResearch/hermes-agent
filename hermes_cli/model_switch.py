@@ -1690,7 +1690,8 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
                       "message": f"Could not validate `{st.new_model}`: {e}"}
 
     if not validation.get("accepted"):
-        if not _config_declares_model(
+        # Catalog-miss fallback is for overridable rejects; a managed planner refusal is definitive.
+        if validation.get("overridable", True) is False or not _config_declares_model(
                 st.new_model, st.target_provider, st.base_url, st.user_providers, st.custom_providers):
             return st.fail(
                 validation.get("message", "Invalid model"),

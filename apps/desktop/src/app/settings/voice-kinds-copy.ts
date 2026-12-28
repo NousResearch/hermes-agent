@@ -101,6 +101,10 @@ const copy = {
     menuLiveHint: 'La voz en vivo necesita una cuenta de Nous con acceso de pago, iniciar sesión con ChatGPT o una clave de OpenAI, xAI o Gemini'
   },
   ko: {
+    autoOrder: '자동은 GPT-Live, Grok Voice, Gemini Live 순으로 시도합니다. 준비된 엔진이 없으면 Voice Chat이 음성을 텍스트로 변환하고 답변을 읽어 줍니다. 실시간 음성은 작업을 Hermes에 넘깁니다.',
+    billingOrder: '기본적으로 로그인한 계정으로 통화할 수 없으면 Hermes가 API 키, Nous 크레딧(GPT-Live만) 순으로 시도합니다.',
+    gptTerms: (nous) => `${nous ? '유료 Nous 로그인(크레딧 초 단위 차감), ' : ''}ChatGPT 로그인 또는 OpenAI API 키(음성 분당 $0.05)`,
+    elevenTerms: 'ElevenLabs API 키와 요금제 크레딧(분당 $0.08, 모델 토큰 별도). 자동에서는 사용하지 않습니다.',
     autoOption: '자동: 준비되면 실시간',
     chatOption: 'Voice Chat(실시간 아님)',
     callLive: engine => `통화 버튼이 ${engine}의 실시간 음성을 시작합니다.`,

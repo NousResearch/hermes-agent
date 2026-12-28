@@ -20,8 +20,9 @@
  *   - names (`$HOME/bin:$PATH`, `($TSLA) and ($AAPL)`): a `$` with a separator
  *     or an opening mark before it and a name right after it starts that name,
  *     so it does not close;
- *   - spaced math (`$ x^2 $`) stays math when both sides are spaced and the body
- *     is one symbol or holds a math sign, so `5 $ and 10 $ each` stays text.
+ *   - spaced math (`$ x^2 $`, `$ 3 - 2 $`) stays math when both sides are spaced
+ *     and the body holds a math sign or is wordless terms joined by operators,
+ *     so `5 $ and 10 $ each` and `5 $ - 10 $` stay text.
  *
  * When the first candidate closer fails, the whole span fails and the opening
  * `$` is literal text; scanning does not try a later closer, so in
@@ -91,7 +92,9 @@ const isNameStart = (code: Code) => code !== null && code > 0 && /[A-Za-z_{]/.te
 const codes = (chars: string) => new Set<Code>([...chars].map(char => char.charCodeAt(0)))
 const NAME_LEAD_INS = codes('([{/:,;=-*"')
 const SCRIPT_MARKS = codes('^_\\')
-const MATH_SIGNS = codes('\\^_=+<>')
+// Body of `$ … $`. An operator that opens it with a space after (`5 $ - 10 $`)
+// joins two prices.
+const SPACED_MATH_RE = /^(?!\s*[-+*/]\s)(?:.*[\\^_=+<>]|(?!.*\p{L}{2})\s*\S+(?:\s+[-*/×÷·]\s+\S+)*\s*$)/su
 const APOSTROPHE = 39
 
 /**
@@ -132,11 +135,11 @@ function createTokenizer(single: boolean): Tokenizer {
     let prior: Code = null
     let beforeClose: Code = null
     let nameLeadIn = false
-    // `$ x^2 $`: whether the opener was followed by a space, and what the body
-    // must show to count as math then.
+    // `$ x^2 $`: whether the opener was followed by a space, and the body that
+    // must read as math then.
     let spaced = false
-    let hasMathSign = false
-    let bodyLength = 0
+    let body = ''
+    let bodyIsMath = false
 
     return start
 
@@ -144,6 +147,7 @@ function createTokenizer(single: boolean): Tokenizer {
       effects.consume(code)
       prior = last
       last = code
+      body += code === null || code < 0 ? ' ' : String.fromCodePoint(code)
     }
 
     function start(code: Code): State | undefined {
@@ -185,6 +189,7 @@ function createTokenizer(single: boolean): Tokenizer {
 
       if (code === DOLLAR) {
         beforeClose = last
+        bodyIsMath = spaced && SPACED_MATH_RE.test(body)
         nameLeadIn = leadsIntoName(last, prior)
         token = effects.enter('mathTextSequence')
         size = 0
@@ -215,8 +220,6 @@ function createTokenizer(single: boolean): Tokenizer {
       }
 
       consume(code)
-      bodyLength++
-      hasMathSign ||= MATH_SIGNS.has(code)
 
       return data
     }
@@ -256,7 +259,7 @@ function createTokenizer(single: boolean): Tokenizer {
         return !isWhitespace(beforeClose)
       }
 
-      return beforeClose === SPACE && (bodyLength === 1 || hasMathSign)
+      return beforeClose === SPACE && bodyIsMath
     }
 
     function close(code: Code): State | undefined {

@@ -554,7 +554,11 @@ describe('preprocessMarkdown', () => {
     ['$x^2$, $\\alpha$, $n$ and the $n$th', ['x^2', '\\alpha', 'n', 'n']],
     ["$x$/$y$, $N$-$M$, ($a$):($b$), $f'$s", ['x', 'y', 'N', 'M', 'a', 'b', "f'"]],
     ['$A^*$algebra and $Cl^-$ions', ['A^*', 'Cl^-']],
-    ['$ x^2 $ and $ n $', ['x^2', 'n']]
+    ['$ x^2 $ and $ n $', ['x^2', 'n']],
+    ['- More $ 1/2 $ and $ 3 - 2 $.', ['1/2', '3 - 2']],
+    ['$ f(x) $, $ n / 2 $ and $ 42 $', ['f(x)', 'n / 2', '42']],
+    ['from 5 $ - 10 $, 5 $ + 10 $ or 5 $ a 10 $ each', []],
+    ['$ 5 - $ 10 per seat, 5 $ and/or 10 $ each', []]
   ])('renders %j with inline math %j and every other dollar as text', (input, math) => {
     expect(renderedInlineMath(preprocessMarkdown(input))).toEqual(math)
   })

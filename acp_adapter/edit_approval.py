@@ -275,10 +275,17 @@ def should_auto_approve_edit(proposal: EditProposal, policy: str, cwd: str | Non
     # A relative literal gets the folder the call itself writes from; this check can only add a prompt.
     literal = [Path(p).expanduser() for p in _literal_paths(proposal)]
     literal += [Path(home + p[1:]) for p in _literal_paths(proposal) if p.startswith("~/") for home in _homes()]
-    # Resolved only for a relative one: on a remote backend finding the base can open its connection.
-    base = Path() if all(p.is_absolute() for p in literal) else Path(_required_path({"path": "."}, _EDIT_TASK_ID.get()))
+    # Resolved only for a relative one: on a remote backend finding the base can open its connection. A remote
+    # "/srv/x" has no drive, so on Windows it is not "absolute"; a local one takes the drive of the base there.
+    task_id = _EDIT_TASK_ID.get()
+    from agent.display import edit_runs_on_local_backend
+    local = edit_runs_on_local_backend(proposal.arguments, task_id)
+    full = all(p.is_absolute() or (p.root and not local) for p in literal)
+    base = Path() if full else Path(_required_path({"path": "."}, task_id))
+    # On Windows the proposal's paths still have their links, and "/c/x" is already "C:\x" as the file tools open it.
+    walked = [*(base / p for p in literal), *(Path(p).expanduser() for p in paths)]
     try:
-        if any(_path_is_sensitive(name) for p in literal for name in (p, *_names_on_the_way(base / p))):
+        if any(_path_is_sensitive(name) for name in (*literal, *(n for p in walked for n in _names_on_the_way(p)))):
             return False
     except OSError:  # links that never end, or too many names to check
         return False

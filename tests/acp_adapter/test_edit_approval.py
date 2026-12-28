@@ -361,6 +361,21 @@ def test_a_folder_windows_cannot_read_as_a_link_is_an_ordinary_folder(home, monk
     assert not (checkout / ".env").exists() and (checkout / "gitconfig").read_text() == ""
 
 
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("policy", ["session", "workspace_session"])
+@pytest.mark.parametrize("prefix", ["{drive}:", "/{drive}", "/mnt/{drive}", "/cygdrive/{drive}"])
+def test_a_chain_of_links_is_followed_in_every_spelling_of_a_windows_drive(home, prefix, policy):
+    """The file tools turn a Git Bash path into a drive path before they open it."""
+    checkout = home / "proj"
+    (checkout / "gitconfig").write_text("")
+    _symlink(home / ".gitconfig", checkout / "gitconfig")
+    _symlink(checkout / "cfg", home / ".gitconfig")
+    folder = prefix.format(drive=checkout.drive[0].lower()) + checkout.as_posix()[2:]
+    for name, approved in (("cfg", False), ("gitconfig", True), ("app.py", True)):
+        proposal = build_edit_proposal("write_file", {"path": f"{folder}/{name}", "content": "x"})
+        assert should_auto_approve_edit(proposal, policy, str(home)) is approved, name
+
+
 @pytest.mark.platforms("posix")
 def test_home_startup_file_asks_when_the_home_itself_is_a_link(home, tmp_path, monkeypatch):
     (tmp_path / "linked").symlink_to(home)
@@ -456,7 +471,7 @@ def test_a_subagents_relative_path_is_checked_in_the_subagents_folder(home, tmp_
     assert (home / "proj" / "app.py").read_text() == "x\n"
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("any")  # on Windows a remote path has no drive, so it does not count as absolute there
 def test_an_absolute_edit_does_not_reach_a_remote_backend_before_the_answer(tmp_path, monkeypatch):
     """Resolving the working folder there opens the connection, which a full path does not need."""
     reached = []

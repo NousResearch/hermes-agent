@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { act, cleanup, render } from '@testing-library/react'
+import { createElement } from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { maskPrivateText, privateTextSpans } from './browser-client-log-redaction'
@@ -10,6 +12,7 @@ let stop: (() => void) | undefined
 
 afterEach(() => {
   stop?.()
+  cleanup()
   document.body.replaceChildren()
   vi.unstubAllGlobals()
 })
@@ -51,4 +54,26 @@ test('a field that comes to hold a key is masked, and turning the mode off clear
 
   stop()
   expect(document.documentElement.hasAttribute('data-streamer-mode')).toBe(false)
+})
+
+test('text React changes later is masked, next to a progress bar that ticks in the same update', async () => {
+  vi.stubGlobal('Highlight', class extends Set<Range> {})
+  vi.stubGlobal('CSS', { highlights: new Map<string, Set<Range>>() })
+
+  const view = (value: number, text: string) =>
+    createElement(
+      'div',
+      null,
+      createElement('progress', { max: 10, value }),
+      createElement('p', null, text),
+      createElement('textarea', { readOnly: true, value: text })
+    )
+
+  const { container, rerender } = render(view(1, 'plain'))
+  stop = startStreamerMask()
+
+  await act(async () => rerender(view(2, 'Write to ada@example.com')))
+
+  expect([...CSS.highlights.get('hermes-streamer-mask')!].map(String)).toContain('ada@example.com')
+  expect(container.querySelector('textarea')!.hasAttribute('data-streamer-match')).toBe(true)
 })

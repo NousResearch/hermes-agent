@@ -103,14 +103,19 @@ export function startStreamerMask(): () => void {
     let removed = false
 
     for (const { addedNodes, removedNodes, target, type } of records) {
-      if (type === 'attributes') {
-        scanField(target as Element)
+      const element = target instanceof Element ? target : target.parentElement
 
+      // A textarea's new value arrives as changed child text. Other elements (<progress>) have a `value` too.
+      if (element?.matches(FIELD)) {
+        scanField(element)
+      }
+
+      if (type === 'attributes') {
         continue
       }
 
       removed ||= removedNodes.length > 0
-      const block = (target instanceof Element ? target : target.parentElement)?.closest(BLOCK)
+      const block = element?.closest(BLOCK)
 
       if (block) {
         blocks.add(block)

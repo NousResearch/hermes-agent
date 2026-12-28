@@ -84,6 +84,7 @@ from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitiz
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
 from plugins.platforms.matrix.reactions.redaction import schedule_reaction_redaction
+from plugins.platforms.matrix.adapter_reply import _split_reply_fallback, extract_reply_context, start_quote_lookup
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
 
@@ -172,67 +173,6 @@ def _normalize_matrix_bang_command(text: str) -> str:
     if resolved is None:
         return text
     return f"/{resolved}{match.group(2) or ''}"
-
-
-# Reply fallback prefix: "> <@alice:example.org> quoted\n> more\n\nactual reply".
-_MATRIX_REPLY_FALLBACK_PILL_RE = re.compile(r"^>\s*<(@[^>]+)>\s*(.*)$")
-
-
-def _extract_reply_fallback(body: str) -> tuple[Optional[str], Optional[str]]:
-    """Return (quoted_text, author_mxid) from the inline reply fallback; author from the first-line pill."""
-    if not body or not body.startswith("> "):
-        return None, None
-    quoted_lines: list[str] = []
-    author_id: Optional[str] = None
-    for line in body.split("\n"):
-        if not line.startswith("> "):
-            break
-        content = line[2:]
-        if author_id is None:
-            pill_match = _MATRIX_REPLY_FALLBACK_PILL_RE.match(line)
-            if pill_match:
-                author_id = pill_match.group(1)
-                content = pill_match.group(2)  # drop the pill from the visible quote
-        quoted_lines.append(content)
-    quoted_text = "\n".join(quoted_lines).strip() or None
-    return quoted_text, author_id
-
-
-def _strip_reply_fallback(body: str) -> str:
-    """Strip the inline ``> quote\\n\\nreply`` fallback prefix; unchanged if absent."""
-    if not body or not body.startswith("> "):
-        return body
-    stripped = []
-    past_fallback = False
-    for line in body.split("\n"):
-        if not past_fallback:
-            if line.startswith("> ") or line == ">":
-                continue
-            past_fallback = True
-            if line == "":
-                continue
-        stripped.append(line)
-    return "\n".join(stripped) if stripped else body
-
-
-def _split_reply_fallback(body: str) -> tuple[str, str]:
-    """Split ``> quote\\n\\nreply`` into ``(quote_block, reply_text)``; ``("", body)`` when absent.
-
-    The two halves always concatenate back to *body* verbatim (``quote + reply == body``), so
-    callers can transform one half and rebuild the body without disturbing the other. The blank
-    separator line belongs to the quote block. Used to keep the ``> <@user:srv>`` reply pill —
-    the only mention text in a reply-to-the-bot — out of whole-body rewrites.
-    """
-    if not body or not body.startswith("> "):
-        return "", body
-    lines = body.split("\n")
-    idx = 0
-    while idx < len(lines) and (lines[idx].startswith("> ") or lines[idx] == ">"):
-        idx += 1
-    if idx < len(lines) and lines[idx] == "":
-        idx += 1  # the blank line separating the quote from the reply belongs to the quote
-    head = "\n".join(lines[:idx])
-    return (head, "") if idx >= len(lines) else (head + "\n", "\n".join(lines[idx:]))
 
 
 @dataclass(frozen=True)
@@ -747,6 +687,7 @@ class MatrixAdapter(BasePlatformAdapter):
         # Text batching merges client-side splits (~4000 chars) of one long message.
         self._text_batch_delay_seconds = float(os.getenv("HERMES_MATRIX_TEXT_BATCH_DELAY_SECONDS", "0.6"))
         self._text_batch_split_delay_seconds = float(os.getenv("HERMES_MATRIX_TEXT_BATCH_SPLIT_DELAY_SECONDS", "2.0"))
+        self._quote_lookups: dict[str, asyncio.Task] = {}  # room -> its last running reply lookup
         self._approval_reaction_map = {
             "✅": "once", "🌀": "session", "♾️": "always", "♾": "always", "\u267e\ufe0f": "always",
             "\u267e": "always", "❌": "deny", "❎": "deny"}
@@ -2030,20 +1971,13 @@ class MatrixAdapter(BasePlatformAdapter):
         return body, is_dm, chat_type, thread_id, display_name, source
 
     async def _extract_reply_context(
-        self, room_id: str, body: str, relates_to: dict
+        self, room_id: str, body: str, relates_to: dict, lookup: Optional[asyncio.Task] = None,
     ) -> tuple[str, Optional[str], Optional[str], Optional[str], Optional[str]]:
         """Return (body, reply_to, reply_to_text, reply_to_author_id, reply_to_author_name). Captures
         the inline reply fallback (``> <@user:srv> text\\n\\nreply``) BEFORE stripping it, so the
-        prompt layer can render "[Replying to: ...]" like Signal/Slack/Telegram."""
-        reply_to = (relates_to.get("m.in_reply_to") or {}).get("event_id")
-        reply_to_text = reply_to_author_id = reply_to_author_name = None
-        if reply_to and body.startswith("> "):
-            reply_to_text, reply_to_author_id = _extract_reply_fallback(body)
-            body = _strip_reply_fallback(body)
-            # Resolve the replied-to author's display name (falls back to localpart).
-            if reply_to_author_id:
-                reply_to_author_name = await self._get_display_name(room_id, reply_to_author_id)
-        return body, reply_to, reply_to_text, reply_to_author_id, reply_to_author_name
+        prompt layer can render "[Replying to: ...]" like Signal/Slack/Telegram. Modern Matrix
+        clients may omit the fallback, so recover its context from the related event best-effort."""
+        return await extract_reply_context(self, room_id, body, relates_to, lookup)
 
     async def _build_inbound_event(
         self, room_id: str, sender: str, event_id: str, body: str, source_content: dict, relates_to: dict,
@@ -2058,7 +1992,7 @@ class MatrixAdapter(BasePlatformAdapter):
             return None
         body, _is_dm, _chat_type, _thread_id, display_name, source = ctx
         body, reply_to, reply_to_text, reply_to_author_id, reply_to_author_name = (
-            await self._extract_reply_context(room_id, body, relates_to))
+            await self._extract_reply_context(room_id, body, relates_to, extra.pop("quote_lookup", None)))
         media_msgtype = extra.pop("media_msgtype", None)
         if media_msgtype is None:
             # Re-normalize after reply stripping so ``> quoted\n\n!model`` is still a command.
@@ -2098,7 +2032,12 @@ class MatrixAdapter(BasePlatformAdapter):
         if msg_event is None:
             return
         if msg_event.message_type == MessageType.TEXT and self._text_batch_delay_seconds > 0:
-            self._enqueue_text_event(msg_event)
+            # A batch carries only its first message's quote, so a later reply starts a new one.
+            earlier = (self._flush_text_batch_now(self._text_batch_key(msg_event))
+                       if msg_event.reply_to_text and self._pending_text_batches else None)
+            self._enqueue_text_event(msg_event)  # before any await: the room's next message must land behind it
+            if earlier is not None:
+                await earlier
         else:
             await self.handle_message(msg_event)
 
@@ -2145,6 +2084,7 @@ class MatrixAdapter(BasePlatformAdapter):
                 self._parked_voices.release(room_id, sender, gate)
         if ctx is None:
             return
+        quote_lookup = start_quote_lookup(self, room_id, ctx[0], relates_to)
         # Cache locally so downstream tools get a real file path.
         cached_path = None
         if url:
@@ -2162,7 +2102,8 @@ class MatrixAdapter(BasePlatformAdapter):
         media_urls = [cached_path] if cached_path else ([http_url] if http_url else None)
         msg_event = await self._build_inbound_event(
             room_id, sender, event_id, body, source_content, relates_to, ctx=ctx, message_type=msg_type,
-            media_urls=media_urls, media_types=[media_type] if media_urls else None, media_msgtype=msgtype)
+            media_urls=media_urls, media_types=[media_type] if media_urls else None, media_msgtype=msgtype,
+            quote_lookup=quote_lookup)
         if msg_event is not None:
             await self.handle_message(msg_event)
 

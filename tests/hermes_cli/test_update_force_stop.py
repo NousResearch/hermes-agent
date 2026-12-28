@@ -220,45 +220,36 @@ def test_recovery_never_starts_a_unit_whose_force_stop_is_still_running(monkeypa
     assert [u["unit"] for u in owed["posix_units"]] == ["hermes-gateway.service"], "the unit's restart was dropped"
 
 
-def test_force_restart_gateway_asks_control_socket_and_waits(monkeypatch):
-    """The post-update restart uses the same force control verb, then waits for exit."""
-    from gateway import control_socket
-    from hermes_cli import gateway as gw
+@pytest.mark.parametrize(("token", "events"), [
+    ({"force": True}, ["forced stop", "started again", "fleet restart"]),
+    ({}, ["fleet restart"]),
+    ({"force": True, "posix_pause_verdict": None}, ["fleet restart"]),  # the commit point already stopped them
+])
+def test_force_stops_gateways_before_a_restart_that_moved_no_checkout(monkeypatch, tmp_path, token, events):
+    """An update that finds nothing to pull runs no commit point, so the owed fleet restart waited for
+    every gateway's work under ``--force`` too (#177810). Without the flag that wait stays."""
+    from hermes_cli import source_stamp, update_cmd, update_finish
 
-    calls = []
-    monkeypatch.setattr(force_stop, "_live_work", lambda entry: [])
-    monkeypatch.setattr(
-        control_socket, "query_gateway_control",
-        lambda home, verb, params=None, timeout=None: calls.append((str(home), verb, params))
-        or {"force": True, "pausing": True},
-    )
-    monkeypatch.setattr(
-        gw, "_wait_for_pid_exit",
-        lambda pid, timeout: calls.append(("wait", pid, timeout)) or True,
-    )
-    assert force_stop.force_restart_gateway(4321, "/tmp/home", "svc") is True
-    assert calls == [
-        ("/tmp/home", "pause-for-update", {"force": True}),
-        ("wait", 4321, force_stop.FORCE_KILL_AFTER_S),
-    ]
+    seen = []
 
+    def pause(paused):
+        assert paused["force"] is True
+        paused["resume_needed"] = True
+        seen.append("forced stop")
 
-def test_post_update_restart_force_bypasses_the_drain(monkeypatch):
-    """An update with no checkout move still takes the force path when the token says so."""
-    from hermes_cli import gateway as gw
-    from hermes_cli import update_cmd_fleet as fleet
+    def resume(paused):
+        if paused.pop("resume_needed", False):
+            seen.append("started again")
 
-    calls = []
-    monkeypatch.setattr(gw, "_is_pid_ancestor_of_current_process", lambda pid: False)
-    monkeypatch.setattr(gw, "probe_gateway_loop_liveness", lambda pid, **kw: "alive")
-    monkeypatch.setattr(fleet, "_gateway_home_for_pid", lambda pid: "/tmp/home")
-    monkeypatch.setattr(
-        force_stop, "force_restart_gateway",
-        lambda pid, home, label, wait=True: calls.append((pid, str(home), label)) or True,
-    )
-    monkeypatch.setattr(
-        gw, "_graceful_restart_via_sigusr1",
-        lambda *a, **k: pytest.fail("--force must not request a drain"),
-    )
-    assert fleet._drain_or_signal_gateway_for_update(4321, 900.0, "svc", force=True) is True
-    assert calls == [(4321, "/tmp/home", "svc")]
+    monkeypatch.setattr(posix_pause, "_pause", pause)
+    monkeypatch.setattr(update_cmd, "_resume_windows_gateways_after_update", resume)
+    monkeypatch.setattr(update_cmd, "_run_post_update_maintenance", lambda **kwargs: True)
+    monkeypatch.setattr(source_stamp, "write_source_stamp", lambda root: None)
+    monkeypatch.setattr(update_cmd, "_restart_gateway_fleet_after_update", lambda *args: seen.append("fleet restart"))
+    monkeypatch.setattr(update_cmd, "_resume_windows_gateways_and_merge_outcome", lambda *args: None)
+    monkeypatch.setattr(update_cmd, "_verify_fleet_after_update", lambda *args, **kwargs: None)
+    update_finish.finish_update(
+        root=tmp_path, assume_yes=True, gateway_mode=False, pre_update_snapshot_id=None,
+        had_desktop_app_before_update=False, pre_update_version=None, plan=None,
+        windows_resume={"platform": "posix", **token})
+    assert seen == events

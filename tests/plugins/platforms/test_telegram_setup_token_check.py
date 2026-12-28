@@ -55,7 +55,9 @@ def wizard(bot_api, monkeypatch, capsys, caplog):
         monkeypatch.setattr(setup_mod, "save_env_value", saved.__setitem__)
         monkeypatch.setattr(setup_mod, "prompt", lambda question, default=None, password=False: next(pasted, "")
                             if password else ("2" if question.startswith("Choice") else ""))
-        monkeypatch.setattr(setup_mod, "prompt_yes_no", lambda question, default=True: keep)
+        # Setup's full-screen menu hides what was printed before it, so the question must carry the reason.
+        monkeypatch.setattr(setup_mod, "prompt_yes_no", lambda question, default=True, description="":
+                            keep if "rejected" in description else pytest.fail(f"no reason shown with: {question}"))
         interactive_setup()
         output = capsys.readouterr().out + caplog.text
         assert not any(token in output for token in (GOOD, BAD))

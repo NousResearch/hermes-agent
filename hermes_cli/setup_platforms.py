@@ -166,8 +166,9 @@ def _confirm_telegram_token(token: str | None, check_token: Callable[[str], BotT
         print_info("Checking the token with Telegram...")
         check = check_token(token)
         if check.status == "rejected":
-            print_error(f"Telegram rejected this token ({check.detail}). It may be mistyped, or revoked in @BotFather.")
-            if not prompt_yes_no("Keep this token anyway?", False):
+            reason = f"Telegram rejected this token ({check.detail}). It may be mistyped, or revoked in @BotFather."
+            print_error(reason)
+            if not prompt_yes_no("Keep this token anyway?", False, reason):
                 token = _prompt_telegram_bot_token()
                 continue
         elif check.status == "unchecked":

@@ -455,7 +455,6 @@ voice:
 
 有实时通道的 provider（`openai`、`xai`、`elevenlabs`、streaming 插件）可以流式输出字幕，而不是反复重转录：设置 `stt.streaming: true`（或 `voice.streaming_stt: on`）。本地 Whisper 和 Groq 的最终转录仍走文件路径——录完一段停止说话后再转录——对普通输入框听写完全够用。
 
-有实时通道的 provider（`openai`、`xai`、`elevenlabs`、streaming 插件）可以流式转录听写，而不是反复重转录：设置 `stt.streaming: true`（或 `voice.streaming_stt: on`）。本地 Whisper 和 Groq 仍走文件路径——录完一段停止说话后再转录——对普通输入框听写完全够用。
 
 ### 常见问题
 

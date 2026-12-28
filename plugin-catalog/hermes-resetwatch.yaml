@@ -15,3 +15,4 @@ capabilities:
   provides_middleware: []
   requires_env: []
 subdir: catalog
+readme: false

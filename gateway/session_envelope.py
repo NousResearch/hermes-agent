@@ -328,11 +328,17 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
         authority = active_authority(runner)
         entry = runner.session_store.lookup_by_session_key(envelope['route'])
         if entry is not None and event.message_id is not None:
-            legacy = deepcopy(payload)
-            legacy['native_text_v1'].pop('provenance')
+            from gateway.session_ingress_media import _committed_event, _ORIGIN_FIELDS
             for row in authority_persistence(authority).admissions.match(
                     session_id=entry.session_id, request_id=event.message_id):
-                if row.request_id == event.message_id and row.payload == legacy:
+                prior = row.payload.get('native_text_v1')
+                if row.request_id != event.message_id or not prior or 'provenance' in prior:
+                    continue
+                # A pre-provenance row can also predate origins. Still compare all provider fields.
+                candidate = {**envelope, 'event': _committed_event(envelope, prior, _ORIGIN_FIELDS)}
+                candidate.pop('provenance')
+                legacy = {**payload, 'native_text_v1': candidate}
+                if row.payload == legacy:
                     return legacy
     return payload
 

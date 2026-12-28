@@ -1488,8 +1488,7 @@ class GatewayBusySessionMixin:
             media_text_inlined=list(getattr(event, "media_text_inlined", []) or []),
             media_filenames=list(getattr(event, "media_filenames", []) or []),
             reply_to_message_id=event.reply_to_message_id, reply_to_text=event.reply_to_text,
-            reply_to_author_id=event.reply_to_author_id,
-            reply_to_author_name=event.reply_to_author_name,
+            reply_to_author_id=event.reply_to_author_id, reply_to_author_name=event.reply_to_author_name,
             reply_to_is_own_message=event.reply_to_is_own_message, auto_skill=event.auto_skill,
             channel_prompt=event.channel_prompt, channel_context=event.channel_context,
             internal=event.internal, timestamp=event.timestamp,
@@ -1522,12 +1521,11 @@ class GatewayBusySessionMixin:
             # Turn-boundary fallback: queue the steer text as its own follow-up turn.
             adapter = self._delivery_adapter_for(source)
             if adapter and await self._queue_command_turn(quick_key, event, MessageEvent(
-                text=steer_text, message_type=MessageType.TEXT, source=event.source,
+                text=steer_text, message_type=MessageType.TEXT, source=event.source, message_id=event.message_id,
                 # A slash command dict carries the invocation's reply context (Slack); a platform
                 # object such as a Discord interaction is no chat message, so the turn gets none.
                 raw_message=event.raw_message if isinstance(event.raw_message, dict) else None,
-                message_id=event.message_id, channel_prompt=event.channel_prompt,
-                channel_context=event.channel_context, edit_revision=event.edit_revision,
+                channel_prompt=event.channel_prompt, channel_context=event.channel_context, edit_revision=event.edit_revision,
                 source_origins=event.source_origins, source_origins_complete=event.source_origins_complete,
             ), adapter, reply):
                 return None  # its commit sends the reply

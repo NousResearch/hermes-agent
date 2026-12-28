@@ -274,20 +274,28 @@ def ingress_fingerprint(payload, raw=None):
 
 # Native event fields an adapter fills in on arrival, not from the provider: the history a thread's
 # first reply re-fetches in a fresh process. A redelivery of the same message may differ in these alone.
-_ARRIVAL_EVENT_FIELDS = ('channel_context',)
+# Origins describe the committed turn for observers, not a new provider input. In particular,
+# an older admission has neither field even when the new adapter identifies the redelivery.
+_ORIGIN_FIELDS = ('source_origins', 'source_origins_complete')
+_ARRIVAL_EVENT_FIELDS = ('channel_context', *_ORIGIN_FIELDS)
 # The same for the source of a "dm", where they are not part of the session key: Matrix looks the
 # member count up on arrival, and the lookup can fail or change between two deliveries. Not for Matrix
 # alone: an upgrade that makes an adapter set the flag can restart into a replay of a stored message.
 _ARRIVAL_DM_SOURCE_FIELDS = ('shared_session', 'shared_session_assumed')
 
 
+def _committed_event(envelope, retained, fields):
+    """Use only the saved values (including absence) for the specified non-identity fields."""
+    event = {key: value for key, value in envelope.get('event', {}).items() if key not in fields}
+    committed = retained.get('event', {})
+    event.update({key: committed[key] for key in fields if key in committed})
+    return event
+
+
 def _committed_arrival_context(payload, retained):
     """Keep committed arrival context, a "dm"'s shared flag and native Slack's re-fetched sender name."""
     envelope = payload['native_text_v1']
-    event = {key: value for key, value in envelope.get('event', {}).items()
-             if key not in _ARRIVAL_EVENT_FIELDS}
-    committed = retained['native_text_v1'].get('event', {})
-    event.update({key: committed[key] for key in _ARRIVAL_EVENT_FIELDS if key in committed})
+    event = _committed_event(envelope, retained['native_text_v1'], _ARRIVAL_EVENT_FIELDS)
     envelope = {**envelope, 'event': event}
     source = envelope.get('source', {})
     prior = retained['native_text_v1'].get('source', {})

@@ -1914,9 +1914,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         persist_user_message: Optional[Any] = None, persist_user_timestamp: Optional[float] = None,
         persist_user_display_kind: Optional[str] = None, message_type: Optional[str] = None,
         persist_user_display_metadata: Optional[dict] = None,
-        reply_expected: Optional[bool] = None, source_origins: tuple = (), source_origins_complete: bool = False,
-        scheduled_heartbeat: bool = False,
+        reply_expected: Optional[bool] = None, scheduled_heartbeat: bool = False,
         title_user_message: Optional[str] = None,
+        *, source_origins: tuple = (), source_origins_complete: bool = False,
     ) -> dict[str, Any]:
         """Run the agent; returns the full run_conversation result dict.
 
@@ -1954,10 +1954,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             event_message_id=event_message_id, inbound_message_id=inbound_message_id,
             channel_prompt=channel_prompt,
             title_user_message=title_user_message,
-            persist_user_message=persist_user_message,
-            persist_user_timestamp=persist_user_timestamp,
-            persist_user_display_kind=persist_user_display_kind,
-            reply_expected=reply_expected, source_origins=source_origins, source_origins_complete=source_origins_complete,
+            persist_user_message=persist_user_message, persist_user_timestamp=persist_user_timestamp,
+            persist_user_display_kind=persist_user_display_kind, reply_expected=reply_expected,
+            source_origins=source_origins, source_origins_complete=source_origins_complete,
             persist_user_display_metadata=persist_user_display_metadata, scheduled_heartbeat=scheduled_heartbeat,
             voice_turn=str(getattr(message_type, "value", message_type) or "").lower() == "voice",
         )

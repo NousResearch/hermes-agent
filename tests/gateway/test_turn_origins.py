@@ -58,6 +58,7 @@ def _gateway_turns(home, monkeypatch, callbacks=()):
     """A real runner wired to a real ``AIAgent``: ``TurnContext`` → ``TurnRunner`` → facade → loop →
     prologue, with ``pre_llm_call`` dispatched by a real ``PluginManager`` holding *callbacks*. Each
     turn stops before the model request."""
+    from agent.message_metadata import DB_ROW_SNAPSHOT, MESSAGE_UID, TURN_TOKEN
     from gateway.run import GatewayRunner
     from gateway.turn_context import TurnContext
     from hermes_cli import plugins as plugins_mod
@@ -71,12 +72,13 @@ def _gateway_turns(home, monkeypatch, callbacks=()):
     monkeypatch.setattr(plugins_mod, "_plugin_manager", manager)
     monkeypatch.setattr("gateway.run._load_gateway_config", dict)
     monkeypatch.setattr("hermes_cli.config.load_config_readonly", dict)
+    monkeypatch.setattr("agent.title_generator.maybe_auto_title", lambda *args, **kwargs: None)
     model_inputs = []
+    per_run = {"timestamp", MESSAGE_UID, TURN_TOKEN, DB_ROW_SNAPSHOT}
 
     def observe_model(agent, messages):
         # Per-row identity and clock values differ between any two runs; the rest is the request.
-        model_inputs.append([{k: v for k, v in m.items() if k not in {"timestamp", "message_uid"}}
-                             for m in messages])
+        model_inputs.append([{k: v for k, v in m.items() if k not in per_run} for m in messages])
         raise _TurnObserved
 
     monkeypatch.setattr("agent.conversation_loop.begin_iteration", observe_model)
@@ -308,6 +310,20 @@ async def _flush_media(adapter, path, first, second):
     return dispatched
 
 
+def test_photo_claiming_earlier_text_keeps_arrival_order():
+    from plugins.platforms.telegram.telegram_text_photo_pairing import absorb_claimed_text, claim_pending_text
+
+    adapter = _make_batching_adapter()
+    text = _event("what is this?", 1)
+    photo = _event("caption", 2, message_type=MessageType.PHOTO, media=True)
+    message = SimpleNamespace(photo=True, from_user=SimpleNamespace(id=SOURCE.user_id))
+    adapter._pending_text_batches[adapter._text_batch_key(text)] = text
+    claim_pending_text(adapter, message, photo)
+    absorb_claimed_text(adapter, message, photo)
+    assert photo.source_origins == (_origin(1), _origin(2))
+    assert photo.source_origins_complete
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["album", "photo-burst"])
 async def test_an_album_reaches_the_hook_with_every_origin(path, tmp_path, monkeypatch):
@@ -442,11 +458,14 @@ async def test_a_durably_admitted_message_keeps_the_origins_it_had(event, expect
 
 
 @pytest.mark.asyncio
-async def test_telegram_redelivery_across_origin_upgrade(tmp_path, monkeypatch):
+@pytest.mark.parametrize("callback", [False, True], ids=["direct", "new-provenance"])
+async def test_telegram_redelivery_across_origin_upgrade(tmp_path, monkeypatch, callback):
     """An old queued row, its restored event and a fresh provider delivery share one admission."""
     from gateway.run import GatewayRunner
     from gateway.session_authority import initialize_session_authority
     from gateway.session_envelope import restore_native
+    from gateway.session_ingress_context import native_callback, register_transport_home
+    from hermes_constants import get_hermes_home
     from persistence.core.errors import AuthorityRefusal
     from persistence_assembly import close_stores_under
 
@@ -454,7 +473,9 @@ async def test_telegram_redelivery_across_origin_upgrade(tmp_path, monkeypatch):
     runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
     adapter = _make_telegram_adapter()
     adapter.gateway_runner, runner.adapters = runner, {Platform.TELEGRAM: adapter}
-    authority = await initialize_session_authority(runner, profile_id="default", instance_id="upgrade")
+    home = get_hermes_home()
+    register_transport_home(runner, None, home)
+    authority = await initialize_session_authority(runner, profile_id=str(home), instance_id="upgrade")
     authority._schedule = lambda ref: None  # keep the original queued
     runner._wire_adapter_handlers(adapter)
 
@@ -464,6 +485,12 @@ async def test_telegram_redelivery_across_origin_upgrade(tmp_path, monkeypatch):
         message.date = datetime(2026, 10, 18, 2, 5, tzinfo=UTC)
         message.edit_date = None
         return adapter._build_message_event(message, MessageType.TEXT, update_id=7)
+
+    async def redeliver(event):
+        if callback:
+            with native_callback(runner, event, home):
+                return await authority.admit_native(event)
+        return await authority.admit_native(event)
 
     try:
         # Before the upgrade Telegram already supplied platform_update_id, but not origins.
@@ -482,10 +509,14 @@ async def test_telegram_redelivery_across_origin_upgrade(tmp_path, monkeypatch):
 
         rebuilt = build()
         assert rebuilt.source_origins == (MessageOrigin("111", "42", 7),) and rebuilt.source_origins_complete
-        retry = await authority.admit_native(rebuilt)
+        retry = await redeliver(rebuilt)
         assert retry.ref.session_id == sid and retry.admission_id == first.admission_id
         with pytest.raises(AuthorityRefusal, match="admission_conflict"):
-            await authority.admit_native(build("changed text"))
+            await redeliver(build("changed text"))
+        changed_update = build()
+        changed_update.platform_update_id = 8
+        with pytest.raises(AuthorityRefusal, match="admission_conflict"):
+            await redeliver(changed_update)
         [after] = authority.persistence.admissions.list(session_id=sid, pending_only=False)
         assert (after.admission_id, after.status, after.payload) == (first.admission_id, "queued", row.payload)
     finally:

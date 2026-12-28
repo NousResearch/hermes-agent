@@ -1122,17 +1122,13 @@ def _collect_pre_llm_call_context(
         )
         _pre_results = _invoke_hook(
             "pre_llm_call",
-            session_id=agent.session_id,
-            task_id=effective_task_id,
-            turn_id=turn_id,
+            session_id=agent.session_id, task_id=effective_task_id, turn_id=turn_id,
             user_message=original_user_message,
             conversation_history=list(messages),
             is_first_turn=(not bool(conversation_history)),
-            model=agent.model,
-            platform=platform,
+            model=agent.model, platform=platform,
             parent_session_id=getattr(agent, "_parent_session_id", None) or "",
             sender_id=getattr(agent, "_user_id", None) or "",
-            # A new list of new dicts per callback: no plugin can change the turn's or another's copy.
             source_origins=PerCallbackCopy(lambda: [asdict(origin) for origin in source_origins]),
             source_origins_complete=source_origins_complete,
         )

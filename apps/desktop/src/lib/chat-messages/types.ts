@@ -32,6 +32,8 @@ export interface TimelinePartMetadata {
   storedResultToolName?: string
   /** Durable source occurrence, even when several backend rows share a bubble. */
   sourceRowId?: number
+  /** Logical assistant row retained when compaction reissues the physical row. */
+  sourceMessageUid?: string
   /** The source row is compaction-archived: shown from display history, but no longer in the
    *  active transcript, so nothing can be branched through it. */
   sourceRowArchived?: true

@@ -634,6 +634,10 @@ function stampSourceRow(parts: ChatMessagePart[], message: SessionMessage, rowId
     if (part.type === 'text') {
       part.sourceRowId = rowId
 
+      if (message.role === 'assistant' && message.message_uid) {
+        part.sourceMessageUid = message.message_uid
+      }
+
       if (archived) {
         part.sourceRowArchived = true
       }

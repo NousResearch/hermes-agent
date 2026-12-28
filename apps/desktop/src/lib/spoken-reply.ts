@@ -7,16 +7,18 @@
  * edge. A content fingerprint would swallow a later distinct turn that happens
  * to say the same thing ("Done.").
  *
- * Anchor on the user turn that owns the bubble, not the assistant-role
- * ordinal. Hydration rewrites the live id and folds tool segments into one
- * bubble, so the ordinal moves; the owning user turn does not. A later turn
- * has a new user row and stays unspoken. Text is not identity — two turns
- * that both say "Done." are different turns.
+ * Compaction can replace every physical row and shift both ordinals. A
+ * retained reply keeps its message UID. Until a live reply gets a UID, the
+ * prompt's submission id identifies its turn across a history refresh.
  */
+
+import type { ChatMessagePart } from './chat-messages/types'
 
 export interface SpokenReplyAnchor {
   id: string
   ordinal: number
+  messageUid?: string
+  submissionId?: string
   /** User-turn index at mark time. Absent on anchors built before turn identity. */
   turnIndex?: number
 }
@@ -25,6 +27,9 @@ export interface SpokenReplyMessage {
   hidden?: boolean
   id: string
   role: string
+  parts?: readonly ChatMessagePart[]
+  messageUid?: string
+  submissionId?: string
 }
 
 const NO_SESSION = '\0'
@@ -39,10 +44,19 @@ function sessionKey(sessionId: string | null | undefined): string {
   return sessionId ?? NO_SESSION
 }
 
-export function assistantReplyOrdinal(messages: readonly SpokenReplyMessage[], id: string): number {
+// A hidden user row (e.g. a widget intent) still starts a turn. Hidden assistant
+// rows don't count towards the visible reply ordinal.
+function replyAnchor(messages: readonly SpokenReplyMessage[], id: string): SpokenReplyAnchor | null {
   let ordinal = -1
+  let turnIndex = -1
+  let submissionId: string | undefined
 
   for (const message of messages) {
+    if (message.role === 'user') {
+      turnIndex += 1
+      submissionId = message.submissionId
+    }
+
     if (message.role !== 'assistant' || message.hidden) {
       continue
     }
@@ -50,45 +64,36 @@ export function assistantReplyOrdinal(messages: readonly SpokenReplyMessage[], i
     ordinal += 1
 
     if (message.id === id) {
-      return ordinal
+      // A tool bubble keeps the first row's UID, even when it now includes a final answer.
+      const lastText = message.parts?.findLast(part => part.type === 'text')
+      const messageUid = lastText?.sourceMessageUid ?? message.messageUid
+
+      return { id, ordinal, turnIndex, messageUid, submissionId }
     }
   }
 
-  return -1
+  return null
 }
 
-function lastVisibleAssistant(messages: readonly SpokenReplyMessage[]): SpokenReplyMessage | undefined {
-  return messages.findLast(message => message.role === 'assistant' && !message.hidden)
+export function assistantReplyOrdinal(messages: readonly SpokenReplyMessage[], id: string): number {
+  return replyAnchor(messages, id)?.ordinal ?? -1
 }
 
-/** Index of the user turn that owns `id`, or -1 when no user row precedes it.
- *  Hidden user rows count: a widget intent is a real turn boundary. Tool and
- *  assistant rows do not, so a fold that changes the assistant ordinal keeps
- *  this index. */
 export function assistantTurnIndex(messages: readonly SpokenReplyMessage[], id: string): number {
-  let turnIndex = -1
-
-  for (const message of messages) {
-    if (message.role === 'user') {
-      turnIndex += 1
-    }
-
-    if (message.id === id) {
-      return message.role === 'assistant' ? turnIndex : -1
-    }
-  }
-
-  return -1
+  return replyAnchor(messages, id)?.turnIndex ?? -1
 }
 
-/** Stable across a live-id rewrite. Session-scoped so two chats' first turns
- *  do not share a speech claim. */
+/** A retained prompt can move, and a later prompt can reuse its old index while
+ *  the cross-window claim still holds. Older transcripts have only the index. */
 export function assistantTurnKey(
   sessionId: string | null | undefined,
   messages: readonly SpokenReplyMessage[],
   id: string
 ): string {
-  return `${sessionId ?? ''}:${assistantTurnIndex(messages, id)}`
+  const anchor = replyAnchor(messages, id)
+  const turn = anchor?.submissionId ? `send:${anchor.submissionId}` : (anchor?.turnIndex ?? -1)
+
+  return `${sessionId ?? ''}:${turn}`
 }
 
 // FNV-1a: a short, deterministic text fingerprint every window computes alike.
@@ -112,50 +117,44 @@ export function spokenSegmentKey(turnKey: string, text: string): string {
   return `${turnKey}:${textHash(text)}`
 }
 
-/** If a spoken live-tail row vanished and the same user turn now has a durable
- *  id, migrate the anchor — even when tool rows moved the assistant ordinal.
- *  Leave durable ids and later turns alone. */
+function sameReply(spoken: SpokenReplyAnchor, next: SpokenReplyAnchor): boolean {
+  // A different durable reply can occupy the same slot, even within one tool turn.
+  if (spoken.messageUid) {
+    return spoken.messageUid === next.messageUid
+  }
+
+  if (!isLiveTailReplyId(spoken.id)) {
+    return false
+  }
+
+  if (spoken.submissionId && next.submissionId) {
+    return spoken.submissionId === next.submissionId
+  }
+
+  // Fall back to the pre-UID live-tail rules for older gateways.
+  return spoken.turnIndex !== undefined && spoken.turnIndex >= 0
+    ? spoken.turnIndex === next.turnIndex
+    : spoken.ordinal === next.ordinal
+}
+
+/** Rebind a vanished row to the retained reply after hydration or compaction. */
 export function absorbSpokenReplyRewrite(
   spoken: SpokenReplyAnchor | null,
   messages: readonly SpokenReplyMessage[]
 ): SpokenReplyAnchor | null {
-  if (!spoken) {
-    return null
-  }
-
-  if (assistantReplyOrdinal(messages, spoken.id) >= 0) {
+  if (!spoken || messages.some(m => m.id === spoken.id && m.role === 'assistant' && !m.hidden)) {
     return spoken
   }
 
-  if (!isLiveTailReplyId(spoken.id)) {
+  const last = messages.findLast(m => m.role === 'assistant' && !m.hidden)
+  const next = last && replyAnchor(messages, last.id)
+
+  if (!next || !sameReply(spoken, next)) {
     return spoken
   }
 
-  const last = lastVisibleAssistant(messages)
-
-  if (!last) {
-    return spoken
-  }
-
-  const ordinal = assistantReplyOrdinal(messages, last.id)
-  const turnIndex = assistantTurnIndex(messages, last.id)
-  const sameTurn = spoken.turnIndex !== undefined && spoken.turnIndex >= 0 && turnIndex === spoken.turnIndex
-
-  // Turn identity wins over the assistant ordinal. A missing turnIndex is a
-  // legacy anchor: keep the old same-slot check so those still migrate.
-  if (spoken.turnIndex !== undefined && spoken.turnIndex >= 0) {
-    if (!sameTurn) {
-      return spoken
-    }
-
-    return { id: last.id, ordinal, turnIndex: spoken.turnIndex }
-  }
-
-  if (ordinal !== spoken.ordinal) {
-    return spoken
-  }
-
-  return { id: last.id, ordinal }
+  // A legacy ordinal-only anchor has no known owning user turn.
+  return spoken.turnIndex === undefined ? { ...next, turnIndex: undefined } : next
 }
 
 export function spokenReplyOf(sessionId: string | null | undefined): SpokenReplyAnchor | null {
@@ -171,13 +170,11 @@ export function markAssistantIdSpoken(
   messages: readonly SpokenReplyMessage[],
   id: string
 ): void {
-  const ordinal = assistantReplyOrdinal(messages, id)
+  const anchor = replyAnchor(messages, id)
 
-  if (ordinal < 0) {
-    return
+  if (anchor) {
+    markSpokenReply(sessionId, anchor)
   }
-
-  markSpokenReply(sessionId, { id, ordinal, turnIndex: assistantTurnIndex(messages, id) })
 }
 
 /**
@@ -212,7 +209,7 @@ export function adoptSpokenReplySession(
   }
 }
 
-/** Current spoken anchor, migrated in place when the live row was rewritten. */
+/** Current spoken anchor, migrated in place when the row was rewritten. */
 export function resolveSpokenReply(
   sessionId: string | null | undefined,
   messages: readonly SpokenReplyMessage[]
@@ -247,10 +244,7 @@ export function releaseUnplayedSpokenReply(
     return
   }
 
-  const sameId = current.id === marked.id
-  const sameTurn = marked.turnIndex !== undefined && marked.turnIndex >= 0 && current.turnIndex === marked.turnIndex
-
-  if (sameId || sameTurn) {
+  if (current.id === marked.id || sameReply(marked, current)) {
     lastSpokenBySession.delete(sessionKey(sessionId))
   }
 }

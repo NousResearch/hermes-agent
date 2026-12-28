@@ -1183,6 +1183,7 @@ def _run_estimate(title: str, body: Optional[str], *, task_id: Optional[str]) ->
         return {"ok": False, "reason": "a title is required to estimate"}
     try:
         from agent.auxiliary_client import call_llm
+        from agent.auxiliary_reasoning_floor import SHORT_ANSWER_MAX_TOKENS
     except Exception:
         return {"ok": False, "reason": "auxiliary client unavailable"}
     user_msg = f"Title: {_cap(title, 400)}\n\nDescription:\n{_cap(body, 4000) or '(none)'}"
@@ -1195,8 +1196,7 @@ def _run_estimate(title: str, body: Optional[str], *, task_id: Optional[str]) ->
         resp = call_llm(
             task="kanban_estimator",
             messages=[{"role": "system", "content": _ESTIMATE_SYSTEM_PROMPT}, {"role": "user", "content": user_msg}],
-            # Reasoning tokens count against the same limit as the short JSON answer.
-            temperature=0.0, max_tokens=2048, timeout=60)
+            temperature=0.0, max_tokens=SHORT_ANSWER_MAX_TOKENS, timeout=60)
     except Exception as exc:
         return {"ok": False, "reason": f"LLM error: {type(exc).__name__}"}
     finally:

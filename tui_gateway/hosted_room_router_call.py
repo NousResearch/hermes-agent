@@ -27,7 +27,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _ROUTER_TASK = "group_router"
-_ROUTER_MAX_TOKENS = 200
 
 
 def _member_roster(room: Mapping[str, Any], homes: Mapping[str, Path]) -> list[dict[str, str]]:
@@ -85,6 +84,7 @@ def ask_router(*, root: Path, store: Persistence, placement: HostedPlacement, ro
     """Member ids the router picked (``()`` = everyone), or None when the call failed or answered invalidly.
     Runs under the room owner's profile scope: its ``auxiliary.group_router`` config and credentials."""
     from agent.auxiliary_client import call_llm, extract_content_or_reasoning
+    from agent.auxiliary_reasoning_floor import SHORT_ANSWER_MAX_TOKENS
     from gateway.run import _profile_runtime_scope
 
     payload = discussion.get("payload") or {}
@@ -97,7 +97,7 @@ def ask_router(*, root: Path, store: Persistence, placement: HostedPlacement, ro
     try:
         with _profile_runtime_scope(root):
             response = call_llm(
-                task=_ROUTER_TASK, temperature=0, max_tokens=_ROUTER_MAX_TOKENS,
+                task=_ROUTER_TASK, temperature=0, max_tokens=SHORT_ANSWER_MAX_TOKENS,
                 messages=[{"role": "system", "content": router.ROUTER_SYSTEM_PROMPT},
                           {"role": "user", "content": prompt}])
         text = extract_content_or_reasoning(response)

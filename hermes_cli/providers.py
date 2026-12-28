@@ -160,6 +160,7 @@ TRANSPORT_TO_API_MODE: dict[str, str] = {
     "openai_chat": "chat_completions", "anthropic_messages": "anthropic_messages",
     "codex_responses": "codex_responses", "bedrock_converse": "bedrock_converse",
 }
+_API_MODE_TO_TRANSPORT: dict[str, str] = {mode: transport for transport, mode in TRANSPORT_TO_API_MODE.items()}
 
 
 # -- Helper functions ---------------------------------------------------------
@@ -519,6 +520,28 @@ def _user_pdef(pid: str, name: str, base_url: str, key_env: str, transport: str 
                        base_url=base_url, is_aggregator=False, auth_type="api_key", source="user-config")
 
 
+def _user_provider_transport(entry: dict[str, Any]) -> str:
+    """The wire transport a user-config provider entry declares (#173167).
+
+    ``api_mode`` is the documented spelling on a configured provider — the custom-provider
+    normalizer (``hermes_cli.config_providers._normalize_custom_provider_entry``) and the
+    auxiliary paths already read it — and it resolves the same way here, taking precedence over
+    the legacy ``transport`` key when both appear. Alias spellings (``responses``, ``anthropic``,
+    ``openai``) canonicalize first; canonical api modes map back to the transport token
+    ``determine_api_mode`` understands (``chat_completions`` -> ``openai_chat``), and a plugin
+    dialect outside the table passes through for its transport-registry check. ``auto``/empty
+    keeps the historical default.
+    """
+    raw = entry.get("api_mode")
+    if not isinstance(raw, str) or not raw.strip():
+        raw = entry.get("transport")
+    if not isinstance(raw, str) or not raw.strip() or raw.strip().lower() == "auto":
+        return "openai_chat"
+    from hermes_cli.config_providers import _canonical_api_mode
+    canonical = _canonical_api_mode(raw)
+    return _API_MODE_TO_TRANSPORT.get(canonical, canonical) or "openai_chat"
+
+
 def resolve_user_provider(name: str, user_config: dict[str, Any]) -> Optional[ProviderDef]:
     """Resolve a provider from the user's config.yaml ``providers:`` section.
 
@@ -544,7 +567,7 @@ def resolve_user_provider(name: str, user_config: dict[str, Any]) -> Optional[Pr
         return None
     return _user_pdef(name, entry.get("name", "") or name, base_url,
                       entry.get("key_env") or entry.get("api_key_env") or "",
-                      entry.get("transport", "openai_chat") or "openai_chat")
+                      _user_provider_transport(entry))
 
 
 def custom_provider_slug(display_name: str, provider_key: str = "") -> str:

@@ -2,11 +2,7 @@ name: hermes-pushover-e2ee
 title: Pushover with required end-to-end encryption
 repo: https://github.com/dotknewt/hermes-pushover-e2ee
 sha: 6ee6516716f4405952d971ca2144c83065ed630f
-description: >-
-  Send encrypted alerts and numbered multipart messages to Pushover (beta).
-  An in-process worker sends encrypted prompt and reply excerpts, the app
-  token, destination and routing options to api.pushover.net. Requires a
-  matching device key. No attachments or inbound commands.
+description: "Send encrypted alerts and numbered multipart messages to Pushover (beta). An in-process worker sends encrypted prompt and reply excerpts, the app token, destination and routing options to api.pushover.net. Requires a matching device key. No attachments or inbound commands. Disclosure — With a home channel configured, a background worker sends encrypted input prompts and reply excerpts by default across eligible surfaces to api.pushover.net; Pushover sees the app token, destination and routing metadata. Use one pushover adapter per profile; invalid destinations may appear in logs. A retry may duplicate a notification."
 maintainer: dotknewt
 tier: community
 category: platform

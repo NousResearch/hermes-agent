@@ -69,22 +69,62 @@ on macOS.
 export HERMES_MANAGED_DIR=/opt/org/hermes-policy
 ```
 
-On native Windows, Hermes does not probe a default directory. There `/etc/hermes`
-is rooted but has no drive, so it would resolve to `\etc\hermes` on the current
-drive (for example `C:\etc\hermes`), a folder that a standard account can
-ordinarily create under the usual root-folder permissions. Set
-`HERMES_MANAGED_DIR` to an absolute path in the environment of the
-administrator-controlled launcher or service that starts Hermes, pointing at a
-folder where only administrators can create, change or replace the folder, its
-files and its parent folders. Check that folder's permissions instead of relying
-on inherited defaults: on a typical install, folders created under
-`C:\ProgramData` inherit an entry that lets standard users add files.
-A deployment that relied on `C:\etc\hermes` being read implicitly should move its
-files to such a folder, or restrict the existing folder's permissions first, and
-then set the variable; an explicit `HERMES_MANAGED_DIR` is read as before,
-whichever folder it names. A machine-wide environment variable alone does not
-pin the value for interactive sessions, because a per-user variable of the same
-name takes precedence when Windows builds that user's environment.
+### Native Windows: machine policy
+
+On native Windows, Hermes does not probe a default folder (`/etc/hermes` would
+resolve to `\etc\hermes` on the current drive, which a standard account can
+ordinarily create). An administrator names the managed folder with a machine
+policy instead:
+
+| Key | Value | Type |
+|---|---|---|
+| `HKLM\SOFTWARE\Policies\NousResearch\Hermes` | `ManagedDir` | `REG_SZ` |
+
+Set it with Group Policy (registry preference or a custom ADMX), an MDM/RMM
+registry policy, or from an elevated prompt:
+
+```powershell
+reg add "HKLM\SOFTWARE\Policies\NousResearch\Hermes" /v ManagedDir /t REG_SZ /d "C:\Program Files\Hermes\managed" /f
+```
+
+Hermes uses the folder only when all of these hold; otherwise it applies **no**
+managed scope, logs why, and `hermes doctor` shows the reason:
+
+- The value is `REG_SZ` (not `REG_EXPAND_SZ`, whose `%VARIABLES%` a user could
+  change) and an absolute path on a local drive (no relative, UNC or `\\?\` paths).
+- The registry key, the folder, every file and subfolder in it are owned by
+  SYSTEM, Administrators or TrustedInstaller, and grant no other account the
+  right to write, add entries, delete, or change permissions or owner.
+- Every parent folder is owned by one of those accounts and grants no other
+  account the right to delete or rename it or its children, or to change its
+  permissions (being allowed to create *new* folders, as on `C:\`, is fine).
+- None of them is a junction, symlink or other reparse point.
+
+Hermes guesses no trusted folder: pick one whose permissions you set. Files
+created by an elevated administrator are usually owned by Administrators; if a
+file is owned by your own account, run
+`icacls <path> /setowner *S-1-5-32-544 /T`. Folders created under
+`C:\ProgramData` inherit an entry that lets standard users add files, so remove
+it (`icacls <folder> /inheritance:r` and re-grant) or use a folder under
+`C:\Program Files`. Permission changes are picked up within a few seconds.
+
+While the policy value is set, `HERMES_MANAGED_DIR` is ignored on that machine,
+so a per-user environment variable cannot repoint the managed scope. If the
+named folder does not exist and its existing parents pass the same checks,
+there is no managed scope, as with a missing `/etc/hermes`. Mapped network and
+removable drives are refused. Checks that read the managed config strictly (security gates that
+fail closed) report an error while the policy is set but refused. To check a machine
+without changing it, run `python scripts/probe_windows_managed_policy.py` from
+the Hermes checkout.
+
+In remote mode the managed `.env` still applies; the remote gateway supplies
+configuration and locks instead of the local managed `config.yaml`.
+
+Without the policy, `HERMES_MANAGED_DIR` still works as described above, set in
+the environment of an administrator-controlled launcher or service. A
+machine-wide environment variable alone does not pin the value for interactive
+sessions, because a per-user variable of the same name takes precedence when
+Windows builds that user's environment.
 
 :::warning
 A user who can set `HERMES_MANAGED_DIR` can repoint managed scope at a directory
@@ -187,7 +227,7 @@ loudly and ignored — it never blocks startup, but the admin should check
 The following are intentionally **out of scope for v1** and may come later:
 
 - A hard boundary that the agent itself cannot escape.
-- Native managed locations on macOS and Windows (v1 is Linux/POSIX-first).
+- A native managed location on macOS (configuration profiles).
 - Drop-in fragment directories (`managed.d/`) for layered policy.
 - Signed / integrity-checked managed files.
 - Remote / device-management (MDM) delivery.

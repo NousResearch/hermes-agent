@@ -1,0 +1,29 @@
+name: kanban-oikos
+title: Kanban-Oikos
+repo: https://github.com/biondogs/kanban-oikos
+sha: 4cb97e5a7743ab369a95a8663c9dc38a2da5ae56
+version: "0.6.0"
+description: "Give each kanban board its own memory, rules and skills. While an agent works a card, its memory session uses the board's bank in Hindsight, Honcho, mem0, OpenViking or supermemory, and each finished or blocked card is saved to that bank as one short record, whichever agent worked on it. Workers can suggest rules and skills; the operator approves them. Disclosure — card records (board, card id, outcome, title, agent, summary or reason, card text; secrets redacted) are sent to the memory server the profile already uses, with its key from Hermes's declared secrets. Runs the hermes command read-only (kanban boards list/list/show, config get, plugins list, its own profile command). Reads the memory plugins' settings files for addresses and bank names, never keys. Sets the memory plugins' bank variables in kanban workers and adds board rules to their prompts. No telemetry, background processes or dependencies."
+maintainer: biondogs
+tier: community
+category: memory
+requires_hermes: ">=1.1.1"
+docs_url: https://github.com/biondogs/kanban-oikos#readme
+readme: true
+platforms: [linux, macos]
+known_issues:
+  - "Install and enable it in every profile that works or closes cards; each profile has its own plugins."
+  - "With plugins.isolation: host it cannot choose the session's bank. The default, in_process, works."
+  - "Honcho, mem0, OpenViking and supermemory need one setup step per profile (INSTALL.md); hermes kanban-oikos check names it."
+capabilities:
+  provides_tools:
+    - kanban_board_skill
+    - kanban_memory_bank
+    - kanban_suggest_guidance
+  provides_hooks:
+    - kanban_task_blocked
+    - kanban_task_completed
+    - on_session_start
+    - pre_llm_call
+  provides_middleware: []
+  requires_env: []

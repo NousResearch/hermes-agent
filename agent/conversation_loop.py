@@ -993,9 +993,8 @@ def _stored_prompt_matches_runtime(agent, prompt: str) -> bool:
     if stored_cwd and stored_cwd != str(resolve_agent_cwd()):
         return False
     from agent.user_device_prompt import stored_prompt_matches_device
-    if not stored_prompt_matches_device(agent, prompt):  # the user's computer was turned on/off or changed
-        return False
-    if prompt_shows_withheld_memory(agent, prompt):
+    # The user's computer was turned on/off or changed, or the saved memory is withheld from this chat now.
+    if not stored_prompt_matches_device(agent, prompt) or prompt_shows_withheld_memory(agent, prompt):
         return False
     # Platform is deliberately NOT an identity field: a surface switch does not invalidate the
     # stored bytes, it only makes their interface section out of date, and that is corrected by

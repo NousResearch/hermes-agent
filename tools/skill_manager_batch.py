@@ -352,6 +352,18 @@ def _rollback(snapshots, results, folders, claims):
 _ADVISORY_KEYS = ("lint_warnings", "lint_hint", "syntax_error")
 
 
+def _bake_default_name(operations: list, default_name: str | None) -> list:
+    """Copy the call-level name into every op that omits one, before anything is staged.
+
+    The call-level name is the per-op fallback; a record whose ops carry no name replays with
+    "operations[0] needs a 'name'", losing a write the user never saw fail.
+    """
+    if not default_name:
+        return operations
+    return [op if (not isinstance(op, dict) or op.get("name"))
+            else {**op, "name": default_name} for op in operations]
+
+
 def _skill_manage_batch(operations, default_name: str | None = None, task_id: str | None = None,
                         session_id: str | None = None) -> str:
     """Apply operations atomically: every touched skill is snapshotted first and any
@@ -365,6 +377,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
         return tool_error("operations must be a non-empty array.", success=False)
     if len(operations) > _BATCH_MAX_OPS:
         return tool_error(f"operations is capped at {_BATCH_MAX_OPS} ops per call.", success=False)
+    operations = _bake_default_name(operations, default_name)
     if any(isinstance(op, dict) and op.get("action") == "delete" for op in operations):
         if len(operations) != 1:
             return tool_error("delete must be the SOLE op in its call — it doesn't "

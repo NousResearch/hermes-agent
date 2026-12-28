@@ -4,7 +4,9 @@ operation may proceed, else a refusal (error dict or message). Origin-owned stat
 so test patches keep working."""
 
 import contextvars as _ctxvars
+import json
 import logging
+import posixpath
 import threading
 from contextlib import suppress
 from pathlib import Path
@@ -221,6 +223,204 @@ def _background_review_read_before_write_guard(
         f"skill_view(name, file_path=...) for a supporting file, then retry the write using the "
         f"content just returned.",
         _read_before_write_required=True)
+
+
+# --- Staging-time duplicate notice for the background review -----------------
+#
+# The review fork fires again every ``skills.creation_nudge_interval`` iterations, so one long
+# session stages many records for the same skill whose patches restate one lesson. Each fork is a
+# fresh context: it cannot see what an earlier fork staged, and the read-before-write guard is
+# satisfied by loading the file rather than by proving the new text is new. On 2026-11-23 one
+# session left 24 such records against a single skill.
+#
+# The duplicate is told, not merged. Appending the second patch to the queued record would re-emit
+# the same anchor, so one approval would write the bullet twice; and a merged record could pass the
+# applier's 20-op ceiling or lose an anchor it consumed. Staging nothing and naming the record that
+# already covers the lesson keeps one approval per rule and one copy of the text.
+
+_DUPLICATE_MIN_ADDED_LINES = 1   # one long bullet repeated verbatim is a restatement
+_DUPLICATE_COVERAGE = 0.6        # share of the new payload's added lines already queued
+_DUPLICATE_MIN_LINE_CHARS = 40   # ignore bullets, headings, fences and one-word re-emissions
+_DUPLICATE_MAX_REPORTED = 6      # uncovered lines named back to the fork
+
+
+def _norm_line(line: str) -> str:
+    return " ".join(line.split())
+
+
+def _payload_ops(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """The operation dicts of a batch payload, or the single op a flat payload describes.
+
+    An op without its own ``name`` falls back to the payload's. New records no longer need that
+    fallback — ``_skill_manage_batch`` bakes the call-level name into every nameless op before it
+    stages — but records staged before that fix still carry nameless ops, so the fallback stays.
+    """
+    if payload.get("action") == "batch" and isinstance(payload.get("operations"), list):
+        ops = [op for op in payload["operations"] if isinstance(op, dict)]
+    else:
+        flat = {k: payload[k] for k in ("action", "name", "file_path", "old_string", "new_string",
+                                        "replace_all") if payload.get(k) is not None}
+        ops = [flat] if flat.get("action") == "patch" else []
+    top_name = payload.get("name")
+    return [op if op.get("name") or not top_name else {**op, "name": top_name} for op in ops]
+
+
+def _canonical_skill(name: str) -> str:
+    """The skill's own directory when it can be resolved, else its normalised spelling.
+
+    v1.1.0 reaches one skill through several spellings — the folder name, the
+    ``category/folder`` path and the frontmatter display name — so keying duplicate detection on
+    the raw ``op["name"]`` let the same text be staged twice under two of them. A name that does
+    not resolve yet (a create in flight) keeps its normalised spelling: the guard must not refuse
+    a write because the skill is not on disk.
+    """
+    try:
+        from agent.skill_utils import normalize_skill_lookup_name  # health: allow PLC0415 -- call-time lookup so a test patch of the helper is honoured
+        normalised = normalize_skill_lookup_name(name)
+    except Exception:
+        # ``expanduser()`` raises RuntimeError for a ``~nosuchuser`` path; the module's other
+        # lookups swallow broadly for the same reason, and a guard must never raise into the gate.
+        logger.debug("Skill lookup-name normalisation failed; keying on the raw spelling", exc_info=True)
+        return name
+    if not normalised:
+        return normalised
+    try:
+        from tools.skills_tool import locate_skill, skill_search_dirs  # health: allow PLC0415 -- call-time lookup so monkeypatched skills_tool helpers are honoured
+        roots, _active = skill_search_dirs()
+        error, skill_dir, _markdown = locate_skill(normalised, None, roots)
+    except Exception:
+        logger.debug("Skill resolution unavailable; keying on the normalised spelling", exc_info=True)
+        return normalised
+    return str(skill_dir) if error is None and skill_dir is not None else normalised
+
+
+def _spelled_skill(ops: list[dict[str, Any]], canonical: str) -> str:
+    """The skill as the caller spelled it, for model-facing text.
+
+    The canonical key is a resolved directory; naming an absolute host path back to the model is
+    noise at best. When the submitted spellings disagree there is no single one to quote, so the
+    canonical key stands in.
+    """
+    spelled = {str(op.get("name") or "") for op in ops}
+    return spelled.pop() if len(spelled) == 1 and "" not in spelled else canonical
+
+
+def _norm_target(op: dict[str, Any]) -> tuple[str, str]:
+    """(skill, file) for an op, spelled the way the batch applier spells it: ``/x``, ``./x`` and
+    ``x`` are one target, an omitted ``file_path`` means SKILL.md, and every spelling that reaches
+    one skill directory keys to that directory."""
+    path = (str(op.get("file_path") or "SKILL.md").strip() or "SKILL.md").lstrip("/")
+    return _canonical_skill(str(op.get("name") or "")), posixpath.normpath(path)
+
+
+def _added_lines(ops: list[dict[str, Any]], min_chars: int = _DUPLICATE_MIN_LINE_CHARS) -> set[str]:
+    """Normalised lines an op adds: ``new_string`` lines that ``old_string`` did not carry.
+
+    For a replacement that keeps nothing, this is the whole body; for an insert anchored on live
+    text the anchor's own lines are excluded, so a repeat of the anchor alone scores zero.
+    """
+    added: set[str] = set()
+    for op in ops:
+        new = op.get("new_string")
+        if not isinstance(new, str) or not new:
+            continue
+        old = {_norm_line(line) for line in (op.get("old_string") or "").splitlines()}
+        for line in new.splitlines():
+            key = _norm_line(line)
+            if len(key) >= min_chars and key not in old:
+                added.add(key)
+    return added
+
+
+def duplicate_background_write_notice(payload: dict[str, Any]) -> Optional[str]:
+    """Refuse a background-review patch already queued for the same skill and file, or ``None``.
+
+    Only the review fork is checked: a foreground write stages its own record, as before. Creation
+    and whole-file writes are left alone — a new skill's duplicates are a different question. The
+    per-record line sets are filtered to the payload's own (skill, file) target, and the coverage
+    test uses their union, so a lesson restated across several queued records is still recognised
+    while a line queued for a sibling reference file never counts as covered.
+
+    Scope: this runs inside the write gate, so it only sees writes that are being staged. On an
+    install with skills auto-approval the gate returns before staging and nothing is checked here.
+    """
+    from approval import write_approval as wa  # health: allow PLC0415 -- the approval gate is imported lazily by the tool too (skill_manager_tool._run_write_gate)
+    try:
+        if wa.current_origin() != "background_review":
+            return None
+    except Exception:
+        logger.warning("write-origin lookup failed; not checking for a queued duplicate", exc_info=True)
+        return None
+    if not isinstance(payload, dict):
+        return None
+    ops = _payload_ops(payload)
+    if not ops or any(op.get("content") is not None or op.get("file_content") is not None for op in ops):
+        return None
+    added = _added_lines(ops)
+    if len(added) < _DUPLICATE_MIN_ADDED_LINES:
+        return None
+    # Lines below the length floor carry no coverage weight, but they are still text this patch
+    # adds: report them, so a short novel rule is never silently called "already queued".
+    short = sorted(_added_lines(ops, min_chars=1) - added)
+    targets = {_norm_target(op) for op in ops}
+    if len(targets) != 1 or not next(iter(targets))[0]:
+        return None
+    skill, file_path = next(iter(targets))
+    # The key is canonical; the message quotes the caller's spelling.
+    label = _spelled_skill(ops, skill)
+    queued_all: set[str] = set()
+    carriers: dict[str, set[str]] = {}
+    for record in wa.list_pending(wa.SKILLS):
+        record_payload = record.get("payload")
+        if record.get("origin") != "background_review" or not isinstance(record_payload, dict):
+            continue
+        record_ops = [op for op in _payload_ops(record_payload)
+                      if _norm_target(op) == (skill, file_path)]
+        if not record_ops:
+            continue
+        queued = _added_lines(record_ops)
+        hits = added & queued
+        if not hits:
+            continue
+        carriers[str(record.get("id") or "")] = hits
+        queued_all |= queued
+    if not carriers:
+        return None
+    coverage = len(added & queued_all) / len(added)
+    if coverage < _DUPLICATE_COVERAGE:
+        return None
+    record_id = max(carriers, key=lambda rid: (len(carriers[rid]), rid))
+    covered = len(added & queued_all)
+    single = len(carriers) == 1
+    # Short lines carry no coverage weight but are still added text: name them with the rest.
+    missing = sorted(added - queued_all) + short
+    counted = "counted " if short else ""
+    spread = "" if single else f" ({len(carriers)} queued records carry these lines)"
+    share = "chiefly" if len(carriers[record_id]) == covered else "partly"
+    taken = "that record's approval" if single else "those records' approvals"
+    if missing:
+        shown = " | ".join(line.rstrip(".") for line in missing[:_DUPLICATE_MAX_REPORTED])
+        more = f" | and {len(missing) - _DUPLICATE_MAX_REPORTED} more" if len(missing) > _DUPLICATE_MAX_REPORTED else ""
+        tail = (f"Not covered: {shown}{more}. If any of those is a rule the queued text lacks, stage a "
+                "patch adding just those lines, anchored on text that is live now — not on lines the "
+                "queued record will add, which will not be there when yours applies. The covered lines "
+                f"come with {taken}.")
+    elif single:
+        tail = ("Every line is already queued, so only the placement differs. If you think the queued "
+                "record puts a rule in the wrong section, say so to the user rather than staging the "
+                "same text under a different heading. The lesson is covered by one approval.")
+    else:
+        tail = ("Every line is already queued across those records, so only the placement differs. If "
+                "you think they put a rule in the wrong section, say so to the user rather than staging "
+                "the same text under a different heading. The lesson is covered once those records are "
+                "approved.")
+    return json.dumps({
+        "success": True, "staged": False, "duplicate_of": record_id,
+        "coverage_pct": int(coverage * 100), "new_lines": missing[:_DUPLICATE_MAX_REPORTED],
+        "message": (
+            f"Not staged: {int(coverage * 100)}% of this patch's {counted}added lines are already queued for "
+            f"{label}/{file_path}{spread}, {share} in pending record {record_id}. {tail}"),
+    }, ensure_ascii=False)
 
 
 def _locked_guard(name: str, action: str) -> Optional[dict[str, Any]]:

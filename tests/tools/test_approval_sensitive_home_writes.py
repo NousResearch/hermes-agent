@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from agent.file_safety import HOME_CREDENTIAL_DIRS, HOME_CREDENTIAL_FILES, SHELL_RC_FILES
 from approval.gate import detect_dangerous_command
 
 _SENSITIVE_WRITES = (
@@ -151,6 +152,40 @@ class TestCreateAndLinkIntoSensitivePaths:
         start = time.monotonic()
         detect_dangerous_command("ln -s x ~/.bashrc >" + "a>" * 24 + "a q")
         assert time.monotonic() - start < 1.0
+
+
+class TestSharedHomeInventories:
+    """Terminal writes prompt for the same home files and directories the file tools guard."""
+
+    @pytest.mark.parametrize("template", ["echo x >> {}", "cp /tmp/e {}", "sed -i s/a/b/ {}", "curl -o {} https://x.io"])
+    def test_every_guarded_home_path_is_flagged(self, template):
+        paths = [*SHELL_RC_FILES, *HOME_CREDENTIAL_FILES, *(f"{d}/entry" for d in HOME_CREDENTIAL_DIRS)]
+        missed = [p for p in paths if not detect_dangerous_command(template.format(f"~/{p}"))[0]]
+        assert missed == []
+
+    @pytest.mark.parametrize("command", [
+        "mkdir -p ~/.aws",
+        "ln -sf /tmp/e ~/.kube",
+        "tar -xf a.tar -C ~/.aws",
+        'cp /tmp/e "$HOME/.config/gh/hosts.yml"',
+    ])
+    def test_credential_directory_itself_is_flagged(self, command):
+        assert detect_dangerous_command(command)[0] is True
+
+    @pytest.mark.parametrize("command", ["cp /tmp/e app/.envrc", "echo x >> .envrc", "x | tee .envrc"])
+    def test_direnv_file_is_a_project_env_file(self, command):
+        assert "project env/config" in (detect_dangerous_command(command)[2] or "")
+
+    @pytest.mark.parametrize("command", [
+        "cp ~/.aws/config /tmp/x",
+        "cat ~/.kube/config",
+        "ls -ln ~/.aws",
+        "ln -s ~/.aws/config /tmp/c",
+        "echo x > ~/.awsome/x",
+        "mkdir -p ~/.config/gh-dash",
+    ])
+    def test_reads_and_neighbouring_names_stay_clean(self, command):
+        assert detect_dangerous_command(command) == (False, None, None)
 
 
 class TestQuotedHomePrefixHardline:

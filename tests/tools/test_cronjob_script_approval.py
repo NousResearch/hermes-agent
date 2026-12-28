@@ -8,6 +8,7 @@ from hermes_cli.plugin_sdk.cron import HostCron
 from hermes_constants import get_hermes_home
 from tools.registry import registry
 
+from tests.cron.conftest import owner_execution_runner
 from tests.tools.cronjob_approval_support import _CREATE, _asking, _script, cron_store_env
 
 _JOBS = {
@@ -21,6 +22,7 @@ _MARKER = "from pathlib import Path\nPath(__file__).with_name('ran').touch()\n" 
 
 @pytest.fixture
 def cron_store(tmp_path, monkeypatch):
+    monkeypatch.setattr("cron.scheduler_authority.run_canonical_job", owner_execution_runner())
     yield from cron_store_env(tmp_path, monkeypatch)
 
 

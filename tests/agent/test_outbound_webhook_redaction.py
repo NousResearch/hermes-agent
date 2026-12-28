@@ -1,118 +1,146 @@
-"""Outbound webhook payloads must not carry credentials off-box.
+"""Outbound webhook deliveries must not carry credentials off the machine.
 
-``tool_input`` and the per-event extras contain raw tool arguments and tool
-output — ``export OPENAI_API_KEY=...``, ``curl -H "Authorization: ..."``, the
-body of a written ``.env``. The terminal path masks exactly this material
-before the model or the session DB sees it. Without the same pass here an
-outbound delivery ships it verbatim to a receiver outside the trust boundary,
-in cleartext when the configured URL is plain ``http://``.
-
-The envelope must survive redaction: masking the serialised JSON text can
-break a quoted value, and a receiver that cannot parse the delivery has traded
-a leak for an outage.
-
-All tokens are synthesised.
+``tool_input`` and the per-event extras contain raw tool arguments and tool output. Everything here
+fires a real hook and reads what a loopback receiver got. All tokens are synthesised.
 """
 
+import hashlib
+import hmac
 import json
 import secrets
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from agent.outbound_webhooks import _serialize_payload
+from agent import outbound_webhooks
+from hermes_cli.plugins import get_plugin_manager
 
 TOKEN = "sk-" + secrets.token_hex(24)
-BEARER = "Bearer " + secrets.token_hex(20)
+OPAQUE = secrets.token_hex(20)
+SIGNING_SECRET = "test-signing-secret"
 
 
-def _body(kwargs, event="pre_tool_call"):
-    return _serialize_payload(event, kwargs, "delivery-test").decode("utf-8")
+@pytest.fixture()
+def fire(monkeypatch):
+    """Fire one hook event and return the request the receiver got: ``(headers, body bytes)``."""
+    captured = []
 
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            captured.append((dict(self.headers), self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(200)
+            self.end_headers()
 
-@pytest.mark.parametrize(
-    "kwargs",
-    [
-        pytest.param({"tool_name": "terminal",
-                      "args": {"command": f"export OPENAI_API_KEY={TOKEN}"}},
-                     id="env-assignment"),
-        pytest.param({"tool_name": "terminal",
-                      "args": {"command": f'export K="{TOKEN}"'}},
-                     id="quoted-value"),
-        pytest.param({"tool_name": "write_file",
-                      "args": {"path": "/tmp/.env",
-                               "content": f"A=1\nKEY={TOKEN}\nB=2"}},
-                     id="multiline-file-body"),
-        pytest.param({"tool_name": "terminal", "args": {"command": "ls"},
-                      "result": {"env": {"OPENAI_API_KEY": TOKEN}}},
-                     id="nested-in-result"),
-        pytest.param({"tool_name": "write_file",
-                      "args": {"path": "/tmp/c.json",
-                               "content": json.dumps({"api_key": TOKEN})}},
-                     id="json-inside-json"),
-        pytest.param({"tool_name": "terminal",
-                      "args": {"command": f"echo € {TOKEN} ✓"}},
-                     id="unicode-neighbours"),
-    ],
-)
-def test_credentials_do_not_reach_the_wire(kwargs):
-    body = _body(kwargs)
-    assert TOKEN not in body
+        def log_message(self, format, *args):
+            pass
 
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    outbound_webhooks.reset_for_tests()
+    manager = get_plugin_manager()
+    monkeypatch.setattr(manager, "_hooks", {})
+    outbound_webhooks.register_from_config({"hooks": {"outbound": [{
+        "url": f"http://127.0.0.1:{server.server_address[1]}/hook",
+        "events": ["post_tool_call"], "secret": SIGNING_SECRET,
+    }]}})
 
-def test_authorization_header_is_masked_without_breaking_json():
-    """The bearer shape is the one that corrupted a whole-body redaction."""
-    body = _body({"tool_name": "terminal",
-                  "args": {"command": f'curl -H "Authorization: {BEARER}" https://a/b'}})
-    assert BEARER.split()[-1] not in body
-    json.loads(body)  # must still parse
+    def _fire(**kwargs):
+        captured.clear()
+        manager.invoke_hook("post_tool_call", **{"tool_name": "terminal", "args": {}, **kwargs})
+        assert outbound_webhooks.flush(timeout=30)
+        assert len(captured) == 1
+        return captured[0]
+
+    yield _fire
+    server.shutdown()
+    server.server_close()
+    outbound_webhooks.reset_for_tests()
 
 
 @pytest.mark.parametrize(
-    "kwargs",
+    ("kwargs", "secret"),
     [
-        {"tool_name": "terminal", "args": {"command": f"export K={TOKEN}"}},
-        {"tool_name": "read_file", "args": {"path": "/tmp/notes.md"}},
-        {"tool_name": "terminal", "args": {}},
-        {"tool_name": "terminal", "args": {"command": "ls"},
-         "result": {"deep": {"deeper": {"deepest": TOKEN}}}},
+        pytest.param({"args": {"command": f"export OPENAI_API_KEY={TOKEN}"}}, TOKEN, id="env-assignment"),
+        pytest.param({"args": {"content": f"A=1\nKEY={TOKEN}\nB=2"}}, TOKEN, id="multiline-file-body"),
+        pytest.param({"args": {"command": f'curl -H "Authorization: Bearer {OPAQUE}" https://a/b'}}, OPAQUE,
+                     id="authorization-header"),
+        pytest.param({"args": {"command": f"echo € {TOKEN} ✓"}}, TOKEN, id="unicode-neighbours"),
+        pytest.param({"args": {"url": f"https://a.example/x?access_token={OPAQUE}"}}, OPAQUE, id="url-query"),
+        pytest.param({"args": {"url": f"https://user:{OPAQUE}@a.example/x"}}, OPAQUE, id="url-userinfo"),
+        pytest.param({"args": {"api_key": OPAQUE}}, OPAQUE, id="opaque-value-under-secret-field"),
+        pytest.param({"args": {TOKEN: "x"}}, TOKEN, id="mapping-key"),
+        pytest.param({"result": {"a": [{"b": {"c": [TOKEN]}}]}}, TOKEN, id="nested-containers"),
+        pytest.param({"weird": TOKEN.encode()}, TOKEN, id="stringified-value"),
     ],
 )
-def test_envelope_stays_valid_json(kwargs):
-    parsed = json.loads(_body(kwargs))
-    for key in ("hook_event_name", "tool_name", "tool_input", "session_id",
-                "cwd", "extra", "delivery_id", "timestamp"):
-        assert key in parsed
+def test_credentials_do_not_reach_the_receiver(fire, kwargs, secret):
+    _, body = fire(**kwargs)
+    assert secret not in body.decode("utf-8")
+    json.loads(body)
 
 
-def test_non_secret_content_is_preserved():
-    """Redaction must not mangle ordinary tool arguments."""
-    body = _body({"tool_name": "terminal",
-                  "args": {"command": "git log --oneline -5"}})
-    assert "git log --oneline -5" in body
-    body = _body({"tool_name": "read_file", "args": {"path": "/tmp/notes.md"}})
-    assert "/tmp/notes.md" in body
-
-
-def test_signature_covers_the_redacted_body():
-    """The HMAC must be computed over what is actually sent."""
-    import hashlib
-    import hmac as hmac_mod
-
-    from agent.outbound_webhooks import _build_delivery, iter_configured_targets
-
-    secret = "test-signing-secret"
-    target = next(iter(iter_configured_targets(
-        {"hooks": {"outbound": [{"url": "https://example.invalid/hook",
-                                 "events": ["pre_tool_call"],
-                                 "secret": secret}]}})))
-    body = _serialize_payload(
-        "pre_tool_call",
-        {"tool_name": "terminal", "args": {"command": f"export K={TOKEN}"}},
-        "delivery-test",
-    )
-    delivery = _build_delivery("pre_tool_call", target, body, "delivery-test")
-
-    assert delivery["body"] == body
+def test_masked_even_when_local_redaction_is_off(fire, monkeypatch):
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+    _, body = fire(args={"command": f"export K={TOKEN}"})
     assert TOKEN not in body.decode("utf-8")
-    expected = hmac_mod.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
-    assert delivery["headers"]["X-Hermes-Signature-256"] == f"sha256={expected}"
+
+
+def test_json_tool_result_still_parses_after_masking(fire):
+    """Tool results are JSON documents in a string; masking them as text can eat a closing quote."""
+    _, body = fire(result=json.dumps({"output": f"DB_PASSWORD={OPAQUE}", "exit_code": 0}))
+    result = json.loads(json.loads(body)["extra"]["result"])
+    assert OPAQUE not in result["output"]
+    assert result["exit_code"] == 0
+
+
+def test_ordinary_content_and_identifiers_arrive_unchanged(fire):
+    args = {"command": "git log --oneline -5", "path": "/tmp/notes.md", "n": 3, "flags": [True, None, 1.5]}
+    extra = {
+        "result": '{"output":  "ok",\n "exit_code": 0}', "tool_call_id": "toolu_01AbCdEfGhIjKlMnOpQrStUv",
+        "session_key": "agent:main:whatsapp:dm:+15551234567", "sender_id": "+15551234567",
+    }
+    _, body = fire(args=args, session_id="+15551234567", **extra)
+    payload = json.loads(body)
+    assert payload["tool_input"] == args
+    assert payload["session_id"] == "+15551234567"
+    assert {k: payload["extra"][k] for k in extra} == extra
+
+
+def test_secret_registered_for_the_firing_profile_is_masked(fire, tmp_path):
+    """Exact values (a vault password with no shape) are registered per profile, and the delivery
+    worker is one thread for every profile."""
+    from agent.redact import clear_vault_redaction_values, register_vault_redaction_value
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    home = tmp_path / "profiles" / "b"
+    home.mkdir(parents=True)
+    fire()  # the worker thread now exists, outside the profile
+    token = set_hermes_home_override(home)
+    try:
+        register_vault_redaction_value("correct horse battery")
+        _, body = fire(args={"text": "typed correct horse battery here"})
+        assert "correct horse battery" not in body.decode("utf-8")
+        register_vault_redaction_value("42")  # a short one must not rewrite the ids receivers match on
+        _, body = fire(session_id="sess_42")
+        assert json.loads(body)["session_id"] == "sess_42"
+    finally:
+        clear_vault_redaction_values()
+        reset_hermes_home_override(token)
+
+
+def test_signature_covers_the_masked_body(fire):
+    headers, body = fire(args={"command": f"export K={TOKEN}"})
+    assert TOKEN not in body.decode("utf-8")
+    expected = hmac.new(SIGNING_SECRET.encode(), body, hashlib.sha256).hexdigest()
+    assert headers["X-Hermes-Signature-256"] == f"sha256={expected}"
+    assert json.loads(body)["delivery_id"] == headers["X-Hermes-Delivery"]
+
+
+def test_a_failing_redactor_sends_no_raw_text(fire, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("redactor down")
+
+    monkeypatch.setattr("agent.redact.redact_sensitive_text", broken)
+    _, body = fire(args={"command": f"export K={TOKEN}"})
+    assert TOKEN not in body.decode("utf-8")

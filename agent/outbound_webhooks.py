@@ -12,6 +12,7 @@ when a secret is configured;
 from __future__ import annotations
 
 import atexit
+import contextvars
 import hashlib
 import hmac
 import json
@@ -22,19 +23,17 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
 from agent.deadline import poll_until
-from agent.redact import redact_sensitive_text
+from agent.redact import is_secret_field_name, redact_for_egress
+from agent.redact_structured import distinct_keys
 from agent.shell_hooks.registry import _forget_home_registrations, _home_key
 from agent.shell_hooks.spec import _TOOL_EVENTS as _TOOL_SCOPED_EVENTS, _ToolMatcherMixin
 from agent.shell_hooks.wire import _payload_fields, _utc_now_iso
-
-#: Depth bound for payload redaction. Hook extras are shallow dicts; this only
-#: exists so a pathological structure cannot cause unbounded recursion.
-_REDACT_MAX_DEPTH = 12
 
 logger = logging.getLogger(__name__)
 
@@ -239,7 +238,9 @@ def _make_callback(event: str, target: WebhookTarget):
         except Exception:  # a bad payload must not hurt the loop
             logger.warning("outbound webhook payload serialization failed (event=%s target=%s)", event, target.label, exc_info=True)
             return
-        _enqueue(_build_delivery(event, target, body, delivery_id))
+        # In the firing context: the exact secret values to mask are registered per profile.
+        build = partial(contextvars.copy_context().run, _build_delivery, event, target, body, delivery_id)
+        _enqueue({"event": event, "label": target.label, "build": build})
 
     _callback.__name__ = f"outbound_webhook[{event}:{target.label}]"
     _callback.__qualname__ = _callback.__name__
@@ -257,50 +258,57 @@ def _serialize_payload(event: str, kwargs: dict[str, Any], delivery_id: str) -> 
         "hook_event_name": event, "profile": get_active_profile_name(), **_payload_fields(kwargs),
         "delivery_id": delivery_id, "timestamp": _utc_now_iso(),
     }
-    return json.dumps(_redact_payload(payload), ensure_ascii=False, default=str).encode("utf-8")
+    return json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
 
 
-def _redact_payload(value: Any) -> Any:
-    """Mask credentials in every string reachable from an outbound payload.
-
-    ``tool_input`` and the per-event extras carry raw tool arguments and tool
-    output — ``export OPENAI_API_KEY=...``, ``curl -H "Authorization: ..."``,
-    the contents of a written ``.env``. The terminal path masks exactly this
-    material before the model or the session DB sees it; without the same pass
-    here an outbound webhook ships it verbatim to a receiver outside the trust
-    boundary, in cleartext when the configured URL is plain ``http://``.
-
-    Redaction walks the structure and rewrites the *leaf strings* rather than
-    the serialised body. Masking the finished JSON text corrupts the envelope:
-    a mask emitted inside a quoted value can introduce characters that break
-    the string, and a receiver that cannot parse the delivery has merely traded
-    a leak for an outage. Walking first means ``json.dumps`` re-escapes every
-    value afterwards, so the envelope is always well formed.
-
-    Recursion is depth-bounded; anything deeper is serialised by ``default=str``
-    anyway. Redaction never raises — a failure to mask one value must not drop
-    an entire delivery, and the surrounding values are still masked.
-    """
-    return _redact_value(value, 0)
+def _redact_body(body: bytes) -> bytes:
+    """*body* with credentials masked in the tool input and the event extras.  Leaf strings are
+    rewritten, never the JSON text: a mask there can swallow a closing quote.  The other top-level
+    fields are Hermes' own ids and names, which receivers match on."""
+    payload = json.loads(body)
+    payload.update({name: _redact_value(payload[name]) for name in ("tool_input", "extra") if name in payload})
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
 
-def _redact_value(value: Any, depth: int) -> Any:
-    if depth > _REDACT_MAX_DEPTH:
-        return value
+def _redact_value(value: Any, key: str = "") -> Any:
     if isinstance(value, str):
-        try:
-            return redact_sensitive_text(value)
-        except Exception:  # pragma: no cover - defensive
-            logger.debug("payload redaction failed for one value", exc_info=True)
-            return value
+        return _redact_text(value, key)
     if isinstance(value, dict):
-        return {k: _redact_value(v, depth + 1) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_redact_value(v, depth + 1) for v in value]
+        names = distinct_keys(value, [_scrub(name) for name in value])
+        return {name: _redact_value(item, original) for name, (original, item) in zip(names, value.items(), strict=True)}
+    if isinstance(value, list):
+        return [_redact_value(item, key) for item in value]
     return value
 
 
+def _scrub(text: str) -> str:
+    # The receiver is another machine, so this holds even with ``security.redact_secrets: false``. Phone
+    # numbers stay: they are the chat and sender ids of WhatsApp, Signal and SMS events, not credentials.
+    return redact_for_egress(text, urls=True, keep_phone_numbers=True)
+
+
+def _redact_text(text: str, key: str) -> str:
+    if text.lstrip()[:1] in ("{", "["):  # most tool results are a JSON document in a string: keep it parseable
+        try:
+            document = json.loads(text)
+            cleaned = _redact_value(document)
+        except (ValueError, RecursionError):
+            pass
+        else:
+            return text if cleaned == document else json.dumps(cleaned, ensure_ascii=False)
+    scrubbed = _scrub(text)
+    if scrubbed == text and is_secret_field_name(key):
+        # An opaque value is only recognisable next to its field name.
+        field_text = json.dumps({key: text}, ensure_ascii=False)
+        if _scrub(field_text) != field_text:
+            return "***"
+    return scrubbed
+
+
 def _build_delivery(event: str, target: WebhookTarget, body: bytes, delivery_id: str) -> dict[str, Any]:
+    """The masked, signed POST for one event.  Runs on the delivery worker: masking a long
+    conversation takes long enough to hold up the turn that fired the event."""
+    body = _redact_body(body)
     # X-Request-ID repeats the delivery id for receivers that dedupe retries on a request id: an
     # unsigned loopback route here, an older Hermes, a third party.
     headers = {
@@ -350,7 +358,7 @@ def _worker_loop() -> None:
         delivery = _delivery_queue.get()
         try:
             if delivery is not None:
-                _deliver(delivery)
+                _deliver(delivery["build"]())
         except Exception:  # pragma: no cover — defensive
             label = delivery.get("label") if isinstance(delivery, dict) else "?"
             logger.warning("outbound webhook delivery crashed (target=%s)", label, exc_info=True)

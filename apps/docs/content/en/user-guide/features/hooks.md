@@ -2533,5 +2533,6 @@ Because `delivery_id` and `timestamp` live **inside the signed body**, a verifie
 - **Redirects are never followed.** A 3xx response is treated as a misconfiguration and logged — following a redirected POST would silently drop the signed payload. Point the `url` at the final endpoint.
 - **Bounded queue.** If the queue backs up (dead endpoint, event storm), new events are dropped with a warning rather than consuming unbounded memory.
 - **No consent prompt.** Outbound targets execute no code on your machine — they receive data at a URL you configured. `HERMES_SAFE_MODE=1` still skips registration, same as plugins and shell hooks. Note that payloads include tool inputs and event metadata, so only point targets at endpoints you trust, and prefer `https://`.
+- **Credentials are masked.** API keys, tokens, `KEY=value` secrets and URL credentials in `tool_input` and `extra` are masked before the body is signed, even with `security.redact_secrets: false`. A secret with no recognizable shape is not detected, so the advice about trusted endpoints still applies.
 
 `hermes hooks list` shows configured outbound targets alongside shell hooks, including whether each target is signed.

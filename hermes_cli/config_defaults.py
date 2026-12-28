@@ -115,6 +115,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # SDK also retries (max_retries=2). Set 1 for fast failover to fallbacks; raise for longer hiccups.
         "api_max_retries": 3,
         "codex_request_compression": True,  # zstd to official Codex; a bare-400 frame resends as JSON
+        "codex_websocket": True,  # ChatGPT login: one WebSocket per session, new items only; HTTP on failure
         # Once api_max_retries AND the fallback chain are spent on a transient outage (5xx, 529, timeouts)
         # with nothing delivered yet, retry this many more cycles (15/30/60/60/60s, Retry-After up to 120s)
         # with a visible countdown; Esc stops it, auth/format/billing/policy never enter. 0 disables.

@@ -240,8 +240,10 @@ def _finalize_wav_output(wav_path: str, output_path: str) -> str:
         return output_path
     # ffmpeg's own choice for ``.ogg`` is Vorbis (or FLAC without libvorbis), which no voice bubble plays.
     opus = _OPUS_VOICE_ARGS if output_path.lower().endswith(".ogg") else []
-    _ffmpeg_run(ffmpeg, ["-i", wav_path, *opus, "-y", "-loglevel", "error", output_path],
-                check=True, capture=False)
+    target = ["-y", "-loglevel", "error", output_path]
+    if not opus or _ffmpeg_run(ffmpeg, ["-i", wav_path, *opus, *target]).returncode:
+        # An ffmpeg without libopus still gives a playable file; delivery reads the codec before marking it voice.
+        _ffmpeg_run(ffmpeg, ["-i", wav_path, *target], check=True, capture=False)
     _remove_quietly(wav_path)
     return output_path
 

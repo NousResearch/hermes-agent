@@ -1062,7 +1062,7 @@ def _validated_delivery_path(raw_path, session_key: str, label: str,
     safe_path = validate_media_delivery_path(raw, session_key=session_key)
     if not safe_path:
         from gateway.media_fetch import fetch_remote_media
-        safe_path = fetch_remote_media(raw)
+        safe_path = fetch_remote_media(raw, session_key)
     if not safe_path:
         # Say WHY: a path that does not exist on the host is the common case (a model hallucinated or
         # a sandbox path failed to translate) and is not a security rejection.
@@ -4146,10 +4146,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         dedup against history; recover text if extraction leaves nothing to send."""
         force_document = "[[as_document]]" in response
         pre_extract = response
-        # Rebind the routed profile for Docker translation and bare-path validation (#109024).
+        # Rebind the routed profile for Docker translation and bare-path validation (#109024). A sandbox fetch blocks: off the loop.
         with self._media_delivery_scope(event.source):
             media_files, response = self.extract_media(response)
-            media_files = self.filter_media_delivery_paths(media_files, session_key=session_key)
+            media_files = media_files and await asyncio.to_thread(self.filter_media_delivery_paths, media_files, session_key=session_key)
             images, text_content = self.extract_images(response)
             # Strip any remaining internal directives from message body (fixes #1561). _strip_media_directives
             # shares MEDIA_TAG_CLEANUP_RE, so a MEDIA: tag with an unknown extension is intentionally left in

@@ -20,12 +20,12 @@ import { RichCodeBlock } from '@/components/assistant-ui/embeds'
 import { CodeEditor } from '@/components/chat/code-editor'
 import { FileDiffPanel } from '@/components/chat/diff-lines'
 import { DiskChangedNotice } from '@/components/chat/disk-changed-notice'
+import { FileHistoryButton } from '@/components/chat/file-history-button'
 import { chunkTextLines, useFixedRowWindow } from '@/components/chat/fixed-row-window'
 import { LazyShiki as ShikiHighlighter } from '@/components/chat/shiki-highlighter'
 import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { PageLoader } from '@/components/page-loader'
 import { Tip } from '@/components/ui/tooltip'
-import { useLocalFile } from '@/hooks/use-local-file'
 import { translateNow, useI18n } from '@/i18n'
 import {
   desktopFileDiff,
@@ -55,6 +55,7 @@ import {
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { cn } from '@/lib/utils'
 import { getFileRenameSeq, wasFilePathRenamedSince, withFileSaveLock } from '@/store/file-actions'
+import { openFileHistory } from '@/store/file-history'
 import {
   isPreviewTargetRetargeted,
   isRenamedPreviewTarget,
@@ -935,18 +936,19 @@ interface PreviewFileRef {
   sessionId?: string
 }
 
-/** A PDF's own toolbar owns its corners, so its folder button sits in a header, drawn only with it. */
-function PdfRevealHeader({ filePath, sessionId }: PreviewFileRef) {
-  const origin = useMemo(() => ({ sessionId }), [sessionId])
+/** What every view of a file offers: where it is on disk and its saved versions. */
+export function PreviewFileActions(file: PreviewFileRef) {
+  return (
+    <>
+      <PreviewShowInFolder {...file} />
+      <FileHistoryButton {...file} />
+    </>
+  )
+}
 
-  return useLocalFile(filePath, origin) ? (
-    <PreviewModeSwitcher
-      active="rendered"
-      modes={[]}
-      onSelect={() => {}}
-      trailing={<PreviewShowInFolder filePath={filePath} sessionId={sessionId} />}
-    />
-  ) : null
+/** A PDF's own toolbar owns its corners, so the file's buttons sit in a header. */
+function PdfHeader(file: PreviewFileRef) {
+  return <PreviewModeSwitcher active="rendered" modes={[]} onSelect={() => {}} trailing={<PreviewFileActions {...file} />} />
 }
 
 function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, sessionId, text, truncated }: {
@@ -965,7 +967,7 @@ function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, s
 
   return (
     <>
-      <PreviewShowInFolder filePath={filePath} sessionId={sessionId} />
+      <PreviewFileActions filePath={filePath} sessionId={sessionId} />
       {exportable && <ReportExportMenu filePath={filePath} sessionId={sessionId} text={text} />}
       {canEdit && (
         <Tip label={`${t.preview.edit} (e)`}>
@@ -983,10 +985,11 @@ function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, s
   )
 }
 
-function FilePreviewWarning({ target, state, onSelectRendered, showSource }: {
+function FilePreviewWarning({ target, state, onSelectRendered, showHistory, showSource }: {
   target: PreviewTarget
   state: LocalPreviewState
   onSelectRendered?: () => void
+  showHistory: () => void
   showSource: () => void
 }) {
   const { t } = useI18n()
@@ -1009,6 +1012,7 @@ function FilePreviewWarning({ target, state, onSelectRendered, showSource }: {
     <PreviewEmptyState
       body={binary ? t.preview.binaryBody(target.label) : t.preview.largeBody(target.label, formatBytes(size))}
       primaryAction={{ label: t.preview.previewAnyway, onClick: showSource }}
+      secondaryAction={{ label: t.preview.versionHistory.title, onClick: showHistory }}
       title={binary ? t.preview.binaryTitle : t.preview.largeTitle}
       tone="warning"
     />
@@ -1527,6 +1531,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     return (
       <FilePreviewWarning
         onSelectRendered={onSelectRendered}
+        showHistory={() => openFileHistory({ path: filePath, storedId: sessionId })}
         showSource={() => setForcedPath(filePath)}
         state={state}
         target={target}
@@ -1537,11 +1542,9 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   if (isImage && state.dataUrl) {
     return (
       <div className="relative flex h-full w-full items-center justify-center overflow-auto bg-transparent p-4">
-        <PreviewShowInFolder
-          className="absolute right-3 top-3 z-10 size-7 bg-background/80 backdrop-blur"
-          filePath={filePath}
-          sessionId={sessionId}
-        />
+        <div className="absolute right-3 top-3 z-10 flex gap-1 [&>button]:size-7 [&>button]:bg-background/80 [&>button]:backdrop-blur">
+          <PreviewFileActions filePath={filePath} sessionId={sessionId} />
+        </div>
         <img
           alt={target.label}
           className="max-h-full max-w-full rounded-lg object-contain shadow-sm"
@@ -1555,7 +1558,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   if (isPdf && state.dataUrl && pdfUrl) {
     return (
       <div className="flex h-full w-full flex-col overflow-hidden bg-transparent">
-        <PdfRevealHeader filePath={filePath} sessionId={sessionId} />
+        <PdfHeader filePath={filePath} sessionId={sessionId} />
         <iframe
           aria-label={target.label}
           className="min-h-0 w-full flex-1 border-0 bg-white"

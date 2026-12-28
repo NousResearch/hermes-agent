@@ -5,7 +5,7 @@
    "undecided": 396
   },
   "rpc": {
-   "authority": 130,
+   "authority": 132,
    "keep-host-wide": 1,
    "undecided": 184
   },
@@ -637,6 +637,8 @@
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "reload.mcp", "kind": "rpc", "ref": ""},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "request.answer", "kind": "rpc", "ref": "D3"},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "rollback.diff", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "rollback.file_history", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "rollback.file_restore", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "rollback.list", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "rollback.restore", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "rollback.session_diff", "kind": "rpc", "ref": ""},

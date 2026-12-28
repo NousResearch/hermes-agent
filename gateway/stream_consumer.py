@@ -338,7 +338,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         """The turn's final as a prefix-stable bubble can show it: behind the text shown before the last tool. It
         continues the bubble when it starts with the text after that tool, or when the shown text already ends in
         exactly this paragraph (a redirect's fresh answer, an earlier answer reused after a silent tool). Any other
-        final is returned as it is: ``_send_frame`` closes the bubble as shown and the final goes out alone."""
+        final is returned as it is: ``_native_push`` closes the bubble as shown and the gateway sends the final."""
         final = self._clean_for_display(final_raw).strip()
         if not self._native_prefix_stable() or _is_intentional_silence_response(final):
             return final_raw

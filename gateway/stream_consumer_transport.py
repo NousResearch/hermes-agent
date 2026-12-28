@@ -74,7 +74,7 @@ class StreamTransportMixin:
 
         The one place that keeps a ``NATIVE_STREAM_PREFIX_STABLE`` bubble growing: each frame starts with the
         text the platform last accepted. An empty close repeats that text. Another text is held back, and as a
-        close it only closes the bubble as shown and reports failure, so the caller sends it as its own message."""
+        close it only closes the bubble as shown and reports failure."""
         frame, grows = text, True
         if self._grow_only:
             frame = text.strip() or self._last_sent_text  # outer blank lines: a final loses them too
@@ -451,6 +451,13 @@ class StreamTransportMixin:
         finalize = finalize and is_turn_final
         if not finalize and text == self._last_sent_text:
             return True  # unchanged — skip
+        if finalize and self._grow_only and not text.strip().startswith(self._last_sent_text):
+            # Another text than the bubble shows: only close it. Nothing is marked delivered and nothing is sent
+            # here, so whenever this is cancelled the gateway still sends the final, and is the only one to.
+            self._use_native_streaming = False
+            await self._try_frame(self._send_frame("", finalize=True), "Closing the shown stream failed: %s")
+            self._close_native_state()
+            return False
 
         # Mark a finalize frame delivered OPTIMISTICALLY, before the ack wait: WeCom
         # renders the bytes before the ack, so a gateway join-cancel mid-wait must not

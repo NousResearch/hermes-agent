@@ -22,7 +22,6 @@ import {
   $unreadFinishedSessionIds,
   getSessionOwnerHint,
   getSessionOwnerHints,
-  markSessionRead,
   sessionMatchesStoredId,
   sessionPinId
 } from './session'
@@ -682,38 +681,14 @@ export function splitUnreadMarkers(profile: string, ids: readonly string[]) {
   return { bare, connections }
 }
 
-type OwnsBotChat = (connectionId: string, profile: string) => boolean
-
-/** Retire Bot Chat markers: every one, or those of the owners `owns` accepts. */
-function ackOwnerMarkers(owns?: OwnsBotChat) {
+function ackOwnerMarkers() {
   for (const [profile, ids] of Object.entries($unreadFinishedMarkers.get())) {
-    const read = new Set(
-      ids.filter(id => {
-        const connection = markerConnection(profile, id)
-
-        return id.startsWith(OWNER_MARKER) && (!owns || Boolean(connection && owns(connection, profile)))
-      })
-    )
-
-    if (read.size) {
-      read.forEach(ackLiveFinish)
-      setMarkerBucket(profile, ids.filter(id => !read.has(id)))
-      $unreadFinishedSessionIds.set($unreadFinishedSessionIds.get().filter(id => !read.has(id)))
+    const kept = ids.filter(id => !id.startsWith(OWNER_MARKER))
+    if (kept.length !== ids.length) {
+      ids.forEach(ackLiveFinish)
+      setMarkerBucket(profile, kept)
     }
   }
-}
-
-/** Mark these rows read, and the Bot Chats of the owners `ownsBotChat` accepts. No other marker moves. */
-export function ackListedSessionsRead(rows: readonly SessionInfo[], ownsBotChat: OwnsBotChat): void {
-  for (const row of rows) {
-    ackSessionRow(row)
-
-    if ($unreadFinishedSessionIds.get().some(id => sessionMatchesStoredId(row, id))) {
-      markSessionRead(row.id)
-    }
-  }
-
-  ackOwnerMarkers(ownsBotChat)
 }
 
 /** UNREAD WRITER — the live busy→idle edge (session-states.ts) and any surface
@@ -1190,7 +1165,7 @@ function onListChange(): void {
 // letting it seed/ack against that partial view would clobber the primary's
 // whole-record writes — same isolation rule as the persisted session tiles.
 if (!isSecondaryWindow() && !isBrowserWindow()) {
-  $markAllReadVersion.listen(() => ackOwnerMarkers())
+  $markAllReadVersion.listen(ackOwnerMarkers)
   $sessions.listen(onListChange)
   $cronSessions.listen(onListChange)
   $messagingSessions.listen(onListChange)

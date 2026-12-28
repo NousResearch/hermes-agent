@@ -15,7 +15,7 @@ import { $notifications, clearNotifications } from '@/store/notifications'
 import { $profiles } from '@/store/profile'
 import { $messagingSessions, $sessions, $sessionsLoading, $unreadFinishedSessionIds } from '@/store/session'
 import { $sessionDotStateById } from '@/store/session-dot-state'
-import { $unreadFinishedMarkers, markSessionUnreadFinished, ownerUnreadId } from '@/store/session-unread'
+import { $unreadFinishedMarkers, markSessionUnreadFinished } from '@/store/session-unread'
 import { $unreadWriteGuard } from '@/store/session-unread-remote'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -105,7 +105,7 @@ it('offers Mark all as read for chats marked unread by hand, and clears them on 
   expect(button()).toBeNull()
 })
 
-it('leaves every chat the list is not showing unread: filtered out, folded away or under a hidden agent', async () => {
+it('clears every finish mark, but a mark set by hand only on a chat the list shows', async () => {
   $sidebarHideMessaging.set(true)
   $hiddenSidebarAgents.set([agentSidebarKey({ connectionId: 'box', profile: 'hidden' })])
   $sidebarAgentExpanded.set({ [agentSidebarKey({ connectionId: 'box', profile: 'folded' })]: false })
@@ -121,7 +121,6 @@ it('leaves every chat the list is not showing unread: filtered out, folded away 
   ])
   markSessionUnreadFinished('finished')
   markSessionUnreadFinished('hidden-finished', 'hidden')
-  // Each agent's own Bot Chat: the folded agent's card is on screen, the hidden one's is not.
   markSessionUnreadFinished('bot', 'folded', 'box')
   markSessionUnreadFinished('bot', 'hidden', 'box')
   mount()
@@ -129,11 +128,16 @@ it('leaves every chat the list is not showing unread: filtered out, folded away 
 
   await act(async () => void fireEvent.click(button()!))
 
-  const hiddenBot = ownerUnreadId('bot', 'hidden', 'box')
   expect(saved()).toEqual([['shown', false, undefined, 'default']])
-  expect($unreadFinishedMarkers.get()).toEqual({ hidden: ['hidden-finished', hiddenBot] })
-  expect([...$unreadFinishedSessionIds.get()].sort()).toEqual([hiddenBot, 'hidden-finished'])
-  // Nothing left on screen to clear, though chats out of view are still unread.
+  expect($unreadFinishedMarkers.get()).toEqual({})
+  expect($unreadFinishedSessionIds.get()).toEqual([])
+  // Filtered out, folded away or under a hidden agent: still unread, here and on the backend.
+  expect([...$sessions.get(), ...$messagingSessions.get()].filter(row => row.unread).map(row => row.id)).toEqual([
+    'folded',
+    'hidden',
+    'telegram'
+  ])
+  // Those alone do not offer the button.
   expect(button()).toBeNull()
 })
 

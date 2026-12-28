@@ -12,7 +12,7 @@ import { Search } from '@/lib/icons'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
-import { $hasListedUnread, markListedChatsRead } from '@/store/mark-all-read'
+import { $hasSidebarUnread, markSidebarRead } from '@/store/mark-all-read'
 import { $portalSidebarStyle, isCondensedSidebarStyle } from '@/store/portal-sidebar-style'
 import { $remoteLaunchActive } from '@/store/remote-launch'
 import { $gatewayState } from '@/store/session'
@@ -85,7 +85,7 @@ export function PortalSidebarHead({
 }) {
   const { t } = useI18n()
   const filterInHeader = useFilterInHeader(search.open)
-  const hasUnread = useStore($hasListedUnread)
+  const hasUnread = useStore($hasSidebarUnread)
   const gatewayState = useStore($gatewayState)
   const remoteLaunchActive = useStore($remoteLaunchActive)
   const showConnecting = gatewayState !== 'open' && remoteLaunchActive
@@ -111,7 +111,7 @@ export function PortalSidebarHead({
             <Button
               aria-label={t.sidebar.markAllRead}
               className="portal-sidebar-search-toggle"
-              onClick={() => void markListedChatsRead().then(onMarkedRead)}
+              onClick={() => void markSidebarRead().then(onMarkedRead)}
               size="icon"
               variant="ghost"
             >

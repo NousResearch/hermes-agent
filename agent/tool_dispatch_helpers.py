@@ -654,7 +654,7 @@ def make_tool_result_message(
     """
     # Replay-recovery callers bypass the executor's canonical-id helper, so normalize here too.
     tool_call_id = _normalize_tool_call_id(tool_call_id)
-    content = _neutralize_steer_marker(content)
+    content = neutralize_steer_marker(content)
     source = untrusted_source or name
     untrusted = untrusted_source is not None or _is_untrusted_tool(name)
     # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
@@ -688,11 +688,13 @@ _UNTRUSTED_WRAP_MIN_CHARS = 32
 # Case-insensitive so a differently-cased tag can't forge or prematurely close the boundary.
 _DELIMITER_TOKEN_RE = re.compile(r"untrusted_tool_result", re.IGNORECASE)
 
-# The /steer marker's name (prompt_builder.STEER_MARKER_OPEN/CLOSE) in any case or separators. STEER_CHANNEL_NOTE
-# gives that exact marker the user's authority, and a genuine steer is never tool content (steer_user_row), so
-# in a result it can only be forged — by a page, a file or an MCP server. The relabel stays readable and is final.
-_STEER_MARKER_IN_RESULT_RE = re.compile(r"OUT[\W_]*OF[\W_]*BAND[\W_]*USER[\W_]*MESSAGE(?! \(quoted\))", re.IGNORECASE)
-_STEER_MARKER_RELABEL = "out-of-band user message (quoted)"
+# The bracketed name of the /steer marker (prompt_builder.STEER_MARKER_OPEN/CLOSE) in any case or separators.
+# STEER_CHANNEL_NOTE gives that exact marker the user's authority, and a genuine steer is never tool content
+# (steer_user_row), so in a result it is forged or quoted: by a page, a file, an MCP server or a stored transcript.
+# The bracket is required, so prose and code that only use the words read back unchanged; the relabel is final.
+_STEER_MARKER_IN_RESULT_RE = re.compile(
+    r"\[([\s/]{0,8})" + r"(?:[^\w\[\]]|_){0,8}".join(("OUT", "OF", "BAND", "USER", "MESSAGE")), re.IGNORECASE)
+_STEER_MARKER_RELABEL = r"[\1quoted out-of-band user message"
 
 
 def _is_untrusted_tool(name: Optional[str]) -> bool:
@@ -782,14 +784,14 @@ def _neutralize_delimiters(content: str) -> str:
     return _DELIMITER_TOKEN_RE.sub("untrusted-tool-result", content)
 
 
-def _neutralize_steer_marker(content: Any) -> Any:
-    """Relabel a forged /steer marker in any tool's result: a string, or the text parts of a
+def neutralize_steer_marker(content: Any) -> Any:
+    """Relabel a forged or quoted /steer marker in any tool's result: a string, or the text parts of a
     multimodal list (outer list rebuilt). Non-text content is returned unchanged."""
     if isinstance(content, str):
         return _STEER_MARKER_IN_RESULT_RE.sub(_STEER_MARKER_RELABEL, content)
     if isinstance(content, list):
         return [
-            {**item, "text": _neutralize_steer_marker(item["text"])} if _is_text_item(item) else item
+            {**item, "text": neutralize_steer_marker(item["text"])} if _is_text_item(item) else item
             for item in content
         ]
     return content
@@ -852,5 +854,6 @@ __all__ = [
     "_trajectory_normalize_msg",
     "_worker_abandoned",
     "make_tool_result_message",
+    "neutralize_steer_marker",
     "untrusted_bridge_entry",
 ]

@@ -87,19 +87,20 @@ def test_masked_even_when_local_redaction_is_off(fire, monkeypatch):
     assert TOKEN not in body.decode("utf-8")
 
 
-def test_json_tool_result_still_parses_after_masking(fire):
-    """Tool results are JSON documents in a string; masking them as text can eat a closing quote."""
-    _, body = fire(result=json.dumps({"output": f"DB_PASSWORD={OPAQUE}", "exit_code": 0}))
-    result = json.loads(json.loads(body)["extra"]["result"])
-    assert OPAQUE not in result["output"]
-    assert result["exit_code"] == 0
-
-
-def test_json_result_with_an_unrepresentable_number_is_not_rewritten_to_infinity(fire):
-    _, body = fire(result=f'{{"n": 1e400, "output": "{TOKEN}"}}')
-    result = json.loads(body)["extra"]["result"]
-    assert TOKEN not in result
-    assert '"n": 1e400' in result
+def test_json_tool_result_keeps_everything_but_the_secrets(fire):
+    """Tool results are JSON documents in a string. Masking them as text can eat a closing quote, and
+    rebuilding them changes numbers Python cannot hold and drops repeated keys."""
+    before = (f'{{"output":  "DB_PASSWORD={OPAQUE}", "n": 1e400, "m": 1e-400, "s": "\\ud800 {TOKEN}",\n "api_key": "{OPAQUE}",'
+              f' "x": "{TOKEN}", "x": [{{"api_key": "{OPAQUE}"}}, "build-7f3a9c2e1d4b", "é"], "{TOKEN}": 1}}')
+    _, body = fire(result=before)
+    after = json.loads(body)["extra"]["result"]
+    assert OPAQUE not in after and TOKEN not in after
+    parsed = json.loads(after)
+    assert parsed["output"].startswith("DB_PASSWORD=")
+    assert parsed["x"][1:] == ["build-7f3a9c2e1d4b", "é"]
+    for untouched in ('{"output":  "', '"n": 1e400, "m": 1e-400, ', ',\n "api_key": ', '"build-7f3a9c2e1d4b", "é"], "'):
+        assert untouched in after
+    assert after.count('"x": ') == 2
 
 
 def test_ordinary_content_and_identifiers_arrive_unchanged(fire):

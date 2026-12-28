@@ -44,6 +44,8 @@ MAX_DELIVERY_ATTEMPTS = 2
 RETRY_BACKOFF_SECONDS = 1.0
 QUEUE_MAX_SIZE = 256
 
+_JSON_STRING_RE = re.compile(r'(?P<string>"(?:[^"\\]|\\.)*+")(?P<colon>\s*:\s*)?')
+
 # (home, event, url) triples already wired in this process. Home is part of the key so a
 # multiplexed gateway's secondary profiles (own plugin managers) can register identical targets.
 _registered: set[tuple[str, str, str]] = set()
@@ -291,11 +293,11 @@ def _scrub(text: str) -> str:
 def _redact_text(text: str, key: str) -> str:
     if text.lstrip()[:1] in ("{", "["):  # most tool results are a JSON document in a string: keep it parseable
         try:
-            document = json.loads(text)
-            cleaned = _redact_value(document)
-            return text if cleaned == document else json.dumps(cleaned, ensure_ascii=False, allow_nan=False)
-        except (ValueError, RecursionError):  # not JSON, or a number (1e400) that would not survive the rewrite
+            json.loads(text)
+        except (ValueError, RecursionError):
             pass
+        else:
+            return _redact_json_strings(text)
     scrubbed = _scrub(text)
     if scrubbed == text and is_secret_field_name(key):
         # An opaque value is only recognisable next to its field name.
@@ -303,6 +305,23 @@ def _redact_text(text: str, key: str) -> str:
         if _scrub(field_text) != field_text:
             return "***"
     return scrubbed
+
+
+def _redact_json_strings(document: str) -> str:
+    """Valid JSON text with its strings masked in place, so numbers, layout and repeated keys stay."""
+    key, value_at = "", -1
+
+    def mask(token: re.Match) -> str:
+        nonlocal key, value_at
+        text = json.loads(token["string"])
+        if token["colon"]:
+            key, value_at = text, token.end()
+            masked = _scrub(text)
+        else:
+            masked = _redact_text(text, key if token.start() == value_at else "")
+        return token[0] if masked == text else json.dumps(masked) + (token["colon"] or "")
+
+    return _JSON_STRING_RE.sub(mask, document)
 
 
 def _build_delivery(

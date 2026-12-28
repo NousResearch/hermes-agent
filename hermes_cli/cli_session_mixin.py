@@ -918,7 +918,7 @@ class CLISessionMixin:
                 return None
             truncated = outcome.prefix
             # Canonical editable prefill: the raw carrier holds the reference-summary wrapper.
-            removed_text = outcome.live_text or removed_text
+            removed_text = self._undo_content_to_text(outcome.live_text) or removed_text
             removed_count = outcome.rewound_count or removed_count
 
         # Publish only after the durable rewind succeeds (or no store exists).
@@ -932,7 +932,9 @@ class CLISessionMixin:
 
     @staticmethod
     def _undo_content_to_text(content) -> str:
-        """Flatten message content (str or content-part list) to plain text."""
+        """What the person wrote in a message's content (str or content-part list), as plain text."""
+        from session_rules.mixed_batches import without_background_results
+        content = without_background_results(content)
         if isinstance(content, str):
             return content
         if isinstance(content, list):

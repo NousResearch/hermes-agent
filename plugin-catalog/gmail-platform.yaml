@@ -1,0 +1,45 @@
+name: gmail-platform
+repo: https://github.com/aiordanescu/hermes-gmail
+sha: 0a7177dc5c42332e02fd639a2e13443f3cffcb8f
+subdir: gmail
+title: "Gmail Channel"
+description: >-
+  Gmail as a Hermes platform, for an agent with a mailbox of its own. A mail from an approved sender runs one agent
+  turn, and the final answer goes back in the same thread. Only addresses and domains you list are answered, and only
+  with a valid DKIM signature of the sender's domain, unless you relax that. Of any other mail only the headers are
+  fetched: no model runs and nothing is sent.
+  A reply can also go to listed people in To or Cc (off by default). By default mail can use web search, its own
+  pictures and installed skills; other tools, scripts and commands have to be named. Approval requests in these turns
+  are refused. New mail is found by polling, or announced through your own Pub/Sub subscription.
+  Hermes keeps the Google sign-ins: gmail.readonly and gmail.send, and Pub/Sub only if you use push. The plugin sees no
+  token and uses no Google login of the host. It connects to gmail.googleapis.com and pubsub.googleapis.com. The
+  machine's proxy, CA and TLS key logging settings still apply. Approved mail goes to the model you configured, and Hermes
+  keeps these conversations in its session database. A SQLite file in the plugin data folder keeps handled mail ids, the
+  position in the mailbox and answers until they are sent. To see which profile runs a mail, it also reads
+  config.yaml in the gateway's profiles. No inbound listener or telemetry.
+maintainer: aiordanescu
+tier: community
+category: platform
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/aiordanescu/hermes-gmail#readme
+version: "2.0.0"
+readme: true
+platforms: [linux, macos]
+known_issues:
+  - "With more than one Hermes profile, start the gateway in default and put the mailbox in another profile, until a release has NousResearch/hermes-agent#177917. Mail can still run in default. The plugin refuses the setups it can recognize as wrong, and gmail check warns about the others."
+  - "If Google loses the answer to a send and doesn't show the sent mail for more than 90 seconds, the same reply goes out a second time."
+  - "While your Google OAuth app is in Testing, Google ends every sign-in after 7 days. Publish it, or make it internal in a Workspace."
+  - "Give the agent a mailbox of its own. It reads and answers from the one you sign in with."
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - on_session_end
+    - post_llm_call
+    - post_tool_call
+    - pre_background_review
+    - pre_llm_call
+    - pre_tool_call
+  provides_middleware: []
+  requires_env:
+    - GMAIL_OAUTH_CLIENT_ID
+    - GMAIL_OAUTH_CLIENT_SECRET

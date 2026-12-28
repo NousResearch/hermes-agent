@@ -140,6 +140,7 @@ _WS_CHAT_METHODS = frozenset({
     "shell.exec",  # one captured ``!cmd`` in this chat's folder
     "session.resume",  # attaches to a chat already loaded; adopting an unloaded one stays in the chain
     "file.attach", "image.attach_bytes", "media.attach_bytes",  # staged for this chat's next submit
+    "rollback.file_restore",  # one file in this chat's folder; may wait for the checkpoint store
 })
 _WS_CHANGES = object()
 # How long a request started on an idle socket holds the frames behind it. Quick requests finish within it,

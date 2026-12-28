@@ -65,6 +65,7 @@ def test_host_is_read_as_the_shell_joins_the_word(command):
     "curl https://\u4f8b\u3048.jp/",
     "curl https://\u043f\u043e\u0447\u0442\u0430.\u0440\u0444/",  # an ordinary Russian name
     "curl https://\u043f\u043e\u0447\u0442\u0430.example/",
+    "git commit -m 'https://\u0445\u0445\u0445/\u043f\u0443\u0442\u044c'",  # a placeholder: no top-level domain to judge it by
     "curl https://\u0441\u043e\u0441\u043e.\u0440\u0444/",  # only lookalikes, under a Cyrillic TLD
     "curl https://xn--/ https://xn--99999999.test/",  # not decodable
     "curl https://example.test/p\u0430y?q=\u0440\u0430\u0443",  # path and query are not the host
@@ -79,7 +80,7 @@ def test_host_is_read_as_the_shell_joins_the_word(command):
     "git commit -m '_https://example.test_\u043e\u043f\u0438\u0441\u0430\u043d\u0438\u0435.md'",
     "gh pr create --body \"\\`https://example.test\\`\u043e\u043f\u0438\u0441\u0430\u043d\u0438\u0435-API.md\"",
     "printf 'https://example.test\\n\u043e\u043f\u0438\u0441\u0430\u043d\u0438\u0435\\n'",
-    "git commit -F - <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0438 \u0434\u0430\u043b\u0435\u0435\nEOF",  # a heredoc body is text
+    "git commit -F - <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0438.\u0434\u0430\u043b\u0435\u0435\nEOF",  # a heredoc body is text
     "git commit -m \"$(cat <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nEOF\n)\"",
     "tee a.md <<EOF\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.md\nEOF",
     "git commit -m 'https://example.test]\u043e\u043e'",  # the trailing text is only lookalikes

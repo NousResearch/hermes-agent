@@ -51,7 +51,7 @@ def _is_lookalike(host: str) -> bool:
         cut = _LABEL_END_RE.split(typed)[0]
         label = _decoded_label(cut)
         # No top-level domain mixes alphabets; one that seems to has text glued to it (``test\nописание``).
-        if (position or len(labels) == 1) and _imitates_latin(label, top_level):
+        if (position or len(labels) == 1) and _imitates_latin(label, top_level if position else label):
             return True
         if position == 0 or cut != typed:
             top_level = label  # the host may end here

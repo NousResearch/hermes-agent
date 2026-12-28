@@ -296,16 +296,24 @@ def test_an_unknown_connection_or_this_machines_own_is_not_relayed(webapp):
     "/x/../api/profiles", "/./api/profiles", "/../api/profiles", "/x/%2e%2e/api/profiles", "/%2E/api/profiles",
     "/x/.%2e/api/profiles", "/x/../api/relay/second/api/profiles", "/./api/relay/second/api/profiles",
 ])
-def test_a_relayed_path_with_dot_segments_is_not_sent(webapp, rest):
-    """The HTTP client resolves dot segments before it sends: the path checked here (not another
-    relay, under the connection's base URL) would not be the path the saved credential goes to."""
+def test_a_relayed_path_with_dot_segments_is_not_sent(webapp, monkeypatch, rest):
+    """The HTTP client resolves literal dot segments before it sends, and the far side may resolve
+    encoded ones: the path checked here (not another relay, under the connection's base URL) would
+    not be the path the saved credential goes to."""
     raw = f"/api/relay/{webapp.id}{rest}"
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
              "path": urllib.parse.unquote(raw), "raw_path": raw.encode(), "query_string": b"", "root_path": "",
              "server": ("localhost", 80), "client": ("127.0.0.1", 50000),
              "headers": [(b"host", b"localhost"), *((k.lower().encode(), v.encode()) for k, v in _SESSION.items())]}
     sent: list[dict] = []
+    reached: list[str] = []
 
+    def record(request):
+        reached.append(str(request.url))
+        return httpx.Response(200, stream=httpx.ByteStream(b"{}"))  # the relay streams it unread
+
+    monkeypatch.setattr(webapp_relay_proxy, "relay_client",
+                        lambda _state: httpx.AsyncClient(transport=httpx.MockTransport(record)))
     messages = iter([{"type": "http.request", "body": b"", "more_body": False}])
 
     async def receive():
@@ -317,7 +325,7 @@ def test_a_relayed_path_with_dot_segments_is_not_sent(webapp, rest):
     asyncio.run(webapp.server.app(scope, receive, send))
 
     assert next(m["status"] for m in sent if m["type"] == "http.response.start") == 400
-    assert "requests" not in webapp.seen
+    assert reached == []
 
 
 def test_a_credential_the_gateway_refuses_asks_for_an_update_instead_of_this_gateways_sign_in(webapp):

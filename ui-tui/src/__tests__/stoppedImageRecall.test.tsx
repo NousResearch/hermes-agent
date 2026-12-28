@@ -57,6 +57,7 @@ afterEach(() => {
 /** The real composer, submit and key-handling hooks over a gateway that accepts every prompt. */
 function mount() {
   const prompts: Array<{ attachments?: unknown; text: string }> = []
+  const ids: string[] = []
 
   const gw = {
     isCanonical: true,
@@ -66,6 +67,7 @@ function mount() {
       }
 
       prompts.push({ attachments: params.attachments, text: params.text })
+      ids.push(params.submission_id)
       const { profileHome, storedSid } = captureDestination()
 
       return { input_id: params.submission_id, status: 'started', target_profile_home: profileHome, target_session_id: storedSid }
@@ -108,6 +110,7 @@ function mount() {
   unmount = () => instance.unmount()
 
   return {
+    ids,
     prompts,
     input: () => composer.state.input,
     key: async (sequence: string) => {
@@ -185,4 +188,35 @@ it('the image stays with its message: not in another chat, not mixed into the dr
   expect(chat.input()).toContain('new draft')
   await chat.sendComposer()
   expect(chat.prompts.at(-1)).toEqual({ attachments: [image('b')], text: 'new draft' })
+})
+
+/** Two queued messages with a picture each; `started` of them make up the turn the user then stops. */
+async function stopQueued(captions: [string, string], started: number[]) {
+  const chat = mount()
+  patchUiState({ busyInputMode: 'queue' })
+  await chat.send('something long')
+  await chat.send(captions[0], 'first')
+  await chat.send(captions[1], 'second')
+  turnController.recordMessageComplete({ status: 'complete', text: 'done' } as any)
+  turnController.interrupted = false
+  patchUiState({ busy: true })
+  turnController.startedOn(started.map(n => chat.ids[n]!))
+  await chat.stop()
+  await chat.key(UP)
+
+  return chat
+}
+
+it('of two queued messages with the same caption, Up restores the image of the one that was stopped', async () => {
+  const chat = await stopQueued(['describe', 'describe'], [1])
+  await chat.sendComposer()
+  expect(chat.prompts.at(-1)).toEqual({ attachments: [image('first')], text: 'describe' })
+})
+
+it('queued messages that ran as one turn each come back with their own image', async () => {
+  const chat = await stopQueued(['this one', 'that one'], [1, 2])
+  expect(chat.input()).toContain('that one')
+  await chat.key(UP)
+  await chat.sendComposer()
+  expect(chat.prompts.at(-1)).toEqual({ attachments: [image('first')], text: 'this one' })
 })

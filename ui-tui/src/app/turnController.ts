@@ -382,9 +382,9 @@ class TurnController {
     resetFlowOverlays()
   }
 
-  /** The running turn answers the message whose model text is `text`. */
-  startedOn(text: string) {
-    noteTurnStarted(text, getUiState().sid)
+  /** The running turn answers the messages sent as `submissionIds`. */
+  startedOn(submissionIds: readonly string[]) {
+    noteTurnStarted(submissionIds, getUiState().sid)
   }
 
   // `keepBusy` holds the session busy after interrupting so a queued message

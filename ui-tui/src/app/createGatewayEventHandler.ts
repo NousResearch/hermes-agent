@@ -703,13 +703,13 @@ function applySessionInfo(payload: unknown, { appendMessage, setHistoryItems, se
 
   // A busy-time admission painted no bubble at submit; paint it when the
   // authority starts it, so it lands after the previous assistant reply.
-  for (const started of newlyStartedRows(current?.pending_submissions, incoming.pending_submissions)) {
+  newlyStartedRows(current?.pending_submissions, incoming.pending_submissions).forEach((started, _index, rows) => {
+    turnController.startedOn(rows.map(row => row.input_id ?? row.admission_id)) // several rows can share one turn
     markBubbleShown(started.input_id)
-    turnController.startedOn(started.user ?? '')
     // Submitted here: show it as it was typed, chips and their sections.
     const pastes = started.user ? takePastes(started.user) : undefined
     appendMessage({ role: 'user', text: pastes?.display ?? started.user, ...(pastes && { pastes: pastes.pastes }) })
-  }
+  })
 
   // A replayed snapshot can be the only terminal signal after reconnect.
   // Missing running on older gateways must not clear a live turn.

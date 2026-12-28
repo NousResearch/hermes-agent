@@ -1,6 +1,6 @@
 name: weixin
 repo: https://github.com/NousResearch/hermes-official-plugins
-sha: e20fbfce530fc3999ca1ca9501324f5c43902656
+sha: 849a6bbe67b4321431098c2b69a9fa4a4f013f01
 subdir: weixin
 description: "Weixin (personal WeChat) messaging platform over Tencent's iLink Bot API: QR login in `hermes gateway setup`, DMs with pairing or allowlists, native images, video, voice and documents through the encrypted CDN, and cron home-channel delivery (deliver=weixin). Installed by default on Hermes 0.24.0 and newer; it stays idle until you log in. Formerly built into Hermes core; existing users are migrated automatically. Disclosure — messages and media travel between Tencent's iLink servers (ilinkai.weixin.qq.com, novac2c.cdn.weixin.qq.com) and your Hermes gateway using the bot token from your own QR login, which is saved in your profile's .env and weixin/accounts/. The plugin also downloads image URLs that appear in replies so it can send them as native media, and keeps the text of recent messages on this machine so the agent can read what a quoted message said."
 maintainer: NousResearch
@@ -8,9 +8,9 @@ tier: official
 default: ">=0.24.0"
 category: platform
 requires_hermes: ">=0.22.3"
-version: "2.0.4"
+version: "2.0.5"
 docs_url: https://github.com/NousResearch/hermes-official-plugins/tree/main/weixin
-image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/e20fbfce530fc3999ca1ca9501324f5c43902656/assets/weixin.jpg
+image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/849a6bbe67b4321431098c2b69a9fa4a4f013f01/assets/weixin.jpg
 platforms: []
 capabilities:
   provides_tools: []

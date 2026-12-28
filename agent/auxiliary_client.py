@@ -43,6 +43,7 @@ from agent.opencode_affinity import layer_caller_headers
 from agent.auxiliary_fallback_recovery import entry_pins, reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
+from agent.auxiliary_stream_recovery import _fresh_codex_retry_client, open_stream_with_pool_recovery
 from agent.auxiliary_profile_gates import (
     PROFILE_REASONING_KEYS, contains_profile_reasoning_fields, profile_forwards_max_tokens, resolve_aux_extra_body_reasoning,
 )
@@ -7890,7 +7891,6 @@ def _call_llm_impl(
         kwargs["stream"] = True
         if stream_options:
             kwargs["stream_options"] = stream_options
-        from agent.auxiliary_stream_recovery import open_stream_with_pool_recovery
         return open_stream_with_pool_recovery(req, retry_kwargs, task=task)
 
     def _primary() -> Any:
@@ -7919,8 +7919,7 @@ def _call_llm_impl(
     if exc is None:
         return resp
     failure = _primary_failure(req, exc)
-    # Bounded same-provider retry (backoff, auxiliary.transient_retries) for transient blips before fallback:
-    # a dropped connection shouldn't abandon a healthy provider (matters for pinned MoA advisors).
+    # A dropped connection should not abandon a healthy provider before the bounded retries.
     if _should_retry_same_provider(task, failure, ""):
         _max_transient_retries = _transient_retry_count()
         for _attempt in range(1, _max_transient_retries + 1):
@@ -7929,6 +7928,7 @@ def _call_llm_impl(
                         "retrying same provider after %.1fs before fallback: %s",
                         task or "call", _attempt, _max_transient_retries, _backoff, failure.error)
             time.sleep(_backoff)
+            client = _fresh_codex_retry_client(client, req, task, main_runtime)
             resp, exc = _outcome(_primary)
             if exc is None:
                 return resp
@@ -8069,7 +8069,6 @@ async def _async_call_llm_impl(
         return await asyncio.to_thread(_validate_llm_response, await _relay_async_completion(
             client, kwargs, provider=request_provider, api_mode=req.resolved_api_mode, create=_acreate),
             task, provider=request_provider, base_url=req.base_info, client=client)
-    # Retry ONCE on the same provider for a transient blip before fallback (see call_llm()). (PR #16587)
     resp, exc = await _aoutcome(_primary())
     if exc is None:
         return resp
@@ -8078,6 +8077,7 @@ async def _async_call_llm_impl(
     if _should_retry_same_provider(task, failure, " (async)"):
         logger.info("Auxiliary %s (async): transient transport error; retrying "
                     "once on the same provider before fallback: %s", task or "call", failure.error)
+        client = _fresh_codex_retry_client(client, req, task, main_runtime)
         resp, exc = await _aoutcome(_primary())
         if exc is None:
             return resp

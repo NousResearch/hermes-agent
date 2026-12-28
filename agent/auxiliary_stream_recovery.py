@@ -1,4 +1,4 @@
-"""Credential recovery for an auxiliary stream that fails before its first chunk.
+"""Recover auxiliary streams before user-visible output.
 
 ``call_llm(stream=True)`` (the MoA aggregator) hands the caller a raw stream, so the recovery
 ladder that refreshes or rotates a pooled credential for complete-response calls never ran there,
@@ -13,7 +13,10 @@ account decision, and a rebuilt client would carry the same key anyway.
 
 from __future__ import annotations
 
-from typing import Any
+import logging
+from typing import Any, Optional
+
+logger = logging.getLogger("agent.auxiliary_client")
 
 
 def _open(aux: Any, client: Any, kwargs: dict[str, Any], req: Any, task: str | None) -> Any:
@@ -66,3 +69,25 @@ def open_stream_with_pool_recovery(req: Any, retry_kwargs: dict[str, Any], *, ta
         retry_kwargs["main_runtime"], None, req.kwargs.get("timeout"))
     return aux._drive_ladder(_credential_ladder(aux, failure, route, req.kwargs),
                              _performer(aux, req, retry_kwargs, task))
+
+
+def _fresh_codex_retry_client(
+    client: Any, req: Any, task: Optional[str],
+    main_runtime: Optional[dict[str, Any]],
+) -> Any:
+    """Reacquire a closed Codex transport without changing the retry route."""
+    from agent import auxiliary_client as aux
+
+    if (task == "vision" or not isinstance(client, (aux.CodexAuxiliaryClient, aux.AsyncCodexAuxiliaryClient))
+            or not client._real_client.is_closed()):
+        return client
+    try:
+        fresh, _ = aux._get_cached_client(
+            req.resolved_provider, req.resolved_model,
+            async_mode=isinstance(client, aux.AsyncCodexAuxiliaryClient), base_url=req.resolved_base_url,
+            api_key=req.resolved_api_key, api_mode=req.resolved_api_mode, main_runtime=main_runtime, task=task,
+        )
+    except Exception:
+        logger.debug("Auxiliary %s: could not reacquire Codex client for retry", task or "call", exc_info=True)
+        return client
+    return fresh if isinstance(fresh, type(client)) else client

@@ -1,7 +1,10 @@
 """Regression coverage for provider-scoped auxiliary cache eviction (#113022)."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 import agent.auxiliary_client as aux
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
@@ -80,3 +83,53 @@ def test_pool_rotation_evicts_client_built_with_revoked_credential(monkeypatch):
 
     assert stale_key not in aux._client_cache
     pool.mark_exhausted_and_rotate.assert_called_once()
+
+
+@pytest.mark.parametrize("async_mode", [False, True], ids=["sync", "async"])
+def test_codex_retry_replaces_timed_out_client(monkeypatch, async_mode):
+    created = []
+
+    class ResponsesClient:
+        api_key = "test-key"
+        base_url = "https://chatgpt.com/backend-api/codex"
+        closed = False
+
+        def __init__(self):
+            self.responses = SimpleNamespace(create=self.create)
+            created.append(self)
+
+        def is_closed(self):
+            return self.closed
+
+        def close(self):
+            self.closed = True
+
+        def create(self, **kwargs):
+            assert not self.closed, "retried with a closed Codex client"
+            return SimpleNamespace(
+                output=[SimpleNamespace(type="message", content=[
+                    SimpleNamespace(type="output_text", text="summary"),
+                ])],
+                status="completed", usage=None,
+            )
+
+    def resolve(provider, model, async_mode, **kwargs):
+        assert provider == "openai-codex"
+        client = aux.CodexAuxiliaryClient(ResponsesClient(), model)
+        return (aux.AsyncCodexAuxiliaryClient(client) if async_mode else client), model
+
+    def start(guard):
+        if guard._client is created[0]:
+            guard._close_client_on_timeout()
+
+    monkeypatch.setattr(aux, "_client_cache", {})
+    monkeypatch.setattr(aux, "resolve_provider_client", resolve)
+    monkeypatch.setattr(aux, "_resolve_task_provider_model", lambda *args: ("openai-codex", "gpt-5.5", None, None, None))
+    monkeypatch.setattr(aux._CodexStreamGuard, "start", start)
+    monkeypatch.setattr(aux, "_TRANSIENT_RETRY_BACKOFF_BASE", 0)
+    kwargs = {"task": "compression", "messages": [{"role": "user", "content": "summarize"}]}
+    result = asyncio.run(aux.async_call_llm(**kwargs)) if async_mode else aux.call_llm(**kwargs)
+
+    assert result.choices[0].message.content == "summary"
+    assert len(created) == 2
+    assert created[0].closed and not created[1].closed

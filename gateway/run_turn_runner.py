@@ -152,7 +152,7 @@ def _agent_persisted_flag(result, agent) -> bool:
     # retryable user row only when the agent never wrote it. The turn-start flush stamps the row it wrote
     # (``_db_persisted``), and a later tool-round failure must not get a second copy of that row.
     if str(result.get("failure_reason") or "").startswith("session_persistence_failed:"):
-        from agent.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
         idx, messages = getattr(agent, "_persist_user_message_idx", None), result.get("messages") or []
         user_row = messages[idx] if isinstance(idx, int) and 0 <= idx < len(messages) else None
         return isinstance(user_row, dict) and bool(user_row.get(_DB_PERSISTED_MARKER))

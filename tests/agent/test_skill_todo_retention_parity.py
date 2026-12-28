@@ -26,7 +26,7 @@ import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     _MAX_PRUNED_SKILL_MARKERS,
     _skill_pruned_marker,
 )
@@ -146,7 +146,7 @@ class TestPrunedSkillReloadNotice:
     def test_notice_does_not_feed_the_marker_extractor(self):
         """The notice must never re-trigger marker extraction on the next
         boundary — it references skills WITHOUT the canonical prefix."""
-        from agent.context_compressor import _extract_pruned_skill_names
+        from agent.compaction.context_compressor import _extract_pruned_skill_names
 
         notice = _pruned_skill_reload_notice(
             [{"role": "user", "content": _skill_pruned_marker("once")}]
@@ -204,7 +204,7 @@ class TestSkillGuidanceSurvivesWithTodos:
     def test_synthetic_row_classification_unbroken(self, tmp_path):
         """A snapshot+notice appended as its own row must still classify as
         compression scaffolding, never as a real user turn."""
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
         from agent.compaction.conversation_compression import _is_real_user_message
 
         summary = (

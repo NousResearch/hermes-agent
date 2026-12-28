@@ -10,7 +10,7 @@ from acp.schema import AgentMessageChunk, TextContentBlock, UserMessageChunk
 
 from acp_adapter.events import _build_plan_update_from_todo_result
 from acp_adapter.tools import build_tool_complete, build_tool_start, coerce_tool_args
-from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
+from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.turn_failure_copy import (
     CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE)
 from session_rules.turns import _may_carry_paraphrased_handoff

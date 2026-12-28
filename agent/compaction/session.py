@@ -142,7 +142,7 @@ class ContextEngineAdapter:
         force: bool,
         bypass_cooldown: bool,
     ) -> EngineResult:
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
 
         engine = self.engine
         if isinstance(engine, ContextCompressor):

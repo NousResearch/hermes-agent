@@ -185,11 +185,12 @@ def split_entry(path: str) -> tuple[str, str]:
     return parent, leaf
 
 
-def is_protected_path(path: str, *, follow: bool = True) -> Optional[str]:
+def is_protected_path(path: str, *, follow: bool = True, parents: bool = True) -> Optional[str]:
     """Description of the protected runtime path ``path`` touches, else ``None``.
 
     ``follow=False`` keeps the final component unresolved (the entry itself, for
-    ops that unlink/rename a symlink rather than its target)."""
+    ops that unlink/rename a symlink rather than its target). ``parents=False``
+    leaves out a directory that only contains a protected path."""
     if follow:
         resolved = _normalize_path(path)
     else:
@@ -199,7 +200,7 @@ def is_protected_path(path: str, *, follow: bool = True) -> Optional[str]:
     if not resolved:
         return None
     for protected, description in _protected():
-        if _overlaps(resolved, protected):
+        if _overlaps(resolved, protected) and (parents or not protected.startswith(resolved + os.sep)):
             return description
     return None
 
@@ -292,6 +293,13 @@ def _without_group_close(words: list[str]) -> list[str]:
         if closing > 0:
             out[at], extra = out[at][:-closing], extra - closing
     return out
+
+
+def _find_roots(words: list[str]) -> list[str]:
+    """Where a ``find`` starts. A path in its filters (``-path X -prune``, ``-newer X``) is
+    not one: that job keeps X, or only compares with it."""
+    after_options = itertools.dropwhile(lambda word: word in ("-H", "-L", "-P"), words[1:])
+    return list(itertools.takewhile(lambda word: not word.startswith(("-", "(", "!")), after_options))
 
 
 def _version_spec_matches(spec: str, version: str, uv_root_name: str) -> bool:
@@ -414,7 +422,8 @@ def command_deletes_runtime(command: str) -> Optional[str]:
     the shell to, falling back to the process cwd when that cannot be known
     statically (``cd -``, ``cd "$DIR"``, ``popd``). A command behind a
     background ``&``, a group or a shell keyword is judged by its absolute
-    targets only. Known limits: paths
+    targets only, and a ``find`` there not by a root that merely contains the
+    runtime. Known limits: paths
     assembled by ``xargs``/command substitution are invisible here, and
     ``shutil.rmtree`` inside executed *code* is a different sandbox.
     """
@@ -563,12 +572,17 @@ def _enterable(path: str) -> bool:
 def _segment_deletes_runtime(segment: str, words: list[str], name: str, cwds: tuple[str, ...], *,
                              shell_vars: frozenset[str], anywhere: bool = True) -> Optional[str]:
     """Protected path one command segment deletes, its relative targets read from each of ``cwds``
-    (``anywhere=False``: relative targets are not judged)."""
+    (``anywhere=False``, a command the walk does not read: relative targets are not judged)."""
     closed = _without_group_close(words)
     if name == "uv":
         return _uv_uninstall_target(closed)
     if name not in _DELETING_COMMANDS and not (name == "find" and _FIND_DELETE_RE.search(segment)):
         return None
+    # `if ...; then find ~ -maxdepth 1 -name '*.log' -delete; fi` cleans up beside the runtime, and
+    # such jobs have always run: a `find` the walk does not read must start at the runtime itself.
+    parents = anywhere or name != "find"
+    if not parents:
+        words = closed = [name, *_find_roots(closed)]
     for word, unclosed in zip(words[1:], closed[1:]):
         if word.startswith("-"):
             continue
@@ -578,7 +592,7 @@ def _segment_deletes_runtime(segment: str, words: list[str], name: str, cwds: tu
             if not relative and not _is_absolute_target(spelling, shell_vars):
                 continue
             for cwd in cwds:
-                hit = is_protected_path(_resolve_target(spelling, cwd))
+                hit = is_protected_path(_resolve_target(spelling, cwd), parents=parents)
                 if hit:
                     return hit
     return None

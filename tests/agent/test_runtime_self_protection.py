@@ -526,6 +526,31 @@ def test_a_target_the_shell_moves_or_builds_is_not_judged_behind_a_group(fake_ru
         assert rsp.command_deletes_runtime(command) is not None, command
 
 
+def test_a_find_behind_a_group_is_judged_by_the_runtime_not_by_a_parent_of_it(fake_runtime, tmp_path, monkeypatch):
+    venv = fake_runtime["venv"]
+    monkeypatch.setenv("HOME", str(tmp_path))  # the runtime lives below home, as by default
+    monkeypatch.chdir(tmp_path)
+    cleanup = "find {} -maxdepth 1 -name '*.log' -delete"
+    wrappers = ("if [ -d ~/logs ]; then {}; fi", "for i in 1; do {}; done", "({})", "{{ {}; }}", "! {}",
+                "true & {}", "true & {} &")
+    for wrapper in wrappers:
+        for root in ("~", "$HOME", str(tmp_path), str(Path(venv).parent)):
+            command = wrapper.format(cleanup.format(root))
+            assert rsp.command_deletes_runtime(command) is None, command
+        for keeps in (f"find ~ -path {venv} -prune -o -name '*.log' -delete", f"find ~ ! -path {venv} -name '*.log' -delete",
+                      f"find ~ \\( -path {venv} -prune \\) -o -name '*.log' -delete"):
+            command = wrapper.format(keeps)
+            assert rsp.command_deletes_runtime(command) is None, command
+        for root in (venv, f"{venv}/bin", "~/hermes-agent/venv", f"-L {venv}", f"/tmp/x {venv}"):
+            command = wrapper.format(f"find {root} -type f -delete")
+            assert rsp.command_deletes_runtime(command) is not None, command
+        command = wrapper.format(f"rm -rf {Path(venv).parent}")  # `rm` takes the whole parent with it
+        assert rsp.command_deletes_runtime(command) is not None, command
+    # A plain `find` is still judged by a parent directory too, `&` at its end or not.
+    for command in (cleanup.format("~"), cleanup.format("~") + " &"):
+        assert rsp.command_deletes_runtime(command) is not None, command
+
+
 def test_an_ampersand_leaves_what_was_already_detected(fake_runtime, tmp_path, monkeypatch):
     venv = fake_runtime["venv"]
     project = tmp_path / "project"

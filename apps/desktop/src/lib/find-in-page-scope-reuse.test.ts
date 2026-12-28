@@ -28,7 +28,13 @@ afterEach(() => {
 /** Token-split chunk markup, as the source view's highlighter renders it. */
 const chunkHtml = (lines: readonly string[]) =>
   `<pre><code class="block">${lines
-    .map(line => `<span class="line">${line.split(/( )/).map(token => `<span>${token}</span>`).join('')}</span>`)
+    .map(
+      line =>
+        `<span class="line">${line
+          .split(/( )/)
+          .map(token => `<span>${token}</span>`)
+          .join('')}</span>`
+    )
     .join('\n')}</code></pre>`
 
 /** A chunked windowed view that, like React, keeps the element of every chunk that stays mounted. */
@@ -136,8 +142,14 @@ describe('rows that are already highlighted', () => {
 
   it.each([
     ['its marks were rebuilt away', (el: HTMLElement) => (el.innerHTML = chunkHtml(rows.slice(0, CHUNK)))],
-    ['a text node changed in place', (el: HTMLElement) => (el.querySelector('.line')!.lastChild!.textContent = 'needle')],
-    ['a foreign mark appeared', (el: HTMLElement) => el.insertAdjacentHTML('beforeend', '<mark class="find-hit">x</mark>')]
+    [
+      'a text node changed in place',
+      (el: HTMLElement) => (el.querySelector('.line')!.lastChild!.textContent = 'needle')
+    ],
+    [
+      'a foreign mark appeared',
+      (el: HTMLElement) => el.insertAdjacentHTML('beforeend', '<mark class="find-hit">x</mark>')
+    ]
   ])('re-wraps a chunk when %s', (_name, touch) => {
     const { chunks, scope } = plantView([...rows])
     performScopedFind(scope, 'needle', FIRST)

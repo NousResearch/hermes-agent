@@ -4,12 +4,7 @@ import { useCallback, useEffect, useMemo } from 'react'
 import { $apiRequestScope } from '@/api/client'
 import type { CronJob, CronOwnerScope } from '@/hermes'
 import { useI18n } from '@/i18n'
-import {
-  $cronJobs,
-  $cronJobsLoadFailure,
-  $cronJobsSnapshotScope,
-  invalidateCronJobsRequests
-} from '@/store/cron'
+import { $cronJobs, $cronJobsLoadFailure, $cronJobsSnapshotScope, invalidateCronJobsRequests } from '@/store/cron'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { $sessionListProfileScope, sidebarProfileForScope } from '@/store/profile'
@@ -103,7 +98,7 @@ function useWindowRoutineSource(): RoutineSource {
   }, [refresh])
 
   const mutate = useCallback(
-    async <T,>(change: (isCurrent: () => boolean) => Promise<T>, ownsAction?: () => boolean): Promise<null | T> => {
+    async <T>(change: (isCurrent: () => boolean) => Promise<T>, ownsAction?: () => boolean): Promise<null | T> => {
       const { refreshError, stale, value } = await mutateAndRefreshCronJobs(listProfile, change, ownsAction)
 
       if (refreshError) {

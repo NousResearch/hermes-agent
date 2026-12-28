@@ -257,9 +257,7 @@ function persistableTabs(tabs: PreviewTab[]): PreviewTab[] {
 function persistTabs() {
   // Built with defineProperty semantics: a profile key like `__proto__` stays an own key.
   const buckets = Object.fromEntries(
-    [...tabsByProfile]
-      .map(([key, tabs]) => [key, persistableTabs(tabs)] as const)
-      .filter(([, tabs]) => tabs.length > 0)
+    [...tabsByProfile].map(([key, tabs]) => [key, persistableTabs(tabs)] as const).filter(([, tabs]) => tabs.length > 0)
   )
 
   // `dataUrl` holds inline bytes that cannot be restored; drop the key wherever
@@ -413,7 +411,9 @@ export function migratePreviewTabsForProfile(oldProfile: string, newProfile: str
 
   // P2-7 (#150283): move the imported sign-ins record + per-profile cookie jar (Electron main,
   // userData) old→new so the rename does not strand or orphan the cookies.
-  void window.hermesDesktop?.migratePreviewSigninsForProfile?.({ oldProfile: from, newProfile: to })?.catch(() => undefined)
+  void window.hermesDesktop
+    ?.migratePreviewSigninsForProfile?.({ oldProfile: from, newProfile: to })
+    ?.catch(() => undefined)
 }
 
 if (typeof window !== 'undefined') {
@@ -776,7 +776,8 @@ export function commitBrowserTabLocation(tabId: string, url: string, title?: str
 
   // The outgoing pane can unmount after the rail has switched profiles.
   const inView = $previewTabs.get().findIndex(item => item.id === tabId)
-  const found = inView === -1 ? backgroundBrowserTab(tabId) : { index: inView, profile: viewKey, tabs: $previewTabs.get() }
+  const found =
+    inView === -1 ? backgroundBrowserTab(tabId) : { index: inView, profile: viewKey, tabs: $previewTabs.get() }
 
   if (!found) {
     return
@@ -1409,7 +1410,10 @@ function retargetSinglePreviewTab(
 
   return {
     nextTab: { ...tab, target: nextTarget },
-    pendingHtml: deferRemoteHtml && !keepSourceWhileEditing ? { id: tab.id, sessionId: tab.sessionId, target: nextTarget } : undefined
+    pendingHtml:
+      deferRemoteHtml && !keepSourceWhileEditing
+        ? { id: tab.id, sessionId: tab.sessionId, target: nextTarget }
+        : undefined
   }
 }
 
@@ -1572,35 +1576,33 @@ export function openPreview(
   // side panel: restore that column BEFORE the mirror docks the new pane, so
   // dismissed side panes are back in place to receive it. Background owners
   // (a tile's tab, a hidden session) never open someone else's side.
-  if (
-    !offscreen &&
-    (tab.pinned || owner === focusedOwner) &&
-    $portalShell.get() &&
-    !$narrowViewport.get()
-  ) {
+  if (!offscreen && (tab.pinned || owner === focusedOwner) && $portalShell.get() && !$narrowViewport.get()) {
     setTreeSideCollapsed(fileBrowserSide(), false)
   }
 
   // One open for opener tracking: the tab write re-shows the rail's current
   // selection before `id` is selected (a stale one while a non-preview tab is in
   // front), and that pass must not become the new tab's opener.
-  holdTabOpeners(() => {
-    updateTabs(offscreen, () => {
-      $previewTabs.set(existing ? current.map(item => (item === existing ? tab : item)) : [...current, tab])
-      setPendingRuntime(id, tab.sessionId == null && !tab.pinned ? runtimeId : null)
-    })
+  holdTabOpeners(
+    () => {
+      updateTabs(offscreen, () => {
+        $previewTabs.set(existing ? current.map(item => (item === existing ? tab : item)) : [...current, tab])
+        setPendingRuntime(id, tab.sessionId == null && !tab.pinned ? runtimeId : null)
+      })
 
-    if (offscreen || !$visiblePreviewTabs.get().some(item => item.id === id)) {
-      rememberActiveTab(owner, id)
-      $offscreenPreviewOpen.set({ id })
+      if (offscreen || !$visiblePreviewTabs.get().some(item => item.id === id)) {
+        rememberActiveTab(owner, id)
+        $offscreenPreviewOpen.set({ id })
 
-      return
-    }
+        return
+      }
 
-    noteExplicitPreviewOpen(id)
-    selectRightRailTab(id)
-    $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
-  }, () => $layoutTree.get())
+      noteExplicitPreviewOpen(id)
+      selectRightRailTab(id)
+      $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
+    },
+    () => $layoutTree.get()
+  )
 }
 
 /** Signaled by an `openPreview` for a chat that is not on screen, so
@@ -1951,7 +1953,10 @@ export function closeRightRail() {
 export function requestPreviewReload(profile: string) {
   const requests = $previewReloadRequests.get()
   const pages = (tabsByProfile.get(profile) ?? []).filter(tab => tab.target.kind === 'url')
-  $previewReloadRequests.set({ ...requests, ...Object.fromEntries(pages.map(({ id }) => [id, (requests[id] ?? 0) + 1])) })
+  $previewReloadRequests.set({
+    ...requests,
+    ...Object.fromEntries(pages.map(({ id }) => [id, (requests[id] ?? 0) + 1]))
+  })
 }
 
 export function beginPreviewServerRestart(taskId: string, url: string) {

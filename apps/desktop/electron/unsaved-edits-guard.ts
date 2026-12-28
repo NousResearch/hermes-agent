@@ -19,7 +19,13 @@
 
 import type { BrowserWindow, MessageBoxOptions, MessageBoxSyncOptions } from 'electron'
 
-import { type ActiveWork, mergeActiveWork, type QuitPrompt, type UnsavedEditsAction, unsavedEditsPrompt } from './quit-guard'
+import {
+  type ActiveWork,
+  mergeActiveWork,
+  type QuitPrompt,
+  type UnsavedEditsAction,
+  unsavedEditsPrompt
+} from './quit-guard'
 
 export const UNSAVED_EDITS_ERROR = 'unsaved-edits'
 

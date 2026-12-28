@@ -164,7 +164,8 @@ function withShownResults(messages: ChatMessage[], previous: ChatMessage[]): Cha
     let patched = false
 
     const parts = message.parts.map(part => {
-      const shown = part.type === 'tool-call' && part.result === undefined && answered.find(call => sameToolCall(call, part))
+      const shown =
+        part.type === 'tool-call' && part.result === undefined && answered.find(call => sameToolCall(call, part))
 
       if (!shown) {
         return part

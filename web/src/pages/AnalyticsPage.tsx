@@ -22,6 +22,8 @@ import { Spinner } from "@nous-research/ui/ui/components/spinner";
 import { Stats } from "@nous-research/ui/ui/components/stats";
 import { Card, CardContent, CardHeader, CardTitle } from "@nous-research/ui/ui/components/card";
 import { usePageHeader } from "@/contexts/usePageHeader";
+import { BarChart } from "@/components/ui-pass/arc/components/bar-chart/bar-chart";
+import "@/components/ui-pass/arc/foundation-scoped.css";
 import { useI18n } from "@/i18n";
 import { PluginSlot } from "@/plugins";
 
@@ -574,6 +576,20 @@ export default function AnalyticsPage() {
             </Card>
 
             <TokenBarChart daily={data.daily} />
+
+            <div className="arc-scope" data-theme="dark">
+              <BarChart
+                label="Sessions per day"
+                period="Selected range"
+                categoryLabel="Day"
+                valueLabel="Sessions"
+                data={data.daily.map((d) => ({
+                  key: d.day,
+                  label: formatDate(d.day),
+                  value: d.sessions,
+                }))}
+              />
+            </div>
           </div>
 
           <DailyTable daily={data.daily} />

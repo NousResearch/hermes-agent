@@ -28,7 +28,9 @@ import { Badge } from "@nous-research/ui/ui/components/badge";
 import { Card } from "@nous-research/ui/ui/components/card";
 
 import { ModelPickerDialog } from "@/components/ModelPickerDialog";
-import { ToolCall, type ToolEntry } from "@/components/ToolCall";
+import type { ToolEntry } from "@/components/ToolCall";
+import { DecisionInbox, type Decision } from "@/components/ui-pass/affectui/components/decision-inbox";
+import { ToolCallCard } from "@/components/ui-pass/affectui/components/tool-call-card";
 import { GatewayClient, type ConnectionState } from "@/lib/gatewayClient";
 import { HERMES_BASE_PATH, buildWsAuthParam } from "@/lib/api";
 
@@ -45,7 +47,7 @@ interface SessionInfo {
 
 interface RpcEnvelope {
   method?: string;
-  params?: { type?: string; payload?: unknown };
+  params?: { type?: string; payload?: unknown; session_id?: string };
 }
 
 const TOOL_LIMIT = 20;
@@ -87,6 +89,11 @@ export function ChatSidebar({ channel, className }: ChatSidebarProps) {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [info, setInfo] = useState<SessionInfo>({});
   const [tools, setTools] = useState<ToolEntry[]>([]);
+  // Pending dangerous-command approvals. `sid` is the session the agent is waiting in;
+  // the answer must be sent back to that session, not the sidebar's own one.
+  const [approvals, setApprovals] = useState<
+    { id: string; sid: string; command: string; description: string }[]
+  >([]);
   const [modelOpen, setModelOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -204,7 +211,26 @@ export function ChatSidebar({ channel, className }: ChatSidebarProps) {
 
       const { type, payload } = frame.params;
 
-      if (type === "tool.start") {
+      if (type === "approval.request") {
+        const p = payload as
+          | { command?: string; description?: string }
+          | undefined;
+        const sid = frame.params?.session_id;
+
+        if (!sid) {
+          return;
+        }
+
+        setApprovals((prev) => [
+          ...prev,
+          {
+            id: `apr-${sid}-${Date.now()}-${prev.length}`,
+            sid,
+            command: p?.command ?? "(command not provided)",
+            description: p?.description ?? "",
+          },
+        ]);
+      } else if (type === "tool.start") {
         const p = payload as
           | { tool_id?: string; name?: string; context?: string }
           | undefined;
@@ -281,6 +307,27 @@ export function ChatSidebar({ channel, className }: ChatSidebarProps) {
       ws?.close();
     };
   }, [channel, version]);
+
+  const onApprovalDecide = useCallback(
+    (decision: Decision, answer: "primary" | "secondary") => {
+      const item = approvals.find((a) => a.id === decision.id);
+
+      if (!item) {
+        return;
+      }
+
+      setApprovals((prev) => prev.filter((a) => a.id !== decision.id));
+      gw.request("approval.respond", {
+        session_id: item.sid,
+        choice: answer === "primary" ? "once" : "deny",
+      }).catch((err: unknown) => {
+        setError(
+          `approval answer failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
+    },
+    [approvals, gw],
+  );
 
   const reconnect = useCallback(() => {
     setError(null);
@@ -365,6 +412,24 @@ export function ChatSidebar({ channel, className }: ChatSidebarProps) {
         </Card>
       )}
 
+      {approvals.length > 0 && (
+        <Card className="flex min-h-0 flex-none flex-col px-2 py-2">
+          <div className="text-display px-1 pb-2 text-xs tracking-wider text-text-tertiary">
+            approvals
+          </div>
+          <DecisionInbox
+            onDecide={onApprovalDecide}
+            decisions={approvals.map((a) => ({
+              id: a.id,
+              title: `Run ${a.command}?`,
+              detail: a.description,
+              primary: "Approve once",
+              secondary: "Deny",
+            }))}
+          />
+        </Card>
+      )}
+
       <Card className="flex min-h-0 flex-none flex-col px-2 py-2">
         <div className="text-display px-1 pb-2 text-xs tracking-wider text-text-tertiary">
           tools
@@ -376,7 +441,23 @@ export function ChatSidebar({ channel, className }: ChatSidebarProps) {
               no tool calls yet
             </div>
           ) : (
-            tools.map((t) => <ToolCall key={t.id} tool={t} />)
+            tools.map((t) => (
+              <ToolCallCard
+                key={t.id}
+                name={t.name}
+                summary={t.context}
+                status={t.status === "done" ? "success" : t.status}
+                startedAt={t.startedAt > 0 ? t.startedAt : undefined}
+                duration={
+                  t.completedAt && t.startedAt > 0
+                    ? t.completedAt - t.startedAt
+                    : undefined
+                }
+                result={t.summary ?? t.preview}
+                error={t.error}
+                maxCodeHeight={160}
+              />
+            ))
           )}
         </div>
       </Card>

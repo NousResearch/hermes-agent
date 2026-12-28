@@ -1,0 +1,54 @@
+/* Every shape is the same box with different settings, so a status change is a morph rather than a swap. */
+.root { --sd-size: 10px; --sd-stroke: 1.5px; --sd-cutout: var(--status-dot-cutout, var(--surface)); display: inline-flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: var(--text-sm); font-weight: 500; line-height: var(--leading-body); letter-spacing: var(--tracking-body); vertical-align: middle; white-space: nowrap; }
+.sm { --sd-size: 8px; --sd-stroke: 1.25px; gap: 6px; font-size: var(--text-xs); }
+.md { --sd-size: 10px; }
+.lg { --sd-size: 12px; --sd-stroke: 1.75px; gap: 8px; }
+
+.root[data-tone="success"] { --sd-tone: var(--success); }
+.root[data-tone="info"] { --sd-tone: var(--info, var(--accent)); }
+.root[data-tone="warning"] { --sd-tone: var(--warning); }
+.root[data-tone="danger"] { --sd-tone: var(--danger); }
+.root[data-tone="neutral"] { --sd-tone: var(--text-muted); }
+
+.mark { position: relative; display: inline-grid; width: var(--sd-size); height: var(--sd-size); flex: none; place-items: center; }
+
+.dot {
+  --sd-c: var(--sd-color, var(--sd-tone));
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border: var(--sd-stroke) solid var(--sd-c);
+  border-radius: 50%;
+  background: var(--sd-c);
+  transition: background-color var(--duration-standard) var(--ease-standard), border-color var(--duration-standard) var(--ease-standard), border-radius var(--duration-standard) var(--ease-standard), transform var(--duration-spring) var(--ease-spring);
+}
+/* Offline drains to a ring; degraded turns into a diamond. */
+.root[data-shape="ring"] .dot { background: color-mix(in oklab, var(--sd-c) 0%, transparent); }
+.root[data-shape="diamond"] .dot { border-radius: 1.5px; transform: rotate(45deg) scale(.8); }
+
+/* Cutouts take the surface color, so busy reads as a minus and away as a crescent on any tone. */
+.bar, .moon { position: absolute; background: var(--sd-cutout); transition: transform var(--duration-considered) var(--ease-spring), opacity var(--duration-fast) var(--ease-standard); }
+.bar { left: 50%; top: 50%; width: 70%; height: max(1.5px, calc(var(--sd-size) * .2)); border-radius: 1px; opacity: 0; transform: translate(-50%, -50%) scaleX(0); }
+.root[data-shape="bar"] .bar { opacity: 1; transform: translate(-50%, -50%) scaleX(1); }
+.moon { left: -22%; top: -22%; width: 78%; height: 78%; border-radius: 50%; opacity: 0; transform: scale(0); transform-origin: 20% 20%; }
+.root[data-shape="moon"] .moon { opacity: 1; transform: none; }
+
+/* A slow breath for live statuses: one soft ring expands and fades, then rests before the next. */
+.halo { position: absolute; inset: 0; border-radius: 50%; background: var(--sd-color, var(--sd-tone)); opacity: 0; pointer-events: none; }
+.root[data-live] .halo { animation: sd-breathe 2800ms var(--ease-enter) infinite; } /* motion: ambient live pulse loop. */
+@keyframes sd-breathe {
+  0% { opacity: .42; transform: scale(1); }
+  65%, 100% { opacity: 0; transform: scale(2.6); }
+}
+
+.label { position: relative; display: inline-block; overflow: clip; overflow-clip-margin: 4px; vertical-align: top; }
+.measure { position: absolute; top: 0; left: 0; width: max-content; visibility: hidden; pointer-events: none; }
+.text { display: block; width: max-content; }
+.hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) {
+  .root[data-live] .halo { animation: none; }
+  .dot, .bar, .moon { transition-duration: var(--duration-instant); transition-timing-function: var(--ease-standard); }
+}

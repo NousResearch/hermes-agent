@@ -1,0 +1,267 @@
+/* Arc design tokens, scoped to .arc-scope (vendored from uiarc.dev/r/arc-foundation.json, MIT free item).
+   Hermes change: the global rules (focus outline with !important, reduced-motion on :root, .v2-* utilities)
+   were removed so the tokens apply only inside an element with class arc-scope. Wrap Arc components in it. */
+/* Arc design tokens: colour, type, spacing, radius, shadow, motion and focus, for light and dark.
+   Import once at the root of the app. Override any token on .arc-scope after the import. */
+.arc-scope {
+  color-scheme: light;
+  --neutral-0: oklch(100% 0 0);
+  --neutral-1: oklch(99% 0 0);
+  --neutral-2: oklch(97.8% 0 0);
+  --neutral-3: oklch(95.8% 0 0);
+  --neutral-4: oklch(91.5% 0 0);
+  --neutral-5: oklch(84% 0 0);
+  --neutral-6: oklch(72% 0 0);
+  --neutral-7: oklch(59% 0 0);
+  --neutral-8: oklch(46% 0 0);
+  --neutral-9: oklch(34% 0 0);
+  --neutral-10: oklch(23% 0 0);
+  --neutral-11: oklch(15% 0 0);
+  --background: oklch(99.2% 0 0);
+  --surface: oklch(100% 0 0);
+  --surface-raised: oklch(100% 0 0);
+  --surface-muted: oklch(97.2% 0 0);
+  --foreground: oklch(20.5% 0 0);
+  --text-secondary: oklch(44% 0 0);
+  --text-muted: oklch(52% 0 0);
+  --border: oklch(94.4% 0 0);
+  --border-subtle: oklch(96.8% 0 0);
+  --border-strong: oklch(88.5% 0 0);
+  --accent: oklch(33% 0 0);
+  --accent-strong: oklch(24% 0 0);
+  --accent-subtle: oklch(33% 0 0 / .1);
+  --accent-foreground: var(--background);
+  /* Selection controls (switch, checkbox, radio, slider). --control-on fills a chosen control; --control-glyph is the check or dot drawn on it;
+     thumbs stay white in both states so they always read against the track. Tuned per accent below so white thumbs hold on every hue. */
+  --control-on: oklch(23% 0 0);
+  --control-glyph: oklch(100% 0 0);
+  --control-track: oklch(91% 0 0);
+  --control-track-hover: oklch(88% 0 0);
+  --control-thumb: oklch(100% 0 0);
+  --control-thumb-on: oklch(100% 0 0);
+  --control-thumb-shadow: 0 0 0 .5px oklch(0% 0 0 / .07), 0 1px 2px oklch(0% 0 0 / .14), 0 2px 6px oklch(0% 0 0 / .06);
+  --control-on-subtle: color-mix(in oklab, var(--control-on) 10%, transparent);
+  /* Slider fills. Same as --control-on except neutral dark, where a mid grey keeps the white thumb distinct. */
+  --control-fill: var(--control-on);
+  --focus-ring: transparent;
+  /* Categorical palette: one cool pastel family for tags, method labels, chart series and status. Light values are deepened so text
+     reads at AA on a soft tint of itself; dark values are the bright pastels. Tint them with color-mix(in oklab, …), never oklch. */
+  --tone-teal: oklch(50% .095 182);
+  --tone-sky: oklch(51% .11 240);
+  --tone-orchid: oklch(52% .17 322);
+  --tone-violet: oklch(51% .16 290);
+  --tone-rose: oklch(53% .18 10);
+  --tone-amber: oklch(55% .12 68);
+  --tone-green: var(--v2-green);
+  --success: var(--v2-green);
+  --warning: var(--v2-amber);
+  --danger: var(--v2-red);
+  --info: var(--v2-blue);
+  --shadow-resting: 0 1px 2px oklch(0% 0 0 / .04);
+  --shadow-raised: 0 8px 24px -8px oklch(0% 0 0 / .1), 0 1px 3px oklch(0% 0 0 / .035);
+  --shadow-floating: 0 16px 36px -10px oklch(0% 0 0 / .16), 0 2px 6px -2px oklch(0% 0 0 / .05);
+  /* Brand gradient: soft lavender to warm peach. Light enough for dark text (--arc-gradient-foreground, >12:1). */
+  --arc-gradient-from: oklch(90% .045 300);
+  --arc-gradient-to: oklch(92% .045 65);
+  --arc-gradient: linear-gradient(100deg, var(--arc-gradient-from), var(--arc-gradient-to));
+  --arc-gradient-foreground: oklch(22% .01 300);
+  /* Faint wash for backgrounds and tinted panels. */
+  --arc-gradient-soft: linear-gradient(135deg, oklch(97.5% .016 300), oklch(98% .016 65));
+  /* Hairline borders and rules. */
+  --arc-gradient-line: linear-gradient(100deg, oklch(83% .06 300), oklch(86% .06 65));
+  /* Text-safe stops for gradient text and small marks (>4.5:1 on the surface). */
+  --arc-gradient-ink: linear-gradient(100deg, oklch(47% .1 300), oklch(50% .09 55));
+  --space-1: .25rem; --space-2: .5rem; --space-3: .75rem; --space-4: 1rem;
+  --space-5: 1.125rem; --space-6: 1.25rem; --space-8: 1.5rem; --space-10: 2rem;
+  --space-12: 2.5rem; --space-16: 3rem; --space-20: 3.5rem; --space-24: 4rem;
+  --radius-control: .875rem; --radius-panel: 1.25rem; --radius-surface: 1.5rem; --radius-pill: 9999px;
+  --control-height-sm: 2rem; --control-height-md: 2.375rem; --control-height-lg: 2.625rem;
+  --font-display: var(--font-geist, "Geist Variable"), sans-serif;
+  --font-body: var(--font-inter, "Inter Variable"), sans-serif;
+  --text-xs: .75rem; --text-sm: .8125rem; --text-base: .875rem; --text-lg: .9375rem;
+  --text-xl: 1.125rem; --text-2xl: 1.25rem; --text-3xl: 1.5rem;
+  --text-4xl: 2rem; --text-5xl: 2.5rem;
+  --text-field: max(var(--text-sm), var(--text-field-floor, 0px));
+  --text-field-floor: 0px;
+  --tracking-display: -.03em; --tracking-body: -.005em;
+  --leading-display: 1.1; --leading-body: 1.45;
+  --ease-enter: cubic-bezier(.16,1,.3,1);
+  --ease-standard: cubic-bezier(.22,1,.36,1);
+  --ease-exit: cubic-bezier(.7,0,.84,0);
+  --ease-in-out: cubic-bezier(.65,0,.35,1);
+  /* Critically damped spring: fast start, smooth settle, never overshoots (no jitter). Pair with --duration-spring for transform transitions. */
+  --ease-spring: linear(0, 0.0213, 0.0739, 0.1443, 0.2235, 0.305, 0.3849, 0.4606, 0.5305, 0.594, 0.6508, 0.7011, 0.7452, 0.7836, 0.8168, 0.8454, 0.8699, 0.8907, 0.9084, 0.9234, 0.9361, 0.9467, 0.9557, 0.9632, 0.9694, 0.9747, 0.979, 0.9826, 0.9857, 0.9882, 0.9902, 0.992, 0.9934, 0.9946, 0.9955, 0.9963, 1);
+  --duration-instant: 80ms; --duration-fast: 140ms; --duration-standard: 180ms; --duration-considered: 280ms; --duration-spring: 240ms;
+  --scrim: oklch(12% 0 0 / .22);
+  --control-height-xs: 1.75rem;
+  --duration-exit: 120ms;
+  --press-scale: .97;
+  --press-scale-icon: .97;
+  --link-accent: oklch(54% .2 259);
+  --accent-soft: color-mix(in oklab, var(--link-accent) 8%, var(--surface));
+  --accent-soft-hover: color-mix(in oklab, var(--link-accent) 13%, var(--surface));
+  --copy-done: var(--foreground);
+  --accent-soft-lit: linear-gradient(180deg, color-mix(in oklab, var(--link-accent) 5%, var(--surface)), color-mix(in oklab, var(--link-accent) 10%, var(--surface)));
+  --accent-soft-ring: inset 0 1px 0 rgb(255 255 255 / .7), inset 0 0 0 1px color-mix(in oklab, var(--link-accent) 14%, transparent), 0 1px 1px color-mix(in oklab, var(--link-accent) 10%, transparent);
+  --v2-text-display: var(--text-4xl);
+  --v2-text-title: var(--text-2xl);
+  --v2-text-heading: var(--text-lg);
+  --v2-text-body: var(--text-sm);
+  --v2-text-label: var(--text-sm);
+  --v2-text-caption: var(--text-xs);
+  --v2-text-numeric: var(--text-base);
+  --v2-neutral: var(--text-secondary);
+  --v2-blue: var(--link-accent);
+  --v2-green: oklch(52% .165 150);
+  --v2-amber: oklch(57% .15 68);
+  --v2-red: oklch(54% .21 25);
+  --v2-tint: 7%;
+  --v2-edge: 18%;
+}
+@media (max-width: 640px) {
+  .arc-scope { --text-field: 1rem; --text-field-floor: 1rem; }
+}
+[data-arc-density="comfortable"] {
+  --text-xs: .75rem; --text-sm: .875rem; --text-base: 1rem; --text-lg: 1.125rem;
+  --text-xl: 1.375rem; --text-2xl: 1.75rem; --text-3xl: 2.25rem;
+  --text-4xl: 3.25rem; --text-5xl: 4.5rem; --text-field: .875rem;
+  --control-height-sm: 2.25rem; --control-height-md: 2.75rem; --control-height-lg: 3.125rem;
+  --radius-control: 1.125rem; --radius-panel: 1.625rem; --radius-surface: 2.125rem;
+  --space-5: 1.25rem; --space-6: 1.5rem; --space-8: 2rem; --space-10: 2.5rem;
+  --space-12: 3rem; --space-16: 4rem; --space-20: 5rem; --space-24: 6rem;
+}
+
+.arc-scope[data-theme="dark"] {
+  color-scheme: dark;
+  --background: oklch(16.5% .002 286);
+  --surface: oklch(19.5% .002 286);
+  --surface-raised: oklch(21.5% .002 286);
+  /* Keep muted surfaces and hover states distinct from the base surface in dark mode. */
+  --surface-muted: oklch(23.5% .002 286);
+  --foreground: oklch(94% 0 0);
+  --text-secondary: oklch(77% 0 0);
+  --text-muted: oklch(67% 0 0);
+  --border: oklch(26.5% .002 286);
+  --border-subtle: oklch(23% .002 286);
+  --border-strong: oklch(33% .002 286);
+  --focus-ring: transparent;
+  --accent: oklch(80% 0 0);
+  --accent-strong: oklch(91% 0 0);
+  --accent-subtle: oklch(80% 0 0 / .13);
+  /* Neutral dark inverts: a near-white track carries a dark thumb, so on and off never read alike. */
+  --control-on: oklch(93% 0 0);
+  --control-glyph: oklch(19% 0 0);
+  --control-track: oklch(31% 0 0);
+  --control-track-hover: oklch(35% 0 0);
+  --control-thumb: oklch(97% 0 0);
+  --control-thumb-on: oklch(19% 0 0);
+  --control-fill: oklch(62% 0 0);
+  --control-thumb-shadow: 0 0 0 .5px oklch(0% 0 0 / .3), 0 1px 2px oklch(0% 0 0 / .35), 0 2px 6px oklch(0% 0 0 / .2);
+  --tone-teal: oklch(79% .13 182);
+  --tone-sky: oklch(79% .095 236);
+  --tone-orchid: oklch(76% .15 322);
+  --tone-violet: oklch(74% .125 290);
+  --tone-rose: oklch(71% .155 8);
+  --tone-amber: oklch(83% .12 78);
+  --tone-green: var(--v2-green);
+  --success: var(--v2-green);
+  --warning: var(--v2-amber);
+  --danger: var(--v2-red);
+  --info: var(--v2-blue);
+  --shadow-resting: 0 1px 2px oklch(0% 0 0 / .24);
+  --shadow-raised: 0 10px 28px -8px oklch(0% 0 0 / .45);
+  --shadow-floating: 0 18px 44px -10px oklch(0% 0 0 / .6), 0 0 0 1px oklch(100% 0 0 / .04);
+  --arc-gradient-from: oklch(38% .05 300);
+  --arc-gradient-to: oklch(40% .045 60);
+  --arc-gradient-foreground: oklch(96% .005 300);
+  --arc-gradient-soft: linear-gradient(135deg, oklch(23.5% .016 300), oklch(24% .014 65));
+  --arc-gradient-line: linear-gradient(100deg, oklch(48% .06 300), oklch(52% .055 65));
+  --arc-gradient-ink: linear-gradient(100deg, oklch(82% .07 300), oklch(86% .065 70));
+  --scrim: oklch(0% 0 0 / .5);
+  --link-accent: oklch(72% .17 257);
+  --accent-soft: color-mix(in oklab, var(--link-accent) 14%, var(--surface));
+  --accent-soft-hover: color-mix(in oklab, var(--link-accent) 20%, var(--surface));
+  --accent-soft-lit: linear-gradient(180deg, color-mix(in oklab, var(--link-accent) 16%, var(--surface)), color-mix(in oklab, var(--link-accent) 11%, var(--surface)));
+  --accent-soft-ring: inset 0 1px 0 rgb(255 255 255 / .06), inset 0 0 0 1px color-mix(in oklab, var(--link-accent) 18%, transparent), 0 1px 1px rgb(0 0 0 / .4);
+  --v2-green: oklch(78% .175 150);
+  --v2-amber: oklch(84% .16 78);
+  --v2-red: oklch(72% .18 23);
+  --v2-tint: 12%;
+  --v2-edge: 24%;
+}
+
+/* Default accent: the Arc blue. Set data-accent on <html> for another preset, or override --accent on :root. */
+.arc-scope:where(:not([data-accent]), [data-accent="blue"]) {
+  --accent: var(--link-accent);
+  --accent-strong: color-mix(in oklab, var(--link-accent) 86%, black);
+  --accent-subtle: color-mix(in oklab, var(--link-accent) 12%, transparent);
+  --accent-foreground: oklch(100% 0 0);
+  --control-on: var(--link-accent);
+  --control-fill: var(--link-accent);
+  --control-thumb-on: oklch(100% 0 0);
+  --control-glyph: oklch(100% 0 0);
+}
+.arc-scope[data-theme="dark"]:where(:not([data-accent]), [data-accent="blue"]) {
+  --accent: oklch(60% .19 258);
+  --accent-strong: oklch(66% .18 258);
+  --accent-subtle: color-mix(in oklab, oklch(60% .19 258) 22%, transparent);
+  --accent-foreground: oklch(100% 0 0);
+  --control-on: oklch(60% .19 258);
+  --control-fill: oklch(60% .19 258);
+  --control-thumb-on: oklch(100% 0 0);
+  --control-glyph: oklch(100% 0 0);
+}
+
+.arc-scope[data-accent="neutral"] { --accent: oklch(33% 0 0); --accent-strong: oklch(24% 0 0); --accent-subtle: oklch(33% 0 0 / .1); }
+.arc-scope[data-accent="violet"] { --accent: #7747ff; --accent-strong: #5528ce; --accent-subtle: rgb(119 71 255 / .13); }
+.arc-scope[data-accent="green"] { --accent: #0db879; --accent-strong: #087c54; --accent-subtle: rgb(13 184 121 / .13); --accent-foreground: #102016; }
+.arc-scope[data-accent="amber"] { --accent: #f3ad20; --accent-strong: #9c6300; --accent-subtle: rgb(243 173 32 / .16); --accent-foreground: #20190d; }
+.arc-scope[data-accent="orange"] { --accent: #f48120; --accent-strong: #aa4700; --accent-subtle: rgb(244 129 32 / .13); --accent-foreground: #17130f; }
+.arc-scope[data-accent="coral"] { --accent: #f15f55; --accent-strong: #b92c27; --accent-subtle: rgb(241 95 85 / .14); --accent-foreground: #21110f; }
+.arc-scope[data-accent="rose"] { --accent: #ed4e9d; --accent-strong: #ae2570; --accent-subtle: rgb(237 78 157 / .14); --accent-foreground: #250f1b; }
+.arc-scope[data-theme="dark"][data-accent="neutral"] { --accent: oklch(80% 0 0); --accent-strong: oklch(91% 0 0); --accent-subtle: oklch(80% 0 0 / .13); }
+.arc-scope[data-theme="dark"][data-accent="violet"] { --accent: #a78bff; --accent-strong: #c7b7ff; --accent-subtle: rgb(119 71 255 / .22); }
+.arc-scope[data-theme="dark"][data-accent="green"] { --accent: #53dca6; --accent-strong: #93efd0; --accent-subtle: rgb(13 184 121 / .2); }
+.arc-scope[data-theme="dark"][data-accent="amber"] { --accent: #ffcb62; --accent-strong: #ffe0a1; --accent-subtle: rgb(243 173 32 / .2); }
+.arc-scope[data-theme="dark"][data-accent="orange"] { --accent: #ffad5e; --accent-strong: #ffd0a0; --accent-subtle: rgb(244 129 32 / .2); --accent-foreground: #17130f; }
+.arc-scope[data-theme="dark"][data-accent="coral"] { --accent: #ff9386; --accent-strong: #ffc1ba; --accent-subtle: rgb(241 95 85 / .2); }
+.arc-scope[data-theme="dark"][data-accent="rose"] { --accent: #ff8bc5; --accent-strong: #ffc0df; --accent-subtle: rgb(237 78 157 / .2); }
+
+/* Selection control fills per accent. Light: the accent, deepened slightly where a white thumb needs it. Dark: a mid tone instead of the pastel
+   text accent, so white thumbs and checks keep contrast without a neon track. Amber keeps a dark glyph because white on yellow washes out. */
+.arc-scope[data-accent="neutral"] { --control-on: oklch(23% 0 0); --control-thumb-on: oklch(100% 0 0); --control-glyph: oklch(100% 0 0); }
+.arc-scope[data-accent="violet"] { --control-on: #7747ff; --control-thumb-on: #fff; --control-glyph: #fff; }
+.arc-scope[data-accent="green"] { --control-on: #10a870; --control-thumb-on: #fff; --control-glyph: #fff; }
+.arc-scope[data-accent="amber"] { --control-on: #eda11a; --control-thumb-on: #fff; --control-glyph: #2a1c03; }
+.arc-scope[data-accent="orange"] { --control-on: #f07818; --control-thumb-on: #fff; --control-glyph: #fff; }
+.arc-scope[data-accent="coral"] { --control-on: #ec564b; --control-thumb-on: #fff; --control-glyph: #fff; }
+.arc-scope[data-accent="rose"] { --control-on: #e64494; --control-thumb-on: #fff; --control-glyph: #fff; }
+.arc-scope[data-theme="dark"][data-accent="neutral"] { --control-on: oklch(93% 0 0); --control-thumb-on: oklch(19% 0 0); --control-glyph: oklch(19% 0 0); }
+.arc-scope[data-theme="dark"][data-accent="violet"] { --control-on: #8a66ff; --control-thumb-on: #fff; --control-glyph: #fff; --control-fill: #8a66ff; }
+.arc-scope[data-theme="dark"][data-accent="green"] { --control-on: #1fae78; --control-thumb-on: #fff; --control-glyph: #fff; --control-fill: #1fae78; }
+.arc-scope[data-theme="dark"][data-accent="amber"] { --control-on: #e8a52a; --control-thumb-on: #fff; --control-glyph: #241803; --control-fill: #e8a52a; }
+.arc-scope[data-theme="dark"][data-accent="orange"] { --control-on: #ef873a; --control-thumb-on: #fff; --control-glyph: #fff; --control-fill: #ef873a; }
+.arc-scope[data-theme="dark"][data-accent="coral"] { --control-on: #ec6a60; --control-thumb-on: #fff; --control-glyph: #fff; --control-fill: #ec6a60; }
+.arc-scope[data-theme="dark"][data-accent="rose"] { --control-on: #e457a0; --control-thumb-on: #fff; --control-glyph: #fff; --control-fill: #e457a0; }
+
+/* Chart series palette, shared by every chart. Series 1 is the accent itself; series 2 to 4 rotate its hue at lightness steps
+   around it, so they stay distinct for every accent. A neutral accent falls back to a blue. Validated with the dataviz script
+   across all eight accents in both themes: every pair (not only neighbours) clears CVD ΔE 9 and normal vision ΔE 17. Browsers
+   without relative color get the neutral set. Override --series-1 to --series-4 on any element to rebrand a chart. */
+.arc-scope { --series-1: #1f7dcf; --series-2: #7128a5; --series-3: #e58f00; --series-4: #009e84; }
+.arc-scope[data-theme="dark"] { --series-1: #55adff; --series-2: #9c37be; --series-3: #e66e00; --series-4: #00a861; }
+@supports (color: oklch(from red clamp(.4, l * sign(max(c - .02, 0)) + .5, .8) c h)) {
+  .arc-scope {
+    --series-1: oklch(from var(--accent) calc(l * sign(max(c - .02, 0)) + .58 * (1 - sign(max(c - .02, 0)))) calc(c * sign(max(c - .02, 0)) + .15 * (1 - sign(max(c - .02, 0)))) calc(h * sign(max(c - .02, 0)) + 250 * (1 - sign(max(c - .02, 0)))));
+    --series-2: oklch(from var(--accent) clamp(.45, l * sign(max(c - .02, 0)) + .58 * (1 - sign(max(c - .02, 0))) - 0.25, .76) .19 calc(h * sign(max(c - .02, 0)) + 250 * (1 - sign(max(c - .02, 0))) + 57));
+    --series-3: oklch(from var(--accent) clamp(.45, l * sign(max(c - .02, 0)) + .58 * (1 - sign(max(c - .02, 0))) + 0.14, .76) .18 calc(h * sign(max(c - .02, 0)) + 250 * (1 - sign(max(c - .02, 0))) + 184));
+    --series-4: oklch(from var(--accent) clamp(.45, l * sign(max(c - .02, 0)) + .58 * (1 - sign(max(c - .02, 0))), .76) .21 calc(h * sign(max(c - .02, 0)) + 250 * (1 - sign(max(c - .02, 0))) + 292));
+  }
+  .arc-scope[data-theme="dark"] {
+    --series-1: oklch(from var(--accent) calc(l * sign(max(c - .02, 0)) + .73 * (1 - sign(max(c - .02, 0)))) calc(c * sign(max(c - .02, 0)) + .15 * (1 - sign(max(c - .02, 0)))) calc(h * sign(max(c - .02, 0)) + 250 * (1 - sign(max(c - .02, 0)))));
+    --series-2: oklch(from var(--accent) clamp(.485, l * sign(max(c - .02, 0)) + .73 * (1 - sign(max(c - .02, 0))) - 0.19, .665) .21 calc(h * sign(max(c - .02, 0)) + 250 * (1 - sign(max(c - .02, 0))) + 66));
+    --series-3: oklch(from var(--accent) clamp(.485, l * sign(max(c - .02, 0)) + .73 * (1 - sign(max(c - .02, 0))) + 0.02, .665) .21 calc(h * sign(max(c - .02, 0)) + 250 * (1 - sign(max(c - .02, 0))) + 175));
+    --series-4: oklch(from var(--accent) clamp(.485, l * sign(max(c - .02, 0)) + .73 * (1 - sign(max(c - .02, 0))) - 0.1, .665) .18 calc(h * sign(max(c - .02, 0)) + 250 * (1 - sign(max(c - .02, 0))) + 270));
+  }
+}
+

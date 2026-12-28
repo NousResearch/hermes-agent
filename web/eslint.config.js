@@ -6,7 +6,8 @@ import tseslint from 'typescript-eslint'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist']),
+  // Vendored third-party UI source (src/components/ui-pass) is kept as-is; see the vendor README.
+  globalIgnores(['dist', 'src/components/ui-pass/**']),
   {
     files: ['**/*.{ts,tsx}'],
     extends: [

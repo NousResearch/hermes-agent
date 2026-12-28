@@ -1,0 +1,70 @@
+/* Press scale is driven by Motion (whileTap) alone, so transform never gets a CSS transition here. */
+.button { position: relative; display: inline-flex; min-height: var(--control-height-md); align-items: center; justify-content: center; gap: var(--space-2); border: 1px solid transparent; border-radius: var(--radius-control); padding: 0 var(--space-4); font: inherit; font-size: var(--text-sm); font-weight: 500; line-height: var(--leading-body); white-space: nowrap; cursor: pointer; touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; transition: color var(--duration-fast) var(--ease-standard), background var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard), opacity var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard); }
+.button:disabled { cursor: not-allowed; opacity: .52; }
+.button[aria-busy="true"] { cursor: progress; }
+/* Anchors of floating layers never scale: Radix opens on pointerdown and would measure a shrunken trigger. */
+.button:is([aria-haspopup]:not([aria-haspopup="false"]), [data-state], [role="combobox"]) { transform: none !important; }
+/* The slot's width follows the incoming label on a spring. The label stays centered and may overflow evenly while the slot catches up;
+   the outgoing label pops out of flow against the slot itself, so it keeps its place instead of following the new content box. */
+.labelSlot { position: relative; display: inline-flex; min-width: 0; align-items: center; justify-content: center; transition: opacity var(--duration-fast) var(--ease-standard); }
+.labelSlot[data-morphing] { clip-path: inset(-50% calc(var(--space-3) * -1)); }
+.labelContent { display: inline-flex; flex: none; align-items: center; }
+.labelPhase { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); white-space: nowrap; }
+.labelPhase svg { flex: none; }
+.primary { color: var(--background); background: var(--foreground); border-color: var(--foreground); }
+.secondary { color: var(--foreground); background: var(--surface); border-color: var(--border); }
+.ghost { color: var(--text-secondary); background: transparent; border-color: transparent; }
+.danger { color: var(--danger); background: var(--surface); border-color: var(--border); }
+/* A disabled outlined button keeps its shape and fades only its label, so it still reads as a button that is off, not as plain text. */
+.secondary:disabled, .danger:disabled { opacity: 1; color: var(--text-muted); background: var(--surface-muted); border-color: var(--border); }
+.danger:disabled { color: color-mix(in oklab, var(--danger) 55%, var(--surface-muted)); }
+.ghost:disabled { opacity: 1; color: var(--text-muted); }
+@media (hover: hover) and (pointer: fine) {
+  .primary:hover:not(:disabled) { opacity: .91; box-shadow: var(--shadow-resting); }
+  .secondary:hover:not(:disabled) { background: var(--surface-muted); box-shadow: var(--shadow-resting); }
+  .ghost:hover:not(:disabled) { color: var(--foreground); background: var(--surface-muted); }
+  .danger:hover:not(:disabled) { border-color: var(--danger); background: var(--surface-muted); }
+}
+/* Color feedback on press, so touch and menu triggers (which never scale) still answer the finger. */
+.primary:active:not(:disabled) { opacity: .84; }
+.secondary:active:not(:disabled), .ghost:active:not(:disabled) { color: var(--foreground); background: var(--surface-muted); }
+.danger:active:not(:disabled) { border-color: var(--danger); background: var(--surface-muted); }
+.sm { --button-size: var(--control-height-sm); min-height: var(--button-size); border-radius: calc(var(--radius-control) - 2px); padding-inline: var(--space-3); font-size: var(--text-sm); }
+.md { --button-size: var(--control-height-md); min-height: var(--button-size); }
+.lg { --button-size: var(--control-height-lg); min-height: var(--button-size); border-radius: calc(var(--radius-control) + 2px); padding-inline: var(--space-5); font-size: var(--text-sm); }
+/* On touch screens small buttons keep a 44px tap target without growing visually. */
+@media (pointer: coarse) { .sm::after { position: absolute; inset: calc((44px - var(--control-height-sm)) / -2) 0; content: ""; } }
+.loader { position: absolute; left: 50%; top: 50%; display: grid; width: var(--space-4); height: var(--space-4); margin: calc(var(--space-4) / -2); }
+.spinner { border: 1.5px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; } /* motion: continuous spinner loop */
+.loadingLabel { opacity: 0; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .button { transition: none; } .labelSlot { transition: opacity var(--duration-instant) linear; } .spinner { animation-duration: .01ms; animation-iteration-count: 1; } }
+
+/* v2 (scoped, see registry/foundation-v2.css): tighter padding and gap, no hover shadow; colour carries the hover. */
+:root .button { gap: 8px; padding: 0 var(--space-4); letter-spacing: 0; }
+:root .sm { padding-inline: 12px; border-radius: calc(var(--radius-control) - 1px); }
+:root .lg { padding-inline: 18px; border-radius: var(--radius-control); }
+:root .labelPhase { gap: 8px; }
+/* v2 edges are a hairline: the border sits closer to the surface so it never reads thick, especially in dark mode. */
+:root :is(.secondary, .danger) { border-color: color-mix(in oklab, var(--border) 65%, var(--surface)); }
+/* v2 hover is one step of the same colour: one step darker in light mode, one step lighter in dark mode. No opacity, no shadow. */
+:root .button { --btn-step: black; --btn-step-amount: 9%; }
+/* v2 primary is the blue accent fill with white text. */
+:root .primary { color: var(--accent-foreground); background: var(--accent); border-color: var(--accent); }
+:global(:root[data-theme="dark"]:root) .button { --btn-step: white; --btn-step-amount: 8%; }
+@media (hover: hover) and (pointer: fine) {
+  :root .primary:hover:not(:disabled) { opacity: 1; box-shadow: none; --btn-hover: color-mix(in oklab, var(--accent) calc(100% - var(--btn-step-amount)), var(--btn-step)); background: var(--btn-hover); border-color: var(--btn-hover); }
+  :root :is(.secondary, .danger):hover:not(:disabled) { box-shadow: none; background: color-mix(in oklab, var(--surface) calc(100% - var(--btn-step-amount) / 2), var(--btn-step)); border-color: color-mix(in oklab, var(--border) calc(100% - var(--btn-step-amount)), var(--btn-step)); }
+  :root .ghost:hover:not(:disabled) { background: color-mix(in oklab, var(--surface) calc(100% - var(--btn-step-amount) / 2), var(--btn-step)); }
+}
+
+.iconOnly { flex: none; width: var(--button-size); height: var(--button-size); padding: 0; }
+:root .iconOnly { padding: 0; }
+@media (pointer: coarse) {
+  /* Reserve real space between adjacent icons. Text buttons can extend into the surrounding gap. */
+  :root .button.iconOnly { --button-size: 44px; }
+  :root .button::after { content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2); }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root .labelSlot { transition: none; }
+}

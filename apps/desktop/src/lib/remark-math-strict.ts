@@ -19,7 +19,8 @@
  *     `R$800 mil, dos quais R$ 9.876` stays text;
  *   - names (`$HOME/bin:$PATH`, `($TSLA) and ($AAPL)`): a `$` with a separator
  *     or an opening mark before it and a name right after it starts that name,
- *     so it does not close;
+ *     so it does not close (after `-` or `*` only a capitalised name counts:
+ *     `$n-$dimensional` is math);
  *   - spaced math (`$ x^2 $`, `$ 3 - 2 $`) stays math when both sides are spaced
  *     and the body holds a math sign or is wordless terms joined by operators,
  *     so `5 $ and 10 $ each` and `5 $ - 10 $` stay text.
@@ -88,13 +89,16 @@ const isDigit = (code: Code) => code !== null && code >= 48 && code <= 57
 
 // What can directly follow a `$` that starts a shell variable or a ticker.
 const isNameStart = (code: Code) => code !== null && code > 0 && /[A-Za-z_{]/.test(String.fromCodePoint(code))
+const isLowerCase = (code: Code) => code !== null && code >= 97 && code <= 122
 
 const codes = (chars: string) => new Set<Code>([...chars].map(char => char.charCodeAt(0)))
 const NAME_LEAD_INS = codes('([{/:,;=-*"')
+const OPERATOR_LEAD_INS = codes('-*')
 const SCRIPT_MARKS = codes('^_\\')
 // Body of `$ … $`. An operator that opens it with a space after (`5 $ - 10 $`)
 // joins two prices.
-const SPACED_MATH_RE = /^(?!\s*[-+*/]\s)(?:.*[\\^_=+<>]|(?!.*\p{L}{2})\s*\S+(?:\s+[-*/×÷·]\s+\S+)*\s*$)/su
+const SPACED_MATH_RE =
+  /^(?!\s*[-+*/~|−–→≈]\s)(?:.*[\\^_\p{Sm}]|(?!.*\p{L}{2})\s*\S+(?:(?:,|\s+[-*/·])\s+\S+)*\s*$)/su
 const APOSTROPHE = 39
 
 /**
@@ -251,7 +255,9 @@ function createTokenizer(single: boolean): Tokenizer {
     }
 
     function singleCanClose(next: Code): boolean {
-      if (isDigit(next) || (nameLeadIn && isNameStart(next))) {
+      const operatorLeadIn = isLowerCase(next) && OPERATOR_LEAD_INS.has(beforeClose)
+
+      if (isDigit(next) || (nameLeadIn && isNameStart(next) && !operatorLeadIn)) {
         return false
       }
 

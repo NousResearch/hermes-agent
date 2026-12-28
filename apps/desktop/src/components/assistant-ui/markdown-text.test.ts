@@ -558,7 +558,11 @@ describe('preprocessMarkdown', () => {
     ['- More $ 1/2 $ and $ 3 - 2 $.', ['1/2', '3 - 2']],
     ['$ f(x) $, $ n / 2 $ and $ 42 $', ['f(x)', 'n / 2', '42']],
     ['from 5 $ - 10 $, 5 $ + 10 $ or 5 $ a 10 $ each', []],
-    ['$ 5 - $ 10 per seat, 5 $ and/or 10 $ each', []]
+    ['$ 5 - $ 10 per seat, 5 $ and/or 10 $ each', []],
+    ['$ x ≤ 5 $, $ a ± b $, $ x ∈ A $, $ a, b $ and $ f(x, y) $', ['x ≤ 5', 'a ± b', 'x ∈ A', 'a, b', 'f(x, y)']],
+    ['5 $ − 10 $, 5 $ → 10 $ or 5 $ ~ 10 $', []],
+    ['An $n-$dimensional space, $C*$algebras and the $-$sign', ['n-', 'C*', '-']],
+    ['使用``env``查看$HOME和$PATH，再用`echo`', []]
   ])('renders %j with inline math %j and every other dollar as text', (input, math) => {
     expect(renderedInlineMath(preprocessMarkdown(input))).toEqual(math)
   })
@@ -567,6 +571,7 @@ describe('preprocessMarkdown', () => {
     const input = "the carrier's `$260.02` invoice is `$185.73` weight charge plus `$74.29` fuel"
 
     expect(preprocessMarkdown(input)).toBe(input)
+    expect(preprocessMarkdown('run `` `echo $5` `` now')).toContain('`echo $5`')
   })
 
   it('leaves spaced inline math alone — a space-then-digit is only currency after a letter', () => {

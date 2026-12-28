@@ -53,7 +53,7 @@ from hermes_cli.backup_restore import (
     _restore_snapshot_entry,
     _safe_restore_db,
     _set_config_path_value,
-    _validate_backup_zip,
+    _validate_backup_zip, _write_zip_member,
     restore_refusal,
 )
 
@@ -391,7 +391,7 @@ def _write_zip_file(zf: zipfile.ZipFile, path: Path, arcname: str) -> None:
     """Write one member while keeping a failed partial write out of the central directory."""
     filelist_len = len(zf.filelist)
     try:
-        zf.write(path, arcname=arcname)
+        _write_zip_member(zf, path, arcname)
     except Exception:
         _discard_failed_zip_members(zf, filelist_len)
         raise
@@ -433,6 +433,7 @@ def _write_zip_entries(
                 _write_zip_file(zf, abs_path, str(rel_path))
                 if track_bytes:
                     total_bytes += abs_path.stat().st_size
+        except FileNotFoundError: continue  # gone since the walk (cron rotation, atomic replace): nothing left to archive
         except (PermissionError, OSError, ValueError) as exc:
             on_error(rel_path, exc)
             continue

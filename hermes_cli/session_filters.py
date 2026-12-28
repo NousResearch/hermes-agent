@@ -86,11 +86,19 @@ _ARG_FILTERS = (
     ("branch_like", "branch", "git branch contains '{v}'"),
     ("min_tokens", "min_tokens", ">= {v} tokens"),
     ("max_tokens", "max_tokens", "<= {v} tokens"),
-    ("min_cost", "min_cost", ">= ${v}"),
-    ("max_cost", "max_cost", "<= ${v}"),
     ("min_tool_calls", "min_tool_calls", ">= {v} tool calls"),
     ("max_tool_calls", "max_tool_calls", "<= {v} tool calls"),
 )
+
+
+#: Retired cost bounds. They select sessions to DELETE, so a caller that still sends one is refused, never ignored.
+REMOVED_COST_FILTERS = ("min_cost", "max_cost")
+
+
+def removed_cost_filter_error(name: str) -> str:
+    """Why *name* (a flag or request field) is refused, and what to use instead."""
+    return (f"{name} was removed because Hermes cannot know what a session cost. No sessions were changed. "
+            "Filter by tokens or age instead.")
 
 
 def build_prune_filters(args: Any) -> dict[str, Any]:

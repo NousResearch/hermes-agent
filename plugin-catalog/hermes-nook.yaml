@@ -1,17 +1,17 @@
 name: hermes-nook
 repo: https://github.com/Kesuek/hermes-nook
-sha: 3329c7d01f98050e1a65d8a3b3a6119b1cd0e087
+sha: cac2c9edbb9dabeca44364146b00bdfcc31191b8
 description: A 3D room inside Hermes Desktop — /meet opens a live meeting with a furnished Three.js room, STT/TTS through Hermes' speech stack, chat transcript, working avatar, saved room layouts and a living mode.
 maintainer: Kesuek
 tier: community
 category: desktop
 requires_hermes: ">=1.1.0"
-version: "0.4.2"
+version: "0.4.4"
 title: "Hermes Nook"
 screenshots:
-  - https://raw.githubusercontent.com/Kesuek/hermes-nook/3329c7d01f98050e1a65d8a3b3a6119b1cd0e087/docs/screenshots/hermine.png
-  - https://raw.githubusercontent.com/Kesuek/hermes-nook/3329c7d01f98050e1a65d8a3b3a6119b1cd0e087/docs/screenshots/hermobot.png
-  - https://raw.githubusercontent.com/Kesuek/hermes-nook/3329c7d01f98050e1a65d8a3b3a6119b1cd0e087/docs/screenshots/herman-aktenschrank.png
+  - https://raw.githubusercontent.com/Kesuek/hermes-nook/cac2c9edbb9dabeca44364146b00bdfcc31191b8/docs/screenshots/hermine.png
+  - https://raw.githubusercontent.com/Kesuek/hermes-nook/cac2c9edbb9dabeca44364146b00bdfcc31191b8/docs/screenshots/hermobot.png
+  - https://raw.githubusercontent.com/Kesuek/hermes-nook/cac2c9edbb9dabeca44364146b00bdfcc31191b8/docs/screenshots/herman-aktenschrank.png
 readme: true
 capabilities:
   provides_tools:

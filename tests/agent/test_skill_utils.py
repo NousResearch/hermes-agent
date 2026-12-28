@@ -597,3 +597,10 @@ def test_parse_frontmatter_coerces_nested_metadata_dates():
     assert fm["metadata"]["when"] == "2025-12-01T09:30:00"
     assert fm["metadata"]["releases"] == {"2025-12-01": "launched"}
     json.dumps(fm)  # must not raise
+
+
+def test_parse_frontmatter_keeps_yaml_aliases_shared():
+    levels = "".join(f"a{i}: &a{i} [*a{i - 1}, *a{i - 1}]\n" for i in range(1, 40))
+    fm, _ = parse_frontmatter(f"---\nname: demo\na0: &a0 [2025-12-01]\n{levels}---\nbody\n")
+    assert fm["a39"][0] is fm["a39"][1]  # one copy per node; copying per use would never finish
+    assert fm["a0"] == ["2025-12-01"]

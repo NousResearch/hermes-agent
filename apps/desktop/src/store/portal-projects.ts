@@ -194,6 +194,8 @@ export interface PendingPortalProjectNewChat {
   leftArmedSession: boolean
   /** True when the target project is backed by `projects.db` (sends `project_id` on `session.create`). */
   backend?: boolean
+  /** Chosen on the unsent chat's own composer: it lasts as long as that draft's folder does. */
+  fromComposer?: boolean
 }
 
 /** Armed when the user starts a new chat from inside a project; files the first newly created
@@ -207,12 +209,13 @@ export function armPortalProjectNewChat(
   projectId: string,
   existingSessionIds: Iterable<string>,
   armedAtSessionId: string | null = null,
-  options?: { backend?: boolean }
+  options?: { backend?: boolean; fromComposer?: boolean }
 ): void {
   setPortalProjectExpanded(projectId, true)
   $pendingPortalProjectForNewChat.set({
     armedAtSessionId,
     ...(options?.backend !== undefined ? { backend: options.backend } : {}),
+    ...(options?.fromComposer ? { fromComposer: true } : {}),
     baselineIds: new Set(existingSessionIds),
     id: ++lastPendingPortalProjectNewChatId,
     leftArmedSession: armedAtSessionId === null,

@@ -54,7 +54,7 @@ export async function applyDraftProject(
         project.id,
         $sessions.get().map(row => row.id),
         null,
-        { backend: Boolean(project.backend) }
+        { backend: Boolean(project.backend), fromComposer: true }
       )
     } else {
       clearPendingPortalProjectNewChat()

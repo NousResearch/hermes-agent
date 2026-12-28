@@ -31,7 +31,12 @@ export const rejectUnownedSubagentRequest = async <T>(): Promise<T> => {
  *  and relaxes to a 30s backstop while live `subagent.*` events are flowing for
  *  the session (paused while unfocused/hidden); one-shot hydrate, focus refresh,
  *  and `$liveWorkRoster` backstop cover idle panes without periodic RPCs. */
-export function useSubagentSnapshot(sessionId: string | null, poll = true, storedSessionId: string | null = null) {
+export function useSubagentSnapshot(
+  sessionId: string | null,
+  poll = true,
+  storedSessionId: string | null = null,
+  preserveToolFallback = false
+) {
   const gatewayState = useStore($gatewayState)
   const paneVisible = usePaneVisible()
   const stateRef = useRef({ failures: 0, gen: 0, lastRefreshAt: -Infinity, pending: false, reconciling: false })
@@ -70,7 +75,7 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
           state.reconciling = true
 
           try {
-            reconcileSubagentSnapshot(sessionId, snapshot.subagents, snapshot.delegations ?? [])
+            reconcileSubagentSnapshot(sessionId, snapshot.subagents, snapshot.delegations ?? [], preserveToolFallback)
             recordDelegationOutcomes(sessionId, Array.isArray(snapshot.outcomes) ? snapshot.outcomes : [])
           } finally {
             state.reconciling = false
@@ -89,7 +94,7 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
         state.pending = false
       }
     }
-  }, [sessionId])
+  }, [sessionId, preserveToolFallback])
 
   useEffect(() => {
     const state = stateRef.current

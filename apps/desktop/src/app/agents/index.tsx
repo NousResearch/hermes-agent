@@ -22,6 +22,7 @@ import {
   type SubagentStreamEntry
 } from '@/store/subagents'
 
+import { useSubagentSnapshot } from '../chat/composer/status-stack/use-subagent-snapshot'
 import { Panel, PanelEmpty, PanelHeader } from '../overlays/panel'
 
 // Mirrors statusGlyph() in tool-fallback.tsx so subagent rows speak the
@@ -85,6 +86,15 @@ interface AgentsViewProps {
   onClose: () => void
 }
 
+// The all-session tree needs the same owner-routed snapshot safety net as the
+// composer. Mount one reconciliation only for sessions with native live rows;
+// delegate-tool placeholders are owned by the tool-card lifecycle, not this RPC.
+function PanelSubagentSnapshot({ sessionId }: { sessionId: string }) {
+  useSubagentSnapshot(sessionId, true, null, true)
+
+  return null
+}
+
 export function AgentsView({ onClose }: AgentsViewProps) {
   const { t } = useI18n()
   const subagentsBySession = useStore($subagentsBySession)
@@ -102,6 +112,9 @@ export function AgentsView({ onClose }: AgentsViewProps) {
 
   return (
     <Panel closeLabel={t.agents.close} onClose={onClose}>
+      {Object.entries(subagentsBySession)
+        .filter(([, items]) => items.some(item => item.status === 'running' && !item.id.startsWith('delegate-tool:')))
+        .map(([sessionId]) => <PanelSubagentSnapshot key={sessionId} sessionId={sessionId} />)}
       <PanelHeader hideInClassic={!tree.length} subtitle={t.agents.subtitle} title={t.agents.title} />
       {tree.length === 0 ? (
         <PanelEmpty description={t.agents.emptyDesc} icon="hubot" title={t.agents.emptyTitle} />

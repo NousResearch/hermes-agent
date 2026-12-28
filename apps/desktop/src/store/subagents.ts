@@ -518,7 +518,8 @@ function appendFailedDelegations(
 export function reconcileSubagentSnapshot(
   sid: string,
   children: SubagentPayload[],
-  failedDelegations: SubagentPayload[] = []
+  failedDelegations: SubagentPayload[] = [],
+  preserveToolFallback = false
 ) {
   const map = $subagentsBySession.get()
   const previous = getSubagentsForSession(map, sid) ?? []
@@ -531,6 +532,7 @@ export function reconcileSubagentSnapshot(
     item =>
       TERMINAL.has(item.status) ||
       ids.has(item.id) ||
+      (preserveToolFallback && item.id.startsWith('delegate-tool:')) ||
       (item.status === 'queued' && !!item.delegationId && liveCalls.has(subagentCallKey(item)))
   )
 

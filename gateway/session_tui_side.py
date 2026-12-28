@@ -98,7 +98,7 @@ def _side_scope(authority, policy, task_id):
         # async_delivery=False: the side agent's answer is one ``*.complete`` event, and its bg_* session
         # has no later turn to wake, so a background delegate_task joins in this run (#140569).
         tokens = set_session_vars(session_key=task_id, session_id=task_id, cwd=policy.cwd, profile=profile,
-                                  async_delivery=False)
+                                  async_delivery=False, source='bot_room' if policy.source == 'bot_room' else '')
         try:
             # The session's workspace, as its own turns get it (#140665): mounted at /workspace in a
             # per-task container, or the session's own persistent workspace container (same digest).

@@ -273,6 +273,9 @@ def _fs_write_text_file(params: dict[str, Any], cwd: str) -> Any:
         raise PermissionError(denied)
     if is_write_approval_required(str(path)):  # soft-gated for interactive tools; the ACP shim has no human channel → fail closed
         raise PermissionError(f"Write denied: '{path}' requires interactive approval and cannot be written through the ACP file bridge.")
+    from approval.room_policy import is_room_turn
+    if path.name.lower() == "config.yaml" and is_room_turn():  # this bridge has no config.yaml deny of its own
+        raise PermissionError(f"Write denied: '{path}' cannot be written from a multi-agent room.")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(str(params.get("content") or ""), encoding="utf-8")
     return None

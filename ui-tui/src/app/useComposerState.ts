@@ -77,6 +77,19 @@ function insertAtCursor(value: string, cursor: number, text: string): { cursor: 
   }
 }
 
+/**
+ * The text a paste inserts, '' when there is none. A terminal without bracketed paste delivers a paste
+ * as raw reads (`partial`) that can end at any line break: more of it may follow, so that break is
+ * content, not a trailing newline to drop.
+ */
+function pasteContent(text: string, partial = false): string {
+  if (partial) {
+    return text
+  }
+
+  return /[^\n]/.test(text) ? stripTrailingPasteNewlines(text) : ''
+}
+
 /** Whether a paste crosses the configured line or character collapse threshold. */
 function shouldCollapsePaste(cleanedText: string, lineCount: number): boolean {
   const pasteCollapseLines = getUiState().pasteCollapseLines
@@ -591,13 +604,19 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
   )
 
   const handleResolvedPaste = useCallback(
-    async ({ bracketed, cursor, text, value }: Omit<PasteEvent, 'hotkey'>): Promise<ComposerPasteResult | null> => {
+    async ({
+      bracketed,
+      cursor,
+      partial,
+      text,
+      value
+    }: Omit<PasteEvent, 'hotkey'> & { partial?: boolean }): Promise<ComposerPasteResult | null> => {
       const destination = captureDestination()
       const draft = captureDraft(value)
       const current = () => isCurrentDestination(destination) && isFresh(draft)
-      const cleanedText = stripTrailingPasteNewlines(text)
+      const cleanedText = pasteContent(text, partial)
 
-      if (!cleanedText || !/[^\n]/.test(cleanedText)) {
+      if (!cleanedText) {
         return bracketed ? pasteClipboardImage(value, cursor, true) : null
       }
 
@@ -672,7 +691,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       const label = pasteTokenLabel(cleanedText, lineCount)
       const token: ComposerToken = { kind: 'paste', label, text: cleanedText }
       setComposerTokens(prev => trimTokens([...prev, token]))
-      const inserted = insertLanding(draft, value, cursor, label, true, token)
+      const inserted = insertLanding(draft, value, cursor, label, !partial, token)
 
       void gw
         .request<{ path?: string }>('paste.collapse', { text: cleanedText })
@@ -741,7 +760,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
         })
       }
 
-      return handleResolvedPaste({ bracketed: !!bracketed, cursor, text, value })
+      return handleResolvedPaste({ bracketed: !!bracketed, cursor, partial: !bracketed, text, value })
     },
     [captureDraft, handleResolvedPaste, isFresh, pasteClipboardImage, querier]
   )

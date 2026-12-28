@@ -32,6 +32,7 @@ vi.mock('@/hermes', async importOriginal => {
 })
 
 import { $activeConnectionId, _resetConnectionsForTests, selectConnection, setConnectionsRegistry } from './connections'
+import { $defaultProfileRoute } from './default-profile'
 import {
   activeGatewayConnectionId,
   closeSecondaryGateways,
@@ -110,6 +111,8 @@ beforeEach(async () => {
 afterEach(() => {
   closeSecondaryGateways()
   $newChatRoute.set(null)
+  $defaultProfileRoute.set(null)
+  window.history.replaceState({}, '', '/')
 })
 
 it('re-homes an explicit draft with the selected source, including the return trip', async () => {
@@ -233,6 +236,48 @@ it('keeps an already-connected unnamed legacy backend instead of the saved remot
   } finally {
     setGatewayState(gatewayState)
   }
+})
+
+it('keeps an established unnamed legacy backend through a socket drop', () => {
+  const gatewayState = $gatewayState.get()
+
+  try {
+    setPrimaryGatewayConnection(null)
+    setConnection({ ...descriptor('local'), connectionId: undefined, mode: 'remote' } as never)
+    setGatewayState('closed')
+    $newChatRoute.set(null)
+    $newChatProfile.set('work')
+    $newChatConnectionId.set(null)
+
+    expect(activeGatewayConnectionId()).toBeNull()
+    expect(resolveNewChatOwnerRoute()).toBeNull()
+  } finally {
+    setGatewayState(gatewayState)
+  }
+})
+
+it('routes a genuine startup to the saved default connection AND profile before a connection resolves', () => {
+  setPrimaryGatewayConnectionId(null, null)
+  setConnection(null)
+  $defaultProfileRoute.set({ connectionId: 'office', profile: 'work' })
+  $newChatRoute.set(null)
+  $newChatProfile.set(null)
+  $newChatConnectionId.set(null)
+
+  expect(activeGatewayConnectionId()).toBeNull()
+  expect(resolveNewChatOwnerRoute()).toEqual({ connectionId: 'office', profile: 'work' })
+})
+
+it('lets the restart-on-connection window resolve its own target instead of the saved default', () => {
+  setPrimaryGatewayConnectionId(null, null)
+  setConnection(null)
+  $defaultProfileRoute.set({ connectionId: 'office', profile: 'work' })
+  $newChatRoute.set(null)
+  $newChatProfile.set(null)
+  $newChatConnectionId.set(null)
+  window.history.replaceState({}, '', '/?restarted=1')
+
+  expect(resolveNewChatOwnerRoute()).toBeNull()
 })
 
 it('routes a genuine startup to the saved remote primary before a connection resolves', () => {

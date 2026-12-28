@@ -963,6 +963,54 @@ describe('an SSH-owned chat never falls back to the local host', () => {
     expect(requestGateway.mock.calls.some(([method]) => method === 'prompt.submit')).toBe(false)
   })
 
+  it('adopts a late-probed owner before journaling a stored-session submit', async () => {
+    const { deps } = setup()
+    Object.assign(window, { hermesDesktop: { connections: { list: vi.fn() } } })
+    $profiles.set([{ name: 'default' }, { name: 'work' }] as never)
+    wire.resolveOwner.mockResolvedValue({ connectionId: 'ssh-homelab', mode: 'remote', profile: 'work' })
+    wire.request.mockRejectedValue(new Error('connection closed'))
+
+    const { result } = renderHook(() => useSubmitPrompt(deps))
+
+    await act(async () => {
+      expect(await result.current('late owner send', { submission_id: 'late-owner' })).toBe(false)
+    })
+
+    expect(wire.resolveOwner).toHaveBeenCalledWith('stored-a')
+    expect(wire.request).toHaveBeenCalledWith(
+      'ssh-homelab',
+      'work',
+      'prompt.submit',
+      expect.objectContaining({ session_id: 'runtime-a', submission_id: 'late-owner' }),
+      expect.any(Number),
+      undefined
+    )
+    expect(deps.requestGateway).not.toHaveBeenCalled()
+    const journal = storedJournal()
+    const [key] = Object.keys(journal)
+    // The retry journal names the owner the probe proved, not local/default.
+    expect(JSON.parse(key)[0]).toBe(JSON.stringify(['ssh-homelab', 'work']))
+    expect(Object.values(journal)[0]).toMatchObject({
+      owner: { connectionId: 'ssh-homelab', profile: 'work' }
+    })
+  })
+
+  it('allows session-less RPCs on an unknown owner but still refuses a session-scoped one', async () => {
+    const ambientRequest = vi.fn(async () => ({ listening: false })) as GatewayRequest
+    Object.assign(window, { hermesDesktop: { connections: { list: vi.fn() } } })
+    $profiles.set([{ name: 'default' }, { name: 'work' }] as never)
+    wire.resolveOwner.mockResolvedValue(undefined)
+
+    const destination = captureSubmissionDestination('stored-a', ambientRequest, undefined, { ambient: true })
+
+    await expect(destination.requestGateway('wake.status', {})).resolves.toEqual({ listening: false })
+    expect(ambientRequest).toHaveBeenCalledWith('wake.status', {})
+    await expect(
+      destination.requestGateway('prompt.submit', { session_id: 'runtime-a' })
+    ).rejects.toThrow(/owner|unresolved|route/i)
+    expect(wire.resolveOwner).toHaveBeenCalledWith('stored-a')
+  })
+
   it('stays fail-closed when a retained submission carries an undefined owner', async () => {
     const ambientRequest = vi.fn(async () => ({ ok: true })) as GatewayRequest
     Object.assign(window, { hermesDesktop: { connections: { list: vi.fn() } } })

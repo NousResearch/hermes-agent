@@ -36,7 +36,7 @@ export interface SubmissionDestination {
    *  refusal the RPC gate would when the owner stays unknown and the ambient
    *  backend is not provably the only one — never silently returns a local
    *  fallback. Returns the captured (or freshly resolved) owner. */
-  readonly assertResolved: (method: string) => Promise<SessionOwnerScope>
+  readonly assertResolved: (method: string, runtimeId?: null | string) => Promise<SessionOwnerScope>
 }
 
 interface CaptureOptions {
@@ -128,8 +128,8 @@ export function captureSubmissionDestination(
     return pinnedOwner
   }
 
-  const probeOwner = async (): Promise<SessionOwnerScope> => {
-    const current = currentOwner()
+  const probeOwner = async (runtimeId?: null | string): Promise<SessionOwnerScope> => {
+    const current = currentOwner(runtimeId)
 
     if (sessionOwnerIsKnown(current) || !routingSessionId || ambientGatewayOwnsEverySession()) {
       return current
@@ -157,8 +157,8 @@ export function captureSubmissionDestination(
 
   // Resolve the owner, or throw the same refusal the RPC gate would. Shared by
   // the lazy RPC path and the side channels that cannot read an RPC target.
-  const assertOwner = async (method: string): Promise<SessionOwnerScope> => {
-    const resolved = await probeOwner()
+  const assertOwner = async (method: string, runtimeId?: null | string): Promise<SessionOwnerScope> => {
+    const resolved = await probeOwner(runtimeId)
     const refusal = unresolvedSessionOwnerError(resolved, { method, sessionId: routingSessionId })
 
     if (refusal) {
@@ -188,11 +188,16 @@ export function captureSubmissionDestination(
       return dispatch(owner, method, params, timeoutMs)
     }
 
-    // A known owner (or the one provable sole backend) dispatches in the same
-    // task. Only an unresolved owner pays for the async cross-profile probe.
-    const known = currentOwner(params?.session_id)
+    // Session-less calls (wake.status, models, …) can never be routed by a
+    // chat owner and must not be refused as if they were. Match the dispatcher:
+    // only a real session_id makes the call session-scoped.
+    const sessionParams = params?.session_id
+    const sessionScoped = typeof sessionParams === 'string' && sessionParams.length > 0
+    // A single-profile install has no cross-profile topology: its ambient
+    // gateway owns every session, so it needs no async probe.
+    const known = sessionScoped ? currentOwner(sessionParams) : currentOwner()
 
-    if (sessionOwnerIsKnown(known) || !routingSessionId || ambientGatewayOwnsEverySession()) {
+    if (!sessionScoped || sessionOwnerIsKnown(known) || !routingSessionId || ambientGatewayOwnsEverySession()) {
       return dispatch(known, method, params, timeoutMs)
     }
 

@@ -64,7 +64,8 @@ import {
   setYoloActive
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
-import { isSessionOwnerRoute, profileScopeForSessionOwner } from '@/store/session-request-router'
+import { ambientGatewayOwnsEverySession, sessionOwnerIsKnown } from '@/store/session-owner-resolution'
+import { isSessionOwnerRoute, profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionStates } from '@/store/session-states'
 import {
   applyWakeStartResult,
@@ -388,6 +389,34 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         })
 
       let requestGateway = destination.requestGateway
+
+      // `/new`, `/branch`, `/memory` and the owner-scoped read commands may run
+      // on an existing chat whose owner only the async probe can name. Adopt
+      // that proof into the destination the command uses (source/scope/request
+      // gateway included), exactly as submit does for a late lookup.
+      const needsLateOwner = () =>
+        !sessionOwnerIsKnown(destination.owner) &&
+        Boolean(destination.sessionId) &&
+        !ambientGatewayOwnsEverySession()
+
+      const adoptLateOwner = (owner: SessionOwnerScope): void => {
+        if (!sessionOwnerIsKnown(owner)) {
+          return
+        }
+
+        destination = captureSubmissionDestination(destination.sessionId, ambientRequestGateway, { owner }, {
+          ambient: true
+        })
+        requestGateway = destination.requestGateway
+      }
+
+      const resolveLateOwner = async (method: string, runtimeId?: null | string): Promise<void> => {
+        if (!needsLateOwner()) {
+          return
+        }
+
+        adoptLateOwner(await destination.assertResolved(method, runtimeId))
+      }
 
       const retryOptions: SubmitTextOptions = { ...forwardableOptions(options), retryText: rawCommand }
 
@@ -890,6 +919,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           get requestGateway() {
             return requestGateway
           },
+          resolveOwner: (runtimeId?: null | string) => resolveLateOwner('slash.exec', runtimeId),
           runExec,
           submitPromptText,
           updateSessionState,
@@ -903,13 +933,20 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return requestGateway
           },
           updateSessionState,
-          withSlashOutput
+          // These read the owner through a getter, so the late proof must land
+          // before the handler body runs.
+          withSlashOutput: async ctx => {
+            await resolveLateOwner('slash.exec', ctx.sessionHint ?? initialRuntimeId).catch(() => undefined)
+
+            return withSlashOutput(ctx)
+          }
         }),
         // `/new <name>` titles the new chat, as in the CLI and TUI.
-        new: async ({ arg }) => {
+        new: async ({ arg, sessionHint }) => {
           // `/new` typed in a chat starts the next chat with that chat's agent,
           // like the sidebar's New chat on a viewed chat; only an ownerless
           // composer (a blank draft) falls back to the generic default.
+          await resolveLateOwner('slash.exec', sessionHint ?? initialRuntimeId)
           const owner = destination.owner
 
           if (isSessionOwnerRoute(owner) || (typeof owner === 'string' && owner)) {
@@ -927,6 +964,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         // `/branch` forks the tile's chat on the tile's machine and profile, not
         // the foreground's. Never mints a session: a bare draft has nothing to fork.
         branch: async ({ sessionHint }) => {
+          await resolveLateOwner('slash.exec', sessionHint ?? initialRuntimeId)
           await branchCurrentSession(
             sessionHint
               ? { owner: destination.owner, runtimeId: sessionHint, storedSessionId: initialStoredId }
@@ -1598,6 +1636,10 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
             return
           }
+
+          // Outside the dialog's try/catch: an owner that stays unresolved must
+          // refuse the command, not open another machine's local queue.
+          await resolveLateOwner('memory.pending', initialRuntimeId)
 
           const scope = profileScopeForSessionOwner(destination.owner)
 

@@ -4,6 +4,8 @@ import type { MutableRefObject } from 'react'
 import { useEffect } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $defaultProfileRoute } from '@/store/default-profile'
 import {
   __resetTrackedDesktopChatSessionsForTests,
   dispatchNativeNotification,
@@ -14,7 +16,7 @@ import { __resetNativeNotifyBaselineForTests } from '@/store/notify-baseline'
 import { $newChatProfile, $newChatRoute } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import { $projectTree } from '@/store/projects'
-import { $currentCwdExplicit, applyConfiguredDefaultProjectDir, getSessionOwnerHint, setSessions } from '@/store/session'
+import { $connection, $currentCwdExplicit, applyConfiguredDefaultProjectDir, getSessionOwnerHint, setSessions } from '@/store/session'
 
 import type { ClientSessionState } from '../../types'
 
@@ -98,6 +100,9 @@ describe('Quick Entry gateway compatibility', () => {
   afterEach(() => {
     cleanup()
     applyConfiguredDefaultProjectDir(null)
+    $connectionsRegistry.set(null)
+    $connection.set(null)
+    $defaultProfileRoute.set(null)
     $newChatProfile.set(null)
     $newChatRoute.set(null)
     $projectScope.set(ALL_PROJECTS)
@@ -228,6 +233,53 @@ describe('Quick Entry gateway compatibility', () => {
       { spawnPriority: 'foreground' }
     )
     expect(getSessionOwnerHint('stored-routed')).toEqual(route)
+  })
+
+  it('boots Quick Entry onto the saved default connection AND profile before a connection resolves', async () => {
+    const { requestGatewayForAgent } = await import('@/store/gateway')
+    $connectionsRegistry.set({
+      connections: [
+        { id: 'homelab', kind: 'remote', label: 'Homelab', tokenSet: true, tokenPreview: null },
+        { id: 'office', kind: 'ssh', label: 'Office', tokenSet: true, tokenPreview: null }
+      ],
+      primary: 'homelab',
+      secureTokenStorage: true,
+      version: 2
+    } as never)
+    $defaultProfileRoute.set({ connectionId: 'office', profile: 'work' })
+    $connection.set(null)
+    $newChatProfile.set(null)
+    $newChatRoute.set(null)
+    vi.mocked(requestGatewayForAgent).mockImplementation((async (
+      _connection: null | string,
+      _profile: string,
+      method: string
+    ) =>
+      method === 'session.create'
+        ? { session_id: 'runtime-qe-default', stored_session_id: 'stored-qe-default' }
+        : {}) as never)
+
+    const requestGateway = vi.fn(async () => ({}) as never)
+    let submit: SubmitTextToNewSession | null = null
+    render(<QuickEntryHarness onReady={value => (submit = value)} requestGateway={requestGateway} />)
+
+    await act(async () => {
+      await expect(submit!('saved default quick entry')).resolves.toEqual({
+        runtimeSessionId: 'runtime-qe-default',
+        sessionId: 'stored-qe-default'
+      })
+    })
+
+    expect(requestGatewayForAgent).toHaveBeenCalledWith(
+      'office',
+      'work',
+      'session.create',
+      expect.objectContaining({ profile: 'work' }),
+      undefined,
+      undefined,
+      { spawnPriority: 'foreground' }
+    )
+    expect(getSessionOwnerHint('stored-qe-default')).toEqual({ connectionId: 'office', profile: 'work' })
   })
 
   it('flushes active window presence synchronously before Quick Entry sends prompt.submit', async () => {

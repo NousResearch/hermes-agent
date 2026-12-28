@@ -324,7 +324,7 @@ async function uploadRetryImages(
   // This path reads the image from its owner's filesystem before POSTing its
   // bytes. An unresolved SSH owner must fail here, not read this machine's
   // copy and upload it to the ambient local backend (HADESK-1362).
-  const resolvedOwner = await destination.assertResolved('image.attach')
+  const resolvedOwner = await destination.assertResolved('image.attach', sessionId)
   const owner =
     typeof resolvedOwner === 'object' && resolvedOwner
       ? {
@@ -346,7 +346,7 @@ async function uploadRetryImages(
       ? await readDesktopFileDataUrlLocalFirst(path)
       : await readDesktopFileDataUrl(path, { owner, sessionId })
     const attachment = { id: `retry-image:${path}`, kind: 'image', label, path, previewUrl } as ComposerAttachment
-    const staged = await uploadServerOwnedImage(attachment, destination, path, label, sessionId)
+    const staged = await uploadServerOwnedImage(attachment, destination, path, label, sessionId, false, sessionId)
 
     if (!staged.path || !staged.mime) {
       throw new Error(`Could not attach ${label}`)

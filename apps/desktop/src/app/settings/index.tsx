@@ -404,7 +404,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
   const requestedSubpage = params.get('page')
   const subpage = resolveSettingsSubpage(activeView, params)
   const needsSubpageRedirect = Boolean(subpage && subpage !== requestedSubpage)
-  const subpageSearch = buildSubpageSearch(search, activeView, subpage, simplified)
+  const subpageSearch = buildSubpageSearch(search, activeView, subpage ?? null, simplified)
 
   const pageDescription = settingsPageDescription(t, activeView, subpage)
 

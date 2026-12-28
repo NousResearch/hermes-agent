@@ -19,6 +19,7 @@ from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
 from hermes_cli.cli_modal_mixin import (
     CONNECTION_MAX_LAUNCH_ROWS,
+    approval_drawn,
     connection_page_launch,
     connection_primary_label,
     connection_render_layout,
@@ -151,6 +152,7 @@ class CLITuiMixin:
         state = self._approval_state
         if not state:
             return []
+        approval_drawn(state)
         layout = approval_panel_layout(state, _approval_panel_rows())
         selected = state.get("selected", 0)
         # Title → command → choices → description; any overflow clips the least-critical content.
@@ -1591,8 +1593,12 @@ class CLITuiMixin:
         return f"[Pasted text #{self._tui_paste_counter}: {line_count + 1} lines \u2192 {paste_file}]"
 
     def _tui_paste_over_threshold(self, text: str, line_count: int, threshold_key: str) -> bool:
-        threshold = self.config.get(threshold_key, 5)
-        char_threshold = self.config.get("paste_collapse_char_threshold", 2000)
+        from hermes_cli.config_defaults import DEFAULT_CONFIG
+        threshold, char_threshold = (self.config.get(key, DEFAULT_CONFIG[key])
+                                     for key in (threshold_key, "paste_collapse_char_threshold"))
+        if text.lstrip()[:1] in {"/", "!"}:  # as text, Enter would run it: a copied transcript or notebook cell
+            threshold = 5 if threshold == DEFAULT_CONFIG[threshold_key] else threshold
+            char_threshold = 2000 if char_threshold == DEFAULT_CONFIG["paste_collapse_char_threshold"] else char_threshold
         lines_hit = threshold > 0 and line_count >= threshold
         chars_hit = char_threshold > 0 and len(text) >= char_threshold
         return lines_hit or chars_hit

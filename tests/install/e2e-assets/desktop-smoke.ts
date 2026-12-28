@@ -187,7 +187,7 @@ async function backendConnection(page: Page): Promise<{ baseUrl: string; mode?: 
   )
 }
 
-function redact(text: string): string {
+export function redact(text: string): string {
   return text.replace(/([?&](?:token|ticket|key)=)[^&\s"']+/gi, '$1[redacted]')
     .replace(/((?:authorization|api[_ -]?key|token|secret|password)\s*[:=]\s*)(?:Bearer\s+)?[^\s,"']+/gi, '$1[redacted]')
 }
@@ -230,7 +230,7 @@ export function settleSourceDesktopRuntime(options: SmokeOptions, launch: Launch
   }
 }
 
-async function gracefulClose(app: ElectronApplication): Promise<void> {
+export async function gracefulClose(app: ElectronApplication): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     await Promise.race([app.close(), new Promise<never>((_resolve, reject): void => {
@@ -356,7 +356,7 @@ export function launchToReadyMs(): number {
  * them pending forever, so the leg would sit until the job cap. Race the
  * launch-to-ready phase against one deadline that names where it stuck.
  */
-async function withinDeadline<T>(work: Promise<T>, ms: number, stage: () => string): Promise<T> {
+export async function withinDeadline<T>(work: Promise<T>, ms: number, stage: () => string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([work, new Promise<never>((_resolve, reject): void => {
@@ -369,7 +369,7 @@ async function withinDeadline<T>(work: Promise<T>, ms: number, stage: () => stri
 }
 
 /** Failure evidence that cannot hang: the renderer shot is bounded and macOS also captures the native screen, where modals live. */
-async function captureFailureScreens(page: Page | undefined, out: string, phase: string): Promise<void> {
+export async function captureFailureScreens(page: Page | undefined, out: string, phase: string): Promise<void> {
   if (page) { await page.screenshot({ path: path.join(out, `desktop-chat-${phase}-failed.png`), timeout: 10_000 }).catch((): void => {}) }
   if (process.platform === 'darwin') {
     spawnSync('/usr/sbin/screencapture', ['-x', path.join(out, `desktop-screen-${phase}-failed.png`)], { timeout: 15_000 })

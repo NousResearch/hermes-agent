@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
-import type { DesktopUpdateStatus, DesktopVersionInfo } from '@/global'
+import type { DesktopUpdateProgress, DesktopUpdateStatus, DesktopVersionInfo } from '@/global'
 import { en } from '@/i18n/en'
 
 const notifySpy = vi.fn()
@@ -1409,6 +1409,34 @@ describe('applyBackendUpdate recovery', () => {
     expect($backendUpdateApply.get().stage).toBe('error')
   })
 
+  it('follows an update that outlives the restart of the backend that started it (#171109)', async () => {
+    const actionId = 'a'.repeat(32)
+    const startedAt = Date.now()
+    const at = (seconds: number) => Date.now() - startedAt >= seconds * 1000
+    updateHermesSpy.mockResolvedValue({ action_id: actionId, ok: true, name: 'hermes-update', pid: 1 })
+    getActionStatusSpy.mockImplementation(async () => {
+      // Down for the gateway restart, then back as a new process that never spawned the updater:
+      // no "running", no exit code, only the log it keeps writing until its receipt is final.
+      if (at(8) && !at(73)) {
+        throw new Error('ECONNREFUSED')
+      }
+
+      return {
+        exit_code: at(500) ? 0 : null,
+        lines: at(240) ? ['Installing dependencies', 'Building the Webapp renderer'] : ['Installing dependencies'],
+        name: 'hermes-update',
+        pid: null,
+        running: !at(8)
+      }
+    })
+
+    const promise = applyBackendUpdate()
+    await vi.advanceTimersByTimeAsync(490_000)
+    expect($backendUpdateApply.get()).toMatchObject({ applying: true, stage: 'pull' })
+    await vi.advanceTimersByTimeAsync(15_000)
+    await expect(promise).resolves.toMatchObject({ ok: true })
+  })
+
   it('shares one in-flight update between concurrent apply requests', async () => {
     updateHermesSpy.mockResolvedValue({ ok: true, name: 'hermes-update', pid: 1 })
     getActionStatusSpy.mockResolvedValue({
@@ -1472,6 +1500,8 @@ describe('applyBackendUpdate recovery', () => {
 
     expect(result.ok).toBe(false)
     expect($backendUpdateApply.get().stage).toBe('error')
+    // Nobody knows the outcome: say it did not come back, not that the update failed.
+    expect($backendUpdateApply.get().message).toMatch(/come back online/)
   }, 10000)
 
   it('reports a committed update with owed follow-ups as success plus an owed-step warning', async () => {
@@ -1603,6 +1633,18 @@ describe('startUpdatePoller', () => {
     stopUpdatePoller()
     Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
     vi.useRealTimers()
+  })
+
+  it('lets go of the dialog in a window that only followed an install another one stopped', async () => {
+    startUpdatePoller()
+    await vi.advanceTimersByTimeAsync(0)
+    const progress = onProgressMock.mock.calls[0][0] as (event: DesktopUpdateProgress) => void
+
+    progress({ at: 1, error: null, message: 'Downloading', percent: 40, stage: 'fetch' })
+    expect($updateApply.get().applying).toBe(true)
+    progress({ at: 2, error: null, message: '', percent: null, stage: 'activeWork' })
+
+    expect($updateApply.get()).toMatchObject({ applying: false, log: [], percent: null })
   })
 
   it('calls checkUpdates() on startup so the version pill populates immediately', async () => {

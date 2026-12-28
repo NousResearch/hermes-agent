@@ -13,9 +13,10 @@ import time
 from agent.subagents.redaction import redact_child_result, redact_child_text
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional
-from agent.compression_marker import elide
+from agent.compaction.stubs import elide
 from agent.interrupt_compat import request_hard_interrupt
 from agent.session_activity import format_iteration_progress
+from agent.turn_failure_copy import is_max_iteration_handoff
 from dataclasses import dataclass, field
 from tools.builtin.files import state as file_state
 from agent.subagents.config import _get_child_timeout, _get_subagent_approval_callback, _get_worktree_isolation
@@ -116,7 +117,11 @@ def _route_report(child: Any) -> Optional[dict[str, Any]]:
     if not isinstance(route, dict):
         return None
     from agent.fast_mode import service_tier_word
+    from hermes_cli.reasoning_persistent import is_persistent
     reasoning = getattr(child, "reasoning_config", None)
+    if isinstance(reasoning, dict) and reasoning.get("enabled", True) and is_persistent(reasoning.get("effort")):
+        # The profile's ordinary effort can change between the request and this report.
+        reasoning = getattr(child, "_wire_reasoning_config", None)
     effort = None
     if isinstance(reasoning, dict):
         effort = reasoning.get("effort") if reasoning.get("enabled", True) else "none"
@@ -593,13 +598,6 @@ def _defer_close_after_timeout(child: Any, child_future: Any, *, cleanup: Any = 
     _resweep_timer.daemon = True
     _resweep_timer.start()
 
-def worker_exit_event(child: Any) -> Optional[threading.Event]:
-    """Set once the child's conversation worker has exited AND its teardown tail ran; None when the child never went
-    through ``_ChildRun.cleanup``. A timed-out run returns while its worker still unwinds (the close is deferred to
-    the worker's exit), so a launch slot must be held on this, not on the returned entry."""
-    exited = getattr(child, "_delegate_worker_exit", None)
-    return exited if isinstance(exited, threading.Event) else None
-
 def _lease_child_credential(child: Any) -> tuple[Any, Optional[str]]:
     """Lease a credential from the child's pool (if any) and bind it; ``(pool, lease_id)``. The bound entry must
     serve the child's endpoint: on a mixed same-provider pool the least-leased pick may target another host, so it is
@@ -647,6 +645,11 @@ class _SchemaOutcome:
     errors: list[str]
     retries: int
 
+def _has_schema_answer(turn: dict[str, Any]) -> bool:
+    """A failed turn is not a replacement answer, even if it includes provider error text."""
+    return not (turn.get("failed") or turn.get("error") or turn.get("interrupted") or turn.get("completed") is False)
+
+
 def _validate_child_output_schema(
     child: Any, result: dict[str, Any], task_index: int, child_task_id: str, relay_child_text: Any
 ) -> _SchemaOutcome:
@@ -658,7 +661,10 @@ def _validate_child_output_schema(
     from agent.subagents.output_schema import append_output_contract, build_retry_message, validate_output
     _first_text = result.get("final_response") or ""
     _schema_valid, _schema_errors = validate_output(_first_text, _output_schema)
-    if _schema_valid or not _first_text.strip() or result.get("interrupted", False):
+    # A summary written at the iteration limit is still an answer to correct. Auto-resume requires a literal
+    # BLOCKED: report when the last tool effect is unknown.
+    _answered = _has_schema_answer(result) or (is_max_iteration_handoff(result) and not result.get("error"))
+    if _schema_valid or not _first_text.strip() or _first_text.lstrip().startswith("BLOCKED:") or not _answered:
         return _SchemaOutcome(_output_schema, _schema_valid, _schema_errors, 0)
 
     # Exactly one retry turn, continuing the child's conversation. The contract is pasted again:
@@ -683,7 +689,7 @@ def _validate_child_output_schema(
         logger.warning("Subagent %d schema-retry turn failed: %s", task_index, _retry_exc)
     if isinstance(_retry_result, dict):
         _retry_text = _retry_result.get("final_response") or ""
-        if _retry_text.strip():
+        if _retry_text.strip() and _has_schema_answer(_retry_result):
             result["final_response"] = _retry_text
         try:
             result["api_calls"] = int(result.get("api_calls", 0) or 0) + int(_retry_result.get("api_calls", 0) or 0)
@@ -701,7 +707,7 @@ def _validate_child_output_schema(
             if _start < len(_history) and _retry_messages[:len(_history)] == _history:
                 _start = len(_history)
             result["messages"] = _history + _retry_messages[_start:]
-        _schema_valid, _schema_errors = validate_output(_retry_text, _output_schema)
+        _schema_valid, _schema_errors = validate_output(result.get("final_response") or "", _output_schema)
     return _SchemaOutcome(_output_schema, _schema_valid, _schema_errors, 1)
 
 def _build_tool_trace(messages: Any) -> list[dict[str, Any]]:
@@ -798,7 +804,7 @@ def _mark_fenced_attempt(entry: dict[str, Any], session_id: Optional[str]) -> No
 def _build_result_entry(
     child: Any, result: dict[str, Any], task_index: int, duration: float, schema: _SchemaOutcome,
 ) -> dict[str, Any]:
-    """Parent-visible result entry (status, exit_reason, tool trace, tokens, cost).
+    """Parent-visible result entry (status, exit_reason, tool trace, tokens).
     ``status``/``exit_reason``/``truncated`` follow the ``_run_single_child`` contract; a structured failure always
     wins over the summary-presence heuristic (a fallback for legacy/mock results only)."""
     summary = result.get("final_response") or ""
@@ -806,6 +812,9 @@ def _build_result_entry(
     # responses (usually a transport bug) — a failure, not a success.
     usable_summary = bool(summary) and summary.strip() != "(empty)"
     interrupt_note = ""
+    # Stamped by ``registry._request_stop``; anything else (absent, a Mock, a stale-heartbeat stop) is not deliberate.
+    stopped_by = getattr(child, "_delegate_stopped_by", None) if result.get("interrupted", False) else None
+    stopped_by = stopped_by if stopped_by in ("user", "parent") and "_stale_stop_seconds" not in result else None
     if result.get("interrupted", False):
         status, exit_reason = "interrupted", "interrupted"
         # The loop's final_response is a placeholder here ("Operation interrupted…", also appended as the closing
@@ -829,6 +838,15 @@ def _build_result_entry(
             status = exit_reason = "timeout"
             interrupt_note = (f"Subagent stopped making progress — no activity for {stale_after:g}s "
                               "(heartbeat stale threshold); it was stopped.")
+        elif stopped_by:
+            # A deliberate stop is an instruction, not a fault: without the cause the parent reads a bare
+            # "interrupted" as a failed task and spawns a replacement for work that was just cancelled.
+            who = "the user" if stopped_by == "user" else "you (delegate_task action='stop')"
+            interrupt_note = (
+                f"Stopped by {who} before it finished. This was a deliberate cancellation, not a failure: "
+                "do not re-dispatch or retry this task unless the user asks for it."
+                + (f" ({interrupt_note})" if interrupt_note else "")
+            )
     elif result.get("failed") or result.get("error"):
         # The loop returns the error text as final_response, which would otherwise read as "completed". Never report a
         # provider rejection as "max_iterations" — that is only truthful for real budget exhaustion.
@@ -844,7 +862,6 @@ def _build_result_entry(
         status = "completed" if usable_summary else "failed"
 
     _cost = getattr(child, "session_estimated_cost_usd", 0.0)
-    _cost_status = getattr(child, "session_cost_status", None)
     # Result entry contract: see the _run_single_child docstring.
     entry: dict[str, Any] = {
         "task_index": task_index,
@@ -868,10 +885,7 @@ def _build_result_entry(
         "_child_role": getattr(child, "_delegate_role", None),
         "_child_cost_usd": float(_cost or 0.0) if isinstance(_cost, (int, float)) else 0.0,
     }
-    # Model-visible per-delegation spend (unlike _child_cost_usd above).
-    entry["cost_usd"] = round(entry["_child_cost_usd"], 6)
     entry.update(_check_receipts(child, result))
-    entry["cost_status"] = _cost_status if isinstance(_cost_status, str) and _cost_status else "unknown"
     _route = _route_report(child)
     if _route is not None:
         entry["route"] = _route
@@ -891,6 +905,8 @@ def _build_result_entry(
             entry["usage_limit"] = result["usage_limit"]
     elif interrupt_note:
         entry["error"] = interrupt_note
+    if stopped_by:
+        entry["stopped_by"] = stopped_by
 
     # Schema-validation outcome — emitted ONLY when a schema was requested, so
     # legacy (schema-less) payloads keep their exact shape.
@@ -1398,28 +1414,24 @@ class _ChildRun:
             tool_schemas._last_resolved_tool_names = list(saved_tool_names)
 
         _detach_child(self.parent_agent, child)
-        exited = threading.Event()  # the worker and this whole tail are done (see worker_exit_event)
-        with _quiet(None):
-            child._delegate_worker_exit = exited
 
         # All session/task cleanup must finish before the same IDs can be reused by continue.
         def finish():
-            try:
-                self.close_resources()
-                if _child_sid := getattr(child, "session_id", None):
-                    from agent.subagents.effect_fence import release as _release_fence  # health: allow PLC0415 -- worker-exit teardown beside resumable import
-                    _release_fence(_child_sid)
-                with _quiet("Durable subagent stop record failed: %s"):
-                    from agent.subagents.resumable import record_stop, release_unstarted
-                    record_stop(self, self.final_entry)
-                    release_unstarted(child)  # a continue that failed before record_start: its claim goes back
-                if self.subagent_id:
-                    _mark_subagent_resumable(self.subagent_id, retained)
-                # Spend made after an abandoned join (interrupt, timeout) reaches the parent once.
-                with _quiet("Late subagent cost settlement failed", exc_info=True):
-                    settle_child_cost(child)
-            finally:
-                exited.set()
+            self.close_resources()
+            if _child_sid := getattr(child, "session_id", None):
+                from agent.subagents.effect_fence import release as _release_fence  # health: allow PLC0415 -- worker-exit teardown beside resumable import
+                _release_fence(_child_sid)
+            with _quiet("Durable subagent stop record failed: %s"):
+                from agent.subagents.resumable import classify, record_stop, release_unstarted
+                if retained and classify(self.final_entry or {}, None)[0] == "completed":
+                    retained.get("resume", {}).pop("output_schema", None)  # delivered: a continue is a new request
+                record_stop(self, self.final_entry)
+                release_unstarted(child)  # a continue that failed before record_start: its claim goes back
+            if self.subagent_id:
+                _mark_subagent_resumable(self.subagent_id, retained)
+            # Spend made after an abandoned join (interrupt, timeout) reaches the parent once.
+            with _quiet("Late subagent cost settlement failed", exc_info=True):
+                settle_child_cost(child)
 
         if close_deferred:
             _defer_close_after_timeout(child, self.deferred_future, cleanup=finish)

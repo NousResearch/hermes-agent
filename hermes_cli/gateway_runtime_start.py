@@ -1,6 +1,7 @@
 """One detached-process primitive; callers must first prove owner/service absence."""
 from __future__ import annotations
 
+from functools import partial
 import importlib
 import os
 from pathlib import Path
@@ -57,7 +58,10 @@ DAEMON_STRIPPED_ENV = (
     "HERMES_KANBAN_GOAL_MAX_TURNS", "HERMES_KANBAN_DB", "HERMES_KANBAN_WORKSPACES_ROOT",
     "HERMES_KANBAN_BOARD", "HERMES_TENANT", "HERMES_SESSION_SOURCE_EXPLICIT", "HERMES_TURN_AUTHOR",
     # Human-presence/one-shot markers: inherited, every messaging/cron turn would read as attended or -q.
-    "HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_SINGLE_QUERY_SESSION",
+    "HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_SINGLE_QUERY_SESSION", "HERMES_CRON_SCRIPT",
+    # Inherited, a cron script's own `hermes -z` would read as started by the turn (or delegate) that started
+    # the daemon. The delegate marker also fences Kanban writes: strip it only while the board pins above go too.
+    "HERMES_TURN_LINEAGE", "HERMES_DELEGATED_CHILD_CONTEXT",
     "HERMES_EPHEMERAL_SYSTEM_PROMPT", "HERMES_PREFILL_MESSAGES_FILE", "HERMES_INFERENCE_PROVIDER",
     "HERMES_ENABLE_PROJECT_PLUGINS", "HERMES_TUI_CLIENT_ENV", "HERMES_SERVE_HEADLESS", *SUPERVISOR_MARKER_ENV,
 )
@@ -265,6 +269,8 @@ def startup_failure_report(profile_home: Path, offset: int, status: int, pid: in
             text = log.read().decode("utf-8", errors="replace")
     except OSError:
         text = ""
+    from agent.redact import redact_sensitive_text
+    from agent.redaction.cut import hidden_head  # health: allow PLC0415 -- lazy like the redact import above
     lines = [line.rstrip() for line in text.splitlines()
              if line.strip() and not line.lstrip().startswith(_BANNER_PREFIXES)][-_TAIL_LINES:]
     if not lines:
@@ -273,9 +279,9 @@ def startup_failure_report(profile_home: Path, offset: int, status: int, pid: in
         from gateway.status import read_runtime_status
         status_file = read_runtime_status(profile_home / "gateway_state.json") or {}
         if status_file.get("exit_reason") and pid is not None and status_file.get("pid") == pid:
-            lines = [str(status_file["exit_reason"])[:2000]]
+            lines = [hidden_head(str(status_file["exit_reason"]), 2000,
+                                 partial(redact_sensitive_text, force=True, redact_url_credentials=True))]
             path = profile_home / "logs" / "gateway.log"
-    from agent.redact import redact_sensitive_text
     tail = redact_sensitive_text("\n".join(lines), force=True, redact_url_credentials=True)
     see = f'type "{path}"' if sys.platform == "win32" else f"tail -n 200 '{path}'"
     body = "\n".join("  " + line for line in tail.splitlines()) if tail else "  (it wrote no output)"

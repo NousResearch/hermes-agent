@@ -49,11 +49,22 @@ interface AgentConfigFieldsProps {
   sectionId: string
   fields: FieldEntry[]
   renderField: (field: FieldEntry) => ReactNode
+  /** Draws one group's rows; a page with more than plain rows brings its own. */
+  renderCard?: (fields: FieldEntry[], className: string) => ReactNode
   /** Section reference content filed at the top of Advanced (memory's provider status). */
   advancedExtra?: ReactNode
+  /** The image field of the execution backend in use: it sits right under the backend picker. */
+  backendImage?: string
 }
 
-export function AgentConfigFields({ advancedExtra, sectionId, fields, renderField }: AgentConfigFieldsProps) {
+export function AgentConfigFields({
+  advancedExtra,
+  backendImage,
+  sectionId,
+  fields,
+  renderField,
+  renderCard = (list, className) => <SettingsCard className={className}>{list.map(renderField)}</SettingsCard>
+}: AgentConfigFieldsProps) {
   const { t } = useI18n()
   const c = useAgentSettingsEditorCopy()
   const layout = useAgentSettingsLayoutCopy()
@@ -66,7 +77,9 @@ export function AgentConfigFields({ advancedExtra, sectionId, fields, renderFiel
   const byKey = new Map(fields.map(field => [field[0], field]))
 
   const groups = definitions.map(group => {
-    const selected = group.keys.flatMap(key => {
+    const keys = group.keys.flatMap(key => (key === 'terminal.backend' && backendImage ? [key, backendImage] : [key]))
+
+    const selected = keys.flatMap(key => {
       const field = byKey.get(key)
 
       return field ? [field] : []
@@ -96,7 +109,7 @@ export function AgentConfigFields({ advancedExtra, sectionId, fields, renderFiel
         .filter(group => group.fields.length > 0)
         .map(group => (
           <SettingsGroup key={group.key} title={group.label}>
-            <SettingsCard className="agent-config-card">{group.fields.map(renderField)}</SettingsCard>
+            {renderCard(group.fields, 'agent-config-card')}
           </SettingsGroup>
         ))}
       {(advanced.length > 0 || sectionId === 'voice' || advancedExtra) && (

@@ -195,6 +195,8 @@ class MessageEvent:
     # producer will not retry, so a restart drain runs this event instead of refusing it at the
     # drain gate or discarding it as a queued follow-up (#138123).
     _admitted_before_drain: bool = field(default=False, init=False, repr=False, compare=False)
+    # ``(authority, ref, row)`` of the claim this event executes (gateway/session_claim_return.py).
+    _drain_claim: Optional[tuple] = field(default=None, init=False, repr=False, compare=False)
     # A drained admission's admitting raw message, for its adapter's per-row reply scope
     # (``session_ingress._adapter_turn``); process-local, None for any row without one.
     _admission_raw: Any = field(default=None, init=False, repr=False, compare=False)
@@ -427,6 +429,11 @@ class MessageEvent:
         """
         return _ATTACHMENT_REF_RE.sub("", (self.text or "").lstrip()).lstrip()
 
+    def replace_command(self, prompt: str) -> None:
+        """Send *prompt* in place of the typed command, keeping the attachment refs ahead of it."""
+        text = (self.text or "").lstrip()
+        self.text = text[:len(text) - len(self._command_text())] + prompt
+
     def is_command(self) -> bool:
         """Check if this is a command message (e.g., /new, /reset)."""
         return self.allow_gateway_control and self._command_text().startswith("/")
@@ -447,6 +454,12 @@ class MessageEvent:
         args = parts[1] if len(parts) > 1 else ""
         # iOS auto-corrects -- to — (em dash) and - to – (en dash)
         return args.replace("\u2014\u2014", "--").replace("\u2014", "--").replace("\u2013", "-")
+
+
+class TextReply(str):
+    """Handler reply sent as the text it is: the send path attaches no file or image it names. For a
+    reply quoting text whose writer may not have files of this machine sent. A ``str``, like
+    ``EphemeralReply``, so everything that treats handler results as text still does."""
 
 
 def shared_sender_suffix(event: MessageEvent) -> str:

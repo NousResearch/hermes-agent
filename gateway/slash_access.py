@@ -4,9 +4,10 @@ A second axis beside ``allow_from``: of the users allowed to talk to the gateway
 which slash commands. Two lists per scope (DM vs group, mirroring ``allow_from`` /
 ``group_allow_from``): ``allow_admin_from`` (user IDs that get every registered command, built-in
 and plugin) and ``user_allowed_commands`` (names non-admins may run; empty/unset -> only the
-``_ALWAYS_ALLOWED_FOR_USERS`` floor). No ``allow_admin_from`` for a scope => gating disabled there,
-so existing installs are unaffected until an operator lists an admin. Applied at the dispatch
-site in ``gateway/run.py`` via the live registry; never affects plain chat.
+``_ALWAYS_ALLOWED_FOR_USERS`` floor). No ``allow_admin_from`` for a scope (or a key with no
+value) => gating disabled there, so existing installs are unaffected until an operator sets a list;
+an empty list => gated with nobody as admin. Applied at the dispatch site in ``gateway/run.py`` via
+the live registry; never affects plain chat.
 """
 
 from __future__ import annotations
@@ -48,7 +49,10 @@ def invocation_keys(canonical: str, args: str) -> tuple[str, ...]:
     /status also admits ``status-egress`` alone, which answers only what /egress showed. /reload
     mcp|skills also admit ``reload-mcp`` / ``reload-skills`` alone, the commands they replaced. /help
     pages stay on the always-allowed /help: its handler falls back to the one-page help without
-    ``help-pages``."""
+    ``help-pages``. ``/memory approval on|off`` and ``/skills approval on|off`` write the profile's
+    config (``mode`` is an alias), so allowing the review commands does not allow them; the entries
+    ``memory approval`` and ``skills approval`` do. Without a value they only show the setting, so
+    either entry admits them."""
     if canonical == "goal":
         from hermes_cli.goal_command import is_subgoal_form
         return ("goal-add",) if is_subgoal_form(args) else (canonical,)
@@ -57,6 +61,11 @@ def invocation_keys(canonical: str, args: str) -> tuple[str, ...]:
         return ("model-runtime",) if runtime_flag_args(args) is not None else (canonical,)
     if canonical == "status":
         return ("status", "status-egress")
+    if canonical in {"memory", "skills"}:
+        words = args.split()
+        if words and words[0].lower() in {"approval", "mode"}:
+            return (f"{canonical} approval",) if len(words) > 1 else (canonical, f"{canonical} approval")
+        return (canonical,)
     if canonical == "reload" and (key := _RELOAD_KEYS.get((args.split() or [""])[0].lower())):
         return ("reload", key)
     return (canonical,)
@@ -155,7 +164,9 @@ def policy_from_extra(extra: dict, scope: str) -> SlashAccessPolicy:
     cmds = _coerce_command_list(extra.get(cmd_key))
     if scope == "dm" and not cmds:
         cmds = _coerce_command_list(extra.get("group_user_allowed_commands"))
-    return SlashAccessPolicy(enabled=bool(admin_ids), admin_user_ids=admin_ids, user_allowed_commands=cmds)
+    # A list that names nobody still restricts the scope: "no admins" must not read as "no restriction".
+    enabled = bool(admin_ids) or isinstance(extra.get(admin_key), list)
+    return SlashAccessPolicy(enabled=enabled, admin_user_ids=admin_ids, user_allowed_commands=cmds)
 
 
 def policy_for_source(gateway_config: Any, source: Any) -> SlashAccessPolicy:

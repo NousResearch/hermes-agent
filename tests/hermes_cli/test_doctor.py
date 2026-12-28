@@ -1427,7 +1427,28 @@ class TestDoctorDeprecatedConfigAndEnv:
     modern replacements as non-failing warnings — without auto-migrating.
     """
 
-
+    @pytest.mark.parametrize(("value", "managed", "warn"), [
+        ("true", None, True), ("'false'", None, False), ("${MICRO_TEST}", None, True),
+        ("false", "true", True), ("true", "false", False),
+    ])
+    def test_micro_compaction_warns_only_for_effective_opt_in(self, tmp_path, monkeypatch, capsys, value, managed, warn):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setenv("MICRO_TEST", "true")
+        overlay = tmp_path / "managed"
+        overlay.mkdir()
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(overlay))
+        if managed:
+            (overlay / "config.yaml").write_text(f"compression:\n  micro_compact: {managed}\n", encoding="utf-8")
+        path = tmp_path / "config.yaml"
+        original = f"compression:\n  micro_compact: {value}\n  micro_compact_every_n_turns: 5\n"
+        path.write_text(original, encoding="utf-8")
+        finding = doctor_config.Finding()
+        doctor_config._drift_deprecations(finding, True, path)
+        output = capsys.readouterr().out
+        assert ("Deprecated: compression.micro_compact" in output) is warn
+        assert ("compression.micro_compact: false" in output) is warn
+        assert finding == doctor_config.Finding()
+        assert path.read_text(encoding="utf-8") == original
 
     def test_collect_deprecated_env_vars_ignores_empty(self):
         assert doctor_config.collect_deprecated_env_vars({"TERMINAL_CWD": "  "}) == []

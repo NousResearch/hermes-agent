@@ -55,11 +55,17 @@ def settled_results_due(conn, older_than=RETRY_HORIZON_S):
     return mark_due or (aged is not None and state['seq'] < aged[1]) or bool(_ready_waiting(state, now, older_than))
 
 
+# Two arms, one per partial index (idx_session_admissions_open, idx_session_admissions_steering): the one-condition
+# ``status != 'terminal' OR outcome = ...`` can use neither, so it read every admission ever stored, payloads
+# included, while holding the writer. The literals must repeat the index predicates.
+_UNSETTLED_SQL = ("SELECT seq FROM session_admissions WHERE status != 'terminal' UNION ALL "
+                  f"SELECT seq FROM session_admissions WHERE status = 'terminal' AND outcome = '{STEERING}'")
+
+
 def _record_mark(conn, state, now):
     """Append ``[now, newest seq]`` and track each unsettled admission once in ``waiting``: None while unsettled,
     then the time of the first mark that sees it settled. A row deleted while unsettled is dropped."""
-    unsettled = {str(seq) for seq, in conn.execute(
-        "SELECT seq FROM session_admissions WHERE status!='terminal' OR outcome=?", (STEERING,))}
+    unsettled = {str(seq) for seq, in conn.execute(_UNSETTLED_SQL)}
     waiting = state['waiting']
     for key, at in list(waiting.items()):
         if key in unsettled:

@@ -88,6 +88,18 @@ async def test_retry_keeps_the_first_reply_format_across_a_reconnect(tmp_path, m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('first, retry', [({}, {'hud_origin': True}), ({'hud_origin': True}, {})])
+async def test_a_retry_across_a_gateway_upgrade_keeps_the_first_hud_origin(tmp_path, monkeypatch, first, retry):
+    """``hud_origin`` is sent only to a gateway that advertised it, so an upgrade between send and retry changes it."""
+    live = {'text': 'same words', 'surface': 'voice-live'}
+    authority = await _owner(tmp_path, monkeypatch)
+    sent = await _submit(authority, DESKTOP, **live, **first)
+    again = await _submit(authority, DESKTOP, **live, **retry)
+    assert again.get('result', {}).get('admission_id') == sent['result']['admission_id'], again
+    assert _rows(authority)['one']['surface_v1'] == {'surface': 'voice-live', 'client': DESKTOP, **first}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('changed', [{'text': 'other words'}, {'text': 'same words', 'surface': 'hud'},
                                      {'text': 'same words', 'surface': 'voice-live'}], ids=['text', 'hud', 'live'])
 async def test_a_retry_that_changes_anything_else_is_still_a_conflict(tmp_path, monkeypatch, changed):

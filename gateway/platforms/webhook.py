@@ -256,10 +256,13 @@ def _event_type(family: Optional[str], headers, payload) -> str:
     """The delivery's event name. GitHub and GitLab name it in a header (GitLab also under a Standard
     Webhooks signature), so the header comes first. Generic V2 is this adapter's own scheme and signs
     only the timestamp and body: there the body's ``event_type``/``type`` comes first, because a header
-    is what a replayer of that signed request can add to get past the route's ``events:``."""
+    is what a replayer of that signed request can add to get past the route's ``events:``. A GitLab body
+    (``object_kind``) relayed under V2 keeps the header: its ``event_type`` is another spelling of the event
+    (``merge_request`` for ``Merge Request Hook``), and routes list the header's."""
     declared = headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
     signed = (payload.get("event_type", "") or payload.get("type", "")) if isinstance(payload, dict) else ""
-    first, second = (signed, declared) if family == "v2" else (declared, signed)
+    relayed_gitlab = isinstance(payload, dict) and "object_kind" in payload
+    first, second = (signed, declared) if family == "v2" and not relayed_gitlab else (declared, signed)
     return first or second or "unknown"
 
 

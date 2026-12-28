@@ -391,17 +391,22 @@ class TestEventFilter:
                 assert (resp.status, await resp.json()) == (200, {"status": "ignored", "event": "comment"})
 
     @pytest.mark.asyncio
-    async def test_a_signed_body_with_no_event_type_still_takes_it_from_the_header(self):
-        """A forwarder that re-signs GitHub deliveries keeps working: their body names no event."""
+    @pytest.mark.parametrize(("header", "event", "payload"), [
+        ("X-GitHub-Event", "push", {"action": "opened"}),
+        ("X-GitLab-Event", "Merge Request Hook", {"object_kind": "merge_request", "event_type": "merge_request"}),
+    ])
+    async def test_a_relayed_provider_delivery_still_takes_its_event_from_the_header(self, header, event, payload):
+        """A forwarder that re-signs GitHub or GitLab deliveries keeps working: GitHub's body names no
+        event, and GitLab's names it in another spelling than the header the route lists."""
         adapter = _make_adapter(routes={"ci": {
-            "secret": "secret", "signature": "generic", "events": ["push"], "prompt": "{action}"}})
+            "secret": "secret", "signature": "generic", "events": [event], "prompt": "{event_type}"}})
         adapter.handle_message = AsyncMock()
-        body = json.dumps({"action": "opened"}).encode()
+        body = json.dumps(payload).encode()
         timestamp = str(int(time.time()))
 
         async with TestClient(TestServer(_create_app(adapter))) as cli:
             resp = await cli.post("/webhooks/ci", data=body, headers={
-                "Content-Type": "application/json", "X-Webhook-Timestamp": timestamp, "X-GitHub-Event": "push",
+                "Content-Type": "application/json", "X-Webhook-Timestamp": timestamp, header: event,
                 "X-Webhook-Signature-V2": _generic_v2_signature(body, "secret", timestamp)})
             assert resp.status == 202
 

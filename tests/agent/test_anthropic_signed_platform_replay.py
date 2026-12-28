@@ -25,6 +25,7 @@ MINIMAX = "https://api.minimax.io/anthropic"
 MINIMAX_CN = "https://api.minimaxi.com/anthropic"
 RELAY = "https://relay.example.com/anthropic"
 ALL, LOOP, NONE = ["sig_prior", "sig_loop1", "sig_loop2"], ["sig_loop1", "sig_loop2"], []
+UNSIGNED: list = [None] * 3  # every block goes back, without its signature
 
 _CASES = {
     # Claude platforms: preserving models replay every turn, last-turn-only models the whole tool loop.
@@ -44,8 +45,8 @@ _CASES = {
     "unknown_relay": (RELAY, "claude-opus-4-8", NONE, False),
     "bedrock_lookalike_host": ("https://bedrock-runtime.us-east-1.amazonaws.com.evil.test", "claude-opus-4-8", NONE, False),
     "bedrock_lookalike_path": ("https://evil.test/bedrock-runtime.us-east-1.amazonaws.com", "claude-opus-4-8", NONE, False),
-    "deepseek": ("https://api.deepseek.com/anthropic", "deepseek-v4-pro", NONE, False),
-    "deepseek_on_bedrock_host": (BEDROCK, "deepseek-v4-pro", NONE, False),
+    "deepseek": ("https://api.deepseek.com/anthropic", "deepseek-v4-pro", UNSIGNED, False),
+    "deepseek_on_bedrock_host": (BEDROCK, "deepseek-v4-pro", UNSIGNED, False),
     "kimi": ("https://api.kimi.com/coding", "kimi-k2.5", ALL, False),
 }
 

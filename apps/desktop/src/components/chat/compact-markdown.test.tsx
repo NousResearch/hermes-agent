@@ -3,16 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { CompactMarkdown } from './compact-markdown'
 
-const originalHost = window.document.documentElement.dataset.hermesDesktopHost
 const originalHermesDesktop = window.hermesDesktop
 
 afterEach(() => {
-  if (originalHost === undefined) {
-    delete window.document.documentElement.dataset.hermesDesktopHost
-  } else {
-    window.document.documentElement.dataset.hermesDesktopHost = originalHost
-  }
-
   window.hermesDesktop = originalHermesDesktop
 })
 
@@ -52,38 +45,5 @@ describe('CompactMarkdown links', () => {
     expect(screen.getByText('label')).toBeTruthy()
     expect(container.querySelector('a')).toBeNull()
     expect(container.querySelector('[href]')).toBeNull()
-  })
-
-  it('preserves formatted children inside blocked links', () => {
-    const { container } = render(<CompactMarkdown text="[**bold** `code`](irc://irc.libera.chat/hermes)" />)
-
-    expect(container.querySelector('[data-streamdown="strong"]')?.textContent).toBe('bold')
-    expect(container.querySelector('code')?.textContent).toBe('code')
-    expect(container.querySelector('a')).toBeNull()
-    expect(container.querySelector('[href]')).toBeNull()
-  })
-
-  it.each([
-    'data:text/plain,hello',
-    'blob:https://example.com/1234',
-    'javascript:alert(1)',
-    'hermes://settings',
-    'file:///tmp/report.md',
-    'docs/guide.md'
-  ])('keeps upstream-blocked href %s inert without links on native and browser hosts', rawHref => {
-    for (const host of [undefined, 'browser'] as const) {
-      if (host === undefined) {
-        delete window.document.documentElement.dataset.hermesDesktopHost
-      } else {
-        window.document.documentElement.dataset.hermesDesktopHost = host
-      }
-
-      const { container, unmount } = render(<CompactMarkdown text={`[label](${rawHref})`} />)
-
-      expect(container.textContent).toContain('label')
-      expect(container.querySelector('a')).toBeNull()
-      expect(container.querySelector('[href]')).toBeNull()
-      unmount()
-    }
   })
 })

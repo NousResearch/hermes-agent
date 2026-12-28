@@ -112,9 +112,17 @@ async def test_an_ssh_home_folder_is_the_remote_users_home(host, monkeypatch, cw
     from gateway.session_context_refs import _inbound_cwd
     (host / "project").mkdir()
     (host / "project" / "notes.txt").write_text("PROJECT-FILE")
-    (host / ".hermes" / "config.yaml").write_text(f"terminal:\n  backend: ssh\n  cwd: {cwd}\n")
     monkeypatch.setenv("TERMINAL_ENV", "ssh")
     monkeypatch.setenv("TERMINAL_CWD", cwd)
     text = await _expand("@file:notes.txt")
     assert "Attached Context" not in text and "Context Warnings" in text
     assert not Path(_inbound_cwd(object.__new__(GatewayRunner), CHAT)).expanduser().exists()
+    # A served profile reads its own config.yaml, where a bare ``~`` would be YAML's null.
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.delenv("TERMINAL_CWD")
+    profile = host / ".hermes" / "profiles" / "work"
+    profile.mkdir(parents=True)
+    (profile / "config.yaml").write_text(f"terminal:\n  backend: ssh\n  cwd: '{cwd}'\n")
+    with bind_state(scope_for_profile(profile), secrets={}):
+        text = await _expand("@file:notes.txt")
+        assert "Attached Context" not in text and "Context Warnings" in text

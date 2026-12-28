@@ -56,12 +56,12 @@ _PROVIDERS: tuple[_Provider, ...] = (
     _Provider("Google AI", "https://aistudio.google.com/app/billing", ("google", "gemini"), ("generativelanguage.googleapis.com",)),
     _Provider("Cohere", "https://dashboard.cohere.com/billing", ("cohere",)),
     _Provider("Moonshot AI", "https://platform.moonshot.ai/console/pay", ("moonshot",)),
-    _Provider("Alibaba Cloud", "https://usercenter2.aliyun.com/home",
-              ("alibaba-cn", "alibaba-coding-plan-cn", "alibaba-token-plan-cn"),
-              ("dashscope.aliyuncs.com", "token-plan.cn-beijing.maas.aliyuncs.com")),
     _Provider("Alibaba Cloud", "https://usercenter2-intl.console.alibabacloud.com/billing/#/account/overview",
               ("alibaba", "alibaba-coding-plan", "alibaba-token-plan"),
-              ("dashscope-intl.aliyuncs.com", "token-plan.ap-southeast-1.maas.aliyuncs.com")),
+              ("dashscope-intl.aliyuncs.com", "coding-intl.dashscope.aliyuncs.com", "token-plan.ap-southeast-1.maas.aliyuncs.com")),
+    _Provider("Alibaba Cloud", "https://usercenter2.aliyun.com/home",  # after the row above: its host covers coding-intl
+              ("alibaba-cn", "alibaba-coding-plan-cn", "alibaba-token-plan-cn"),
+              ("dashscope.aliyuncs.com", "token-plan.cn-beijing.maas.aliyuncs.com")),
     _Provider("NVIDIA", "https://build.nvidia.com/settings/billing", ("nvidia",)),
 )
 
@@ -83,11 +83,13 @@ def _nous_billing_url() -> Optional[str]:
 
 
 def _resolve_provider_link(slug: str, base_url: str) -> tuple[str, Optional[str]]:
-    """Resolve ``(label, url)``: exact slug → base_url host → readable-label fallback."""
+    """Resolve ``(label, url)``: exact slug → base_url host → readable-label fallback. Of two pages of one
+    vendor (Alibaba's China and international portals) the endpoint decides."""
     base = str(base_url or "")
-    hit = _BY_SLUG.get(slug) or next(
-        (p for p in _PROVIDERS if any(base_url_host_matches(base, host) for host in p.hosts)), None
-    )
+    by_host = next((p for p in _PROVIDERS if any(base_url_host_matches(base, host) for host in p.hosts)), None)
+    hit = _BY_SLUG.get(slug) or by_host
+    if hit and by_host and hit.label == by_host.label:
+        hit = by_host
     if hit:
         return hit.label, hit.url
     return slug.replace("_", " ").replace("-", " ").strip().title() or "your provider", None

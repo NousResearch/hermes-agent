@@ -88,6 +88,8 @@ def fallback_label(failure: Failure, *, rung_spent: bool = False) -> Optional[st
     structured = "structured provider error" if context.get("statusless_structured") else None
     if context.get("hook_declines_fallback"):
         return None
+    if reason is _R.billing and context.get("hook_declines_rotation"):
+        return MODEL_INCOMPATIBLE  # a per-model wall (Alibaba's free quota): the key still serves the other models
     if benches_provider(verdict):
         return PAYMENT_ERROR
     if reason is _R.timeout:

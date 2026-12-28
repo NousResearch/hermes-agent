@@ -1,20 +1,22 @@
 name: sarvam-provider
 title: "Sarvam AI"
 repo: https://github.com/sarvamai/hermes-sarvam-provider
-sha: ebd01481bc5da1f45bb9b39af77a332c16ea5768
+sha: 126fc1398a08779e668f688426fd15e2b9a3908c
 subdir: model-providers/sarvam
 description: >-
   Sarvam AI's own Hermes model provider (`--provider sarvam`): Sarvam-105B and the open models Sarvam
   hosts in India (DeepSeek V4.1 Flash 1017 and 1214, GLM 5.3, GLM 5.3 Flash, Gemma 4, Qwen 3.8 27B),
   all with tool calling, with the picker, context windows and each model's accepted reasoning levels
-  taken from Sarvam's live model list. Disclosure — model provider; registers one provider profile at
+  taken from Sarvam's live model list (built-in values where it has none). Disclosure — model provider; registers one provider profile at
   import and nothing else (no tools, hooks, middleware, commands or background work); prompts,
   conversation history, tool schemas and results and attached images go to https://api.sarvam.ai/v2
   (or SARVAM_BASE_URL) through Hermes's own client with SARVAM_API_KEY, which Hermes reads; usage is
   billed to your Sarvam account; requests carry fixed Hermes Agent attribution headers (HTTP-Referer,
-  X-Title, User-Agent sarvam-provider/<version> HermesAgent/<version>); the plugin's only own network
-  call is GET https://api.sarvam.ai/v2/models with the key, through Hermes's redirect-safe opener,
-  cached for ten minutes; nothing is stored on disk and there is no telemetry.
+  X-Title, User-Agent HermesAgent/<version>); conversation requests to Gemma 4 also carry a SHA-256
+  hash of the Hermes session ID (x-session-affinity), so turns in one conversation can reuse cached
+  context; the plugin's only own network call is GET /models on that same address with the key,
+  through Hermes's redirect-safe opener, cached for ten minutes; nothing is stored on disk and there
+  is no telemetry.
 maintainer: sarvamai
 tier: community
 category: models

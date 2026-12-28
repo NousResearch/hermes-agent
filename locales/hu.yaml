@@ -1,3 +1,7 @@
+context_recovery:
+  missing_input: "Nem sikerült megbízhatóan helyreállítani az aktuális kérésedet. Itt pontosíthatod a kérésedet. Ha így sem fér el, kipróbálhatsz egy nagyobb kontextusablakot, vagy új munkamenetet indíthatsz."
+  no_room: "A beszélgetés túl hosszú ahhoz, hogy megbízhatóan helyreállítsam az aktuális kérésedet. Itt pontosíthatod a kérésedet. Ha így sem fér el, kipróbálhatsz egy nagyobb kontextusablakot, vagy új munkamenetet indíthatsz."
+
 approval:
   dangerous_header: "⚠️  VESZÉLYES PARANCS: {description}"
   schedule_header: "⏰  Ütemezed ezt a feladatot? {description}"

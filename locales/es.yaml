@@ -1,3 +1,7 @@
+context_recovery:
+  missing_input: "No pude recuperar tu solicitud actual con fiabilidad. Puedes aclararla aquí. Si sigue sin caber, puedes probar con una ventana de contexto más amplia o iniciar otra sesión."
+  no_room: "La conversación es demasiado larga para recuperar tu solicitud actual con fiabilidad. Puedes aclararla aquí. Si sigue sin caber, puedes probar con una ventana de contexto más amplia o iniciar otra sesión."
+
 approval:
   dangerous_header: "⚠️  COMANDO PELIGROSO: {description}"
   schedule_header: "⏰  ¿Programar esta tarea? {description}"

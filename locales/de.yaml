@@ -1,3 +1,7 @@
+context_recovery:
+  missing_input: "Ich konnte deine aktuelle Anfrage nicht zuverlässig wiederherstellen. Du kannst sie hier genauer beschreiben. Falls der Platz weiterhin nicht reicht, kannst du ein größeres Kontextfenster oder eine neue Sitzung ausprobieren."
+  no_room: "Der Gesprächsverlauf ist zu lang, um deine aktuelle Anfrage zuverlässig wiederherzustellen. Du kannst sie hier genauer beschreiben. Falls der Platz weiterhin nicht reicht, kannst du ein größeres Kontextfenster oder eine neue Sitzung ausprobieren."
+
 approval:
   dangerous_header: "⚠️  GEFÄHRLICHER BEFEHL: {description}"
   schedule_header: "⏰  Diesen Auftrag planen? {description}"

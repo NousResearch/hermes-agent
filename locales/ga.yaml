@@ -1,3 +1,7 @@
+context_recovery:
+  missing_input: "Níor éirigh liom d’iarratas reatha a athchóiriú go hiontaofa. Is féidir leat é a shoiléiriú anseo. Mura bhfuil dóthain spáis ann fós, is féidir leat fuinneog chomhthéacs níos mó a thriail nó seisiún nua a thosú."
+  no_room: "Tá an comhrá rófhada chun d’iarratas reatha a athchóiriú go hiontaofa. Is féidir leat é a shoiléiriú anseo. Mura bhfuil dóthain spáis ann fós, is féidir leat fuinneog chomhthéacs níos mó a thriail nó seisiún nua a thosú."
+
 approval:
   dangerous_header: "⚠️  ORDÚ CONTÚIRTEACH: {description}"
   schedule_header: "⏰  Sceidealaigh an jab seo? {description}"

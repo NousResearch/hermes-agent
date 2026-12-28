@@ -1,3 +1,7 @@
+context_recovery:
+  missing_input: "I couldn't restore your current request safely. You can clarify it here. If it still won't fit, you can try a larger context window or a new session."
+  no_room: "The conversation is too long to restore your current request safely. You can clarify it here. If it still won't fit, you can try a larger context window or a new session."
+
 approval:
   dangerous_header: "⚠️  DANGEROUS COMMAND: {description}"
   schedule_header: "⏰  Schedule this job? {description}"

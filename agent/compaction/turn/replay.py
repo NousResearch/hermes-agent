@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import logging
 
 from agent.compaction import replay
+from agent.i18n import t
 from agent.compaction.context_accounting import set_usage_anchor
 from agent.compaction.persistence.locks import request_exceeds_model_window
 from session_rules.turns import STEER_DISPLAY_KIND, turn_row_index
@@ -136,11 +137,10 @@ def handle_blocked_replay(agent, s, exc):
             s.replay_guard.pressure = exc.tokens
             s._retry.restart_with_rebuilt_messages = True
             return None
-        message = ("The restored conversation won't fit safely in this model's context. "
-                   "Please use a larger context window or start a new session.")
+        message = t("context_recovery.no_room")
     else:
         logger.info("Checkpoint replay: reason=missing_input")
-        message = "I couldn't safely restore the active request. Please restate it in a new session."
+        message = t("context_recovery.missing_input")
     # No provider overflow occurred. Marking this compression_exhausted would
     # authorize the gateway to reset the session and replay the input.
     refund_unsent_api_attempt(agent, s)

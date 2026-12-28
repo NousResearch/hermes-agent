@@ -1,3 +1,7 @@
+context_recovery:
+  missing_input: "Mevcut isteğinizi güvenilir biçimde geri yükleyemedim. İsteğinizi burada netleştirebilirsiniz. Alan yine yetmezse daha geniş bir bağlam penceresi deneyebilir veya yeni bir oturum başlatabilirsiniz."
+  no_room: "Konuşma çok uzun olduğu için mevcut isteğinizi güvenilir biçimde geri yükleyemedim. İsteğinizi burada netleştirebilirsiniz. Alan yine yetmezse daha geniş bir bağlam penceresi deneyebilir veya yeni bir oturum başlatabilirsiniz."
+
 approval:
   dangerous_header: "⚠️  TEHLİKELİ KOMUT: {description}"
   schedule_header: "⏰  Bu görev zamanlansın mı? {description}"

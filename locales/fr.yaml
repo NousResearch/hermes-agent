@@ -1,3 +1,7 @@
+context_recovery:
+  missing_input: "Je n’ai pas pu reconstituer votre demande actuelle de façon fiable. Vous pouvez la préciser ici. Si l’espace reste insuffisant, vous pouvez essayer une fenêtre de contexte plus grande ou ouvrir une nouvelle session."
+  no_room: "La conversation est trop longue pour reconstituer votre demande actuelle de façon fiable. Vous pouvez la préciser ici. Si l’espace reste insuffisant, vous pouvez essayer une fenêtre de contexte plus grande ou ouvrir une nouvelle session."
+
 approval:
   dangerous_header: "⚠️  COMMANDE DANGEREUSE : {description}"
   schedule_header: "⏰  Planifier cette tâche ? {description}"

@@ -1,3 +1,7 @@
+context_recovery:
+  missing_input: "无法可靠地恢复你当前的请求。你可以在这里补充说明。如果空间仍然不够，可以尝试更大的上下文窗口或新建会话。"
+  no_room: "对话过长，无法可靠地恢复你当前的请求。你可以在这里补充说明。如果空间仍然不够，可以尝试更大的上下文窗口或新建会话。"
+
 approval:
   dangerous_header: "⚠️  危险命令： {description}"
   schedule_header: "⏰  安排这个任务？ {description}"

@@ -1,3 +1,7 @@
+context_recovery:
+  missing_input: "Non ho potuto recuperare con certezza la tua richiesta attuale. Puoi chiarirla qui. Se lo spazio non basta ancora, puoi provare una finestra di contesto più ampia o avviare una nuova sessione."
+  no_room: "La conversazione è troppo lunga per recuperare con certezza la tua richiesta attuale. Puoi chiarirla qui. Se lo spazio non basta ancora, puoi provare una finestra di contesto più ampia o avviare una nuova sessione."
+
 approval:
   dangerous_header: "⚠️  COMANDO PERICOLOSO: {description}"
   schedule_header: "⏰  Pianificare questa attività? {description}"

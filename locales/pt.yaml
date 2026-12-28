@@ -1,3 +1,7 @@
+context_recovery:
+  missing_input: "Não consegui recuperar seu pedido atual com segurança. Você pode esclarecer o pedido aqui. Se ainda faltar espaço, pode tentar uma janela de contexto maior ou iniciar uma nova sessão."
+  no_room: "A conversa é longa demais para recuperar seu pedido atual com segurança. Você pode esclarecer o pedido aqui. Se ainda faltar espaço, pode tentar uma janela de contexto maior ou iniciar uma nova sessão."
+
 approval:
   dangerous_header: "⚠️  COMANDO PERIGOSO: {description}"
   schedule_header: "⏰  Agendar esta tarefa? {description}"

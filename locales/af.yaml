@@ -1,3 +1,7 @@
+context_recovery:
+  missing_input: "Ek kon nie jou huidige versoek betroubaar herstel nie. Jy kan dit hier verduidelik. As daar steeds te min plek is, kan jy ’n groter konteksvenster probeer of ’n nuwe sessie begin."
+  no_room: "Die gesprek is te lank om jou huidige versoek betroubaar te herstel. Jy kan dit hier verduidelik. As daar steeds te min plek is, kan jy ’n groter konteksvenster probeer of ’n nuwe sessie begin."
+
 approval:
   dangerous_header: "⚠️  GEVAARLIKE OPDRAG: {description}"
   schedule_header: "⏰  Skeduleer hierdie taak? {description}"

@@ -363,3 +363,26 @@ def test_offline_small_plaintext_retry_uses_canonical_handoff(tmp_path, monkeypa
     assert str(wire).count("NEW_INSTRUCTION") == str(wire).count("CANONICAL_HANDOFF") == 1
     assert "STALE_HANDOFF" not in str(wire)
     assert not agent.context_compressor.awaiting_real_usage_after_compression
+
+
+def test_recovery_warning_allows_a_new_turn_in_the_same_session(tmp_path, monkeypatch):
+    from agent.i18n import t
+
+    agent = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch)
+    monkeypatch.setenv("HERMES_LANGUAGE", "ru")
+    session = agent.session_id
+    requests = _offline_responses(monkeypatch)
+    history = _checkpoint_history("other")
+    history[1]["content"] = "discardable " * 16000
+    agent.context_compressor.context_length = 32000
+    blocked = agent.run_conversation("BLOCKED_ASK", conversation_history=history)
+    assert blocked["failed"] and not requests
+    assert blocked["final_response"] == t("context_recovery.no_room", lang="ru")
+    # The original transcript still needs room; do not drop it to force a send.
+    agent.context_compressor.context_length = 272000
+    resumed = agent.run_conversation("CLARIFIED_ASK", conversation_history=blocked["messages"])
+    assert agent.session_id == session and resumed["final_response"] == "OK"
+    assert len(requests) == 1
+    wire = requests[0]["input"]
+    assert str(wire).count("CLARIFIED_ASK") == 1 and "CLARIFIED_ASK" in str(wire[-1])
+    assert str(wire).count("BLOCKED_ASK") <= 1

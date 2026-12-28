@@ -1,11 +1,14 @@
 """A reply that names a home credential store in prose must neither upload it nor lose the name (#154893)."""
 
+import json
+
 import pytest
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult, validate_media_delivery_path
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
+from terminal_backends.terminal_scope import TerminalPolicyRefusal, reset_terminal_scope, set_terminal_scope
 
 _HOME_STORES = (".claude/settings.json", ".claude/.credentials.json", ".claude.json", ".codex/auth.json",
                 ".netrc", ".git-credentials", ".npmrc")
@@ -73,3 +76,53 @@ def test_other_profiles_sandbox_credentials_are_refused(tmp_path, monkeypatch):
         sandbox.mkdir(parents=True)
         (sandbox / ".claude.json").write_text("AUTH_TOKEN=placeholder", encoding="utf-8")
         assert validate_media_delivery_path(str(sandbox / ".claude.json")) is None, owner
+
+
+@pytest.mark.parametrize("mount, media", [
+    ("", "/root/.netrc"),
+    ("", "/root/.ssh/id_rsa"),
+    ("", "/root/.hermes/auth.json"),
+    (".netrc", "/root/.netrc"),
+    (".aws", "/root/.aws/credentials"),
+    (".config/gh", "/root/.config/gh/hosts.yml"),
+    ("Library", "/root/Library/Keychains/login.keychain"),
+])
+def test_credentials_in_a_docker_volume_home_are_refused(home, monkeypatch, mount, media):
+    """A ``docker_volumes`` entry at or below ``/root`` holds the container's home stores, whatever its host name."""
+    volume = home.parent / "volume"
+    secret = volume / media.removeprefix("/root/")
+    secret.parent.mkdir(parents=True)
+    secret.write_text("AUTH_TOKEN=placeholder", encoding="utf-8")
+    source = volume / mount
+    if source.is_file():
+        source = source.rename(volume / "mounted-secret")
+    (volume / "report.pdf").write_text("x", encoding="utf-8")
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps(
+        [f"{source}:{('/root/' + mount).rstrip('/')}:ro", f"{volume}:/data"]))
+    host_path = source if source.is_file() else secret
+    assert validate_media_delivery_path(media) is None
+    assert validate_media_delivery_path(str(host_path)) is None
+    assert validate_media_delivery_path("/data/" + host_path.relative_to(volume).as_posix()) is None
+    assert validate_media_delivery_path("/data/report.pdf") == str((volume / "report.pdf").resolve())
+
+
+def test_ordinary_files_in_docker_volumes_still_deliver(home, monkeypatch):
+    volume, project = home.parent / "volume", home.parent / "project"
+    for path in (volume / "report.pdf", volume / ".netrc-notes.txt", project / ".npmrc"):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{volume}:/root", f"{project}:/project"]))
+    assert validate_media_delivery_path("/root/report.pdf") == str((volume / "report.pdf").resolve())
+    assert validate_media_delivery_path("/root/.netrc-notes.txt") == str((volume / ".netrc-notes.txt").resolve())
+    assert validate_media_delivery_path("/project/.npmrc") == str((project / ".npmrc").resolve())
+
+
+def test_refused_terminal_policy_keeps_a_named_credential_in_the_reply(home):
+    """No container runs under a refused policy, so its volumes are not consulted and the reply survives."""
+    token = set_terminal_scope(TerminalPolicyRefusal("unreadable config"))
+    try:
+        assert _Adapter.extract_local_files("See ~/.claude/settings.json") == ([], "See ~/.claude/settings.json")
+    finally:
+        reset_terminal_scope(token)

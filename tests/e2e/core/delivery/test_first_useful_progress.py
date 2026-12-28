@@ -116,39 +116,17 @@ def test_a_background_review_fork_in_the_same_session_never_moves_the_turns_timi
     assert again == first, (first, again)
 
 
-def _heartbeat_after(bench: ReplayBench, chat_id: str, t: float) -> bool:
-    """A long-running heartbeat (an ``interim`` send) posted on ``chat_id`` after ``t``."""
-    return any(r["kind"] == "post" and r.get("chat_id") == chat_id and r.get("via") == "interim" and r["t"] > t
-               for r in read_jsonl(bench.gw.spool / "platform.jsonl"))
-
-
 def test_a_follow_up_queued_behind_a_slow_turn_is_timed_from_its_own_receipt(tmp_path):
     # Learned case queued-followup-total-loses-receipt: B arrives while A's 3 s tool still runs and
     # waits behind it (busy_input_mode queue). B's clock starts when the platform received B, so its
     # final answer includes the wait behind A; generation is B's own completion, never A's.
     #
-    # A's heartbeat ticks every HEARTBEAT_SECONDS while A's executor runs. One that lands after A's answer is done
-    # but before B's run starts is refused by the timeline (B may already be live then: OwnershipUnresolved), so
-    # an unaligned schedule is ambiguous whenever A happens to finish just before a tick. The provider holds A's
-    # answer until the test has seen one of A's heartbeats, then serves it: A finishes a whole interval before
-    # its next tick and the schedule is unambiguous. (The heartbeat loop ends for good when its first tick finds
-    # no agent yet; then A has posted no heartbeat by its answer request, 3 s of tool later, and none can come.)
+    # A's heartbeat may tick between A's answer and B's run, where no single turn owns it; bench.queue_behind sends B
+    # on the schedule the timeline can attribute (test_a_heartbeat_between_a_queued_answer_and_its_successor_is_refused
+    # keeps the other schedule refused).
     with ReplayBench(tmp_path, extra_config="  busy_input_mode: queue\n") as bench:
         a = bench.send("slow-a", "fk_ne", "c-q", sleep_s=3)
-        release = bench.director.hold_answer(a)
-        try:
-            wait_until(lambda: any(r.get("replay_token") is None and f"[in:{a.token}]" in json.dumps(r["body"])
-                                   for r in list(bench.llm.requests)),
-                       "A's tool call requested", proc=bench.gw.proc, log=bench.gw.log)
-            bench.send("queued-b", "fk_ne", "c-q", sleep_s=0.2)  # A's run is live: B arrives and is queued
-            asked = wait_until(lambda: next((r["t"] for r in list(bench.llm.requests)
-                                             if r.get("replay_token") == a.token), None),
-                               "A's answer requested", proc=bench.gw.proc, log=bench.gw.log)
-            if _heartbeat_after(bench, "c-q", 0.0):  # else A's heartbeat loop ended at its first tick: nothing can land
-                wait_until(lambda: _heartbeat_after(bench, "c-q", asked), "a heartbeat of A after its answer was requested",
-                           proc=bench.gw.proc, log=bench.gw.log)
-        finally:
-            release.set()
+        bench.queue_behind(a, "queued-b", "fk_ne", "c-q", sleep_s=0.2)  # A's run is live: B arrives and is queued
         ta, tb = bench.settle("slow-a", "queued-b")
         ops = bench.gw.ops()
         t_in = {o["message_id"]: o["t"] for o in ops if o["op"] == "inbound"}
@@ -283,12 +261,11 @@ def test_two_real_turns_sharing_command_and_whole_answer_each_keep_their_own_rec
     answer = "DONE result ready"
     with ReplayBench(tmp_path, extra_config="  busy_input_mode: queue\n" if queue else "") as bench:
         a = bench.send("a", platform, "c-same", sleep_s=2, answer=answer)
-        if queue:
-            wait_until(lambda: any(f"[in:{a.token}]" in json.dumps(r["body"]) for r in list(bench.llm.requests) if r["body"]),
-                       "A's first model request", proc=bench.gw.proc, log=bench.gw.log)
+        if queue:  # B queued behind A on the attributable schedule (see bench.queue_behind)
+            b = bench.queue_behind(a, "b", platform, "c-same", sleep_s=2, answer=answer)
         else:
             bench.settle("a")
-        b = bench.send("b", platform, "c-same", sleep_s=2, answer=answer)
+            b = bench.send("b", platform, "c-same", sleep_s=2, answer=answer)
         ta, tb = bench.settle("a", "b")
         ops = bench.gw.ops()
         journal = [r for r in read_jsonl(bench.gw.spool / "platform.jsonl") if r["kind"] in ("post", "edit")]
@@ -306,6 +283,35 @@ def test_two_real_turns_sharing_command_and_whole_answer_each_keep_their_own_rec
     assert tb.evidence_ms == round(((tool[0] if tool else final_t) - t_b) * 1000), tb
     assert tb.ack_ms is not None and tb.ack_ms <= tb.evidence_ms, tb
     assert tb.generation_ms is not None and tb.generation_ms <= tb.final_ms + 500, tb
+
+
+def test_a_heartbeat_between_a_queued_answer_and_its_successor_is_refused(tmp_path):
+    # Astra R7 #2's schedule, forced instead of left to the timer's phase: the identical-answer fk_ne queue shape,
+    # but A's stream is held open after its last visible chunk (done_t stamped) until A's own heartbeat is posted.
+    # That heartbeat lands after A's answer is done (B may be live from then) and before B's first request: no single
+    # turn owns it, and the timeline must refuse it rather than credit either turn.
+    answer = "DONE result ready"
+    with ReplayBench(tmp_path, extra_config="  busy_input_mode: queue\n") as bench:
+        # the loop ends for good when its first tick finds no agent yet (a cold worker's first turn): warm up first
+        bench.turn("warm", "fk_ne", "c-warm", sleep_s=0.1)
+        a = bench.send("a", "fk_ne", "c-same", sleep_s=2, answer=answer)
+        release = bench.director.hold_finish(a)
+        try:
+            wait_until(lambda: any(f"[in:{a.token}]" in json.dumps(r["body"]) for r in list(bench.llm.requests) if r["body"]),
+                       "A's first model request", proc=bench.gw.proc, log=bench.gw.log)
+            bench.send("b", "fk_ne", "c-same", sleep_s=2, answer=answer)
+            done = wait_until(lambda: next((r["done_t"] for r in list(bench.llm.requests)
+                                            if r.get("replay_token") == a.token and r.get("done_t")), None),
+                              "A's last answer chunk written", proc=bench.gw.proc, log=bench.gw.log)
+            assert bench.heartbeat_after("c-same", 0.0), "A's heartbeat loop ended at its first tick"
+            wait_until(lambda: bench.heartbeat_after("c-same", done), "a heartbeat of A after A's answer was done",
+                       proc=bench.gw.proc, log=bench.gw.log)
+        finally:
+            release.set()
+        beat = next(r for r in read_jsonl(bench.gw.spool / "platform.jsonl")
+                    if r["kind"] == "post" and r.get("chat_id") == "c-same" and r.get("via") == "interim" and r["t"] > done)
+        with pytest.raises(OwnershipUnresolved, match=beat["message_id"]):
+            bench.settle("a", "b")
 
 
 # ---- Astra r4 #2: an answer whose text is this turn's own heartbeat or tool row ----

@@ -53,6 +53,9 @@ class Text:
     completion_tokens: int = 20
     cached_tokens: int = 0
     finish_reason: str | None = "stop"
+    # Called once the last visible chunk is on the wire (after ``done_t``), before the stop chunk: a test can hold
+    # the stream open there, so the client is still reading a finished answer.
+    after_output: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -425,6 +428,8 @@ def _handler_for(server: FakeLLMServer) -> type[BaseHTTPRequestHandler]:
                 # When the last visible output reached the client, for generation-vs-delivery timing;
                 # the stop chunk and [DONE] that follow carry nothing a user can see.
                 record["done_t"] = time.time()
+            if isinstance(resp, Text) and resp.after_output is not None:
+                resp.after_output()
             last = _chunk({}, finish)
             last["usage"] = usage
             self._sse(last)

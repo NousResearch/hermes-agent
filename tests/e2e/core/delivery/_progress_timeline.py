@@ -70,7 +70,7 @@ import re
 import sys
 import tempfile
 import threading
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Optional
 
@@ -264,6 +264,7 @@ class ReplayDirector:
         self._lock = threading.Lock()
         self._queues: dict[str, list[Response]] = {}
         self._held: dict[str, threading.Event] = {}
+        self._held_finish: dict[str, threading.Event] = {}
         self.done_t: dict[str, float] = {}
 
     def arm(self, replay: Replay) -> None:
@@ -278,6 +279,15 @@ class ReplayDirector:
             self._held[replay.token] = release
         return release
 
+    def hold_finish(self, replay: Replay) -> threading.Event:
+        """Hold the end of ``replay``'s answer stream until the returned event is set: its last visible chunk is
+        written (``done_t`` stamped) and the client keeps reading a finished answer, so the turn's run, and its
+        heartbeat, outlive its last output. Set it in a ``finally``."""
+        release = threading.Event()
+        with self._lock:
+            self._held_finish[replay.token] = release
+        return release
+
     def __call__(self, record: dict) -> Response:
         users = [m for m in record["body"].get("messages", []) if m.get("role") == "user"]
         last = str(users[-1].get("content") or "") if users else ""
@@ -286,10 +296,16 @@ class ReplayDirector:
             queue = self._queues.get(token or "")
             resp = queue.pop(0) if queue else Text("unscripted")
             held = self._held.pop(token, None) if token and isinstance(resp, Text) else None
+            finish = self._held_finish.pop(token, None) if token and isinstance(resp, Text) else None
         if token and isinstance(resp, Text):
             record["replay_token"] = token
         if held is not None and not held.wait(DEADLINE):
             raise AssertionError(f"the held answer of {token} was never released")
+        if finish is not None:
+            def wait_finish(release: threading.Event = finish, token: str = token) -> None:
+                if not release.wait(DEADLINE):
+                    raise AssertionError(f"the held stream end of {token} was never released")
+            resp = replace(resp, after_output=wait_finish)
         return resp
 
 
@@ -449,6 +465,44 @@ class ReplayBench:
                    and r["chat_id"] == chat_id and _ROLE.get(r.get("via")) == ANSWER}
         return any(r["kind"] in ("post", "edit") and r["message_id"] in answers and replay.answer in r["text"]
                    for r in journal)
+
+    def heartbeat_after(self, chat_id: str, t: float) -> bool:
+        """A long-running heartbeat (an unedited ``interim`` send) posted on ``chat_id`` after ``t``."""
+        assert self.gw is not None
+        return any(r["kind"] == "post" and r.get("chat_id") == chat_id and r.get("via") == "interim" and r["t"] > t
+                   for r in read_jsonl(self.gw.spool / "platform.jsonl"))
+
+    def queue_behind(self, first: Replay, fixture: str, platform: str, chat_id: str, **send: Any) -> Replay:
+        """Send ``fixture`` while ``first``'s tool runs, so it is queued behind ``first`` (busy_input_mode queue),
+        on the one schedule the timeline can attribute.
+
+        ``first``'s heartbeat ticks every HEARTBEAT_SECONDS while its run lasts. One that lands after ``first``'s
+        answer is done (the follower may be live from then) and before the follower's run starts belongs to no
+        single turn: the timeline refuses it (``OwnershipUnresolved``), so an unaligned schedule is ambiguous
+        whenever ``first`` happens to finish just before a tick. Here the provider holds ``first``'s answer until a
+        heartbeat of ``first`` is seen after the answer was requested, then serves it: ``first`` finishes a whole
+        interval before its next tick. The loop ends for good when its first tick finds no agent yet; then
+        ``first`` has posted no heartbeat by its answer request, a whole tool run later, and none can come, so the
+        answer is served at once. The follower's receipt, its wait behind ``first`` and every ownership rule are
+        untouched.
+        """
+        gw = self.gw
+        assert gw is not None
+        release = self.director.hold_answer(first)
+        try:
+            wait_until(lambda: any(r.get("replay_token") is None and f"[in:{first.token}]" in json.dumps(r["body"])
+                                   for r in list(self.llm.requests) if r["body"]),
+                       f"{first.token}'s tool call requested", proc=gw.proc, log=gw.log)
+            follower = self.send(fixture, platform, chat_id, **send)  # first's run is live: queued behind it
+            asked = wait_until(lambda: next((r["t"] for r in list(self.llm.requests)
+                                             if r.get("replay_token") == first.token), None),
+                               f"{first.token}'s answer requested", proc=gw.proc, log=gw.log)
+            if self.heartbeat_after(chat_id, 0.0):
+                wait_until(lambda: self.heartbeat_after(chat_id, asked),
+                           f"a heartbeat of {first.token} after its answer was requested", proc=gw.proc, log=gw.log)
+        finally:
+            release.set()
+        return follower
 
     def turn(self, fixture: str, platform: str, chat_id: str, *, sleep_s: float = 2.0,
              fault: Optional[dict[str, Any]] = None) -> ProgressTimeline:

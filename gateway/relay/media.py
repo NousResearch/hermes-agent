@@ -128,8 +128,9 @@ def _environment_proxy_mounts() -> dict[str, Any]:
         except ValueError:  # httpx takes ``bücher.de``, not ``*bücher.de``
             host = entry if entry.lower() == "localhost" or not entry.isascii() else f"*{entry}"
         pattern = entry if "://" in entry else f"all://{host}"
-        with contextlib.suppress(httpx.InvalidURL):  # ``x.example:*`` excludes nothing, as in urllib
-            httpx.URL(pattern)
+        # ``x.example:*`` excludes nothing, as in urllib. The host is decoded only when read: ``http://xn--a``.
+        with contextlib.suppress(httpx.InvalidURL, UnicodeError):
+            _ = httpx.URL(pattern).host
             mounts[pattern] = None
     return mounts
 

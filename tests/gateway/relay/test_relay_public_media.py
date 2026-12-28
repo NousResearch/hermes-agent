@@ -328,6 +328,8 @@ async def test_an_unexpected_error_costs_only_its_own_attachment(proxy, monkeypa
     ("HTTPS_PROXY", "socks4://user:hunter2@127.0.0.1:1"),
     ("NO_PROXY", "bücher.de"),
     ("NO_PROXY", "other.example:*"),
+    ("NO_PROXY", "http://xn--a"),
+    ("NO_PROXY", "https://xn--zz.example"),
 ])
 async def test_a_proxy_setting_for_other_downloads_does_not_stop_this_one(proxy, monkeypatch, caplog, name, value):
     caplog.set_level("DEBUG")

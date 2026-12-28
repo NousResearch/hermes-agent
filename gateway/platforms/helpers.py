@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, MutableMapping, Optional
 from urllib.parse import urljoin, urlsplit
 from agent.async_utils import consume_detached_task_result
-from agent.markdown_tables import is_table_divider, realign_markdown_tables
+from agent.markdown_tables import cell_rows, is_table_divider, realign_markdown_tables, split_cell_lines
 from gateway.platforms.event import MessageEvent
 from hermes_cli.sizefmt import format_bytes
 from utils import atomic_json_write, publish_new_file
@@ -634,7 +634,6 @@ def split_markdown_table_row(line: str) -> list[str]:
 def split_table_line_breaks(rows: list[list[str]]) -> list[list[str]]:
     """Table *rows* (header first, raw cells, equal lengths) with each ``<br>`` in a body cell turned
     into a further row under it. The header stays one row, since a divider must follow it."""
-    from agent.markdown_tables import cell_rows, split_cell_lines
     header, *body = [[split_cell_lines(cell) for cell in row] for row in rows]
     return [[" ".join(lines) for lines in header], *(row for cells in body for row in cell_rows(cells))]
 
@@ -642,25 +641,23 @@ def split_table_line_breaks(rows: list[list[str]]) -> list[list[str]]:
 def _render_table_block(table_block: list[str]) -> str:
     """Render a GFM table as bold-heading + bullet groups (same alignment logic as Telegram's
     renderer: without a row-label column the full row is data and the heading bullet is skipped)."""
-    from agent.markdown_tables import split_cell_lines
     headers = ([" ".join(split_cell_lines(cell)) for cell in split_markdown_table_row(table_block[0])]
                if len(table_block) >= 3 else [])
     if len(headers) < 2:
         return "\n".join(table_block)
-    has_row_label_col = len(split_markdown_table_row(table_block[2])) == len(headers) + 1
+    # <br> has no meaning on a chat platform: a cell's further lines sit under its bullet.
+    rows = [["\n  ".join(split_cell_lines(cell)) for cell in split_markdown_table_row(row)] for row in table_block[2:]]
+    has_row_label_col = all(len(cells) == len(headers) + 1 for cells in rows)
+    # Cells past the last header keep their value without a label.
+    labels = [f"{header}: " for header in headers] + [""] * max(map(len, rows))
     rendered_groups: list[str] = []
-    for index, row in enumerate(table_block[2:], start=1):
-        # <br> has no meaning on a chat platform: a cell's further lines sit under its bullet.
-        cells = ["\n  ".join(split_cell_lines(cell)) for cell in split_markdown_table_row(row)]
-        if has_row_label_col:
-            heading = cells[0] if cells and cells[0] else f"Row {index}"
-            data_cells = cells[1:]
-        else:
-            heading = next((cell for cell in cells if cell), f"Row {index}")
-            data_cells = cells
-        data_cells = (data_cells + [""] * len(headers))[: len(headers)]
-        bullets = [f"• {header}: {value}" for header, value in zip(headers, data_cells)
-                   if has_row_label_col or value != heading]
+    for index, cells in enumerate(rows, start=1):
+        # The heading cell gets no bullet of its own, unless that would drop a link in its header.
+        at = 0 if has_row_label_col else next((i for i, cell in enumerate(cells) if cell), None)
+        heading = (cells[at] if at is not None else "") or f"Row {index}"
+        data_cells = cells[1:] if has_row_label_col else cells + [""] * (len(headers) - len(cells))
+        bullets = [f"• {label}{value}" for i, (label, value) in enumerate(zip(labels, data_cells))
+                   if has_row_label_col or i != at or "://" in label]
         title = " ".join(heading.split("\n  "))
         rendered_groups.append("\n".join([f"**{title}**", *bullets]))
     return "\n\n".join(rendered_groups)

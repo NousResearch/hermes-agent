@@ -3060,6 +3060,7 @@ export const ruOverrides = {
     wakeWordPausedVoice: phrase => `Слово-пробуждение: «${phrase}» — приостановлено во время голосового чата`,
     lookupLoading: 'Ищем…',
     lookupNoMatches: 'Нет совпадений.',
+    lookupFailed: 'Команды недоступны.',
     lookupTry: 'Попробуйте',
     lookupOr: 'или',
     commonCommands: 'Частые команды',

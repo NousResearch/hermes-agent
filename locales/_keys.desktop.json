@@ -1285,6 +1285,7 @@
     "composer.images",
     "composer.link",
     "composer.listening",
+    "composer.lookupFailed",
     "composer.lookupLoading",
     "composer.lookupNoMatches",
     "composer.lookupOr",

@@ -130,6 +130,8 @@ interface ModelEditSubmenuProps {
   /** This row's effective reasoning effort (live for the active model, else its
    *  preset) — the submenu shows and edits from this, never the raw session. */
   effort: string
+  /** Don't check the profile default while waiting for the session's own level. */
+  effortPending?: boolean
   /** Gateway-reported level the route actually sends for `effort` (active row
    *  only; '' = unknown). A clamped pick is spelled out on its radio row. */
   effortWire?: string
@@ -181,6 +183,7 @@ export function ModelOptionsContent({
   defaultEffort,
   effort,
   effortLevels,
+  effortPending,
   effortWire,
   fastControl,
   serviceTier,
@@ -199,7 +202,7 @@ export function ModelOptionsContent({
   const thinkingOn = isThinkingEnabled(effort, defaultEffort)
   const showThinkingToggle = reasoning && canDisableReasoning !== false
   const effortChoices = declaredEffortChoices(effortLevels, persistentSupported)
-  const checkedEffort = checkedEffortChoice(effortValue, clamp?.wire, effortChoices)
+  const checkedEffort = effortPending ? '' : checkedEffortChoice(effortValue, clamp?.wire, effortChoices)
 
   const setFast = (enabled: boolean) => {
     if (fastControl.kind === 'variant') {

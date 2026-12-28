@@ -72,6 +72,7 @@ export function ReasoningMenuPanel(props: ModelMenuHostProps) {
         defaultEffort={defaultEffort}
         effort={controller.current.effort}
         effortLevels={caps?.reasoning_efforts}
+        effortPending={controller.current.effortPending}
         effortWire={controller.current.effortWire}
         fastControl={resolveFastControl(
           liveModel,

@@ -4,8 +4,15 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
 import { $customModels } from '@/store/custom-models'
+import { $modelPresets } from '@/store/model-presets'
 import { $collapsedProviders, toggleCollapsedProvider } from '@/store/provider-collapse'
-import { $activeSessionId, $currentModel, $currentProvider, setCurrentModelSource } from '@/store/session'
+import {
+  $activeSessionId,
+  $currentModel,
+  $currentProvider,
+  $currentReasoningEffort,
+  setCurrentModelSource
+} from '@/store/session'
 
 import { ModelMenuPanel } from './model-menu-panel'
 
@@ -85,7 +92,7 @@ function renderPanel(onSelectModel = vi.fn(), onFollowDefaultModel?: () => void)
     </QueryClientProvider>
   )
 
-  return { onSelectModel, content }
+  return { onSelectModel, content, requestGateway }
 }
 
 describe('ModelMenuPanel MoA presets', () => {
@@ -150,8 +157,7 @@ describe('ModelMenuPanel current selection', () => {
     expect(staleRow?.querySelector('.codicon-check')).toBeNull()
   })
 
-  // The checked row is ignored only while the chat really runs on it: with a backup answering during a
-  // cooldown, clicking either model is a pick (#174389).
+  // With a backup answering during a cooldown, clicking either model is a pick (#174389).
   it.each([
     { model: 'gemini-3.1-pro', name: /Gemini 3\.1 Pro/i, provider: 'google' },
     { model: 'deepseek-chat', name: 'DeepSeek Chat', provider: 'deepseek' }
@@ -348,17 +354,37 @@ describe('ModelMenuPanel search', () => {
     })
   })
 
-  it('with no query the selection sits on the current model, so Enter closes without switching', async () => {
+  it('Enter on the current model edits the active session’s effort without switching models', async () => {
     $currentProvider.set('google')
     $currentModel.set('gemini-3.1-pro')
-    const { content, onSelectModel } = renderPanel()
+    $currentReasoningEffort.set('medium')
+    const { content, onSelectModel, requestGateway } = renderPanel()
 
     await content.findByText('DeepSeek')
 
     const input = screen.getByRole('textbox', { name: 'Search models' })
     fireEvent.keyDown(input, { key: 'Enter' })
 
-    expect(onSelectModel).not.toHaveBeenCalled()
+    const high = await screen.findByRole('menuitemradio', { name: 'High' })
+    const presets = $modelPresets.get()
+    requestGateway.mockResolvedValueOnce({ ok: true })
+
+    try {
+      fireEvent.click(high)
+      await vi.waitFor(() =>
+        expect(requestGateway).toHaveBeenCalledWith('config.set', {
+          key: 'reasoning',
+          session_id: 'runtime-1',
+          value: 'high'
+        })
+      )
+      expect(high.getAttribute('aria-checked')).toBe('true')
+      expect(onSelectModel).not.toHaveBeenCalled()
+    } finally {
+      $modelPresets.set(presets)
+      $currentReasoningEffort.set('')
+      setCurrentModelSource('')
+    }
   })
 
   it('filters MoA presets by the query like any other provider rows', async () => {

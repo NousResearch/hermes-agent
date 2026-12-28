@@ -7,6 +7,7 @@ compile and aborted every Desktop update.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -91,6 +92,8 @@ def test_handoff_names_the_fix_when_no_temp_is_writable(
 
     result = _run_self_test(tmp_path, unwritable_dir(tmp_path / "locked-temp"))
 
-    assert result.returncode != 0, result.stdout
-    fix = "Point the TEMP and TMP user environment variables at a writable directory"
-    assert fix in result.stdout
+    assert result.returncode == 3, result.stdout
+    # The relaunched Desktop shows the user this message.
+    report = json.loads((tmp_path / "home" / ".hermes-update-result.json").read_text(encoding="utf-8"))
+    assert report["ok"] is False
+    assert "Point the TEMP and TMP user environment variables at a writable directory" in report["message"]

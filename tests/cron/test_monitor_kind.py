@@ -701,3 +701,29 @@ def test_cronjob_tool_update_clears_monitor_script(hermes_env):
     )
     assert result.get("success") is True
     assert get_job(created["job_id"]).get("monitor_script") is None
+
+
+@pytest.mark.parametrize("commit", [False, True])
+def test_stale_observation_preserves_newer_pending(hermes_env, monkeypatch, commit):
+    from cron import jobs, monitor, scheduler
+    job = _make_monitor_job(hermes_env, "echo A\n")
+    observed = {}
+    _install_agent_stubs(monkeypatch, observed)
+    assert scheduler.run_job(job)[0]
+    def stage(value):
+        _write_script(hermes_env, 'mon.sh', 'echo ' + value + '\n')
+        current = jobs.get_job(job['id'])
+        assert current and monitor.check_monitor(current).changed
+        result = jobs.get_job(job['id'])
+        assert result
+        return result
+    stale = stage('B')
+    latest = stage('C')
+    assert latest['monitor_state']['pending'] != stale['monitor_state']['pending']
+    _write_script(hermes_env, 'mon.sh', 'echo A\n')
+    assert not monitor.check_monitor(stale, commit=commit).changed
+    current = jobs.get_job(job['id'])
+    assert current and current['monitor_state'] == latest['monitor_state']
+    assert not monitor.check_monitor(current).changed
+    cleared = jobs.get_job(job['id'])
+    assert cleared and 'pending' not in cleared['monitor_state']

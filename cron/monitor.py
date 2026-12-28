@@ -219,8 +219,8 @@ def check_monitor(job: dict, *, commit: bool = True) -> MonitorOutcome:
     last_hash = raw_state.get("last_output_hash") if isinstance(raw_state, dict) else None
 
     if last_hash is not None and new_hash == last_hash:
-        if isinstance(raw_state, dict) and raw_state.get("pending"):
-            _clear_pending_change(job_id)
+        if commit and isinstance(raw_state, dict) and raw_state.get("pending"):
+            _clear_pending_change(job_id, raw_state)
         return MonitorOutcome(ok=True, changed=False)
 
     first_run = last_hash is None
@@ -453,7 +453,7 @@ def _meta_now() -> str:
     return _hermes_now().isoformat()
 
 
-def _clear_pending_change(job_id: str) -> None:
+def _clear_pending_change(job_id: str, observed: dict) -> None:
     """Drop a stale pending change after the source reverted to the published baseline."""
     import contextlib
 
@@ -463,7 +463,7 @@ def _clear_pending_change(job_id: str) -> None:
         with _jobs_lock():
             job = get_job(job_id) or {}
             raw_state = job.get("monitor_state")
-            if not isinstance(raw_state, dict) or not raw_state.get("pending"):
+            if raw_state != observed or not raw_state.get("pending"):
                 return
             state = _clean_monitor_state(raw_state)
             update_job(job_id, {"monitor_state": state})

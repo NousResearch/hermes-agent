@@ -1,5 +1,6 @@
 """Inventory must not repeatedly poll a forbidden Anthropic usage credential."""
 
+import threading
 from types import SimpleNamespace
 
 import httpx
@@ -125,3 +126,55 @@ def test_shared_token_success_in_other_profile_does_not_clear_scope_refusal(monk
             snapshot = cache.cached_account_usage("anthropic")
             assert snapshot and snapshot.windows
     assert seen == ["a", "b"]
+
+
+@pytest.mark.parametrize(("late", "early", "blocked"), [("scope", "ok", False), ("ok", "scope", True)])
+def test_a_late_background_response_does_not_undo_a_newer_manual_outcome(monkeypatch, tmp_path, late, early, blocked):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("ANTHROPIC_TOKEN", "cc-race")
+    monkeypatch.setattr(cache, "REFRESH_AFTER_S", 0)
+    started, release = threading.Event(), threading.Event()
+    seen = []
+
+    def get(url, headers, *, timeout):
+        background = threading.current_thread().name == "hermes-account-usage-refresh"
+        seen.append("background" if background else "manual")
+        if background:
+            started.set()
+            assert release.wait(5)
+        if (late if background else early) == "scope":
+            error = {"details": {"error_code": "oauth_scope_insufficient"}}
+            httpx.Response(403, json={"error": error}, request=httpx.Request("GET", url)).raise_for_status()
+        return {"seven_day": {"utilization": 49}}
+
+    monkeypatch.setattr(usage, "_get_json", get)
+    workers = cache.refresh_account_usage_async(["anthropic"])
+    assert workers and started.wait(5)
+    usage.fetch_account_usage("anthropic", api_key="cc-race")  # starts later, answers first
+    release.set()
+    for worker in workers:
+        worker.join(5)
+        assert not worker.is_alive()
+    _poll_inventory()
+    assert seen == ["background", "manual"] + ([] if blocked else ["background"])
+
+
+def test_generic_pause_counts_from_the_refusal_not_the_request(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("ANTHROPIC_TOKEN", "cc-slow")
+    monkeypatch.setattr(cache, "REFRESH_AFTER_S", 0)
+    now = 1000.0
+    monkeypatch.setattr(usage, "time", SimpleNamespace(monotonic=lambda: now))
+    seen = []
+
+    def get(url, headers, *, timeout):
+        nonlocal now
+        seen.append(now)
+        now += 12  # the refusal arrives 12 s after the request was sent
+        httpx.Response(403, request=httpx.Request("GET", url)).raise_for_status()
+
+    monkeypatch.setattr(usage, "_get_json", get)
+    _poll_inventory()
+    for now in (1012 + 3599, 1012 + 3600):
+        _poll_inventory()
+    assert seen == [1000, 4612]

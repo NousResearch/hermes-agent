@@ -883,11 +883,13 @@ def filter_mcp_tools_for_servers(tool_names: Iterable[str], server_names: set[st
 
 
 def live_mcp_server_names_in_scope(names: Iterable[str], scope: Optional[str]) -> list[str]:
+    """Servers with a session AND their tools registered: one still listing its tools is not live yet."""
     with _store.lock:
         return [
             name
             for name in names
-            if (key := _server_key(name, scope)) in _store.servers and _store.servers[key].session
+            if (server := _store.servers.get(_server_key(name, scope))) is not None
+            and server.session and server._ready.is_set()
         ]
 
 

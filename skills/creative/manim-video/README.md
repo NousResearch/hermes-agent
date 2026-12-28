@@ -16,7 +16,7 @@ Creates 3Blue1Brown-style animated videos from text prompts. The agent handles t
 
 ## Prerequisites
 
-Python 3.10+, Manim CE (`pip install manim`), LaTeX, ffmpeg.
+Python 3.11+, Manim CE (`pip install manim`), LaTeX, ffmpeg.
 
 ```bash
 bash skills/creative/manim-video/scripts/setup.sh

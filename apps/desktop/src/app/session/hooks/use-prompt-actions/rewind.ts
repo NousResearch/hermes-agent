@@ -1172,7 +1172,8 @@ export function planRestore(messages: ChatMessage[], messageId: string, target?:
 
 /**
  * `planRestore` with its turn's stored row bound, and the transcript the plan is aimed at (a stream may
- * grow it during the lookup). Null when the turn cannot be identified: nothing may change then.
+ * grow it during the lookup). Null when the turn cannot be identified, or a turn the user never agreed to
+ * drop arrived behind it during the lookup: nothing may change then.
  */
 export async function planBoundRestore(
   gateway: RewindGateway,
@@ -1189,9 +1190,14 @@ export async function planBoundRestore(
     return bound && { messages, plan: bound }
   }
 
-  const sourceIndex = messages.findIndex(message => message.id === planned[plan.sourceIndex].id)
+  const at = turnAfterWait(planned, plan.sourceIndex, messages, bound.truncateRowId)
 
-  return sourceIndex < 0 ? null : { messages, plan: { ...bound, sourceIndex } }
+  return at < 0
+    ? null
+    : {
+        messages,
+        plan: { ...planRestore(messages, messages[at].id, { text: target?.text }), truncateRowId: bound.truncateRowId }
+      }
 }
 
 // ---------------------------------------------------------------------------
@@ -1276,6 +1282,31 @@ export async function planConfirmedEdit(
 export const laterVisibleTurns = (messages: ChatMessage[], index: number) =>
   messages.filter((m, i) => i > index && startsVisibleTurn(m)).length
 
+/** One turn seen twice: a stored copy that replaced the live bubble keeps its row or its send, not its id. */
+const isSameTurn = (a: ChatMessage, b: ChatMessage | undefined) =>
+  a.id === b?.id ||
+  (a.rowId !== undefined && a.rowId === b?.rowId) ||
+  (a.submissionId !== undefined && a.submissionId === b?.submissionId)
+
+/**
+ * Where the turn planned at *index* is in the transcript read after a wait, or -1 when it is gone, names
+ * another row, or the turns behind it are no longer the ones a cut was planned to drop.
+ */
+function turnAfterWait(planned: ChatMessage[], index: number, current: ChatMessage[], rowId?: number): number {
+  const source = { ...planned[index], rowId: rowId ?? planned[index].rowId }
+  const at = current.findIndex(message => message.role === 'user' && isSameTurn(source, message))
+  const later = (messages: ChatMessage[], from: number) => messages.slice(from + 1).filter(startsVisibleTurn)
+  const now = later(current, at)
+  const then = later(planned, index)
+
+  return at >= 0 &&
+    (current[at].rowId ?? source.rowId) === (source.rowId ?? current[at].rowId) &&
+    now.length === then.length &&
+    then.every((turn, i) => isSameTurn(turn, now[i]))
+    ? at
+    : -1
+}
+
 /**
  * After an awaited confirm, an edit plan still holds when the same turn is the target in the
  * current transcript. Streaming replaces the array on every delta, so identity is not the test:
@@ -1287,17 +1318,10 @@ export function revalidateEditPlan<P extends EditPlan>(
   current: ChatMessage[],
   edited: AppendMessage
 ): P | null {
-  const fresh = planEdit(current, edited)
+  const at = turnAfterWait(planned, plan.sourceIndex, current, plan.truncateRowId)
+  const fresh = at < 0 ? null : planEdit(current, { ...edited, sourceId: current[at].id })
 
-  // A new later turn landed during the confirm: the user never answered for archiving it.
-  if (
-    !fresh ||
-    fresh.truncateMessageId !== plan.truncateMessageId ||
-    // A turn that learned its row meanwhile is still the same turn; one that names another row is not.
-    (fresh.truncateRowId ?? plan.truncateRowId) !== plan.truncateRowId ||
-    fresh.truncateOrdinal !== plan.truncateOrdinal ||
-    laterVisibleTurns(current, fresh.sourceIndex) !== laterVisibleTurns(planned, plan.sourceIndex)
-  ) {
+  if (!fresh || fresh.truncateOrdinal !== plan.truncateOrdinal) {
     return null
   }
 

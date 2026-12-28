@@ -469,13 +469,21 @@ export function ChatRuntimeBoundary({
   // assistant-ui closes the inline editor as it sends. An edit refused before anything changed reopens
   // it with the typed text, unless the reader left the chat or already opened that editor again.
   async function submitEdit(message: AppendMessage): Promise<void> {
+    const promptAt = (matches: (row: ThreadMessage) => boolean) =>
+      runtime.thread.getState().messages.find(row => row.role === 'user' && matches(row))
+
+    // The reply may end during the wait: the prompt's stored copy then has another id, and the same send.
+    const sent = promptAt(row => row.id === message.sourceId)?.metadata.custom.submissionId
     const refused = (await onEdit(message)) === false
 
     if (!refused || view.$runtimeId.get() !== runtimeId || view.$storedId.get() !== storedId) {
       return
     }
 
-    const prompt = runtime.thread.getState().messages.find(row => row.id === message.sourceId && row.role === 'user')
+    const prompt =
+      promptAt(row => row.id === message.sourceId) ??
+      promptAt(row => sent !== undefined && row.metadata.custom.submissionId === sent)
+
     const editor = prompt && runtime.thread.getMessageById(prompt.id).composer
 
     if (editor && !editor.getState().isEditing) {

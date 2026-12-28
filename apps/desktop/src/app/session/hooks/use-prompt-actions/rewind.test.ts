@@ -14,9 +14,11 @@ import {
   applyRewindOptimistic,
   finalizeStoppedMessages,
   finalizeUserInterruptedMessages,
+  planBoundRestore,
   planConfirmedEdit,
   planConfirmedReload,
   planEdit,
+  planEditAfterConfirm,
   planReload,
   planRestore,
   rebindSurvivorRowIds,
@@ -591,6 +593,70 @@ describe('storedRowForTurn (#177124)', () => {
   })
 })
 
+describe('a chat that changes while the stored row is looked up', () => {
+  const chat = [
+    row('u1', 'user', 'first', { rowId: 11 }),
+    row('user-live', 'user', 'target', { submissionId: 'live' }),
+    row('user-later', 'user', 'later', { submissionId: 'later' })
+  ]
+
+  // The lookup answers with row 21 for the target, after the transcript became *after*.
+  const during = (after: ChatMessage[]) => {
+    let messages = chat
+
+    const requestGateway = (async () => {
+      messages = after
+
+      return { messages: [{ display_metadata: { submission_id: 'live' }, role: 'user', row_id: 21, text: 'target' }] }
+    }) as never
+
+    return { current: () => messages, gateway: { requestGateway, sessionId: 'rt' } }
+  }
+
+  const edited = { content: [{ text: 'fixed', type: 'text' }], role: 'user', sourceId: 'user-live' } as never
+
+  const editDuring = (after: ChatMessage[]) =>
+    planEditAfterConfirm({
+      ...during(after),
+      confirmDeep: async () => true,
+      edited,
+      planning: chat,
+      stillOwned: () => true
+    })
+
+  const restoreDuring = (after: ChatMessage[]) => {
+    const { current, gateway } = during(after)
+
+    return planBoundRestore(gateway, current, 'user-live')
+  }
+
+  it('drops nothing the user did not agree to: an added or replaced later turn refuses', async () => {
+    const unseen = row('user-new', 'user', 'unseen', { submissionId: 'new' })
+
+    for (const after of [[...chat, unseen], [chat[0], chat[1], unseen]]) {
+      expect(await restoreDuring(after)).toBeNull()
+      expect(await editDuring(after)).toBe('editFailed')
+    }
+  })
+
+  it('follows the prompt when its stored copy replaces it, and resends under a new identity', async () => {
+    const after = [
+      chat[0],
+      row('row-21', 'user', 'target', { rowId: 21, submissionId: 'live' }),
+      row('row-22', 'assistant', 'reply', { rowId: 22 }),
+      chat[2]
+    ]
+
+    const restored = await restoreDuring(after)
+    expect(restored).toMatchObject({ messages: after, plan: { sourceIndex: 1, truncateRowId: 21 } })
+    expect(restored?.plan.restoredMessage).toMatchObject({ rowId: undefined, submissionId: restored?.plan.submissionId })
+
+    const plan = await editDuring(after)
+    expect(plan).toMatchObject({ messages: after, plan: { sourceIndex: 1, text: 'fixed', truncateRowId: 21 } })
+    expect((plan as Exclude<typeof plan, null | string>).plan.editedMessage.rowId).toBeUndefined()
+  })
+})
+
 describe('runRewindSubmit durable-address discipline (#87059)', () => {
   interface Call {
     method: string
@@ -866,7 +932,7 @@ describe('optimistic rewind/reload turn-clock seeding (#86795)', () => {
     const old = [row('u1', 'user', 'first', { rowId: 11, timestamp: 100 }), row('a1', 'assistant', 'old reply')]
     const rerun = applyReloadOptimistic(seeded({ messages: old }), planReload(old, null)!)
 
-    expect(rerun.messages[0]).toEqual({ ...old[0], timestamp: rerun.turnStartedAt! / 1000 })
+    expect(rerun.messages[0]).toMatchObject({ parts: [{ text: 'first' }], role: 'user', timestamp: rerun.turnStartedAt! / 1000 })
     expect(old[0].timestamp).toBe(100)
 
     const live = { ...rerun, messages: [...rerun.messages, row('a2', 'assistant', 'partial', { pending: true })], streamId: 'a2' }

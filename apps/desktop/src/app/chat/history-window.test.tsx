@@ -220,6 +220,16 @@ describe('bounded direct history runtime', () => {
     await act(async () => refusals[1](false))
     expect(editor.getState().text).toBe('newer')
     expect(thread.composer.getState().text).toBe('main draft')
+    act(() => editor.cancel())
+
+    // The reply ends while the edit is still being checked: the refused text reopens on the stored copy.
+    await send('late correction')
+    act(() => mounted.view.$messages.set([{ ...prompt, id: 'stored-row', rowId: 15 }]))
+    await act(async () => refusals[2](false))
+    expect(thread.getMessageById('stored-row').composer.getState()).toMatchObject({
+      isEditing: true,
+      text: 'late correction'
+    })
   })
 
   it('keeps the edit composer available after a rail jump selects a history page', async () => {

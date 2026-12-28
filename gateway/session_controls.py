@@ -974,12 +974,13 @@ class AuthorityConnection:
             from gateway.session_local_title import resolve_settled_title
             ref = await resolve_settled_title(self.authority, self.actor, params['title'])
         else:
-            # The TUI exit hint abbreviates canonical local IDs to ``local-`` plus 16 hex
-            # characters. Resolve only that family before authorization so a unique hint reaches
-            # the same durable local route as its full ID; ambiguous and missing prefixes retain
-            # the normal not_found result.
-            if re.fullmatch(r'local-[0-9a-f]{16}', ref.session_id):
-                resolved_id = authority_persistence(self.authority).sessions.resolve_id(ref.session_id)
+            # The TUI prints canonical local IDs short: its exit hint as ``local-`` plus 16 hex
+            # characters, its banner as 8. Resolve only that family before authorization so a unique
+            # short id reaches the same durable local route as its full ID; missing ones retain the
+            # normal not_found result, and an ambiguous one's names the candidates.
+            if re.fullmatch(r'local-[0-9a-f]{16}|[0-9a-f]{8}', ref.session_id):
+                from gateway.session_local_title import session_of_short_id
+                resolved_id = session_of_short_id(self.authority, self.actor, ref.session_id)
                 if resolved_id is not None:
                     ref = SessionRef(ref.profile_id, resolved_id)
             from gateway.session_local_migration import adopts_client_history, resolve_local_target

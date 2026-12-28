@@ -384,6 +384,7 @@ gateway:
     list_failed: "세션 목록을 가져올 수 없습니다: {error}"
     out_of_range: "재개 인덱스 {index}이(가) 범위를 벗어났습니다.\n인자 없이 `/resume`을 실행하면 사용 가능한 세션이 표시됩니다."
     not_found: "'**{name}**'와 일치하는 세션이 없습니다.\n사용 가능한 세션을 보려면 인수 없이 `/resume`을 사용하세요."
+    several_matches: "'{name}'와 일치하는 세션이 여러 개 있습니다. 다음 ID 중 하나를 사용하세요:\n{sessions}"
     already_on: "📌 이미 **{name}** 세션에 있습니다."
     switch_failed: "세션 전환에 실패했습니다."
     resumed_one: "↻ **{title}** 세션 재개됨 (메시지 {count}개). 대화가 복원되었습니다."

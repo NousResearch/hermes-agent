@@ -384,6 +384,7 @@ gateway:
     list_failed: "Impossibile elencare le sessioni: {error}"
     out_of_range: "L'indice di ripresa {index} è fuori intervallo.\nUsa `/resume` senza argomenti per vedere le sessioni disponibili."
     not_found: "Nessuna sessione trovata corrispondente a '**{name}**'.\nUsa `/resume` senza argomenti per vedere le sessioni disponibili."
+    several_matches: "Più sessioni corrispondono a '{name}'. Usa uno di questi ID:\n{sessions}"
     already_on: "📌 Già nella sessione **{name}**."
     switch_failed: "Cambio di sessione non riuscito."
     resumed_one: "↻ Sessione **{title}** ripresa ({count} messaggio). Conversazione ripristinata."

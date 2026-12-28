@@ -36,6 +36,9 @@ class _FakeSessions:
                 return k
         return None
 
+    def matching_ids(self, session_id):
+        return tuple(k for k in self.known if k.startswith(session_id))
+
     def set_pinned(self, session_id, pinned):
         self.pin_calls.append((session_id, pinned))
         return session_id in self.known

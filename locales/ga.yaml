@@ -384,6 +384,7 @@ gateway:
     list_failed: "Níorbh fhéidir seisiúin a liostáil: {error}"
     out_of_range: "Tá an t-innéacs atosaithe {index} as raon.\nÚsáid `/resume` gan argóintí chun na seisiúin atá ar fáil a fheiceáil."
     not_found: "Níor aimsíodh aon seisiún ag teacht le '**{name}**'.\nÚsáid `/resume` gan argóintí chun seisiúin atá ar fáil a fheiceáil."
+    several_matches: "Tagann roinnt seisiún le '{name}'. Úsáid ceann de na haitheantais seo:\n{sessions}"
     already_on: "📌 Cheana ar an seisiún **{name}**."
     switch_failed: "Theip ar athrú seisiúin."
     resumed_one: "↻ Seisiún **{title}** atosaithe ({count} teachtaireacht). Comhrá aischurtha."

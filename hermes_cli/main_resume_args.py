@@ -1,8 +1,10 @@
 """``hermes chat`` session-argument steps split out of ``hermes_cli.main``: ``--in DIR``, ``--resume
 @claude/@codex`` imports, and recreating a removed ``--tui -w`` worktree a resumed session needs (N8)."""
 
+import contextlib
 import os
 import sys
+from typing import Optional
 
 
 def apply_in_dir(args) -> None:
@@ -64,3 +66,46 @@ def recreate_resumed_tui_worktree(args) -> None:
     tree = restore(args.resume)
     if tree:
         print(f"↪ recreated the session's worktree: {tree}")
+
+
+def resolve_session(name_or_id: str, *, creating: bool = False) -> Optional[str]:
+    """Resolve a session title, ID or printed short id to a session ID (None if nothing, or more than one, matches).
+
+    A compression root is followed forward to its latest continuation so an
+    old root ID (exit summary, notes) resumes at the live tip. ``creating``: a miss makes a session with
+    this title, so a name that only looks like the banner's short id stays a title.
+    """
+    from hermes_cli.main import _session_db
+    from hermes_cli.session_listing import short_id_matches
+    from persistence.core.errors import STORE_FAILURES
+    with _session_db() as db:
+        store = db.persistence
+        # Exact session ID first, then title (with auto-latest for lineage).
+        session = store.sessions.get(name_or_id)
+        resolved_id = session.session_id if session else store.sessions.resolve_by_title(name_or_id)
+        if not resolved_id and (name_or_id.startswith("local-") or not creating):
+            matches = short_id_matches(store.sessions, name_or_id)
+            resolved_id = matches[0] if len(matches) == 1 else None
+        if resolved_id:
+            # Project forward through compression chain so resumes land on
+            # the live tip instead of a dead compressed parent.
+            with contextlib.suppress(*STORE_FAILURES):
+                resolved_id = store.lineage.tip(resolved_id) or resolved_id
+        return resolved_id
+    return None
+
+
+def several_matches_notice(name) -> Optional[str]:
+    """The list of sessions a short id names when there is more than one, instead of "not found"."""
+    from hermes_cli.main import _session_db
+    from hermes_cli.session_listing import several_matches, short_id_matches
+    with _session_db() as db:
+        matches = short_id_matches(db.persistence.sessions, name)
+        return several_matches(name, matches) if len(matches) > 1 else None
+    return None
+
+
+def exit_on_several_matches(name) -> None:
+    if notice := several_matches_notice(name):
+        print(notice, file=sys.stderr)
+        sys.exit(1)

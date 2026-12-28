@@ -24,6 +24,33 @@ async def resolve_settled_title(authority, actor, name, *, missing_ok=False):
     return resolve_titled_session(authority, actor, name, missing_ok=missing_ok)
 
 
+def session_of_short_id(authority, actor, name):
+    """The one session *name* is the printed short id of, else None (an id or a title spelled the same
+    wins). When several have it, the refusal's detail names those the actor may read, cut as the exit
+    hint cuts them."""
+    from gateway.session_persistence import authority_persistence
+    from hermes_cli.session_listing import short_id_matches
+    sessions = authority_persistence(authority).sessions
+    if sessions.get(name) or sessions.resolve_by_title(name):
+        return None
+    matches = short_id_matches(sessions, name)
+    if len(matches) > 1:
+        matches = [sid for sid in matches if _readable(authority, actor, sid)]
+    if len(matches) > 1:
+        raise AuthorityRefusal('not_found', field='session_id',
+                               detail=f"{name}: {', '.join(sid[:22] for sid in matches)}")
+    return matches[0] if matches else None
+
+
+def _readable(authority, actor, sid):
+    from gateway.session_contract import SessionRef
+    try:
+        authority.authorize(actor, SessionRef(authority.profile_id, sid), 'session:read')
+    except AuthorityRefusal:
+        return False
+    return True
+
+
 def resolve_titled_session(authority, actor, name, *, missing_ok=False):
     """Exact session id first, then title (latest ``"<title> #N"`` continuation wins over
     the bare title), projected forward to the compression tip. Only a local session the
@@ -39,6 +66,8 @@ def resolve_titled_session(authority, actor, name, *, missing_ok=False):
     # retired hidden Bot Chat is not treated as still occupying the name (#139779).
     # Recoverable auto-archives stay resolvable for unarchive_recoverable_session.
     sid = row.session_id if row else store.sessions.resolve_by_title(name)
+    if sid is None and not missing_ok:  # with missing_ok the name is a title to create
+        sid = session_of_short_id(authority, actor, name)
     tip = store.sessions.get(store.lineage.tip(sid)) if sid else None
     if tip is None:
         if missing_ok:

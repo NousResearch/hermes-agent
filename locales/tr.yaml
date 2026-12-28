@@ -384,6 +384,7 @@ gateway:
     list_failed: "Oturumlar listelenemedi: {error}"
     out_of_range: "Devam endeksi {index} aralık dışında.\nKullanılabilir oturumları görmek için `/resume` komutunu argümansız çalıştırın."
     not_found: "'**{name}**' ile eşleşen oturum bulunamadı.\nKullanılabilir oturumları görmek için argümansız `/resume` kullanın."
+    several_matches: "'{name}' ile birden fazla oturum eşleşiyor. Şu kimliklerden birini kullanın:\n{sessions}"
     already_on: "📌 Zaten **{name}** oturumundasınız."
     switch_failed: "Oturum değiştirilemedi."
     resumed_one: "↻ **{title}** oturumu sürdürüldü ({count} mesaj). Konuşma geri yüklendi."

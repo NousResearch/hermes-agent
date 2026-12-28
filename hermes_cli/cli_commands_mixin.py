@@ -721,7 +721,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
     def _resolve_resume_target(self, target: str):
         """``(session_id, meta)`` for a numbered selection, title, or id (an empty compression-chain head
         redirects to the descendant holding the transcript); None after printing why it was not resolved."""
-        if target.isdigit():
+        # The list holds 10 rows: eight digits are the banner's short id, never a row number.
+        if target.isdigit() and len(target) < 8:
             sessions = self._list_recent_sessions(limit=10)
             index = int(target)
             if index < 1 or index > len(sessions):
@@ -732,6 +733,9 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             target_id = _resolve_session_by_name_or_id(target) or target
         session_meta = self._session_db.get_session(target_id)
         if not session_meta:
+            from hermes_cli.main_resume_args import several_matches_notice
+            if notice := several_matches_notice(target):
+                return _cp(*_lines(notice))
             return _cp(f"  {_t('resume.not_found', target=target)}", f"  {_t('resume.not_found_hint')}")
         try:
             # If the target is the empty head of a compression chain, redirect to the descendant that

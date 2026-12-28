@@ -7,6 +7,7 @@ The delete and archive verbs return the ids they removed or newly archived; the 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -98,6 +99,7 @@ __all__ = [
     "is_explicit_close_reason",
     "normalize_activity_provenance",
     "parse_model_config",
+    "printed_label",
     "sanitize_title",
     "session_yolo_enabled",
     "workspace_key",
@@ -143,6 +145,16 @@ CANONICAL_BOT_CHAT_TITLE = "Bot Chat"
 
 #: The chat-id prefix of a locally created session.
 LOCAL_CHAT_PREFIX = "local-"
+
+_LOCAL_LABEL_RE = re.compile(r"local-([0-9a-f]{8})[0-9a-f]{56}")
+_STORED_ID_RE = re.compile(r"\d{8}_\d{6}_[0-9a-z]+", re.IGNORECASE)
+
+
+def printed_label(session_id: str) -> Optional[str]:
+    """The 8-hex label the terminal UI's banner prints for *session_id* (``ui-tui/src/lib/sessionLabel.ts``): the first digits of a ``local-`` id, a digest of a dated id, ``None`` for an id the banner prints whole."""
+    if local := _LOCAL_LABEL_RE.fullmatch(session_id):
+        return local[1]
+    return hashlib.sha256(session_id.encode()).hexdigest()[:8] if _STORED_ID_RE.fullmatch(session_id) else None
 
 #: State-meta key prefix of the once-per-root gate ``retag_worker_sessions`` records (prefix plus the normalized root).
 RETAG_GATE_PREFIX = "kanban_worker_source_retagged:"
@@ -1186,6 +1198,10 @@ class SessionRepository(Protocol):
 
     def resolve_id(self, id_or_prefix: str) -> Optional[SessionId]:
         """The exact id, else the one id the prefix matches."""
+        ...
+
+    def matching_ids(self, id_or_prefix: str, *, limit: int = 10) -> tuple[SessionId, ...]:
+        """The exact id alone, else up to ``limit`` ids the prefix matches, newest first, else those whose :func:`printed_label` it is. ``resolve_id`` answers when exactly one matches."""
         ...
 
     def is_kanban_owned(self, session_id: SessionId) -> bool:

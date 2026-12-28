@@ -384,6 +384,7 @@ gateway:
     list_failed: "セッションを一覧表示できませんでした: {error}"
     out_of_range: "再開インデックス {index} は範囲外です。\n引数なしで `/resume` を実行すると、利用可能なセッションが表示されます。"
     not_found: "'**{name}**' に一致するセッションが見つかりません。\n引数なしで `/resume` を実行すると利用可能なセッションを表示します。"
+    several_matches: "'{name}' に一致するセッションが複数あります。次の ID のいずれかを使ってください:\n{sessions}"
     already_on: "📌 既にセッション **{name}** にいます。"
     switch_failed: "セッションの切り替えに失敗しました。"
     resumed_one: "↻ セッション **{title}** を再開しました ({count} メッセージ)。会話を復元しました。"

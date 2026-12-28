@@ -388,6 +388,7 @@ gateway:
     list_failed: "Could not list sessions: {error}"
     out_of_range: "Resume index {index} is out of range.\nUse `/resume` with no arguments to see available sessions."
     not_found: "No session found matching '**{name}**'.\nUse `/resume` with no arguments to see available sessions."
+    several_matches: "Several sessions match '{name}'. Use one of these IDs:\n{sessions}"
     already_on: "📌 Already on session **{name}**."
     switch_failed: "Failed to switch session."
     resumed_one: "↻ Resumed session **{title}** ({count} message). Conversation restored."

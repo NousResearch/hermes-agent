@@ -1273,7 +1273,8 @@ class GatewaySessionCommandsMixin:
         """``(target_id, name)`` for a numbered row of the matching ``/resume`` listing, a session id
         or a title; else the error reply."""
         store = self.persistence
-        if name.isdigit():
+        # The listing holds 10 rows: eight digits are the terminal banner's short id, never a row number.
+        if name.isdigit() and len(name) < 8:
             try:
                 rows, _, _ = await self._resume_listing_rows(source, session_key, allow_all, include_unnamed, None)
             except Exception as e:
@@ -1288,6 +1289,14 @@ class GatewaySessionCommandsMixin:
         else:  # session id first, then title
             session = await store.aio.sessions.get(name)
             target_id = session.session_id if session else await store.aio.sessions.resolve_by_title(name)
+            if not target_id:
+                from hermes_cli.session_listing import several_matches, short_id_matches
+                matches = await asyncio.to_thread(short_id_matches, store.sessions, name)
+                if len(matches) > 1:  # name only the ones this caller may open
+                    matches = [sid for sid in matches if await self._resume_target_allowed(source, sid, allow_all)]
+                if len(matches) > 1:
+                    return several_matches(name, matches)
+                target_id = matches[0] if matches else None
         if not target_id:
             return t("gateway.resume.not_found", name=name)
         # Follow compression continuations to the live transcript (matches CLI /resume).

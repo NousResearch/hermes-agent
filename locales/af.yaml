@@ -384,6 +384,7 @@ gateway:
     list_failed: "Kon nie sessies lys nie: {error}"
     out_of_range: "Hervat-indeks {index} is buite bereik.\nGebruik `/resume` sonder argumente om beskikbare sessies te sien."
     not_found: "Geen sessie gevind wat by '**{name}**' pas nie.\nGebruik `/resume` sonder argumente om beskikbare sessies te sien."
+    several_matches: "Verskeie sessies pas by '{name}'. Gebruik een van hierdie ID's:\n{sessions}"
     already_on: "📌 Reeds op sessie **{name}**."
     switch_failed: "Kon nie sessie verander nie."
     resumed_one: "↻ Sessie **{title}** hervat ({count} boodskap). Gesprek herstel."

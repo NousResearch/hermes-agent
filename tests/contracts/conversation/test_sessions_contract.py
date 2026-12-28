@@ -30,6 +30,7 @@ from persistence.conversation.sessions import (
     SessionWindow,
     TitleConflict,
     TitleSource,
+    printed_label,
 )
 from tests.contracts.conftest import require_capability
 from tests.contracts.conversation._session_probes import is_retired
@@ -1033,6 +1034,21 @@ def test_resolve_session_id_prefixes(backend, scope_a):
     assert store_a.sessions.resolve_id("abc-one") == "abc-one"
     assert store_a.sessions.resolve_id("abd") == "abd-two"
     assert store_a.sessions.resolve_id("ab") is None
+    assert set(store_a.sessions.matching_ids("ab")) == {"abc-one", "abd-two"}
+
+
+def test_resolve_session_id_accepts_the_printed_label(backend, scope_a):
+    store_a = backend.open(scope_a)
+    local, dated = "local-ff50b72d" + "0" * 56, "20261012_134501_abcdef"
+    for sid in (local, dated):
+        store_a.sessions.create(_new(sid))
+    # CONTRACT: the 8 characters the terminal banner prints name the session; two sessions sharing them are ambiguous.
+    assert store_a.sessions.resolve_id("ff50b72d") == local
+    assert store_a.sessions.resolve_id(printed_label(dated)) == dated
+    twin = "local-ff50b72d" + "1" * 56
+    store_a.sessions.create(_new(twin))
+    assert store_a.sessions.resolve_id("ff50b72d") is None
+    assert set(store_a.sessions.matching_ids("ff50b72d")) == {local, twin}
 
 
 # ── Two-profile isolation through the public protocol ─────────────────────────

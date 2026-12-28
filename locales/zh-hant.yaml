@@ -384,6 +384,7 @@ gateway:
     list_failed: "無法列出工作階段：{error}"
     out_of_range: "恢復索引 {index} 超出範圍。\n請使用不帶參數的 `/resume` 查看可用會話。"
     not_found: "找不到符合 '**{name}**' 的工作階段。\n使用不帶參數的 `/resume` 檢視可用的工作階段。"
+    several_matches: "有多個工作階段符合 '{name}'。請使用下列其中一個 ID：\n{sessions}"
     already_on: "📌 已在工作階段 **{name}** 上。"
     switch_failed: "切換工作階段失敗。"
     resumed_one: "↻ 已恢復工作階段 **{title}**（{count} 則訊息）。對話已還原。"

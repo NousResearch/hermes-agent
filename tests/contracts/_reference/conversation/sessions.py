@@ -39,6 +39,7 @@ from persistence.conversation.sessions import (
     is_explicit_close_reason,
     normalize_activity_provenance,
     parse_model_config,
+    printed_label,
     sanitize_title,
 )
 from persistence.core.conventions import UNTRUSTED_INSTANT, RowVisibility, stored_instant
@@ -668,15 +669,20 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
     def store_owner(self) -> Optional[str]:
         return self._backend.owner_profile
 
-    def resolve_id(self, id_or_prefix: str) -> Optional[SessionId]:
-        scope = self._backend.scope
-        table = self._table(scope)
+    def matching_ids(self, id_or_prefix: str, *, limit: int = 10) -> tuple[SessionId, ...]:
+        table = self._table(self._backend.scope)
         if id_or_prefix in table:
-            return SessionId(id_or_prefix)
+            return (SessionId(id_or_prefix),)
+        newest = sorted(table, key=lambda sid: table[sid]["started_at"], reverse=True)
         # The store's prefix LIKE folds ASCII case.
         needle = _ascii_lower(id_or_prefix)
-        matches = [sid for sid in table if _ascii_lower(sid).startswith(needle)]
-        return SessionId(matches[0]) if len(matches) == 1 else None
+        found = [sid for sid in newest if _ascii_lower(sid).startswith(needle)]
+        found = found or [sid for sid in newest if printed_label(sid) == needle]
+        return tuple(SessionId(sid) for sid in found[:limit])
+
+    def resolve_id(self, id_or_prefix: str) -> Optional[SessionId]:
+        matches = self.matching_ids(id_or_prefix, limit=2)
+        return matches[0] if len(matches) == 1 else None
 
     def _resume_lineage_ids(self, table: dict[str, dict[str, Any]], session_id: str) -> list[str]:
         """The rows a display resume materializes: the session and its verified compression ancestors (each hop's parent ended by compression and the child is no fork of it)."""

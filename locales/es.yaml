@@ -384,6 +384,7 @@ gateway:
     list_failed: "No se pudieron listar las sesiones: {error}"
     out_of_range: "El índice de reanudación {index} está fuera de rango.\nUsa `/resume` sin argumentos para ver las sesiones disponibles."
     not_found: "No se encontró ninguna sesión que coincida con '**{name}**'.\nUsa `/resume` sin argumentos para ver las sesiones disponibles."
+    several_matches: "Varias sesiones coinciden con '{name}'. Usa uno de estos ID:\n{sessions}"
     already_on: "📌 Ya estás en la sesión **{name}**."
     switch_failed: "No se pudo cambiar de sesión."
     resumed_one: "↻ Sesión **{title}** reanudada ({count} mensaje). Conversación restaurada."

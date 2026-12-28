@@ -387,6 +387,7 @@ gateway:
     list_failed: "Nem sikerült listázni a munkameneteket: {error}"
     out_of_range: "A folytatási index ({index}) tartományon kívül esik.\nA `/resume` argumentumok nélküli használata megjeleníti az elérhető munkameneteket."
     not_found: "Nem található '**{name}**' nevű munkamenet.\nArgumentumok nélkül használd a `/resume` parancsot az elérhető munkamenetek megtekintéséhez."
+    several_matches: "Több munkamenet is illik erre: '{name}'. Használd az alábbi azonosítók egyikét:\n{sessions}"
     already_on: "📌 Már a **{name}** munkamenetben vagy."
     switch_failed: "Nem sikerült munkamenetet váltani."
     resumed_one: "↻ **{title}** munkamenet folytatva ({count} üzenet). Beszélgetés visszaállítva."

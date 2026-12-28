@@ -52,12 +52,13 @@ from ._store.sessions import (
     delete_session, delete_session_if_empty, delete_sessions, discard_unadmitted_session, end_session, get_session,
     get_session_delete_targets, get_session_list_row, get_session_model_config_value, list_recent_sessions_bounded,
     list_sessions_rich, patch_session_model_config, promote_to_session_reset, publish_session_git_metadata,
-    reopen_session, resolve_session_id, retire_undrained_queue_rows, search_sessions, session_count,
+    reopen_session, retire_undrained_queue_rows, search_sessions, session_count,
     session_count_by_source, session_count_ge, session_lifecycle_statuses, session_unread, set_session_archived,
     set_session_hidden, set_session_pinned, set_session_read, set_session_yolo, touch_session_activity,
     unarchive_recoverable_session, update_session_cwd, update_session_meta, update_session_model,
     update_session_runtime_lock, update_session_tool_names, update_system_prompt,
 )
+from ._store.session_ids import matching_session_ids, resolve_session_id
 from ._store.telegram import list_unlinked_telegram_sessions_for_user
 from ._store.titles import (
     _resolve_title_conflict, get_next_title_in_lineage, get_session_by_title, get_session_title,
@@ -742,6 +743,11 @@ class SQLiteSessionRepository:
         with refusals(holder):
             found = resolve_session_id(holder, id_or_prefix)
         return SessionId(found) if found else None
+
+    def matching_ids(self, id_or_prefix: str, *, limit: int = 10) -> tuple[SessionId, ...]:
+        holder = self._store.holder()
+        with refusals(holder):
+            return tuple(SessionId(sid) for sid in matching_session_ids(holder, id_or_prefix, limit))
 
     def is_kanban_owned(self, session_id: SessionId) -> bool:
         holder = self._store.holder()

@@ -420,6 +420,7 @@ gateway:
     list_failed: "Impossible de lister les sessions : {error}"
     out_of_range: "L'index de reprise {index} est hors limites.\nUtilisez `/resume` sans arguments pour voir les sessions disponibles."
     not_found: "Aucune session correspondant à '**{name}**' trouvée.\nUtilisez `/resume` sans argument pour voir les sessions disponibles."
+    several_matches: "Plusieurs sessions correspondent à '{name}'. Utilisez l'un de ces identifiants :\n{sessions}"
     already_on: "📌 Déjà sur la session **{name}**."
     switch_failed: "Échec du changement de session."
     resumed_one: "↻ Session **{title}** reprise ({count} message). Conversation restaurée."

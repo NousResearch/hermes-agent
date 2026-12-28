@@ -6,11 +6,25 @@ from pathlib import Path
 from typing import Any
 
 from agent.i18n import t
+from persistence.conversation.sessions import LOCAL_CHAT_PREFIX, printed_label
 from utils import is_truthy_value
 
 _LIST_WORDS = {"list", "ls", "browse"}
 _SEARCH_WORDS = {"search", "find"}
 SUBAGENT_SOURCE = "subagent"
+
+
+def short_id_matches(sessions: Any, name: str) -> list[str]:
+    """The sessions *name* is a printed short id of: the banner's 8 characters or the exit hint's cut
+    ``local-`` id. Callers look for an exact id and a title first. Any other text matches nothing, so
+    ``/resume 2026`` is a missing title and never whichever dated id starts that way."""
+    return [sid for sid in sessions.matching_ids(name)
+            if name.startswith(LOCAL_CHAT_PREFIX) or printed_label(sid) == name.lower()]
+
+
+def several_matches(name: str, session_ids: list[str]) -> str:
+    """The notice for a short id that more than one session has, with the ids to choose from."""
+    return t("gateway.resume.several_matches", name=name, sessions="\n".join(f"  {sid}" for sid in session_ids))
 
 
 def show_subagent_sessions(hermes_home: str | Path) -> bool:

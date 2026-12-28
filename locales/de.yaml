@@ -384,6 +384,7 @@ gateway:
     list_failed: "Sitzungen konnten nicht aufgelistet werden: {error}"
     out_of_range: "Wiederaufnahme-Index {index} liegt außerhalb des gültigen Bereichs.\nVerwenden Sie `/resume` ohne Argumente, um verfügbare Sitzungen anzuzeigen."
     not_found: "Keine Sitzung passend zu '**{name}**' gefunden.\nVerwenden Sie `/resume` ohne Argumente, um verfügbare Sitzungen zu sehen."
+    several_matches: "Mehrere Sitzungen passen zu '{name}'. Verwenden Sie eine dieser IDs:\n{sessions}"
     already_on: "📌 Bereits in Sitzung **{name}**."
     switch_failed: "Sitzungswechsel fehlgeschlagen."
     resumed_one: "↻ Sitzung **{title}** fortgesetzt ({count} Nachricht). Konversation wiederhergestellt."

@@ -1112,29 +1112,10 @@ def _resolve_last_session(source: str | list[str] = "cli") -> Optional[str]:
     return None
 
 
-def _resolve_session_by_name_or_id(name_or_id: str) -> Optional[str]:
-    """Resolve a session title or ID to a session ID (None if neither matches).
-
-    A compression root is followed forward to its latest continuation so an
-    old root ID (exit summary, notes) resumes at the live tip.
-    """
-    with _session_db() as db:
-        store = db.persistence
-        # Exact session ID first, then title (with auto-latest for lineage).
-        session = store.sessions.get(name_or_id)
-        resolved_id = session.session_id if session else store.sessions.resolve_by_title(name_or_id)
-        if not resolved_id and name_or_id.startswith("local-"):
-            # The TUI epilogue prints a canonical session's unique 22-char prefix.
-            resolved_id = store.sessions.resolve_id(name_or_id)
-        if resolved_id:
-            # Project forward through compression chain so resumes land on
-            # the live tip instead of a dead compressed parent.
-            try:
-                resolved_id = store.lineage.tip(resolved_id) or resolved_id
-            except Exception:
-                pass
-        return resolved_id
-    return None
+def _resolve_session_by_name_or_id(name_or_id: str, *, creating: bool = False) -> Optional[str]:
+    """A session title, id or printed short id as a session id (``main_resume_args.resolve_session``)."""
+    from hermes_cli.main_resume_args import resolve_session
+    return resolve_session(name_or_id, creating=creating)
 
 
 def _create_titled_session(title: str) -> Optional[str]:
@@ -1172,10 +1153,11 @@ def _resolve_continue_arg(args, *, use_tui: bool) -> None:
     continue_val = getattr(args, "continue_last", None)
     if continue_val and not getattr(args, "resume", None):
         if isinstance(continue_val, str):
-            resolved = _resolve_session_by_name_or_id(continue_val)
+            creating = bool(getattr(args, "create_if_missing", False))
+            resolved = _resolve_session_by_name_or_id(continue_val, creating=creating)
             if resolved:
                 args.resume = resolved
-            elif getattr(args, "create_if_missing", False):
+            elif creating:
                 # "send to this named thread, making it if needed" — without it
                 # a quiet send to a not-yet-existing session silently no-ops.
                 # --create-if-missing: no session matches the title — create a new session with that title
@@ -1196,6 +1178,8 @@ def _resolve_continue_arg(args, *, use_tui: bool) -> None:
                     )
                     sys.exit(1)
             else:
+                from hermes_cli.main_resume_args import exit_on_several_matches
+                exit_on_several_matches(continue_val)
                 print(f"No session found matching '{continue_val}'.", file=sys.stderr)
                 print(
                     "Use 'hermes sessions list' to see available sessions, or "
@@ -1264,13 +1248,17 @@ def _resolve_chat_session_args(args, use_tui: bool) -> None:
 
     _resolve_continue_arg(args, use_tui=use_tui)
 
-    from hermes_cli.main_resume_args import import_foreign_resume, recreate_resumed_tui_worktree
+    from hermes_cli.main_resume_args import (
+        exit_on_several_matches, import_foreign_resume, recreate_resumed_tui_worktree)
     import_foreign_resume(args)
 
     resume_val = getattr(args, "resume", None)
     if resume_val:
+        resolved = _resolve_session_by_name_or_id(resume_val)
+        if not resolved:
+            exit_on_several_matches(resume_val)
         # On miss keep the original so _init_agent reports "Session not found" with it.
-        args.resume = _resolve_session_by_name_or_id(resume_val) or resume_val
+        args.resume = resolved or resume_val
 
     recreate_resumed_tui_worktree(args)
 

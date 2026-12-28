@@ -72,8 +72,14 @@ def _confirm_or_exit_code(prompt: str, *, declined: str = "Cancelled.", unattend
     return 0
 
 
-def _not_found(session_id) -> int:
-    print(f"No session '{session_id}'. Run: hermes sessions list to find the id.")
+_NO_SESSION = "No session '{}'. Run: hermes sessions list to find the id."
+
+
+def _not_found(session_id, persistence=None, message=_NO_SESSION) -> int:
+    """Say why *session_id* named no session: several start that way (they are listed), or none does."""
+    from hermes_cli.session_listing import several_matches
+    matches = persistence.sessions.matching_ids(session_id) if persistence is not None else ()
+    print(several_matches(session_id, matches) if len(matches) > 1 else message.format(session_id))
     return 1
 
 
@@ -426,7 +432,7 @@ def _cmd_export(args, *, persistence=None):
         filters["archived"] = None
         filters["include_pinned"] = True
     if args.session_id and not persistence.sessions.resolve_id(args.session_id):
-        return _not_found(args.session_id)
+        return _not_found(args.session_id, persistence)
 
     def _redact(data):
         if not args.redact or data is None:
@@ -716,7 +722,7 @@ def _export_markdown_single(store, args, export_one, output_dir, lineage_is_logi
 def _cmd_delete(args, *, persistence=None):
     resolved_session_id = persistence.sessions.resolve_id(args.session_id)
     if not resolved_session_id:
-        return _not_found(args.session_id)
+        return _not_found(args.session_id, persistence)
     # The delete is honored (explicit id), but a pin is a "keep" flag: say so instead of silently destroying it.
     record = persistence.sessions.get(resolved_session_id)
     _pinned_note = " (this session is PINNED)" if record is not None and record.pinned else ""
@@ -927,7 +933,7 @@ def _cmd_prune_or_archive(args, action, *, persistence=None):
 def _cmd_rename(args, *, persistence=None):
     resolved_session_id = persistence.sessions.resolve_id(args.session_id)
     if not resolved_session_id:
-        return _not_found(args.session_id)
+        return _not_found(args.session_id, persistence)
     title = " ".join(args.title)
     # Empty titles render as "—" and newlines corrupt the `list` table; length is validated in set_title.
     if not title.strip():
@@ -959,7 +965,7 @@ def _cmd_pin(args, pinning, *, persistence=None):
             title = persistence.sessions.get_title(resolved)
             print(f"{'Pinned' if pinning else 'Unpinned'} session '{resolved}'.{f'  ({title})' if title else ''}")
         else:
-            failures += _not_found(raw_id)
+            failures += _not_found(raw_id, persistence)
     return 1 if failures else None
 
 
@@ -1287,8 +1293,7 @@ def _cmd_repair_prompts(args, *, persistence=None):
     if target:
         session_id = persistence.sessions.resolve_id(target)
         if not session_id:
-            print(f"No session matches {target!r}.")
-            return 1
+            return _not_found(target, persistence, "No session matches {!r}.")
         record = persistence.sessions.get(session_id)
         if record and record.system_prompt:
             findings.append({
@@ -1400,8 +1405,7 @@ def _cmd_refresh_prompts(args, *, persistence=None):
     if target:
         session_id = persistence.sessions.resolve_id(target)
         if not session_id:
-            print(f"No session matches {target!r}.")
-            return 1
+            return _not_found(target, persistence, "No session matches {!r}.")
         # A compressed conversation continues on its tip; a request keyed on the ended root never fires.
         session_id = persistence.lineage.tip(session_id) or session_id
         row = persistence.sessions.get(session_id)

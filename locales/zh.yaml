@@ -384,6 +384,7 @@ gateway:
     list_failed: "无法列出会话：{error}"
     out_of_range: "恢复索引 {index} 超出范围。\n请使用不带参数的 `/resume` 查看可用会话。"
     not_found: "未找到匹配 '**{name}**' 的会话。\n使用不带参数的 `/resume` 查看可用会话。"
+    several_matches: "有多个会话匹配 '{name}'。请使用以下 ID 之一：\n{sessions}"
     already_on: "📌 已在会话 **{name}** 上。"
     switch_failed: "切换会话失败。"
     resumed_one: "↻ 已恢复会话 **{title}**（{count} 条消息）。对话已还原。"

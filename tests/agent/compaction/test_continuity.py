@@ -219,6 +219,7 @@ def test_long_live_ask_not_duplicated_as_history(monkeypatch):
         )
     result = compressor().compress(rows, force=True)
     assert carrier(result)
+    assert sum((m.get("api_content") or m["content"]).count("No changes to tags.") for m in result) == 1
     extra = deepcopy(rows[7:])
     for row in extra:
         if row.get("tool_calls"):
@@ -229,7 +230,7 @@ def test_long_live_ask_not_duplicated_as_history(monkeypatch):
     assert carrier(result)
     assert len(result) < len(extra)
     wire = "\n".join(m.get("api_content") or m["content"] for m in result)
-    assert wire.count(ASK) == 1
+    assert wire.count(ASK) == wire.count("No changes to tags.") == 1
     live = wire.partition(_SUMMARY_END_MARKER)[2]
     assert (
         live.index(ASK)
@@ -354,7 +355,11 @@ def test_user_markers_and_repeated_words_are_not_local_metadata(monkeypatch):
     assert carrier(second).count(literal) == 2
 
 
-@pytest.mark.parametrize("after", ["", "\n\nArchived tool output (exact originals; read_file a path to recover one):\n- cache/pruned/log.txt"])
+@pytest.mark.parametrize("after", [
+    "", "\n\nArchived tool output (exact originals; read_file a path to recover one):\n- cache/pruned/log.txt",
+    "\n\nArchived tool output (exact originals; read_file a path to recover one):"
+    + "".join(f"\n- cache/pruned/item{i}.txt" for i in range(1400)) + "\n- cache/pruned/log.txt",
+], ids=["plain", "short", "long"])
 def test_single_snapshot_source_and_legacy_footer_are_not_repeated(monkeypatch, after):
     from agent.compaction.skills import _build_recovery_footer
     from agent.context_compressor import SUMMARY_PREFIX
@@ -372,7 +377,8 @@ def test_single_snapshot_source_and_legacy_footer_are_not_repeated(monkeypatch, 
     assert text.count("session_id='local-session'") == 1
     assert text.count("Verify the manifest. Do not publish.") == 1
     assert "old ban" in text and "incomplete" in text
-    assert not after or "cache/pruned/log.txt" in text
+    assert not after or text.count("cache/pruned/log.txt") == 1
+    assert text.count(_LEAN_USER_MESSAGES_HEADING) == 1
 
 
 def test_stale_identities_cannot_suppress_a_different_quote(monkeypatch):
@@ -385,3 +391,57 @@ def test_stale_identities_cannot_suppress_a_different_quote(monkeypatch):
     before = deepcopy(rows + tail())
     assert compressor().compress(rows + tail(), force=True) == before
     assert calls == [1]
+
+
+@pytest.mark.parametrize("kept_pairs", [0, 1, 3])
+def test_steered_task_survives_quote_pressure_and_native_replay(tmp_path, monkeypatch, kept_pairs):
+    from contextlib import closing
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.agent.test_astra_oauth_native_compaction import (
+        _checkpoint_history, _native_codex_agent, _offline_responses,
+    )
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    monkeypatch.setattr(ContextCompressor, "_call_summary_llm", lambda *a: "Short report.")
+    rows = history()[:8] + tail()[:2 * kept_pairs]
+    for i in (3, 6):
+        rows[i]["message_uid"] = f"steer-{i}"
+    expected = [ASK, "Also check signing.", "No changes to tags."]
+    for cycle in range(2):
+        if cycle:
+            for i in range(6):
+                rows += [{"role": "user", "content": str(i) + "v" * 3300},
+                         {"role": "assistant", "content": "reviewed " * 2000}]
+        result = compressor().compress(rows, force=True)
+        assert len(result) < len(rows)
+        scope = profile_scope(home=tmp_path / str(cycle))
+        with closing(open_persistence(scope)) as db:
+            seed_session(db, "local-session", "cli")
+            seed_messages(db, "local-session", *result)
+        with closing(open_persistence(scope)) as db:
+            rows = conversation(db, "local-session")
+        text = "\n".join(m.get("api_content") or m["content"] for m in rows)
+        assert [text.count(x) for x in expected] == [1, 1, 1]
+    agent = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch)
+    requests = _offline_responses(monkeypatch)
+    answer = agent.run_conversation("Fresh input", conversation_history=rows + _checkpoint_history(agent.model)[2:])
+    assert answer["final_response"] == "OK" and len(requests) == 1
+    wire = requests[0]["input"]
+    assert wire[0]["type"] == "compaction"
+    assert [str(wire).count(x) for x in expected + ["Fresh input"]] == [1, 1, 1, 1]
+    assert "compaction_quotes" not in str(wire) and "[Quote " not in str(wire)
+
+
+def test_ambiguous_legacy_archive_stays_inside_the_quote(monkeypatch):
+    from agent.compaction.skills import _build_recovery_footer
+    from agent.context_compressor import SUMMARY_PREFIX
+    from tools.results import ARCHIVE_LIST_HEADING
+
+    monkeypatch.setattr(ContextCompressor, "_call_summary_llm", lambda *a: "Short report.")
+    suffix = f"\n\n{ARCHIVE_LIST_HEADING}\n- cache/pruned/log.txt\nStill part of the request."
+    old = {"role": "assistant", COMPRESSED_SUMMARY_METADATA_KEY: True,
+           "content": (f"{SUMMARY_PREFIX}\nEarlier.\n\n{_LEAN_USER_MESSAGES_HEADING}\n> Keep this."
+                       + _build_recovery_footer("local-session", 2) + suffix + "\n\n" + _SUMMARY_END_MARKER)}
+    text = carrier(compressor().compress([old] + history(), force=True))
+    assert "> - cache/pruned/log.txt\n> Still part of the request." in text

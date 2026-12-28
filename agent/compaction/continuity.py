@@ -33,6 +33,7 @@ class Quote:
     words: str
     identity: str
     old: bool = False
+    steer: bool = False
 
     def render(self, *, local: bool = True) -> str:
         label = OLD_QUOTE_LABEL + "\n" if self.old else ""
@@ -99,7 +100,7 @@ def has_history(text: str) -> bool:
     )
 
 
-def _older_quote(block: str, identity: str | None = None) -> Quote:
+def _older_quote(block: str, identity: str | None = None, steer: bool = False) -> Quote:
     if identity is None:
         match = _QUOTE.match(block)
         if not match:
@@ -111,7 +112,7 @@ def _older_quote(block: str, identity: str | None = None) -> Quote:
     ):
         raise CannotPreserve
     return Quote(
-        _redact_compaction_text(body[2:].replace("\n> ", "\n")), identity, True
+        _redact_compaction_text(body[2:].replace("\n> ", "\n")), identity, True, steer
     )
 
 
@@ -119,10 +120,12 @@ _INDEX = "compaction_quotes"
 _PRECEDENCE = "Each older quote loses to any later change recorded above."
 
 
-def _digest(block: str, ids: list[str]) -> str:
+def _digest(block: str, ids: list[str], steers: str = "") -> str:
     if any(not isinstance(uid, str) or not re.fullmatch(r"-|[0-9a-f]{24}", uid) for uid in ids):
         raise CannotPreserve
-    return hashlib.sha256((",".join(ids) + "\n" + block).encode()).hexdigest()
+    if not isinstance(steers, str) or (steers and (len(steers) != len(ids) or set(steers) - {"0", "1"})):
+        raise CannotPreserve
+    return hashlib.sha256((steers + ",".join(ids) + "\n" + block).encode()).hexdigest()
 
 
 def _indexed_history(body: str, index: dict) -> tuple[list[Quote], str]:
@@ -133,16 +136,33 @@ def _indexed_history(body: str, index: dict) -> tuple[list[Quote], str]:
     heading = _LEAN_USER_MESSAGES_HEADING if ids else _LEAN_RECOVERY_HEADING
     start = body.find("\n\n" + heading + "\n")
     block = body[start:start + size]
-    if start < 0 or _digest(block, ids) != index.get("digest"):
+    steers = index.get("steers", "")
+    if start < 0 or _digest(block, ids, steers) != index.get("digest"):
         raise CannotPreserve
     quotes, sep, footer = block.partition("\n\n" + _LEAN_RECOVERY_HEADING + "\n")
     parts = quotes.removesuffix("\n\n" + _PRECEDENCE).split("\n\n")[2:]
     if len(parts) != len(ids):
         raise CannotPreserve
     return [
-        _older_quote(part, identity)
-        for identity, part in zip(ids, parts)
+        _older_quote(part, identity, flag == "1")
+        for identity, part, flag in zip(ids, parts, steers or "0" * len(ids))
     ], _redact_compaction_text(sep + footer)
+
+
+def _archive_suffix(text: str) -> bool:
+    # Assembly separately re-lists the original references. Never detach a
+    # partial match, a quoted example, or prose that merely ends in a path.
+    from tools.results import ARCHIVE_LIST_HEADING, ARCHIVE_POINTER_SEP, has_archive_pointer
+
+    prefix = "\n\n" + ARCHIVE_LIST_HEADING + "\n- "
+    if not text.startswith(prefix):
+        return False
+    paths = text[len(prefix):].split("\n- ")
+    return all(
+        "\n" not in path and has_archive_pointer(ARCHIVE_POINTER_SEP + (
+            "/" + path if path.startswith("cache/pruned/") else path
+        )) for path in paths
+    )
 
 
 def _legacy_history(body: str, session_id: str) -> tuple[list[Quote], str]:
@@ -156,7 +176,8 @@ def _legacy_history(body: str, session_id: str) -> tuple[list[Quote], str]:
     footer, newline, after = rest.partition("\n")
     count = re.match(r"The (\d{1,12}) compacted", footer)
     if count and sep + footer in body and sep + footer == _build_recovery_footer(session_id, int(count[1])):
-        fragment = (before + newline + after).strip("\n")
+        if not newline or _archive_suffix(newline + after):
+            fragment = before.strip("\n").removeprefix(_LEAN_USER_MESSAGES_HEADING + "\n")
     if not fragment:
         return [], ""
     return [Quote(_LEGACY + "\n" + _redact_compaction_text(fragment), "-", True)], ""
@@ -221,62 +242,65 @@ def _recent(rows: list[dict], exclude: set[int]):
         words = _redact_compaction_text(text)
         uid = turns.message_uid_or_none(row)
         identity = hashlib.sha256(uid.encode()).hexdigest()[:24] if uid else "-"
-        yield (
-            Quote(words, identity, is_before_summary(row)),
+        yield Quote(
+            words, identity, is_before_summary(row),
             row.get("display_kind") == turns.STEER_DISPLAY_KIND,
         )
         spoken.update(text.splitlines())
 
 
+def _groups(quotes):
+    """Newest first: a steer belongs to the next older ask, even across a summary cut."""
+    seen = set()
+    group = []
+    for quote in quotes:
+        if quote.identity != "-" and quote.identity in seen:
+            continue
+        seen.add(quote.identity)
+        group.append(quote)
+        if not quote.steer:
+            yield group
+            group = []
+    if group:
+        yield group
+
+
 def _select(rows: list[dict], prior: list[Quote], exclude: set[int]) -> list[Quote]:
-    """Newest ask and its corrections are indivisible. Older context yields by whole row."""
-    remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS
-    seen: set[str] = set()
-    fresh, opening = [], []
-    required = True
-    inside_steers = False
-    # Older ordinary turns are optional. On short windows prevent the quote
-    # section alone from spending most of the savings.
-    optional = (
-        sum(len(turns._content_text_for_contains(m.get("content"))) for m in rows) // 4
-    )
-    for quote, steer in _recent(rows, exclude):
-        if quote.identity != "-" and quote.identity in seen:
-            continue
-        if any(
-            token in quote.words
-            for token in (
-                turns._SUMMARY_END_MARKER,
-                turns._MERGED_SUMMARY_DELIMITER,
-            )
-        ):
+    """Reserve the newest task and newest corrected task before optional history."""
+    recent, opening = [], []
+    for quote in _recent(rows, exclude):
+        if any(token in quote.words for token in (turns._SUMMARY_END_MARKER, turns._MERGED_SUMMARY_DELIMITER)):
             raise CannotPreserve
-        size = len(quote.render()) + 2
-        if size > remaining:
-            if required and not quote.old:
-                raise CannotPreserve
-            break
-        if size > optional and len(fresh) >= 3 and not inside_steers:
-            break
-        inside_steers = steer
-        optional -= size
-        remaining -= size
-        seen.add(quote.identity)
-        (opening if quote.old else fresh).append(quote)
-        required = required and steer
-    retained_prior = 0
-    for quote in prior:
-        if quote.identity != "-" and quote.identity in seen:
-            continue
-        remaining -= len(quote.render()) + 2
-        if remaining < 0:
-            if not retained_prior or quote.words.startswith(_LEGACY_PREFIX):
-                raise CannotPreserve
-            continue
-        retained_prior += 1
-        seen.add(quote.identity)
-        fresh.append(quote)
-    return fresh + opening
+        (opening if quote.old else recent).append(quote)
+    groups = list(_groups(recent + prior + opening))
+    sizes = [sum(len(q.render()) + 2 for q in group) for group in groups]
+    required = {i for i, group in enumerate(groups) if any(q.words.startswith(_LEGACY_PREFIX) for q in group)}
+    if groups:
+        required.add(0)
+    # Keep the previous minimum (the newest carried group), even if no
+    # corrections were recorded. An older index may not know its steers.
+    corrected = next((i for i, group in enumerate(groups) if group[0].steer), None)
+    if corrected is not None:
+        required.add(corrected)
+    if prior:
+        required.update(i for i, group in enumerate(groups) if any(q is prior[0] for q in group))
+    remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS - sum(sizes[i] for i in required)
+    if remaining < 0:
+        raise CannotPreserve
+    # Keep shorter windows economical without charging the optional allowance
+    # for old evidence that the previous summary already carried.
+    optional = sum(len(turns._content_text_for_contains(m.get("content"))) for m in rows) // 4
+    selected = []
+    for i, group in enumerate(groups):
+        size = sizes[i]
+        if i not in required:
+            if size > remaining or (not group[0].old and len(selected) >= 3 and size > optional):
+                continue
+            remaining -= size
+        if not group[0].old:
+            optional -= size
+        selected.extend(group)
+    return selected
 
 
 def _history_parts(rows: list[dict], session_id: str, carriers=(), exclude=()) -> tuple[list[Quote], str]:
@@ -320,6 +344,7 @@ class HistoryPlan:
     block: str = ""
     live: tuple[str, ...] = ()
     identities: tuple[str, ...] = ()
+    steers: str = ""
 
     def prose(self, compressor, draft: str, rows: list[dict]) -> str:
         """Drop only the generated leading snapshot of a request already carried whole."""
@@ -332,7 +357,9 @@ class HistoryPlan:
             return prose
         words = _redact_compaction_text(_words(latest))
         first = self.block.split("\n\n", 3)
-        if words not in self.live and (len(first) < 3 or first[2] != Quote(words, "-").render(local=False)):
+        units = _request_units(compressor._turn_request_text(latest))
+        live = units and all(unit in self.live for unit in units)
+        if not live and (len(first) < 3 or first[2] != Quote(words, "-").render(local=False)):
             return prose
         snapshot = compressor._latest_user_task_snapshot([latest])
         prefix = turns.SUMMARY_PREFIX + "\n"
@@ -365,7 +392,8 @@ class HistoryPlan:
                 ids = list(self.identities)
                 row["display_metadata"] = {
                     **(row.get("display_metadata") or {}),
-                    _INDEX: {"size": len(self.block), "ids": ids, "digest": _digest(self.block, ids)},
+                    _INDEX: {"size": len(self.block), "ids": ids, "steers": self.steers,
+                             "digest": _digest(self.block, ids, self.steers)},
                 }
             return
         raise CannotPreserve
@@ -407,4 +435,5 @@ def plan_history(compressor, messages: list[dict], scan) -> HistoryPlan:
         if any(q.old for q in quotes):
             parts.append(_PRECEDENCE)
     block = "".join("\n\n" + part for part in parts) + recovery
-    return HistoryPlan(block, units, tuple(q.identity for q in quotes))
+    steers = "".join("1" if q.steer else "0" for q in quotes)
+    return HistoryPlan(block, units, tuple(q.identity for q in quotes), steers)

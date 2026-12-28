@@ -24,7 +24,7 @@ from typing import Callable, Dict, Any, List, Optional
 
 import copy
 
-from agent.file_safety import get_write_denied_error, is_write_approval_required
+from agent.file_safety import get_safe_write_roots, get_write_denied_error, is_write_approval_required
 from hermes_constants import get_hermes_dir
 
 logger = logging.getLogger(__name__)
@@ -148,7 +148,6 @@ def tts_scratch_dir() -> str:
     ``HERMES_WRITE_SAFE_ROOT`` (Docker sets it to the home, so ``/tmp`` broke auto-TTS, #80386),
     and a fixed ``/tmp/hermes_voice`` is shared with every account on the host. A home outside
     the safe root falls back to the first root's ``cache/hermes_voice``."""
-    from agent.file_safety import get_safe_write_roots
     scratch, roots = _default_output_dir(), get_safe_write_roots()
     resolved = os.path.realpath(scratch)
     if roots and not any(resolved == r or resolved.startswith(r + os.sep) for r in roots):

@@ -275,7 +275,7 @@ def _canonical_skill(name: str) -> str:
     a write because the skill is not on disk.
     """
     try:
-        from agent.skill_utils import normalize_skill_lookup_name
+        from agent.skill_utils import normalize_skill_lookup_name  # health: allow PLC0415 -- call-time lookup so a test patch of the helper is honoured
         normalised = normalize_skill_lookup_name(name)
     except Exception:
         # ``expanduser()`` raises RuntimeError for a ``~nosuchuser`` path; the module's other
@@ -285,7 +285,7 @@ def _canonical_skill(name: str) -> str:
     if not normalised:
         return normalised
     try:
-        from tools.skills_tool import locate_skill, skill_search_dirs
+        from tools.skills_tool import locate_skill, skill_search_dirs  # health: allow PLC0415 -- call-time lookup so monkeypatched skills_tool helpers are honoured
         roots, _active = skill_search_dirs()
         error, skill_dir, _markdown = locate_skill(normalised, None, roots)
     except Exception:
@@ -344,7 +344,7 @@ def duplicate_background_write_notice(payload: dict[str, Any]) -> Optional[str]:
     Scope: this runs inside the write gate, so it only sees writes that are being staged. On an
     install with skills auto-approval the gate returns before staging and nothing is checked here.
     """
-    from approval import write_approval as wa
+    from approval import write_approval as wa  # health: allow PLC0415 -- the approval gate is imported lazily by the tool too (skill_manager_tool._run_write_gate)
     try:
         if wa.current_origin() != "background_review":
             return None

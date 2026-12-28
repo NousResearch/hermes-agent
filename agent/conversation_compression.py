@@ -1536,6 +1536,10 @@ def compress_context(
     # A contender queued behind a committed compaction holds pre-commit history (#134239).
     if not (current and _rows_known) or held_history_predates_commit(
             lease.sid, messages, verbatim_tail, persistence=lease.store):
+        # A different SQLite writer need not advance our working generation.
+        # A refused snapshot is not a failed summary. Notify only the scoped
+        # provider rejection; ordinary preflight keeps its unread-row defer.
+        abort_prefix()
         _emit_aborted_attempt_telemetry(agent, attempt.started_at, "snapshot_stale", attempt.seed)
         lease.release()
         return messages, _existing_system_prompt(agent, system_message)
@@ -1548,6 +1552,7 @@ def compress_context(
     if attempt.durable_cooldown_authoritative is False:
         # Durable cooldown read failed under a built-in compressor: force=True could
         # clear an unknown newer row before cancellation could restore it. Abort.
+        abort_prefix()
         lease.release()
         _emit_bypassed_attempt_telemetry(
             agent, attempt.started_at, commit_status="aborted", failure_class="cooldown_state_unreadable",

@@ -964,11 +964,13 @@ def test_completed_prefix_before_local(tmp_path, monkeypatch, case):
         assert "report 10" in local_inputs[0] and "sealed" not in local_inputs[0]
 
 
-@pytest.mark.parametrize("handoff", ["rollback", "lease", "stop"])
+@pytest.mark.parametrize("handoff", [
+    "rollback", "lease", "stop", "dual_rollback", "dual_lease", "busy", "unread", "cooldown",
+])
 def test_prefix_rollback_loses_generation(tmp_path, monkeypatch, handoff):
-    """A second real owner commits before the old owner can summarize its snapshot."""
+    """A successor or failed durable admission prevents local retry after rollback."""
     from concurrent.futures import ThreadPoolExecutor
-    from contextlib import closing
+    from contextlib import closing, nullcontext
     from contextvars import Context
     from copy import deepcopy
 
@@ -1019,14 +1021,33 @@ def test_prefix_rollback_loses_generation(tmp_path, monkeypatch, handoff):
         agent.event_callback = lambda name, data: boundaries.append(name)
         work = agent._compress_context
         acquire = conversation_compression._acquire_compression_lease
-        restored = []
+        restored, saved = [], []
+        dual = handoff.startswith("dual_")
+        refused = handoff in ("busy", "unread", "cooldown")
+
+        def unreadable(*args, **kwargs):
+            from persistence.core.errors import TransientStoreError
+            raise TransientStoreError("durable read unavailable")
 
         def succeed():
             messages, system, tokens, generation = restored
-            with ThreadPoolExecutor(1) as pool:
-                winner, _ = pool.submit(Context().run, work, deepcopy(messages), system,
-                                        approx_tokens=tokens, trigger="pre_api", bypass_cooldown=True).result()
-            assert not _working_attempt_is_current(agent.context_compressor, generation)
+            owner, compress = agent, work
+            with closing(open_persistence(scope)) if dual else nullcontext(db) as other:
+                if dual:
+                    owner = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch, persistence=other, session_id=sid)
+                    assert owner._session_db is not agent._session_db
+                    owner.context_compressor.context_length = 128000
+                    owner.codex_responses_compact_threshold = None
+                    owner.event_callback = agent.event_callback
+                    compress = owner._compress_context
+                    messages = conversation(other, sid)
+                    assert len(messages) == 47 and str(messages).count(ask) == 1
+                with ThreadPoolExecutor(1) as pool:
+                    winner, _ = pool.submit(Context().run, compress, deepcopy(messages), system,
+                                            approx_tokens=tokens, trigger="pre_api", bypass_cooldown=True).result()
+                assert owner._last_compression_outcome.status == "committed"
+                saved.extend(deepcopy(conversation(other, sid)))
+            assert _working_attempt_is_current(agent.context_compressor, generation) is dual
             assert len(winner) < len(messages) and "SUCCESSOR_ONLY" in str(winner)
             assert "SUCCESSOR_ONLY" in str(conversation(db, sid))
 
@@ -1037,23 +1058,40 @@ def test_prefix_rollback_loses_generation(tmp_path, monkeypatch, handoff):
                 assert result[0] is messages
                 restored.extend((messages, system, kwargs["approx_tokens"],
                                  agent.context_compressor._compression_working_attempt_generation))
-                if handoff != "lease":
+                if handoff == "busy":
+                    assert db.coordination.try_acquire_compression_lock(session_id=sid, holder="busy", ttl_seconds=60)
+                elif handoff == "unread":
+                    monkeypatch.setattr(type(db.messages), "read_transcript", unreadable)
+                elif handoff == "cooldown":
+                    monkeypatch.setattr(type(db.messages), "read_compression_cooldown_snapshot", unreadable)
+                elif not handoff.endswith("lease"):
                     succeed()
                 if handoff == "stop":
                     agent.interrupt(hard_cancel=True)
             return result
 
         def at_lease(*args, **kwargs):
-            if handoff == "lease" and restored and kwargs["attempt"].seed["trigger_source"] == "overflow":
+            if handoff.endswith("lease") and restored and kwargs["attempt"].seed["trigger_source"] == "overflow":
                 succeed()
             return acquire(*args, **kwargs)
 
         monkeypatch.setattr(agent, "_compress_context", between)
         monkeypatch.setattr(conversation_compression, "_acquire_compression_lease", at_lease)
         result = agent.run_conversation(ask, conversation_history=conversation(db, sid))
-        assert entries == ["overflow"] * (2 if handoff == "lease" else 1)
+        assert entries == ["overflow"] * (2 if dual or refused or handoff == "lease" else 1)
+        if refused:
+            assert calls == ["overflow", "compact"] and commits == ["prefix"]
+            assert _gateway_effects(result, ask) == [] and not result.get("compression_exhausted")
+            if handoff != "busy":
+                assert result["turn_exit_reason"] == "context_recovery_blocked"
+            else:
+                assert result["compression_deferred"]
+            return
         assert calls == ["overflow", "compact", "local"] and commits == ["prefix", "local"]
-        assert agent._last_compression_outcome.status == "committed"
+        if dual:
+            assert agent._last_compression_outcome is None
+        else:
+            assert agent._last_compression_outcome.status == "committed"
         assert len(requests) == 2 and requests[1]["input"][-1]["type"] == "compaction_trigger"
         assert ask not in str(requests[1]) and boundaries.count("session:compress") == 1
         assert "SUCCESSOR_ONLY" not in str(result["messages"]) and "QA_SEAL" not in str(result["messages"])
@@ -1064,6 +1102,8 @@ def test_prefix_rollback_loses_generation(tmp_path, monkeypatch, handoff):
         else:
             assert result["turn_exit_reason"] == "context_recovery_blocked" and not result["failure_retryable"]
     with closing(open_persistence(scope)) as db:
-        stored = str(conversation(db, sid))
+        after = conversation(db, sid)
+        assert saved and after[:len(saved)] == saved
+        stored = str(after)
         assert "SUCCESSOR_ONLY" in stored and "QA_SEAL" not in stored
         assert stored.count(ask) == stored.count("NEVER_SEND") == 1

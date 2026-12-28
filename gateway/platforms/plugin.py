@@ -8,7 +8,7 @@ import itertools
 import logging
 import re
 import types
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -20,7 +20,8 @@ from gateway.dead_targets import refused_for_good
 from gateway.platform_adapter import (
     AdapterFactory, ApprovalCard, Authorized, ButtonPress, ClarifyCard, DeleteTransport, Dispatch, EditTransport,
     Inbound, IntakeAllowed, Media, Outbound, PlatformAdapter, PolicyEnv, ProcessingTransport, Receipt, ReportFailure,
-    ReportStatus, ResumeTransport, RouteRequest, RouteResponse, TypingTransport, VoiceTransport,
+    ReportStatus, ResumeTransport, RouteRequest, RouteResponse, TypingTransport, VoiceTransport, hold_transport,
+    release_transport,
 )
 from gateway.platforms._shared import get_scoped_secret
 from gateway.platforms.access_policy_mixin import OwnAccessPolicyMixin
@@ -146,11 +147,13 @@ class PluginAdapter(BasePlatformAdapter):
             connected = await self._connect_transport(is_reconnect)
         finally:
             if not connected:
+                release_transport(self.transport)
                 self._release_platform_lock()
         return connected
 
     async def _connect_transport(self, is_reconnect: bool) -> bool:
         connection = self._connection = object()
+        hold_transport(self.transport)
         owner_scope = _owner_scope()
 
         async def dispatch(message: Inbound) -> None:
@@ -209,6 +212,7 @@ class PluginAdapter(BasePlatformAdapter):
         try:
             await self.transport.disconnect()
         finally:
+            release_transport(self.transport)
             self._release_platform_lock()
             self._mark_disconnected()
 
@@ -586,6 +590,16 @@ def credential_digest(platform: str, credential: str | None) -> str | None:
     text = (credential or "").strip()
     return hashlib.sha256(f"hermes-platform:{platform}:{text}".encode("utf-8", "surrogatepass")).hexdigest() if text \
         else None
+
+
+@contextlib.contextmanager
+def letting_go(adapter: object) -> Iterator[None]:
+    """The gateway tears *adapter* down here and gives up on it after, even when ``disconnect()`` still hangs."""
+    try:
+        yield
+    finally:
+        if isinstance(adapter, PluginAdapter):
+            release_transport(adapter.transport)
 
 
 def build_adapter(factory: AdapterFactory, config: PlatformConfig) -> PluginAdapter:

@@ -423,7 +423,11 @@ function hasHeader(headers: Record<string, string | number | string[] | undefine
 }
 
 /** Decompress a response buffer according to its Content-Encoding header. */
-function decodeResponseBody(raw: Buffer, contentEncoding?: string | string[], maxOutputLength = MAX_DECOMPRESSED_JSON_BYTES): Buffer {
+function decodeResponseBody(
+  raw: Buffer,
+  contentEncoding?: string | string[],
+  maxOutputLength = MAX_DECOMPRESSED_JSON_BYTES
+): Buffer {
   const rawHeader = Array.isArray(contentEncoding) ? contentEncoding[0] || '' : contentEncoding || ''
   const encoding = rawHeader.split(',')[0]?.trim().toLowerCase() || ''
 
@@ -460,7 +464,11 @@ function decodeResponseBody(raw: Buffer, contentEncoding?: string | string[], ma
 
 /** Hash auth/profile scope parts so raw bearer or session tokens never live in cache keys. */
 function conditionalCacheScope(...parts: Array<string | null | undefined>): string {
-  return crypto.createHash('sha256').update(parts.map(p => p || '').join('\0')).digest('hex').slice(0, 24)
+  return crypto
+    .createHash('sha256')
+    .update(parts.map(p => p || '').join('\0'))
+    .digest('hex')
+    .slice(0, 24)
 }
 
 /** Bounded LRU cache mapping (scope, GET url) -> { etag, raw JSON string } so Electron's
@@ -534,7 +542,13 @@ class ConditionalJsonCache {
     }
   }
 
-  touchResult(scope: string, url: string, newEtag?: string, fallbackBody?: string, fallbackEtag?: string): NotModifiedResolution {
+  touchResult(
+    scope: string,
+    url: string,
+    newEtag?: string,
+    fallbackBody?: string,
+    fallbackEtag?: string
+  ): NotModifiedResolution {
     const k = this.key(scope, url)
     const hit = this.entries.get(k)
     const cleanEtag = newEtag?.trim() || ''
@@ -569,7 +583,13 @@ class ConditionalJsonCache {
     return { status: 'miss' }
   }
 
-  touch(scope: string, url: string, newEtag?: string, fallbackBody?: string, fallbackEtag?: string): JsonCacheValue | undefined {
+  touch(
+    scope: string,
+    url: string,
+    newEtag?: string,
+    fallbackBody?: string,
+    fallbackEtag?: string
+  ): JsonCacheValue | undefined {
     const result = this.touchResult(scope, url, newEtag, fallbackBody, fallbackEtag)
 
     return result.status === 'hit' ? result.value : undefined

@@ -166,7 +166,11 @@ export async function admissionChat({
     const name = text.split(' ')[0].toLowerCase()
     const admitted: LiveAdmission = refuse.includes(name)
       ? false
-      : { admissionId: untracked.includes(name) ? null : `adm-${name}${numbered ? `-${onSubmit.mock.calls.length}` : ''}` }
+      : {
+          admissionId: untracked.includes(name)
+            ? null
+            : `adm-${name}${numbered ? `-${onSubmit.mock.calls.length}` : ''}`
+        }
 
     return held.includes(name) ? new Promise(resolve => acks.set(name, () => resolve(admitted))) : admitted
   })
@@ -179,14 +183,16 @@ export async function admissionChat({
         busyInputMode,
         cancelAdmission: cancels.current,
         consumePendingResponse: turn => {
-          chat.spoken = inTurnWindow(chat.messages, turn).findLast(message => message.role === 'assistant')?.id ?? chat.spoken
+          chat.spoken =
+            inTurnWindow(chat.messages, turn).findLast(message => message.role === 'assistant')?.id ?? chat.spoken
         },
         enabled: true,
         mode,
         onInterrupt,
         onSteer,
         onSubmit,
-        pendingResponse: turn => collectUnspokenTurnSpeech(inTurnWindow(chat.messages, turn), chat.spoken, continuesTurn),
+        pendingResponse: turn =>
+          collectUnspokenTurnSpeech(inTurnWindow(chat.messages, turn), chat.spoken, continuesTurn),
         seedHistory: () => [],
         turnProgress: () => ({ commentary: commentary(chat.messages.at(-1)), stepsDone: 0, tool: null }),
         turnStarts: () => chat.starts
@@ -219,7 +225,11 @@ export async function admissionChat({
   }
 
   const idle = () => hook.rerender({ busy: false })
-  const said = (id: string) => transport.speak.filter(([to]) => to === id).map(([, text]) => text).join(' ')
+  const said = (id: string) =>
+    transport.speak
+      .filter(([to]) => to === id)
+      .map(([, text]) => text)
+      .join(' ')
   const speaking = (on: boolean) => act(() => handlersNow().onSpeakingChange?.(on))
 
   const ack = (name: string) =>
@@ -229,5 +239,23 @@ export async function admissionChat({
       await Promise.resolve()
     })
 
-  return { ack, cancelAdmission, cancels, chat, handlersNow, hook, idle, receiptGate, receipts, onInterrupt, onSubmit, push, said, say, speaking, start, wait }
+  return {
+    ack,
+    cancelAdmission,
+    cancels,
+    chat,
+    handlersNow,
+    hook,
+    idle,
+    receiptGate,
+    receipts,
+    onInterrupt,
+    onSubmit,
+    push,
+    said,
+    say,
+    speaking,
+    start,
+    wait
+  }
 }

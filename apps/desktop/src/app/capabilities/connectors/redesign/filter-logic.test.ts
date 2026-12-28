@@ -18,12 +18,7 @@ import {
 } from './filter-logic'
 import { SIMPLE_CATEGORY_ORDER } from './taxonomy'
 
-function hosted(
-  slug: string,
-  name: string,
-  connected: boolean,
-  description?: string
-): ConnectorCardModel {
+function hosted(slug: string, name: string, connected: boolean, description?: string): ConnectorCardModel {
   const state = connected ? 'connected' : 'available'
 
   return {
@@ -88,9 +83,7 @@ describe('connections filter', () => {
 
   it('filters by status', () => {
     expect(
-      filterConnectionCards(CONNECTIONS, { ...EMPTY_CONNECTIONS_FILTER, status: 'connected' }).map(
-        entry => entry.slug
-      )
+      filterConnectionCards(CONNECTIONS, { ...EMPTY_CONNECTIONS_FILTER, status: 'connected' }).map(entry => entry.slug)
     ).toEqual(['notion'])
     expect(
       filterConnectionCards(CONNECTIONS, { ...EMPTY_CONNECTIONS_FILTER, status: 'not_connected' }).map(
@@ -101,19 +94,13 @@ describe('connections filter', () => {
 
   it('normalizes the search across name, slug and description', () => {
     expect(
-      filterConnectionCards(CONNECTIONS, { ...EMPTY_CONNECTIONS_FILTER, query: '  NOTION ' }).map(
-        entry => entry.slug
-      )
+      filterConnectionCards(CONNECTIONS, { ...EMPTY_CONNECTIONS_FILTER, query: '  NOTION ' }).map(entry => entry.slug)
     ).toEqual(['notion'])
     expect(
-      filterConnectionCards(CONNECTIONS, { ...EMPTY_CONNECTIONS_FILTER, query: 'stripe mcp' }).map(
-        entry => entry.slug
-      )
+      filterConnectionCards(CONNECTIONS, { ...EMPTY_CONNECTIONS_FILTER, query: 'stripe mcp' }).map(entry => entry.slug)
     ).toEqual(['stripe_mcp'])
     expect(
-      filterConnectionCards(CONNECTIONS, { ...EMPTY_CONNECTIONS_FILTER, query: 'payments' }).map(
-        entry => entry.slug
-      )
+      filterConnectionCards(CONNECTIONS, { ...EMPTY_CONNECTIONS_FILTER, query: 'payments' }).map(entry => entry.slug)
     ).toEqual(['stripe_mcp'])
     expect(filterConnectionCards(CONNECTIONS, { ...EMPTY_CONNECTIONS_FILTER, query: 'nothing' })).toEqual([])
   })
@@ -226,28 +213,16 @@ describe('tools filter', () => {
     filterConnectionTools(TOOLS, { ...EMPTY_CONNECTION_TOOLS_FILTER, ...overrides })
 
   it('shows every tool for the empty filter', () => {
-    expect(filter({}).map(entry => entry.slug)).toEqual([
-      'search-pages',
-      'create-page',
-      'delete-page',
-      'mystery'
-    ])
+    expect(filter({}).map(entry => entry.slug)).toEqual(['search-pages', 'create-page', 'delete-page', 'mystery'])
   })
 
   it('filters by status', () => {
-    expect(filter({ status: 'on' }).map(entry => entry.slug)).toEqual([
-      'search-pages',
-      'delete-page',
-      'mystery'
-    ])
+    expect(filter({ status: 'on' }).map(entry => entry.slug)).toEqual(['search-pages', 'delete-page', 'mystery'])
     expect(filter({ status: 'off' }).map(entry => entry.slug)).toEqual(['create-page'])
   })
 
   it('ORs facets inside the group and never matches unclassified', () => {
-    expect(filter({ facets: ['read', 'write'] }).map(entry => entry.slug)).toEqual([
-      'search-pages',
-      'create-page'
-    ])
+    expect(filter({ facets: ['read', 'write'] }).map(entry => entry.slug)).toEqual(['search-pages', 'create-page'])
     expect(filter({ facets: ['destructive'] }).map(entry => entry.slug)).toEqual(['delete-page'])
     expect(filter({ facets: ['read'] })).not.toContain(UNCLASSIFIED)
   })

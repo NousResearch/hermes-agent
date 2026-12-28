@@ -254,9 +254,12 @@ def _connector_rpc(rid, params, action):
     if request.owner.type == "account":
         with _account_scope(request):
             if closed := _account_gate_closed(rid):
-                if action != "status" or _account_signed_out():
+                if action != "status":
                     return closed
-                return _ok(rid, {"available": False, "connectors": []})
+                # The list stays a successful empty read: Desktops already installed show an error here as
+                # a failed count with no way into the page. Newer ones read ``reason`` and ask for sign-in.
+                why = {"reason": ConnectorErrorReason.needs_nous_auth} if _account_signed_out() else {}
+                return _ok(rid, {"available": False, "connectors": [], **why})
             if _ACCOUNT_CREATES_GUEST[action] and (setup_error := _account_identity_error(rid)):
                 return setup_error
             return _account_connector_list(rid) if action == "status" else _account_connector_connect(rid, request)

@@ -1360,6 +1360,7 @@ export interface ConnectorsListParams {
 export interface ConnectorsListResult {
   available: boolean
   connectors: ConnectorRow[]
+  reason?: 'NEEDS_NOUS_AUTH' | null
 }
 export interface ConnectorRow {
   connector: string

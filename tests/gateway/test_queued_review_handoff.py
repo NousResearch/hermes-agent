@@ -13,7 +13,7 @@ from tests.waiting import async_wait_until
 
 def parent(store, sid, *, provider="openai", tools=("memory",)):
     released = threading.Event()
-    a = SimpleNamespace(session_id=sid, platform="local", persistence=store, _session_db=object(),
+    a = SimpleNamespace(session_id=sid, platform="tui", persistence=store, _session_db=object(),
         _background_review_lock=threading.Lock(), _background_review_workers=set(),
         _session_messages=[], release_clients=released.set, _safe_print=lambda *_: None,
         provider=provider, requested_provider=provider, model="fixture",
@@ -35,6 +35,7 @@ async def setup(tmp_path, monkeypatch, *, fresh_provider="openai", fresh_tools=(
     seed_messages(store, old.session_id, {"role":"user","content":"original only"},
                   {"role":"assistant","content":"done"})
     a, released = parent(store, old.session_id)
+    a._gateway_session_key = live.route
     runner._agent_cache[live.route] = (a, "fixture")
     monkeypatch.setattr(authority, "agent", lambda ref: a if ref == old else None)
     q = ReviewIdleQueue()

@@ -1,7 +1,7 @@
 """Non-secret admission witness for a queued automatic review.
 
 Only the ordinary same-route review on the managed local endpoint can move to
-an owner worker. Everything else retains the original queue/lifecycle behavior.
+an owner worker. Other queued jobs are fenced if their old owner closes.
 """
 from __future__ import annotations
 
@@ -72,6 +72,7 @@ def snapshot_digest(messages):
 @dataclass(frozen=True, slots=True)
 class QueuedReviewIntent:
     session_id: str
+    gateway_key: str
     scope: Any
     revision: Any
     snapshot: str
@@ -85,7 +86,9 @@ class QueuedReviewIntent:
 
 def capture_queued_intent(agent, kwargs):
     """Called at original queue admission; no extra authority or secret snapshot."""
-    if (getattr(agent, "platform", None) != "local" or kwargs.get("explicit") or
+    key = getattr(agent, "_gateway_session_key", None)
+    if (getattr(agent, "platform", None) not in ("cli", "tui", "desktop", "acp", "local") or
+            not isinstance(key, str) or not key or kwargs.get("explicit") or
             kwargs.get("focus") or kwargs.get("media") or kwargs.get("_requeue_attempts")):
         return None
     memory, skills = kwargs.get("review_memory") is True, kwargs.get("review_skills") is True
@@ -109,7 +112,7 @@ def capture_queued_intent(agent, kwargs):
         if (original is None or original != canonical or
                 store.messages.conversation_revision(sid, include_lineage=True) != revision):
             return None
-        return QueuedReviewIntent(sid, store.scope, revision, original, route, task,
+        return QueuedReviewIntent(sid, key, store.scope, revision, original, route, task,
             frozenset(getattr(agent, "valid_tool_names", ())),
             (getattr(agent, "_memory_enabled", False) is True,
              getattr(agent, "_user_profile_enabled", False) is True), memory, skills)

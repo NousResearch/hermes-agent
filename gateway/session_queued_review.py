@@ -116,7 +116,7 @@ class QueuedReviewHandoff:
         authority = self.authority
         if (self._cancelled or self.done.is_set() or not self._ready or
                 authority.sessions.get(self.ref.session_id) is not self.live or
-                preserved_review(self.live) is not self):
+                preserved_review(self.live) is not self or self.live.route != self.intent.gateway_key):
             return False
         authority._require_admission_open()
         return True
@@ -133,7 +133,8 @@ class QueuedReviewHandoff:
             if authority_persistence(self.authority).scope != self.intent.scope:
                 return False
             policy = policy_for_source(self.authority.runner, self.live.source)
-            if policy is None:
+            if (policy is None or policy.credential_ref is not None or policy.config_secret_ref is not None
+                    or policy.safe_mode or policy.ignore_user_config):
                 return False
             with self._lock:
                 if self._cancelled or self.done.is_set() or self.run is not None:
@@ -190,7 +191,9 @@ class QueuedReviewHandoff:
             with _side_scope(self.authority, policy, task_id):
                 # Strict current settings check: unlike the ordinary legacy queue,
                 # a failed read is not authorization for a transferred review.
-                if not self._valid() or not host_feature_enabled("background_review"):
+                from hermes_constants import hermes_home_key
+                if (hermes_home_key() != hermes_home_key(self.intent.scope.profile_dir)
+                        or not self._valid() or not host_feature_enabled("background_review")):
                     self.reason = "owner_or_feature_revoked"
                     return ""
                 current = load_config_readonly()

@@ -280,6 +280,7 @@ class ReviewIdleQueue:
             intent = item.intent
             age = defer_max_age_s(item.kwargs.get("task_cfg"))
             if (intent is None or intent.session_id != session_id or intent.scope != scope or
+                    intent.gateway_key != getattr(agent, "_gateway_session_key", None) or
                     item.kwargs.get("_requeue_attempts") or age > _MAX_AGE_DEFAULT_S):
                 return False
             handoff.bind(intent, item.claim_refunds)

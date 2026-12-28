@@ -598,6 +598,17 @@ def restore_completion_route(runner, session_key):
     return None
 
 
+def local_session_deleted(runner, session_key):
+    """Whether *session_key*'s closed local chat was deleted, on proof (``_deleted``): a read, never a restore, so a
+    scan that only asks logs nothing and publishes nothing. An open chat, or any other platform's, is not deleted."""
+    from gateway.session import parse_session_key
+    from gateway.session_authorities import active_authority
+    authority, parsed = active_authority(runner), parse_session_key(session_key) or {}
+    if authority is None or parsed.get('platform') != Platform.LOCAL.value or parsed['chat_id'] in authority.sessions:
+        return False
+    return _deleted(authority, parsed['chat_id'])
+
+
 def local_owner_source(authority, source):
     """*source*, or the same source on the chat that owns it when it names a compression or reset segment: the
     segment has no receipt of its own, its conversation lives on under the receipt whose lineage lists it."""

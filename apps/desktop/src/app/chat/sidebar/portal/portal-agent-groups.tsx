@@ -36,7 +36,6 @@ import { $activeConnectionId } from '@/store/connections'
 import { recordAction } from '@/store/desktop-metrics'
 import { $hydratingSecondaryConnections } from '@/store/gateway-kept-routes'
 import { recordIaAction } from '@/store/ia-metrics'
-import { useListedAgent } from '@/store/mark-all-read'
 import {
   $portalMachineOrder,
   compareMachineOrder,
@@ -183,8 +182,6 @@ interface AgentCardProps {
   dragging: boolean
   dragOver: boolean
   run: AgentRun
-  /** A search or status filter narrows the list to matching chats. */
-  narrowed: boolean
   /** An agent is opening: every card's Open waits. */
   pending: boolean
   /** The focused chat is this agent's. */
@@ -427,7 +424,6 @@ const AgentCard = memo(function AgentCard({
   dragging,
   dragOver,
   run,
-  narrowed,
   pending,
   selected,
   screen,
@@ -437,7 +433,6 @@ const AgentCard = memo(function AgentCard({
 }: AgentCardProps) {
   const key = agentKey(agent)
   const index = run.keys.indexOf(key)
-  useListedAgent(narrowed ? null : key)
   const startNewChat = (event?: { ctrlKey?: boolean; metaKey?: boolean }) => {
     clearPendingPortalProjectNewChat()
     recordAction('session.new', 'click')
@@ -896,7 +891,6 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
         hidden={isHidden(agent)}
         key={agentRowKey(agent)}
         listed={collapsedSessions.length > 0 || Boolean(props.hasMore?.(agent)) || projectCount > 0}
-        narrowed={Boolean(query || props.filtering)}
         open={Boolean(query) || (props.expanded[key] ?? true)}
         pending={props.pending !== null}
         projectCount={projectCount}

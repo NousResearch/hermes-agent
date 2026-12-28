@@ -68,6 +68,14 @@ export function markDesktopBootSessionsLoaded() {
 /** This launch is still bringing Hermes up. Nothing was connected yet, so nothing is reconnecting. */
 export const $hermesStarting = computed($desktopBoot, boot => boot.running && !boot.error)
 
+/** The start is waiting for the plugin dependency rebuild an app update needs (minutes, not seconds). */
+export const $preparingPlugins = computed($desktopBoot, boot => boot.running && boot.phase === 'backend.plugin-dependencies')
+
+/** Main's bounded plugin steps before the gateway starts: they do not consume a connection budget. */
+export function isPluginPreflightPhase(phase: string): boolean {
+  return phase === 'backend.default-plugins' || phase === 'backend.plugin-dependencies'
+}
+
 /** A Webapp tab whose sign-in ended: the sign-in view covers it until it signs in again. */
 export const $webappSignedOut = computed($desktopBoot, boot => Boolean(boot.error?.includes(WEBAPP_LAUNCH_REQUIRED)))
 

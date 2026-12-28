@@ -40,7 +40,6 @@ import {
   reviveDueStallPark,
   SECONDARY_STALLED_DIAL_BUDGET
 } from '@/store/gateway-dial-failures'
-import { isKeptRoute } from '@/store/gateway-kept-routes'
 import { $primaryGatewayRoute, notePrimaryGatewaySwap } from '@/store/gateway-primary-route'
 import type { RegistryConfig } from '@/store/gateway-registry-config'
 import { gatewayState } from '@/store/gateway-registry-state'
@@ -75,7 +74,17 @@ import {
   type Secondary, secondaryDialTarget,
   wakingDial
 } from '@/store/gateway-socket-entry'
+import {
+  deviceTurnHeld,
+  foregroundPinned,
+  idleDisposable,
+  noteOneOff,
+  pinnedOpen,
+  relayLeased,
+  relayPinOnly
+} from '@/store/gateway-socket-holds'
 import { noteGatewaySocketState } from '@/store/gateway-socket-states'
+import { askSshHome } from '@/store/gateway-ssh-home'
 import {
   cancelTurnLeaseRelease,
   releaseTurnLeasesForScope,
@@ -1054,6 +1063,19 @@ export async function requestGatewayForAgent<T>(
   }
 
   params = pinStopBeforeLookup(method, params, key, scope)
+
+  // Before the primary lookup: on an SSH machine even asking main for an agent's route attaches it.
+  const home =
+    spawnPriority === 'background' && !isOpen(g.secondaries.get(scope)?.gateway ?? null)
+      ? await askSshHome(connectionId, key, method, params, (agent, named) =>
+          requestGatewayForAgent<T>(connectionId, agent, method, named, timeoutMs, signal, { spawnPriority, onServed })
+        )
+      : null
+
+  if (home) {
+    return home.result
+  }
+
   await refreshServedAgent(connectionId, key, spawnPriority)
 
   if (await probePrimaryRider(connectionId, key, scope, spawnPriority)) {
@@ -1120,43 +1142,6 @@ export async function requestGatewayForAgent<T>(
 // tick flooding the gateway logs. While the relay is active, its routes hold a counted retention that
 // keeps the pooled socket (and its existing scheduleReconnect/backoff machinery) alive across ticks;
 // stopBotRelay (and plugin dispose) releases it, restoring the dispose-at-refcount-0 behavior.
-
-/**
- * True when a foreground surface (mounted tile / primary thread) is bound to
- * this entry's scope (#93892). Registry-scoped entries match on their
- * composite key only; local/legacy entries also match on the bare profile —
- * the same key language pruneSecondaryGateways' keep-set speaks.
- */
-function foregroundPinned(entry: Secondary): boolean {
-  const scopes = g.config?.foregroundScopes?.()
-
-  if (!scopes) {
-    return false
-  }
-
-  return scopes.has(entry.scope) || (!entry.connectionId && scopes.has(entry.profile))
-}
-
-/** The bot relay holds a lease on this socket (retainGatewayForRelay); a kept route is not a lease. */
-const relayLeased = (entry: Secondary): boolean => entry.relayRetainCount > 0
-
-/** Pinned open against idle dispose: a relay lease or a kept route (gateway-kept-routes). Edits use relayLeased. */
-function pinnedOpen(entry: Secondary): boolean {
-  return relayLeased(entry) || isKeptRoute(entry.connectionId, entry.profile)
-}
-
-/** Record a one-off request's outcome (*answered* undefined = not a one-off) on its socket; returns whether its
- *  close is routine: answered, and no earlier request on this dial went unanswered (a later success on a
- *  shared socket must not hide an earlier failure from the close line). */
-function noteOneOff(entry: Secondary, answered: boolean | undefined): boolean {
-  entry.unansweredRequest ||= answered === false
-
-  return answered === true && !entry.unansweredRequest
-}
-
-/** No request, retain, pin, foreground surface or active route holds this socket: idle dispose may close it. */
-const idleDisposable = (entry: Secondary): boolean =>
-  entry.activeRequests === 0 && !entry.retained && !pinnedOpen(entry) && !foregroundPinned(entry) && g.activeKey !== entry.scope
 
 /**
  * Finish a material-edit redial once no request, relay lease or foreground surface owns the old socket (a keep
@@ -1867,6 +1852,12 @@ export function reconnectSecondaryGateways({ forceOpenSockets = false }: { force
       continue
     }
 
+    // The bot relay pins every agent, but an SSH agent nobody opened is answered by its machine's
+    // default agent (gateway-ssh-home): dialing it here would attach every agent on each wake.
+    if (relayPinOnly(entry)) {
+      continue
+    }
+
     // A parked entry (stall budget spent) is still pinned by its surface, or the pruner would have
     // removed it. This nudge is an explicit recovery signal (online / focus / wake): a fresh budget.
     rearmSecondary(entry)
@@ -2001,6 +1992,13 @@ export function pruneSecondaryGateways(keep: Set<string>): void {
     // #94769 flicker loop. A young socket rides one prune tick; the keepalive
     // tick recomputes the keep-set so an idle one is still reaped within a minute.
     if (now - entry.lastOpenedAt < SECONDARY_MIN_LIFETIME_MS) {
+      continue
+    }
+
+    // A background turn can outlive the renderer keep set. Its device requests still
+    // travel over the declaring socket. Let the usual terminal event release the lease;
+    // a saved device setting alone must never keep an idle profile connected.
+    if (deviceTurnHeld(entry)) {
       continue
     }
 

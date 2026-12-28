@@ -79,7 +79,7 @@ from agent.compaction.summary import (
 from agent.compaction.summary_input import (
     TYPED_TURNS_POINTER, PreLlmSkipMixin, SummaryInputSamplingMixin, typed_summary_messages,
 )
-from agent.compaction.context_compressor_telemetry import CompressionTelemetryMixin
+from agent.compaction.ui.telemetry import CompressionTelemetryMixin
 from agent.compaction.cut_plan import (
     walk_tail_budget as _cut_walk_tail_budget,
 )

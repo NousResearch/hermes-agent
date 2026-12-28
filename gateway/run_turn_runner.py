@@ -539,15 +539,17 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             if not ctx._run_still_current():
                 return
             unseen = False
-            if local_viewer_route and str(text or "").strip():
+            if str(text or "").strip():
                 # Publish the in-process TUI's message.interim contract for both streamed and
                 # unstreamed commentary so viewers seal the segment and advance TurnSegments.segment.
+                # A messaging chat open in Desktop / Mobile has viewers too (#176879); its own adapter
+                # still gets the text below, whoever is watching.
                 # For unstreamed commentary (e.g. codex app-server without deltas), LocalSessionAdapter
                 # publishes nothing, so count it as delivered only when a viewer or observer took it.
                 payload = {"text": text, "already_streamed": bool(already_streamed)}
                 published = self._publish_execution("message.interim", payload)
                 segment_has_deltas = False
-                if not already_streamed:
+                if local_viewer_route and not already_streamed:
                     unseen = not published
             if stts is not None:
                 # Flush accepted deltas; completed commentary is a separate speech segment.
@@ -752,7 +754,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         agent.memory_notifications = str(mem_notif).lower() if mem_notif else "on"
         agent.clarify_callback = self._clarify_callback_sync
         from gateway.run_turn_runner_clarify_delivery import clarify_context_sink
-        agent.clarify_context_callback = None if want_interim_messages else clarify_context_sink(self)
+        # A finite (`chat -q`) viewer answers clarify headless and prints only the final reply.
+        agent.clarify_context_callback = (
+            None if want_interim_messages or _finite_viewer_turn() else clarify_context_sink(self))
         # Thinking between tool calls is independent of tool_progress mode (Mattermost opts in
         # per platform so global scratch-text doesn't leak into threads).
         agent.thinking_progress = ctx._thinking_enabled

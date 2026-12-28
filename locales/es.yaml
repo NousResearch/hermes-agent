@@ -2470,6 +2470,15 @@ cli:
     bell_context: "aclaración"
     label: "Aclarar"
     timed_out_locked_answers: "(la aclaración expiró tras {timeout}s — se devolvieron las respuestas fijadas)"
+  mcp_sign_in:
+    question: "¿Seguir usando tu sesión anterior en {name}?"
+    still_in_use: "Tu sesión anterior en {name} sigue en uso."
+    how_to_sign_out: "Para cerrar sesión, ejecuta `{command}`."
+    signed_out: "Sesión cerrada en {name}."
+    sign_out_failed: "No se pudo cerrar sesión en {name}: {error}"
+    cancelled: "se canceló el inicio de sesión"
+    all_still_in_use: "Siguen usando la sesión anterior: {names}."
+    still_saved: "Tu sesión anterior en {name} sigue guardada."
   connect:
     bell_context: "configuración de conexión"
     cannot_restart: "Esta conexión no se puede iniciar de nuevo. Cancela y vuelve a pedírselo al agente."

@@ -51,7 +51,7 @@ import {
   stampMessagingRowsWithListServer
 } from '@/store/session'
 import { sessionIdsOutsideSource } from '@/store/session-live-source'
-import { messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
+import { distinctChatCount, messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
 import { captureSessionTombstoneGenerations } from '@/store/session-removal'
 import { keepUnchangedRows } from '@/store/session-row-identity'
 import { $sessionTiles, $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
@@ -380,7 +380,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
       return listAllProfileSessions(MESSAGING_SECTION_LIMIT, 1, 'exclude', 'recent', sessionProfile, {
-        excludeSources: MESSAGING_EXCLUDED_SOURCES
+        excludeSources: MESSAGING_EXCLUDED_SOURCES,
+        perConnection: true
       })
     }
 
@@ -470,7 +471,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         displayProfile === 'all' || normalizeProfileKey(s.profile) === displayProfile
 
       const inPlatform = (s: SessionInfo) => normalizeSessionSource(s.source) === platform && inProfile(s)
-      const loaded = $messagingSessions.get().filter(inPlatform).length
+      const loaded = distinctChatCount($messagingSessions.get().filter(inPlatform))
 
       // Same removal-race guard as the recents refresh: this page was read
       // before an archive could commit and can outlive the tombstone prune.
@@ -489,7 +490,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
         return listAllProfileSessions(loaded + SIDEBAR_SESSIONS_PAGE_SIZE, 1, 'exclude', 'recent', sessionProfile, {
-          source: platform
+          source: platform,
+          perConnection: true
         })
       }
 
@@ -538,7 +540,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         ])
       })
 
-      const total = result.total ?? incoming.length
+      const incomingCount = distinctChatCount(incoming)
+      const total = result.total ?? incomingCount
 
       // The all-profiles total spans every profile; each profile's share, stored under the key a
       // concrete scope reads, says whose agent the unloaded chats page into (HADESK-268).
@@ -553,7 +556,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       setMessagingPlatformTotals(prev => ({
         ...prev,
         ...Object.fromEntries(shares),
-        [requestKey]: Math.max(total, incoming.length)
+        [requestKey]: Math.max(total, incomingCount)
       }))
     },
     [profileScope]

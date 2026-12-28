@@ -40,6 +40,7 @@ import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { notify } from '@/store/notifications'
 import { clearReplyTarget, replyTargetFor, setReplyTarget } from '@/store/reply-target'
 import { $portalShell } from '@/store/shell-variant'
+import { trackUnsentInput } from '@/store/unsent-input'
 
 import { type ComposerStoreWriter, createComposerStoreWriter } from '../composer-store-writer'
 import {
@@ -177,6 +178,13 @@ export function useComposerDraft({
   const draftRef = useRef('')
   const fileGeneration = useRef({ pendingPastes: 0 })
   const hasPendingFiles = () => fileGeneration.current.pendingPastes > 0
+
+  useEffect(
+    () =>
+      trackUnsentInput(() => attachmentScope.$attachments.get().length > 0 || fileGeneration.current.pendingPastes > 0),
+    [attachmentScope]
+  )
+
   // The uncertain send this draft was restored from, while the text is still exactly that send.
   const draftRetryRef = useRef<ComposerDraftRetry | undefined>(undefined)
   const pendingDraftPersistRef = useRef<{ scope: string | null; text: string } | null>(null)

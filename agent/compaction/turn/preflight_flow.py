@@ -944,9 +944,10 @@ def run_preflight_compression(
     over-reports; a lock/transient skip, or a proactive pass that timed out on a request
     that fits the window (sent uncompressed), refunds the attempt and leaves the progress
     blocker unarmed. A forced provider-overflow preflight that any gate blocks fails
-    closed (llama.cpp may silently truncate). ``turn_compaction_guard`` may pause the elective
+    closed while still over the window (llama.cpp may silently truncate). ``turn_compaction_guard`` may pause the elective
     pass for the rest of the turn (#163542); a provider-proven overflow pass never consults it."""
     from agent.compaction._feasibility import ensure_compression_feasibility_checked
+    from agent.compaction.conversation_compression_deadline import request_fits_with_output_reserve
     from agent.context_engine import automatic_compaction_status_message
     from agent.turn_context import _review_fork_first_request_pending, timed_out_request_fits_window
     from agent.compaction.prepared_compaction import defer_for_running_prepared
@@ -1124,10 +1125,6 @@ def run_preflight_compression(
         return _done("return", _compression_deferred_result(
             agent, v.messages, v.api_call_count, reason="transient_block"
         ))
-    elif provider_overflow_preflight and v.compression_attempts >= max_compression_attempts:
-        # All recovery passes consumed and still over threshold: fail closed —
-        # llama.cpp may silently truncate an oversized retry.
-        return _done("return", _exhausted_result())
     elif _eligible and not defer_preflight(request_pressure_tokens) and _compression_cooldown:
         # Summary-LLM cooldown blocks compression: deduped warning only when over
         # threshold (should_compress_info reason is None below it).
@@ -1147,9 +1144,13 @@ def run_preflight_compression(
                 _warn_fn(request_pressure_tokens, _ctx_len)
 
     if provider_overflow_preflight:
-        # Any other gate blocking the forced preflight (e.g. uncompressible one-
-        # message request) must fail closed: the request is proven not to fit.
-        return _done("return", _exhausted_result())
+        # Recovery passes spent, or another gate blocks the forced preflight (e.g. an uncompressible
+        # one-message request). Over the window, fail closed: llama.cpp may silently truncate the retry.
+        # Recovery that did bring the request under the window is sent, though still over the threshold:
+        # exhausting would reset a chat the model can read. A second rejection finds the attempts spent.
+        if not request_fits_with_output_reserve(agent, request_pressure_tokens):
+            return _done("return", _exhausted_result())
+        v._provider_overflow_recovery_pending = False
     return _done("fallthrough")
 
 

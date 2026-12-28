@@ -435,13 +435,10 @@ class GatewayTurnPersistenceMixin:
                 "session intact; the next message retries normally.",
                 session_entry.session_id if session_entry else "?",
             )
-        elif agent_result.get("compression_exhausted") and (
-                getattr(source, "platform", None) == Platform.API_SERVER or detached_route_of(source)):
-            # The caller addresses an API conversation by its id and every API door re-validates that
-            # binding (``restore_api_session``): a rotated entry would refuse each later request to it
-            # (``admission_conflict``). A conversation its chat moved past has no route of its own to
-            # reset (gateway/session_detached.py): its app viewer gets the start-fresh guidance a
-            # failed overflow turn gives. Never a reset that did not happen.
+        elif agent_result.get("compression_exhausted") and self._keeps_exhausted_session(source, event):
+            # Never announce a reset that did not happen: a detached conversation's app viewer gets the
+            # start-fresh guidance a failed overflow turn gives, a local turn's own failure copy already
+            # says how to go on.
             logger.info("Keeping session %s after compression exhaustion.",
                         session_entry.session_id if session_entry else "?")
             from gateway.run import _context_overflow_reply
@@ -457,6 +454,21 @@ class GatewayTurnPersistenceMixin:
                     session_key, source, self._take_steer_before_eviction(session_key, source, event))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             response = (response or "") + t("gateway.session.auto_reset_context_exhausted")
         return response, session_entry
+
+    @staticmethod
+    def _keeps_exhausted_session(source, event) -> bool:
+        """Whether a turn that exhausted compression leaves its conversation in place.
+
+        An API caller addresses its conversation by id and every API door re-validates that binding
+        (``restore_api_session``): a rotated entry would refuse each later request to it
+        (``admission_conflict``). A conversation its chat moved past has no route of its own to reset
+        (gateway/session_detached.py). A local chat (Desktop, TUI, CLI) is one its user can carry on with
+        a bigger model, /compress or /new; a reset emptied it under them and dropped its project
+        (#173654, #172717). A bot's DM (``bot:`` identity) lands in a Bot Chat nobody may be watching,
+        so that turn still resets."""
+        if getattr(source, "platform", None) == Platform.LOCAL and not detached_route_of(source):
+            return not str(getattr(event, "message_id", None) or "").startswith("bot:")
+        return getattr(source, "platform", None) == Platform.API_SERVER or bool(detached_route_of(source))
 
     def _hmwa_replay_exhausted_request(self, event, agent_result, session_entry, session_key, source):
         """Re-run the request whose turn exhausted the context on the fresh session, once (#137565).

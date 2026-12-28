@@ -1801,6 +1801,9 @@ export const zhOverrides = {
       authenticatedTitle: '已认证',
       authenticatedMessage: (server, count) => `${server}：${count} 个工具`,
       authenticate: '认证',
+      signInKept: server => `仍在使用之前登录 ${server} 的账户。`,
+      keepSignIn: '保留',
+      signedOut: server => `已退出 ${server}。`,
       noOutput: '暂无输出。',
       deepLinkTitle: '添加 MCP 服务器？',
       deepLinkDescription:
@@ -3831,6 +3834,8 @@ export const zhOverrides = {
     queueResumeTip: '已被停止操作暂停 — 继续发送排队的回合',
     queueStuckTitle: '排队消息未发送',
     queueStuckBody: '排队的对话多次发送失败。它仍在队列中，请重试发送。',
+    queueUnsavedTitle: '排队消息未保存',
+    queueUnsavedBody: 'Hermes 无法在此设备上保存排队的消息。消息仍会发送，但在发送前请保持 Hermes 打开，否则消息会丢失。',
     queueDroppedTitle: '已丢弃排队内容',
     queueDroppedBody: '该后台队列条目因会话多次尝试后仍无法恢复而被丢弃。队列中的其他内容不受影响。',
     terminalSelectionMissingTitle: '无法使用终端选区',

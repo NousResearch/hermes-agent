@@ -1490,6 +1490,9 @@ export const ruOverrides = {
       authenticatedMessage: (server, count) =>
         `${server}: ${count} ${RU_PLURAL(count, 'инструмент', 'инструмента', 'инструментов')}`,
       authenticate: 'Аутентифицироваться',
+      signInKept: server => `Прежний вход в ${server} всё ещё используется.`,
+      keepSignIn: 'Оставить',
+      signedOut: server => `Выполнен выход из ${server}.`,
       noOutput: 'Вывода пока нет.',
       deepLinkTitle: 'Добавить MCP-сервер?',
       deepLinkDescription:
@@ -3190,6 +3193,9 @@ export const ruOverrides = {
     queueStuckTitle: 'Сообщение из очереди не отправлено',
     queueStuckBody:
       'Ход из очереди несколько раз не удалось отправить. Он всё ещё в очереди — попробуйте отправить снова.',
+    queueUnsavedTitle: 'Сообщение из очереди не сохранено',
+    queueUnsavedBody:
+      'Hermes не удалось сохранить сообщение из очереди на этом устройстве. Оно всё равно будет отправлено, но до отправки не закрывайте Hermes, иначе сообщение пропадёт.',
     queueDroppedTitle: 'Элемент очереди отброшен',
     queueDroppedBody:
       'Эта фоновая запись была отброшена: её сеанс не удалось возобновить после нескольких попыток. Остальная очередь не затронута.',

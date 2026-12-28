@@ -63,7 +63,7 @@ import {
   openPreview,
   type PreviewTarget
 } from '@/store/preview'
-import { setPreviewDirty } from '@/store/preview-edit'
+import { previewDraft, setPreviewDraft } from '@/store/preview-edit'
 import { $connection, $currentCwd } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
@@ -807,6 +807,14 @@ function ScrollingSource({ language, renderGutterCell, text, theme }: SourceBody
 
 export type PreviewViewMode = 'diff' | 'rendered' | 'source'
 
+/** The editor state a (re)mounted preview starts from: the draft parked in the
+ *  store when its body last unmounted dirty, else a clean read view. */
+function restoredDraft(tabId: string) {
+  const parked = previewDraft(tabId)
+
+  return parked ? { ...parked, editing: true } : { baseline: '', draft: '', editing: false, scope: '' }
+}
+
 class FileRenamedDuringSaveError extends Error {
   constructor() {
     super('This file was renamed while saving. Save again to write to the new path.')
@@ -856,34 +864,37 @@ async function runCoordinatedFileSave(options: {
 
     // Stale-on-disk guard: re-read what's on disk now and compare to the
     // snapshot the user started from. If something changed underneath (an
-    // agent edit, an external save), don't clobber it silently — surface the
-    // choice. `force` is the user picking "overwrite" from that banner.
-    if (!force) {
-      try {
-        const current = await readTextPreview(filePath, sessionId)
+    // agent edit, a delete, an external save), don't clobber it silently —
+    // surface the choice. `force` is the user picking "overwrite" from that
+    // banner. A restored draft can be saved before (or without) a successful
+    // load, so the write takes this read's metadata, and an unreadable file
+    // stops the save with the draft kept.
+    let current: Awaited<ReturnType<typeof readTextPreview>> | null = null
+    let readError: unknown = null
 
-        requireEditorOwner()
-        requirePathUnchanged()
-
-        if (!current.binary && (current.text ?? '') !== baseline) {
-          return { kind: 'conflict' }
-        }
-      } catch (error) {
-        if (error instanceof FileRenamedDuringSaveError || (error instanceof Error && error.message === saveScopeChangedMessage)) {
-          throw error
-        }
-        // Couldn't re-read for the check — fall through after re-checking owner and rename state.
-      }
+    try {
+      current = await readTextPreview(filePath, sessionId)
+    } catch (error) {
+      // A gateway answers a missing file with a 404.
+      const missing = error instanceof DesktopFileMissingError || /(?:^\s*|error:\s*)404:/i.test(String(error))
+      readError = missing || (force && source) ? null : error
     }
 
-    // Also guards Overwrite and catches any rename that happened while readTextPreview waited.
     requireEditorOwner()
     requirePathUnchanged()
+
+    if (readError) {
+      throw readError
+    }
+
+    if (!force && (!current || current.binary || (current.text ?? '') !== baseline)) {
+      return { kind: 'conflict' }
+    }
 
     // Sample the live draft immediately before writing so keystrokes typed
     // during a slow conflict read are included in the saved bytes.
     const writtenDraft = draftRef.current
-    await writeDesktopFileText(filePath, writtenDraft, { sessionId }, source)
+    await writeDesktopFileText(filePath, writtenDraft, { sessionId }, current ?? source)
     requirePathUnchanged()
 
     return { kind: 'saved', writtenDraft }
@@ -892,13 +903,11 @@ async function runCoordinatedFileSave(options: {
 
 function useInPlaceRenameReset(
   filePath: string,
-  reloadKey: number,
   target: PreviewTarget,
   onReset: (fileChanged: boolean) => void,
   onInPlaceRename: () => void
 ) {
   const prevFilePathRef = useRef(filePath)
-  const prevReloadKeyRef = useRef(reloadKey)
   const targetRef = useRef(target)
   const onResetRef = useRef(onReset)
   const onInPlaceRenameRef = useRef(onInPlaceRename)
@@ -906,22 +915,20 @@ function useInPlaceRenameReset(
   onResetRef.current = onReset
   onInPlaceRenameRef.current = onInPlaceRename
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- tracks previous filePath/reloadKey props (not an atom) to detect in-place renames
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- tracks previous filePath prop (not an atom) to detect in-place renames
   useEffect(() => {
     const fileChanged = prevFilePathRef.current !== filePath
-    const isInPlaceRename =
-      prevReloadKeyRef.current === reloadKey &&
-      fileChanged &&
-      isRenamedPreviewTarget(targetRef.current, prevFilePathRef.current)
+    const isInPlaceRename = fileChanged && isRenamedPreviewTarget(targetRef.current, prevFilePathRef.current)
     prevFilePathRef.current = filePath
-    prevReloadKeyRef.current = reloadKey
 
     if (isInPlaceRename) {
       onInPlaceRenameRef.current()
     } else {
       onResetRef.current(fileChanged)
     }
-  }, [filePath, reloadKey])
+    // Keyed on file IDENTITY only: a reload tick re-reads the file (load effect)
+    // but must not reset an edit in progress.
+  }, [filePath])
 }
 
 /** "Show in Explorer" for the previewed file, when its chat's agent runs on this computer. */
@@ -1087,13 +1094,15 @@ async function loadOptionalFileDiff(filePath: string): Promise<string> {
   }
 }
 
-export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onClose, onSelectRendered, reloadKey, sessionId, target }: {
+export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onClose, onSelectRendered, reloadKey, sessionId, tabId = '', target }: {
   autoReloadKey?: number
   initialSource?: boolean
   onClose?: () => void
   onSelectRendered?: () => void
   reloadKey: number
   sessionId?: string
+  /** The tab an unsaved draft belongs to; without one it lives only in this body. */
+  tabId?: string
   target: PreviewTarget
 }) {
   const { t } = useI18n()
@@ -1109,14 +1118,16 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // never re-renders this (large) component — `dirty` is the only render-worthy
   // signal and it flips just once when crossing the clean↔dirty boundary.
   // `selfReload` re-runs the load after a save without the parent.
-  const [editing, setEditing] = useState(false)
+  // A draft parked when this body unmounted dirty (session switch, tab eviction) comes back on mount.
+  const [restored] = useState(() => restoredDraft(tabId))
+  const [editing, setEditing] = useState(restored.editing)
   const editingRef = useRef(editing)
   editingRef.current = editing
   const editStartAutoKeyRef = useRef(0)
-  const draftRef = useRef('')
-  const baselineRef = useRef('')
-  const editorScopeRef = useRef('')
-  const [dirty, setDirty] = useState(false)
+  const draftRef = useRef(restored.draft)
+  const baselineRef = useRef(restored.baseline)
+  const editorScopeRef = useRef(restored.scope)
+  const [dirty, setDirty] = useState(restored.editing)
   const [editorKey, setEditorKey] = useState(0)
   const [saving, setSaving] = useState(false)
   // The file whose write has not answered yet, even when its editor was closed meanwhile. It cannot be
@@ -1143,20 +1154,23 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
   useInPlaceRenameReset(
     filePath,
-    reloadKey,
     target,
     fileChanged => {
       if (fileChanged) {
         setForcedPath(null)
       }
 
+      const parked = restoredDraft(tabId)
       setUserMode(null)
-      setEditing(false)
-      setDirty(false)
+      setEditing(parked.editing)
+      setDirty(parked.editing)
       setSaving(false)
       renameAbortErrorRef.current = false
       setSaveError(null)
       setConflict(false)
+      draftRef.current = parked.draft
+      baselineRef.current = parked.baseline
+      editorScopeRef.current = parked.scope
     },
     () => {
       setForcedPath(previous => (previous === null ? null : filePath))
@@ -1301,19 +1315,36 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // Per-keystroke: update the draft ref (no render) and only set `dirty` when it
   // actually changes — React bails on an identical value, so a long typing run
   // triggers a single re-render at most.
-  const handleEditorChange = useCallback((value: string) => {
-    draftRef.current = value
-    const next = value !== baselineRef.current
-    setDirty(prev => (prev === next ? prev : next))
-  }, [])
+  // Mirrored into the store (a Map write, no render) so an unmount at any
+  // moment keeps the latest text and the disk text it is compared against.
+  // While a save is writing, the old baseline is about to leave the disk, so
+  // text undone back to it is still an edit to keep.
+  const savingRef = useRef(false)
 
-  // Publish the unsaved state to the rail so the tab can show a modified dot.
-  // Keyed by url; cleared on unmount/tab-change so a stale dot never lingers.
+  const parkDraft = useCallback(() => {
+    const { current: draft } = draftRef
+    const { current: baseline } = baselineRef
+    setPreviewDraft(tabId, draft === baseline && !savingRef.current ? null : { baseline, draft, scope: editorScopeRef.current })
+  }, [tabId])
+
+  const handleEditorChange = useCallback(
+    (value: string) => {
+      draftRef.current = value
+      const next = savingRef.current || value !== baselineRef.current
+      setDirty(prev => (prev === next ? prev : next))
+      parkDraft()
+    },
+    [parkDraft]
+  )
+
+  // Leaving edit mode, or reaching a clean buffer, drops the parked draft.
+  // Deliberately no unmount cleanup: an unmount while dirty is exactly the
+  // case the parked draft exists for. Closing the tab forgets it.
   useEffect(() => {
-    setPreviewDirty(target.url, editing && dirty)
-
-    return () => setPreviewDirty(target.url, false)
-  }, [target.url, editing, dirty])
+    if (!editing || !dirty) {
+      setPreviewDraft(tabId, null)
+    }
+  }, [tabId, editing, dirty])
 
   const beginEdit = () => {
     editStartAutoKeyRef.current = autoReloadKey
@@ -1399,6 +1430,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     }
 
     setSaving(true)
+    savingRef.current = true
     renameAbortErrorRef.current = false
     setSaveError(null)
 
@@ -1439,9 +1471,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
       // Keep the editor open and dirty if the user typed additional edits while
       // the write request was in flight, so those keystrokes are never dropped.
-      if (draftRef.current !== outcome.writtenDraft) {
-        setDirty(true)
-      } else {
+      if (draftRef.current === outcome.writtenDraft) {
         // At once: a key pressed before a scheduled close would still reach the editor and go down with it.
         closedByThisSave = true
         flushSync(() => {
@@ -1456,8 +1486,19 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
       setSaveError(error instanceof Error ? error.message : String(error))
     } finally {
+      savingRef.current = false
       setSaving(false)
       setWritingPath(path => (path === savePath ? null : path))
+      setDirty(draftRef.current !== baselineRef.current)
+
+      // This body may have unmounted while the write ran: settle the stored draft
+      // as it is now, and leave one the user has since discarded gone.
+      const parked = previewDraft(tabId)
+
+      if (parked) {
+        const baseline = baselineRef.current
+        setPreviewDraft(tabId, parked.draft === baseline ? null : { ...parked, baseline })
+      }
 
       // Cancel came first: what is on disk now is only known from a new read.
       if (!closedByThisSave && closedMeanwhile()) {
@@ -1488,7 +1529,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         <div className="min-h-0 flex-1 overflow-hidden">
           <CodeEditor
             filePath={filePath}
-            initialValue={baselineRef.current}
+            initialValue={draftRef.current}
             key={editorKey}
             onCancel={cancelEdit}
             onChange={handleEditorChange}

@@ -765,6 +765,16 @@ export class JsonRpcGatewayClient {
     }
   }
 
+  /** An idle attachment may never see a live frame before disconnect. Its snapshot is
+   * a starting point (including zero), never permission to skip or rewind observed events. */
+  protected seedReplayCursor(sid: string, epoch: string, seq: unknown): void {
+    if (!this.options.replay || !epoch || this.lastSeenSeq.has(sid) || this.replayHold?.has(sid)) { return }
+    if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0) { return }
+
+    this.adoptSessionReplayEpoch(sid, epoch)
+    this.advanceCursor(sid, seq)
+  }
+
   /** Move a session's cursor to `seq` as its most recent; retire the least recently advanced. */
   private advanceCursor(sid: string, seq: number): void {
     this.lastSeenSeq.delete(sid)

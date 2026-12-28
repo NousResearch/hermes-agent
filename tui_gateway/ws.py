@@ -163,6 +163,7 @@ _WS_WAITING_READ_LIMIT = 16
 # frame that arrives out of order is refused as stale rather than silently mis-applied.
 _WS_CONTROL_METHODS = frozenset({"session.interrupt", "session.redirect", "session.steer",
                                  "prompt.cancel", "prompt.replace_queued", "prompt.steer_queued",
+                                 "prompt.send_queued_next",
                                  "client.capabilities", "client.activity"})
 # Methods whose server receipt order matters across the serial and control lanes:
 # client.activity and INPUT_METHODS share presence ordering; client.hello and client.capabilities

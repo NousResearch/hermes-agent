@@ -112,11 +112,11 @@ import {
   CRON_ROUTE,
   MESSAGING_ROUTE,
   navigateToWorkspacePage,
-  NEW_CHAT_ROUTE,
   PROFILES_ROUTE,
   SETTINGS_ROUTE,
   STARMAP_ROUTE
 } from '../routes'
+import { runNewSessionCommand } from '../session/new-session-command'
 import { BACKUP_SETTINGS_HREF, backupPaletteEntries } from '../settings/backup-palette'
 import { redesignNavigationCopy } from '../settings/redesign-navigation-copy'
 import { type SettingsSearchEntry, settingsSearchTargetQuery } from '../settings/settings-search'
@@ -992,7 +992,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             id: 'nav-new',
             keywords: ['chat', 'create'],
             label: cc.nav.newChat.title,
-            run: go(NEW_CHAT_ROUTE)
+            run: () => runNewSessionCommand()
           },
           ...(canOpenNewWindow()
             ? [

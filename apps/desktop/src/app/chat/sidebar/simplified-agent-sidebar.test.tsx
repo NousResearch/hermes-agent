@@ -88,6 +88,7 @@ import { makeSessionInfo } from '@/test/session-info'
 import { AGENT_CHAT_CAP } from './portal/agent-chat-cap'
 import { PortalSidebar } from './portal/portal-sidebar'
 import { $sessionListPinDragging } from './reorderable-list'
+import { useAgentSidebar } from './use-agent-sidebar'
 import { $simplifiedPinnedRows } from './use-simplified-pin-writes'
 
 vi.mock('@/plugins/hermes-bots/roster-actions', () => ({ openRosterBot: vi.fn(async () => true) }))
@@ -1051,6 +1052,43 @@ describe('Portal sidebar', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Load more' }).hasAttribute('disabled')).toBe(false))
     act(() => $messagingPlatformTotals.set({ 'all:telegram': 1 }))
     expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+  })
+
+  it('pages every messaging chat in when two connections reach the same machine', async () => {
+    const page = (limit: number) =>
+      ['local', 'office'].flatMap(connection_id =>
+        Array.from({ length: Math.min(limit, 350) }, (_, i) =>
+          makeSessionInfo({ connection_id, id: `tg-${i}`, last_active: 1_000 - i, source: 'telegram' })
+        )
+      )
+
+    $messagingSessions.set(page(100))
+    $messagingTruncated.set(true)
+    vi.spyOn(apiClient, 'hermesApi').mockImplementation(async ({ path }) => {
+      const limit = Number(new URL(path, 'https://example.test').searchParams.get('limit'))
+
+      return { profile_totals: { default: 350 }, sessions: page(limit), total: 350 } as never
+    })
+    const actions = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+    mount({ onLoadMoreMessaging: actions.result.current.loadMoreMessagingForPlatform })
+    const { result } = renderHook(
+      () => {
+        const { loadMoreMessagingForPlatform } = useSessionListActions({ profileScope: ALL_PROFILES })
+        const props = { onLoadMoreMessaging: loadMoreMessagingForPlatform, onLoadMoreSessions: noop }
+
+        return useAgentSidebar(props as unknown as ComponentProps<typeof PortalSidebar>)
+      },
+      { wrapper: ({ children }) => <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider> }
+    )
+    const hasMore = () => result.current.agents.agents.some(agent => result.current.agentHasMore(agent))
+
+    // Bounded: a page that adds nothing must fail the count below, not spin.
+    for (let clicks = 0; hasMore() && clicks < 10; clicks++) {
+      await act(async () => result.current.loadMore())
+    }
+
+    expect(new Set($messagingSessions.get().map(row => row.id)).size).toBe(350)
+    expect(hasMore()).toBe(false)
   })
 
   it('starts a separate chat from an agent row without opening its canonical chat or settings', () => {

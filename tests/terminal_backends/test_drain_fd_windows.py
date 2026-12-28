@@ -8,11 +8,14 @@ The ``PeekNamedPipe`` drain mirrors the POSIX ``select`` loop's post-exit bound.
 
 import codecs
 import os
+import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
+from terminal_backends import environment_output
 from terminal_backends.environment_output import _BoundedOutputCollector, _drain_fd_windows
 
 
@@ -59,3 +62,45 @@ def test_local_environment_returns_while_background_grandchild_holds_pipe(tmp_pa
         assert marker in result["output"]
     finally:
         env.cleanup()
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize(("writes", "exit_after", "expected"), [
+    pytest.param([], 2, [100, 100, 100, 100], id="quiet_command-guard"),
+    pytest.param([0], None, [5, 10, 20, 40, 80, 100, 100], id="quiet_after_output"),
+    pytest.param([0, 3, 4], None, [5, 10, 20, 5, 5, 10, 20, 40], id="more_output"),
+    pytest.param([0, 3], 2, [5, 10, 90, 100, 100], id="output_then_exit"),
+    pytest.param([0], 2, [5, 10, 90, 100, 100], id="output_then_quiet_exit"),
+    pytest.param([0], 0, [100, 100], id="exit_right_after_output"),
+    pytest.param([0, 2], 0, [100, 100, 100, 100], id="child_prints_after_exit"),
+    pytest.param([3], 2, [100, 100, 100, 100, 100], id="child_prints_after_quiet_exit-guard"),
+])
+def test_pauses_after_an_empty_look(monkeypatch, writes, exit_after, expected):
+    """The reader's waits in ms. ``w`` stays open, as when a background child holds the pipe.
+
+    *writes* and *exit_after* count the waits before output arrives or the command exits. A command still
+    printing is looked at again within milliseconds. After the exit a short last pause is completed to
+    100 ms, once, and the last looks are 100 ms apart as before. Only then is the pipe reported as held.
+    """
+    pauses, stop = [], threading.Event()
+    r, w = os.pipe()
+
+    def _pause(seconds):
+        pauses.append(round(seconds * 1000))
+        if len(pauses) in writes:
+            os.write(w, b"x")
+        if len(pauses) >= (len(expected) if exit_after is None else 20):
+            stop.set()
+
+    if 0 in writes:
+        os.write(w, b"x")
+    proc = SimpleNamespace(poll=lambda: 0 if exit_after is not None and len(pauses) >= exit_after else None)
+    monkeypatch.setattr(environment_output, "time", SimpleNamespace(sleep=_pause))
+    output = _BoundedOutputCollector(1000)
+    try:
+        _drain_fd_windows(proc, r, output, codecs.getincrementaldecoder("utf-8")("replace"), stop)
+        assert (pauses, output.render()) == (expected, "x" * len(writes))
+        assert output.pipe_held is (exit_after is not None)
+    finally:
+        os.close(r)
+        os.close(w)

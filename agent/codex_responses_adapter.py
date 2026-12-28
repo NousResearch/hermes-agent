@@ -275,9 +275,10 @@ def downgrade_persistent_reasoning_for_toolless_request(api_kwargs: dict[str, An
 
 # ChatGPT web-search citation tokens: U+E200 "cite" U+E202 <ids> U+E201 (and an encoded REF form). Only
 # chatgpt.com renders them; everywhere else they show as boxes around "turn0search1", and replayed they teach
-# the model to write more (#168151). Dropped with the whitespace before them unless they start the line.
-_CITATION_TOKEN = r"(?:\ue200cite\ue202[^\ue201\r\n]*\ue201|\ue002REF[A-Za-z0-9_+/=-]+\ue003)"
-_CITATION_RE = re.compile(rf"(?<=\S)[ \t]*{_CITATION_TOKEN}|{_CITATION_TOKEN}|[\ue200-\ue202]")
+# the model to write more (#168151). Dropped with the whitespace before them unless they start the line. Only a
+# whole token goes: a private-use glyph on its own is the text's own character (an icon font, say).
+_CITATION_TOKEN = r"(?:\ue200cite\ue202?[^\ue200\ue201\r\n]*\ue201|\ue002REF[A-Za-z0-9_+/=-]+\ue003)"
+_CITATION_RE = re.compile(rf"(?<=\S)[ \t]*{_CITATION_TOKEN}|{_CITATION_TOKEN}")
 _CITATION_OPENERS = (("\ue200", "\ue201"), ("\ue002", "\ue003"))
 
 

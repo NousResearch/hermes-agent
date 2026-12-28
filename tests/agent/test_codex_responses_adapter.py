@@ -1,8 +1,11 @@
 import base64
+import itertools
 import json
 from types import SimpleNamespace
 
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 from agent.message_sanitization import coerce_tool_name
 from agent.codex_responses_adapter import (
@@ -1219,14 +1222,26 @@ def test_chatgpt_citation_tokens_never_reach_content_stored_items_or_replay():
     assert "\ue200" not in wire and "\ue201" not in wire and "\ue0a0" in wire
 
 
-def test_citation_stream_scrubber_matches_whole_text_strip_for_any_split():
-    import random
+_CITED_TEXT = st.lists(st.one_of(
+    st.text(alphabet="ab \t\n\ue200\ue201\ue202\ue002\ue0a0", max_size=6),
+    st.just(_CITE), st.just("\ue200citeturn0search0\ue201"), st.just("\ue002REFab12\ue003"),
+), max_size=6).map("".join)
 
-    rng = random.Random(0)
-    for text in (_CITED, f"two {_CITE} {_CITE} done", "lone \ue200 opener\nmore", f"tail {_CITE}", "plain  text \t"):
-        for _ in range(200):
-            cuts = sorted(rng.sample(range(1, len(text)), rng.randint(1, 6)))
-            chunks = [text[i:j] for i, j in zip([0, *cuts], [*cuts, len(text)])]
-            scrubber = CitationStreamScrubber()
-            streamed = "".join(scrubber.feed(chunk) for chunk in chunks) + scrubber.flush()
-            assert streamed == strip_citation_markers(text), chunks
+
+@given(text=_CITED_TEXT, cuts=st.lists(st.integers(0, 80), max_size=6))
+@example(text=_CITED, cuts=[3, 17, 30])
+@example(text=f"two {_CITE} {_CITE} done", cuts=[5, 6, 20])
+@example(text="lone \ue200 opener\nmore", cuts=[6])
+def test_citation_stream_scrubber_matches_whole_text_strip_for_any_split(text, cuts):
+    edges = [0, *sorted(min(cut, len(text)) for cut in cuts), len(text)]
+    scrubber = CitationStreamScrubber()
+    streamed = "".join(scrubber.feed(text[i:j]) for i, j in itertools.pairwise(edges)) + scrubber.flush()
+    assert streamed == strip_citation_markers(text)
+
+
+@given(text=st.text(alphabet=st.characters(blacklist_characters="\ue201\ue003", blacklist_categories=("Cs",))))
+@example(text="icon \ue200 and \ue202, tabs\t and  spaces ")
+def test_text_without_a_whole_citation_token_loses_no_character(text):
+    assert strip_citation_markers(text) == text
+    scrubber = CitationStreamScrubber()
+    assert "".join(map(scrubber.feed, text)) + scrubber.flush() == text

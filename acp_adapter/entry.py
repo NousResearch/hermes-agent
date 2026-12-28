@@ -91,7 +91,7 @@ def _load_env() -> None:
         log.info("No .env found at %s, using system env", hermes_home / ".env")
 
 
-def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="hermes-acp", description="Run Hermes Agent as an ACP stdio server.")
     parser.add_argument("--version", action="store_true", help="Print Hermes version and exit")
     parser.add_argument("--check", action="store_true", help="Verify ACP dependencies and adapter imports, then exit")
@@ -101,7 +101,48 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="Prepare PM's pinned Chromium for browser_exec.")
     parser.add_argument("--yes", "-y", action="store_true", dest="assume_yes",
                         help="Accept setup prompts.")
-    return parser.parse_args(argv)
+    return parser
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    return _build_parser().parse_args(argv)
+
+
+def _apply_sticky_profile_home() -> None:
+    """Apply the sticky ``active_profile`` exactly as the full CLI's pre-import override does.
+
+    The lean ACP entry bypasses ``hermes_cli.main`` (whose module-level
+    ``_apply_profile_override`` normally does this), so a worker spawned with a non-default
+    sticky profile would otherwise serve the wrong HERMES_HOME. Only the sticky file is
+    handled here: an explicit ``-p``/``--profile`` is an unknown flag to this module's parser
+    and still re-enters the full CLI. Supervisor-pinned children keep the root home.
+    """
+    if "hermes_cli.main" in sys.modules:
+        return  # full CLI already applied -p/active_profile (incl. an explicit `-p default`)
+    if os.environ.get("HERMES_SUPERVISED_CHILD") or os.environ.get("HERMES_S6_SUPERVISED_CHILD"):
+        return
+    if any(os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+           for name in ("HERMES_GATEWAY_EXTERNAL_SUPERVISOR", "HERMES_GATEWAY_PROFILE_PIN")):
+        return
+    from pathlib import Path
+
+    from hermes_constants import get_default_hermes_root, profile_layout_root
+    home_env = os.environ.get("HERMES_HOME", "")
+    if home_env and profile_layout_root(Path(home_env)) != Path(home_env):
+        return  # already pinned to a specific profile dir (<root>/profiles/<name>)
+    try:
+        active_path = get_default_hermes_root() / "active_profile"
+        name = active_path.read_text(encoding="utf-8-sig").strip() if active_path.exists() else ""
+    except (UnicodeDecodeError, OSError):
+        return  # corrupted file: same tolerance as the CLI
+    if not name or name == "default":
+        return
+    from hermes_cli._startup_fast import live_profile_home
+    home = live_profile_home(name)
+    if home is None:
+        from hermes_cli.profiles import resolve_profile_env
+        home = resolve_profile_env(name)
+    os.environ["HERMES_HOME"] = home
 
 
 def _print_version() -> None:
@@ -161,12 +202,23 @@ def _warm_memory_provider_import(logger: logging.Logger) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Entry point: load env, configure logging, run the ACP agent."""
-    if argv is None and "hermes_cli.main" not in sys.modules:
-        sys.argv = [sys.argv[0] if sys.argv else "hermes-acp", "acp", *sys.argv[1:]]
-        from hermes_cli.main import main as hermes_main
+    """Entry point: load env, configure logging, run the ACP agent.
 
-        return hermes_main()
+    ``hermes-acp`` (argv is None) stays on this module's lean path for flag-free and
+    ACP-only invocations: re-entering ``hermes_cli.main`` there would pay the full CLI
+    import chain on every ACP worker spawn, before ``initialize`` can even be answered.
+    Flags this module does not parse (``-p``/``--profile``, ``--safe-mode``, ...) still
+    re-enter the full CLI, whose flag handling is unchanged. The ``hermes acp`` CLI path
+    already arrived through ``cmd_acp`` and passes explicit flags.
+    """
+    if argv is None:
+        argv = sys.argv[1:]
+        _, unknown = _build_parser().parse_known_args(argv)
+        if unknown and "hermes_cli.main" not in sys.modules:
+            sys.argv = [sys.argv[0] if sys.argv else "hermes-acp", "acp", *argv]
+            from hermes_cli.main import main as hermes_main
+
+            return hermes_main()
     args = _parse_args(argv)
     for flag, action in (("version", _print_version), ("check", _run_check), ("setup", _run_setup)):
         if getattr(args, flag):
@@ -176,6 +228,9 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(rc)
         return
 
+    # The full CLI applies -p/active_profile before any home-reading import; the lean path
+    # must do the same before _load_env and the background agent construction read HERMES_HOME.
+    _apply_sticky_profile_home()
     _setup_logging()
     _load_env()
 
@@ -195,16 +250,15 @@ def main(argv: list[str] | None = None) -> None:
     install_truststore()
 
     import acp
-    from .gateway_server import GatewayACPAgent
+    from .lazy_agent import LazyACPAgent
 
-    # Windows: import the configured memory provider (and numpy) on the main thread before
-    # the ACP stdin-reader thread starts. A first-time native-extension import racing another
-    # thread's import chain deadlocked in create_module and session/new never answered (#58083).
-    if sys.platform == "win32":
-        _warm_memory_provider_import(logger)
-
-    # MCP discovery and execution belong to the gateway daemon; this process is a viewer.
-    agent = GatewayACPAgent()
+    # The real GatewayACPAgent (heavy import chain + construction) is built on LazyACPAgent's
+    # single background thread — including the Windows memory-provider/numpy warm-up as that
+    # thread's first step, so no native-extension import can race the ACP threads (#58083).
+    # ``initialize`` is answered immediately from the shim; every later method awaits the real
+    # agent and delegates. MCP discovery and execution belong to the gateway daemon; this
+    # process is a viewer.
+    agent = LazyACPAgent()
 
     async def serve():
         # MCP and execution belong to the daemon. Close only this viewer, while

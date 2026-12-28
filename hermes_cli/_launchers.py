@@ -754,7 +754,19 @@ def _launcher_script(name: str, repo_root: Path, dependencies: Path | None) -> s
         "    del sys.argv[1]\n"
         "    runpy.run_module(module, run_name='__main__', alter_sys=True)\n"
         "    sys.exit(0)\n"
-        f"from {module} import {func}\n"
+        # A bare `hermes acp` (no flags) is exactly `hermes-acp`: cmd_acp would only call
+        # acp_adapter.entry.main([]) after the full CLI import chain. Dispatch it straight to
+        # the lean entry so ACP workers (e.g. Paseo's `hermes acp` spawn) answer initialize
+        # without paying that chain. Flagged invocations (`hermes acp --safe-mode`, `-m`, ...)
+        # keep the full CLI path, whose env exports and flag handling are unchanged.
+        + (
+            "if sys.argv[1:] == ['acp']:\n"
+            "    from acp_adapter.entry import main as acp_entry_main\n"
+            "    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n"
+            "    sys.exit(acp_entry_main([]))\n"
+            if name == "hermes" else ""
+        )
+        + f"from {module} import {func}\n"
         "sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n"
         f"sys.exit({func}())\n"
     )

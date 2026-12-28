@@ -204,7 +204,7 @@ def _tree(root):
     return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
 
 
-@pytest.mark.parametrize("sid", ["../outside", "/{root}/outside", "./s1", "agent:main:legacy/session id", "agent:main:legacy"])
+@pytest.mark.parametrize("sid", ["../outside", "/{root}/outside", "./s1", "agent:main:legacy/session id"])
 def test_a_rescued_transcript_of_a_path_shaped_id_stays_in_the_directory(tmp_path, sid):
     sid = sid.replace("/{root}", tmp_path.as_posix())
     sessions_dir = tmp_path / "sessions"
@@ -217,3 +217,9 @@ def test_a_rescued_transcript_of_a_path_shaped_id_stays_in_the_directory(tmp_pat
     # Deleting the session finds the rescue under the name it was written to.
     remove_session_files(sessions_dir, [sid])
     assert not path.exists()
+
+
+@pytest.mark.platforms("windows")
+def test_a_rescued_transcript_of_an_id_with_colons_is_a_file_in_the_directory(tmp_path):
+    path = divert_session_transcript_jsonl("a:b:c", [{"role": "user", "content": "kept"}], sessions_dir=tmp_path / "sessions")
+    assert _tree(tmp_path) == {f"sessions/{path.name}"}

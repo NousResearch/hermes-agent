@@ -432,7 +432,7 @@ class ContextEngine(ABC):
         value, not the previous model's override.
         """
         self.context_length = context_length
-        from agent.context_compressor import resolve_model_threshold
+        from agent.compaction.context_compressor import resolve_model_threshold
         if not hasattr(self, "_config_threshold_percent"):
             self._config_threshold_percent = self.threshold_percent
         self._base_threshold_percent = resolve_model_threshold(

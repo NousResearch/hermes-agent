@@ -19,7 +19,7 @@ import { usageTotalsSections } from './usagePanel.js'
 
 const COMPACTION_MARKERS = ['[CONTEXT COMPACTION', '[CONTEXT SUMMARY]:', '[END OF PRIOR CONTEXT']
 
-/** A human-authored live user turn (`agent/context_compressor.py::split_user_originated_turn`): no
+/** A human-authored live user turn (`agent/compaction/context_compressor.py::split_user_originated_turn`): no
  * display-only kind other than a typed /steer, not a compaction handoff carrier, and not a row a
  * compression archived (history the snapshot shows, never a turn to rewind to). */
 export const isUserTurn = (row: Record<string, unknown>) =>

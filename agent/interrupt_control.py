@@ -242,7 +242,7 @@ _STEER_STAGE_KEY = "_hermes_steer_stage_id"
 
 
 def _is_row_unpersisted(row: dict) -> bool:
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     return not row.get(_DB_PERSISTED_MARKER)
 
 

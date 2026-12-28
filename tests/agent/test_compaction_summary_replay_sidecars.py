@@ -15,7 +15,7 @@ import pytest
 from agent.anthropic_message_convert import convert_messages_to_anthropic
 from agent.bedrock_adapter import convert_messages_to_converse
 from agent.codex_responses_adapter import _chat_messages_to_responses_input
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 _MARKER = "SUMMARY_MARKER_7f3a"
 
@@ -70,9 +70,9 @@ def _compress(history):
     response = MagicMock()
     response.choices = [MagicMock()]
     response.choices[0].message.content = f"{_MARKER}: three tasks done; nothing pending."
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100000):
         compressor = ContextCompressor(model="test", quiet_mode=True, protect_first_n=3, protect_last_n=6)
-    with patch("agent.context_compressor.call_llm", return_value=response):
+    with patch("agent.compaction.context_compressor.call_llm", return_value=response):
         return compressor.compress(history)
 
 

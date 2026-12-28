@@ -193,7 +193,7 @@ def _apply_child_compression_cap(child, delegation_cfg: dict) -> None:
     (lower of it and any global ``compression.threshold_tokens``). Off by default: a 1M-window child
     compacts where its parent does. The compressor applies the cap on first window resolution, which
     happens after construction, so setting it here is exactly equivalent to config."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     cc = getattr(child, "context_compressor", None)
     if not isinstance(cc, ContextCompressor):

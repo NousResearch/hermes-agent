@@ -17,7 +17,7 @@ guard lives there, next to ``_ensure_compressed_has_user_turn``.
 
 import pytest
 
-from agent.context_compressor import SUMMARY_PREFIX
+from agent.compaction.context_compressor import SUMMARY_PREFIX
 from agent.compaction.transcript_anchors import _ensure_compressed_keeps_last_assistant_reply
 from persistence.conversation.messages import ConversationRequest, TranscriptView
 from tests.fixtures.storage_read import conversation
@@ -348,7 +348,7 @@ def test_multi_row_reply_respects_shrink_budget():
 def test_merged_summary_tail_reply_counts_as_present(caplog):
     """A reply row carrying ContextCompressor's merged-summary wrapper is still present and must
     not trigger a false strict-alternation warning."""
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         COMPRESSED_SUMMARY_METADATA_KEY,
         _MERGED_PRIOR_CONTEXT_HEADER,
         _MERGED_SUMMARY_DELIMITER,

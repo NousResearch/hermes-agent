@@ -34,7 +34,7 @@ def _compressor_ctor_default(name: str, fallback: Any) -> Any:
     """
     try:
         import inspect
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
         default = inspect.signature(ContextCompressor.__init__).parameters[name].default
         return fallback if default is inspect.Parameter.empty else default
     except Exception:
@@ -131,7 +131,7 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     } if isinstance(raw_thresholds, dict) else {}
     # threshold: present value wins; absence derives via the agent_init resolution (default + autoraise).
     # resolve_model_threshold returns ``pct`` unchanged when model_thresholds is empty.
-    from agent.context_compressor import resolve_model_threshold
+    from agent.compaction.context_compressor import resolve_model_threshold
     pct: float | None = None
     if isinstance(compression, dict) and "threshold" in compression:
         with contextlib.suppress(TypeError, ValueError):

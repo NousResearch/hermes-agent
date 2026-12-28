@@ -412,6 +412,7 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | Old module | Module now |
 |---|---|
 | `agent.compaction_display` | `agent.compaction.ui.display` |
+| `agent.context_compressor` | `agent.compaction.context_compressor` |
 | `agent.context_pin` | `agent.compaction.context_accounting` |
 | `agent.conversation_compression` | `agent.compaction.conversation_compression` |
 | `agent.conversation_compression_manual` | `agent.compaction.modes.manual` |

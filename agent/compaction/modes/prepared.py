@@ -889,7 +889,7 @@ class PreparedCompaction:
 
 def _pass_failure_class(worker: Any) -> str:
     """The class an inline attempt logs for this failed summary call: a terminal failure first."""
-    from agent.context_compressor import _TERMINAL_SUMMARY_FAILURES
+    from agent.compaction.context_compressor import _TERMINAL_SUMMARY_FAILURES
 
     terminal = next((cls for flag, cls, _ in _TERMINAL_SUMMARY_FAILURES if getattr(worker, flag, False)), None)
     return terminal or (worker._active_compression_telemetry or {}).get("failure_class") or "summary_generation_failed"

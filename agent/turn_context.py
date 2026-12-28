@@ -251,7 +251,7 @@ def _stamp_typed_ask_once(agent: Any, turn_user_msg: dict) -> None:
     persisted row flattens parts into one string, so ``previous_message`` reads the ask from here.
     Taken from the human-authored view of what the row will persist (a list persist override drops
     API-only parts; turn-start compaction may have wrapped the row or folded a todo snapshot onto it)."""
-    from agent.context_compressor import user_originated_turn_view
+    from agent.compaction.context_compressor import user_originated_turn_view
     from agent.compaction.conversation_compression import _strip_stale_todo_snapshot
     from agent.session_persistence import durable_user_row_content
 
@@ -1052,7 +1052,7 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
     (the TUI/Desktop submit-time row) is rewritten in place under the persist lock. A row merged with
     an earlier compaction handoff keeps the handoff and an unanswered earlier message merged into the
     row keeps its text; only this turn's ask becomes the placeholder."""
-    from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
+    from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
     from session_rules.turns import _handoff_only_content, _durable_content
     from agent.message_metadata import WITHHELD_PROMPT
     from agent.session_persistence import _content_with_turn_override, _persist_lock, _turn_override
@@ -1238,7 +1238,7 @@ def _previous_user_message_text(conversation_history: Optional[list[Any]]) -> st
     its marker (replay drops its type). A compaction carrier yields the ask it wraps; an image-only turn ends
     the search with ``""``. A multimodal turn's injected context sits in its parts, so its ask is read from
     the ``TYPED_ASK`` stamp; an older row without one has only the memory fence stripped."""
-    from agent.context_compressor import user_originated_turn_view
+    from agent.compaction.context_compressor import user_originated_turn_view
     from agent.compaction._scaffolding import is_user_role_scaffolding, without_merged_todo_snapshot
     from agent.prompt_builder import STEER_MARKER_OPEN
     from gateway.message_timestamps import strip_leading_message_timestamps
@@ -1471,7 +1471,7 @@ def save_input_before_compaction(
     False when the input is not known to be saved: the caller skips this compaction. A write that raised is
     first looked up (``_settle_unacknowledged_input``) and repeated once only if the store has no such row."""
     from agent.agent_init_session import agent_interface
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from agent.session_persistence import SessionPersistenceMixin, _persist_lock
 
     if not isinstance(agent, SessionPersistenceMixin):
@@ -1506,7 +1506,7 @@ def _withdraw_refused_input(agent: Any, exc: PreflightCompressionTimedOut, pendi
     adds another copy. Only the row ``save_input_before_compaction`` wrote: a pass that committed already
     replaced or handed off that row, so its transcript is left alone."""
     from agent.agent_init_session import agent_interface
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from agent.message_metadata import DB_ROW_SNAPSHOT
     from agent.session_persistence import _db_flush_uid_sets, _persist_lock
 
@@ -1794,7 +1794,7 @@ def _backfill_committed_api_content(agent: Any, msg: dict[str, Any], composed: s
     CAS before sending; return ``False`` (caller sends the committed bare content that
     the next turn will replay) if the store refuses or cannot address the row.
     """
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     if not msg.get(_DB_PERSISTED_MARKER) or getattr(agent, "api_mode", None) == "codex_app_server":
         return True

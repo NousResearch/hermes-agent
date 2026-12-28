@@ -6176,6 +6176,7 @@ export interface CanonicalSubmitParams {
   model_override?: CanonicalModelOverride | null
   clarify_batch?: boolean
   observe_computer?: boolean
+  client_env?: Record<string, string> | null
 }
 export interface CanonicalTurnAuthor {
   id?: string | null

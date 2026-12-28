@@ -1,9 +1,13 @@
-"""Deletion of a turn's temporary progress bubbles (``display.platforms.<p>.cleanup_progress``)."""
+"""Finalize Telegram heartbeats and optionally delete temporary progress bubbles."""
 
 import asyncio
 import logging
+import sys
+import time
 from typing import Any
 
+from agent.i18n import t
+from gateway.config import Platform
 from gateway.turn_context import TurnContext
 
 logger = logging.getLogger("gateway.run")
@@ -11,6 +15,65 @@ logger = logging.getLogger("gateway.run")
 # Per-delete bound: the callback runs under the post-delivery timeout (30 s), so one slow delete must
 # not use it up and leave the remaining bubbles undeleted. Also caps the handoff's sender wait.
 DELETE_TIMEOUT_SECONDS = 10.0
+
+
+def track_bubble(ctx: TurnContext, mid: str, started: float, mode: str) -> None:
+    if ctx._cleanup_progress:
+        ctx._cleanup_msg_ids.append(mid)
+    if ctx.source.platform == Platform.TELEGRAM:
+        ctx._heartbeat_receipts.append((mid, started, mode == "generic"))
+
+
+def _heartbeat_outcome(result: dict, restarting: bool) -> str:
+    if result.get("interrupted"):
+        return "interrupted"
+    if result.get("failed") or result.get("error"):
+        return "failed"
+    if result.get("completed") and not result.get("partial"):
+        return "completed"
+    if restarting:
+        return "restarted"
+    reply = result.get("final_response")
+    if result.get("completed") is None and not result.get("partial") and isinstance(reply, str) and reply.strip() not in ("", "(empty)"):
+        return "completed"
+    return "failed"
+
+
+async def _edit_heartbeat(adapter: Any, chat: str, mid: str, text: str) -> None:
+    try:
+        # Telegram may silently skip an interim edit while the chat's send slot is busy.
+        result = await adapter.edit_message(chat, mid, text, finalize=True)
+        if not result.success or (isinstance(result.raw_response, dict) and result.raw_response.get("skipped")):
+            logger.debug("Telegram heartbeat final edit not delivered")
+    except Exception:  # health: allow BLE001 -- one rejected edit must not strand the other messages
+        logger.debug("Telegram heartbeat final edit failed", exc_info=True)
+
+
+async def settle_heartbeat(runner: Any, turn_ctx: TurnContext, response: Any) -> None:
+    """Consume before awaiting: queued handoff and final cleanup share the same receipts (#131922)."""
+    receipts, turn_ctx._heartbeat_receipts = turn_ctx._heartbeat_receipts, []
+    if not receipts:
+        return
+    try:
+        adapter = runner._delivery_adapter_for(turn_ctx.source)
+        if adapter is None:
+            return
+        restarting = getattr(runner, "_restart_requested", False) or getattr(runner, "_draining", False)
+        # A timeout returns a synthetic failure even if the worker subsequently produces a reply.
+        result = response if isinstance(response, dict) else {}
+        if response is None and isinstance(sys.exception(), asyncio.CancelledError) and not restarting:
+            result = {"interrupted": True}
+        outcome = _heartbeat_outcome(result, restarting)
+        # A failed periodic edit may have created replacements. Prioritize the newest under one budget.
+        async with asyncio.timeout(2):
+            for mid, started, generic in reversed(receipts):
+                minutes = max(0, int((time.monotonic() - started) // 60))
+                text = t("gateway.progress.heartbeat_ended") if generic else t(
+                    f"gateway.progress.heartbeat_{outcome}", minutes=minutes,
+                )
+                await _edit_heartbeat(adapter, turn_ctx.source.chat_id, mid, text)
+    except Exception:  # health: allow BLE001 -- cosmetic edits must never replace or fail the answer
+        logger.debug("Heartbeat finalization failed", exc_info=True)
 
 
 async def settle_turn_senders(*tasks: Any) -> None:

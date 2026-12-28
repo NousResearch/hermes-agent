@@ -4,6 +4,7 @@ import os
 import select
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock
 
 import pytest
@@ -93,14 +94,25 @@ def test_a_line_the_terminal_would_cut_is_refused_before_any_of_it_is_sent(termi
 
 @pytest.mark.platforms("posix")
 def test_a_long_paste_of_short_lines_and_a_raw_terminal_take_any_length(terminal):
+    import termios
     import tty
 
-    registry, sid, got, slave = terminal
-    limit = LINE_LIMIT
-    half = limit // 2 + 1  # two of these are over the limit together, neither is alone
-    assert registry.submit_stdin(sid, "a" * (half - 2) + "\n" + "b" * (limit - half))["status"] == "ok"
-    assert got() + got() == b"a" * (half - 2) + b"\n" + b"b" * (limit - half) + b"\n"
+    registry, sid, _, slave = terminal
+    attrs = termios.tcgetattr(slave)
+    attrs[3] &= ~termios.ECHO  # nothing here reads the echo
+    termios.tcsetattr(slave, termios.TCSANOW, attrs)
+
+    def arrives(text: str) -> bytes:
+        """What the program reads while *text* is written: macOS holds a write back until some of it was read."""
+        with ThreadPoolExecutor(1) as pool:
+            sent, got = pool.submit(registry.write_stdin, sid, text), b""
+            while len(got) < len(text) and select.select([slave], [], [], 10)[0]:
+                got += os.read(slave, 65536)
+            assert sent.result()["status"] == "ok"
+        return got
+
+    paste = ("a" * (LINE_LIMIT // 2) + "\n") * 3  # over the limit together, no line is alone
+    assert arrives(paste) == paste.encode()
 
     tty.setraw(slave)
-    assert registry.write_stdin(sid, "r" * (limit + 500))["status"] == "ok"
-    registry._running[sid]._pty.write.assert_called_with(b"r" * (limit + 500))
+    assert arrives("r" * (LINE_LIMIT + 500)) == b"r" * (LINE_LIMIT + 500)

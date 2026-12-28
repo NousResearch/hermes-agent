@@ -43,6 +43,8 @@ class ToolRoundVerdict:
     failed: Any
     _turn_exit_reason: Any
     truncated_tool_call_retries: Any
+    length_continue_retries: Any
+    truncated_response_parts: Any
     current_turn_user_idx: Any
     result: Optional[dict[str, Any]] = None
 
@@ -54,12 +56,38 @@ def _maybe_prepare_tool_batch(agent: Any, messages: Any, turn_compaction_guard: 
         maybe_prepare(agent, messages, origin="tool-batch")
 
 
+def _is_reply_side_work(tool_calls: Any) -> bool:
+    """Only bookkeeping beside a reply still being written (a todo update): the cut text is part of the answer."""
+    return all(tc.function.name in _LINE_IS_REPLY_TOOLS for tc in tool_calls)
+
+
+def _show_cut_commentary(agent: Any, tool_calls: Any, parts: Any) -> None:
+    """Text cut before real tool work is commentary: it leaves the final answer, so without a live stream
+    this is its only way to the user."""
+    if parts and not _is_reply_side_work(tool_calls) and not agent._has_stream_consumers():
+        from agent.conversation_loop import _join_truncated_parts
+        agent._emit_interim_assistant_message({"role": "assistant", "content": _join_truncated_parts(parts)})
+
+
+def _settle_continuation(tool_calls: Any, messages: Any, retries: int, parts: Any) -> tuple[int, Any]:
+    """``(retries, parts)`` after an executed round. Real tool work settles the text continuation: the next
+    response gets its own ceiling, and the earlier rows become ordinary history."""
+    if _is_reply_side_work(tool_calls):
+        return retries, parts
+    for row in messages:
+        if isinstance(row, dict):
+            row.pop("_length_continuation_fragment", None)
+            row.pop("_length_continuation_nudge", None)
+    return 0, []
+
+
 def run_tool_round(
     agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any,
     conversation_history: Any, api_call_count: Any, effective_task_id: Any, user_message: Any,
     system_message: Any, active_system_prompt: Any, compression_attempts: Any,
     max_compression_attempts: Any, final_response: Any, failed: Any, _turn_exit_reason: Any,
-    truncated_tool_call_retries: Any, current_turn_user_idx: Any, turn_compaction_guard: Any,
+    truncated_tool_call_retries: Any, length_continue_retries: Any, truncated_response_parts: Any,
+    current_turn_user_idx: Any, turn_compaction_guard: Any,
     _plugin_user_context: Any = "", _ext_prefetch_cache: Any = "",
 ) -> ToolRoundVerdict:
     """Execute one tool round in the exact original order. Persist-before-execute is a
@@ -74,6 +102,8 @@ def run_tool_round(
             active_system_prompt=active_system_prompt, compression_attempts=compression_attempts,
             final_response=final_response, failed=failed, _turn_exit_reason=_turn_exit_reason,
             truncated_tool_call_retries=truncated_tool_call_retries,
+            length_continue_retries=length_continue_retries,
+            truncated_response_parts=truncated_response_parts,
             current_turn_user_idx=current_turn_user_idx, result=result,
         )
 
@@ -170,6 +200,7 @@ def run_tool_round(
 
     # A UI must never observe an assistant/tool-call row that is only an in-memory
     # projection: emit interim commentary after the DB append.
+    _show_cut_commentary(agent, assistant_message.tool_calls, truncated_response_parts)
     if not duplicate_previous_interim:
         agent._emit_interim_assistant_message(assistant_msg)
     from agent.title_generator import note_title_progress
@@ -227,6 +258,8 @@ def run_tool_round(
 
     # Reset per-turn retry counters so one truncation can't poison the turn.
     truncated_tool_call_retries = 0
+    length_continue_retries, truncated_response_parts = _settle_continuation(
+        assistant_message.tool_calls, messages, length_continue_retries, truncated_response_parts)
     # Defer the paragraph break: _fire_stream_delta() prepends one "\n\n" when real
     # text arrives, so tool iterations don't stack blank lines.
     agent._stream_needs_break = True

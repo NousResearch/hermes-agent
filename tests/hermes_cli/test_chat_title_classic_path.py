@@ -80,7 +80,7 @@ def test_open_session_without_title_sends_no_title_key(store, monkeypatch):
 
 def test_open_session_resume_ignores_the_creation_title(store, monkeypatch):
     monkeypatch.delenv("HERMES_SESSION_SOURCE", raising=False)
-    db, client = store
+    db, _client = store
 
     class Known(FakeClient):
         async def rpc(self, method, *, _timeout=None, **params):
@@ -89,7 +89,7 @@ def test_open_session_resume_ignores_the_creation_title(store, monkeypatch):
                 return snapshot(params["session_id"])
             return {"status": "ok", "detached": True}
 
-    client2 = Known()
+    _client2 = Known()
     db.connection = GatewayConnection(connect=None)
     # A resumed CLI never creates: the title stays creation-only.
     calls = []
@@ -98,7 +98,7 @@ def test_open_session_resume_ignores_the_creation_title(store, monkeypatch):
         def __init__(self, connection):
             super().__init__(connection)
 
-        def create(self, launch=None, title=None, *, record_cwd=True):  # noqa: D401
+        def create(self, launch=None, title=None, *, record_cwd=True):
             calls.append(("create", title))
             return "local-new"
 
@@ -122,7 +122,6 @@ def test_ensure_gateway_session_passes_the_startup_title(monkeypatch):
 
         def open_session(self, cli, launch, *, title=None):
             seen["title"] = title
-            return None
 
     class Ctx:
         def __enter__(self):
@@ -170,7 +169,7 @@ def test_cli_main_accepts_the_title_kwarg():
 def test_build_cli_from_args_forwards_title(monkeypatch):
     """C37 defect guard: _build_cli_from_args must accept and forward the creation title."""
     import cli as cli_mod
-    import agent.skill_commands as skill_commands
+    from agent import skill_commands
 
     captured = {}
 

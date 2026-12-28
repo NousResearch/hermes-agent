@@ -682,7 +682,7 @@ class HostRuntime:
         ref = int(params["ref"])
         obj = self.refs.get(ref)
         if obj is None:
-            raise LookupError(f"plugin host object {ref} was released")
+            raise LookupError(_RELEASED.format(ref))
         method = str(params["method"])
         if method.startswith("_"):
             raise AttributeError(method)
@@ -710,7 +710,7 @@ class HostRuntime:
         obj = self.refs.get(int(params["ref"]))
         name = str(params["name"])
         if obj is None:
-            raise LookupError(f"plugin host object {params['ref']} was released")
+            raise LookupError(_RELEASED.format(params["ref"]))
         if name.startswith("_") or not hasattr(obj, name):
             return {"__missing__": name}
         return self._encode_result(self._owner(params["ref"]), getattr(obj, name))
@@ -721,6 +721,17 @@ class HostRuntime:
             for ref in params.get("refs") or ():
                 self.refs.pop(int(ref), None)
                 self.owners.pop(int(ref), None)
+        return self._end_released_loads()
+
+    def op_drop_stopped(self, _params: dict[str, Any]) -> list[tuple[str, Optional[int]]]:
+        """A plugin that did not come back after its unload is disabled or removed: only a sandbox, whose command
+        may still run, and a chat transport, which is about to be disconnected, stay usable."""
+        with self._lock:
+            for ref, owner in list(self.owners.items()):
+                if owner in self.retired and owner[0] not in self.loads and (
+                        (base := _provider_base(self.refs[ref])) is None
+                        or base.__name__ not in {"HostSandbox", "PlatformAdapter"}):
+                    del self.refs[ref], self.owners[ref]
         return self._end_released_loads()
 
     def _end_released_loads(self) -> list[tuple[str, Optional[int]]]:
@@ -794,7 +805,8 @@ _HANDLERS: dict[str, Callable[[HostRuntime, dict[str, Any]], Any]] = {
     "invoke": HostRuntime.op_invoke,
     "obj_invoke": HostRuntime.op_obj_invoke, "obj_getattr": HostRuntime.op_obj_getattr,
     "obj_setattr": HostRuntime.op_obj_setattr, "unload": HostRuntime.op_unload,
-    "release": HostRuntime.op_release, "config_schema": HostRuntime.op_config_schema,
+    "release": HostRuntime.op_release, "drop_stopped": HostRuntime.op_drop_stopped,
+    "config_schema": HostRuntime.op_config_schema,
     "shutdown": HostRuntime.op_shutdown,
 }
 
@@ -850,6 +862,9 @@ def _provider_base(value: Any) -> Optional[type]:
     can match: a plugin object subclassing it imported it."""
     from hermes_cli.plugin_isolation import loaded_host_bases
     return next((base for base in loaded_host_bases() if isinstance(value, base)), None)
+
+
+_RELEASED = "plugin host object {} was released: its plugin was disabled, removed or replaced"
 
 
 def _outlives_unload(value: Any) -> bool:

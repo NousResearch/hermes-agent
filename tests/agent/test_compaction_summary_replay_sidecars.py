@@ -160,3 +160,24 @@ def test_merged_summary_keeps_the_carriers_native_blocks(wire):
     assert [r.get("phase") for r in replies] == ["commentary", "final_answer"]
     assert f"Checking slice {n}" in replies[0]["content"][0]["text"]
     assert _MARKER in replies[1]["content"][0]["text"]
+
+
+
+
+@pytest.mark.parametrize("stale", ["summary", "commentary"])
+def test_codex_phases_do_not_mask_a_stale_handoff(stale):
+    from session_rules.turns import _SUMMARY_END_MARKER
+
+    history = _history("codex", with_sidecar=False)
+    for row in history:
+        if row.get("tool_calls"):
+            row.update(_rich_sidecar("codex", int(row["tool_calls"][0]["id"][-2:])))
+    carrier = next(m for m in _compress(history) if _MARKER in json.dumps(m) and m.get("tool_calls"))
+    commentary, final = carrier["codex_message_items"]
+    if stale == "summary":
+        part = final["content"][0]
+        part["text"] = part["text"].replace(_MARKER, "STALE_HANDOFF")
+    else:
+        commentary["content"][0]["text"] += "STALE_HANDOFF" + _SUMMARY_END_MARKER
+    sent = _wire_text("codex", [{"role": "user", "content": "q"}, carrier])
+    assert "STALE_HANDOFF" not in sent and sent.count(_MARKER) == 1

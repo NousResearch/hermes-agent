@@ -18,7 +18,7 @@ from agent.message_sanitization import coerce_tool_name, deterministic_call_id
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
 from hermes_cli.route_identity import normalize_route_base_url
 from session_rules.checkpoints import has_compaction_checkpoint, is_usable_checkpoint
-from session_rules.turns import _SUMMARY_END_MARKER, is_compaction_summary_message
+from session_rules.turns import _MERGED_PRIOR_CONTEXT_HEADER, _SUMMARY_END_MARKER, is_compaction_summary_message
 
 logger = logging.getLogger(__name__)
 
@@ -713,7 +713,16 @@ def _replay_message_items(
     # A prior merge may contain an END marker of its own. Only an exact
     # sidecar can stand in for the current handoff, including after rejection.
     if replayed and is_compaction_summary_message(msg):
-        stored = "".join(part["text"] for item in replayed for part in item.wire["content"])
+        texts = ["".join(part["text"] for part in item.wire["content"]) for item in replayed]
+        stored = "".join(texts)
+        if stored != msg.get("content") and len(texts) > 1:
+            # A phased reply stores only the final answer in content. The
+            # compressor placed its opening frame on the first commentary.
+            prefix = _MERGED_PRIOR_CONTEXT_HEADER + "\n"
+            if (texts[0].startswith(prefix) and _SUMMARY_END_MARKER not in "".join(texts[:-1])
+                    and all(item.wire.get("phase") == "commentary" for item in replayed[:-1])
+                    and replayed[-1].wire.get("phase") == "final_answer"):
+                stored = prefix + texts[-1]
         if _SUMMARY_END_MARKER not in stored or stored != msg.get("content"):
             return []
     return replayed

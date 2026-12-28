@@ -58,11 +58,11 @@ def _rollback_durable_cooldown(
         store.messages.restore_compression_cooldown(session_id, CooldownSnapshot(
             durable_state["session_exists"], durable_state["cooldown_until"], durable_state["error"]))
         return
+    from agent.compaction.protocols import CooldownClearer, CooldownRecorder, CooldownRowRestorer, class_provides
     if authoritative is True:
-        restorer = getattr(type(session_db), "restore_compression_failure_cooldown_row", None)
-        if not callable(restorer) or durable_state is None:
+        if not class_provides(session_db, CooldownRowRestorer) or durable_state is None:
             raise RuntimeError("exact compression cooldown rollback API is unavailable")
-        restorer(session_db, session_id, copy.deepcopy(durable_state))
+        type(session_db).restore_compression_failure_cooldown_row(session_db, session_id, copy.deepcopy(durable_state))
         return
     from agent.compaction.conversation_compression import _swallow
     with _swallow('compression cooldown persistence rollback failed', exc_info=True):
@@ -72,15 +72,13 @@ def _rollback_durable_cooldown(
             store.messages.record_compression_cooldown(
                 session_id, time.time() + remaining, snapshot.get("_last_summary_error"))
         elif remaining > 0:
-            recorder = getattr(type(session_db), "record_compression_failure_cooldown", None)
-            if callable(recorder):
-                recorder(session_db, session_id, time.time() + remaining, snapshot.get("_last_summary_error"))
+            if class_provides(session_db, CooldownRecorder):
+                type(session_db).record_compression_failure_cooldown(
+                    session_db, session_id, time.time() + remaining, snapshot.get("_last_summary_error"))
         elif store is not None:
             store.messages.clear_compression_cooldown(session_id)
-        else:
-            clearer = getattr(type(session_db), "clear_compression_failure_cooldown", None)
-            if callable(clearer):
-                clearer(session_db, session_id)
+        elif class_provides(session_db, CooldownClearer):
+            type(session_db).clear_compression_failure_cooldown(session_db, session_id)
 
 
 def _capture_authoritative_cooldown_under_lease(
@@ -106,10 +104,10 @@ def _capture_authoritative_cooldown_under_lease(
             raw = store.messages.read_compression_cooldown_snapshot(session_id)
             durable_state = {"session_exists": raw.present, "cooldown_until": raw.until, "error": raw.error}
         else:
-            raw_reader = getattr(type(session_db), "get_compression_failure_cooldown_row", None)
-            if not callable(raw_reader):
+            from agent.compaction.protocols import CooldownRowReader, class_provides
+            if not class_provides(session_db, CooldownRowReader):
                 return False, None
-            durable_state = raw_reader(session_db, session_id)
+            durable_state = type(session_db).get_compression_failure_cooldown_row(session_db, session_id)
         if not isinstance(durable_state, dict):
             raise TypeError("raw compression cooldown snapshot must be a mapping")
         ContextCompressor.get_active_compression_failure_cooldown(compressor, refresh=True)
@@ -449,8 +447,9 @@ def coverage_for_commit(
         if newest is not None and persistence.messages.message_role(session_id, MessageId(newest)) is None:
             return None, None
     else:
-        role_of = getattr(session_db, "get_message_role", None)
-        if newest is not None and callable(role_of) and role_of(session_id, newest) is None:
+        from agent.compaction.protocols import MessageRoleReader
+        if (newest is not None and isinstance(session_db, MessageRoleReader)
+                and session_db.get_message_role(session_id, newest) is None):
             return None, None
     covered, unresolved = held_archive_coverage(messages, verbatim_tail)
     retired: list[dict[str, Any]] = []
@@ -720,8 +719,9 @@ def held_archive_watermark(
         if persistence is not None:
             rewritten = persistence.messages.rewritten_held_row_ids(session_id, [held_message(m) for m in exact])
         else:
-            rewritten_of = getattr(session_db, "rewritten_held_row_ids", None)
-            rewritten = rewritten_of(session_id, exact) if callable(rewritten_of) else None
+            from agent.compaction.protocols import RewrittenRowReader
+            rewritten = (session_db.rewritten_held_row_ids(session_id, exact)
+                         if isinstance(session_db, RewrittenRowReader) else None)
         if rewritten:
             raise StaleHeldHistory(
                 f"held row {min(rewritten)} of session {session_id} was rewritten in place")

@@ -4591,8 +4591,14 @@ export const frOverrides = {
       revertAll: 'Tout rétablir',
       revertConfirm:
         "Abandonner les modifications de ce fichier et le rétablir à l'état validé ? Cela ne peut pas être annulé.",
+      revertFolderConfirm:
+        'Tout ce dossier est nouveau. Le supprimer avec tout son contenu ? Cela ne peut pas être annulé.',
       revertAllConfirm:
         "Abandonner toutes les modifications et rétablir les fichiers à l'état validé ? Cela ne peut pas être annulé.",
+      revertAllCount: (count: number, newFolders: number) =>
+        `Modifications abandonnées : ${count}${newFolders > 0 ? `, dont nouveaux dossiers avec tout leur contenu : ${newFolders}` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `${shown} modifications affichées sur ${total}. « Tout mettre en zone de préparation », « Tout rétablir » et « Valider » concernent aussi les autres.`,
       staged: 'En zone de préparation',
       noChanges: 'Aucune modification',
       notRepo: 'Pas un dépôt git',
@@ -5679,6 +5685,11 @@ export const frOverrides = {
       errorRetryScheduledCancel: 'Annuler',
       errorStartNewSession: 'Démarrer une nouvelle session',
       errorSwitchProvider: 'Changer de fournisseur',
+      errorProviderMissing: {
+        title: 'Aucun fournisseur d’IA n’est encore connecté',
+        body: 'Connectez-en un, puis renvoyez votre message.',
+        action: 'Connecter un fournisseur'
+      },
       errorConnectProvider: 'Utiliser un autre fournisseur',
       errorChooseModel: 'Choisir un modèle',
       errorCompressConversation: 'Compresser la conversation',

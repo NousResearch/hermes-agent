@@ -90,6 +90,10 @@ describe('findLocalFile', () => {
     expect(await findLocalFile(FILE, chat([]))).toBeNull()
     expect(await findLocalFile(FILE, chat([], { connectionId: 'local' }))).toEqual({ directory: false, path: FILE })
     expect(await findLocalFile(FILE, chat(written))).toEqual({ directory: false, path: FILE })
+
+    // A `local` profile its own saved override sends to another gateway keeps its files there (#174620).
+    $connection.set({ mode: 'remote', profile: 'second', source: 'profile' } as never)
+    expect(await findLocalFile(FILE, chat([], { connectionId: 'local' }))).toBeNull()
   })
 
   it('never offers a file in the Webapp', async () => {

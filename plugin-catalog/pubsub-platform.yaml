@@ -1,0 +1,28 @@
+name: pubsub-platform
+repo: https://github.com/aiordanescu/hermes-pubsub
+sha: fd5456987c66bdec76204831f55e8c9b04d984af
+subdir: pubsub
+title: "Google Cloud Pub/Sub"
+description: "Google Cloud Pub/Sub as a Hermes platform: anything that can publish to a topic can talk to the agent. Reads one subscription over an outbound stream, runs each message as an agent turn at most once per request (also after a redelivery, a replay or a crash), drops requests past their expiry, can cancel a waiting or running request, keeps conversations apart by id, and can publish the outcome to a reply topic or write it to Firestore. The agent, a cron job or hermes send can also publish messages of their own to topics named in the settings. Disclosure — anyone who can publish to the request topic can start agent turns with the platform's tools (PUBSUB_ALLOWED_USERS names subscriptions, not people, and the sender field is unverified), while payload text can never issue gateway commands or approvals (a separate cancel field can only stop a request by its id), and approval requests in these turns are refused; messages and answers pass through your own Google Cloud project, which can incur Google charges; holds a background stream to Pub/Sub while the gateway runs; needs a service account key of its own in the Hermes profile, read through Hermes's scoped secret route, and refuses to connect or send without it rather than use Google credentials or Google settings of the host; contacts only pubsub.googleapis.com, or the regional Pub/Sub endpoint you set, and firestore.googleapis.com; stores handled request ids for 32 days, and answers until they are delivered, in a SQLite file in the plugin data folder; no inbound listener, no telemetry, no shell."
+maintainer: aiordanescu
+tier: community
+category: platform
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/aiordanescu/hermes-pubsub#readme
+version: "0.1.0"
+readme: true
+platforms: [linux, macos]
+known_issues:
+  - "Whoever can publish to the request topic can use the agent with all of its tools: limit roles/pubsub.publisher on it."
+  - "Not for Hermes' proxy mode: it refuses to start with GATEWAY_PROXY_URL, and with gateway.proxy_url in config.yaml every request ends as not_run."
+  - "At most one run per request relies on requests.db in the plugin data folder: deleting it, or running two gateways with different Hermes homes on one subscription, removes that guarantee."
+  - "Google deletes a subscription after 31 days without use unless it is set to never expire. The plugin warns at the start."
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+    - post_llm_call
+    - on_session_end
+  provides_middleware: []
+  requires_env:
+    - PUBSUB_SERVICE_ACCOUNT_JSON

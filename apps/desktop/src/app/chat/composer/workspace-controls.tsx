@@ -124,7 +124,7 @@ export function ComposerProjectPill({
   const fullPath = isHome ? t.sidebar.projects.home : displayPath(effectiveCwd)
 
   const pickableProjects = projects
-    .filter(project => !project.isNoProject)
+    .filter(project => !project.isNoProject && (!project.inArchivedProject || project.id === activeProjectId))
     .map(project => ({ cwd: projectRootCwd(project), project }))
     .filter(entry => Boolean(entry.cwd))
 

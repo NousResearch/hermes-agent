@@ -287,6 +287,8 @@ class ProjectTreeNode(Result):
     icon: str | None = None
     isAuto: bool = False
     isNoProject: bool = False
+    #: True on an auto project whose folder is declared by an archived project; absent otherwise.
+    inArchivedProject: bool | None = None
     #: An explicit project's declared folder paths. Absent on auto projects and Home.
     folders: list[str] | None = None
     sessionCount: int = 0

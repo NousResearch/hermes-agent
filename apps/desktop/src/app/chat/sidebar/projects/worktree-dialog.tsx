@@ -95,15 +95,22 @@ export function WorktreeDialog() {
   const [owner, setOwner] = useState<GitOwnerRoute | undefined>()
   const [projectOpen, setProjectOpen] = useState(false)
 
-  // Every project with a working root is a valid target. The list is deduped by
-  // path, because an auto project and a user project can share one folder.
+  // Another gateway's repo is none of this window's projects, even at the same path.
+  const targetProjectId = useMemo(
+    () => (!owner && projectTree.length > 0 ? projectIdForCwd(repoPath) : null),
+    [owner, projectTree, repoPath]
+  )
+
+  // Every project with a working root is a valid target, except the folder of an
+  // archived project: it is listed only while it is the target. The list is deduped
+  // by path, because an auto project and a user project can share one folder.
   const projectOptions = useMemo(() => {
     const seen = new Set<string>()
 
     return projectTree.flatMap(node => {
       const path = projectRootCwd(node)
 
-      if (!path || seen.has(path)) {
+      if (!path || seen.has(path) || (node.inArchivedProject && node.id !== targetProjectId)) {
         return []
       }
 
@@ -111,7 +118,7 @@ export function WorktreeDialog() {
 
       return [{ id: node.id, label: node.label, path }]
     })
-  }, [projectTree])
+  }, [projectTree, targetProjectId])
 
   // The project that owns the target repo. `repoPath` is often a linked
   // worktree, for example `<repo>/.worktrees/<branch>`, and no project row has
@@ -120,16 +127,13 @@ export function WorktreeDialog() {
   // name of the BRANCH. Ask which project owns the path instead, then fall back
   // to a path match: two projects can share a folder, and the dedupe above
   // keeps only the first, so the owner's own row can be the one it dropped.
-  // Another gateway's repo is none of this window's projects, even at the same path.
   const activeOption = useMemo(() => {
     if (owner) {
       return null
     }
 
-    const ownerId = projectTree.length > 0 ? projectIdForCwd(repoPath) : null
-
-    return projectOptions.find(o => o.id === ownerId) ?? projectOptions.find(o => o.path === repoPath) ?? null
-  }, [owner, projectOptions, projectTree, repoPath])
+    return projectOptions.find(o => o.id === targetProjectId) ?? projectOptions.find(o => o.path === repoPath) ?? null
+  }, [owner, projectOptions, repoPath, targetProjectId])
 
   const activeProjectLabel = activeOption?.label ?? repoPath.split('/').pop() ?? repoPath
 

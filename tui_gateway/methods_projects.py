@@ -438,7 +438,8 @@ def _project_tree_inputs(
         if include_discovered:
             pdb.reconcile_discovered_repos_policy(
                 conn, policy_key, preserve_unversioned=_repo_discovery_policy_is_default(policy))
-        projects = [p.to_dict() for p in pdb.list_projects(conn)]
+        # Archived rows own no sessions; build_tree only marks the auto groups of their folders.
+        projects = [p.to_dict() for p in pdb.list_projects(conn, include_archived=True)]
         active_id = pdb.get_active_id(conn)
         # backfill stays off the hot tree path — grouping uses the live resolver.
         discovered = []
@@ -527,7 +528,8 @@ def _build_project_tree(
         fetched_count_out[:] = [len(sessions)]
     # build_tree also resolves declared project folders and discovered roots — warm them too.
     git_probe.warm_roots(
-        [str(f.get("path") or "") for p in projects for f in (p.get("folders") or [])]
+        [str(f.get("path") or "") for p in projects if not p.get("archived")
+         for f in (p.get("folders") or [])]
         + [str(r.get("root") or "") for r in discovered])
     tree = project_tree.build_tree(
         projects, sessions, discovered, git_probe.resolve, preview_limit=preview_limit,

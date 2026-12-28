@@ -482,6 +482,15 @@ def build_tree(
     if resolve is not None:
         resolve = cache(resolve)
     active_projects = [p for p in projects if not p.get("archived")]
+    archived_folders = {
+        _path_key(path) for p in projects if p.get("archived")
+        for folder in p.get("folders") or [] if (path := _field(folder, "path"))}
+
+    def _auto_flags(root_key: str) -> dict[str, Any]:
+        # Exact folder only: archiving a broad parent folder must not hide the repos inside it,
+        # so a chat in a subfolder keeps its own unmarked auto project.
+        return {"isAuto": True, **({"inArchivedProject": True} if root_key in archived_folders else {})}
+
     active_by_id = {p["id"]: p for p in active_projects if p.get("id")}
     _junk = is_junk_root or (lambda _root: False)
     _junk_cwd = is_junk_cwd or (lambda _cwd: False)
@@ -556,7 +565,7 @@ def build_tree(
         result.append(_project_node(
             auto_root, base_name(auto_root) or auto_root, auto_root, repos,
             repo_node["sessionCount"], _last_active(auto_sessions), _previews(auto_sessions),
-            auto_sessions, isAuto=True))
+            auto_sessions, **_auto_flags(auto_key)))
 
     # Tier 3: discovered repos with no loaded sessions, folded to their common root.
     for repo in discovered_repos or []:
@@ -573,7 +582,7 @@ def build_tree(
         _record_ordered(root, [])
         result.append(_project_node(
             root, label, root, [_repo_node(root, label)], int(repo.get("sessions") or 0),
-            float(repo.get("last_active") or 0), [], isAuto=True))
+            float(repo.get("last_active") or 0), [], **_auto_flags(root_key)))
 
     # Auto-project basename labels can collide; explicit projects keep their user-chosen names.
     _disambiguate_labels([p for p in result if p.get("isAuto")])

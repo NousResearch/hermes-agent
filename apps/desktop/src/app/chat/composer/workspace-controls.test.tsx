@@ -95,6 +95,28 @@ describe('ComposerWorkspaceControls', () => {
     await waitFor(() => expect(onChangeCwd).toHaveBeenCalledWith('/home/user/docs-site', 'sess-1'))
   })
 
+  it('leaves out the folder of an archived project', async () => {
+    $projectTree.set([
+      ...$projectTree.get(),
+      {
+        id: '/home/user/retired',
+        inArchivedProject: true,
+        isAuto: true,
+        label: 'retired',
+        path: '/home/user/retired',
+        repos: [],
+        sessionCount: 1
+      }
+    ])
+    render(
+      <ComposerWorkspaceControls busy={false} cwd="/home/user/hermes-desktop" disabled={false} onChangeCwd={vi.fn()} />
+    )
+
+    fireEvent.pointerDown(screen.getByTestId('composer-project-pill'), { button: 0, ctrlKey: false })
+    expect(await screen.findByRole('menuitem', { name: 'Docs Site' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'retired' })).toBeNull()
+  })
+
   it('shows current approval mode and changes it for the active profile', async () => {
     $approvalModes.set({ 'local::ops': 'manual' })
     render(<ComposerWorkspaceControls busy={false} cwd="/home/user/hermes-desktop" disabled={false} profile="ops" />)

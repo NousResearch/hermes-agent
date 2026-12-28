@@ -61,7 +61,9 @@ def preserve_slash_origin(dispatch):
 def queued_text(text, source=None):
     origin = _slash_origin.get() if source is None else source
     if isinstance(origin, AutomaticPrompt):
-        return AutomaticPrompt(text)
+        item = AutomaticPrompt(text)
+        item.typed = origin.typed
+        return item
     return SubmittedPrompt(text, submitted_at=getattr(origin, "submitted_at", None))
 
 

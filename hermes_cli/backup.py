@@ -372,7 +372,6 @@ def _zip_sqlite_snapshot(zf: zipfile.ZipFile, abs_path: Path, rel_path: Path, ou
     Staged beside the output zip: /tmp may be a small tmpfs that cannot hold large databases.
     """
     with staged_backup_file(out_path.parent, "snapshot.db") as tmp_db:
-        warn_legacy_backup_file(abs_path)
         if not _snapshot_db(abs_path, tmp_db):
             return None
         _write_zip_file(zf, tmp_db, str(rel_path))
@@ -391,6 +390,7 @@ def _write_zip_entries(
     total_bytes = 0
     for i, (abs_path, rel_path) in enumerate(files_to_add, 1):
         try:
+            warn_legacy_backup_file(abs_path)
             sandbox = sandbox_location(abs_path, rel_path.parts)
             if abs_path.suffix == ".db":
                 with sandbox_db_copy(sandbox, out_path.parent) if sandbox else nullcontext(abs_path) as source:
@@ -400,7 +400,6 @@ def _write_zip_entries(
                     continue
                 total_bytes += size
             else:
-                warn_legacy_backup_file(abs_path)
                 _write_zip_file(zf, abs_path, str(rel_path), sandbox)
                 if track_bytes:
                     total_bytes += abs_path.stat().st_size

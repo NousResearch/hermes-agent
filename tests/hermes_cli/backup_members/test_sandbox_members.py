@@ -11,10 +11,12 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import time
 import zipfile
 from argparse import Namespace
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -240,7 +242,7 @@ def test_a_restored_database_of_a_sandbox_does_not_get_the_old_ones_log(home, tm
 
 
 @every_host
-@pytest.mark.parametrize("change", ["written", "replaced"])
+@pytest.mark.parametrize("change", ["written", "replaced", "undone"])
 def test_a_database_that_keeps_changing_while_it_is_copied_is_reported(home, tmp_path, monkeypatch, capsys, change):
     live = home / WORKSPACE / "app.db"
     _database(live, "row")
@@ -248,12 +250,15 @@ def test_a_database_that_keeps_changing_while_it_is_copied_is_reported(home, tmp
     opened = HeldFolder.open
 
     def open_and_write(folder, name):
-        if name == "app.db-wal" and change == "written":  # between the copy of the database and that of its log
-            with live.open("ab") as out:
-                out.write(b"\0" * 4096)
-        elif name == "app.db-wal":
-            shutil.copy2(live, tmp_path / "next.db")
-            os.replace(tmp_path / "next.db", live)
+        if name == "app.db-wal":  # after the database was copied
+            found, content = live.stat(), live.read_bytes()
+            if change == "undone":  # the bytes are the same again, only the time tells
+                os.utime(live, ns=(found.st_atime_ns, found.st_mtime_ns + 10**9))
+            else:  # the size and the time stay the same
+                changed = tmp_path / "next.db" if change == "replaced" else live
+                changed.write_bytes(content[:-1] + bytes([content[-1] ^ 1]))
+                os.utime(changed, ns=(found.st_atime_ns, found.st_mtime_ns))
+                changed.replace(live)
         return opened(folder, name)
 
     monkeypatch.setattr(HeldFolder, "open", open_and_write)
@@ -264,6 +269,124 @@ def test_a_database_that_keeps_changing_while_it_is_copied_is_reported(home, tmp
     assert "app.db kept changing while it was copied" in capsys.readouterr().out
     with zipfile.ZipFile(out) as zf:
         assert f"{WORKSPACE}/app.db" not in zf.namelist()
+
+
+class _ChangesAfterTheFirstRead:
+    def __init__(self, stream, change):
+        self.stream, self.change = stream, change
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.stream.close()
+
+    def read(self, size=-1):
+        data = self.stream.read(size)
+        if self.change:
+            change, self.change = self.change, None
+            change()
+        return data
+
+
+@every_host
+def test_a_log_that_starts_over_while_it_is_copied_is_copied_again(home, tmp_path, monkeypatch):
+    live = home / WORKSPACE / "app.db"
+    opened, changes = HeldFolder.open, []
+    with closing(sqlite3.connect(live)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("CREATE TABLE notes (body TEXT)")
+        writer.commit()
+        for number in range(200):
+            writer.execute("INSERT INTO notes VALUES (?)", (f"{number}" * 500,))
+            writer.commit()
+        writer.execute("PRAGMA wal_checkpoint(FULL)").fetchall()
+
+        def start_over():  # the log is in the database by now, so the next commit writes from its beginning
+            writer.execute("INSERT INTO notes VALUES ('last')")
+            writer.commit()
+
+        def open_and_change(folder, name):
+            stream = opened(folder, name)
+            if name == "app.db-wal" and not changes:
+                changes.append(name)
+                return _ChangesAfterTheFirstRead(stream, start_over)
+            return stream
+
+        monkeypatch.setattr(HeldFolder, "open", open_and_change)
+        complete, out = _backup(tmp_path)
+
+    assert complete is True and changes
+    with zipfile.ZipFile(out) as zf:
+        (tmp_path / "copy.db").write_bytes(zf.read(f"{WORKSPACE}/app.db"))
+    assert len(_rows(tmp_path / "copy.db")) == 201
+
+
+@every_host
+def test_a_database_that_is_written_to_all_the_time_is_backed_up(home, tmp_path, monkeypatch):
+    """Commits go to the log, over the frames it held before it last started over."""
+    live = home / WORKSPACE / "app.db"
+    monkeypatch.setattr(sandbox_members, "_DB_COPY_WAITS", ())
+    opened, commits = HeldFolder.open, []
+    with closing(sqlite3.connect(live)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("CREATE TABLE notes (body TEXT)")
+        for _ in range(50):
+            writer.execute("INSERT INTO notes VALUES (?)", ("first" * 500,))
+            writer.commit()
+        writer.execute("PRAGMA wal_checkpoint(FULL)").fetchall()
+        writer.execute("INSERT INTO notes VALUES ('0')")
+        writer.commit()
+
+        def commit_and_open(folder, name):
+            commits.append(str(len(commits) + 1))
+            writer.execute("INSERT INTO notes VALUES (?)", (commits[-1],))
+            writer.commit()
+            return opened(folder, name)
+
+        monkeypatch.setattr(HeldFolder, "open", commit_and_open)
+        complete, out = _backup(tmp_path)
+
+    assert complete is True
+    with zipfile.ZipFile(out) as zf:
+        (tmp_path / "copy.db").write_bytes(zf.read(f"{WORKSPACE}/app.db"))
+    kept = _rows(tmp_path / "copy.db")[50:]
+    assert kept and kept == ["0", *commits][:len(kept)]
+
+
+@every_host
+@pytest.mark.parametrize("ends", [True, False])
+def test_an_open_transaction_is_waited_for_and_one_that_was_cut_off_is_reported(home, tmp_path, monkeypatch, capsys, ends):
+    live = home / WORKSPACE / "app.db"
+    with closing(sqlite3.connect(tmp_path / "live.db")) as writer:
+        writer.execute("CREATE TABLE notes (body TEXT)")
+        writer.executemany("INSERT INTO notes VALUES (?)", [("old" * 500,)] * 200)
+        writer.commit()
+        writer.execute("PRAGMA cache_size=2")  # so that part of the change is in the file before the commit
+        writer.execute("UPDATE notes SET body = 'committed late'")
+        for suffix in ("", "-journal"):
+            shutil.copyfile(tmp_path / f"live.db{suffix}", live.with_name(f"app.db{suffix}"))
+        writer.commit()
+
+    def commit(_seconds):
+        if ends:
+            shutil.copyfile(tmp_path / "live.db", live)
+            live.with_name("app.db-journal").unlink(missing_ok=True)
+
+    monkeypatch.setattr(sandbox_members, "time", SimpleNamespace(sleep=commit, localtime=time.localtime))
+
+    complete, out = _backup(tmp_path)
+
+    assert complete is ends
+    with zipfile.ZipFile(out) as zf:
+        if ends:
+            (tmp_path / "copy.db").write_bytes(zf.read(f"{WORKSPACE}/app.db"))
+            assert set(_rows(tmp_path / "copy.db")) == {"committed late"}
+        else:
+            assert f"{WORKSPACE}/app.db" not in zf.namelist()
+            assert f"{Path(WORKSPACE, 'app.db')}: SQLite safe copy failed" in capsys.readouterr().out
 
 
 @pytest.mark.platforms("posix")

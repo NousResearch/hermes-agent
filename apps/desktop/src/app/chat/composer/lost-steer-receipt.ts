@@ -39,7 +39,13 @@ export type ReceiptRecheckWake = 'changed' | 'reconnected' | 'settled'
  *  (gateway/session_queued_controls.py::steer_queued): the admission stays queued, so the steer
  *  provably never landed. Any other failure (a dropped socket, a timeout, storage_unavailable
  *  after a possible commit) leaves delivery open, and only the owner's receipt can close it. */
-const NEVER_LANDED = new Set(['not_found', 'permission_denied', 'session_idle', 'steer_unavailable', 'unsupported_control'])
+const NEVER_LANDED = new Set([
+  'not_found',
+  'permission_denied',
+  'session_idle',
+  'steer_unavailable',
+  'unsupported_control'
+])
 
 /** Explicit gateway refusals that answer definitively before steering without implying a dropped
  *  connection (e.g., the queued prompt already started running on its own, or the route/epoch
@@ -153,7 +159,14 @@ function watchReceiptRechecks(
     }
   }
 
-  for (const store of [$workingSessionIds, $sessions, $sessionTiles, $connectionSockets, $gatewayState, $queuedPromptsBySession]) {
+  for (const store of [
+    $workingSessionIds,
+    $sessions,
+    $sessionTiles,
+    $connectionSockets,
+    $gatewayState,
+    $queuedPromptsBySession
+  ]) {
     stops.push(store.listen(check))
   }
 
@@ -346,7 +359,15 @@ export function steerQueuedPromptReconciled(
         throw steerError
       }
 
-      return reconcileLostSteer(sessionId, queueSessionKey, admissionId, request, steerError, ownerBefore, controller.signal)
+      return reconcileLostSteer(
+        sessionId,
+        queueSessionKey,
+        admissionId,
+        request,
+        steerError,
+        ownerBefore,
+        controller.signal
+      )
     }
   )
 

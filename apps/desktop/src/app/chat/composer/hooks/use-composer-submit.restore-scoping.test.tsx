@@ -555,7 +555,9 @@ it('a new identical message never adopts an unconfirmed send; the restored draft
   const admitted = new Set<string>()
   let loseAck = true
   vi.mocked(requestGatewayForProfile).mockImplementation(async (_profile, method, params) => {
-    if (method !== 'prompt.submit') { throw new Error(`unexpected ${method}`) }
+    if (method !== 'prompt.submit') {
+      throw new Error(`unexpected ${method}`)
+    }
     const id = String((params as Record<string, unknown>).submission_id)
     const replay = admitted.has(id)
     admitted.add(id)
@@ -567,7 +569,10 @@ it('a new identical message never adopts an unconfirmed send; the restored draft
 
     return { admission_id: id, status: replay ? 'terminal' : 'started' }
   })
-  const ids = () => vi.mocked(requestGatewayForProfile).mock.calls.map(([, , params]) => String((params as Record<string, unknown>).submission_id))
+  const ids = () =>
+    vi
+      .mocked(requestGatewayForProfile)
+      .mock.calls.map(([, , params]) => String((params as Record<string, unknown>).submission_id))
   stashSessionDraft('stored-B', 'continue', [])
   seed()
 
@@ -611,10 +616,14 @@ it('keeps one execution per unchanged draft and never revives a verified hold un
   const executions = new Set<string>()
   let loseAck = true
   vi.mocked(requestGatewayForProfile).mockImplementation(async (_profile, method, params) => {
-    if (method !== 'prompt.submit') { throw new Error(`unexpected ${method}`) }
+    if (method !== 'prompt.submit') {
+      throw new Error(`unexpected ${method}`)
+    }
     const id = String((params as Record<string, unknown>).submission_id)
     executions.add(id)
-    if (loseAck) { throw new Error('connection closed') }
+    if (loseAck) {
+      throw new Error('connection closed')
+    }
     return { admission_id: id, status: 'terminal' }
   })
   stashSessionDraft('stored-B', 'continue', [])
@@ -624,17 +633,23 @@ it('keeps one execution per unchanged draft and never revives a verified hold un
   const write = storage.setItem.bind(storage)
   const enumerate = storage.key.bind(storage)
   const keyAt = vi.spyOn(pageStorage(), 'key').mockImplementation(index => {
-    if (random() < 0.2) { throw new DOMException('blocked', 'SecurityError') }
+    if (random() < 0.2) {
+      throw new DOMException('blocked', 'SecurityError')
+    }
     return enumerate(index)
   })
   const denied = new DOMException('blocked', 'SecurityError')
   const full = new DOMException('full', 'QuotaExceededError')
   const get = vi.spyOn(pageStorage(), 'getItem').mockImplementation(key => {
-    if (/Submissions|draft-retry|composer-outbox/.test(key) && random() < 0.5) { throw denied }
+    if (/Submissions|draft-retry|composer-outbox/.test(key) && random() < 0.5) {
+      throw denied
+    }
     return read(key)
   })
   const set = vi.spyOn(pageStorage(), 'setItem').mockImplementation((key, value) => {
-    if (key.includes('draft-retry') || random() < 0.5) { throw full }
+    if (key.includes('draft-retry') || random() < 0.5) {
+      throw full
+    }
     write(key, value)
   })
   try {
@@ -643,15 +658,25 @@ it('keeps one execution per unchanged draft and never revives a verified hold un
       await act(async () => handles.submit.submitDraft())
       await waitFor(() => expect(requestGatewayForProfile).toHaveBeenCalledTimes(turn + 1))
       expect(executions.size).toBe(1)
-      if (!loseAck) { break }
+      if (!loseAck) {
+        break
+      }
       await waitFor(() => expect(editorText()).toBe('continue'))
       for (let hops = 1 + Math.floor(random() * 3); hops > 0; hops--) {
-        await act(async () => { navigate('A') })
-        await act(async () => { navigate('B') })
+        await act(async () => {
+          navigate('A')
+        })
+        await act(async () => {
+          navigate('B')
+        })
       }
       const chat = `receipt-${turn}`
-      const held = { admission_id: 'u', user: 'message', status: 'unknown',
-        detached_hold: { first_detected_at: 100, check_deadline_at: 130, remaining_s: 0 } }
+      const held = {
+        admission_id: 'u',
+        user: 'message',
+        status: 'unknown',
+        detached_hold: { first_detected_at: 100, check_deadline_at: 130, remaining_s: 0 }
+      }
       const fence = (sequence: number) => ({ epoch: 'e', sequence })
       reconcilePendingSubmissions(chat, [held], fence(3))
       expect(getQueuedPrompts(chat)).toHaveLength(1)

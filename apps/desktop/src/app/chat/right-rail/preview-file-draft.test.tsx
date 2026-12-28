@@ -85,7 +85,9 @@ it('keeps an unsaved draft across a disk-change reload and an unmount of the pre
 
   // The file watcher fires (an agent wrote the file): the pane bumps its reload keys.
   disk = 'agent rewrote it'
-  await act(async () => first.rerender(<LocalFilePreview autoReloadKey={1} reloadKey={1} tabId={TAB} target={target} />))
+  await act(async () =>
+    first.rerender(<LocalFilePreview autoReloadKey={1} reloadKey={1} tabId={TAB} target={target} />)
+  )
   expect(editorText(first.container)).toBe('my unsaved edit')
 
   // Its session leaves the screen (or the zone evicts the tab): body unmounts.

@@ -74,7 +74,8 @@ export function useAskDestination(): AskDestination {
   const pageProfile = params.get('agentProfile')
 
   const agent =
-    (pageProfile && listed(agents, { connectionId: params.get('connection') || windowConnection, profile: pageProfile })) ||
+    (pageProfile &&
+      listed(agents, { connectionId: params.get('connection') || windowConnection, profile: pageProfile })) ||
     // New chat puts this first too. The published route is the target; the roster only names it.
     (workspaceAgent && { ...listed(agents, workspaceAgent), ...workspaceAgent }) ||
     (!onPage && chatOwner && listed(agents, chatOwner)) ||

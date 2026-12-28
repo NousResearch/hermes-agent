@@ -271,7 +271,9 @@ it('skips cached $profiles when the active owner connection is deferred or unrea
   $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
   $fleetRoster.set({
     primaryConnectionId: 'ssh-box',
-    sources: [{ connectionId: 'ssh-box', kind: 'remote', label: 'SSH Box', reachable: true, error: 'connect-on-demand' }],
+    sources: [
+      { connectionId: 'ssh-box', kind: 'remote', label: 'SSH Box', reachable: true, error: 'connect-on-demand' }
+    ],
     agents: [
       {
         connectionId: 'ssh-box',
@@ -296,7 +298,9 @@ it('searches a deferred SSH source this window holds an open socket to', async (
   $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
   $fleetRoster.set({
     primaryConnectionId: 'ssh-box',
-    sources: [{ connectionId: 'ssh-box', kind: 'remote', label: 'SSH Box', reachable: true, error: 'connect-on-demand' }],
+    sources: [
+      { connectionId: 'ssh-box', kind: 'remote', label: 'SSH Box', reachable: true, error: 'connect-on-demand' }
+    ],
     agents: []
   })
   reportConnectionSocket({}, 'ssh-box', 'open')
@@ -315,7 +319,9 @@ it('searches the SSH machine this window is connected to, with no pooled socket'
   $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
   $fleetRoster.set({
     primaryConnectionId: 'ssh-box',
-    sources: [{ connectionId: 'ssh-box', kind: 'remote', label: 'SSH Box', reachable: true, error: 'connect-on-demand' }],
+    sources: [
+      { connectionId: 'ssh-box', kind: 'remote', label: 'SSH Box', reachable: true, error: 'connect-on-demand' }
+    ],
     agents: []
   })
   const search = vi.spyOn(api, 'hermesApi').mockResolvedValue({ results: [] })
@@ -331,7 +337,9 @@ it('skips a deferred SSH source whose open socket was torn down', async () => {
   $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
   $fleetRoster.set({
     primaryConnectionId: 'ssh-box',
-    sources: [{ connectionId: 'ssh-box', kind: 'remote', label: 'SSH Box', reachable: true, error: 'connect-on-demand' }],
+    sources: [
+      { connectionId: 'ssh-box', kind: 'remote', label: 'SSH Box', reachable: true, error: 'connect-on-demand' }
+    ],
     agents: []
   })
   const socket = {}

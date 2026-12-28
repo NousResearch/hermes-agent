@@ -120,9 +120,10 @@ function botChatPresentation(bot: RosterRow, available: boolean) {
 
   return {
     canonicalSessionId,
-    ownerMarker: connectionId && bot.canonical_session?.id
-      ? { connectionId, profile: botUnreadProfile(bot), id: bot.canonical_session.id }
-      : undefined,
+    ownerMarker:
+      connectionId && bot.canonical_session?.id
+        ? { connectionId, profile: botUnreadProfile(bot), id: bot.canonical_session.id }
+        : undefined,
     previewSession: bot.canonical_session || (bot.remoteSource ? null : bot.last_session),
     remoteStatus: remoteStatus ?? (bot.remoteSource && canonicalSessionId ? ('idle' as const) : undefined)
   }
@@ -345,7 +346,9 @@ export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandl
       <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
       <ContextMenuContent>
         <ContextMenuItem onSelect={() => void openRosterBot(bot)}>{b.bot.openBotChat}</ContextMenuItem>
-        <ContextMenuItem onSelect={() => void openRosterBot(bot, { intent: 'tab' })}>{b.bot.openBotChatInNewTab}</ContextMenuItem>
+        <ContextMenuItem onSelect={() => void openRosterBot(bot, { intent: 'tab' })}>
+          {b.bot.openBotChatInNewTab}
+        </ContextMenuItem>
         <ContextMenuItem onSelect={() => openBotScreen(bot, meta)}>{b.screen.menu}</ContextMenuItem>
         <ContextMenuCheckboxItem
           checked={Boolean(meta?.screenAutoOpen)}

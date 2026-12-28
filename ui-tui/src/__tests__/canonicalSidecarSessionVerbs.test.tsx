@@ -49,7 +49,9 @@ async function overlayKey(
     delegations: [],
     subagents: [
       { depth: 0, goal: 'child', status: 'running', subagent_id: 'c1' } as never,
-      ...children.map(id => ({ depth: 1, goal: 'nested', parent_id: 'c1', status: 'running', subagent_id: id }) as never)
+      ...children.map(
+        id => ({ depth: 1, goal: 'nested', parent_id: 'c1', status: 'running', subagent_id: id }) as never
+      )
     ]
   })
   const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24, isTTY: false })
@@ -75,10 +77,13 @@ async function overlayKey(
     if (typeof expected === 'string') {
       await vi.waitFor(() => expect(frame).toContain(expected))
     } else {
-      await expected(input => {
-        frame = ''
-        stdin.write(input)
-      }, () => frame)
+      await expected(
+        input => {
+          frame = ''
+          stdin.write(input)
+        },
+        () => frame
+      )
     }
   } finally {
     view.unmount()
@@ -108,35 +113,42 @@ it('distinguishes a missing target from an unconfirmed stop', async () => {
 it('shows all unconfirmed and missing targets across narrow footer pages', async () => {
   const ids = Array.from({ length: 42 }, (_, i) => `sa-${i}-abcdefgh`)
   let calls = 0
-  const { gw } = owner(method => method === 'subagent.interrupt' && ++calls > 38 ? { found: false } : {})
-  await overlayKey(gw, 'X', async (press, output) => {
-    await vi.waitFor(() => expect(output()).toContain('stop unconfirmed: c1'))
-    const pages = Number(output().match(/1\/(\d+) · − \+/)?.[1])
-    expect(pages).toBeGreaterThan(1)
-    let seen = output()
-    expect(seen).not.toContain('sa-41-abcdefgh')
-    for (let i = 2; i <= pages; i++) {
-      press('+')
-      await vi.waitFor(() => expect(output()).toContain(`${i}/${pages} · − +`))
-      seen += output()
-    }
-    await vi.waitFor(() => expect(output()).toContain('not found:'))
-    for (const id of ids) {
-      expect(seen).toContain(id)
-    }
-    press('-')
-    await vi.waitFor(() => expect(output()).toContain(`${pages - 1}/${pages} · − +`))
-    press('x')
-    await vi.waitFor(() => expect(output()).toContain('not found: c1'))
-    expect(output()).not.toContain('− +')
-  }, ids)
+  const { gw } = owner(method => (method === 'subagent.interrupt' && ++calls > 38 ? { found: false } : {}))
+  await overlayKey(
+    gw,
+    'X',
+    async (press, output) => {
+      await vi.waitFor(() => expect(output()).toContain('stop unconfirmed: c1'))
+      const pages = Number(output().match(/1\/(\d+) · − \+/)?.[1])
+      expect(pages).toBeGreaterThan(1)
+      let seen = output()
+      expect(seen).not.toContain('sa-41-abcdefgh')
+      for (let i = 2; i <= pages; i++) {
+        press('+')
+        await vi.waitFor(() => expect(output()).toContain(`${i}/${pages} · − +`))
+        seen += output()
+      }
+      await vi.waitFor(() => expect(output()).toContain('not found:'))
+      for (const id of ids) {
+        expect(seen).toContain(id)
+      }
+      press('-')
+      await vi.waitFor(() => expect(output()).toContain(`${pages - 1}/${pages} · − +`))
+      press('x')
+      await vi.waitFor(() => expect(output()).toContain('not found: c1'))
+      expect(output()).not.toContain('− +')
+    },
+    ids
+  )
 })
 
 it.each(['new stop', 'session change', 'replay', 'finished'])('ignores a late Stop after %s', async change => {
   let finish!: () => void
-  const pending = new Promise(resolve => { finish = () => resolve({ found: true }) })
+  const pending = new Promise(resolve => {
+    finish = () => resolve({ found: true })
+  })
   let calls = 0
-  const { gw } = owner(method => method === 'subagent.interrupt' && ++calls === 1 ? pending : { found: false })
+  const { gw } = owner(method => (method === 'subagent.interrupt' && ++calls === 1 ? pending : { found: false }))
   $spawnHistory.set([{ id: 'h', sessionId: 'owner', startedAt: 1, finishedAt: 2, label: 'previous', subagents: [] }])
   await overlayKey(gw, 'x', async (press, output) => {
     await vi.waitFor(() => expect(calls).toBe(1))
@@ -181,7 +193,7 @@ const SITES: [string, () => Promise<void>][] = [
     }
   ],
   [
-    'agentsOverlay::togglePause (p) is the owner\'s delegation.pause',
+    "agentsOverlay::togglePause (p) is the owner's delegation.pause",
     async () => {
       const { gw, request } = owner(method => (method === 'delegation.pause' ? { paused: true } : {}))
       await overlayKey(gw, 'p', 'spawning paused')

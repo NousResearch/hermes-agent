@@ -1350,9 +1350,10 @@ Core also ships `::setting{key="display.show_reasoning"}`: the Settings row for
 one `config.yaml` key, live in the reply. The directive carries only the key. The
 label, description, control and current value come from the app, read from the
 machine and profile that own that chat, and nothing changes until the user clicks.
-Only everyday switches, choices and numbers become a control. Approvals, security,
-credentials, URLs, paths and anything that gets run show as a link to their Settings
-page, a key Settings does not have shows as plain text, and an administrator-pinned
+Only everyday switches, numbers and choices from a fixed list the app ships become a
+control. Approvals, security, credentials, URLs, paths, anything that gets run, any
+field that takes typed text, and any provider, engine, model or voice show as a link to
+their Settings page, a key Settings does not have shows as plain text, and an administrator-pinned
 key shows locked.
 
 Previewed widgets can also **talk back**. Inside the frame,

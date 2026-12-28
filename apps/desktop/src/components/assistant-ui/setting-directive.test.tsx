@@ -26,7 +26,14 @@ vi.mock('@/hermes', async original => ({
   ...(await original<typeof ConfigApi>()),
   getHermesConfigRecord: async (scope: Scope) => structuredClone(disk[scope.profile]),
   getHermesConfigSchema: async () => ({
-    fields: { 'approvals.mode': { type: 'string' }, 'display.show_reasoning': { type: 'boolean' } },
+    fields: {
+      'approvals.mode': { type: 'string' },
+      'delegation.reasoning_effort': { options: ['', 'low', 'high'], type: 'select' },
+      'display.show_reasoning': { type: 'boolean' },
+      'memory.memory_char_limit': { type: 'number' },
+      'tts.piper.voice': { type: 'string' },
+      'tts.provider': { options: ['edge', 'piper', 'voxcpm'], type: 'select' }
+    },
     locked_keys: lockedKeys
   }),
   saveHermesConfig: async (patch: { display: { show_reasoning: boolean } }, scope: Scope) => {
@@ -115,6 +122,32 @@ describe('::setting', () => {
     $shellChoice.set(false)
     draw('chat-work', { key: 'display.show_reasoning' })
     expect(screen.getByRole('button').textContent).toContain('Open in Settings')
+  })
+
+  it('is a control for a switch, a number and a fixed choice, a link for typed text and a provider', async () => {
+    const speech = { piper: { voice: 'en_US-amy-medium' }, provider: 'piper', providers: { voxcpm: { command: 'x' } } }
+    Object.assign(disk.work, { delegation: { reasoning_effort: 'low' }, tts: speech })
+
+    for (const [key, role] of [
+      ['display.show_reasoning', 'switch'],
+      ['memory.memory_char_limit', 'spinbutton'],
+      ['delegation.reasoning_effort', 'combobox']
+    ]) {
+      draw('chat-work', { key })
+      expect(await screen.findByRole(role), key).toBeTruthy()
+      cleanup()
+    }
+
+    // A choice the app does not ship was typed into the file, so it is edited on its page.
+    Object.assign(disk.work, { delegation: { reasoning_effort: 'my-own' } })
+    queryClient.clear()
+
+    for (const key of ['tts.piper.voice', 'tts.provider', 'delegation.reasoning_effort']) {
+      const { container } = draw('chat-work', { key })
+      await waitFor(() => expect(container.textContent, key).toContain('Open in Settings'))
+      expect(container.querySelector('input, [role=combobox], [role=switch], [data-setting-key]'), key).toBeNull()
+      cleanup()
+    }
   })
 
   it('shows a setting the administrator pinned as locked', async () => {

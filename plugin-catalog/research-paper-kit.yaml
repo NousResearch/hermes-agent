@@ -1,0 +1,24 @@
+name: research-paper-kit
+title: Research Paper Kit
+repo: https://github.com/sandstorm12/hermes-plugins
+sha: 53636a265e67e842d0852e39dd54be3c6ba2143d
+subdir: research-paper-kit
+description: >-
+  Research-paper workflow skills for Hermes: five read-only skills the agent loads by name —
+  pre-submission review (claims vs evidence, page limits, references), venue conversion
+  (ICLR <-> ICML), revision planning from reviewer feedback, related-work snowballing, and
+  ablation planning. Disclosure — skills only: no tools, no hooks, no network code, no
+  storage, no credentials; the related-work skill's helper script queries public paper APIs
+  (arXiv, OpenAlex, Semantic Scholar) when the agent runs it.
+maintainer: sandstorm12
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/sandstorm12/hermes-plugins/blob/53636a265e67e842d0852e39dd54be3c6ba2143d/research-paper-kit/README.md
+version: "0.1.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

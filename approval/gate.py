@@ -52,6 +52,7 @@ from approval.floors import (
     _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result, _user_deny_block_result,
 )
 from approval.gateway_wait import _await_gateway_decision
+from approval.gate_cards import _kept_jobs, _kind_field
 from approval.policy_breaker import policy_denial
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
@@ -1296,6 +1297,10 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
     normal, potentially persistent manual behavior.
     """
     verdict = _smart_verdict(command, description, pattern_key, pattern_keys, session_key)
+    if verdict == "cancelled":
+        return _denied(spec.gateway_refused.format(reason="was stopped before its safety review finished", reason_addendum="",
+                                                   timeout_addendum="", breaker="", description=description),
+                       pattern_key=pattern_key, description=description, outcome="cancelled", noun=spec.noun), False
     if verdict == "approve":
         _reset_denials(session_key)
         logger.debug(spec.smart_log.format(command=command[:60], description=description, session_key=session_key))
@@ -1313,18 +1318,6 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
                     f"dangerous. Do NOT retry.{_denial_breaker_addendum(session_key)}"),
         "smart_denied": True,
     }, True
-
-
-def _kind_field(kind: str, jobs: Optional[list] = None) -> dict:
-    """The card fields: none for a command (its payload is unchanged), ``jobs`` only on a batched card."""
-    return {**({} if kind == "command" else {"kind": kind}), **({"jobs": jobs} if jobs else {})}
-
-
-def _kept_jobs(result: dict, jobs: Optional[list], include) -> dict:
-    """An approved result, with the 1-based jobs a batched card's answer kept (``include``)."""
-    if jobs and include is not None:
-        result["include"] = sorted({int(i) for i in include if 1 <= int(i) <= len(jobs)})
-    return result
 
 
 def _human_decision(spec: _GateSpec, *, command: str, description: str, pattern_key: str, preview=None, **ask) -> dict:

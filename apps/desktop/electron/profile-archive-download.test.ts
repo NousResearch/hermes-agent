@@ -6,6 +6,7 @@ import path from 'node:path'
 
 import { expect, test, vi } from 'vitest'
 
+import { buildAgentRoster, type RegistryConnection } from './connection-registry'
 import { createGatewayDownloader } from './gateway-download-router'
 import { createProfileArchiveDownloader } from './profile-archive-download'
 
@@ -40,6 +41,7 @@ test('an export is streamed from the machine that owns the agent to the picked f
 
   const exportArchive = createProfileArchiveDownloader({
     backendProfile: profile => (profile === 'mara' ? 'default' : undefined),
+    connections: () => [],
     download: createGatewayDownloader({
       ensureNativeAccessToken: async () => null,
       getSession: () => null,
@@ -81,4 +83,31 @@ test('an export is streamed from the machine that owns the agent to the picked f
     server.close()
     await fs.rm(dir, { recursive: true })
   }
+})
+
+// A connection pinned to one remote agent lists that agent as `default`, which the host also has.
+test('an agent of a pinned SSH connection is exported by the name its host knows, not as the host default', async () => {
+  const connection = { id: 'ssh-1', kind: 'ssh', label: 'Studio', remoteProfile: 'work' } as RegistryConnection
+  const [agent] = buildAgentRoster([{ connection, profiles: ['default', 'work', 'research'] }])
+  const send = vi.fn(async (_request: Record<string, unknown>) => ({ saved: true }))
+  const showSaveDialog = vi.fn(async () => ({ canceled: false, filePath: '/picked.tar.gz' }))
+
+  const exportArchive = createProfileArchiveDownloader({
+    backendProfile: () => undefined,
+    connections: () => [connection],
+    download: vi.fn(),
+    send,
+    showSaveDialog
+  })
+
+  await exportArchive(null, { connectionId: agent.connectionId, profile: agent.profile })
+  // The request still dials the connection by its Desktop name.
+  expect(send).toHaveBeenLastCalledWith(
+    expect.objectContaining({ path: '/api/profiles/work/export/download', profile: 'default' })
+  )
+  expect(showSaveDialog).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: 'work.tar.gz' }))
+
+  // `/export research` names another agent of that host.
+  await exportArchive(null, { connectionId: 'ssh-1', profile: 'research' })
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ path: '/api/profiles/research/export/download' }))
 })

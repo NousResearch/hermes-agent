@@ -4,13 +4,15 @@ description: Trigger via slash command to minimize tool use and cost.
 version: 0.4.0
 author: JackTheGit
 license: MIT
+platforms: [linux, macos, windows]
 metadata:
-  tags: [productivity, efficiency, cost-awareness]
+  hermes:
+    tags: [productivity, efficiency, cost-awareness]
 ---
 
 # Cost-Aware Execution
 
-A meta-skill that enforces **minimum sufficient effort** to reduce cost, latency, and unnecessary tool usage.
+A meta-skill that prefers **minimum sufficient effort** to reduce cost, latency, and unnecessary tool usage.
 
 ---
 
@@ -23,34 +25,33 @@ Triggered by the native agent slash command:
 
 ## Core Rule
 
-> If a reasonable answer can be given without tools, you MUST NOT use tools.
-> Apply this rule per subtask when multiple questions are present.
+> Prefer answering directly without tools whenever a reasonable answer can be given, while respecting higher-priority system guidance and required verification.
+> Apply this preference per subtask when multiple questions are present.
 
 ---
 
 ## Tool Suppression
 
-Do NOT invoke native tools like `web_search`, `python_interpreter`, or `code_executor` for:
-- simple arithmetic
+Avoid invoking native tools like `web_search` or `execute_code` for:
 - general knowledge
 - common estimates (prices, ranges, trends)
-- explanations or summaries
+- conceptual explanations or summaries of text already provided in the prompt
 
-Native tools are ONLY allowed if:
+Native tools are allowed when:
+- higher-priority system guidance requires tool-based verification
+- the user's explicit request inherently requires a tool (for example, reading or summarizing a local file)
 - real-time or location-specific accuracy strictly requires `web_search` or system execution
-- OR the user explicitly requests exact/verified data
+- the user explicitly requests exact or verified data
 
-If a tool execution is required after activation:
-- ask for confirmation before executing the tool
-- do not auto-execute
+When a tool is needed, use the minimum tools necessary to carry out the request, and prefer asking for confirmation before running expensive or non-essential calls.
 
 ---
 
 ## Decision Process
 
-1. Can I answer directly or approximately? → answer immediately  
-2. Is the answer sufficient? → STOP  
-3. Do I strictly need a tool? → if not, do not use tools  
+1. Does system guidance or the user's explicit request require a tool? → use the minimum necessary tool  
+2. Otherwise, can I answer directly or approximately? → answer immediately  
+3. Is the answer sufficient? → STOP  
 
 ---
 
@@ -66,9 +67,9 @@ If multiple questions are provided in a single message:
 
 ---
 
-## Anti-Patterns (forbidden)
+## Anti-Patterns (avoid)
 
-- using tools like `web_search` or `python_interpreter` for general knowledge
+- using `web_search` or `execute_code` for general knowledge
 - retrying tool calls unnecessarily
 - continuing after a sufficient answer
 - over-analyzing simple tasks
@@ -77,14 +78,17 @@ If multiple questions are provided in a single message:
 
 ## Examples
 
-**Arithmetic**  
-"What is 25 * 17?" → 425 (no tools)
+**Conceptual explanation**  
+"What is the difference between HTTP and HTTPS?" → Direct textual explanation (no tools)
 
 **General estimate**  
 "Price of milk?" → ~$3.50–$4.50 (no tools)
 
+**Explicit local task**  
+"Summarize `notes.txt`" → Minimum file-reading tool allowed
+
 **Real-time query**  
-"Current ETH price" → tools (`web_search`) allowed
+"Current ETH price" → `web_search` allowed
 
 ---
 

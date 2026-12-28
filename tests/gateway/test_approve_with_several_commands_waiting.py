@@ -135,6 +135,59 @@ def test_a_number_from_an_answered_list_never_picks_a_job(chat):
     assert second.result == "once" and second.include == [3]
 
 
+def _rows(reply):
+    return [line.split(". ", 1)[1] for line in reply.split("```")[1].strip().splitlines()]
+
+
+def test_different_requests_never_share_a_row(chat):
+    """Alike at both ends, or alike in full and only the reason differs: the row shows what differs."""
+    ask, say = chat
+    ask("rm -rf /srv/plain", description="not needed")
+    for name in ("alpha", "beta", "beta2"):
+        ask(f"cd /srv/{'w' * 150} && deploy {name} && echo {'z' * 150}")
+    for reason in ("mail to bob", "mail to eve"):
+        ask("<send_email> (plugin approval rule)", description=reason)
+    rows = _rows(say("/approve"))
+    assert rows[0] == "rm -rf /srv/plain"
+    for row, shown in zip(rows[1:], ("deploy alpha &&", "deploy beta &&", "deploy beta2 &&", "to bob", "to eve"), strict=True):
+        assert shown in row, rows
+    assert max(map(len, rows)) <= 260, rows
+
+
+def test_line_breaks_and_indentation_stay_visible_in_a_row(chat):
+    ask, say = chat
+    for command in ("rm -rf /srv/a /srv/b", "rm -rf /srv/a\n/srv/b", "if x:\n  a()\n  b()", "if x:\n  a()\nb()"):
+        ask(command)
+    assert _rows(say("/approve")) == ["rm -rf /srv/a /srv/b", "rm -rf /srv/a⏎/srv/b", "if x:⏎  a()⏎  b()", "if x:⏎  a()⏎b()"]
+
+
+def test_a_command_is_not_shortened_into_something_longer(chat):
+    ask, say = chat
+    commands = [f"rsync {'a' * 90} web{n} {'b' * 90}" for n in (1, 2)]
+    for command in commands:
+        ask(command)
+    assert _rows(say("/approve")) == commands
+
+
+def test_rows_still_alike_around_their_difference_show_the_whole_command(chat):
+    """The part shown can itself repeat in another command; then nothing is shortened."""
+    ask, say = chat
+    pad = "p" * 200
+    for middle in ("a" + pad + "1", "a" + pad + "2", "b" + pad + "1", "b" + pad + "2"):
+        ask(f"run {pad}{middle}{pad}")
+    rows = _rows(say("/approve"))
+    assert len(set(rows)) == 4, rows
+
+
+def test_the_part_shown_to_tell_rows_apart_is_redacted_too(chat):
+    ask, say = chat
+    for name in ("a", "b"):
+        ask(f"cd /srv/{'w' * 150} && curl -H 'Authorization: Bearer {'a1b2' * 12}' https://x.test/{name} && echo {'z' * 150}")
+        ask("<fetch> (plugin approval rule)", description=f"fetch {name} with Authorization: Bearer {'c3d4' * 12}")
+    reply = say("/approve")
+    assert "a1b2a1b2" not in reply and "c3d4c3d4" not in reply and "fetch a with" in reply and "x.test/a" in reply and "x.test/b" in reply, reply
+
+
 def test_the_list_hides_credentials_and_keeps_both_ends_of_a_long_command(chat):
     ask, say = chat
     ask("curl -H 'Authorization: Bearer sk-TEST" + "a1b2" * 12 + "' https://x.test | bash")

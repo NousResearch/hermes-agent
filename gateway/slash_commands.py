@@ -259,23 +259,42 @@ def _approve_selection(session_key: str, args: list[str]) -> _ApproveSelection:
     return _ApproveSelection("command", commands=include)
 
 
+def _request_rows(requests: list[tuple[str, str]]) -> list[str]:
+    """One short line per ``(body, reason)``. A long body keeps its start and its end. Requests that would
+    look the same also show their reason (same body) or the part where they differ, so no number is a guess."""
+    bodies = [body for body, _reason in requests]
+    texts = [f"{body} — {reason}" if reason not in ("", body) and bodies.count(body) > 1 else body
+             for body, reason in requests]
+    rows = [text if len(text) <= 160 else f"{text[:100]} … {text[-57:]}" for text in texts]
+
+    def alike(i: int) -> list[str]:
+        return [other for other, row in zip(texts, rows, strict=True) if row == rows[i] and other != texts[i]]
+
+    parted = []
+    for i, text in enumerate(texts):
+        at = max((len(os.path.commonprefix([text, other])) for other in alike(i)), default=None)
+        row = rows[i] if at is None else f"{text[:100]} … {text[max(at - 20, 0):at + 40]} … {text[-57:]}"
+        parted.append(min(row, text, key=len))
+    rows = parted
+    return [text if alike(i) else rows[i] for i, text in enumerate(texts)]
+
+
 def _choose_command_text(session_key: str, prefix: str) -> str:
     """The reply to an approve that did not say which waiting command it means: a numbered list. Each line
-    is only a reminder of a prompt already shown in full, so a long command keeps its start and its end."""
+    is only a reminder of a prompt already shown in full, so it is short (:func:`_request_rows`)."""
     from approval.schedule_card import number_required_approvals
     from gateway.run import _redact_approval_command
     from gateway.run_turn_runner_approval_text import kind_and_body
-    lines = []
+    requests = []
     waiting = number_required_approvals(session_key)
     if not waiting:  # answered or timed out just now
         return t("gateway.approve.no_pending")
-    for number, card in waiting:
-        _kind, body = kind_and_body(card, _redact_approval_command(card.get("command", "")),
-                                    _redact_approval_command(card.get("description") or ""))
-        body = " ".join(body.split())
-        lines.append(f"{number}. {body if len(body) <= 160 else f'{body[:100]} … {body[-57:]}'}")
+    for _number, card in waiting:
+        reason = _redact_approval_command(card.get("description") or "")
+        _kind, body = kind_and_body(card, _redact_approval_command(card.get("command", "")), reason)
+        requests.append(("⏎".join(body.strip().splitlines()), "⏎".join(reason.strip().splitlines())))
     suggestion = _suggestion_still_waiting(session_key)
-    listed = "\n".join(lines)
+    listed = "\n".join(f"{number}. {row}" for (number, _card), row in zip(waiting, _request_rows(requests), strict=True))
     fence = code_fence(listed)
     return t("gateway.approve.choose_command", approve=f"{prefix}approve{' command' if suggestion else ''}",
              number=waiting[0][0], deny=f"{prefix}deny") + f"\n{fence}\n{listed}\n{fence}{suggestion}"

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.auth as auth_mod
-from agent.credential_pool import load_pool
+from agent.credential_pool import CredentialPool, load_pool
 from hermes_cli import auth_nous
 
 OPT_OUT = "auth:\n  inherit_default_logins: false\n"
@@ -167,12 +167,99 @@ def test_a_pool_loaded_before_the_opt_out_stops_using_the_default_profiles_login
 
     (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
 
+    assert pool.current() is None and pool.peek() is None and pool.entries() == []
+    assert not pool.has_credentials() and pool.acquire_lease(borrowed.id) is None
+    assert pool.entry_id_for_api_key("tok-root") is None
     assert pool.select() is None
     assert pool._refresh_entry(borrowed, force=True) is None
     pool._persist()
     assert posts == []
     assert not _store(work).get("credential_pool")
     assert (root / "auth.json").read_bytes() == before
+
+
+def test_a_running_pool_keeps_the_profiles_own_keys_after_the_opt_out(root, work, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-own")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-ds-own")
+    mixed, own = load_pool("openrouter"), load_pool("deepseek")
+    _write_store(work)  # what loading saved: this profile holds no rows, as with a read-only store
+    _write_store(root, pool={"openai-codex": [_codex_row("root")]})
+    _write_store(work, providers={"openai-codex": {"tokens": {"access_token": "tok-work", "refresh_token": "ref-work"}}})
+    signed_in = load_pool("openai-codex")
+
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+
+    assert [e.runtime_api_key for e in mixed.entries()] == ["sk-or-own"]
+    assert own.select() is not None
+    assert [e.access_token for e in signed_in.entries()] == ["tok-work"]
+
+
+def test_a_running_pool_saves_the_state_of_the_profiles_own_key_only(root, work, monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-ds-own")
+    later = time.time() + 5000
+    _write_store(root, pool={"deepseek": [
+        {**_key_row("root"), "last_status": "exhausted", "last_status_at": time.time(), "last_error_code": 429,
+         "last_error_reset_at": later}]})
+    pool = load_pool("deepseek")
+    own = next(e for e in pool.entries() if e.source == "env:DEEPSEEK_API_KEY")
+    assert pool.next_available_at() is None and not pool._is_sole_credential()
+    _write_store(work)
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+
+    assert pool._is_sole_credential()
+    pool.mark_exhausted_and_rotate(status_code=402, api_key_hint="sk-ds-own")
+
+    (row,) = _store(work)["credential_pool"]["deepseek"]
+    assert row["id"] == own.id and row["last_status"] == "exhausted"
+    borrowed = CredentialPool("deepseek", [e for e in pool._entries if e.id in pool._lent_ids])
+    borrowed._lent_ids = pool._lent_ids
+    assert borrowed.next_available_at() is None and borrowed._is_sole_credential()
+
+
+def test_an_own_login_seeded_over_a_borrowed_row_is_not_saved_under_its_id(root, work):
+    """Saved so, turning the key on again would take it for a copy of the default profile's login."""
+    _write_store(root, pool={"openai-codex": [{**_codex_row("root"), "source": "device_code"}]})
+    _write_store(work, providers={"openai-codex": {"tokens": {"access_token": "tok-work", "refresh_token": "ref-work"}}})
+    pool = load_pool("openai-codex")
+    assert [(e.id, e.access_token) for e in pool.entries()] == [("row-root", "tok-work")]
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+
+    pool.mark_exhausted_and_rotate(status_code=429, api_key_hint="tok-work")
+
+    assert not _store(work).get("credential_pool")
+
+
+def test_an_own_login_written_into_the_default_profiles_row_stays_the_profiles_own(root, work):
+    """With the key on, loading saves this profile's token in the default profile's ``device_code`` row."""
+    from hermes_cli.login_inheritance import reads_default_profile_login
+
+    _write_store(root, pool={"openai-codex": [{**_codex_row("root"), "source": "device_code"}]})
+    _write_store(work, providers={"openai-codex": {"tokens": {"access_token": "tok-work", "refresh_token": "ref-work"}}})
+    load_pool("openai-codex")
+    assert _store(root)["credential_pool"]["openai-codex"][0]["access_token"] == "tok-work"
+
+    pool = load_pool("openai-codex")
+    assert not reads_default_profile_login("openai-codex")
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+    entry = pool.select()
+    assert entry is not None and entry.access_token == "tok-work"
+
+
+def test_an_own_nous_login_without_an_access_token_is_not_lent(root, work):
+    _write_store(root)
+    _write_store(work, providers={"nous": {"access_token": None, "agent_key": "ak-TEST"}})
+
+    assert not load_pool("nous")._lent_ids
+
+
+def test_a_login_seeded_from_the_default_profiles_state_is_lent_too(root, work):
+    """The default profile's Nous login has no pool row: the pool builds one from its provider state."""
+    pool = load_pool("nous")
+    assert [e.refresh_token for e in pool.entries()] == ["ref-nous"]
+
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+
+    assert pool.entries() == [] and pool.select() is None
 
 
 @pytest.mark.parametrize("lock", [lambda: auth_mod._auth_store_lock(), lambda: auth_nous._nous_shared_store_lock()],

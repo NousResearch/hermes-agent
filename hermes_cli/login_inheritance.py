@@ -6,13 +6,16 @@ import contextlib
 import json
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.auth_store_paths import same_dir
 from hermes_cli.auth_store_read import read_store_text
+
+if TYPE_CHECKING:
+    from agent.credential_pool import PooledCredential
 
 # Shared-store key: an account's latest refresh, kept beside a different identity the store holds.
 _SHARED_RENEWAL_KEY = "renewal"
@@ -176,13 +179,38 @@ def login_inherited_from_root(provider_id: str) -> bool:
         _load_global_auth_store(), provider_id, pool=not pool_is_per_profile(provider_id))
 
 
-def reads_default_profile_login(provider_id: str) -> bool:
-    """``login_inherited_from_root`` for a login the default profile really lends. A pool row that only
-    names a source (``env:VAR``) carries no secret: this profile fills it from its own environment."""
+def lent_row_ids(provider_id: str, entries: list[PooledCredential], read: Mapping[str, str]) -> frozenset[str]:
+    """Ids of the pool *entries* that are the default profile's, in a profile whose store has no rows for
+    *provider_id*. *read*: row id -> token as read through the root fallback, before this profile's own sources
+    were added. A row that names a source (``env:VAR``) is filled from this profile's environment, so it is its own.
+    So is a row with the token of this profile's ``providers.<id>`` login: an earlier load may have written that
+    token into the default profile's row, which then reads back as if it were lent."""
     from agent.credential_persistence import is_borrowed_credential_source
-    from hermes_cli.auth import read_credential_pool
+    from hermes_cli.auth import _auth_file_path, _load_auth_store, _load_provider_state_with_source
+    state, source = _load_provider_state_with_source(_load_auth_store(), provider_id)
+    seeded_from_root = source is not None and source != _auth_file_path()
+    tokens = state.get("tokens") if state is not None else None
+    signed_in = (tokens if isinstance(tokens, dict) else state or {}).get("access_token")
+    return frozenset(
+        entry.id for entry in entries if not is_borrowed_credential_source(entry.source, provider_id)
+        and (seeded_from_root or (
+            entry.id in read and read[entry.id] == entry.access_token and entry.access_token != signed_in)))
 
-    if not login_inherited_from_root(provider_id):
+
+def reads_default_profile_login(provider_id: str) -> bool:
+    """Whether the login this profile would use now for *provider_id* is the default profile's, read through the
+    root fallback. Looks only: ``load_pool`` could save a copy of the default profile's key here."""
+    from agent.credential_pool import PooledCredential, _profile_owns_pool_provider, hydrate_pool_rows
+    from agent.credential_pool_selection import eligible_pool_entries
+    from hermes_cli.auth import _global_auth_file_path, read_credential_pool
+
+    if _global_auth_file_path() is None or _profile_owns_pool_provider(provider_id):
         return False
-    rows = [row for row in read_credential_pool(provider_id) if isinstance(row, dict)]
-    return not rows or any(not is_borrowed_credential_source(row.get("source"), provider_id) for row in rows)
+    entries = [PooledCredential.from_dict(provider_id, row)
+               for row in read_credential_pool(provider_id) if isinstance(row, dict)]
+    read = {entry.id: entry.access_token for entry in entries}
+    hydrate_pool_rows(provider_id, entries, set(read))
+    if not entries:
+        return login_inherited_from_root(provider_id)
+    entries.sort(key=lambda entry: entry.priority)
+    return (eligible_pool_entries(entries) or entries)[0].id in lent_row_ids(provider_id, entries, read)

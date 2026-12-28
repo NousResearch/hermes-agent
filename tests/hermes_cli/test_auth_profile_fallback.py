@@ -515,3 +515,31 @@ def test_auth_cli_does_not_mark_a_key_from_the_profiles_own_env(profile_env, cap
 
     assert "deepseek: logged in" in out["status"] and "DEEPSEEK_API_KEY" in out["list"]
     assert "inherited" not in out["status"] + out["list"]
+
+
+def test_auth_status_goes_by_the_credential_in_use(profile_env, capsys, monkeypatch):
+    """A default-profile key that is signed out is not the login in use; one that wins over the own key is."""
+    from hermes_cli.auth_commands import auth_status_command
+
+    def status(row: dict) -> str:
+        _write(profile_env["global"] / "auth.json", _make_auth_store(pool={"deepseek": [row]}))
+        auth_status_command(type("Args", (), {"provider": "deepseek"})())
+        assert not (profile_env["profile"] / "auth.json").exists()  # looking saves no copy of the key
+        return capsys.readouterr().out
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-own-TEST")
+    key = {"id": "row001", "label": "key", "auth_type": "api_key", "priority": 0, "source": "manual",
+           "access_token": "sk-root-TEST"}
+
+    assert "inherited" not in status({**key, "last_status": "dead"})
+    assert "inherited from the default profile" in status(key)
+
+
+def test_auth_cli_marks_the_login_when_the_profiles_own_state_is_empty(profile_env, capsys):
+    _write(profile_env["global"] / "auth.json", _make_auth_store(pool={"openai-codex": [_pool_row()]}))
+    _write(profile_env["profile"] / "auth.json", _make_auth_store(
+        providers={"openai-codex": {"tokens": {"access_token": "", "refresh_token": ""}}}))
+
+    out = _auth_output(capsys, "openai-codex")
+
+    assert "inherited from the default profile" in out["status"] and "inherited from the default profile" in out["list"]

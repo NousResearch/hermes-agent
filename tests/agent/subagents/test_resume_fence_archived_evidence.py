@@ -1,7 +1,7 @@
 """RUN-036: a resumed child's fence reads its whole saved transcript, not only the rows still replayed to the model.
 
-A compaction archives the child's uncertain call in place, and an older build's rotation left it in the child's
-previous segment. Either way an identical write must still be refused, while finished writes, approved repeats, other
+A compaction archives the child's uncertain call in place, and an older build's rotation left it in one of the child's
+previous segments, however many there are and whether or not the rows it carried kept their ids. Either way an identical write must still be refused, while finished writes, approved repeats, other
 calls and other agents' calls are untouched, and the archived rows stay out of the history the model gets back.
 Drives the real ``continuation._start`` over a real store; only the child's build and its dispatch are stubbed.
 """
@@ -13,9 +13,11 @@ import pytest
 
 from agent.subagents import continuation, effect_fence
 from agent.subagents.sessions import SUBAGENT_ID_KEY
+from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import ConversationRequest, NewMessage, TranscriptView
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
+from tests.fixtures.storage_holder import raw_holder
 
 SID, TIP = "sa-archived-1", "child-tip"
 LOST, DONE, NO_RESULT = {"error": "connection closed", "outcome_uncertain": True}, {"ok": True}, None
@@ -66,20 +68,20 @@ def _rotate(db, old, new, keep=0):
         db.messages.append(new, NewMessage.from_live(message))
 
 
-def _start(db):
+def _start(db, tip=TIP):
     parent = SimpleNamespace(session_id="p", _session_db=db, persistence=None)
     route = SimpleNamespace(creds={"provider": "custom", "model": "m"})
-    return continuation._start(SID, "go on", {"route": route, "session_id": TIP, "goal": "file the ticket"}, parent,
+    return continuation._start(SID, "go on", {"route": route, "session_id": tip, "goal": "file the ticket"}, parent,
                                background=True)
 
 
-def _resume(db, monkeypatch):
+def _resume(db, monkeypatch, tip=TIP):
     """The history the child was resumed with, in a new process."""
     child = SimpleNamespace(_session_init_model_config={}, _delegate_resume={})
     effect_fence._fences.clear()
     monkeypatch.setattr("agent.subagents.spawn._build_children", lambda *a, **kw: ([(0, {}, child)], None))
     monkeypatch.setattr("agent.subagents.batch._run_batch", lambda batch, _background: "started")
-    assert _start(db) == ("started", None)
+    assert _start(db, tip) == ("started", None)
     return child._delegate_continue_history
 
 
@@ -164,6 +166,124 @@ def test_an_unreadable_archive_starts_nothing(store, monkeypatch, unreadable):
         return read(session_id, request)
     monkeypatch.setattr(type(store.messages), "read_conversation", lambda _self, *a, **kw: outage(*a, **kw))
     monkeypatch.setattr("agent.subagents.spawn._build_children", lambda *a, **kw: started.append(a) or ([], "built"))
-    with pytest.raises(OSError, match="archive unavailable"):
-        _start(store)
+    parent = SimpleNamespace(session_id="p", _session_db=store, persistence=None)
+    spec = {"route": SimpleNamespace(creds={"provider": "custom", "model": "m"}), "session_id": TIP, "goal": "file"}
+    monkeypatch.setattr(continuation, "_claim", lambda *a: (spec, None, None))
+    monkeypatch.setattr(continuation, "_release_resume", lambda *a: None)
+    result = continuation.continue_subagent(SID, "go on", parent, background=True)
+    assert "archive unavailable" in result
     assert not started and effect_fence._load(SID) == {}
+
+
+def _attempt(db, session_id, result):
+    """One more identical call in the same turn: a server that reuses its call ids, or a retry loop."""
+    call = {"id": "call_1", "type": "function",
+            "function": {"name": "remote_submit", "arguments": json.dumps({"ticket": "T-1"})}}
+    db.messages.append(session_id, NewMessage(role="assistant", content="", tool_calls=(call,)))
+    if result is not NO_RESULT:
+        db.messages.append(session_id, NewMessage(role="tool", tool_call_id="call_1", content=json.dumps(result)))
+
+
+def _publish(db, old, new, keep, how):
+    """The store's own rotation of *old* into *new*, its last *keep* rows cloned or handed over."""
+    rows = _live(db, old, include_row_ids=True)
+    tail = [{key: value for key, value in row.items() if key != "_row_id"} for row in rows[-keep:]]
+    handoff = [{"role": "user", "content": "SUMMARY"}, *(tail if how == "handed over" else [])]
+    db.lineage.publish_compression_child(
+        old, CompressionChild(session_id=new, source="subagent", model_config=dict(db.sessions.get(old).model_config)),
+        [NewMessage.from_live(row) for row in handoff], require_compression_lease=False,
+        watermark=rows[-keep - 1]["_row_id"] if how == "cloned" else None)
+
+
+def _forget_ids(db, identity):
+    """Rows as an older build left them: every copy was given a ``message_uid`` of its own afterwards. A build that
+    did not mint call uids either leaves only the message's own time, which a coarse clock gives to several rows;
+    before that was carried, nothing."""
+    sets = ["message_uid = lower(hex(randomblob(16)))"]
+    if identity != "call uids":
+        sets += ["tool_call_uids = NULL", "tool_call_uid = NULL"]
+    if identity == "nothing":
+        sets += ["timestamp = timestamp + id"]
+    if identity == "a shared time":
+        sets += ["timestamp = 1700000000.0"]
+    raw_holder(db)._execute_write(lambda conn: conn.execute(f"UPDATE messages SET {', '.join(sets)}"))
+
+
+CARRIED = pytest.mark.parametrize("how", ["cloned", "handed over"])
+
+
+@pytest.mark.parametrize("result, uncertain", [(LOST, True), (DONE, False)], ids=["lost reply", "finished"])
+@pytest.mark.parametrize("segments", [100, 101, 230])
+def test_a_write_is_judged_however_many_rotations_ago_it_was_made(store, monkeypatch, segments, result, uncertain):
+    """The store reads at most 100 segments of a lineage at once; the child's tip is found past any number."""
+    _write(store, "p", LOST, ticket="T-parent")
+    store.sessions.end("p", "compression")
+    names = [*(f"child-{n}" for n in range(segments - 1)), TIP]
+    for parent, name in zip(["p", *names], names):
+        _segment(store, name, parent, delegate_from="p-older")  # reads on into the delegator, which is not the child
+        store.messages.append(name, NewMessage(role="user", content="SUMMARY"))
+        if name == names[0]:
+            _write(store, name, result)
+        if name != TIP:
+            store.sessions.end(name, "compression")
+    _resume(store, monkeypatch, names[0])
+    assert _refused() is uncertain
+    assert not _refused("T-parent")
+
+
+@CARRIED
+@pytest.mark.parametrize("identity", ["call uids", "its time"])
+@pytest.mark.parametrize("late, uncertain", [(DONE, False), (LOST, True), (NO_RESULT, True)],
+                         ids=["finished late", "lost late", "no result"])
+def test_a_carried_call_with_a_new_uid_is_still_one_attempt(store, monkeypatch, how, identity, late, uncertain):
+    _segment(store, "child-old", "p")
+    _write(store, "child-old", NO_RESULT)
+    _publish(store, "child-old", TIP, 1, how)
+    if late is not NO_RESULT:
+        store.messages.append(TIP, NewMessage(role="tool", tool_call_id="call_1", content=json.dumps(late)))
+    _forget_ids(store, identity)
+    _resume(store, monkeypatch)
+    assert _refused() is uncertain
+    assert len(effect_fence._load(SID).get("ops", [])) == int(uncertain)
+
+
+@CARRIED
+@pytest.mark.parametrize("identity", ["call uids", "its time", "a shared time", "nothing"])
+@pytest.mark.parametrize("first, second", [(NO_RESULT, DONE), (LOST, DONE), (DONE, NO_RESULT), (DONE, LOST)],
+                         ids=["interrupted, done", "lost, done", "done, interrupted", "done, lost"])
+def test_identical_attempts_never_settle_each_other(store, monkeypatch, how, identity, first, second):
+    """Only the second attempt is carried. Taking it for the first, or leaving its result behind for the first, would
+    let the uncertain one run again."""
+    _segment(store, "child-old", "p")
+    _write(store, "child-old", first)
+    _attempt(store, "child-old", second)
+    _publish(store, "child-old", TIP, 1 if second is NO_RESULT else 2, how)
+    _forget_ids(store, identity)
+    _resume(store, monkeypatch)
+    assert _refused()
+    if identity in ("call uids", "its time"):  # else the copy may count twice, which only costs a readback
+        assert len(effect_fence._load(SID)["ops"]) == 1
+
+
+@CARRIED
+@pytest.mark.parametrize("identity", ["call uids", "its time"])
+def test_an_approval_follows_its_attempt_through_a_rotation_that_changed_its_uid(store, monkeypatch, how, identity):
+    _segment(store, "child-old", "p")
+    _write(store, "child-old", LOST)
+    _forget_ids(store, identity)
+    _resume(store, monkeypatch, "child-old")
+    [op] = effect_fence._load(SID)["ops"]
+    assert effect_fence.approve(SID, "p", op["operation"])
+    _publish(store, "child-old", TIP, 2, how)
+    raw_holder(store)._execute_write(lambda conn: conn.execute(
+        "UPDATE messages SET message_uid = lower(hex(randomblob(16))) WHERE session_id = ?", (TIP,)))
+    if identity != "call uids":  # the build that rotated it did not mint call uids either
+        raw_holder(store)._execute_write(lambda conn: conn.execute(
+            "UPDATE messages SET tool_call_uids = NULL, tool_call_uid = NULL WHERE session_id = ?", (TIP,)))
+    _resume(store, monkeypatch, "child-old")
+    assert not _refused()
+
+    _attempt(store, TIP, LOST)  # the approved repeat loses its reply too
+    _resume(store, monkeypatch, "child-old")
+    assert _refused()
+    assert sorted(o["status"] for o in effect_fence._load(SID)["ops"]) == ["approved", "unresolved"]

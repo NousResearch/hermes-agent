@@ -43,13 +43,24 @@ In the CLI, TUI and Desktop app, Hermes can also offer to repeat a task it just 
 
 This is being tried out first: half of new installs that [share metrics](../../developer-guide/relay-shared-metrics.md) get it, chosen at random on your machine. Everyone else waits for the result.
 
-Each task is offered once. If you deny the card, or type your next message instead of answering it, Hermes doesn't offer that task again, in this chat or a later one. A chat shows at most one such offer. There is none for one-off work (writing, translating, fixing something, looking up a fact), for a task one of your jobs already covers, in a scheduled run, a subagent, `hermes chat -q` or a messaging app, once you have chosen **Always allow new jobs**, or with a model on a local server.
+Each task is offered once. If you deny the card, or type your next message instead of answering it, Hermes doesn't offer that task again, in this chat or a later one. A chat shows at most one such offer. There is none for one-off work (writing, translating, fixing something, looking up a fact), for a task one of your jobs already covers, in a scheduled run, a subagent, `hermes chat -q` or a messaging app, once you have chosen **Always allow new jobs** or [turned the cards off](#approvals-and-turning-it-off), or with a model on a local server.
 
 To decide, Hermes asks your chat's model one short extra question after the reply, only when the task used tools and at most three times per chat. The question reuses the chat's prompt cache and appears in the session's usage as `routine_offer`.
 
 #### Approvals and turning it off
 
 Cards do not follow `approvals.mode`: with approvals off or yolo, new jobs and edits still ask. Where nobody can answer a card (a cron run that may schedule, `hermes chat -q`, kanban workers, the API server and other unattended platforms) jobs save at once, as before, and Hermes is not told to propose any. Jobs you create from the CLI, the dashboard or Desktop's Scheduled Jobs page never ask. Paused jobs are listed everywhere (`/cron list` in chat, `hermes cron list`, the dashboard), tagged paused.
+
+To turn the cards off, allow the tool by name in the [per-tool approval policy](../security.md#per-tool-approval-policy-approvalstools):
+
+```yaml
+approvals:
+  tools:
+    cronjob_manage: allow                      # no card for new jobs, edits or resumes
+    # "cronjob_manage(action=update)": allow   # or only for edits (also: create, resume)
+```
+
+This covers jobs that act outward too: a job that runs a script or posts to another chat is saved without asking you. Hermes still tells you in one line what it scheduled, changed or resumed. An `ask` or `deny` rule that also matches the call still wins, and a glob such as `"*": allow` leaves the cards on, because it doesn't name the tool. Commands inside a running job still follow `approvals.cron_mode`.
 
 To keep Hermes to the jobs you ask for:
 

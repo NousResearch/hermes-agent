@@ -446,9 +446,10 @@ def test_a_finished_task_worth_repeating_is_offered_once_and_saved_only_when_all
     (None, None, "NONE", 1),  # one-off work: the model says so
     ("tools.cronjob_consent.suggestion_policy", lambda: "off", _REPEAT, 0),
     ("cron.routine_offer.routine_offer_enabled", lambda: False, _REPEAT, 0),
+    ("approval.context._get_approval_config", lambda: {"tools": {"cronjob_manage": "allow"}}, _REPEAT, 0),
     ("platform", "cron", _REPEAT, 0),
     ("_delegate_depth", 1, _REPEAT, 0),
-], ids=["one-off", "proactive off", "group off", "scheduled run", "subagent"])
+], ids=["one-off", "proactive off", "group off", "cards off", "scheduled run", "subagent"])
 def test_no_offer_for_one_off_work_or_where_nobody_wants_or_can_answer_one(
         chat, monkeypatch, tmp_path, target, value, answer, asked):
     import cron.routine_offer

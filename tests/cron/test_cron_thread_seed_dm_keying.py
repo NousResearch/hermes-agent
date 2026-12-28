@@ -37,6 +37,7 @@ def _seeded_source(store):
 
 def _deliver_with_topic(job, topic_id, platform=Platform.TELEGRAM, extra=None, scope=None, per_user=False):
     store = MagicMock()
+    store.peek_session_id.return_value = None  # the thread has no conversation yet
     adapter = AsyncMock()
     adapter._session_store = store
     if scope is not None:

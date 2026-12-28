@@ -20,12 +20,92 @@ import { createBootstrapCoordinator } from './ssh-bootstrap-coordinator'
 const AGENT_URL = 'https://agent-1.cloud.example.test'
 const NOW = 1_000
 
-test('startup and fresh-socket callers make one transport attempt during a DNS failure', async () => {
+test('healthy windows sharing a slow refresh each get a fresh ticket within the 20s IPC budget', async () => {
   vi.useFakeTimers()
+  vi.setSystemTime(0)
   try {
-    const baseUrl = 'https://multidial.example.test'
-    const dns = new Error('net::ERR_NAME_NOT_RESOLVED')
-    const mintHttp = vi.fn(async () => { throw dns })
+    const baseUrl = 'https://healthy-multidial.example.test'
+    const stale = { accessToken: 'stale', refreshToken: 'refresh', expiresAt: 0, provider: 'test', userId: 'user' }
+    let tokens: NativeTokenSet | null = stale
+    const refresh = vi.fn(async () => {
+      await new Promise(resolve => setTimeout(resolve, 7_200))
+      return { ...stale, accessToken: 'fresh', expiresAt: 3_600 }
+    })
+    const coordinator = createNativeAccessTokenCoordinator({
+      loadTokens: () => tokens,
+      clearTokens: () => { tokens = null },
+      storeTokens: (_, next) => { tokens = next },
+      normalizeBaseUrl: normalizeRemoteBaseUrl,
+      tokenNeedsRefresh,
+      isRefreshAuthRejection: () => false,
+      refreshTokens: refresh
+    })
+    const starts: number[] = []
+    const fetchJson = vi.fn(async (_url, _token, options) => {
+      expect(options.bearer).toBe('fresh')
+      expect(options.timeoutMs).toBe(8_000)
+      starts.push(Date.now())
+      await new Promise(resolve => setTimeout(resolve, 7_500))
+      return { ticket: `ticket-${options.headers['x-window']}` }
+    })
+    const mint = (window: string) => mintGatewayWsTicketWithRetries(baseUrl, {
+      ensureNativeAccessToken: coordinator.ensure,
+      fetchJson,
+      fetchJsonViaOauthSession: vi.fn()
+    }, { 'x-window': window }).then(ticket => ({ ticket, at: Date.now() }))
+    const results = Promise.all([mint('one'), mint('two')])
+    await vi.runAllTimersAsync()
+    expect(await results).toEqual([
+      { ticket: 'ticket-one', at: 14_700 },
+      { ticket: 'ticket-two', at: 14_700 }
+    ])
+    expect(starts).toEqual([7_200, 7_200])
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(fetchJson).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('a one-shot ticket mint retries temporary DNS failure without an online event', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(0)
+  try {
+    const dns = Object.assign(new Error('getaddrinfo EAI_AGAIN transient.example.test'), { code: 'EAI_AGAIN' })
+    const attempts: number[] = []
+    const result = Promise.allSettled([mintGatewayWsTicketWithRetries('https://transient.example.test', {
+      ensureNativeAccessToken: async () => null,
+      fetchJson: vi.fn(),
+      fetchJsonViaOauthSession: async () => {
+        attempts.push(Date.now())
+        if (Date.now() < 100) {
+          throw dns
+        }
+        return { ticket: 'recovered' }
+      }
+    })])
+    await vi.runAllTimersAsync()
+    expect(await result).toEqual([{ status: 'fulfilled', value: 'recovered' }])
+    expect(attempts).toEqual([0, 250])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test.each([
+  { code: 'ENOTFOUND', initial: [0, 0, 0], next: 1_000 },
+  { code: 'EAI_AGAIN', initial: [0, 0, 0, 250], next: 1_250 }
+])('startup and socket callers share subsequent probes during $code', async ({ code, initial, next }) => {
+  vi.useFakeTimers()
+  vi.setSystemTime(0)
+  try {
+    const baseUrl = `https://multidial-${code.toLowerCase()}.example.test`
+    const dns = Object.assign(new Error(`getaddrinfo ${code}`), { code })
+    const attempts: number[] = []
+    const mintHttp = async () => {
+      attempts.push(Date.now())
+      throw dns
+    }
     const mint = () => mintGatewayWsTicketWithRetries(baseUrl, {
       ensureNativeAccessToken: async () => null,
       fetchJson: mintHttp,
@@ -44,7 +124,15 @@ test('startup and fresh-socket callers make one transport attempt during a DNS f
       { status: 'rejected', reason: dns },
       { status: 'rejected', reason: dns }
     ])
-    expect(mintHttp).toHaveBeenCalledTimes(1)
+    // Unknown routes allow one initial attempt per caller; after the first
+    // DNS failure the whole route shares each retry, not one ladder per window.
+    expect(attempts).toEqual(initial)
+    const retry = Promise.allSettled([mint(), mint(), mint()])
+    await vi.advanceTimersByTimeAsync(999)
+    expect(attempts).toEqual(initial)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await retry).toEqual(Array.from({ length: 3 }, () => ({ status: 'rejected', reason: dns })))
+    expect(attempts).toEqual([...initial, next])
   } finally {
     vi.useRealTimers()
   }

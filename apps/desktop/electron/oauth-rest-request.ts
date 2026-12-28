@@ -233,6 +233,7 @@ export async function mintGatewayWsTicket(
 }
 
 interface TicketDnsState {
+  /** Zero while the first EAI_AGAIN is eligible for a single quick probe. */
   failures: number
   retryAt: number
   pending?: Promise<string>
@@ -244,6 +245,7 @@ interface TicketDnsState {
 // drives recovery. Different base URLs (including path prefixes) never wait on
 // each other.
 const TICKET_DNS_BACKOFF = { baseDelayMs: 1_000, capMs: 8_000, jitter: false }
+const TICKET_DNS_QUICK_RETRY_MS = 250
 const TICKET_DNS_IDLE_MS = 60_000
 const ticketDnsByRoute = new Map<string, TicketDnsState>()
 
@@ -263,7 +265,31 @@ async function mintWithSharedDnsCheck(baseUrl: string, mint: () => Promise<strin
       ticketDnsByRoute.delete(url)
     }
   }
-  const state = ticketDnsByRoute.get(baseUrl) ?? { failures: 0, retryAt: 0 }
+  const state = ticketDnsByRoute.get(baseUrl)
+  if (!state) {
+    // Healthy routes must not queue one window's authentication and ticket
+    // behind another's. Only serialize probes after a confirmed DNS failure.
+    try {
+      return await mint()
+    } catch (error) {
+      if (isGatewayTicketDnsError(error)) {
+        const temporary = (error as Error & { code?: string }).code === 'EAI_AGAIN'
+        const failure = ticketDnsByRoute.get(baseUrl)
+        if (!failure) {
+          ticketDnsByRoute.set(baseUrl, {
+            failures: temporary ? 0 : 1,
+            retryAt: Date.now() + (temporary ? TICKET_DNS_QUICK_RETRY_MS : TICKET_DNS_BACKOFF.baseDelayMs)
+          })
+        }
+        // EAI_AGAIN is explicitly temporary. Callers still in the first wave
+        // can join one short probe; if it fails, only the shared backoff runs.
+        if (temporary && (!failure || failure.failures === 0)) {
+          return mintWithSharedDnsCheck(baseUrl, mint)
+        }
+      }
+      throw error
+    }
+  }
   if (state.pending) {
     try {
       await state.pending
@@ -274,7 +300,7 @@ async function mintWithSharedDnsCheck(baseUrl: string, mint: () => Promise<strin
     }
     // A ticket is one-use and the caller owns its authentication context.
     // Never return another window's ticket or its auth verdict.
-    return mint()
+    return mintWithSharedDnsCheck(baseUrl, mint)
   }
 
   const run = async () => {
@@ -305,7 +331,6 @@ async function mintWithSharedDnsCheck(baseUrl: string, mint: () => Promise<strin
     }
   }
   state.pending = run()
-  ticketDnsByRoute.set(baseUrl, state)
   return state.pending
 }
 

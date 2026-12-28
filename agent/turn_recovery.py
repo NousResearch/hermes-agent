@@ -407,8 +407,8 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
         "     • For API keys: verify at https://platform.claude.com/settings/keys",
         "     • Hermes login (OAuth): run 'hermes auth add anthropic' to sign in again, then retry",
         "     • Inspect what Hermes holds: hermes auth list anthropic",
-        "     • Legacy cleanup: hermes config set ANTHROPIC_TOKEN \"\"",
-        "     • Clear stale keys: hermes config set ANTHROPIC_API_KEY \"\"",
+        "     • Legacy cleanup: hermes config unset ANTHROPIC_TOKEN",
+        "     • Clear stale keys: hermes config unset ANTHROPIC_API_KEY",
     )
 
 

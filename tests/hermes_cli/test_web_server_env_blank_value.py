@@ -5,6 +5,10 @@ lifecycle's mirror scrub, copy the blank into any config.yaml ``api_key`` that h
 old value. Removal has its own route (DELETE /api/env).
 """
 
+import argparse
+import shlex
+from types import SimpleNamespace
+
 import pytest
 
 
@@ -41,3 +45,24 @@ def test_env_rejects_blank_value_without_touching_stored_key(client):
     rotated = "sk-or-rotated-0987654321"
     assert client.put("/api/env", json={"key": key, "value": rotated}).status_code == 200
     assert load_env()[key] == rotated
+
+
+def test_cleanup_commands_in_the_anthropic_401_help_remove_the_stored_keys(_isolate_hermes_home, capsys):
+    """The help used to say ``hermes config set KEY ""``, which the blank refusal now rejects."""
+    from agent import turn_recovery
+    from hermes_cli.config import config_command, load_env, save_env_value
+    from hermes_cli.subcommands.config import build_config_parser
+
+    turn_recovery._print_anthropic_401_diagnostics(SimpleNamespace(log_prefix=""), "sk-ant-api03-stale-key")
+    lines = capsys.readouterr().out.splitlines()
+    commands = [shlex.split(line.split("hermes ", 1)[1]) for line in lines if "hermes config" in line]
+    parser = argparse.ArgumentParser()
+    build_config_parser(parser.add_subparsers(), cmd_config=config_command)
+
+    for key in ("ANTHROPIC_TOKEN", "ANTHROPIC_API_KEY"):
+        save_env_value(key, "sk-ant-api03-stale-key")
+        for argv in commands:
+            if key in argv:
+                args = parser.parse_args(argv)
+                args.func(args)
+        assert not load_env().get(key)

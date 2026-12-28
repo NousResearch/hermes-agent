@@ -555,8 +555,10 @@ def test_v4a_addition_keeps_embedded_cr_and_original_bytes(tmp_path, hint, origi
     ("foo()\nb\nfoo()\nxfoo()\n\n", "-foo()\n+bar()\n ", None),
     ("foo()\nb\nfoo()\n    foo()\n\n", "-foo()\n+bar()\n ", None),
     ("a\nfoo()\n\nfoo().run()\n\nfoo()\n", " \n-foo()\n+bar()", "a\nfoo()\n\nfoo().run()\n\nbar()\n"),
+    ("foo()  \n\nb\nfoo()\nc\nfoo()\n\n", "-foo()\n+bar()\n ", None),
+    ("  foo()\n  \nb\n  foo()\n  c\n", "-  foo()\n+  bar()\n   ", "  bar()\n  \nb\n  foo()\n  c\n"),
 ], ids=["above", "above-with-spaces", "below", "two-places", "end-of-file-is-no-blank-line", "one-place-without-it",
-        "longer-line-after", "longer-line-before", "other-indentation", "longer-line-skipped"])
+        "longer-line-after", "longer-line-before", "other-indentation", "longer-line-skipped", "second-place-has-trailing-spaces", "indented-blank-line"])
 def test_v4a_blank_edge_line_tells_repeated_lines_apart(tmp_path, newline, before, hunk, after):
     """A hunk's blank first or last line picks the one place whose whole lines match; anything else stays refused."""
     target = tmp_path / "f.py"

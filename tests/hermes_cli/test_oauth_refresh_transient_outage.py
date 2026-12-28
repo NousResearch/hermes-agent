@@ -8,6 +8,7 @@ job as "provider credential missing". The endpoint here is a real loopback HTTP 
 
 from __future__ import annotations
 
+import base64
 import http.server
 import json
 import threading
@@ -20,8 +21,8 @@ from hermes_cli.auth import AuthError
 
 @pytest.fixture
 def token_endpoint(monkeypatch):
-    """Loopback OAuth token endpoint: 503 until ``state["ok"]`` is set, then a fresh token pair."""
-    state = {"ok": False, "hits": 0}
+    """Loopback OAuth token endpoint: ``state["answer"]`` until ``state["ok"]`` is set, then a fresh token pair."""
+    state = {"ok": False, "hits": 0, "answer": (503, {"error": "overloaded"})}
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
@@ -34,17 +35,18 @@ def token_endpoint(monkeypatch):
                 self.end_headers()
                 self.wfile.write(body)
                 return
-            self.send_response(503)
+            status, body = state["answer"]
+            self.send_response(status)
             self.end_headers()
-            self.wfile.write(b'{"error":"overloaded"}')
+            self.wfile.write(json.dumps(body).encode())
 
         def log_message(self, *args):
             pass
 
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setattr("agent.anthropic_credentials._OAUTH_TOKEN_URLS",
-                        [f"http://127.0.0.1:{server.server_port}/v1/oauth/token"])
+    state["url"] = f"http://127.0.0.1:{server.server_port}/v1/oauth/token"
+    monkeypatch.setattr("agent.anthropic_credentials._OAUTH_TOKEN_URLS", [state["url"]])
     yield state
     server.shutdown()
 
@@ -80,18 +82,32 @@ def test_token_endpoint_503_is_a_retryable_outage_not_a_logout(token_endpoint, e
     assert _preflight_check_provider_key({"id": "j1", "provider": "anthropic", "model": "claude-sonnet-4-5"}, {}) is None
 
 
-def test_gateway_reply_for_a_token_endpoint_outage_does_not_ask_for_login():
-    """Every provider's retryable, no-re-login AuthError (here Nous's 5xx refresh error) is a
-    retryable server failure in chat, not "Use /login to sign in again"."""
-    from gateway.config import Platform
-    from gateway.run_turn_runner import _resolution_failure_reply
+def _expired_jwt() -> str:
+    def part(data):
+        return base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
+    return f"{part({'alg': 'none'})}.{part({'exp': int(time.time()) - 60})}.sig"
 
-    outage = AuthError("Nous Portal is temporarily unavailable (HTTP 503).", provider="nous",
-                       code="temporarily_unavailable", retryable=True)
-    wrapped = RuntimeError("provider resolution failed")
-    wrapped.__cause__ = outage
 
-    text, reason, retryable = _resolution_failure_reply(wrapped, Platform.TELEGRAM)
+@pytest.mark.parametrize("answer", [(503, {"error": "overloaded"}), (400, {"error": "invalid_grant"})],
+                         ids=["outage", "revoked"])
+def test_pool_only_codex_login_separates_an_outage_from_a_revoked_grant(
+        answer, token_endpoint, expired_anthropic_login, monkeypatch):
+    """``hermes auth add openai-codex`` keeps its login in the pool alone: benched by an outage, it
+    read as no login at all. A revoked grant still asks for one."""
+    from agent.credential_pool import write_credential_pool
+    from hermes_cli.runtime_provider import resolve_runtime_provider
 
-    assert retryable is True and reason == "overloaded"
-    assert "temporarily unavailable" in text and "/login" not in text
+    token_endpoint["answer"] = answer
+    monkeypatch.setattr("hermes_cli.auth_codex.CODEX_OAUTH_TOKEN_URL", token_endpoint["url"])
+    monkeypatch.setattr("hermes_cli.auth_codex._recover_codex_tokens_from_cli", lambda *a, **k: None)
+    write_credential_pool("openai-codex", [dict(
+        id="cdx12345", label="work", auth_type="oauth", priority=0, source="manual:device_code",
+        access_token=_expired_jwt(), refresh_token="rt-1")])
+
+    with pytest.raises(AuthError) as info:
+        resolve_runtime_provider(requested="openai-codex")
+
+    assert token_endpoint["hits"] == 1
+    outage = answer[0] == 503
+    assert (info.value.retryable is True, info.value.relogin_required) == (outage, not outage)
+    assert ("your sign-in is kept" in str(info.value)) is outage

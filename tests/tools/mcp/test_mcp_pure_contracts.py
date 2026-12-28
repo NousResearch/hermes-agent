@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from tools.mcp.errors import (
     InvalidMcpUrlError,
     McpCredentialsRejectedError,
     _classify_mcp_failure,
+    _format_connect_error,
     _resolve_identity_header,
     _validate_remote_mcp_url,
     liveness_for,
@@ -235,8 +237,14 @@ def test_http_error_classification_node_abi_and_liveness_contracts(tmp_path) -> 
         parse_liveness({"kind": "unknown_kind"})
 
 
+def test_connect_error_names_the_cancellation_only_when_nothing_else_failed() -> None:
+    cancelled = asyncio.CancelledError("Cancelled via cancel scope x")
+    assert _format_connect_error(BaseExceptionGroup("g", [cancelled])) == "Cancelled via cancel scope x"
+    assert _format_connect_error(BaseExceptionGroup("g", [cancelled, OSError("refused")])) == "refused"
+
+
 def test_opaque_mcp_call_failure_names_recorded_http_rejection() -> None:
-    from tools.mcp.errors import _mcp_call_failed_message
+    from tools.mcp.call_failures import _mcp_call_failed_message
 
     class _OpaqueError(Exception):
         error = SimpleNamespace(code=-32603)

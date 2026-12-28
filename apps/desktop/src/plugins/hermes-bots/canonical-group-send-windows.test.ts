@@ -8,7 +8,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 // The real Electron-main journal owner, reached through its real IPC handlers; only ipcMain/app are faked.
 const main = vi.hoisted(() => ({ userData: '', handlers: new Map<string, (...args: unknown[]) => unknown>() }))
 vi.mock('electron', () => ({
-  app: { getPath: () => main.userData },
+  app: { getPath: () => main.userData, on: () => undefined },
   ipcMain: { handle: (name: string, handler: (...args: unknown[]) => unknown) => main.handlers.set(name, handler) }
 }))
 const nativeModule = '../../../electron/prepared-submissions'

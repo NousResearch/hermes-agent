@@ -82,7 +82,6 @@ import {
   $profileColors,
   $profiles,
   $profileScope,
-  type AgentProfileRoute,
   ALL_PROFILES,
   messagingTotalsKey,
   normalizeProfileKey
@@ -175,6 +174,7 @@ import {
   useGatewayProjectTree,
   useRepoWorktreeMap
 } from './projects'
+import type { NewSessionOwner } from './projects/gateway-project-rows'
 import { WorktreeDialog } from './projects/worktree-dialog'
 import { searchResultToSession } from './search-result-to-session'
 import {
@@ -308,7 +308,7 @@ interface ChatSidebarProps extends React.ComponentProps<typeof Sidebar> {
   onDeleteSession: (sessionId: string, session?: SessionInfo) => void
   onArchiveSession: (sessionId: string, session?: SessionInfo) => void
   onBranchSession: (sessionId: string, profile?: string, session?: SessionInfo) => void
-  onNewSessionInWorkspace: (path: null | string, owner?: AgentProfileRoute) => void
+  onNewSessionInWorkspace: (path: null | string, owner?: NewSessionOwner) => void
   /** Create a brand-new session and open it as a tile. `dir` is the dock edge
    *  (or `center` to stack a tab); `anchor`/`before` optionally pin it to a
    *  specific zone / tab-strip slot, and `cwd` pins it to a project's path —

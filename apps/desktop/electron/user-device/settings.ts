@@ -1,21 +1,27 @@
-// The persisted half of "Execution on this computer": each agent's answer
-// (keyed by userDeviceAgentKey; an agent with none has not been asked yet) and
-// this install's stable device id. One small JSON file in userData; a missing
-// or malformed file reads as a fresh install. The machine-wide `mode` an older
-// build saved is not read: the setting is per agent. An older build's per-agent
-// Ask every time / Always allow read as not asked yet (everyone is asked once).
+// Desktop and Light may share userData, but never their device ids or consent.
+// Older per-agent Ask / Always settings are not answers to Desktop's first-use question.
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { savedUserDeviceMode, type UserDeviceMode } from '../../../shared/src/user-device'
+import { savedUserDeviceMode, type UserDeviceMode, type UserDevicePolicy } from '../../../shared/src/user-device'
+import type { RegistryConnection } from '../connection-registry'
+
+import { userDeviceTargetKey } from './target'
 
 export interface UserDeviceSettings {
   agents: Record<string, UserDeviceMode>
   deviceId: string
+  targets?: Record<string, string>
+}
+
+// Registry ids are recycled and the shared list can change while Desktop is closed.
+export function deviceTarget(row: RegistryConnection): string {
+  return crypto.createHash('sha256').update(userDeviceTargetKey(row)).digest('hex')
 }
 
 export const USER_DEVICE_SETTINGS_FILE = 'user-device.json'
+export const LIGHT_USER_DEVICE_SETTINGS_FILE = 'user-device-light.json'
 
 function readRaw(file: string): Record<string, unknown> {
   try {
@@ -32,13 +38,18 @@ function isAgentKey(key: string): boolean {
   try {
     const parsed = JSON.parse(key)
 
-    return Array.isArray(parsed) && parsed.length === 2 && parsed.every(part => typeof part === 'string' && part)
+    return (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      parsed.every(part => typeof part === 'string' && part) &&
+      JSON.stringify(parsed) === key
+    )
   } catch {
     return false
   }
 }
 
-function readAgents(raw: unknown): Record<string, UserDeviceMode> {
+function readAgents(raw: unknown, defaultMode: UserDevicePolicy['defaultMode']): Record<string, UserDeviceMode> {
   if (!raw || typeof raw !== 'object') {
     return {}
   }
@@ -47,19 +58,22 @@ function readAgents(raw: unknown): Record<string, UserDeviceMode> {
     Object.entries(raw).flatMap(([key, value]) => {
       const mode = savedUserDeviceMode(value)
 
-      return isAgentKey(key) && mode ? [[key, mode]] : []
+      return isAgentKey(key) && mode && mode !== defaultMode ? [[key, mode]] : []
     })
   )
 }
 
 /** The saved settings; mints and saves a device id the first time one is missing. */
-export function readUserDeviceSettings(file: string): UserDeviceSettings {
+export function readUserDeviceSettings(file: string, defaultMode: UserDevicePolicy['defaultMode']): UserDeviceSettings {
   const raw = readRaw(file)
-  const agents = readAgents(raw.agents)
   const saved = typeof raw.deviceId === 'string' && /^[a-z0-9-]{8,64}$/.test(raw.deviceId) ? raw.deviceId : ''
 
+  const agents = !saved && defaultMode === 'off' ? {} : readAgents(raw.agents, defaultMode)
+
   if (saved) {
-    return { agents, deviceId: saved }
+    const targets = raw.targets && typeof raw.targets === 'object' ? (raw.targets as Record<string, string>) : {}
+
+    return { agents, deviceId: saved, ...(defaultMode === 'off' ? { targets } : {}) }
   }
 
   const settings = { agents, deviceId: crypto.randomUUID() }

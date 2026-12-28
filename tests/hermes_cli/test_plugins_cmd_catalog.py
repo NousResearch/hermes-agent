@@ -258,6 +258,43 @@ def test_url_install_of_an_archived_handoff_repo_is_repinned_to_its_catalog_entr
     assert record["source"] == world["repo"].as_uri() and record["catalog"]["repo"] == world["repo"].as_uri()
 
 
+def test_pinned_url_install_of_a_catalog_entrys_own_source_is_that_entry(world):
+    """`install <repo>#<subdir> --ref X` is the catalog entry cloned from that repo: the Marketplace card
+    shows it installed (no second, unlinked row) and an off-pin sha offers the reviewed update. The link
+    is computed from the record against the current catalog on every read, never stored."""
+    from hermes_cli import plugins_updates
+    from hermes_cli.plugins_auto_update import held_with_ref
+    source = world["repo"].as_uri()
+    target = pc._install_plugin_core(source, force=False)[0]
+    assert cat.read_catalog_sidecar(target, linked=True) is None  # control: an unpinned clone keeps its git-pull updates
+    target = pc._install_plugin_core(source, force=True, ref=world["sha2"])[0]
+    record = pc._read_install_metadata()["cat-plugin"]
+    checks = plugins_updates.run_checks(pc._plugins_dir(), include_pip=False, fetch=str, ls_remote=str)
+    assert [r.klass for r in checks if r.name == "cat-plugin"] == ["catalog"]
+    assert held_with_ref(record)  # off the reviewed pin: unattended updates never move it
+    assert cat.read_catalog_sidecar(target, linked=True)["catalog_name"] == "cat-plugin"
+    assert cat.read_catalog_sidecar(target) is None  # unattended reuse (default installs) never sees the link
+    state = cat.installed_catalog_state({"cat-plugin": {"dir": str(target), "runtime_status": None}})
+    assert state["entries"][0]["installed"] is True and state["entries"][0]["update_available"] is True
+    assert "catalog" not in pc._read_install_metadata()["cat-plugin"]  # nothing persisted to go stale
+    # A second installed copy of the entry: neither is linked. A copy whose folder was deleted claims nothing.
+    pc._update_install_record("cat-copy", lambda _r: record)
+    assert cat.read_catalog_sidecar(target, linked=True)["catalog_name"] == "cat-plugin"
+    (pc._plugins_dir() / "cat-copy").mkdir()
+    assert cat.read_catalog_sidecar(target, linked=True) is None
+    (pc._plugins_dir() / "cat-copy").rmdir()
+    pc._update_install_record("cat-copy", lambda _r: None)
+    # At the reviewed sha it reads exactly as `install cat-plugin --ref <pin>`: reviewed, not held.
+    target = pc._install_plugin_core(source, force=True, ref=world["sha1"])[0]
+    assert cat.read_catalog_sidecar(target, linked=True)["pin"] == world["sha1"]
+    assert not held_with_ref(pc._read_install_metadata()["cat-plugin"])
+    # ...and it keeps following the catalog after the reviewed pin moves on.
+    world["state"]["pin"] = world["sha2"]
+    assert not held_with_ref(pc._read_install_metadata()["cat-plugin"])
+    state = cat.installed_catalog_state({"cat-plugin": {"dir": str(target), "runtime_status": None}})
+    assert state["entries"][0]["update_available"] is True
+
+
 def test_ref_install_records_installed_sha_so_update_is_offered(world):
     """`install NAME --ref X` checks out X, not the reviewed pin; provenance must say X so list/TUI flag the
     drift and `update` re-pins instead of answering 'already at catalog pin'."""

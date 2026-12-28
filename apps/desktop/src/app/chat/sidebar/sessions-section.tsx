@@ -27,7 +27,6 @@ import {
   listGroupNodeId,
   toggleWorkspaceNodeCollapsed
 } from '@/store/layout'
-import type { AgentProfileRoute } from '@/store/profile'
 import { sessionPinId } from '@/store/session'
 import { $sessionDotStateById, hasLiveTurn } from '@/store/session-dot-state'
 
@@ -42,6 +41,7 @@ import {
   SidebarWorkspaceGroup,
   type SidebarWorkspaceTree
 } from './projects'
+import type { NewSessionOwner } from './projects/gateway-project-rows'
 import { WorkspaceAddButton } from './projects/workspace-header'
 import { ReorderableList, useSortableBindings } from './reorderable-list'
 import { SidebarSessionSkeletons } from './section-states'
@@ -126,7 +126,7 @@ interface SidebarSessionsSectionProps {
   onBranchSession?: (sessionId: string, profile?: string, session?: SessionInfo) => void
   onTogglePin: (sessionId: string) => void
   onToggleUnread: (sessionId: string) => void
-  onNewSessionInWorkspace?: (path: null | string, owner?: AgentProfileRoute) => void
+  onNewSessionInWorkspace?: (path: null | string, owner?: NewSessionOwner) => void
   /** Create a new session as a tile at a drop target (drag from a project "+"). */
   onNewSessionSplit?: NewSessionSplitHandler
   pinned: boolean
@@ -175,7 +175,7 @@ interface SidebarSessionsSectionProps {
   // orderRowsWithinGroups). Chronology decides the groups; this decides the
   // sequence inside one, so a reorder no longer costs the whole list its
   // dividers. Pinned passes nothing — its rows arrive in pin order already.
-  manualOrderIds?: string[]
+  manualOrderIds?: readonly string[]
   // The flat session list is the only hand-reorderable surface (grouped/project
   // views sort deterministically), so it owns the one ReorderableList.
   onReorderSessions?: (ids: string[]) => void

@@ -6,6 +6,7 @@
     "commands",
     "services",
     "models",
+    "gemini",
     "context",
     "memory",
     "terminal",

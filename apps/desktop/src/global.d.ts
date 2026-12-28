@@ -5,6 +5,7 @@ import type { TranslucencyState } from '@hermes/shared/translucency'
 import type { ChallengeOutcome } from '../electron/challenge-window'
 import type { CloudMachinesBridge } from '../electron/cloud-machines-types'
 import type { ScreenshotApi } from '../electron/command-screenshot-types'
+import type { RemoteLaunchTarget } from '../electron/feature-flags'
 import type { GatewayServiceBridge } from '../electron/gateway-service-types'
 import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
@@ -259,7 +260,9 @@ declare global {
       // Desktop only: the Webapp's own source is the gateway serving it.
       transferSource?: (profile?: null | string) => Promise<string>
       saveConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
-      applyConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
+      /** Light preflights in selection order. Only the picker can receive a failed pick. */
+      applyConnectionConfig(payload: DesktopConnectionConfigInput & { cloudSelection: DesktopCloudAgent[] }): Promise<DesktopConnectionConfig | { failedPick: number }>
+      applyConnectionConfig(payload: DesktopConnectionConfigInput): Promise<DesktopConnectionConfig>
       testConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionTestResult>
       // Plugin SDK host.setProfileBackend / clearProfileBackend. Main confirms
       // natively; `confirm*` asks first and returns a one-time grant.
@@ -382,6 +385,10 @@ declare global {
       readFileDataUrl: (filePath: string, mode?: 'automatic') => Promise<string | HermesReadFileErrorResult>
       /** Remote non-image attach: higher dedicated cap than preview/Settings default. */
       readFileDataUrlForAttach?: (filePath: string) => Promise<string | HermesReadFileErrorResult>
+      /** Upload an image or clip on this machine to the gateway's chat staging route. Main reads and
+       *  streams the file, so its bytes never cross IPC. Absent, or refused as "No handler registered",
+       *  on an older shell. */
+      uploadLocalFile?: <T>(request: HermesLocalFileUploadRequest) => Promise<T>
       /** Settings → Chat: max size for local files loaded as data URLs (attach/preview). */
       dataUrlReadMax?: {
         get: () => Promise<{ defaultMaxMb: number; maxBytes: number; maxMb: number }>
@@ -497,10 +504,16 @@ declare global {
       translucencySupported?: boolean
       /** Feature flag: the local-models UI is enabled. */
       localModelsEnabled?: boolean
+      /** Artifact capability, not a restriction on opted-in device tools. */
+      remoteOnlyBackend?: boolean
       /** Dev-only launch flag (`--fresh-install`, unpackaged builds): onboarding treats this launch as a fresh install. */
       assumeFreshInstall?: boolean
       /** Main-process fact: this app launch's id, the same in every window until the app quits. */
       launchId?: string
+      /** Main-process fact: the profile this machine serves the window's first connection as. Null when
+       *  that connection is to another machine. */
+      localProfile?: null | string
+      remoteLaunch?: null | RemoteLaunchTarget
       /** Sanitized local `display.skin`, available before any gateway connects. */
       localSkin?: { profile: string; skin: HermesSkin } | null
       /** This machine's shared UI preferences store (#145213): preload IPC natively,
@@ -521,6 +534,10 @@ declare global {
       setArchiveUndoShortcutActive?: (active: boolean) => void
       /** macOS Edit → Undo (tagged `menu`) and the claimed ⌘Z: run the archive restore. */
       onUndoShortcut?: (callback: (source?: 'menu') => void) => () => void
+      /** Tell main whether focus sits in a file preview body that owns Edit → Select All. */
+      setPreviewSelectAllActive?: (active: boolean) => void
+      /** Edit → Select All (macOS ⌘A) while this window claimed it: select the focused preview body. */
+      onPreviewSelectAll?: (callback: () => void) => () => void
       onF12Shortcut?: (
         callback: (input: {
           alt?: boolean
@@ -761,6 +778,8 @@ declare global {
         newProfile: string
       }) => Promise<{ ok: boolean }>
       dropPreviewSigninsForProfile?: (request: { profile: string }) => Promise<{ ok: boolean }>
+      /** The saved gateway getConnection(profile) dials for this window, before it answers. */
+      getConnectionTarget?: (profile?: null | string) => Promise<null | string>
       setActiveConnectionRoute?: (
         route: {
           connectionId?: null | string
@@ -826,6 +845,12 @@ declare global {
         sourceMoved?: boolean
         /** A plugin of that name is installed: Force replaces it. */
         exists?: boolean
+      }>
+      /** Move the app's copy of a plugin's page to the commit an agent on another machine has. Only a copy that
+       *  follows this `follower` (or nobody yet) and came from the same repository moves; else `skipped`. */
+      followDesktopHalf?: (payload: { package: string; source: string; sha: string; follower: string }) => Promise<{
+        status: 'current' | 'failed' | 'skipped' | 'updated'
+        error?: string
       }>
       /** Delete a STANDALONE desktop plugin folder (`<desktop-plugins root>/<name>`);
        *  Electron re-checks containment and refuses unified-package halves. */
@@ -1308,6 +1333,8 @@ export interface HermesActiveWork {
   titles: string[]
   /** Speech output still consumes the frame-published transcript while streaming. */
   voiceActive?: boolean
+  /** File names with unsaved Files-pane edits; the main process asks before discarding them. */
+  unsavedFiles?: string[]
 }
 
 export interface HermesWindowState {
@@ -1467,6 +1494,7 @@ export interface DesktopRegistryConnection {
   remoteHermesPath?: string
   remoteProfile?: string
   agentExec?: boolean
+  description?: string
   tokenSet: boolean
   tokenPreview: null | string
   // Names of the stored extra gateway headers (Cloudflare Access etc.);
@@ -1483,6 +1511,7 @@ export interface DesktopRegistryConnection {
   // user saved by hand). See electron/cloud-machines-types.ts.
   cloudAccountId?: string
   cloudMachineId?: string
+  portalAgentId?: string
   autoDiscovered?: boolean
 }
 
@@ -1525,6 +1554,7 @@ export interface DesktopRegistryConnectionInput {
   remoteHermesPath?: string
   remoteProfile?: string
   agentExec?: boolean
+  description?: string
 }
 
 // One agent in the union roster: a profile on a registered source, with the
@@ -1641,6 +1671,8 @@ export interface DesktopConnectionProbeResult {
   baseUrl: string
   reachable: boolean
   authMode: 'oauth' | 'token' | 'unknown'
+  /** The gateway takes a session token, even when `authMode` is `oauth`. */
+  acceptsSessionToken: boolean
   providers: DesktopAuthProvider[]
   version: string | null
   error: string | null
@@ -1887,6 +1919,12 @@ export interface HermesApiRequest {
   priority?: 'foreground'
 }
 
+export interface HermesLocalFileUploadRequest extends Pick<HermesApiRequest, 'connectionId' | 'passive' | 'profile'> {
+  filePath: string
+  filename: string
+  path: '/api/chat/image-upload' | '/api/chat/media-upload'
+}
+
 export interface HermesPreviewTarget {
   binary?: boolean
   byteSize?: number
@@ -1905,6 +1943,8 @@ export interface HermesPreviewTarget {
 export interface HermesReadFileTextResult {
   binary?: boolean
   byteSize?: number
+  /** The gateway's write-text can write text as sent (`exact`). Missing on gateways that write in text mode. */
+  exactWrites?: boolean
   language?: string
   mimeType?: string
   path: string

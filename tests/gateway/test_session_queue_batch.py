@@ -90,3 +90,44 @@ async def test_plain_prompts_still_batch_together():
     pending = [_row('a', 'first'), _row('b', 'second')]
 
     assert [row['request_id'] for row in await ready_batch(None, None, _live(), pending)] == ['a', 'b']
+
+
+def _with_images(row, *names):
+    row['payload']['attachments_v1'] = {'media': [{'path': f'/m/{n}', 'sha256': n, 'size': 1} for n in names],
+                                        'media_types': ['image/png'] * len(names)}
+    return row
+
+
+@pytest.mark.parametrize('split', [(1, 2), (2, 1), (0, 3), (3, 0)])
+def test_a_joined_turn_says_which_message_each_image_came_with(split):
+    """Captions are joined and images pooled, so the text alone must keep each image with its message."""
+    from gateway.session_queue_batch import compile_claim
+
+    images = ['a.png', 'b.png', 'c.png']
+    rows = [_with_images(_row('p', 'March'), *images[:split[0]]) if split[0] else _row('p', 'March'),
+            _with_images(_row('q', 'April'), *images[split[0]:]) if split[1] else _row('q', 'April')]
+    rows = [dict(row, admission_id=row['request_id'], seq=i) for i, row in enumerate(rows)]
+    claim = compile_claim(rows[0], rows)
+    march, april = claim['payload']['text'].split('April')
+    assert [[f'image {n}' in part for n in (1, 2, 3)] for part in (march, april)] == [
+        [n <= split[0] for n in (1, 2, 3)], [n > split[0] for n in (1, 2, 3)]]
+    assert claim['goal_reply'] == ((0, 'March'), (1, 'April'))
+
+
+@pytest.mark.parametrize('mime', ['audio/wav', 'video/mp4', 'application/pdf'])
+def test_non_image_notes_do_not_promise_delivery_order(mime):
+    from gateway.session_queue_batch import compile_claim
+
+    rows = [_with_images(_row(n, n), n) for n in ('March', 'April')]
+    for i, row in enumerate(rows):
+        row.update(admission_id=row['request_id'], seq=i)
+        row['payload']['attachments_v1']['media_types'] = [mime]
+    # Fallback adapters may prepend file notes in reverse order.
+    assert compile_claim(rows[0], rows)['payload']['text'] == 'March\n\nApril'
+
+
+def test_a_joined_turn_without_images_gains_no_text():
+    from gateway.session_queue_batch import compile_claim
+
+    rows = [dict(_row(n, n), admission_id=n, seq=i) for i, n in enumerate(('a', 'b'))]
+    assert compile_claim(rows[0], rows)['payload']['text'] == 'a\n\nb'

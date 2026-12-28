@@ -1,5 +1,6 @@
 """SDK provider contracts at the native registry boundary."""
 
+import importlib
 from pathlib import Path
 from typing import get_type_hints
 
@@ -59,10 +60,18 @@ def test_public_contracts_are_the_host_types() -> None:
 def test_terminal_exports() -> None:
     assert terminal.transform_output is hooks.terminal.transform_output
     for name in (
-        "HostLaunch", "HostSandbox", "ProcessHandle", "ScriptBackend", "ShellPolicy", "ShellScript",
+        "HostLaunch", "HostSandbox", "ProcessHandle", "ScriptBackend", "ShellBackend", "ShellPolicy", "ShellScript",
         "TerminalEnvironment", "TerminalEnvironmentProvider",
     ):
         assert getattr(terminal, name) is getattr(terminal_env_provider, name)
+    for module, names in (
+        ("hermes_constants", ("SCRATCH_DIR_MARKER_ENV", "SCRATCH_TMP_ENV_VARS")),
+        ("hermes_cli.config_defaults", ("DEFAULT_SANDBOX_IMAGE",)),
+        ("terminal_backends.environment", ("EnvironmentConnectionError",)),
+        ("terminal_backends.path_utils", ("sanitize_task_id_for_path",)),
+    ):
+        for name in names:
+            assert name in terminal.__all__ and getattr(terminal, name) is getattr(importlib.import_module(module), name)
 
 
 def test_model_exports() -> None:

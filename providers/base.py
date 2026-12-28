@@ -12,18 +12,28 @@ Those stay on AIAgent.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 from dataclasses import KW_ONLY, dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Mapping, Protocol, Required, TypedDict
 
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
+    from hermes_sdk.models import AccountUsage
     from providers.model import AcpOptions, EnvBuilder
 
 logger = logging.getLogger(__name__)
 
 # Sentinel for "omit temperature entirely" (Kimi: server manages it)
 OMIT_TEMPERATURE = object()
+
+
+def check_default_timeouts(**timeouts: float | None) -> None:
+    """Refuse a declared default timeout that is not a finite, positive number of seconds."""
+    for name, value in timeouts.items():
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
+                                  or not math.isfinite(value) or value <= 0):
+            raise ValueError(f"{name} must be a finite, positive number of seconds")
 
 
 class PKCESession(Protocol):
@@ -398,6 +408,15 @@ class ProviderProfile:
     # ``setup_reasoning_efforts(model) -> tuple | None``: levels the setup effort picker offers for
     # *model*; ``()`` = no reasoning control, None = the generic ladder gated by models.dev.
     setup_reasoning_efforts: Callable[[str], Any] | None = None
+    # Defaults for ``providers.<name>.request_timeout_seconds`` / ``stale_timeout_seconds``, for a provider that is
+    # slow or queues by design. The user's config and the ``HERMES_*_TIMEOUT`` variables win, and a run budget
+    # still caps the stale one.
+    request_timeout_seconds: float | None = None
+    stale_timeout_seconds: float | None = None
+
+    def __post_init__(self) -> None:
+        check_default_timeouts(request_timeout_seconds=self.request_timeout_seconds,
+                               stale_timeout_seconds=self.stale_timeout_seconds)
 
     # ── Hooks (override in subclass for complex providers) ───
 
@@ -408,21 +427,21 @@ class ProviderProfile:
 
     def fetch_account_usage(
         self, *, base_url: str | None = None, api_key: str | None = None
-    ) -> AccountUsageSnapshot | None:
+    ) -> AccountUsageSnapshot | AccountUsage | None:
         """Return an account-usage snapshot for this provider, if available.
 
         The ``/usage`` command invokes this only when no built-in account
         usage fetcher owns the provider. Implementations may make their
-        provider-specific request and must return an ``AccountUsageSnapshot``
-        or ``None``; exceptions fail open at the dispatch boundary.
+        provider-specific request and must return a ``hermes_sdk.models.AccountUsage``,
+        an ``AccountUsageSnapshot`` or ``None``; exceptions fail open at the dispatch boundary.
         """
         return None
 
     def account_usage_policy(self) -> Mapping[str, Any] | None:
         """How surfaces fetch and display this provider's account usage (see :class:`AccountUsagePolicy`).
 
-        None (the default) keeps the built-in behavior: background cache refresh, a chip only when
-        nearly spent. Return a plain ``dict``; unknown keys and bad values are ignored.
+        None (the default) keeps the built-in behavior: background cache refresh and a chip in
+        the model picker. Return a plain ``dict``; unknown keys and bad values are ignored.
         """
         return None
 
@@ -528,7 +547,8 @@ class ProviderProfile:
         return None
 
     def get_usage_cost(self, model: str, usage: Any) -> Any | None:
-        """Optional CostResult from canonical usage; distinguish estimates from invoices."""
+        """Optional ``hermes_sdk.models.UsageCost`` or ``CostResult`` from canonical usage; distinguish
+        estimates from invoices."""
         return None
 
     def get_max_tokens(self, model: str | None) -> int | None:

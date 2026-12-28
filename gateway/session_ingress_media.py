@@ -6,7 +6,7 @@ native bytes are released by ``release_admission_media`` once their row is
 terminal and no live native input or retained API image context still holds them.
 """
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 import hashlib
 import json
@@ -28,6 +28,7 @@ from utils import fsync_directory
 logger = logging.getLogger(__name__)
 
 _API_IMAGE_NAME = re.compile(r'api_[0-9a-f]{32}\.(png|jpg|gif|webp)')
+_TOOL_IMAGE_NAME = re.compile(r'tool_[0-9a-f]{32}\.(png|jpg|gif|webp)')
 _SHA256_NAME = re.compile(r'[0-9a-f]{64}')
 
 
@@ -138,6 +139,24 @@ async def release_abandoned_capture(scope):
         await asyncio.to_thread(release_unheld_media, authority_persistence(scope.authority), references)
 
 
+def release_refused_capture(authority, request, payload):
+    """Retire refused captures without deleting shared bytes or masking the original refusal.
+    Failed collection is retried by delete/prune."""
+    media = payload.get('attachments_v1', {}).get('media', [])
+    if not media:
+        return
+    drop_capture_lease()  # its own lease must not keep the refused bytes from collection
+    from gateway.session_persistence import authority_persistence
+    from session_retention import collect_retired_media
+    from session_rules.media import admission_media_references
+    try:
+        store = authority_persistence(authority)
+        store.admissions.record_retired_media(admission_media_references({'attachments_v1': {'media': media}}))
+        collect_retired_media(store, store.scope.profile_dir)
+    except Exception:
+        logger.exception(
+            'Releasing refused attachments of request %s failed', request.request_id)
+
 def native_inputs_store():
     """The store's path as the profile names it, unresolved. The one value ``make_user_dir`` gets:
     ``resolve()`` erases a link planted below the Hermes home (``cache/documents`` -> elsewhere),
@@ -189,7 +208,9 @@ def admit_attachments(attachments, *, admitted=None):
     ``None``): a lost-ACK retry whose disposable staging file is gone reconciles against it."""
     if attachments is None:
         return {}
-    if (not isinstance(attachments, list) or not attachments or len(attachments) > _ATTACHMENT_LIMIT
+    if isinstance(attachments, list) and len(attachments) > _ATTACHMENT_LIMIT:
+        raise AuthorityRefusal('invalid_params', field='attachments', detail=f'limit is {_ATTACHMENT_LIMIT} images per message')
+    if (not isinstance(attachments, list) or not attachments
             or any(not isinstance(item, dict) or set(item) != {'path', 'mime'}
                    or not isinstance(item['path'], str) or not _admissible_mime(item['mime'])
                    for item in attachments)):
@@ -202,12 +223,19 @@ def admit_attachments(attachments, *, admitted=None):
     mimes = [item['mime'] for item in attachments]
     row = admitted() if admitted is not None else None
     committed = row['payload'].get('attachments_v1') if row is not None else None
+    if row is None or committed is None:  # no digests to compare: the capture hashes the bytes as it copies them
+        try:
+            for path in paths:
+                _check_staged(path)
+        except OSError as exc:
+            raise AuthorityRefusal('invalid_params') from exc
+        return {'attachments_v1': {'media': capture_native_media(paths), 'media_types': mimes}}
     try:
         hashes = _attachment_hashes(paths)
     except (OSError, ValueError) as exc:
         raise AuthorityRefusal('invalid_params') from exc
     if None in hashes:
-        if (committed is None or [Path(r['path']).name for r in committed['media']] != [p.name for p in paths]
+        if ([Path(r['path']).name for r in committed['media']] != [p.name for p in paths]
                 or committed['media_types'] != mimes):
             raise AuthorityRefusal('invalid_params')
         if any(digest is not None and digest != reference['sha256']
@@ -216,9 +244,9 @@ def admit_attachments(attachments, *, admitted=None):
         retry = True
     else:
         # Retry identity is the committed bytes, not the disposable staging name.
-        retry = (committed is not None and committed['media_types'] == mimes
+        retry = (committed['media_types'] == mimes
                  and [r['sha256'] for r in committed['media']] == hashes)
-    if retry and row is not None and committed is not None:
+    if retry:
         # A live row still executes these bytes, so they must verify; a terminal row is
         # exact-retry evidence by digest only. ``admissions.admit`` still checks the digest.
         if row['status'] != 'terminal':
@@ -317,13 +345,17 @@ def reconcile_native_retry(store, *, principal_id, session_id, request_id, paylo
         release_unheld_media(store, unowned, retain_history=False)
     return resolved
 
+def _check_staged(path):
+    """Staging must not provide a second name for a file outside it."""
+    if path.lstat().st_nlink != 1:
+        raise AuthorityRefusal('invalid_params')
+
+
 def _attachment_hashes(paths):
     hashes = []
     for path in paths:
         try:
-            # Staging must not provide a second name for a file outside it.
-            if path.lstat().st_nlink != 1:
-                raise AuthorityRefusal('invalid_params')
+            _check_staged(path)
             hashes.append(_sha256(path))
         except FileNotFoundError:
             # One pruned file cannot skip validation of the remaining batch.
@@ -474,7 +506,6 @@ def capture_native_media(paths):
             total = sum(reference['size'] for reference in references)
         for temporary, reference in zip(staged, references):
             target = Path(reference['path'])
-            root = target.parent.parent
             if target.parent.resolve() != target.parent:
                 raise AuthorityRefusal('invalid_params')
             make_user_dir(native_inputs_store() / target.parent.name, mode=0o700, exist_ok=True)
@@ -490,7 +521,10 @@ def capture_native_media(paths):
                 else:
                     os.replace(temporary, target)
                 short_media_path(target, publish=True)
-            for directory in (target.parent, root, root.parent, root.parent.parent, root.parent.parent.parent):
+            fsync_directory(target.parent)
+        # The store and its parents hold every file's directory: one sync covers the batch.
+        for root in dict.fromkeys(Path(reference['path']).parent.parent for reference in references):
+            for directory in (root, root.parent, root.parent.parent, root.parent.parent.parent):
                 fsync_directory(directory)
     finally:
         for temporary in staged:
@@ -528,6 +562,8 @@ def _capture_file(path, limit, total, references, staged):
         if target.parent.resolve() != target.parent:
             raise AuthorityRefusal('invalid_params')
         reference = {'path': str(target), 'sha256': digest.hexdigest(), 'size': size}
+        with _lease_lock:
+            _drop_misplaced_encode(target.parent)
         if target.exists() or target.is_symlink():
             restore_native_media([reference])
         references.append(reference)
@@ -639,7 +675,7 @@ def sweep_settled_media(store, *, now=None):
         return 0
     _last_sweep[key] = now
     cutoff = now - MEDIA_CACHE_MAX_AGE_HOURS * 3600
-    stale = {}
+    stale = _aged_tool_images(store, cutoff)
     for media in store.admissions.settled_media():
         for reference in media:
             try:
@@ -651,12 +687,29 @@ def sweep_settled_media(store, *, now=None):
     return released + _sweep_unadmitted_media(store, cutoff, settled=stale)
 
 
+def _aged_tool_images(store, cutoff):
+    """Images a tool showed the model (``agent.image_replay.retain_tool_image``) have no admission
+    to hold them, and their own tool row always names them: the media-cache age bounds them like
+    settled chat media. Enumerated only when *store* is the active profile's, as
+    ``collect_unheld_api_images`` does."""
+    from hermes_constants import get_hermes_home
+    if store.scope.profile_dir != get_hermes_home().resolve():
+        return {}
+    aged = {}
+    for path in _media_root().glob('*/tool_*'):
+        with suppress(OSError):
+            if _TOOL_IMAGE_NAME.fullmatch(path.name) and path.stat(follow_symlinks=False).st_mtime < cutoff:
+                aged[str(path)] = {'path': str(path), 'sha256': path.parent.name}
+    return aged
+
+
 def _sweep_unadmitted_media(store, cutoff, *, settled):
     """Aged retained files no settled admission lists (an unadmitted ``/steer``/side/command capture,
     or a capture whose admission never committed): released only when no live admission, transcript
     row, lease or hold names them, so hosted documents and anything a transcript still tells an agent
     to open stay. API images keep their own collector. Enumerates the ACTIVE home's media root, so a
-    store of another profile collects nothing (``collect_unheld_api_images``)."""
+    store of another profile collects nothing (``collect_unheld_api_images``). An encode finished after
+    its video was released goes too: nothing else would find it."""
     from hermes_constants import get_hermes_home
     if store.scope.profile_dir != get_hermes_home().resolve():
         return 0
@@ -675,6 +728,10 @@ def _sweep_unadmitted_media(store, cutoff, *, settled):
                     orphans.append({'path': str(path), 'sha256': path.parent.name})
             except OSError:
                 continue
+        for encode in root.glob('*' + _KEPT_ENCODE_SUFFIX):
+            with suppress(OSError), _lease_lock:
+                if not encode.with_name(encode.name.removesuffix(_KEPT_ENCODE_SUFFIX)).exists():
+                    encode.unlink()
     except OSError:
         return 0
     return release_unheld_media(store, orphans) if orphans else 0
@@ -713,6 +770,30 @@ def _collectable(references, root):
             and Path(reference['path']).parent.name == reference['sha256'] and Path(reference['path']).exists()]
 
 
+_KEPT_ENCODE_SUFFIX = '.sent.mp4'
+
+
+def _encode_beside(folder):
+    return folder.with_name(folder.name + _KEPT_ENCODE_SUFFIX)
+
+
+def _drop_misplaced_encode(folder):
+    """v1.1.1 kept the encode inside the digest folder, under a name an attachment can have. Bytes that are not
+    the folder's are that encode. The caller holds ``_lease_lock``, so no capture publishes in between."""
+    encode = folder / _KEPT_ENCODE_SUFFIX
+    with suppress(OSError, ValueError):
+        if encode.is_file() and _sha256(encode) != folder.name:
+            encode.unlink()
+
+
+def kept_encode_path(path):
+    """Where the re-encoded copy sent for a retained video is kept: beside the digest folder, because inside it
+    any name can be an attachment's. Every retained name of these bytes shares it, and ``_unlink_unheld`` removes
+    it with the last one. *path* may be the short name; ``None`` for a file this store does not hold."""
+    folder = native_inputs_root() / _sha256(path.resolve())
+    return _encode_beside(folder) if folder.is_dir() else None
+
+
 def _unlink_unheld(references, held, identities, touched):
     """Unlink each reference outside *held* that no capture lease, *touched* path or held file
     identity keeps; the count."""
@@ -731,8 +812,10 @@ def _unlink_unheld(references, held, identities, touched):
                 if alias := short_media_path(path):
                     alias.unlink(missing_ok=True)
                 path.unlink()
-            released += 1
-            path.parent.rmdir()
+                released += 1
+                _drop_misplaced_encode(path.parent)
+                path.parent.rmdir()
+                _encode_beside(path.parent).unlink(missing_ok=True)
         except (OSError, ValueError):
             continue
     return released

@@ -12,6 +12,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from .adapters import DISPOSED_ERROR, _rebuilt
+from .delivery import event_delivered
 from .services import bind_services
 from .sessions import bind_session
 
@@ -71,6 +72,10 @@ def _once(callback: Callable[[], None]) -> Callable[..., None]:
     return release
 
 
+class ProviderRefused(ValueError):
+    """The registrar declined a valid provider: its install source, or a name Hermes already uses."""
+
+
 class Activation:
     def __init__(self, ctx: "Registrar") -> None:
         self.ctx = ctx
@@ -116,7 +121,8 @@ class Activation:
         from tools.registry import tool_error
 
         def handle(
-            args: dict[str, object], session_id: str = "", task_id: str | None = None
+            args: dict[str, object], session_id: str = "", task_id: str | None = None,
+            conversation_id: str | None = None, user_task: str | None = None,
         ) -> str:
             try:
                 values = tool.parse(args)
@@ -129,6 +135,8 @@ class Activation:
             call = ToolCall(
                 session_id or "",
                 task_id=task_id,
+                conversation_id=conversation_id or None,
+                user_task=user_task or None,
                 _interrupted=self.ctx.tool_interrupted,
                 _services=self.services,
                 _session=self.session(session_id or ""),
@@ -162,7 +170,11 @@ class Activation:
 
         def apply(event: "Event | ModelOutput | dict[str, object]", session_id: str) -> object:
             hook = subscription.hook
-            snapshot = hook.restore(event) if isinstance(event, dict) else event
+            try:
+                snapshot = hook.restore(event) if isinstance(event, dict) else event
+            except (TypeError, ValueError) as exc:
+                return {"uninspectable": str(exc)}  # an exception would lose its type on the plugin host wire
+            event_delivered()
             ctx = HookContext(
                 self.ctx.plugin_id,
                 _services=self.services,
@@ -224,21 +236,25 @@ class Activation:
         def invoke(
             values: Mapping[str, "CliScalar | list[CliScalar] | None"],
             *,
-            cli_echo: Callable[[str], object],
+            cli_echo: Callable[..., object],
             cli_wait: Callable[[float | None], object],
-            cli_choose: Callable[[str, list[str], int], int | None],
+            cli_choose: Callable[..., int | None],
             cli_checklist: Callable[[str, list[str], list[int]], list[int] | None],
             cli_ask: Callable[[str, str, bool], str | None],
             cli_confirm: Callable[[str, bool], bool],
-            cli_model: Callable[[list[str], str, str], str | None],
+            cli_model: Callable[..., str | None],
+            cli_interactive: bool = False,
+            cli_read_input: Callable[[bool, int], str] | None = None,
+            cli_open_browser: Callable[[str], bool] | None = None,
         ) -> tuple[str, int] | None:
             frozen: dict[str, CliValue] = {
                 key: tuple(value) if isinstance(value, list) else value
                 for key, value in values.items()
             }
             context = CliContext(
-                self.ctx.plugin_id, self.services, _echo=cli_echo, _wait=cli_wait,
-                ui=CliUI(cli_choose, cli_checklist, cli_ask, cli_confirm, cli_model),
+                self.ctx.plugin_id, self.services, _echo=cli_echo, _wait=cli_wait, _styled=cli_echo,
+                ui=CliUI(cli_choose, cli_checklist, cli_ask, cli_confirm, cli_model, interactive=cli_interactive,
+                         _read_input=cli_read_input, _open_browser=cli_open_browser),
             )
             result = command.callback(context, frozen)
             if result is None:
@@ -318,15 +334,19 @@ class Activation:
                         "optional": arg.optional,
                         "repeat": arg.repeat,
                         "negatable": arg.negatable,
+                        "aliases": arg.aliases,
+                        "hidden": arg.hidden,
                     }
                     for arg in item.arguments
                 ]
                 cli.setdefault(command, []).append(
                     {
                         "path": path,
+                        "aliases": item.aliases,
                         "description": item.description,
                         "fields": fields,
                         "handler": self.cli_handler(item),
+                        "terminal": True,
                     }
                 )
             else:
@@ -367,7 +387,17 @@ class Activation:
         if matched == "register_context_reference":
             return
         if handle is None:
-            raise ValueError(f"Registration refused for provider {getattr(provider, 'name', provider)}")
+            raise ProviderRefused(f"Registration refused for provider {getattr(provider, 'name', provider)}")
+
+    def _bind_optional_provider(self, provider: "Provider") -> None:
+        """Skip a provider Hermes refuses; a broken declaration (``TypeError``) still fails the load."""
+        from hermes_cli.plugin_host_wire import PluginHostUnsupported
+
+        try:
+            self.bind_provider(provider)
+        except (ProviderRefused, PluginHostUnsupported) as refusal:
+            logging.getLogger(__name__).warning(
+                "Plugin %s loads without an optional provider: %s", self.ctx.plugin_id, refusal)
 
     def bind(self, declaration: "Plugin") -> None:
         if declaration.model_factories:
@@ -375,7 +405,7 @@ class Activation:
         if declaration.surfaces:
             from hermes_cli.plugin_sdk.surface import bind_surfaces
 
-            bind_surfaces(self.ctx, declaration)
+            bind_surfaces(self.ctx, declaration, self.services)
         if declaration.platforms or declaration.endpoints:
             from hermes_cli.plugin_sdk.platform import bind_endpoints, bind_platforms
 
@@ -397,8 +427,9 @@ class Activation:
             )
             if registered is None:
                 raise ValueError(f"Cannot register automation blueprint {blueprint.key}")
+        optional = {id(item) for item in declaration.optional_providers}
         for provider in declaration.providers:
-            self.bind_provider(provider)
+            (self._bind_optional_provider if id(provider) in optional else self.bind_provider)(provider)
         if declaration.provider_factories or declaration.speech_factories:
             from hermes_sdk.providers import TTSProvider, TranscriptionProvider, identity
 
@@ -411,7 +442,7 @@ class Activation:
                 if key in seen:
                     raise ValueError(f"Duplicate provider: {key[1]}")
                 seen.add(key)
-                self.bind_provider(provider)
+                (self._bind_optional_provider if id(factory) in optional else self.bind_provider)(provider)
         for tool in declaration.tools:
             self.ctx.register_tool(
                 name=tool.name,
@@ -424,6 +455,7 @@ class Activation:
                 check_fn=self.availability(tool),
                 strict_args=True,
                 validate_args=tool.validate,
+                default_platforms=tool.default_platforms,
             )
         for sub in declaration.subscriptions:
             self.ctx.register_hook(

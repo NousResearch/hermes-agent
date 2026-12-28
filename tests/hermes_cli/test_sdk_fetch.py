@@ -135,7 +135,7 @@ def test_http_request_applies_profile_fetch_policy_and_host_sign_ins(probe):
     assert len(sent) == 2
 
 
-def test_secrets_set_writes_only_declared_required_names_to_the_plugin_profile(probe, tmp_path, monkeypatch):
+def test_secrets_set_writes_only_declared_names_to_the_plugin_profile(probe, tmp_path, monkeypatch):
     home, _sent, pid = probe
     managed = tmp_path / "managed"
     managed.mkdir()
@@ -145,9 +145,10 @@ def test_secrets_set_writes_only_declared_required_names_to_the_plugin_profile(p
     assert _call("probe_secret", name="PROBE_KEY", value="k-123") == {"pid": pid, "value": "k-123"}
     assert "PROBE_KEY=k-123" in (home / ".env").read_text(encoding="utf-8")
 
-    for name, words in (("PROBE_EXTRA", "requires_env"), ("OTHER_KEY", "requires_env"),
-                        ("PINNED_KEY", "administrator")):
+    assert _call("probe_secret", name="PROBE_EXTRA", value="e-1") == {"pid": pid, "value": "e-1"}
+
+    for name, words in (("OTHER_KEY", "requires_env or optional_env"), ("PINNED_KEY", "administrator")):
         refused = _call("probe_secret", name=name, value="x")
         assert words in refused["refused"], name
-    assert "PROBE_EXTRA" not in (home / ".env").read_text(encoding="utf-8")
+    assert "OTHER_KEY" not in (home / ".env").read_text(encoding="utf-8")
     assert "PINNED_KEY" not in (home / ".env").read_text(encoding="utf-8")

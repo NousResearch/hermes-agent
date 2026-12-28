@@ -14,6 +14,7 @@ from session_rules.turns import (
 )
 from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items, visible_commentary
 from agent.stream_diag import note_first_output
+from hermes_cli.gc_pace import note_streaming
 
 # Model-only compaction frames a reply must never open with: the handoff and the merged carrier's header.
 ECHOED_FRAMES = (_HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER)
@@ -478,6 +479,7 @@ class StreamDeliveryMixin:
         delivered = self._deliver_to_stream_callbacks(text)
         self._enqueue_stream_hook("on_stream_delta", delta=text, kind="text")
         if delivered:
+            note_streaming()
             self._record_streamed_assistant_text(text)
 
     def _fire_reasoning_delta(self, text: str, *, inline: bool = False) -> None:
@@ -495,6 +497,8 @@ class StreamDeliveryMixin:
             self._native_reasoning_streamed = True
         if not inline or getattr(self, "reasoning_callback", None) is not None:  # inline <think>: only where shown
             note_first_output(self, "reasoning")
+        if getattr(self, "reasoning_callback", None) is not None:
+            note_streaming()
         self._call_quietly(self.reasoning_callback, text)
         # Resolve the opt-in once per stream, not per token: each lookup took _CONFIG_LOCK and
         # serialized every streaming thread in the process behind a config cache hit.

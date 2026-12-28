@@ -28,10 +28,9 @@ def worker_prompt(holder, conn, session_id, payload):
     if set(payload) != {'system_prompt'} or not (
             payload['system_prompt'] is None or isinstance(payload['system_prompt'], str)):
         raise AuthorityRefusal('invalid_params')
-    conn.execute('UPDATE sessions SET system_prompt_hash=?, system_prompt=NULL WHERE id=?',
-                 (holder._store_system_prompt(conn, payload['system_prompt']), session_id))
-    from ..conversation._store.core import _delete_unreferenced_system_prompts
-    _delete_unreferenced_system_prompts(conn)
+    from ..conversation._store.prompt_refs import point_session_at_stored_text
+    point_session_at_stored_text(conn, session_id, 'system_prompt_hash',
+                                  holder._store_system_prompt(conn, payload['system_prompt']))
     return {'value': None}
 
 
@@ -57,18 +56,22 @@ def worker_tool_names(holder, conn, session_id, payload):
         if isinstance(pin, list) and not all(isinstance(n, str) and 0 < len(n) <= 256 for n in pin):
             raise AuthorityRefusal('invalid_params')
         # ``delegation_backend``: the backend the pinned delegate_task was built from (agent/delegation_backends.py).
+        # ``memory_provider_tool_names``: pinned tool names owned by an active memory provider (agent/tool_snapshot.py).
         backend = pin.get('delegation_backend', '') if isinstance(pin, dict) else ''
-        if isinstance(pin, dict) and (not {'version', 'tools'} <= set(pin) <= {'version', 'tools', 'delegation_backend'}
-                                      or not isinstance(pin['version'], str) or not isinstance(pin['tools'], list)
-                                      or not isinstance(backend, str) or len(backend) > 64):
+        mem_names = pin.get('memory_provider_tool_names', []) if isinstance(pin, dict) else []
+        if isinstance(pin, dict) and (
+            not {'version', 'tools'} <= set(pin) <= {'version', 'tools', 'delegation_backend', 'memory_provider_tool_names'}
+            or not isinstance(pin['version'], str) or not isinstance(pin['tools'], list)
+            or not isinstance(backend, str) or len(backend) > 64
+            or not isinstance(mem_names, list)
+            or not all(isinstance(n, str) and 0 < len(n) <= 256 for n in mem_names)
+        ):
             raise AuthorityRefusal('invalid_params')
     encoded = None if pin is None else json.dumps(pin)
     if encoded is not None and len(encoded) > 4 * 1024 * 1024:
         raise AuthorityRefusal('invalid_params')
-    conn.execute('UPDATE sessions SET tool_names=? WHERE id=?',
-                 (holder._store_system_prompt(conn, encoded), session_id))
-    from ..conversation._store.core import _delete_unreferenced_system_prompts
-    _delete_unreferenced_system_prompts(conn)
+    from ..conversation._store.prompt_refs import point_session_at_stored_text
+    point_session_at_stored_text(conn, session_id, 'tool_names', holder._store_system_prompt(conn, encoded))
     return {'value': None}
 
 

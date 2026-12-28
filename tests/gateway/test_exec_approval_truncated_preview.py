@@ -68,6 +68,19 @@ async def test_truncated_preview_is_backed_by_the_full_command_or_deny_only(comm
 
 
 @pytest.mark.asyncio
+async def test_a_file_change_holding_a_fenced_example_is_sent_whole_and_stays_approvable():
+    """AGENTS.md often holds a fenced example: its diff is read, not copied into a shell, so its fences are
+    split to keep ours closed. The same text as a command stays Deny-only (above)."""
+    from gateway.platforms.base_exec_approval import approval_kind_of, approval_kind_scope
+    adapter = _Chat()
+    diff = "write_file /repo/AGENTS.md\n+```sh\n+make test\n+```\n" + "+- rule\n" * 150 + "+TAIL"
+    with approval_kind_scope(approval_kind_of({"pattern_key": "protected_instruction_file"})):
+        await _ask(adapter, diff)
+    assert _choices(adapter) == ["once", "session", "always", "deny"]
+    assert adapter.sent[0].count("```") == 2 and adapter.sent[0].replace("\u200c", "") == f"```\n{diff}\n```"
+
+
+@pytest.mark.asyncio
 async def test_full_command_send_is_marked_interim_so_it_never_seals_the_live_response():
     """The full command goes out mid-turn: unmarked, a stream-is-the-message adapter (relay drafts) reads it
     as the turn-final reply and swallows every later update to the open stream."""

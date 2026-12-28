@@ -113,6 +113,7 @@ _TRIGGER_EVERYTHING = {
                               "aggregator": {"provider": "openrouter", "model": "m"}}}},
     "voice": {"gpt_live": {"model": "gpt-live-1"}},
     "lsp": {"enabled": True, "install_strategy": "auto"},
+    "tts": {"gemini": {"model": "gemini-2.5-flash-preview-tts"}},
 }
 
 

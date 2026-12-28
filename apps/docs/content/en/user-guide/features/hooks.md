@@ -89,7 +89,7 @@ async def handle(event_type: str, context: dict):
 | `session:start` | New messaging session created | `platform`, `user_id`, `session_id`, `session_key` |
 | `session:end` | Session ended (before reset) | `platform`, `user_id`, `session_key` |
 | `session:reset` | User ran `/new` or `/reset` | `platform`, `user_id`, `session_key` |
-| `session:compress` | Context compression completed for a session | `platform`, `session_id`, `old_session_id` (empty when compacted in place), `in_place` (bool — `true` = transcript compacted on the same id, `false` = rotated from `old_session_id`), `compression_count` |
+| `session:compress` | Context compression completed for a session | `platform`, `session_id`, `old_session_id` (always empty: compaction keeps the session id), `in_place` (`true`: the transcript was compacted on the same id; `false` only for Codex app-server native compaction, which rewrites the provider thread instead), `compression_count` |
 | `agent:start` | Agent begins processing a message | `platform`, `user_id`, `chat_id`, `thread_id` (forum-topic / thread root id; empty when not in a thread), `chat_type` (`"dm"` \| `"group"` \| `"forum"`; empty if unknown), `session_id`, `message` (truncated to 500 chars) |
 | `agent:step` | Each iteration of the tool-calling loop | `platform`, `user_id`, `session_id`, `iteration`, `tool_names` |
 | `agent:end` | Agent finishes processing | same keys as `agent:start`, plus `response` (truncated to 500 chars) |
@@ -401,7 +401,7 @@ def register(ctx):
 
 ### Cache-safe system prompt sections
 
-Plugins that need durable, always-on guidance can register a bounded system
+Plugins that need durable, always-on guidance can register a system
 prompt section instead of injecting the same text through `pre_llm_call` on
 every turn:
 
@@ -414,7 +414,6 @@ def register(ctx):
         "kanban-advanced.worker-rules",
         board_rules,                       # a string is also accepted
         position="after_memory",
-        max_chars=4000,
     )
 ```
 
@@ -433,10 +432,14 @@ The contract is deliberately narrow:
   session**. Its rendered bytes are frozen on compression and recovered from
   the already-persisted full system prompt after a process restart/resume;
   plugin state is not re-read for an existing session.
-- `max_chars` is capped at 4,000 characters. All plugin sections together,
-  including their audit headings, are capped at 8,000 characters and 32
-  sections. Empty, non-string, oversized, aggregate-over-budget, or raising
-  sections are skipped with a warning; prompt construction continues.
+- All plugin sections together share the limit a context file such as `AGENTS.md`
+  gets for the session's context window. Set `plugins.system_prompt_sections_max_chars`
+  to pin it. `max_chars` is optional: a lower limit for this one section.
+- A section that does not fit is replaced, in its place, by a short note that names
+  the plugin, the size and the file holding the full text, and tells the agent to
+  read it. When the shared limit is reached the largest sections give way first.
+- Empty, non-string or raising sections are skipped with a warning; prompt
+  construction continues.
 - Every accepted section is named in the prompt and logged at session start
   with its plugin, position, and character count.
 
@@ -479,7 +482,7 @@ Payload fields below are the exact event-specific fields supplied by each call s
 | `on_session_finalize` | Observer | CLI/TUI/gateway teardown through `finalize_session`; gateway shutdown may finalize without a reset. Return ignored. | Surface-dependent `session_id`, `platform`, optionally `reason`, `old_session_id`, `new_session_id` | Session and routing identifiers. |
 | `on_session_reset` | Observer | CLI/TUI session boundary and gateway after the replacement session exists; return ignored. | CLI: `session_id`, `platform`, `reason`; TUI: `session_id`, `platform`; gateway: those plus `reason`, `old_session_id`, `new_session_id` | Session and routing identifiers. |
 | `on_session_delete` | Observer | After a session delete or deliberate archive commits (CLI, TUI, Desktop/dashboard, gateway API, sweeps, prune); return ignored. | `session_id`, `reason`, `profile`, optional `deleted_ids` (full set when more than one row went), `sessions_dir` | Session identifiers only; no message content. |
-| `post_compaction` | Observer | Once per committed compaction, on every path: automatic and manual compaction in the agent loop (CLI, TUI, Desktop, gateway hygiene, overflow recovery), the gateway's `/compress` (`session.mutate compress`), Codex app-server compactions, micro-compaction and proactive tool-result pruning. Not fired for attempts that changed nothing (aborted, blocked, refused). Timeout-bounded; return ignored. | `session_id`, `old_session_id`, `kind`, `reason`, `before_tokens`, `after_tokens`, `messages_removed` | Identifiers and counts only. |
+| `post_compaction` | Observer | Once per committed compaction, on every path: automatic and manual compaction in the agent loop (CLI, TUI, Desktop, gateway hygiene, overflow recovery), the gateway's `/compress` (`session.mutate compress`), Codex app-server compactions and proactive tool-result pruning. Not fired for attempts that changed nothing (aborted, blocked, refused). Timeout-bounded; return ignored. | `session_id`, `old_session_id`, `kind`, `reason`, `before_tokens`, `after_tokens`, `messages_removed` | Identifiers and counts only. |
 | `post_curator_run` | Observer | After a curator pass wrote its per-run report (`logs/curator/<run>/run.json` + `REPORT.md`), in the process that ran the pass. Return ignored. | `run_dir`, `run_json_path`, `report_md_path`, `dry_run` | Local filesystem paths; the report names skills. |
 | `pre_background_review` | Directive/control | Once per automatic memory/skill review (never `/refine`), after the review fork is built and before its first request. Python plugins only; fail-open. | `model`, `provider`, `routed`, `parent_model`, `parent_provider`, `review_memory`, `session_id`, `platform` | Model routing identifiers only; no conversation content, base URL or credentials. |
 | `agent_loop_stopped` | Observer | Immediately after a real running agent is interrupted — gateway `_interrupt_and_clear_session` or TUI/desktop `session.interrupt`; return ignored. | `session_key`, `platform`, `reason`, `invalidation_reason` | Session/routing identifiers and interruption reasons; no message body. |
@@ -1220,7 +1223,7 @@ def my_callback(session_id: str, kind: str, reason: str, **kwargs):
 |-----------|------|-------------|
 | `session_id` | `str` | The session that holds the compacted transcript now. |
 | `old_session_id` | `str` | The session the compaction started in when it rotated to a new one; `""` when compacted in place. |
-| `kind` | `str` | `"summarize"` (full compaction), `"micro_summarize"`, `"prune_tool_results"` or `"provider_native"` (Codex app-server). |
+| `kind` | `str` | `"summarize"` (full compaction), `"prune_tool_results"` or `"provider_native"` (Codex app-server). |
 | `reason` | `str` | What triggered it: `"manual"` (`/compress`), `"pre_api"`, `"post_tool"`, `"overflow"`, `"gateway_hygiene"`, `"between_turns"`, `"proactive_prune"`, `"provider"`, or `"unknown"`. |
 | `before_tokens` / `after_tokens` | `int \| None` | Rough token estimates of the transcript before and after; `None` when unknown (Codex owns the thread). |
 | `messages_removed` | `int \| None` | Messages before minus after; `None` when unknown. |
@@ -2196,7 +2199,7 @@ Except for `pre_tool_call` exit code 2 described below, malformed JSON, ordinary
 A `pre_tool_call` hook that exits with code **2** blocks the tool call even when its stdout carries no block JSON. The block message is resolved in priority order:
 
 1. stdout block JSON (`reason` / `message`), when present;
-2. the first 400 characters of stderr;
+2. stderr, whole up to 100,000 characters (the same limit as a tool result; a longer reason is cut with a visible marker);
 3. a generic `"Blocked by shell hook."` default.
 
 So the simplest possible blocking hook is:
@@ -2267,7 +2270,7 @@ exit 0
 
 | Hook outcome | What happens |
 |---|---|
-| Exit **2** | The session is woken. The text it reads is the hook's **stderr**, or its stdout when stderr is empty (the last 4,000 characters; only that much is kept while the hook runs). |
+| Exit **2** | The session is woken. The text it reads is the hook's **stderr**, or its stdout when stderr is empty (the last 100,000 characters; only that much is kept while the hook runs, and the message says so when earlier output was dropped). |
 | Exit 0 | Nothing. Use it when the hook is no longer needed. |
 | Any other exit, a spawn error | A warning in the log, no wake. |
 | Timeout | The hook and everything it started are killed, no wake. |
@@ -2403,7 +2406,7 @@ Three escape hatches bypass the interactive prompt — any one is sufficient:
 
 Only a foreground `hermes chat` (or `hermes rl`) ever asks. The gateway, cron, `hermes mcp-serve --tools` (the mcp-serve plugin), `hermes acp` and CI never prompt, even when stdin looks like a terminal (a hidden console from a Windows login-item launcher does), so they need one of these three or an allowlist entry. Otherwise a newly-added hook stays un-registered and a warning names the agent's allowlist file it is missing from (`profiles/<name>/shell-hooks-allowlist.json` for a non-default agent). `hermes gateway run --accept-hooks` (like `HERMES_ACCEPT_HOOKS=1` on the gateway) approves the hooks of every agent that gateway serves, including hooks added after it started.
 
-**Script edits are silently trusted.** The allowlist keys on the exact command string, not the script's hash, so editing the script on disk does not invalidate consent. `hermes hooks doctor` flags mtime drift so you can spot edits and decide whether to re-approve.
+**An approval covers the script bytes it saw.** Approving a hook records the SHA-256 of the file it runs beside the command: the script, or the program itself for a command such as `tee -a audit.log` (never a file the command only reads or writes). If the file changes afterwards (a plugin or dotfiles update, a `git pull`, an edit), the hook does not run the new bytes until you approve it again: a foreground `hermes` asks once more, `--accept-hooks` / `HERMES_ACCEPT_HOOKS=1` / `hooks_auto_accept: true` re-approve it automatically, and everywhere else (gateway, cron, Desktop sessions) it is skipped with a warning, or, for a `fail_closed` hook, its tool call is blocked. An approval saved before Hermes recorded hashes keeps working while the script's modification time still matches the one it recorded and is pinned at its next run; one whose script was modified since is treated as changed. `hermes hooks list` and `hermes hooks doctor` show which hooks changed.
 
 #### Manual allowlisting
 
@@ -2429,7 +2432,7 @@ The command string must match the configured hook command exactly. A path-keyed 
 | `hermes hooks list` | Dump configured hooks with matcher, timeout, and consent status |
 | `hermes hooks test <event> [--for-tool X] [--payload-file F]` | Fire every matching hook against a synthetic payload and print the parsed response |
 | `hermes hooks revoke <command>` | Remove every allowlist entry matching `<command>` (a running gateway stops running it within about 30 seconds) |
-| `hermes hooks doctor` | For every configured hook: check exec bit, allowlist status, mtime drift, JSON output validity, and rough execution time |
+| `hermes hooks doctor` | For every configured hook: check exec bit, allowlist status, whether the script changed since approval, JSON output validity, and rough execution time |
 
 ### Security
 

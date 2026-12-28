@@ -84,7 +84,7 @@ def _args(call: dict[str, Any]) -> dict[str, Any]:
 def _underlying(name: str, args: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     """The calls a ``tool_call`` bridge wrapper runs (each reaches the dispatch guard under its own name), so a
     wrapped original and a direct replay share one identity; any other call is itself."""
-    from session_rules.recovery import TOOL_CALL_NAME, normalize_tool_call_entries
+    from session_rules.tool_call_entries import TOOL_CALL_NAME, normalize_tool_call_entries
     if name != TOOL_CALL_NAME:
         return [(name, args)]
     entries, err = normalize_tool_call_entries(args)

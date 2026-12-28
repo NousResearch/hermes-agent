@@ -161,6 +161,48 @@ describe('preview pop-out bridge', () => {
     }
   })
 
+  it('acts here once a page opened a moment ago turns up, instead of waiting for a pop-out', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const { requestPopoutPreviewAct, requestPopoutPreviewRead } = await import('./preview-popout-bridge')
+      const settled = vi.fn()
+      void requestPopoutPreviewAct({ kind: 'click', ref: 'btn-1' }, 'sess-a').then(settled)
+      void requestPopoutPreviewRead({}, 'sess-a').then(settled)
+
+      await vi.advanceTimersByTimeAsync(200)
+      expect(settled).not.toHaveBeenCalled()
+
+      activePreviewScriptRunner.mockReturnValue((async () => '') as never)
+      await vi.advanceTimersByTimeAsync(100)
+      // Null hands the call to this window's page.
+      expect(settled.mock.calls).toEqual([[null], [null]])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves a popped-out tab to its pop-out even when another page is live here', async () => {
+    vi.useFakeTimers()
+    const { $previewTabs, markBrowserTabPopped } = await import('@/store/preview')
+
+    try {
+      const { requestPopoutPreviewAct } = await import('./preview-popout-bridge')
+      const target = { kind: 'url' as const, label: 'a', source: 'https://a.example', url: 'https://a.example' }
+      $previewTabs.set([{ id: 'url:browser-a', pinned: false, sessionId: 'sess-a', target }])
+      markBrowserTabPopped('url:browser-a', true)
+      activePreviewScriptRunner.mockReturnValue((async () => '') as never)
+      const settled = vi.fn()
+      void requestPopoutPreviewAct({ kind: 'click', ref: 'btn-1' }, 'sess-a').then(settled)
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(settled).not.toHaveBeenCalled()
+    } finally {
+      markBrowserTabPopped('url:browser-a', false)
+      vi.useRealTimers()
+    }
+  })
+
   it('answers only for the session whose tab the pop-out shows (#73890)', async () => {
     isBrowserWindow.mockReturnValue(true)
     actOnActivePreview.mockResolvedValue({ acted: 'click', success: true })

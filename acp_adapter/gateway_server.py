@@ -31,6 +31,11 @@ from acp_adapter.session import _translate_acp_cwd, _normalize_cwd_for_compare
 
 logger = logging.getLogger(__name__)
 
+#: The calls that make the gateway start an editor's MCP servers answer only after it has listed every
+#: server's tools; a cold ``npx``/``uvx`` start on a loaded machine takes minutes, far past the 30 s
+#: default. A lost connection still ends the wait at once.
+EDITOR_MCP_RPC_TIMEOUT = 300
+
 
 def _slash_command(text):
     """Canonical Hermes command name ``text`` invokes, or None for ordinary text.
@@ -143,7 +148,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         self._aliases = {}
         self._form_elicitation = False
         from hermes_cli.gateway_mutations import PreparedMutations
-        self._mutations = PreparedMutations()
+        # A changed server list on load/resume, and a fork (its child gets its own servers).
+        self._mutations = PreparedMutations(dict.fromkeys(('editor_mcp', 'branch'), EDITOR_MCP_RPC_TIMEOUT))
         # Session -> title the editor was last shown (``session_info_update`` fires on a change).
         self._titles = {}
         # Session -> the mode (edit approval policy) the editor was last shown (``current_mode_update``).
@@ -343,7 +349,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         flags = env_launch_flags()
         if flags.get("safe_mode") or flags.get("ignore_user_config"):
             flags.update(_bypass_route())
-        snapshot = await client.rpc("session.create", request_id=uuid.uuid4().hex,
+        snapshot = await client.rpc("session.create", _timeout=EDITOR_MCP_RPC_TIMEOUT,
+            request_id=uuid.uuid4().hex,
             source="acp", cwd=_translate_acp_cwd(cwd),
             editor={"mcp_servers": [s.model_dump(by_alias=True) for s in mcp_servers or []],
                     "edit_approval_policy": "ask"}, **flags)
@@ -904,6 +911,10 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             self._submitting.pop(session_id, None)
         else:
             self._submitting[session_id] = remaining
+        await self._wake_close(session_id)
+
+    async def _wake_close(self, session_id):
+        """Close waits for this session's work to be let go; whoever lets some go wakes it."""
         if session_id in self._closing:
             async with self._changed:
                 self._changed.notify_all()
@@ -1005,6 +1016,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             if self._admissions.get(session_id) == admission_id:
                 self._admissions.pop(session_id, None)
             self._inflight.pop((session_id, admission_id), None)
+            await self._wake_close(session_id)
         outcome = terminal.get("outcome")
         if outcome == "unknown":
             # Our own lost turn: the same refusal whether session.info or this completion woke us.
@@ -1516,9 +1528,13 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                 return False
             if response.outcome.option_id not in {option.option_id for option in options}:
                 return False
+            choice = _OPTION_ID_TO_HERMES[response.outcome.option_id]
+            # A batched schedule card has no per-job ticks here: allowing it keeps every job it listed,
+            # said explicitly (the gateway refuses an allow of a job list without ``include``).
+            jobs = [job["index"] for job in prompt.get("jobs") or ()] if choice != "deny" else []
             await self._gateway.rpc("approval.respond", session_id=session_id,
                 prompt_id=prompt["prompt_id"], execution_generation=prompt["execution_generation"],
-                choice=_OPTION_ID_TO_HERMES[response.outcome.option_id])
+                choice=choice, **({"include": jobs} if jobs else {}))
             return True
         except Exception:
             # Boundary: a detached viewer or expired control is not a denial; the canonical

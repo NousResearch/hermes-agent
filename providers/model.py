@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Protocol, TypedDict, TypeVar, Unpack, cast
 
-from providers.base import ProviderProfile
+from providers.base import ProviderProfile, check_default_timeouts
 
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
@@ -149,6 +149,9 @@ class ModelProvider:
     reads the account's limits for `/usage` with the route's `api_key` and `base_url`. `request_options(request)`
     returns fields to add to each request: the endpoint's JSON body for an `ApiEndpoint`, the client's
     `create()` keywords for an `ExternalProcess`. A provider with `request_options` sends reasoning itself.
+
+    `request_timeout_seconds` and `stale_timeout_seconds` are defaults for a provider that is slow by design. The
+    user's `providers.<name>` settings of the same names win.
     """
 
     name: str
@@ -160,6 +163,12 @@ class ModelProvider:
     usage_cost: "Callable[[str, CallUsage], UsageCost | None] | None" = None
     account_usage: "Callable[[ClientOptions], AccountUsage | None] | None" = None
     request_options: "Callable[[RequestContext], Mapping[str, object]] | None" = None
+    request_timeout_seconds: float | None = None
+    stale_timeout_seconds: float | None = None
+
+    def __post_init__(self) -> None:
+        check_default_timeouts(request_timeout_seconds=self.request_timeout_seconds,
+                               stale_timeout_seconds=self.stale_timeout_seconds)
 
     def register(self) -> None:
         """Register in the current discovery scope, including isolated profile capture."""
@@ -193,6 +202,8 @@ class ModelProvider:
         profile.display_name = self.display_name
         profile.fallback_models = self.models
         profile.supports_streaming = self.supports_streaming
+        profile.request_timeout_seconds = self.request_timeout_seconds
+        profile.stale_timeout_seconds = self.stale_timeout_seconds
         return profile
 
     def _hooked(self, base: type[_Profile]) -> type[_Profile]:
@@ -346,6 +357,7 @@ def cost_result(cost: "UsageCost") -> "CostResult":
     from decimal import Decimal
 
     from agent.usage_pricing import CostResult
+    from hermes_sdk.models import CostBreakdown
 
     if not isinstance(cost, Mapping):
         raise TypeError(f"Expected UsageCost, got {type(cost).__name__}")
@@ -357,10 +369,17 @@ def cost_result(cost: "UsageCost") -> "CostResult":
     if amount is not None and (amount < 0 or not Decimal(str(amount)).is_finite()):
         return CostResult(amount_usd=None, status="unknown", source="none", label="n/a")
     priced = amount is not None and status in ("actual", "estimated")
+    breakdown = cost.get("breakdown") or {}
+    if unknown := set(breakdown) - CostBreakdown.__annotations__.keys():
+        raise ValueError(f"Unknown cost breakdown: {sorted(map(str, unknown))}")
+    if any(isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < math.inf
+           for value in breakdown.values()):
+        raise TypeError("UsageCost breakdown amounts must be finite numbers of dollars")
     return CostResult(
         amount_usd=None if amount is None else Decimal(str(amount)), status=status,
         source="provider_cost_api" if priced else "none", label=str(cost["label"]),
         notes=tuple(str(note) for note in cost.get("notes", ())),
+        breakdown=tuple((kind, Decimal(str(value))) for kind, value in breakdown.items()),
     )
 
 
@@ -385,6 +404,7 @@ def usage_snapshot(provider: str, usage: "AccountUsage") -> "AccountUsageSnapsho
         provider=provider, source=f"plugin:{provider}", fetched_at=datetime.fromtimestamp(usage.fetched_at, UTC),
         title=usage.title, plan=usage.plan or None, windows=windows, details=tuple(usage.details),
         unavailable_reason=usage.unavailable_reason or None,
+        model_shares=tuple((str(model), float(share)) for model, share in usage.model_shares),
     )
 
 

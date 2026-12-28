@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from hermes_cli import web_server
 from hermes_cli.dashboard_auth import clear_providers, register_provider
+from hermes_cli.dashboard_auth.peer_pass import peer_access_contract
 from plugins.dashboard_auth.nous import NousDashboardAuthProvider
 from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
 
@@ -113,6 +114,16 @@ def test_signed_out_webapp_caller_on_loopback_keeps_the_snapshot(listener):
     assert body["bound_host"] == "127.0.0.1"
     assert body["auth_provider_issuers"]["nous"] == CLIENT_ID
     assert "hermes_home" not in body
+
+
+def test_signed_out_webapp_caller_learns_whether_peer_passes_are_taken(listener):
+    """The pass issuer asks from outside, signed out, and the Webapp may be the only listener."""
+    listener.ui_surface = "webapp"
+    assert _status(f"https://{PUBLIC_HOST}")["peer_access"] == peer_access_contract() > 0
+
+    clear_providers()
+    register_provider(StubAuthProvider())
+    assert _status(f"https://{PUBLIC_HOST}")["peer_access"] == 0
 
 
 # A reverse proxy on this machine that rewrites Host to localhost: loopback peer, loopback Host,

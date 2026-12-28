@@ -29,6 +29,10 @@ class _GatedModelHost:
         self._guard()
         return self._inner.login_dir()
 
+    def cli_prefix(self) -> str:
+        self._guard()
+        return self._inner.cli_prefix()
+
     def owner_setting(self, key: str) -> tuple[object, ...]:
         self._guard()
         return self._inner.owner_setting(key)

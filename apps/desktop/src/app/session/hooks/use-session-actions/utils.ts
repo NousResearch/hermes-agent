@@ -1,12 +1,13 @@
 import { resolveSessionRpcOwner } from '@/app/contrib/wiring-routing'
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
 import { getSession } from '@/hermes'
-import { concatPartsByToolCall, keepWaitingToolCallsRunning, spliceOlderPreservedRows } from '@/lib/chat-messages'
+import { concatPartsByToolCall, keepWaitingToolCallsRunning } from '@/lib/chat-messages'
 import {
   assistantTextPart,
   type ChatMessage,
   chatMessageText,
   type GatewayEventPayload,
+  isTurnPrompt,
   preserveLocalAssistantErrors,
   textPart,
   toChatMessages
@@ -70,13 +71,17 @@ import { fenceRuntimeSnapshotPatch, sessionInfoStatePatch } from '../use-message
 
 import {
   committedReplyCovers,
+  isSettledUnpersistedTail,
   isStrictAnswerTextExtension,
   lastFoldedResponseText,
   livePlaceOnCommittedPage,
-  replyAfterLastTool
+  pageAccountsForReply,
+  replyAfterLastTool,
+  settledReplyPastTool
 } from './committed-reply'
 import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
 import {
+  isCommittedPrompt,
   isGatewaySystemMarker,
   isInflightUserAlreadyPersisted,
   isLiveTailRow,
@@ -84,14 +89,18 @@ import {
   latestPromptRunOf,
   liveOptimisticUserRun,
   optimisticUserPersistedOnPage,
-  refusedPromptCounterparts
+  refusedPromptCounterparts,
+  unstoredLiveRows,
+  withoutStoredOptimisticPrompts
 } from './optimistic-user-dedup'
 import {
   acknowledgedTranscriptBoundary,
   conflictingTranscriptIdentity,
+  placePreservedTurnRows,
+  receiptRetiresReply,
   transcriptRowIds
 } from './pending-turn-identity'
-import { withoutStoredPluginCards } from './plugin-card-overlay'
+import { claimedRowIds, isRepresentedByStoredBackgroundCard, withoutStoredPluginCards } from './plugin-card-overlay'
 import { reconcileOwnerApprovalMode } from './runtime-owner'
 import { publishSessionUsage } from './session-usage'
 export {
@@ -499,9 +508,6 @@ const textPartsOf = (message: ChatMessage) =>
     return text ? [text] : []
   })
 
-const isCommittedPrompt = (message: ChatMessage) =>
-  isPrompt(message) && !message.id.startsWith('user-inflight-') && !message.id.startsWith('user-queued-')
-
 /**
  * Committed rows folding the local turn around `index`, for ANY turn, not just
  * the latest: rows sharing a tool call id with that turn, plus the assistant
@@ -686,17 +692,6 @@ export function preserveLocalPendingTurnMessages(
     const isPendingAssistant =
       message.role === 'assistant' && (message.pending === true || message.id.startsWith('assistant-stream-'))
 
-    // A settled live-tail reply the backend has not committed yet is the only
-    // copy of that reply and must survive a stale refreshed page (#121613).
-    // Stream-id rows already enter through isPendingAssistant; this covers the
-    // settled rows that do not (an interim id the completion settled onto, or
-    // an appended `assistant-<ts>` bubble). Only the single newest row is
-    // guarded: anything with a newer local row after it (stale compression
-    // history, a superseded segment, the next turn's stream) belongs to the
-    // reconcile paths. Interim, hidden, and persisted rows stay out for the
-    // same reason: superseded interims, invisible rows, and fetchable rows
-    // are not the live tail.
-    //
     // A page that brings its own assistant row for this same reply ordinal has
     // rotated or compacted the transcript: that answer owns the slot, so the
     // cached row is superseded history rather than a live tail — resurrecting
@@ -704,14 +699,7 @@ export function preserveLocalPendingTurnMessages(
     // replacement. A stale page ends at the prompt (the reply is uncommitted),
     // so the ordinal stays empty there and the only copy still survives.
     const isSettledUnpersistedAssistant =
-      index === previousMessages.length - 1 &&
-      message.role === 'assistant' &&
-      message.pending !== true &&
-      message.interim !== true &&
-      message.hidden !== true &&
-      message.rowId === undefined &&
-      chatMessageText(message).trim() !== '' &&
-      !nextByRoleOrdinal.has(`assistant:${ordinal}`)
+      isSettledUnpersistedTail(previousMessages, index) && !nextByRoleOrdinal.has(`assistant:${ordinal}`)
 
     if (!isOptimisticUser && !isPendingAssistant && !isSettledUnpersistedAssistant) {
       continue
@@ -741,28 +729,21 @@ export function preserveLocalPendingTurnMessages(
       continue
     }
 
-    // Same for a reply whose completion receipt proved persistence: compaction
-    // can re-insert it under a newer id, so absence here is not loss. #117867
-    if (
-      isPendingAssistant &&
-      message.durableComplete === true &&
-      message.rowId !== undefined &&
-      message.rowId <= lastStoredRowId
-    ) {
+    // Same for a reply whose completion receipt proved persistence. #117867 #168519
+    if (isPendingAssistant && pageAccountsForReply(nextMessages, storedRowIds, message)) {
       continue
     }
 
-    // A turn that compressed mid-flight earns only a partial receipt, which
-    // cannot vouch for the whole bubble. Once the store has moved past every
-    // row it names and holds none of them, a later compaction rewrote the turn.
-    const receiptRowIds = message.persistedTurn?.row_ids ?? []
+    // The page was read between the turn's last tool result and its answer.
+    const answerPastTool = settledReplyPastTool(nextMessages, message)
 
-    if (
-      isPendingAssistant &&
-      message.pending !== true &&
-      receiptRowIds.length > 0 &&
-      receiptRowIds.every(rowId => rowId <= lastStoredRowId && !storedRowIds.has(rowId))
-    ) {
+    if (answerPastTool) {
+      preserved.push(answerPastTool)
+
+      continue
+    }
+
+    if (receiptRetiresReply(message, storedRowIds, lastStoredRowId)) {
       continue
     }
 
@@ -771,12 +752,8 @@ export function preserveLocalPendingTurnMessages(
     const authoritative =
       ordinalMatch && !conflictingTranscriptIdentity(message, ordinalMatch) ? ordinalMatch : undefined
 
-    // A settled stream row (`pending: false` after message.complete) whose reply
-    // the authoritative transcript already carries under its committed id is
-    // stale: ordinal pairing can't see it, because the commit shifted the row
-    // one ordinal earlier, and re-appending it renders the same answer twice
-    // (#70209). Only text-identical rows are dropped — a settled row the backend
-    // has NOT committed yet is the only copy of that reply and must survive.
+    // A commit can move a settled answer one ordinal earlier (#70209).
+    // Drop an exact copy, never a different answer still missing from the page.
     if (
       (isPendingAssistant || isSettledUnpersistedAssistant) &&
       message.pending !== true &&
@@ -877,10 +854,12 @@ export function preserveLocalPendingTurnMessages(
   const withReplacements =
     replacements.size > 0 ? nextMessages.map(message => replacements.get(message.id) ?? message) : nextMessages
 
-  // #120978: a kept run whose rowIds predate the whole hydrated page belongs
-  // earlier — splice it in front of the first newer row instead of appending it
-  // below the newest turn (non-qualifying runs keep the trailing behavior).
-  return keepWaitingToolCallsRunning(spliceOlderPreservedRows(withReplacements, preserved), previousMessages)
+  return withoutStoredOptimisticPrompts(
+    keepWaitingToolCallsRunning(
+      placePreservedTurnRows(withReplacements, previousMessages, preserved),
+      previousMessages
+    )
+  )
 }
 
 /**
@@ -973,10 +952,9 @@ export function appendLiveSessionProjection(messages: ChatMessage[], projection:
   })
 
   if (inflightUser && !inflightUserAlreadyPersisted) {
-    // Project the prompt through the same conversion history uses, so the live
-    // bubble matches its persisted twin: attachment refs lift into the chip row,
-    // and a synthetic starting prompt (process_complete, hidden, …) takes the
-    // display typing its row will get (#112144) — `hidden` yields nothing.
+    // Project the prompt through the same conversion history uses, so the live bubble matches its
+    // persisted twin: attachment refs lift into the chip row, and a synthetic starting prompt
+    // (process_complete, hidden, …) takes its row's display typing (#112144); `hidden` yields nothing.
     const displayKind = projection.inflight?.display_kind
 
     const typed = toChatMessages([
@@ -990,7 +968,7 @@ export function appendLiveSessionProjection(messages: ChatMessage[], projection:
       }
     ])
 
-    projected.push(...typed.map(message => ({ ...message, id: `user-inflight-${sessionId}` })))
+    projected.push(...unstoredLiveRows(messages, typed, projection.turn_started_at, `user-inflight-${sessionId}`))
   }
 
   // Keep a pending assistant boundary even before the first delta when a
@@ -1363,6 +1341,8 @@ export function overlayConcurrentMessageChanges(
       message.role === 'assistant' && message.id.startsWith('assistant-stream-') && !baselineById.has(message.id)
   )
 
+  const committedNewRow = (message: ChatMessage) => !baselineById.has(message.id) && !isLiveTailRow(message)
+
   // message.complete settled this stream row while REST was in flight, and
   // the page already carries the same reply under its committed id (#70209).
   // Only a row the page newly added counts: one already in the baseline is an
@@ -1370,18 +1350,13 @@ export function overlayConcurrentMessageChanges(
   // errored row carries a failure the committed text cannot show.
   const committedOnPage = (current: ChatMessage): boolean => {
     const text = textWithoutReferenceLines(chatMessageText(current)).trim()
-    const lastUser = overlaid.findLastIndex(message => message.role === 'user')
+    const lastUser = overlaid.findLastIndex(isTurnPrompt)
     const liveRows = transcriptRowIds(current)
 
     return (
       Boolean(text) &&
       overlaid.some((message, index) => {
-        if (
-          !(index > lastUser) ||
-          message.role !== 'assistant' ||
-          baselineById.has(message.id) ||
-          isLiveTailRow(message)
-        ) {
+        if (index <= lastUser || message.role !== 'assistant' || !committedNewRow(message)) {
           return false
         }
 
@@ -1425,7 +1400,7 @@ export function overlayConcurrentMessageChanges(
     )
   }
 
-  const committedNewRow = (message: ChatMessage) => !baselineById.has(message.id) && !isLiveTailRow(message)
+  const claimedBackgroundRows = claimedRowIds(currentMessages)
 
   const representedOnPage = (current: ChatMessage): boolean =>
     // The page can still carry the row's older streaming copy by id when it
@@ -1435,23 +1410,23 @@ export function overlayConcurrentMessageChanges(
       !current.error &&
       isLiveTailReplyId(current.id) &&
       committedOnPage(current)) ||
-    // A completion receipt bound this optimistic prompt to its stored row
-    // while REST was in flight, so it differs from the pre-bind baseline only
-    // by that row id. The page already carries the stored row under its own
-    // id: the prompt is represented, not a new concurrent row.
-    (current.role === 'user' && representedByStoredRow(current))
+    // The receipt bound a prompt or background card while REST was in flight,
+    // or REST committed the stored background card before message.complete bound rowId.
+    (isTurnPrompt(current) && representedByStoredRow(current)) ||
+    isRepresentedByStoredBackgroundCard(overlaid, committedNewRow, current, claimedBackgroundRows)
 
-  for (const current of withoutStoredPluginCards(nextMessages, currentMessages)) {
-    const baseline = baselineById.get(current.id)
-    const changedSinceBaseline = !baseline || !chatMessagesEquivalent(baseline, current)
+  for (const live of withoutStoredPluginCards(nextMessages, currentMessages)) {
+    const baseline = baselineById.get(live.id)
 
-    if (!changedSinceBaseline) {
+    if (baseline && chatMessagesEquivalent(baseline, live)) {
       continue
     }
 
+    const tail = settledReplyPastTool(overlaid, live)
+    const current = tail ?? live
     const nextIndex = nextIndexById.get(current.id)
 
-    if (representedOnPage(current)) {
+    if (!tail && representedOnPage(current)) {
       if (nextIndex !== undefined) {
         dropped.add(current.id)
       }
@@ -1512,11 +1487,10 @@ export function overlayConcurrentMessageChanges(
   const retired = (message: ChatMessage) =>
     dropped.has(message.id) || (isLiveTailRow(message) && baselineById.has(message.id) && !currentIds.has(message.id))
 
-  if (currentMessages.length && overlaid.some(retired)) {
-    return overlaid.filter(message => !retired(message))
-  }
+  const shown = changed ? overlaid : nextMessages
+  const dropRetired = currentMessages.length > 0 && overlaid.some(retired)
 
-  return changed ? overlaid : nextMessages
+  return withoutStoredOptimisticPrompts(dropRetired ? overlaid.filter(message => !retired(message)) : shown)
 }
 
 export interface BranchMessage {
@@ -2222,8 +2196,8 @@ export function applyStoredSessionPreviewRuntimeInfo(
   storedSessionId: null | string,
   options: { sameSession?: boolean } = {}
 ) {
-  // Compressions, cache-hit rate, t/s: live runtime state — a switch drops them (#146430), a re-resume keeps them.
-  const staleRates = options.sameSession ? {} : { avg_tps: undefined, cache_hit_pct: undefined }
+  // Compressions, cache hit rate/miss ledger, t/s: live state; a switch drops them (#146430), a re-resume keeps them.
+  const staleRates = options.sameSession ? {} : { avg_tps: undefined, cache_hit_pct: undefined, cache_miss: undefined }
   setCurrentUsage(current => ({ ...current, ...staleRates, compressions: undefined }))
   // Transient: this is a PREVIEW painted while `session.resume` is still in
   // flight. If the resume is abandoned (user starts a new chat before it

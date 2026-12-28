@@ -107,6 +107,31 @@ def test_enqueue_coalesces_per_session_newest_wins_oldest_age():
     assert item.enqueued_at == 100.0
 
 
+def test_merged_reviews_keep_both_scopes_the_newest_snapshot_and_the_retry_cap(monkeypatch):
+    """A preempted memory review stops after three retries even when each one meets a new skill review."""
+    from run_agent import AIAgent
+
+    q, _clock = _make_queue()
+    monkeypatch.setattr("agent.review_idle_queue.QUEUE", q)
+    monkeypatch.setattr("run_agent._review_should_defer", lambda agent, cfg: True)
+    monkeypatch.setattr("run_agent._review_queue_key", lambda agent: "s1")
+    preempted = types.SimpleNamespace(cancel_requested=threading.Event())
+    preempted.cancel_requested.set()
+    agent = types.SimpleNamespace(_REVIEW_REQUEUE_MAX_ATTEMPTS=AIAgent._REVIEW_REQUEUE_MAX_ATTEMPTS)
+    running = {"messages_snapshot": ["turn 0"], "review_memory": True, "review_skills": False}
+    retries = []
+    for n in range(1, 6):
+        q.enqueue(agent, "s1", {"messages_snapshot": [f"turn {n}"], "review_memory": False, "review_skills": True})
+        attempts = running.get("_requeue_attempts", 0) + 1
+        AIAgent._maybe_requeue_preempted_review(agent, preempted, {**running, "_requeue_attempts": attempts})
+        running = q._pending.pop("s1").kwargs
+        if not running["review_memory"]:
+            break
+        assert running["messages_snapshot"] == [f"turn {n}"] and running["review_skills"]
+        retries.append(running["_requeue_attempts"])
+    assert retries == [1, 2, 3]
+
+
 def test_dispatch_waits_for_sustained_quiet():
     q, clock = _make_queue()
     agent = _FakeAgent()

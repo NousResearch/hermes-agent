@@ -63,7 +63,7 @@ import {
 } from '@/lib/icons'
 import { type KeybindContribution, KEYBINDS_AREA } from '@/lib/keybinds/actions'
 import { TRANSCRIPT_DIRECTIVE_AREA, type TranscriptDirectiveContribution } from '@/lib/transcript-directives'
-import { setYoloEnabled } from '@/lib/yolo-session'
+import { frontChatYolo, setYoloEnabled } from '@/lib/yolo-session'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { watchDeadSessionPrune } from '@/store/dead-session-prune'
 import { watchInbox } from '@/store/inbox'
@@ -92,7 +92,6 @@ import {
   $messagingSessions,
   $selectedStoredSessionId,
   $sessions,
-  $yoloActive,
   ownerLookupSessionRows,
   sessionMatchesStoredId
 } from '@/store/session'
@@ -104,7 +103,7 @@ import { isAuxiliaryWindow, isBrowserWindow, isHudWindow, isMainWindow } from '@
 
 import { BrowserPopoutShell } from '../chat/browser-popout-shell'
 import type { SessionDragPayload } from '../chat/composer/inline-refs'
-import { watchPreviewTiles } from '../chat/preview-tile'
+import { PreviewDiscardConfirm, watchPreviewTiles } from '../chat/preview-tile'
 import { watchRouteTiles } from '../chat/route-tile'
 import { startSessionDrag } from '../chat/session-drag'
 import {
@@ -860,7 +859,7 @@ registry.register(
     label: 'Toggle yolo',
     icon: Zap,
     keywords: ['yolo', 'approvals', 'auto-approve', 'bypass', 'dangerous', 'commands'],
-    get: () => $yoloActive.get(),
+    get: frontChatYolo,
     set: enabled => void setYoloEnabled(enabled).catch(() => undefined)
   })
 )
@@ -938,6 +937,7 @@ export function ContribController() {
 
           {/* "Close running tab?" — the busy/input-blocked tile close gate. */}
           <SessionTileCloseConfirm />
+          <PreviewDiscardConfirm />
 
           {/* The REAL statusbar (model pill, command center, agents, …) with
               statusBar.left/right contributions merged in. Unmounted — not

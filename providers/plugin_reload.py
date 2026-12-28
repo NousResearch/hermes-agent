@@ -216,6 +216,7 @@ def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:
     with _in_flight_lock:  # guards the table only; never held across an import or a wait
         live = layer.trees.get(base_name)
         if live is not None and live[0] == fingerprint:
+            _clear_incomplete(layer, base_name, plugin_dir)
             return  # read under the table lock: an importer publishes before it leaves the table
         in_flight = _in_flight.get(module_name)
         if in_flight is None:
@@ -235,6 +236,13 @@ def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:
         with _in_flight_lock:
             del _in_flight[module_name]
         done.set()
+
+
+def _clear_incomplete(layer, base_name: str, plugin_dir: Path) -> None:
+    """The live tree's missing code is back unchanged: only what its own import recorded still holds."""
+    if base_name in layer.incomplete:
+        layer.errors.pop(plugin_dir.name, None)
+        layer.errors.update(layer.publications[base_name].errors)
 
 
 # Versioned module name (per home, plugin and tree) -> (set when its import finished, importing thread).
@@ -292,6 +300,15 @@ def _import_and_publish(layer, plugin_dir: Path, source: str, base_name: str, mo
         del sys.modules[name]
     if error := staging.errors.get(plugin_dir.name):
         layer.errors[plugin_dir.name] = error
+
+
+def forget_home(home_digest: str) -> None:
+    """Drop the packages of a home that is gone, imported and completed; its layer goes with them."""
+    prefix = f"_hermes_user_provider_{home_digest}_"
+    for name in [m for m in list(sys.modules) if m.startswith(prefix)]:
+        sys.modules.pop(name, None)
+    for name in [m for m in list(_completed) if m.startswith(prefix)]:
+        _completed.pop(name, None)
 
 
 def withdraw(layer, base_name: str) -> None:

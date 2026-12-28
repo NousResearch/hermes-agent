@@ -178,6 +178,32 @@ class TestTodoStoreBounds:
         ])
         assert len(store.read()) == MAX_TODO_ITEMS
 
+    def test_overflow_notice_counts_only_distinct_items_and_precedes_large_list(self):
+        from tools.todo_tool import MAX_TODO_ITEMS
+
+        store = TodoStore()
+        items = [{"id": str(i), "content": "x" * 500, "status": "pending"} for i in range(MAX_TODO_ITEMS + 4)]
+        raw = todo_tool(items + items[-2:], store=store)
+        result = json.loads(raw)
+        assert result["not_saved"]["count"] == 4
+        assert raw.index('"not_saved"') < raw.index('"todos"')
+        assert result["todos"] == items[:MAX_TODO_ITEMS]
+        readback = todo_tool(store=store)
+        assert "not_saved" not in json.loads(readback)
+        assert len(raw) <= len(readback)
+
+    def test_merge_into_full_completed_list_reports_unsaved_open_task(self):
+        from tools.todo_tool import MAX_TODO_ITEMS
+
+        store = TodoStore()
+        store.write([{"id": str(i), "content": "done", "status": "completed"} for i in range(MAX_TODO_ITEMS)])
+        before = store.snapshot()
+        result = json.loads(todo_tool([{"id": "new", "content": "open", "status": "pending"}], merge=True, store=store))
+        assert result["not_saved"]["count"] == 1
+        assert store.snapshot() == before
+        update = json.loads(todo_tool([{"id": "7", "status": "pending"}], merge=True, store=store))
+        assert "not_saved" not in update and update["summary"]["pending"] == 1
+
 
 class TestRejectEmptyContent:
     """Empty or missing content must fail the call instead of substituting

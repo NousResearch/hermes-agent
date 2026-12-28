@@ -4,6 +4,7 @@
 - `activation`: register one activated declaration through the native registrars.
 - `model_publish`, `model_host`: publish model-provider profiles; the host facts those packages read.
 - `services`: compose one plugin's `Services`.
+- `dashboard`: those `Services` for a dashboard route, bound to the requesting profile.
 - `adapters`, `backends`, `cron`, `facts`, `http`, `llm`, `policy`, `sessions`: the services it composes.
 - `cli`, `delivery`, `model`, `platform`, `surface`, `tasks`: commands, hook delivery, model requests,
   transports and routes, prompts, background work.

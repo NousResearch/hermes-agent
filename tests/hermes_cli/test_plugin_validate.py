@@ -7,6 +7,7 @@ recording stub context.
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -740,3 +741,54 @@ def test_oauth_in_a_plugin_keyed_custom_fails_admission(tmp_path):
     report = validate_plugin_dir(plugin)
 
     assert [ok for name, ok, _ in report.checks if name == "oauth"] == [False]
+
+
+def test_the_probe_hands_register_the_parsed_manifest(tmp_path: Path) -> None:
+    """Plugins read ``ctx.manifest`` for their version string or files; the probe gives what the loader gives."""
+    plugin = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST, author="Ada", optional_env=["PROBE_KEY"],
+                                                  released=date(2026, 1, 2)), init_py=(
+        "from pathlib import Path\n"
+        "def register(ctx):\n"
+        "    m = getattr(ctx, 'manifest', None)\n"
+        "    if m is not None:\n"
+        f"        assert (m.name, m.version) == {(BASE_MANIFEST['name'], BASE_MANIFEST['version'])!r}\n"
+        f"        assert (m.description, m.author) == {(BASE_MANIFEST['description'], 'Ada')!r}\n"
+        "        assert (m.key, m.source, m.kind) == (m.name, 'user', 'standalone')\n"
+        "        assert (m.requires_env, m.optional_env, m.data_namespace) == ([], ['PROBE_KEY'], '')\n"
+        "        assert (Path(m.path) / 'plugin.yaml').is_file()\n"))
+    report = validate_plugin_dir(plugin)
+    assert report.ok, report.failures
+
+
+@pytest.mark.parametrize("extra", [
+    {"config_schema": {"holidays": {"type": "dict", "default": {date(2026, 1, 1): "NewYear"}}}},
+    {"description": "d" * 132_000},  # past Linux's 128 KiB limit for one argument
+], ids=["date-keys", "long-description"])
+def test_the_probe_accepts_any_manifest_the_loader_parses(tmp_path: Path, extra) -> None:
+    report = validate_plugin_dir(_make_plugin(tmp_path, manifest=dict(BASE_MANIFEST, **extra)))
+    assert report.failures == []
+
+
+def test_the_probe_manifest_keeps_the_values_a_normal_load_gives(tmp_path: Path) -> None:
+    schema = {"ports": {"type": "dict", "default": {1: "one", date(2026, 1, 2): date(2026, 1, 3)}}}
+    plugin = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST, config_schema=schema), init_py=(
+        "import datetime\n"
+        "from pathlib import Path\n"
+        "from hermes_cli.plugins_manifest import parse_manifest_file\n"
+        "def register(ctx):\n"
+        f"    assert ctx.manifest.config_schema['ports']['default'] == {schema['ports']['default']!r}\n"
+        "    here = Path(__file__).parent\n"
+        "    assert ctx.manifest == parse_manifest_file(here / 'plugin.yaml', here, 'user', '')\n"))
+    report = validate_plugin_dir(plugin)
+    assert report.failures == []
+
+
+def test_the_probe_manifest_names_a_plugin_whose_manifest_the_loader_refuses(tmp_path: Path) -> None:
+    """The refusal is reported by its own check; register() still sees the plugin's name and directory."""
+    plugin = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST, provides_model_providers=["../outside"]), init_py=(
+        "def register(ctx):\n"
+        f"    assert (ctx.manifest.name, ctx.manifest.source) == ({BASE_MANIFEST['name']!r}, 'user')\n"
+        "    from pathlib import Path\n"
+        "    assert Path(ctx.manifest.path) == Path(__file__).parent\n"))
+    checks = {name: ok for name, ok, _ in validate_plugin_dir(plugin).checks}
+    assert (checks["model providers"], checks["capability probe"]) == (False, True)

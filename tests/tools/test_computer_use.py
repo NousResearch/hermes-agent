@@ -1056,28 +1056,26 @@ class TestCuaDriverSessionReconnect:
         assert bridge.calls[1][0] == ("call", "list_apps", {})
         assert len(bridge.calls) == 2
 
-    def test_mutation_is_not_replayed_after_closed_transport(self):
+    @pytest.mark.parametrize("restart_fails", [False, True])
+    def test_mutation_is_not_replayed_after_closed_transport(self, restart_fails):
         """A lost response cannot prove whether a click already happened."""
+        from unittest.mock import Mock
         from anyio import ClosedResourceError
-
-        class FakeBridge:
-            def __init__(self):
-                self.calls = []
-
-            def run(self, value, timeout=None):
-                self.calls.append((value, timeout))
-                raise ClosedResourceError()
-
-        bridge = FakeBridge()
+        bridge = Mock()
+        bridge.run.side_effect = ClosedResourceError()
         session = self._make_session(bridge)
-
+        if restart_fails:
+            def fail_restart():
+                session._reconnect_log.append("start")
+                raise OSError("restart failed")
+            session._start_lifecycle_locked = fail_restart
         result = session.call_tool("click", {"x": 20, "y": 30})
-
+        assert session._started is not restart_fails
         assert result["isError"] is True
         assert result["structuredContent"]["code"] == "transport_outcome_unknown"
         assert result["structuredContent"]["next_step"] == "fresh_state"
         assert session._reconnect_log == ["stop", "start"]
-        assert len(bridge.calls) == 1
+        bridge.run.assert_called_once()
 
     def test_timeout_marks_session_suspect_without_replaying(self):
         """An MCP timeout fails closed: outcome unknown, no silent replay (#74799)."""

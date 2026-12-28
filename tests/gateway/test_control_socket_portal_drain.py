@@ -290,7 +290,7 @@ def test_status_portal_platforms_profiles_timeout_and_peer_access(home: Path, mo
         supports_peer_pass = True
 
     register_global_provider(_PeerProvider())
-    assert build_status_payload({"portal": True})["peer_access"] == 1
+    assert build_status_payload({"portal": True})["peer_access"] == 2
 
     monkeypatch.setattr(isolated_scope, "_LAUNCH_PROFILE", "alpha")
     assert build_status_payload({"portal": True})["profiles"] == ["alpha"]

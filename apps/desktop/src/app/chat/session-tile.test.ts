@@ -364,8 +364,8 @@ describe('sessionTileContent', () => {
     })
   })
 
-  it('still shows the cold loader for a tile that never painted', () => {
-    expect(sessionTileContent(null, null, undefined, false)).toEqual({ kind: 'spinner' })
+  it('mounts the chat surface before the first runtime binds, so its backdrop and composer never arrive late', () => {
+    expect(sessionTileContent(null, null, undefined, false)).toEqual({ kind: 'chat', runtimeId: null })
   })
 
   it('still shows the full-pane error wall when a first open fails', () => {

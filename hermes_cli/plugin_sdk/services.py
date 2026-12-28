@@ -11,12 +11,12 @@ from .facts import _Models
 from .http import _Http
 from .llm import _Llm
 from .model_host import ModelHost, ModelSecrets, ProfileModelHost, model_manifest, process_env
-from .policy import HostPolicy, _HostSettings, _Policy, _Redaction, _Secrets, _Settings, _skills, _StateAdapter
+from .policy import HostPolicy, _Events, _HostSettings, _Policy, _Redaction, _Secrets, _Settings, _skills, _StateAdapter
 from .sessions import _Sessions
 
 if TYPE_CHECKING:
     from hermes_sdk import Services
-    from hermes_sdk.services import SkillInfo
+    from hermes_sdk.services import CuratedMemory, SkillInfo
     from .activation import Registrar
 
 __all__ = [
@@ -46,6 +46,14 @@ def bind_services(
         check()
         return Path(ctx.policy.data_dir())
 
+    def legacy_data_dir() -> Path:
+        check()
+        return Path(ctx.policy.legacy_data_dir())
+
+    def curated_memory(target: "CuratedMemory") -> str:
+        check()
+        return ctx.policy.curated_memory(target)
+
     def profile_home() -> Path:
         check()
         return Path(ctx.policy.profile_home())
@@ -67,6 +75,10 @@ def bind_services(
         names, active = ctx.sdk_profiles()
         return Profiles(tuple(names), active)
 
+    def cli_prefix() -> str:
+        check()
+        return str(ctx.sessions.cli_prefix())
+
     def process_role():
         check()
         return ctx.process_role()
@@ -85,5 +97,7 @@ def bind_services(
         tools=_Tools(ctx, check), cron=_Cron(ctx, check), _profiles=profiles,
         _process_role=process_role,
         mcp=_Mcp(ctx, check), host_settings=_HostSettings(ctx, check), _skills=skills,
-        state=_StateAdapter(ctx, check),
+        state=_StateAdapter(ctx, check), events=_Events(ctx, check),
+        _legacy_directory=legacy_data_dir, _curated_memory=curated_memory,
+        _cli_prefix=cli_prefix,
     )

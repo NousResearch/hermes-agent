@@ -16,7 +16,7 @@ from typing import Any, Callable, Iterable, NamedTuple
 
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER, hidden_interrupt_placeholder_row
 from agent.message_metadata import DB_ROW_SNAPSHOT
-from agent.vision_message_prep import _provider_model_key
+from agent.vision_message_prep import _provider_model_key, _reset_computer_use_dedup
 from session_rules.turns import _tc_field, coalesce_tool_call_id
 from session_rules.turns import _IMAGE_PART_TYPES
 from persistence.workers.vocabulary import REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY
@@ -444,6 +444,22 @@ _IMAGE_CORRUPT_PHRASES = (
     "failed to decode image",
 )
 
+def strip_request_images(agent: Any, api_messages: Any) -> bool:
+    """Drop every image from one outgoing request; True if any was removed.
+
+    The one boundary for request-local image drops: a tool screenshot removed here never reached the
+    model, so the next identical capture must deliver it again. A dropped user attachment says nothing
+    about a capture that was delivered as text."""
+    if not isinstance(api_messages, list):
+        return False
+    lost_tool_image = _messages_carry_images([m for m in api_messages if isinstance(m, dict) and m.get("role") == "tool"])
+    if not _strip_images_from_messages(api_messages):
+        return False
+    if lost_tool_image:
+        _reset_computer_use_dedup(agent)
+    return True
+
+
 def strip_images_for_rejecting_model(agent: Any, api_messages: Any) -> bool:
     """Send-path image strip for a model that rejected image content (see turn_recovery).
 
@@ -455,7 +471,7 @@ def strip_images_for_rejecting_model(agent: Any, api_messages: Any) -> bool:
     """
     if _provider_model_key(agent) not in agent._image_rejecting_models:
         return False
-    return isinstance(api_messages, list) and _strip_images_from_messages(api_messages)
+    return strip_request_images(agent, api_messages)
 
 
 def _messages_carry_images(messages: Any) -> bool:
@@ -540,6 +556,7 @@ __all__ = [
     "stale_thinking_reaches_wire",
     "strip_images_for_rejecting_model",
     "strip_internal_markup",
+    "strip_request_images",
     "uniquify_tool_call_ids",
 ]
 

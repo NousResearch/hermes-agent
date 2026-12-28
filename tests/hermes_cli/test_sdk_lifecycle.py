@@ -458,6 +458,9 @@ def test_hosted_companion_is_identified_before_its_code_is_read(tmp_path, monkey
         return payload
 
     monkeypatch.setattr(plugin_host_profiles, "_cached_extraction", changed_meanwhile)
+    # The next periodic check rescans and rightly drops the provider its parent no longer ships. It is timed from
+    # before the scan, so a slow extraction would make it due at the lookup: hold it off, only this load matters.
+    monkeypatch.setattr(providers, "_PLUGIN_DIR_STAMP_TTL_SECONDS", float("inf"))
     manager = plugins.get_plugin_manager()
     with isolated_provider_registry():
         try:

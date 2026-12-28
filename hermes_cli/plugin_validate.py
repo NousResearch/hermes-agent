@@ -28,7 +28,8 @@ from hermes_cli.plugin_validate_core_override import check_core_override
 from hermes_cli.plugin_validate_desktop import check_desktop_surface
 from hermes_cli.plugin_validate_private_imports import check_private_imports
 from hermes_cli.plugin_validate_locales import check_language_packs
-from hermes_cli.plugins_manifest import _CONFIG_SCHEMA_TYPES, companion_providers
+from hermes_cli.plugin_identity import _same_dir, bundled_plugins_dir, tree_key
+from hermes_cli.plugins_manifest import _CONFIG_SCHEMA_TYPES, MANIFEST_FILES, companion_providers, legacy_config_key
 from hermes_cli._startup_fast import project_root_str
 
 if TYPE_CHECKING:
@@ -166,6 +167,32 @@ def _check_config_spec(report: ValidationReport, manifest: dict) -> None:
         report.add("config schema", True, "shape valid")
 
 
+def _category_prefix(plugin_dir: Path) -> str:
+    """The category folder discovery keys *plugin_dir* under, ``""`` for a flat plugin or a checkout elsewhere."""
+    from hermes_constants import get_hermes_home
+
+    category = plugin_dir.parent
+    roots = (bundled_plugins_dir(), get_hermes_home() / "plugins", Path.cwd() / ".hermes" / "plugins")
+    if any((category / name).exists() for name in MANIFEST_FILES):
+        return ""  # a plugin, not a category
+    return category.name if any(_same_dir(category.parent, root) for root in roots) else ""
+
+
+def _check_legacy_config_key(report: ValidationReport, manifest: dict, plugin_dir: Path) -> None:
+    raw = manifest.get("legacy_config_key")
+    if raw is None:
+        return
+    plugin_dir = Path(os.path.abspath(plugin_dir))  # `validate .` has no folder name of its own
+    name = str(manifest.get("name", plugin_dir.name))
+    try:  # both names, as parse_manifest_file checks them
+        for own_name in (name, tree_key(_category_prefix(plugin_dir), plugin_dir.name, name)):
+            legacy_config_key(raw, own_name)
+    except ValueError as exc:
+        report.add("legacy config key", False, str(exc))
+    else:
+        report.add("legacy config key", True, f"reads the plugin's own {raw!r} section")
+
+
 def _check_requires_env(report: ValidationReport, manifest: dict) -> None:
     raw = manifest.get("requires_env") or []
     problems: list[str] = []
@@ -212,6 +239,7 @@ _PROBE_SCRIPT = r"""
 import importlib.util
 import json
 import sys
+from pathlib import Path
 
 from hermes_agent.compat import install
 
@@ -220,6 +248,25 @@ install()
 plugin_dir = sys.argv[1]
 sentinel = sys.argv[2]
 options = json.loads(sys.argv[3])
+
+
+def _parse_manifest():
+    # What the loader gives an installed plugin, read here because YAML values (dates, integer keys) do not
+    # survive JSON, and before any plugin code runs. A manifest the loader refuses (the parent's other checks
+    # report why) still names the plugin and its directory.
+    import hermes_yaml
+    from hermes_cli.plugins_manifest import PluginManifest, parse_manifest_file
+
+    root = Path(plugin_dir)
+    path = next(p for p in (root / "plugin.yaml", root / "plugin.yml") if p.is_file())
+    parsed = parse_manifest_file(path, root, "user", "")
+    if parsed is not None:
+        return parsed
+    name = hermes_yaml.safe_load(path.read_text(encoding="utf-8-sig")).get("name")
+    return PluginManifest(name=str(name or root.name), source="user", path=str(root))
+
+
+plugin_manifest = _parse_manifest()
 # Public method names of the real contexts, computed by the parent so the
 # stub's attribute surface cannot drift from the class plugins run against.
 context_methods = set(options["context_methods"])
@@ -250,7 +297,7 @@ class RecordingContext:
     plugin_config = {}
     profile_name = "default"
     plugin_id = "hermes_validate_probe_plugin"
-    manifest = type("Manifest", (), {"path": plugin_dir})()
+    manifest = plugin_manifest
 
     @property
     def policy(self):
@@ -696,6 +743,7 @@ def validate_plugin_dir(
         report.add("model providers", False, str(exc))
     _check_requires_hermes(report, manifest)
     _check_config_spec(report, manifest)
+    _check_legacy_config_key(report, manifest, plugin_dir)
     _check_requires_env(report, manifest)
     _check_oauth(report, manifest, plugin_dir)
     _check_loadable(report, plugin_dir, manifest)

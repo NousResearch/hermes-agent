@@ -5,6 +5,7 @@ import { type SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { allMessagingSessionSourceIds, normalizeSessionSource } from '@/lib/session-source'
+import { useRowHandlers } from '@/lib/use-row-handlers'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -40,7 +41,7 @@ import {
   sessionPinId
 } from '@/store/session'
 import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
-import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
+import { $unconfirmedPinWrites, isUnconfirmedPinWriteForRow } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { markSessionUnread } from '@/store/session-unread-remote'
@@ -86,7 +87,31 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   // The twin guard and the merged search rows read the ambient owner at render; subscribing
   // here keys their memos on it, so a connection switch cannot leave them on the old machine.
   const ambientOwner = useAmbientOwnerConnectionId()
-  const pinWrites = useSimplifiedPinWrites(owner, props.onRetrySessions)
+  const connectionsRegistry = useStore($connectionsRegistry)
+  const fleetRoster = useStore($fleetRoster)
+  // Which gateway each connection reaches, by its install id: the roster's live answer, else the one
+  // the registry recorded. Two connections to one gateway share it, so they name one owner — a chat
+  // listed through both is one chat, not a twin of itself. Reads before the pin slice so its owner
+  // checks fold the same pairs, and stays separate from the open-route rule below (which is fed by
+  // the pin slice itself).
+  const installIdOf = useMemo(() => {
+    const ids = new Map<string, string>()
+
+    for (const connection of connectionsRegistry?.connections ?? []) {
+      if (connection.installId) {
+        ids.set(connection.id, connection.installId)
+      }
+    }
+
+    for (const source of fleetRoster?.sources ?? []) {
+      if (source.installId) {
+        ids.set(source.connectionId, source.installId)
+      }
+    }
+
+    return (connectionId: string) => ids.get(connectionId)
+  }, [connectionsRegistry, fleetRoster])
+  const pinWrites = useSimplifiedPinWrites(owner, props.onRetrySessions, installIdOf)
   const sessions = useStore($sessions)
   const sessionsLimit = useStore($sessionsLimit)
   const sessionWindows = useStore($sessionWindows)
@@ -147,11 +172,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const [query, setQuery] = useState('')
   const expanded = useStore($sidebarAgentExpanded)
   const hiddenAgents = useStore($hiddenSidebarAgents)
-  const connectionsRegistry = useStore($connectionsRegistry)
-  const fleetRoster = useStore($fleetRoster)
-  // The open tiles and the main chat decide which copy of a pinned chat the click guard accepts.
-  const sessionTiles = useStore($sessionTiles)
-
   const setExpanded = (value: SetStateAction<Record<string, boolean>>) => {
     $sidebarAgentExpanded.set(typeof value === 'function' ? value($sidebarAgentExpanded.get()) : value)
   }
@@ -164,6 +184,8 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const liveActivity = useSidebarTurnActivity(owner)
   const turnActivity =
     effectivePortalOrdering(ordering) === 'updated' && !isSearching && !showArchived ? liveActivity : undefined
+
+  // The open-route guard below is fed by the pins that already fold these install ids (HADESK-1258).
 
   const allCandidates = useMemo(() => {
     const keyFor = (row: SessionInfo) => sessionRowKey(row, sessionPinId(row))
@@ -334,29 +356,54 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       showArchived
         ? []
         : filterPortalSessions(
-            simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, ambientOwner),
+            simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, ambientOwner, installIdOf, row =>
+              isUnconfirmedPinWriteForRow(row, unconfirmed, installIdOf)
+            ),
             statusFilter,
             dotStates,
             hideMessaging
           ),
-    [all, ambientOwner, dotStates, hideMessaging, pinIds, pinWrites.value, showArchived, statusFilter, unconfirmed]
+    [
+      all,
+      ambientOwner,
+      dotStates,
+      hideMessaging,
+      installIdOf,
+      pinIds,
+      pinWrites.value,
+      showArchived,
+      statusFilter,
+      unconfirmed
+    ]
   )
-  const pinnedIds = useMemo(() => new Set(pinnedBase.map(row => sessionRowKey(row))), [pinnedBase])
+  // Every row is handed these two sets, so each is a new object only when its members change: one
+  // chat starting anywhere re-buckets the list, and must not redraw every row for it.
+  const pinnedKey = JSON.stringify(pinnedBase.map(row => sessionRowKey(row)))
+  const pinnedIds = useMemo(() => new Set<string>(JSON.parse(pinnedKey)), [pinnedKey])
   // Only a pinned main chat is held to one route, so the selection is read through the pins: opening
   // an unpinned chat leaves the pinned rows (and everything built on them) alone.
   const selectedPinnedId = useStoreSelector($selectedStoredSessionId, id =>
     id && pinnedBase.some(row => row.id === id) ? id : null
   )
-  const ambiguousIds = useMemo(
-    () => ambiguousSessionIds([...all, ...rows], ambientOwner),
-    [all, ambientOwner, rows]
+  // Likewise the open tiles: only what the click guard reads of a pinned chat's own tile, so opening,
+  // moving or binding any other tab leaves the sidebar alone.
+  const openPinnedTiles = useStoreSelector($sessionTiles, tiles =>
+    JSON.stringify(
+      tiles
+        .filter(tile => pinnedBase.some(row => row.id === tile.storedSessionId))
+        .map(tile => [tile.storedSessionId, tile.runtimeId, tile.ownerRoute])
+    )
   )
-  const shared = {
-    contextSessions: all,
-    searching: Boolean(query.trim()),
-    markArchived: !showArchived,
-    pinnedIds,
-    pinPending: pinWrites.pending,
+  const ambiguousKey = useMemo(
+    () => JSON.stringify([...ambiguousSessionIds([...all, ...rows], ambientOwner, installIdOf)]),
+    [all, ambientOwner, installIdOf, rows]
+  )
+  const ambiguousIds = useMemo(() => new Set<string>(JSON.parse(ambiguousKey)), [ambiguousKey])
+  const rowHandlers = useRowHandlers({
+    onArchiveSession: props.onArchiveSession,
+    onBranchSession: props.onBranchSession,
+    onDeleteSession: props.onDeleteSession,
+    onResumePinned: resumePinned,
     onResumeSession: (id: string, row?: SessionInfo) => {
       // A provisional row has no stored conversation to resume: it fronts the
       // draft tab (or main workspace) that already owns the unsent prompt.
@@ -368,14 +415,32 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
       props.onResumeSession(id, row)
     },
-    onDeleteSession: props.onDeleteSession,
-    onArchiveSession: props.onArchiveSession,
-    onBranchSession: props.onBranchSession,
-    ambiguousIds,
     onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => {
       void updateRow(row, field, value)
-    }
-  }
+    },
+    onLoadMore: loadMore
+  })
+
+  // Handed to every list. Only a search draws from the whole pool, so only a search hands it over:
+  // it is new on every message anywhere.
+  const contextSessions = isSearching ? all : undefined
+  const pinPending = pinWrites.pending
+  const shared = useMemo(
+    () => ({
+      contextSessions,
+      searching: isSearching,
+      markArchived: !showArchived,
+      pinnedIds,
+      pinPending,
+      ambiguousIds,
+      onArchiveSession: rowHandlers.onArchiveSession,
+      onBranchSession: rowHandlers.onBranchSession,
+      onDeleteSession: rowHandlers.onDeleteSession,
+      onResumeSession: rowHandlers.onResumeSession,
+      onUpdate: rowHandlers.onUpdate
+    }),
+    [ambiguousIds, contextSessions, isSearching, pinPending, pinnedIds, rowHandlers, showArchived]
+  )
 
   async function updateRow(row: SessionInfo, field: 'pinned' | 'unread', value: boolean) {
     try {
@@ -470,43 +535,31 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     [agents, expanded, fullConnections, hiddenAgents, hideMessaging, messagingPages, showArchived, truncated]
   )
 
-  // Which gateway each connection reaches, by its install id: the roster's live answer, else the one
-  // the registry recorded. Two connections to one gateway share it. A connection is unusable while
-  // unreachable or signed out: it may list the chat but cannot open it.
+  // A connection is unusable while unreachable or signed out: it may list the chat but cannot open
+  // it. The install-id fold above already names which gateway a connection reaches.
   const gateway = useMemo(() => {
-    const ids = new Map<string, string>()
     const unusable = new Set<string>()
 
-    for (const connection of connectionsRegistry?.connections ?? []) {
-      if (connection.installId) {
-        ids.set(connection.id, connection.installId)
-      }
-    }
-
     for (const source of fleetRoster?.sources ?? []) {
-      if (source.installId) {
-        ids.set(source.connectionId, source.installId)
-      }
-
       if (!source.reachable || source.needsSignIn) {
         unusable.add(source.connectionId)
       }
     }
 
     // Only an open chat (a tile or the main chat) is held to one route.
-    const open = new Set(sessionTiles.map(tile => tile.storedSessionId))
+    const open = new Set((JSON.parse(openPinnedTiles) as [string][]).map(([storedSessionId]) => storedSessionId))
 
     if (selectedPinnedId) {
       open.add(selectedPinnedId)
     }
 
     return {
-      installIdOf: (connectionId: string) => ids.get(connectionId),
+      installIdOf,
       // The click's own guard (simplified-session-list.tsx), so the kept copy is one it accepts.
       openable: (row: SessionInfo) => !open.has(row.id) || sessionOwnerOpenable(row.id, sessionOwnerRouteFromRow(row)),
       unusable
     }
-  }, [connectionsRegistry, fleetRoster, selectedPinnedId, sessionTiles])
+  }, [fleetRoster, installIdOf, openPinnedTiles, selectedPinnedId])
 
   // Hidden agents drop out before the copies collapse, so a chat whose kept copy would sit under a
   // hidden agent still shows through its visible one.
@@ -535,8 +588,8 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     loading: loading || (showArchived && archivedLoading),
     error,
     loadingMore,
-    loadMore,
-    resumePinned,
+    loadMore: rowHandlers.onLoadMore,
+    resumePinned: rowHandlers.onResumePinned,
     ordering,
     turnActivity,
     statusFilter,

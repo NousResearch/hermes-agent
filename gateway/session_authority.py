@@ -24,7 +24,7 @@ from gateway.session_contract import (
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_backfills.legacy_rows import backfill_compression_created_sources, backfill_legacy_session_owners
 from gateway.session_events import READ_THEN_LOCK_READS, Overtaken, SessionEvents
-from gateway import session_input_cancel, session_queue_hold
+from gateway import session_input_cancel, session_queue_hold, session_queued_controls
 from gateway.session_live_listing import execution_state, masked_pending, running_turn_started_at, shown_before_read
 from gateway.session_pending_controls import PendingControls
 from gateway.reply_delivery import reconcile_local_replies
@@ -1121,8 +1121,8 @@ class SessionAuthority:
                 'principal_id': actor.subject}
         lifts = bool(resumes_hold) and live.hold_stops == stops  # a Stop before this enqueue stores its hold first
         session_queue_hold.start_write(live, request.request_id, stops)
-
         def admit():
+            session_queued_controls.read_launch_source(self, request.ref.session_id)
             decision = AdmissionHold()  # the store's release decision, from this write: a second read could fail
             # Captured in its ordered write: later input over any path stays behind it, a cancelled caller drops no lease.
             with capture_lease():

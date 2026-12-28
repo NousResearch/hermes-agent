@@ -492,37 +492,6 @@ def test_carried_state_round_trips_without_content_and_a_malformed_state_is_drop
         assert miss.hold_state("/owner", ("s",), broken) is False
 
 
-def test_rotating_compaction_keeps_the_chats_history_for_an_agent_rebuilt_at_once(tmp_path):
-    """Rotating compaction moves the agent to a new id; an eviction right after, before the agent sends again,
-    must not leave the rebuilt agent with an empty ledger."""
-    from agent import conversation_compression as cc
-    from persistence_assembly import open_persistence, profile_scope
-    from tests.fixtures.storage_seed import seed_messages, seed_session
-
-    db = open_persistence(profile_scope(home=tmp_path))
-    try:
-        parent = "parent-" + uuid.uuid4().hex
-        seed_session(db, parent, "cli")
-        seed_messages(db, parent, {"role": "user", "content": "hello"}, {"role": "assistant", "content": "world"})
-        agent = _agent(parent)
-        agent.__dict__.update(
-            _session_db=db, persistence=db, platform="cli", _session_init_model_config=None, working_directory=None,
-            _memory_manager=None, _flush_messages_to_session_db=lambda *a, **k: None, _persist_user_message_idx=None,
-            _session_messages=None, _gateway_session_key=None, _cached_system_prompt="sys")
-        _turn(agent, _request(), read=0, write=9_000)
-        _turn(agent, _request(effort="high", turns=2), read=0, write=9_500)
-        cc._publish_rotated_compaction(
-            agent, [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "world"}],
-            [{"role": "user", "content": "[handoff]"}], new_system_prompt="sys",
-            lease=SimpleNamespace(holder=None, ttl=60.0, watermark=None), old_session_id=parent,
-            compressed_user_turn_outcome="none")
-        assert agent.session_id != parent
-        rebuilt = miss_payload(_agent(agent.session_id))
-        assert rebuilt is not None and (rebuilt["requests"], rebuilt["surprises"]) == (2, 1), rebuilt
-    finally:
-        db.close()
-
-
 def test_a_compaction_the_owner_publishes_keeps_the_chats_history_and_explains_one_cold_reply(tmp_path):
     """A manual /compress the gateway publishes outside any turn (in place or rotating): the chat's next agent
     (in-process, or a managed worker that never sees the owner's compaction count) keeps the history, its first

@@ -11,9 +11,10 @@ import logging
 import os
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
+from uuid import uuid4
 
 import psutil
 
@@ -294,7 +295,7 @@ class MCPServerTask:
                 if session is None:
                     logger.debug("MCP server '%s': skipping dynamic tool refresh; session not connected", self.name)
                     return
-                new_mcp_tools = await _paginate_full_list(session.list_tools, "tools", self.name)
+                new_mcp_tools = await self._list_all_tools(session)
             if self.session is not session or getattr(self, "_generation", 0) != gen:
                 logger.debug("MCP server '%s': dropping stale tool refresh after session change", self.name)
                 return
@@ -1248,8 +1249,10 @@ class MCPServerTask:
         self._resolved_identity = _registration._identity_digest(inputs)
         command, safe_env, stdio_cwd = inputs
         command, args = await _preflight_stdio_command(self.name, command, config.get("args", []))
+        spawn_id = uuid4().hex
         server_params = StdioServerParameters(
-            command=command, args=args, env=safe_env or None, cwd=stdio_cwd, encoding_error_handler="replace",
+            command=command, args=args, env={**(safe_env or {}), _lifecycle._STDIO_SPAWN_ID: spawn_id},
+            cwd=stdio_cwd, encoding_error_handler="replace",
         )
         try:
             from hermes_cli.process_identity import attach_self_to_kill_on_close_job  # health: allow PLC0415 -- Windows-only lazy helper
@@ -1257,13 +1260,15 @@ class MCPServerTask:
         except Exception:
             logger.debug("job-object self-attach failed before stdio spawn", exc_info=True)
         await asyncio.to_thread(_lifecycle._kill_orphaned_mcp_children)
-        pids_before = _lifecycle._snapshot_child_pids()
         new_pids: set = set()
         _write_stderr_log_header(self.name)
         stderr = _StderrTee(_get_mcp_stderr_log())
         try:
-            async with stdio_client(server_params, errlog=stderr.sink) as (read_stream, write_stream):
-                new_pids = _lifecycle._filter_mcp_children(_lifecycle._snapshot_child_pids() - pids_before)
+            async with AsyncExitStack() as transport:
+                pids_before = _lifecycle._snapshot_child_pids()
+                read_stream, write_stream = await transport.enter_async_context(
+                    stdio_client(server_params, errlog=stderr.sink))
+                new_pids = await asyncio.to_thread(_lifecycle._stdio_spawn_pids, pids_before, spawn_id)
                 if new_pids:
                     _track_spawned_children(self.name, new_pids)
                 self._stdio_child_pids = set(new_pids)
@@ -1333,6 +1338,17 @@ class MCPServerTask:
                     f"(Streamable HTTP: {http_detail}; SSE: {_unwrap_exception_group(sse_exc)})."
                 ) from sse_exc
 
+    async def _list_all_tools(self, session, cache_meta_out: Optional[dict] = None) -> list:
+        """``tools/list`` with ``connect_timeout`` on each page. Callers hold ``_rpc_lock``, and a refresh or a
+        reconnect has nobody waiting on it, so an unanswered page would block every later call to this server
+        for good. The limit is per page, so a server that keeps answering can finish a long list."""
+        timeout = float((self._config or {}).get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
+        try:
+            return await _paginate_full_list(
+                session.list_tools, "tools", self.name, cache_meta_out=cache_meta_out, page_timeout=timeout)
+        except TimeoutError:
+            raise TimeoutError(f"a tools/list page did not answer within {timeout:g}s") from None
+
     async def _discover_tools(self):
         self._ping_unsupported = False
         if self.session is None:
@@ -1343,8 +1359,7 @@ class MCPServerTask:
         else:
             async with self._rpc_lock:
                 self._list_cache_meta = {}
-                self._tools = await _paginate_full_list(
-                    self.session.list_tools, "tools", self.name, cache_meta_out=self._list_cache_meta)
+                self._tools = await self._list_all_tools(self.session, self._list_cache_meta)
         self._register_discovered_tools_if_needed()
 
     def _register_discovered_tools_if_needed(self) -> None:
@@ -1537,14 +1552,15 @@ def sdk_httpx():
 
 
 async def _paginate_full_list(list_method, items_attr: str, server_name: str,
-                              cache_meta_out: Optional[dict] = None):
+                              cache_meta_out: Optional[dict] = None, page_timeout: Optional[float] = None):
     """Drain a paginated ``list_*`` call by following ``nextCursor``; ``cache_meta_out`` gets the
-    first page's SEP-2549 hints. Callers must hold the server's ``_rpc_lock``."""
+    first page's SEP-2549 hints; ``page_timeout`` bounds each page request. Callers must hold the
+    server's ``_rpc_lock``."""
     items: list = []
     cursor = None
     for _ in range(_MCP_LIST_MAX_PAGES):
         if not cursor:
-            result = await list_method()
+            request = list_method()
         else:
             # mcp 2.0 takes params=PaginatedRequestParams, 1.x takes cursor=.
             import inspect
@@ -1563,11 +1579,12 @@ async def _paginate_full_list(list_method, items_attr: str, server_name: str,
                 import mcp.types as _types
                 _params_cls = getattr(_types, "PaginatedRequestParams", None)
                 if _params_cls is not None:
-                    result = await list_method(params=_params_cls(cursor=cursor))
+                    request = list_method(params=_params_cls(cursor=cursor))
                 else:
-                    result = await list_method(cursor=cursor)
+                    request = list_method(cursor=cursor)
             else:
-                result = await list_method(cursor=cursor)
+                request = list_method(cursor=cursor)
+        result = await (request if page_timeout is None else asyncio.wait_for(request, timeout=page_timeout))
         if cache_meta_out is not None and not items:
             for key, snake, camel in (("ttl_ms", "ttl_ms", "ttlMs"), ("cache_scope", "cache_scope", "cacheScope")):
                 hint = mcp_field(result, snake, camel)

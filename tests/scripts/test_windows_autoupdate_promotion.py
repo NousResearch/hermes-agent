@@ -6,8 +6,8 @@ Verifies Council 3's exact-artifact acceptance invariant end to end:
   architectures flips download labels to ``MSIXBUNDLE (automatic updates)`` and advances
   mutable ``releases/win32/<channel>/HermesBundled-win-{x64,arm64}.msixbundle`` aliases.
 - Any newer candidate with valid ``uap13:AutoUpdate`` XML and a new digest that lacks a
-  matching reviewed VM proof retains ``MSIXBUNDLE (manual install and updates)`` on both
-  rendering paths (``downloads_page.py`` and ``render-builds-table.py``) and leaves the
+  matching reviewed VM proof retains ``MSIXBUNDLE (manual install and updates)`` in the
+  builds table (``render-builds-table.py``) and leaves the
   primary Windows aliases unadvanced.
 - Mutable Windows aliases carry ``Cache-Control: no-store``, reject downgrades / cross-channel
   overwrites / same-version different-artifact swaps, fail closed on public read-back mismatch,
@@ -331,8 +331,8 @@ def test_committed_vm_proofs_registry_entries_open_the_gate_and_it_fails_closed(
     assert msix_autoupdate.has_verified_windows_autoupdate(manifest, proofs=None) is False
 
 
-def test_downloads_page_and_render_builds_table_gate_label_on_exact_vm_proof(tmp_path: Path, monkeypatch):
-    """Both downloads_page and render-builds-table flip HermesBundled Windows rows to
+def test_builds_table_gates_label_on_exact_vm_proof(tmp_path: Path, monkeypatch):
+    """render-builds-table flips HermesBundled Windows rows to
     'MSIXBUNDLE (automatic updates)' only with an exact matching VM proof, leaving HermesLight
     and unverified digests on 'MSIXBUNDLE (manual install and updates)'."""
     rbt = _load_render_builds_table()
@@ -360,17 +360,6 @@ def test_downloads_page_and_render_builds_table_gate_label_on_exact_vm_proof(tmp
     }
     proofs = _proof_registry_for(manifest)
 
-    # Without matching proof: stays manual on downloads_page.
-    unverified_html = downloads_page.render_channel_page_from_manifest(manifest, base, vm_proofs={"schema": 1, "proofs": []})
-    assert "MSIXBUNDLE (manual install and updates)" in unverified_html
-    assert "MSIXBUNDLE (automatic updates)" not in unverified_html
-
-    # With exact proof: HermesBundled flips to automatic updates, HermesLight stays manual.
-    verified_html = downloads_page.render_channel_page_from_manifest(manifest, base, vm_proofs=proofs)
-    assert verified_html.count("MSIXBUNDLE (automatic updates)") == 2
-    assert verified_html.count("MSIXBUNDLE (manual install and updates)") == 1  # HermesLight only
-
-    # render-builds-table.py markdown tables + channel page honor the same flag.
     assets = downloads_page.parse_assets([r2.staging_key_for(archive, f["path"]) for f in manifest["files"]])
     md_unverified = rbt.render_tables(assets, base, smoke_results=SMOKE_RESULTS, windows_autoupdate_verified=False)
     assert "MSIXBUNDLE (manual install and updates)" in md_unverified
@@ -435,8 +424,7 @@ def test_stable_promotion_gates_primary_windows_aliases_and_labels_on_exact_vm_p
         assert puts[0]["x-amz-meta-release"] == "v1.2.3"
 
     v1_page = r2_server.store[STABLE_PAGE_KEY][0].decode("utf-8")
-    assert v1_page.count("MSIXBUNDLE (automatic updates)") == 2
-    assert "MSIXBUNDLE (manual install and updates)" not in v1_page
+    assert '<meta name="hermes-build" content="v1.2.3">' in v1_page
 
     # Idempotent retry makes zero alias PUTs.
     r2_server.requests.clear()
@@ -448,7 +436,6 @@ def test_stable_promotion_gates_primary_windows_aliases_and_labels_on_exact_vm_p
 
     # Now promote v2 (valid XML, new digest, NO matching VM proof):
     # - stable.appinstaller and downloads page advance to v1.2.4,
-    # - downloads page retains the manual label,
     # - primary Windows aliases are NOT touched (still hold v1.2.3 bytes & metadata).
     r2_server.requests.clear()
     artifacts.promote(v2, tmp_path / "promote-v2-unverified", https_origin.base)
@@ -460,8 +447,6 @@ def test_stable_promotion_gates_primary_windows_aliases_and_labels_on_exact_vm_p
     assert r2_server.store[STABLE_ARM64_ALIAS][0] == v1_win["arm64"]
     v2_page = r2_server.store[STABLE_PAGE_KEY][0].decode("utf-8")
     assert '<meta name="hermes-build" content="v1.2.4">' in v2_page
-    assert v2_page.count("MSIXBUNDLE (manual install and updates)") == 2
-    assert "MSIXBUNDLE (automatic updates)" not in v2_page
 
 
 def test_stable_windows_aliases_reject_downgrade_and_readback_mismatch(tmp_path: Path, monkeypatch, request):

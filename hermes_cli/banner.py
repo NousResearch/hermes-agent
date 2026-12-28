@@ -484,17 +484,12 @@ def compute_toolset_availability(enabled_toolsets: list[str] | None = None) -> d
 
     Split out so the result can be snapshotted and replayed without importing ``model_tools``.
     """
-    from tools.schemas import check_tool_availability, TOOLSET_REQUIREMENTS
-    enabled_toolsets = enabled_toolsets or []
-    _, unavailable_toolsets = check_tool_availability(quiet=True)
-    # The availability check walks the GLOBAL registry, so it includes toolsets outside this
-    # agent's platform set (e.g. `discord` on a CLI session) which must never surface in
-    # "Available Tools". Restrict to enabled toolsets; an enabled toolset with unmet deps
+    from tools.schemas import TOOLSET_REQUIREMENTS
+    from tools.toolset_availability import unavailable_toolsets as unavailable_among
+    # Only this agent's toolsets: one outside its platform set (e.g. `discord` on a CLI session) must never
+    # surface in "Available Tools", and its check can cost seconds. An enabled toolset with unmet deps
     # legitimately shows as disabled/lazy below.
-    _enabled_ts = {str(t) for t in enabled_toolsets}
-    if _enabled_ts:
-        unavailable_toolsets = [
-            item for item in unavailable_toolsets if str(item.get("id", item.get("name", ""))) in _enabled_ts]
+    unavailable_toolsets = unavailable_among({str(t) for t in enabled_toolsets or []})
     # Toolsets with a check_fn are lazy-initialized (e.g. honcho): unavailable at banner time
     # because the check hasn't run yet, but not misconfigured.
     lazy_tools, disabled_tools = set(), set()
@@ -612,7 +607,7 @@ def _banner_left_lines(model: str, cwd: str, session_id, context_length, provide
                        context_pinned: bool = False, context_marker: str = "") -> list:
     """Model / cwd / session lines under the hero art. ``context_pinned`` marks a
     ``model.context_length`` pin so the user can tell it apart from provider metadata (#66168);
-    ``context_marker`` (``"pinned"`` / ``"fallback"``, agent.context_pin) also marks a defaulted window."""
+    ``context_marker`` (``"pinned"`` / ``"fallback"``, agent.compaction.anchors) also marks a defaulted window."""
     def _dim_sep(label: str) -> str:
         return f" [dim {dim}]·[/] [dim {dim}]{label}[/]"
     lines = []

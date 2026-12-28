@@ -272,6 +272,11 @@ class TestEmptyContentGuards:
         assert blocks[0]["type"] == "table"
         self._assert_schema_valid(blocks)
 
+    def test_inline_triple_backtick_line_does_not_open_a_code_block(self):
+        blocks = render_blocks("Install it with:\n\n```pip install foo```\n\nThen **configure** it.")
+        assert blocks is not None and [b["type"] for b in blocks] == ["section"] * 3
+        assert "configure" in blocks[2]["text"]["text"]
+
     def test_empty_code_fence_quote_and_list_item_are_schema_valid(self):
         # Empty fenced code block (common around empty tool output), blank
         # quote line, and empty list item must all stay schema-valid.

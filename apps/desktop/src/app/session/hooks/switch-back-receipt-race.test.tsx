@@ -84,8 +84,8 @@ const completion: GatewayEvent = {
   }
 } as GatewayEvent
 
-function mount() {
-  const requestGateway = vi.fn(async (method: string) => (method === 'session.activate' ? activated : {}))
+function mount(activation = activated) {
+  const requestGateway = vi.fn(async (method: string) => (method === 'session.activate' ? activation : {}))
 
   const hook = renderHook(() => {
     const busyRef = useRef(false)
@@ -234,4 +234,28 @@ it('keeps the receipt binding of a turn that completes while its session is not 
   const messages = cachedMessages(hook)
   expect(occurrences(messages, 'U2 b')).toBe(1)
   expect(occurrences(messages, 'A2 finished while away')).toBe(1)
+})
+
+// A turn this window did not start, or whose bubble a refresh replaced: the switch paints the
+// owner's copy of the running reply, and what streams next has to continue that bubble.
+it('continues the restored reply in its own bubble after a switch back', async () => {
+  vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: storedRows.slice(0, 3) })
+  const hook = mount({ ...activated, inflight: { user: 'U2 b', assistant: 'A2 finished ', streaming: true } })
+
+  act(() => {
+    hook.result.current.cache.updateSessionState(runtimeId, state => ({ ...state, messages: streaming.slice(0, 3) }), storedId)
+  })
+
+  await act(async () => hook.result.current.actions.resumeSession(storedId, true))
+
+  act(() =>
+    hook.result.current.stream.handleGatewayEvent({
+      session_id: runtimeId,
+      type: 'message.delta',
+      payload: { text: 'while away' }
+    } as GatewayEvent)
+  )
+
+  await waitFor(() => expect(chatMessageText(cachedMessages(hook).at(-1)!)).toContain('while away'))
+  expect(cachedMessages(hook).slice(3).map(chatMessageText)).toEqual(['A2 finished while away'])
 })

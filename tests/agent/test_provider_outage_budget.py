@@ -176,6 +176,10 @@ class _CountingMeta:
         self.reads += 1
         return self.inner.get(key)
 
+    def get_many(self, keys):
+        self.reads += 1
+        return self.inner.get_many(keys)
+
     def set(self, key, value):
         self.inner.set(key, value)
 

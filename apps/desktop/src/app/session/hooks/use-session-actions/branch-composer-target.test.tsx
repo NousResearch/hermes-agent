@@ -122,6 +122,7 @@ function TwoPaneHarness({ onReady }: { onReady: (execute: ExecuteSlash) => void 
     getRouteToken: () => 'token',
     handleSkinCommand: () => '',
     openMemoryGraph: () => undefined,
+    openPickedSession: () => undefined,
     refreshSessions: async () => undefined,
     requestGateway,
     resumeStoredSession: () => undefined,

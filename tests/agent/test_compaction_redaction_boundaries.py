@@ -21,7 +21,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     ContextCompressor,
     SUMMARY_PREFIX,
     _redact_compaction_text,
@@ -33,6 +33,14 @@ OAUTH_URL = (
     "&access_token=opaque-token-456&state=keep"
 )
 
+ARRAY_OAUTH_URLS = (
+    ("https://localhost/callback?access_token[]=array-token-123", "array-token-123"),
+    (
+        "https://localhost/callback?access_token%5B%5D=encoded-array-token-456",
+        "encoded-array-token-456",
+    ),
+)
+
 
 @pytest.fixture(autouse=True)
 def _redaction_globally_disabled(monkeypatch):
@@ -42,7 +50,7 @@ def _redaction_globally_disabled(monkeypatch):
 
 def _compressor() -> ContextCompressor:
     with patch(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         return_value=100000,
     ):
         return ContextCompressor(model="test/model", quiet_mode=True)
@@ -70,6 +78,15 @@ def test_helper_is_strict_even_when_redaction_disabled():
     _assert_clean(result)
     # None-safety: helper is used on optional fields.
     assert _redact_compaction_text(None) == ""
+
+
+@pytest.mark.parametrize(("url", "secret"), ARRAY_OAUTH_URLS)
+def test_helper_redacts_array_style_url_credentials(url, secret):
+    result = _redact_compaction_text(url)
+
+    assert secret not in result
+    assert "access_token" in result
+    assert "=***" in result
 
 
 def test_serializer_input_redacts_content_and_tool_args():
@@ -117,7 +134,7 @@ def test_summary_output_redacts_llm_echoed_secrets():
     leaked = f"Summary leaked OPENAI_API_KEY {SECRET} and {OAUTH_URL}"
 
     with patch(
-        "agent.context_compressor.call_llm", return_value=_response(leaked)
+        "agent.compaction.context_compressor.call_llm", return_value=_response(leaked)
     ):
         summary = c._generate_summary([{"role": "user", "content": "hi"}])
 
@@ -135,7 +152,7 @@ def test_manual_focus_topic_redacted_before_summary_prompt():
     ]
 
     with patch(
-        "agent.context_compressor.call_llm",
+        "agent.compaction.context_compressor.call_llm",
         return_value=_response("## Goal\nSafe summary."),
     ) as mock_call:
         result = c._generate_summary(
@@ -167,7 +184,7 @@ def test_previous_summary_redacted_before_iterative_prompt_reentry():
     c._previous_summary = f"Old summary leaked {SECRET} and {OAUTH_URL}"
 
     with patch(
-        "agent.context_compressor.call_llm",
+        "agent.compaction.context_compressor.call_llm",
         return_value=_response("updated summary"),
     ) as mock_call:
         result = c._generate_summary(
@@ -190,7 +207,7 @@ def test_previous_summary_redacted_before_iterative_prompt_reentry():
 def test_resumed_handoff_summary_redacted_before_iterative_prompt():
     """Persisted handoff messages may contain pre-fix secrets after resume."""
     with patch(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         return_value=100000,
     ):
         c = ContextCompressor(
@@ -213,7 +230,7 @@ def test_resumed_handoff_summary_redacted_before_iterative_prompt():
     ]
 
     with patch(
-        "agent.context_compressor.call_llm",
+        "agent.compaction.context_compressor.call_llm",
         return_value=_response("updated summary"),
     ) as mock_call:
         c.compress(messages)

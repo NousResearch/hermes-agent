@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.conversation_compression import _fold_todo_snapshot
+from agent.compaction.conversation_compression import _fold_todo_snapshot
 from agent.message_metadata import MERGED_TURN_PREFIX
 from agent.session_persistence import durable_user_row_content
 from session_rules.turns import _merge_consecutive_users
@@ -145,7 +145,7 @@ def test_inline_header_in_merged_prefix_does_not_hide_a_later_snapshot():
 
 
 def test_timestamped_legacy_snapshot_preserves_merged_request():
-    from agent.conversation_compression_scaffolding import _strip_stale_todo_snapshot_from_row
+    from agent.compaction._scaffolding import _strip_stale_todo_snapshot_from_row
 
     legacy = f"[Sun 2025-06-15 15:06:40 UTC] {TODO_INJECTION_HEADER}\n- [>] stale"
     rows, _ = _merge_consecutive_users([{"role": "user", "content": text} for text in (legacy, "next request")])

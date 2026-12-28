@@ -57,6 +57,9 @@ Lanes:
   set of tests reads, so a one-entry PR need not run 23k tests on three OSes.
   ``plugin-catalog/README.md`` is not entry data (a docs page mirrors it), and
   any other file in the diff brings the full Python suite back.
+* ``plugin_catalog`` — the admission checks for catalog entries
+  (plugin-catalog-ci.yml). Any file under ``plugin-catalog/`` starts them; an
+  email map alone does not.
 * ``remote_backends`` — the SSH and Docker terminal backends against a real
   sshd container and the runner's Docker daemon (remote-backends.yml). Every
   other test of those backends is mocked, so a change to the backends, the
@@ -247,9 +250,10 @@ _PY_RELEVANT_CONTRACT_FILES = {
     "plugins/AGENTS.md",
 }
 
+_PLUGIN_CATALOG = "plugin-catalog/"
 # Catalog entry data: read by the catalog tests and the Plugin Catalog CI
 # admission gate, executed by nothing. Same set that gate allows in an entry PR.
-_CATALOG_DATA = ("plugin-catalog/", "contributors/emails/")
+_CATALOG_DATA = (_PLUGIN_CATALOG, "contributors/emails/")
 
 # Supply-chain scan: files that can execute code at install/import time.
 _SCAN_EXTS = (".py", ".pth")
@@ -844,6 +848,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         "rust": any(_is_rust(f) for f in files),
         "remote_backends": any(f.startswith(_REMOTE_BACKEND_PATHS) for f in files),
         "catalog": catalog,
+        "plugin_catalog": any(f.startswith(_PLUGIN_CATALOG) for f in files),
         **{lane: run_e2e or on for lane, on in _slow_lanes(files).items()},
     }
     consumers = [c for f in files for c in _SHARED_FIXTURE_CONSUMERS.get(f, ())]
@@ -867,6 +872,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         ret["rust"] = True
         ret["remote_backends"] = True
         ret["catalog"] = True
+        ret["plugin_catalog"] = True
         ret.update(dict.fromkeys(_slow_lanes([]), True))
     return ret
 

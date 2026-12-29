@@ -20,6 +20,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from agent.file_safety import deny_path_under
 from terminal_backends.terminal_scope import TerminalPolicyUnavailable, bound_terminal_task
 
 logger = logging.getLogger(__name__)
@@ -104,8 +105,9 @@ def _mounted_workspace_cwd(workspace_cwd: str = "") -> list[Path]:
     from terminal_backends.docker_mount_guard import host_cwd_mount_refusal
 
     tenv, _persistent = _scope()
-    cwd = workspace_cwd or tenv("TERMINAL_CWD") or os.getcwd()
+    cwd = workspace_cwd or tenv("TERMINAL_CWD")
     try:
+        cwd = cwd or os.getcwd()  # OSError when that folder is gone
         spelled = os.path.abspath(os.path.expanduser(cwd))
         host = Path(spelled).resolve(strict=False)
     except (OSError, RuntimeError, ValueError):
@@ -319,6 +321,26 @@ def _container_homes() -> list[Path]:
     return [_container_path(home) for home in homes if home]
 
 
+def _inferred_docker_mounts(target: Path | None) -> list[tuple[Path, Path]]:
+    """The ``/workspace`` and ``/root`` mounts that come from no ``docker_volumes`` entry. Any session's sandbox
+    counts, since a host path does not say whose container it belongs to; with ``target``, the one that holds it
+    (an old install has hundreds)."""
+    from gateway.platforms.base import _docker_env_active
+    from terminal_backends.environment import get_sandbox_dir
+
+    if not _docker_env_active():
+        return []
+    roots = _default_docker_workspace_host_roots()
+    if not roots and _cwd_mount_enabled() and not _workspace_volume_taken():
+        roots = _mounted_workspace_cwd()  # a container that is not persistent mounts it too
+    mounts = [(root, Path("/workspace")) for root in roots]
+    with contextlib.suppress(OSError):
+        sandboxes = get_sandbox_dir() / "docker"
+        mounts += [(root, Path(container)) for leaf, container in (("workspace", "/workspace"), ("home", "/root"))
+                   for root in sandboxes.glob(f"*/{leaf}") if target is None or deny_path_under(target, root.resolve())]
+    return mounts
+
+
 def _mounted_profile_homes(home: Path, mounts: list[tuple[Path, Path]]) -> set[Path]:
     """``<home>/.hermes/profiles/<name>`` for every named profile ``mounts`` (host, container) bring in."""
     profiles = home / ".hermes" / "profiles"
@@ -332,15 +354,16 @@ def _mounted_profile_homes(home: Path, mounts: list[tuple[Path, Path]]) -> set[P
     return homes
 
 
-def docker_volume_credential_paths() -> list[Path]:
-    """Host side of the container home's credential stores that a mount brings in: ``docker_volumes`` as configured now,
-    and what a running container was started with, which stays readable there after the setting is edited."""
+def docker_volume_credential_paths(target: Path | None = None) -> list[Path]:
+    """Host side of the container home's credential stores in every mount a container path is looked up in, and in what
+    a running container was started with, which stays readable there after the setting is edited; or only those that
+    matter for the resolved host path ``target``."""
     from gateway.platforms.base import _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS, _ROOT_CREDENTIAL_PATHS
 
     try:
         mounts = list(dict.fromkeys(
-            (host, _container_path(str(container)))
-            for host, container in (*_configured_volume_mounts(), *_running_container_mounts())))
+            (host, _container_path(str(container))) for host, container in (
+                *_configured_volume_mounts(), *_running_container_mounts(), *_inferred_docker_mounts(target))))
     except TerminalPolicyUnavailable:  # no container runs under a refused policy
         return []
     homes = _container_homes()

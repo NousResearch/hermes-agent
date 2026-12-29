@@ -838,8 +838,8 @@ def _media_delivery_recency_seconds() -> float:
     return _or_default(lambda: max(0.0, float(custom)) if custom else default, default)
 
 
-def _media_delivery_denied_paths() -> list[Path]:
-    """Paths never delivered; homes are ~, $HOME, HERMES_REAL_HOME, {home}/home and all profiles' Docker homes.
+def _media_delivery_denied_paths(target: Optional[Path] = None) -> list[Path]:
+    """Paths never delivered, or those that can hold ``target``: ~, $HOME, HERMES_REAL_HOME, {home}/home, Docker homes.
     A system prefix that IS the running user's own home is left out: ``/root`` is listed so a non-root gateway can't
     deliver another user's home, but a root-run gateway's own deliverables live under ``$HOME=/root``."""
     own_home = _resolve_path(Path(os.path.expanduser("~")))
@@ -852,7 +852,7 @@ def _media_delivery_denied_paths() -> list[Path]:
     return [*(p for p in map(Path, _MEDIA_DELIVERY_DENIED_PREFIXES) if _resolve_path(p) != own_home),
             *(home / sub for home in homes for sub in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS),
             *(r / rel for r in _credential_home_roots() for rel in _ROOT_CREDENTIAL_PATHS),
-            *docker_volume_credential_paths(), *relocated_cli_login_files(), *_kanban_board_db_paths()]
+            *docker_volume_credential_paths(target), *relocated_cli_login_files(), *_kanban_board_db_paths()]
 
 
 def _resolve_path(path: Path, *, strict: bool = False, expand: bool = False) -> Optional[Path]:
@@ -867,7 +867,7 @@ def _resolve_path(path: Path, *, strict: bool = False, expand: bool = False) -> 
 def _path_under_denied_prefix(resolved: Path) -> bool:
     """True if ``resolved`` lives under a deny-listed path. Under ``$HOME`` the credential sub-dirs
     (``~/.ssh``, ``~/.hermes/.env``) are entries of their own."""
-    for denied in _media_delivery_denied_paths():
+    for denied in _media_delivery_denied_paths(resolved):
         resolved_denied = _resolve_path(denied, expand=True)
         if resolved_denied is not None and deny_path_under(resolved, resolved_denied):
             return True

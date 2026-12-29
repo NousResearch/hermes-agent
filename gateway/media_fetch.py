@@ -94,9 +94,9 @@ def _is_moved_credential(resolved: str, env) -> bool:
     holding = [(host, container) for host, container in live_container_mounts(env)
                if target == container or container in target.parents]
     deepest = max((len(container.parts) for _, container in holding), default=0)
-    stores = [*docker_volume_credential_paths(), *logins]
-    return any(_is_store_file(host / target.relative_to(container), stores) for host, container in holding
-               if host is not None and len(container.parts) == deepest)
+    paths = [host / target.relative_to(container) for host, container in holding
+             if host is not None and len(container.parts) == deepest]
+    return any(_is_store_file(p, [*docker_volume_credential_paths(_resolve_path(p)), *logins]) for p in paths)
 
 
 def _is_store_file(path: Path, stores: list[Path]) -> bool:

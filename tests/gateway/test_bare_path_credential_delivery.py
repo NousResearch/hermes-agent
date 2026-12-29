@@ -10,6 +10,7 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult, validate_med
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
 from terminal_backends.docker import DockerEnvironment
+from terminal_backends.path_utils import sanitize_task_id_for_path
 from terminal_backends.terminal_scope import TerminalPolicyRefusal, reset_terminal_scope, set_terminal_scope
 from tools.terminal_tool import _active_environments
 
@@ -203,6 +204,72 @@ def test_home_passed_through_by_the_terminal_setting_is_a_container_home(home, m
     assert validate_media_delivery_path("/home/alice/.netrc") == str((volume / ".netrc").resolve())
     monkeypatch.setattr("terminal_backends.env_passthrough._load_config_passthrough", lambda: frozenset({"HOME"}))
     assert validate_media_delivery_path("/home/alice/.netrc") is None
+
+
+_MOVED_HOME_STORES = (".netrc", ".ssh/id_rsa", ".hermes/auth.json", ".npmrc", ".config/gh/hosts.yml")
+
+
+@pytest.fixture
+def inferred(home, monkeypatch):
+    """Fill a folder that Docker mounts without a ``docker_volumes`` entry, with ``HOME`` moved to ``container_home``."""
+    monkeypatch.setattr("hermes_constants._account_home", lambda: home)
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.delenv("TERMINAL_CWD", raising=False)
+
+    def fill(folder, container_home, sub=""):
+        for rel in (*_MOVED_HOME_STORES, "report.pdf"):
+            path = folder / sub / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x", encoding="utf-8")
+        monkeypatch.setenv("TERMINAL_DOCKER_ENV", json.dumps({"HOME": container_home}))
+
+    return fill
+
+
+@pytest.mark.parametrize("session_key", ["", "agent:main"])
+@pytest.mark.parametrize("leaf, container_home, sub", [
+    ("workspace", "/workspace", ""), ("workspace", "/root/../workspace", ""), ("home", "/root/sub", "sub")])
+def test_credentials_in_a_home_on_a_sandbox_mount_are_refused(
+        home, inferred, monkeypatch, session_key, leaf, container_home, sub):
+    """The profile's sandbox and an older per-session one, by container path and by host path."""
+    name = sanitize_task_id_for_path(f"session:{session_key}") if session_key else "default"
+    folder = home.parent / "sandboxes" / "docker" / name / leaf
+    inferred(folder, container_home, sub)
+    base = {"workspace": "/workspace", "home": "/root/sub"}[leaf]
+    for rel in _MOVED_HOME_STORES:
+        assert validate_media_delivery_path(f"{base}/{rel}", session_key) is None, rel
+        for key in ("", session_key):
+            assert validate_media_delivery_path(str(folder / sub / rel), key) is None, rel
+    report = str((folder / sub / "report.pdf").resolve())
+    assert validate_media_delivery_path(f"{base}/report.pdf", session_key) == report
+    monkeypatch.setenv("TERMINAL_DOCKER_ENV", "{}")
+    if leaf == "workspace":  # not a home: a project's own dotfiles
+        assert validate_media_delivery_path("/workspace/.npmrc", session_key) == str((folder / ".npmrc").resolve())
+
+
+@pytest.mark.parametrize("persistent", ["true", "false"])
+def test_credentials_in_a_home_on_the_working_folder_are_refused(home, inferred, monkeypatch, persistent):
+    project = home.parent / "project"
+    inferred(project, "/workspace")
+    monkeypatch.setenv("TERMINAL_CWD", str(project))
+    monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", persistent)
+    assert validate_media_delivery_path(str(project / ".netrc")) == str((project / ".netrc").resolve())  # not mounted
+    monkeypatch.setenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "true")
+    for rel in _MOVED_HOME_STORES:
+        assert validate_media_delivery_path(f"/workspace/{rel}") is None, rel
+        assert validate_media_delivery_path(str(project / rel)) is None, rel
+    assert validate_media_delivery_path(str(project / "report.pdf")) == str((project / "report.pdf").resolve())
+    monkeypatch.delenv("TERMINAL_CWD")
+    with monkeypatch.context() as gone:
+        gone.setattr("os.getcwd", lambda: (_ for _ in ()).throw(FileNotFoundError()))
+        assert validate_media_delivery_path(str(project / "report.pdf")) == str((project / "report.pdf").resolve())
+    monkeypatch.setenv("TERMINAL_CWD", str(project))
+    # Another folder owns /workspace, or no container runs: the project is nobody's home.
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{home.parent / 'other'}:/workspace"]))
+    assert validate_media_delivery_path(str(project / ".netrc")) == str((project / ".netrc").resolve())
+    monkeypatch.delenv("TERMINAL_DOCKER_VOLUMES")
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    assert validate_media_delivery_path(str(project / ".netrc")) == str((project / ".netrc").resolve())
 
 
 def test_ordinary_files_in_docker_volumes_still_deliver(home, monkeypatch):
@@ -430,6 +497,31 @@ def test_live_sandbox_does_not_hand_over_an_added_cli_account(home, sandbox, mon
     kept = attached([f"{base}/{login}", f"{base}/profiles/work/{login}", f"{base}/out/plot.pdf"],
                     f"{root}:/h", backend=backend)
     assert [Path(p).name.split("_")[-1] for p in kept] == ["plot.pdf"]
+
+
+def test_live_sandbox_working_folder_that_is_the_home_is_refused_at_any_mount(sandbox, monkeypatch):
+    """The container's own bind says the working folder is its home; a second mount of a store in it is refused too."""
+    volume, attached = sandbox
+    monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "false")
+    monkeypatch.setenv("TERMINAL_DOCKER_ENV", json.dumps({"HOME": "/workspace"}))
+    (volume / ".hermes").mkdir()
+    for name in ("auth.json", "plot.pdf"):
+        (volume / ".hermes" / name).write_text("x", encoding="utf-8")
+    kept = attached(["/data/auth.json", "/data/plot.pdf", str(volume / ".hermes" / "auth.json")], f"{volume / '.hermes'}:/data",
+                    own_mounts=[f"{volume}:/workspace"])
+    assert [Path(p).name.split("_")[-1] for p in kept] == ["plot.pdf"]
+    # Outside that session's turn, the host path is refused as well.
+    monkeypatch.setattr("gateway.media_fetch._active_remote_env", lambda: None)
+    assert validate_media_delivery_path(str(volume / ".hermes" / "auth.json")) is None
+
+
+def test_live_sandbox_does_not_hand_over_a_store_of_its_own_sandbox_folder(home, sandbox, monkeypatch):
+    _volume, attached = sandbox
+    store = home.parent / "sandboxes" / "docker" / "default" / "workspace" / ".hermes"
+    store.mkdir(parents=True)
+    (store / "auth.json").write_text("x", encoding="utf-8")
+    monkeypatch.setenv("TERMINAL_DOCKER_ENV", json.dumps({"HOME": "/workspace"}))
+    assert attached(["/data/auth.json"], f"{store}:/data") == []
 
 
 def test_live_sandbox_still_hands_over_other_mounted_files(home, sandbox, monkeypatch):

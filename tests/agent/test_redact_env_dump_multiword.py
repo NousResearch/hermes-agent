@@ -32,6 +32,17 @@ def test_value_is_masked_to_end_of_line(command, line):
     assert masked.split("=")[0] == line.split("=")[0]
 
 
+@pytest.mark.parametrize("command", ["env", "printenv"])
+@pytest.mark.parametrize("line", [
+    f'DB_PASSWORD="yes"; {SECRET}',
+    f'DB_PASSWORD="none", {SECRET} third',
+    f"DB_PASSWORD='true'; {SECRET}",
+])
+def test_raw_env_value_that_opens_with_a_quoted_plain_word_is_masked_whole(command, line):
+    # ``env`` prints the value raw: the quotes belong to it, so the first word is not the plain ``yes``.
+    assert redact_terminal_output(f"{line}\nPATH=/usr/bin", command, force=True) == "DB_PASSWORD=***\nPATH=/usr/bin"
+
+
 def test_hash_starts_a_comment_only_after_one_word_in_a_file():
     line = f"DB_PASSWORD=first # {SECRET}"
     assert SECRET not in redact_terminal_output(line, "printenv", force=True)

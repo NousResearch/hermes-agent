@@ -37,7 +37,8 @@ def mask_env_values_with_spaces(text: str, should_redact: Callable[..., bool], *
         if not rest or "PRIVATE KEY" in body or (env_file and rest[0].startswith("#") and not open_quote):
             return m[0]
         bare = first.strip("'\"")
-        judged = [next(_GENERAL_VALUE_RE.finditer(first))[2]]
+        # A file's quotes are shell syntax; ``env`` prints a value raw, so there a quote is part of the word.
+        judged = [next(_GENERAL_VALUE_RE.finditer(first))[2] if env_file else first if open_quote else bare]
         if bare.lower() in _AUTH_SCHEMES:
             judged.append(rest[0].strip("'\""))
         if not any(should_redact(key, word, check_keyword=True) for word in judged):

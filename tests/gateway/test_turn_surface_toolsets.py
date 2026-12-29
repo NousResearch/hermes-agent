@@ -152,7 +152,8 @@ def test_a_terminal_chat_that_re_enables_projects_gets_them_at_once(tool_search_
     (["file", "project"], "auto", True),  # desktop_project defers, so tool_call is there already
 ])
 def test_the_first_hud_reply_names_only_tools_the_restored_chat_reaches(fresh_tool_checks, own, search, told):
-    from gateway.session_surface import arm_surface_turn, restore_tools_and_note, surface_turn_scope
+    from agent.conversation_loop import _restore_pinned_tools
+    from gateway.session_surface import arm_surface_turn, surface_turn_scope
     from hermes_cli.config import load_config, save_config
     config = load_config()
     config["tools"]["tool_search"]["enabled"] = search
@@ -161,7 +162,7 @@ def test_the_first_hud_reply_names_only_tools_the_restored_chat_reaches(fresh_to
     with surface_turn_scope({"surface": "hud"}):
         arm_surface_turn(hud, ("Another note.",))
         assert "read_window_below" in hud._gateway_turn_context_notes  # written before the restore
-        restore_tools_and_note(hud, pin)
+        _restore_pinned_tools(hud, {"tool_names": json.dumps(pin)})
     assert hud.tools == terminal.tools
     assert ("read_window_below" in hud._gateway_turn_context_notes) is told
     assert hud._gateway_turn_context_notes.startswith("Another note.")

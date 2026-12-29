@@ -59,7 +59,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes setup` | Interactive setup wizard for all or part of the configuration. |
 | `hermes whatsapp` | Configure and pair the WhatsApp bridge. |
 | `hermes whatsapp-cloud` | Configure the official Meta WhatsApp Business Cloud API adapter (Business account + public webhook required). Distinct from `hermes whatsapp` (Baileys personal-account bridge). |
-| `hermes slack` | Slack helpers (currently: generate the app manifest with every command as a native slash). |
+| `hermes slack` | Slack helpers (currently: generate the app manifest; the most-used commands become native slashes, the rest go through `/hermes <command>`). |
 | `hermes auth` | Manage credentials — add, list, remove, reset, status, logout. Handles OAuth flows for Codex/Nous/Anthropic. |
 | `hermes login` / `logout` | **Deprecated** — use `hermes auth` instead. |
 | `hermes send` | Send a one-shot message to a configured messaging platform (Telegram, Discord, Slack, Signal, SMS, …). Useful from shell scripts, cron jobs, CI hooks, and monitoring daemons — no agent loop, no LLM. |
@@ -99,7 +99,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes memory` | Configure external memory provider. Plugin-specific subcommands (e.g. `hermes honcho`) register automatically when their provider is active. |
 | `hermes acp` | Run Hermes as an ACP server for editor integration. |
 | `hermes mcp` | Manage MCP server configurations. Running Hermes as an MCP server is the [mcp-serve plugin](../user-guide/features/mcp.md#running-hermes-as-an-mcp-server). |
-| `hermes connectors` | List, connect, rename and disconnect hosted connector accounts, and turn apps on or off per agent. |
+| `hermes connectors` | List, connect, rename and disconnect hosted connector accounts, turn apps on or off per agent, and run read-only app calls from scripts. |
 | `hermes plugins` | Manage Hermes Agent plugins (install, enable, disable, remove). |
 | `hermes portal` | Nous Portal status, subscription link, and Tool Gateway routing. See [Tool Gateway](../user-guide/features/tool-gateway.mdx). |
 | `hermes tools` | Configure enabled tools per platform. |
@@ -107,7 +107,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes pets` | Browse, install, and select [petdex](../user-guide/features/pets.md) animated pets shown across the CLI, TUI, and desktop app. Subcommands: `list`, `install`, `select`, `show`, `off`, `scale`, `remove`, `doctor`. |
 | `hermes clipboard image` | Write this machine's clipboard image to a file (`--json` for scripts). Device-local: no gateway, no session store. |
 | `hermes sessions` | Browse, export, prune, rename, and delete sessions. |
-| `hermes insights` | Show token/cost/activity analytics. |
+| `hermes insights` | Show token/activity analytics. |
 | `hermes claw` | OpenClaw migration (`migrate`, `cleanup`), from the [`agent-importers`](../user-guide/import-from-other-agents.md) plugin; `hermes claw migrate` is the same as `hermes import-agent openclaw`. |
 | `hermes import-agent` | Import an OpenClaw, Claude Code, Codex CLI or Cursor setup (from the [`agent-importers`](../user-guide/import-from-other-agents.md) plugin). |
 | `hermes dashboard` | Launch the web dashboard for managing config, API keys, and sessions. Deprecated: the gateway's Webapp and Hermes Desktop replace it. |
@@ -242,6 +242,10 @@ HERMES_INFERENCE_MODEL=anthropic/claude-sonnet-4.6 hermes -z "…"
 
 Same agent, same tools, same skills — just strips every interactive / cosmetic layer. If you need tool output in the transcript too, use `hermes chat --oneshot -q` instead; `-z` is explicitly for "I only want the final answer".
 
+Nobody can answer an approval prompt during the run, so `-z` approves flagged commands without asking. A `-z` that a
+Hermes turn started (for example from its terminal tool) follows `approvals.single_query_mode` instead, which blocks
+them by default; see [Security](../user-guide/security.md#remote-repository-writes-with-nobody-present).
+
 Exit codes: `0` the turn completed; `2` it failed or stopped partway (`partial`,
 iteration budget, `completed: false`) — even when an explanation was printed;
 `130` it was interrupted; `1` a completed turn produced no text at all; `2` also
@@ -344,6 +348,7 @@ Options:
 | `--all` | On `start` / `restart` / `stop`: act on **every agent's** gateway, not just the active `HERMES_HOME`. Useful if you run multiple agents side-by-side and want to restart them all after `hermes update`. |
 | `-y`, `--yes` | On `stop` / `restart`: when the gateway is running chat turns, cron jobs or background delegations, the command lists them and asks `y/N` before interrupting them. `--yes` skips the question. With no terminal to ask on (scripts, cron) it refuses unless `--yes` is passed. `--interrupt` is an alias. |
 | `--detach` | On `restart`: when no gateway service is installed, start the replacement in the background (the way `hermes gateway ensure` starts one) instead of in the current terminal. The desktop app and the updater's recovery restart pass it so their short-lived restart call never becomes the gateway itself. Service, supervisor and Windows-task restarts are unchanged. |
+| `--when-idle` | On `restart`: when the gateway is running chat turns, cron jobs or background delegations, let them finish. The gateway keeps serving and restarts at its first idle moment, instead of asking or refusing. An idle gateway restarts at once. The desktop app passes it when an update left the old gateway running. On Windows, or when the running gateway is older than v0.23.2, a busy gateway still refuses. |
 | `--no-supervise` | On `run`: inside the s6-overlay Docker image, opt out of auto-supervision and use pre-s6 foreground semantics — gateway runs as the container's main process with no auto-restart. No-op outside the s6 image. Equivalent to setting `HERMES_GATEWAY_NO_SUPERVISE=1`. |
 | `--external-supervisor` | On `run`: declare that a wrapper-provided process manager owns the foreground gateway. Use this when `sudo`, `env -i`, or another wrapper strips launchd/systemd's native environment marker. In-chat restarts and updates exit back to that manager instead of spawning a detached replacement. |
 
@@ -494,9 +499,11 @@ hermes slack manifest --long-description-file AGENTS.md --write
 hermes slack manifest --slashes-only  # just the features.slash_commands array
 ```
 
-Generates a Slack app manifest that registers every gateway command in
-`COMMAND_REGISTRY` (`/btw`, `/stop`, `/model`, …) as a first-class
-Slack slash command — matching Discord and Telegram parity. Paste the
+Generates a Slack app manifest that registers gateway commands
+(`/btw`, `/stop`, `/model`, …) as first-class Slack slash commands. Slack
+caps an app at 25 slash commands, so the manifest declares `/hermes` plus
+up to 24 of the most-used commands; every other command is reached as
+`/hermes <command>`. Paste the
 output into your Slack app config at
 [https://api.slack.com/apps](https://api.slack.com/apps) → your app →
 **Features → App Manifest → Edit**, then **Save**. Slack prompts for
@@ -876,7 +883,7 @@ Multi-agent, multi-project collaboration board. Each install can host many board
 | `request-changes <id> <reason>` | Reviewer verdict for an active review run: close the review attempt and route the task back to its original implementer. |
 | `reopen-review <id>...` | Send review task(s) back for changes (`review` → ready/todo). Flag: `--reason` (appended as a comment). |
 | `schedule <id> "<reason>"` | Park time-delay/follow-up work in `scheduled` so it is not shown as a human blocker. |
-| `unblock <id>` | Restore a blocked task to its source phase (`review` or `ready`), or `todo` while dependencies remain open. |
+| `unblock <id>` | Restore a blocked task to its source phase (`review` or `ready`), or `todo` while dependencies remain open. Named on its own, it also releases a triage card [held after repeated blocks](../user-guide/features/kanban.md#bulk-cli-verbs). |
 | `archive <id>` | Hide from default list. `gc` will remove scratch workspaces. |
 | `tail <id>` | Follow a task's event stream. |
 | `dispatch` | One dispatcher pass on the active board. Flags: `--dry-run`, `--max N`, `--failure-limit N`, `--json`. |
@@ -1585,12 +1592,13 @@ Common examples:
 ```bash
 hermes skills browse
 hermes skills browse --source official
-hermes skills search react --source skills-sh
+hermes skills search react
+hermes skills search airbnb --source browse-sh
 hermes skills search https://mintlify.com/docs --source well-known
 hermes skills inspect official/security/1password
-hermes skills inspect skills-sh/vercel-labs/json-render/json-render-react
+hermes skills inspect anthropics/skills/pdf
 hermes skills install official/mcp/fastmcp
-hermes skills install skills-sh/anthropics/skills/pdf --force
+hermes skills install anthropics/skills/pdf --force
 hermes skills install https://sharethis.chat/SKILL.md                     # Direct URL (+ referenced support files)
 hermes skills install https://example.com/SKILL.md --name my-skill        # Override name when frontmatter has none
 hermes skills check
@@ -1607,7 +1615,7 @@ Notes:
 - If the destination contains a skill the Hub does not manage, installation fails even with `--yes`. Move the directory first, or use `--force` to replace it and all its files.
 - `--force` can override non-dangerous policy blocks for third-party/community skills.
 - `--force` does not override a `dangerous` scan verdict.
-- `--source skills-sh` searches the public `skills.sh` directory.
+- `--source skills-sh` and `--source clawhub` are refused: Hermes no longer sources skills from the `skills.sh` directory or ClawHub (search, browse, install, inspect, and updates all refuse with a notice). Use plain GitHub `owner/repo/skill` identifiers instead — the same repos that published to those registries install via the `github` source.
 - `--source well-known` lets you point Hermes at a site exposing `/.well-known/skills/index.json`.
 - `--source browse-sh` searches [browse.sh](https://browse.sh)'s catalog of 200+ site-specific browser-automation skills. Identifiers look like `browse-sh/airbnb.com/search-listings-ddgioa`.
 - Passing an `http(s)://…/*.md` URL installs `SKILL.md` plus explicitly referenced files under `references/`, `templates/`, `scripts/`, `assets/`, and `examples/`. When frontmatter has no `name:` and the URL slug isn't a valid identifier, an interactive terminal prompts for a name; non-interactive surfaces (`/skills install` inside the TUI, gateway platforms) require `--name <x>` instead.
@@ -1726,7 +1734,7 @@ Inspect shell-script hooks declared in `~/.hermes/config.yaml`, test them agains
 | `list` (alias: `ls`) | List configured hooks with matcher, timeout, and consent status |
 | `test <event>` | Fire every hook matching `<event>` against a synthetic payload |
 | `revoke` (aliases: `remove`, `rm`) | Remove a command's allowlist entries (takes effect on next restart) |
-| `doctor` | Check each configured hook: exec bit, allowlist, mtime drift, JSON validity, and synthetic run timing |
+| `doctor` | Check each configured hook: exec bit, allowlist, script changed since approval, JSON validity, and synthetic run timing |
 
 See [Hooks](../user-guide/features/hooks.md) for event signatures and payload shapes.
 
@@ -1789,8 +1797,9 @@ Manage MCP (Model Context Protocol) server configurations. Running Hermes itself
 | `list` (alias: `ls`) | List configured MCP servers. |
 | `test <name>` | Test connection to an MCP server. |
 | `configure <name>` (alias: `config`) | Toggle tool selection for a server. |
-| `login <name>` | Force re-authentication for an OAuth-based MCP server. |
-| `reauth <name>` or `reauth --all` | Re-authenticate one OAuth server, or every OAuth server in turn. |
+| `login <name>` | Force re-authentication for an OAuth-based MCP server. If it does not finish, asks whether to keep the previous sign-in. |
+| `reauth <name>` or `reauth --all` | Re-authenticate one OAuth server, or every OAuth server in turn. `--all` keeps the previous sign-in of each server that fails and lists them. |
+| `logout <name>` or `logout --all` | Sign out: delete the stored OAuth sign-in of one server, or of every server. |
 | `install`, `catalog`, `picker` | Removed with the MCP catalog. They print the `hermes mcp add` command to use instead; `install` exits 1. |
 
 See [MCP Config Reference](./mcp-config-reference.md), [Use MCP with Hermes](../guides/use-mcp-with-hermes.md), and [MCP Server Mode](../user-guide/features/mcp.md#running-hermes-as-an-mcp-server).
@@ -1814,6 +1823,20 @@ Manage hosted connector accounts (apps such as Gmail reached through the Nous to
 
 Rename needs a Nous Portal version that supports it. Until then it reports "This Nous Portal cannot rename connector accounts yet."
 
+### Read an app from a script
+
+`hermes connectors call <app> <tool> [--args JSON]` runs one read-only call and prints one JSON document. It uses no model, never prompts or opens a browser, and stops after 90 seconds.
+
+```bash
+hermes connectors call gmail GMAIL_FETCH_EMAILS --args '{"max_results": 5}'
+hermes connectors call mcp:docs search --args '{"query": "billing"}'
+```
+
+- A hosted app's tool runs only when Nous Portal classifies it as a read. A configured MCP server is named `mcp:<server>`, and its tool runs only when the server sets `readOnlyHint: true`, is not `trust: untrusted`, and charges nothing for the tool. Everything else is refused.
+- Success prints `{"connector", "tool", "data"}`, plus `account`, `data_use`, `untrusted` and `files` when they apply. `untrusted` marks text a stranger may have written; `data_use` lists what a model given the data must guarantee. Files are listed by name, not downloaded. Failure prints `{"error": {"code", "message"}}`.
+- Exit codes: `0` result, `1` failed or refused, `2` bad usage, `3` a person must sign in (to Nous, the app or the MCP server).
+- Plugin hooks and approval rules for agent tool calls do not run here, because no agent is involved.
+
 ## `hermes plugins`
 
 ```bash
@@ -1832,9 +1855,9 @@ Unified plugin management — general plugins, memory providers, and context eng
 | `search [term] [--json]` | Search the Hermes plugin catalog (matches entry names, descriptions, and declared tools; omit `term` to list everything). The catalog is curated in-repo (`plugin-catalog/`), refreshed from the live repo with a 6-hour cache, and falls back to the in-tree copy offline. Cataloged ≠ audited — admission reviews the entry, not the code. |
 | `update <name>` | Re-pin catalog installs to the reviewed catalog SHA, or update a custom Git install from its recorded source/feed. PM validates active-plugin dependencies before code publication. Explicit custom pins move only with `install --force --ref <new-commit>`. |
 | `update [--yes]` | With no name: list every installed plugin that has an update `update <name>` can apply (catalog re-pin or Git pull) plus the ones it skips and why, then ask `Update all N? [Y/n]` and update each through the single-plugin path (per-plugin consent prompts still apply). One failure does not stop the rest; exits 1 if any failed. Without a terminal nothing is updated unless `--yes` is passed; `--yes` keeps consent fail-closed (new capabilities stay ungranted). |
-| `remove <name>` (aliases: `rm`, `uninstall`) | Remove an installed plugin. |
+| `remove <name> [--force]` (aliases: `rm`, `uninstall`) | Remove an installed plugin. Refused while the plugin [runs an agent elsewhere](../user-guide/multi-profile-gateways.md#profiles-a-plugin-runs-elsewhere), unless `--force` is passed. |
 | `enable <name>` | Enable a disabled plugin. |
-| `disable <name>` | Disable a plugin without removing it. |
+| `disable <name> [--force]` | Disable a plugin without removing it. Refused while the plugin [runs an agent elsewhere](../user-guide/multi-profile-gateways.md#profiles-a-plugin-runs-elsewhere), unless `--force` is passed. |
 | `config <name>` (aliases: `configure`, `settings`) | Interactive editor for the settings a plugin declares: every `config_schema` key (saved to `plugins.entries.<id>.settings`, checked against the schema) and every `requires_env` variable (saved to the agent's `.env`). Secret values are typed masked and never displayed or written to `config.yaml`. Without a terminal it prints each setting, its current value and where it is stored. `install` run from a terminal ends by listing the new plugin's settings and asking `Edit these now?` (default No; default Yes, with the missing ones named, when a `required` setting is still empty); scripts and `HERMES_NONINTERACTIVE` get a one-line pointer instead. |
 | `list` (alias: `ls`) | List installed plugins with enabled/disabled status. |
 | `idle-tasks [name] [--pause TASK \| --resume TASK]` | List the idle tasks plugins registered with `ctx.register_idle_task` in this agent (status, run count, last and next run, last summary or error), or pause/resume one task of the named plugin. |
@@ -1986,7 +2009,7 @@ Subcommands:
 | `browse` | Interactive session picker with search and resume. Each row shows a lifecycle status tag (`done` / `intr` / `err` / `empty`, derived from the session's final message) and its message count. Press `d` on a highlighted row (while the search filter is empty) to delete that session after a y/N confirmation; while a filter is active, `d` types into the search instead. |
 | `export <output> [--session-id ID] [--format jsonl\|md\|qmd\|html\|trace]` | Export sessions (JSONL by default; Markdown/QMD write one file per session into a directory). Accepts the same filters as `prune`; `--redact` strips secrets. |
 | `delete <session-id>` | Delete one session. |
-| `prune` | Delete sessions matching filters: time bounds `--older-than`/`--newer-than`/`--before`/`--after` (durations like `5h`/`2d`, bare days, or ISO timestamps); attributes `--source`, `--title`, `--model`, `--provider`, `--branch`, `--end-reason`, `--user`, `--chat-id`, `--chat-type`, `--cwd`; numeric bounds `--min/--max-messages`, `--min/--max-tokens`, `--min/--max-cost`, `--min/--max-tool-calls`; plus `--include-archived`, `--dry-run`, `--yes`. Default: older than 90 days. Pinned sessions are skipped unless you pass `--include-pinned`, an explicit override that deletes them too. `--never-active` switches to a different target: gateway routing rows that were opened and never used (no messages, tokens, tool calls, or title) and are older than the age bound (default 30 days), which ordinary prune never selects. |
+| `prune` | Delete sessions matching filters: time bounds `--older-than`/`--newer-than`/`--before`/`--after` (durations like `5h`/`2d`, bare days, or ISO timestamps); attributes `--source`, `--title`, `--model`, `--provider`, `--branch`, `--end-reason`, `--user`, `--chat-id`, `--chat-type`, `--cwd`; numeric bounds `--min/--max-messages`, `--min/--max-tokens`, `--min/--max-tool-calls`; plus `--include-archived`, `--dry-run`, `--yes`. Default: older than 90 days. Pinned sessions are skipped unless you pass `--include-pinned`, an explicit override that deletes them too. `--never-active` switches to a different target: gateway routing rows that were opened and never used (no messages, tokens, tool calls, or title) and are older than the age bound (default 30 days), which ordinary prune never selects. |
 | `archive` | Bulk-archive (soft-hide, no deletion) sessions matching the same filters as `prune`. Requires at least one filter. `--include-open` also archives sessions that never ended, such as Desktop chats. |
 | `pin <id>...` / `unpin <id>...` / `pinned` | Pin sessions (a durable keep flag: pinned sessions are exempt from auto-archive and skipped by `prune` unless you pass `--include-pinned`), remove the pin, or list pinned sessions. |
 | `discard <session>` | Acknowledge turns lost in a gateway crash so the session can run again. `--admission ID` limits it to one lost turn; `-y` is required when stdin is not a terminal. |

@@ -44,12 +44,17 @@ from hermes_cli.gateway_connections_ssh_transport import (
     control_socket_path,
     default_control_dir,
     forward_spec,
-    login_shell_quote,
     redact_secrets,
     short_control_dir,
     validate_key_path,
     validate_ssh_target,
     with_remote_timeout,
+)
+from terminal_backends.remote_common import (
+    copy_after_begin_marker,
+    login_shell_quote,
+    posix_exec_command,
+    unframe_exec_output,
 )
 from tests.waiting import wait_until
 
@@ -234,6 +239,26 @@ def test_independent_stores_at_the_same_path_own_distinct_remote_serves(tmp_path
     assert facade.ownership_id(root, "box") == first
 
 
+@pytest.mark.parametrize("answer,noted", [("HERMES_ABSENT", True), ("HERMES_PRESENT", None), ("garbled", None)])
+def test_a_dial_that_finds_no_launcher_notes_only_a_machine_without_hermes(tmp_path, monkeypatch, answer, noted):
+    from hermes_cli.machine_notes import with_notes
+
+    row = {"id": "hass", "kind": "ssh", "label": "hass", "host": "hass.lan", "user": "me", "agentExec": True}
+
+    def no_launcher(*_a, **_kw):
+        raise SshReachError("hermes-not-found", "Hermes is not installed on the remote")
+
+    monkeypatch.setattr(facade, "connect", no_launcher)
+    monkeypatch.setattr(facade, "resolve_ssh_binary", lambda **_kw: "/usr/bin/ssh")
+    monkeypatch.setattr(SshConnection, "open", lambda self: None)
+    monkeypatch.setattr(SshConnection, "close", lambda self: None)
+    monkeypatch.setattr(SshConnection, "exec", lambda self, *_a, **_kw: f"motd\n{answer}\n")
+
+    with pytest.raises(SshReachError):
+        facade._bootstrap(row, tmp_path, None)
+    assert with_notes([row], tmp_path)[0].get("agentToolsOnly") is noted
+
+
 def test_unknown_connection_has_no_status_and_nothing_to_disconnect():
     assert facade.tunnel_status("never-opened") is None
     assert facade.disconnect("never-opened") is False
@@ -319,9 +344,33 @@ def _kill(pid: int) -> None:
 
 @pytest.mark.platforms("posix")
 @pytest.mark.parametrize("shell", POSIX_SHELLS)
-def test_spawn_command_parses_under_posix_sh(shell, remote_home):
-    home, hermes = remote_home
-    assert subprocess.run([shell, "-n", "-c", build_spawn_command(_plan(home, hermes))], check=False).returncode == 0
+@pytest.mark.parametrize("script", [
+    "uname -s; uname -m",
+    "printf '<%s>' 'a\\n\\\\b%z' \\\n  \"$(echo q)\" '$HOME' \"it's\"",
+    "if [ ! -e /nonexistent ]; then exit 0; fi; cat /nonexistent",
+    "printf 'no trailing newline'",
+    "echo out; echo err >&2; exit 3",
+    "x=1; [ ! -z \"$x\" ] && echo 'hi!' \"${x}!1\"",
+])
+def test_exec_command_returns_only_the_payload_stdout_after_login_shell_noise(shell, script):
+    """A login shell that prints while starting (an ``echo`` in config.fish/.zshenv/.tcshrc) must
+    not reach the caller, and the payload must run byte for byte with its own exit status."""
+    direct = subprocess.run([shell, "-c", script], capture_output=True, text=True, timeout=30, check=False)
+    # No trailing newline: a banner printed with printf must not join the begin line.
+    noisy = subprocess.run([shell, "-c", f"printf 'Welcome to the build box'; {posix_exec_command(script)}"],
+                           capture_output=True, text=True, timeout=30, check=False)
+    assert "\n" not in posix_exec_command(script)  # tcsh/csh refuse a newline inside quotes
+    assert unframe_exec_output(noisy.stdout) == direct.stdout
+    assert noisy.returncode == direct.returncode
+    assert unframe_exec_output("Linux\n") == "Linux\n"  # unframed (Windows) output passes through
+
+    # `RequestTTY force` in ~/.ssh/config: the remote terminal ends every line with \r\n.
+    crlf = noisy.stdout.replace("\n", "\r\n")
+    assert unframe_exec_output(crlf) == direct.stdout.replace("\n", "\r\n")
+    copied: list[bytes] = []
+    copy_after_begin_marker(iter([crlf.encode()[i:i + 7] for i in range(0, len(crlf.encode()), 7)] + [b""]).__next__,
+                            copied.append)
+    assert b"".join(copied).startswith(direct.stdout.replace("\n", "\r\n").encode())
 
 
 @pytest.mark.platforms("posix")

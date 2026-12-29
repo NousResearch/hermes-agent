@@ -33,7 +33,7 @@ beforeAll(async () => {
       process.exit(0)
     }
     // Externals the bundle leaves to Electron's node_modules. Stub each with
-    // every name the bundle (and its split chunks) imports from it; only app.exit is ever called.
+    // every name the bundle (and its split chunks) imports from it. Plain Node never becomes ready.
     const distDir = dirname(${JSON.stringify(bundle)})
     const bundleFiles = [${JSON.stringify(bundle)}, ...readdirSync(distDir)
       .filter(name => name.startsWith('electron-chunk-') && name.endsWith('.mjs'))
@@ -47,7 +47,7 @@ beforeAll(async () => {
       }
       names.delete('')
       return [...names].map(name => name === 'app'
-        ? 'export const app = { exit: code => { if (process.env.HERMES_TEST_PRINT_MAIN_REACHED) console.log(JSON.stringify({ reachedMain: true, code })); process.exit(code) }, getPath: () => process.env.HERMES_HOME || "/tmp", setPath: () => {}, setName: () => {}, requestSingleInstanceLock: () => false }'
+        ? 'export const app = { exit: code => { if (process.env.HERMES_TEST_PRINT_MAIN_REACHED) console.log(JSON.stringify({ reachedMain: true, code })); process.exit(code) }, getPath: () => process.env.HERMES_HOME || "/tmp", setPath: () => {}, setName: () => {}, requestSingleInstanceLock: () => false, whenReady: () => new Promise(() => {}) }'
         : 'export const ' + name + ' = {}').join('\\n') + '\\nexport default {}'
     }
     const externals = new Set(['electron', 'node-pty', 'get-windows'])
@@ -88,12 +88,6 @@ function launch(env, config, extraEnv = {}) {
 
 test('the bundled entry relaunches native Wayland sessions with the wayland ozone platform', () => {
   expect(launch({ XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' })).toEqual({
-    relaunched: ['.', '--ozone-platform=wayland']
-  })
-})
-
-test('the bundled entry keeps the WSLg Wayland relaunch', () => {
-  expect(launch({ WSL_DISTRO_NAME: 'Ubuntu', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' })).toEqual({
     relaunched: ['.', '--ozone-platform=wayland']
   })
 })

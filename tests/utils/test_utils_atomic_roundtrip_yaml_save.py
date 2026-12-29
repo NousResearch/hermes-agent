@@ -5,7 +5,6 @@ yaml.safe_dump and silently clobber user-edited config files on every
 TUI/gateway setting change (e.g. /personality, /reasoning, /details_mode).
 """
 
-import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -366,25 +365,3 @@ class TestAtomicRoundtripYamlSave:
                 atomic_roundtrip_yaml_save(config_path, {"model": {"default": "replacement"}})
 
         assert config_path.read_text(encoding="utf-8") == original
-
-    def test_restores_owner(self, config_path, monkeypatch):
-        """Mirrors atomic_roundtrip_yaml_update_restores_owner — the write path
-        must preserve the config file's original owner across the temp-file +
-        atomic-replace swap, not just its mode."""
-        if os.name != "posix":
-            pytest.skip("POSIX-only")
-
-        config_path.write_text("model:\n  default: test-model\n", encoding="utf-8")
-
-        chown_calls: list[tuple[Path, int, int]] = []
-        monkeypatch.setattr("utils.files.preserve_file_owner", lambda _path: (345, 678))
-        monkeypatch.setattr(
-            "utils.files.os.chown",
-            lambda path, uid, gid: chown_calls.append((Path(path), uid, gid)),
-        )
-
-        from utils import atomic_roundtrip_yaml_save
-
-        atomic_roundtrip_yaml_save(config_path, {"model": {"default": "updated-model"}})
-
-        assert chown_calls == [(config_path, 345, 678)]

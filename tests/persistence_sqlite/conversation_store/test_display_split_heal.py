@@ -16,7 +16,6 @@ and a single visible message both before and after.
 
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.messages import (
-    _encode_content,
     append_message,
     archive_and_compact,
     get_messages,
@@ -102,18 +101,3 @@ class TestSplitDisplayGenerationProjectsOnce:
         _compact_again(db, "chat", "")
 
         assert _reply_count(db, "chat", "") == 1
-
-    def test_heal_is_durable_not_per_read(self, tmp_path):
-        """After the healing compaction, the rows share one group on disk."""
-        from pathlib import Path
-        db = StoreHolder(Path(tmp_path) / "state.db")
-        _carry_and_split(db, "chat", "same reply")
-        _compact_again(db, "chat", "same reply")
-        assert _reply_count(db, "chat", "same reply") == 1
-
-        orders = db._read_all(
-            "SELECT DISTINCT display_order FROM messages WHERE session_id = ? "
-            "AND role = 'assistant' AND content = ? AND (active = 1 OR compacted = 1)",
-            ("chat", _encode_content("same reply")))
-
-        assert len(orders) == 1

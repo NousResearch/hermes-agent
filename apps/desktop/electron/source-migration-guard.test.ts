@@ -146,6 +146,13 @@ function makeDeps(overrides: Partial<SourceMigrationGuardDeps> = {}) {
     inspectSource,
     migrateSource,
     afterMigrate,
+    checkStateCompat: vi.fn(async () => ({
+      ok: true as const,
+      status: 'compatible' as const,
+      targetVersion: '0.25.0',
+      profilesChecked: 1,
+      reason: 'compatible'
+    })),
     log: line => logs.push(line),
     ...overrides
   }
@@ -297,6 +304,54 @@ describe('guardSourceToBundleMigration', () => {
     await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'migration-deferred' })
     expect(dialog.showMessageBox).not.toHaveBeenCalled()
     expect(migrateSource).not.toHaveBeenCalled()
+  })
+
+  it('runs D7b before state_db_schema_unavailable deferral on actionable managed migrations, keeping dirty checkout deferral', async () => {
+    const report = makeInspection()
+    report.downgrade_risk.reasons = ['state_db_schema_unavailable']
+    const unverified = vi.fn(async () => ({
+      ok: false as const,
+      stopClass: 'state_compat_unverified' as const,
+      status: 'unverified',
+      reason: 'database is locked',
+      explanation: { message: 'Hermes kept your install', detail: 'detail' },
+      blockedProfiles: []
+    }))
+    const { deps, migrateSource } = makeDeps({
+      inspectSource: vi.fn(async () => report),
+      checkStateCompat: unverified
+    })
+
+    await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'state_compat_unverified'
+    })
+    expect(unverified).toHaveBeenCalledTimes(1)
+    expect(migrateSource).not.toHaveBeenCalled()
+
+    // Dirty/custom checkout still defers without running D7b or prompting.
+    const dirtyReport = makeInspection({
+      git: {
+        ...makeInspection().git!,
+        safe_to_delete: false,
+        safe_to_switch: false,
+        keep_reasons: ['uncommitted_changes']
+      }
+    })
+    dirtyReport.downgrade_risk.reasons = ['state_db_schema_unavailable']
+    const dirtyCheck = vi.fn(() => unverified())
+    const dirty = makeDeps({
+      inspectSource: vi.fn(async () => dirtyReport),
+      checkStateCompat: dirtyCheck
+    })
+
+    await expect(guardSourceToBundleMigration(dirty.deps)).resolves.toEqual({
+      action: 'continue',
+      reason: 'migration-deferred'
+    })
+    expect(dirtyCheck).not.toHaveBeenCalled()
+    expect(dirty.dialog.showMessageBox).not.toHaveBeenCalled()
   })
 
   it('warns prominently and defaults to Not now when downgrade or newer DB schema risk is detected', async () => {
@@ -830,6 +885,115 @@ describe('accepted migration source root', () => {
     const result = await guardSourceToBundleMigration(failed.deps)
 
     expect(result.reason).toBe('migration-failed')
-    expect(result.sourceRoot).toBeUndefined()
+    expect(result.action === 'continue' ? result.sourceRoot : undefined).toBeUndefined()
+  })
+
+  it('blocks source migration and stale-launcher repair on D7b refusal (pre-check, omitted, or lock-held Python refusal)', async () => {
+    const blocked = {
+      ok: false as const,
+      stopClass: 'incompatible_saved_state' as const,
+      status: 'incompatible_downgrade',
+      reason: 'default (incompatible_downgrade: future_src)',
+      explanation: {
+        message: 'Hermes kept your install: the target release cannot read saved state',
+        detail: 'Remedy.'
+      },
+      blockedProfiles: []
+    }
+
+    // Blocks before downgrade warning or migration, and never writes dismissed preference.
+    const pre = makeDeps({
+      inspectSource: vi.fn(async () =>
+        makeInspection({
+          downgrade_risk: {
+            newer_than_bundle: true,
+            schema_newer: true,
+            source_version: '0.26.0',
+            bundle_version: '0.25.0',
+            source_schema_version: 40,
+            bundle_schema_version: 35,
+            reasons: ['schema_newer'],
+            warning: 'Source is newer'
+          }
+        })
+      ),
+      checkStateCompat: vi.fn(async () => blocked)
+    })
+    const preRes = await guardSourceToBundleMigration(pre.deps)
+    expect(preRes).toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'incompatible_saved_state'
+    })
+    expect(pre.migrateSource).not.toHaveBeenCalled()
+    expect(pre.afterMigrate).not.toHaveBeenCalled()
+    expect(fs.existsSync(path.join(pre.userDataDir, 'source-migration-guard.json'))).toBe(false)
+
+    // Omitted checkStateCompat fails closed.
+    const omitted = makeDeps({ checkStateCompat: undefined })
+    await expect(guardSourceToBundleMigration(omitted.deps)).resolves.toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'state_compat_unverified'
+    })
+    expect(omitted.migrateSource).not.toHaveBeenCalled()
+
+    // Lock-held Python refusal with stop_class surfaces as state-compat-blocked without saving dismissed.
+    const lockRefused = makeDeps({
+      migrateSource: vi.fn(async () =>
+        makeMigrationResult({
+          ok: false,
+          status: 'refused',
+          error: 'blocked under lock',
+          stop_class: 'incompatible_saved_state'
+        })
+      )
+    })
+    await expect(guardSourceToBundleMigration(lockRefused.deps)).resolves.toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'incompatible_saved_state'
+    })
+    expect(lockRefused.afterMigrate).not.toHaveBeenCalled()
+    expect(fs.existsSync(path.join(lockRefused.userDataDir, 'source-migration-guard.json'))).toBe(false)
+
+    // Repair path also blocks before calling migrateSource and does not record repair failure.
+    const repair = makeDeps({
+      inspectSource: vi.fn(async () =>
+        makeInspection({
+          found: false,
+          source_root: null,
+          cli_shims: [],
+          dangling_shims: ['/home/u/.local/bin/hermes'],
+          repairable_shims: ['/home/u/.local/bin/hermes']
+        })
+      ),
+      checkStateCompat: vi.fn(async () => blocked)
+    })
+    fs.writeFileSync(
+      path.join(repair.userDataDir, 'source-migration-guard.json'),
+      JSON.stringify({ dismissed: true, outcome: 'switched-over' })
+    )
+    await expect(guardSourceToBundleMigration(repair.deps)).resolves.toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'incompatible_saved_state'
+    })
+    expect(repair.migrateSource).not.toHaveBeenCalled()
+
+    // A rejected refusal dialog still exits with state-compat-blocked on both migrate and repair paths.
+    const rejectedDialog = makeDeps({ checkStateCompat: vi.fn(async () => blocked) })
+    rejectedDialog.dialog.showMessageBox.mockRejectedValueOnce(new Error('dialog unavailable'))
+    await expect(guardSourceToBundleMigration(rejectedDialog.deps)).resolves.toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'incompatible_saved_state'
+    })
+    repair.dialog.showMessageBox.mockRejectedValueOnce(new Error('dialog unavailable'))
+    await expect(guardSourceToBundleMigration(repair.deps)).resolves.toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'incompatible_saved_state'
+    })
   })
 })

@@ -5,6 +5,7 @@ import { translateNow, type Translations } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { isReadFileErrorResult } from '@/lib/desktop-fs'
 import { type CommandsCatalogLike, filterDesktopCommandsCatalog } from '@/lib/desktop-slash-commands'
+import { isErrorTextTooLarge } from '@/lib/error-size'
 import type { ErrorSurface } from '@/lib/error-surface'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { shellCopy } from '@/lib/shell-copy'
@@ -53,6 +54,10 @@ export function isProviderSetupError(error: unknown) {
 
 export function inlineErrorMessage(error: unknown, fallback: string): string {
   const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : fallback
+
+  if (isErrorTextTooLarge(raw)) {
+    return translateNow('notifications.errors.tooLarge')
+  }
 
   return (raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw).replace(/^Error:\s*/, '').trim()
 }
@@ -862,8 +867,8 @@ export interface SubmitTextOptions {
   /** A split pane stages and submits through its own session, never the foreground composer. */
   submitSlashPrompt?: (text: string, options?: SubmitTextOptions) => Promise<boolean>
   syncSlashAttachments?: SlashAttachmentSync
-  /** Hands the invocation's unconsumed files back to the draft it came from. `text`: an
-   *  ambiguous side send (a /steer whose receipt was lost) also returns its words, never re-sent. */
+  /** Hands the invocation's unconsumed files back to the draft it came from. `text`: words that go
+   *  back with them, never re-sent (the message /undo removed, a /steer whose receipt was lost). */
   onAttachmentsUnconsumed?: (attachments: ComposerAttachment[], info: { prefill: boolean; text?: string }) => void
   /** Original slash invocation: retries must not re-expand a prepared prompt. */
   retryText?: string

@@ -698,7 +698,8 @@ class ProviderUsage(Result):
 
 class ModelOptionProvider(OpenModel):
     """One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field
-    the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path)."""
+    the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path,
+    ``usage_pending`` a single login whose usage is still being read in the background)."""
 
     slug: str
     name: str
@@ -717,6 +718,7 @@ class ModelOptionProvider(OpenModel):
     capabilities: dict[str, ModelCapabilities] | None = None
     pricing: dict[str, ModelPricing] | None = None
     pricing_pending: bool | None = None
+    usage_pending: bool | None = None
     free_tier: bool | None = None
     free_tier_pending: bool | None = None
     free_tier_row: bool | None = None
@@ -733,14 +735,20 @@ class ModelOptionProvider(OpenModel):
     usage: ProviderUsage | None = None
 
 
+class PickerFallbackRoute(Result):
+    model: str
+    provider: str
+
+
 class ModelOptionsResult(Result):
     providers: list[ModelOptionProvider]
     model: str = ""
     provider: str = ""
+    serving_fallback: PickerFallbackRoute | None = None
 
 
 method("model.options", params=ModelOptionsParams, result=ModelOptionsResult,
-       doc="Provider/model inventory for the picker, layered over the session's live provider when given.")
+       doc="Provider/model inventory with the session's selection and, during provider fallback, the serving route.")
 
 
 # ── image.generate ────────────────────────────────────────────────────────────────────────────

@@ -27,11 +27,14 @@ import { ruPluginSettings, ruPluginsTab } from './ru_plugins'
 import { RU_NOUN, RU_PLURAL } from './ru_plural'
 import { ruPreviewWeb } from './ru_preview_web'
 import { ruProjects } from './ru_projects'
+import { ruPromptCache } from './ru_prompt_cache'
 import { ruReportExport } from './ru_report_export'
+import { ruReviewContext } from './ru_review_context'
 import { ruSharedMetrics } from './ru_shared_metrics'
 import { ruThemePicker } from './ru_theme_picker'
 import { ruUpdateChannel } from './ru_update_channel'
 import { ruUpdateWait } from './ru_update_wait'
+import { ruVersionHistory } from './ru_version_history'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
@@ -186,6 +189,7 @@ export const ruOverrides = {
       methodNotAllowed:
         'Бэкенд приложения отклонил запрос (405 Method Not Allowed). Попробуйте перезапустить Hermes Desktop.',
       microphonePermission: 'Доступ к микрофону запрещён.',
+      tooLarge: 'Сообщение об ошибке слишком большое, чтобы его показать.',
       errorPage: (status: null | number) =>
         status === null
           ? 'Сервер вернул ошибку. Попробуйте ещё раз.'
@@ -266,6 +270,10 @@ export const ruOverrides = {
       accessReadWriteBody: folder => `Чтение и запись: ${folder}`,
       networkTitle: 'Нужен доступ к сайту',
       networkTitleNamed: session => `Нужен доступ к сайту — ${session}`,
+      scheduleTitle: 'Hermes хочет запланировать задание',
+      scheduleTitleNamed: session => `Hermes хочет запланировать задание — ${session}`,
+      scheduleEditTitle: 'Hermes хочет изменить запланированное задание',
+      scheduleEditTitleNamed: session => `Hermes хочет изменить запланированное задание — ${session}`,
       allowAction: 'Разрешить',
       denyAction: 'Запретить',
       inputTitle: 'Требуется ввод',
@@ -1252,6 +1260,7 @@ export const ruOverrides = {
       updateAllConfirmDesc:
         'Hermes обновится и перезапустится на каждом из них. Текущие ходы остановятся, пока он не вернётся.',
       updateSkippedCloud: 'Управляется Hermes Cloud',
+      updateSkippedRunningWork: 'Пока не обновлено: здесь ещё выполняется работа',
       updateSkippedTargetChanged: 'Не обновлено: подключение теперь указывает на другой адрес, а не на подтверждённый',
       updateUpToDate: 'Актуально',
       updateAvailableShort: 'Доступно обновление',
@@ -1482,6 +1491,9 @@ export const ruOverrides = {
       authenticatedMessage: (server, count) =>
         `${server}: ${count} ${RU_PLURAL(count, 'инструмент', 'инструмента', 'инструментов')}`,
       authenticate: 'Аутентифицироваться',
+      signInKept: server => `Прежний вход в ${server} всё ещё используется.`,
+      keepSignIn: 'Оставить',
+      signedOut: server => `Выполнен выход из ${server}.`,
       noOutput: 'Вывода пока нет.',
       deepLinkTitle: 'Добавить MCP-сервер?',
       deepLinkDescription:
@@ -1501,6 +1513,7 @@ export const ruOverrides = {
     model: ruModelSettings,
     providers: {
       connectAccount: 'Подключить аккаунт',
+      signInCheckFailed: 'Не удалось проверить этот вход',
       haveApiKey: 'Ввести API-ключ вместо этого?',
       intro:
         'Войдите по подписке — копировать API-ключ не нужно. Hermes проведёт вход в браузере прямо здесь, в приложении.',
@@ -1604,11 +1617,32 @@ export const ruOverrides = {
         unavailableNoProfile:
           'Пока недоступно: браузер по умолчанию на машине, где работает Hermes, ещё ни разу не открывали, поэтому у него нет профиля для копирования. Откройте его один раз, чтобы создать профиль, и вернитесь.',
         reimportSignins: 'Импортировать входы заново',
+        importingSignins: 'Импорт входов…',
         signinsImportedTitle: 'Входы во встроенном браузере',
         signinsImported: count => `Встроенный браузер вошёл с cookie из профиля браузера: ${count}.`,
         signinsRemote:
           'Этот бэкенд работает на другом компьютере, поэтому его профиль браузера не импортируется во встроенный браузер.',
-        signinsFailed: 'Не удалось импортировать входы во встроенный браузер'
+        signinsFailed: 'Не удалось импортировать входы во встроенный браузер',
+        picker: {
+          browserLabel: 'Браузер',
+          browserDescription: 'Установленный браузер, входы которого использует агент.',
+          profileLabel: 'Профиль браузера',
+          profileDescription: 'Профиль в этом браузере. Его cookie определяют, под какими учётными записями работает агент.',
+          systemDefault: 'Системный по умолчанию',
+          systemDefaultNamed: (browser: string) => `Системный по умолчанию (${browser})`,
+          lastUsed: 'Последний использованный',
+          lastUsedNamed: (profile: string) => `Последний использованный (${profile})`,
+          notInstalled: 'Не установлен',
+          noProfile: 'Ни разу не открывался',
+          noAccess: 'Нет доступа',
+          noAccessHelp: (browser: string) =>
+            `Hermes не может прочитать файлы ${browser}. Исправьте права доступа или выберите другой браузер.`,
+          failedLoad: 'Не удалось получить список браузеров на этом компьютере',
+          browsingAs: (target: string) => `Работает как ${target}`
+        },
+        prompt: {
+          bulletTarget: (target: string) => `Используется ${target}. Это можно изменить в настройках в любое время.`
+        }
       },
       loadingConfig: 'Загрузка конфигурации',
       savedTitle: 'Учётные данные сохранены',
@@ -1992,7 +2026,7 @@ export const ruOverrides = {
     sectionEntries: {
       sessions: { title: 'Панель сеансов', detail: 'Поиск, закрепление и управление сеансами' },
       system: { title: 'Системная панель', detail: 'Статус шлюза, журналы и диагностика' },
-      usage: { title: 'Панель использования', detail: 'Токены, стоимость и активность навыков' }
+      usage: { title: 'Панель использования', detail: 'Токены и активность навыков' }
     },
     providerNavigate: 'Перейти',
     providerSessions: 'Сеансы',
@@ -2028,8 +2062,6 @@ export const ruOverrides = {
     statSessions: 'Сеансы',
     statApiCalls: 'Вызовы API',
     statTokens: 'Токены вход/выход',
-    statCost: 'Оценка стоимости',
-    actualCost: cost => `фактически ${cost}`,
     loadingUsage: 'Загрузка использования...',
     noUsage: period => `Нет использования за последние ${period} ${RU_NOUN(period, 'день', 'дня', 'дней')}.`,
     retry: 'Повторить',
@@ -2769,7 +2801,6 @@ export const ruOverrides = {
       updated: 'Обновление',
       created: 'Создано',
       tokens: 'Токены',
-      cost: 'Стоимость',
       manual: 'Вручную',
       preview: 'Превью',
       pr: 'PR',
@@ -2845,6 +2876,8 @@ export const ruOverrides = {
     row: {
       pin: 'Закрепить',
       unpin: 'Открепить',
+      pinFailed: 'Не удалось закрепить сеанс',
+      unpinFailed: 'Не удалось открепить сеанс',
       markUnread: 'Отметить как непрочитанное',
       markRead: 'Отметить как прочитанное',
       unreadFailed: 'Не удалось обновить состояние непрочитанных',
@@ -2921,6 +2954,7 @@ export const ruOverrides = {
     markAllRead: 'Отметить все как прочитанные'
   },
   composer: {
+    imageAttachmentLimit: limit => `В сообщении может быть не более ${limit} изображений. Удалите лишние и отправьте снова.`,
     ...portalComposerCopy.ru,
     message: 'Сообщение',
     switchingProfile: profile => `Переключение на ${profile}…`,
@@ -2928,6 +2962,7 @@ export const ruOverrides = {
     switchProfileFailed: profile => `Не удалось переключиться на ${profile}`,
     willSendTo: profile => `Будет отправлено в ${profile}`,
     placeholderStarting: 'Запуск Hermes...',
+    placeholderPreparingPlugins: 'Подготовка плагинов после обновления (минуты)…',
     placeholderReconnecting: 'Переподключение к Hermes…',
     placeholderFollowUp: 'Отправить продолжение',
     useSuggestion: 'Использовать подсказку',
@@ -3114,6 +3149,8 @@ export const ruOverrides = {
     attach: 'Прикрепить',
     queued: count => `${count} в очереди`,
     queuedPaused: count => `${count} в очереди — пауза`,
+    queuedAutomatic: count => `автоматических: ${count}`,
+    queueAutomaticNote: 'Автоматически, не от вас',
     attachmentOnly: 'Ход только с вложениями',
     emptyTurn: 'Пустой ход',
     attachments: count => `${count} ${RU_NOUN(count, 'вложение', 'вложения', 'вложений')}`,
@@ -3158,6 +3195,9 @@ export const ruOverrides = {
     queueStuckTitle: 'Сообщение из очереди не отправлено',
     queueStuckBody:
       'Ход из очереди несколько раз не удалось отправить. Он всё ещё в очереди — попробуйте отправить снова.',
+    queueUnsavedTitle: 'Сообщение из очереди не сохранено',
+    queueUnsavedBody:
+      'Hermes не удалось сохранить сообщение из очереди на этом устройстве. Оно всё равно будет отправлено, но до отправки не закрывайте Hermes, иначе сообщение пропадёт.',
     queueDroppedTitle: 'Элемент очереди отброшен',
     queueDroppedBody:
       'Эта фоновая запись была отброшена: её сеанс не удалось возобновить после нескольких попыток. Остальная очередь не затронута.',
@@ -3205,6 +3245,7 @@ export const ruOverrides = {
     }
   },
   statusStack: {
+    rosterDelayed: seconds => `Обновления субагентов задерживаются · ${seconds} с`,
     hideStack: 'Скрыть панель состояния',
     showStack: 'Показать панель состояния',
     agents: 'Агенты',
@@ -3344,7 +3385,12 @@ export const ruOverrides = {
       revertAll: 'Отменить всё',
       revertConfirm:
         'Сбросить изменения в этом файле и вернуть его в закоммиченное состояние? Это действие необратимо.',
+      revertFolderConfirm: 'Вся эта папка новая. Удалить её со всем содержимым? Это действие необратимо.',
       revertAllConfirm: 'Сбросить все изменения и вернуть файлы в закоммиченное состояние? Это действие необратимо.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `Будет сброшено изменений: ${count}${newFolders > 0 ? `, в том числе новых папок со всем содержимым: ${newFolders}` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `Показано изменений: ${shown} из ${total}. Общие действия и коммит затрагивают и непоказанные изменения.`,
       staged: 'В индексе',
       noChanges: 'Изменений нет',
       notRepo: 'Не git-репозиторий',
@@ -3354,6 +3400,7 @@ export const ruOverrides = {
       scopeLastTurn: 'Последний ход',
       pinnedTo: title => `Закреплено за чатом «${title}»`,
       pinnedToOtherChat: 'Закреплено за другим чатом',
+      ...ruReviewContext,
       commit: 'Коммит',
       commitAndPush: 'Коммит и Push',
       commitPlaceholder: shortcut => `Сообщение (${shortcut} — коммит)`,
@@ -3528,6 +3575,11 @@ export const ruOverrides = {
     viewDocs: 'Открыть документацию по установке',
     installTo: 'Будет установлено в',
     retryAfterRun: 'Я выполнил — попробовать снова',
+    chooseCloudAgents: 'Выберите агентов для подключения. Первым откроется тот, кого вы выберете первым.',
+    runLocally: 'Запустить Hermes локально',
+    fullDesktopDownload: 'Открыть страницу загрузки полной версии приложения для компьютера.',
+    remoteAccessOff: 'По умолчанию у удалённых агентов нет доступа к этому компьютеру.',
+    changeCloudAccount: 'Сменить аккаунт или команду',
     setupChoiceTitle: 'Настройка Hermes Desktop',
     setupChoiceDesc:
       'Подключите это приложение к уже работающему шлюзу Hermes или установите Hermes локально на этот компьютер.',
@@ -3747,12 +3799,7 @@ export const ruOverrides = {
       closeCommandCenter: 'Закрыть командный центр',
       openCommandCenter: 'Открыть командный центр',
       showTerminal: 'Показать терминал',
-      promptCacheLive: 'Кэш активен',
-      promptCacheCold: 'Кэш остыл',
-      promptCacheLiveTitle: until =>
-        `Кэш промпта активен до ${until} — следующее сообщение использует его, обойдётся дешевле и начнётся быстрее`,
-      promptCacheColdTitle: 'Кэш промпта остыл — следующее сообщение заново обработает весь промпт по полной цене',
-      togglePromptCache: 'Кэш промпта',
+      promptCache: ruPromptCache,
       hideTerminal: 'Скрыть терминал',
       gateway: 'Шлюз',
       backend: 'Бэкенд',
@@ -3927,6 +3974,7 @@ export const ruOverrides = {
     largeBody: (label, size) => `${label} — ${size}. Загрузка больших файлов может занять некоторое время.`,
     previewAnyway: 'Предпросмотр всё равно',
     truncated: 'Предпросмотр обрезан по лимиту размера.',
+    notUtf8: 'Файл не в кодировке UTF-8: часть символов не отображается, поэтому здесь он только для чтения.',
     noInlineTitle: 'Нет inline-предпросмотра',
     noInlineBody: mimeType => `${mimeType || 'Этот тип файла'} всё равно можно прикрепить как контекст.`,
     edit: 'Изменить',
@@ -3961,7 +4009,8 @@ export const ruOverrides = {
         `${count} ${RU_NOUN(count, 'запись лога', 'записи лога', 'записей лога')} добавлено в композер`
     },
     web: ruPreviewWeb,
-    reportExport: ruReportExport
+    reportExport: ruReportExport,
+    versionHistory: ruVersionHistory
   },
   interfaceMode: {
     title: 'Режим интерфейса',
@@ -4061,6 +4110,11 @@ export const ruOverrides = {
   },
   assistant: {
     thread: {
+      errorProviderMissing: {
+        title: 'ИИ-провайдер ещё не подключён',
+        body: 'Подключите его и отправьте сообщение ещё раз.',
+        action: 'Подключить провайдера'
+      },
       errorSwitchToModel: (model: string, note?: string) =>
         note ? `Переключиться на ${model} (${note})` : `Переключиться на ${model}`,
       errorSwitchModelFailed: 'Не удалось переключить модель',
@@ -4090,7 +4144,6 @@ export const ruOverrides = {
       loadingResponse: 'Hermes загружает ответ',
       waitingForModel: model => `Ожидание ${model}`,
       waitingForResponse: 'Ожидание ответа',
-      waitingFirstToken: model => `Ожидание ${model} · первый токен`,
       waitingSlowModel: model => `Ожидание ${model} · дольше обычного`,
       waitingSlowResponse: 'Дольше обычного',
       stillThinking: 'Всё ещё думает',
@@ -4246,6 +4299,10 @@ export const ruOverrides = {
       failedOne: '1 шаг не удался',
       failedMany: count => `${count} ${RU_NOUN(count, 'шаг не удался', 'шага не удалось', 'шагов не удалось')}`,
       statusRunning: 'Выполняется',
+      delegateDone: (done, total) => `Готово: ${done} из ${total}`,
+      delegateRunning: count => `Выполняется: ${count}`,
+      delegateWaiting: count => `Ожидает: ${count}`,
+      delegateCancelled: count => `Отменено: ${count}`,
       statusError: 'Ошибка',
       statusRecovered: 'Восстановлено',
       statusDone: 'Готово',
@@ -4273,7 +4330,8 @@ export const ruOverrides = {
         ran: 'Выполнено',
         running: 'Выполняется',
         ranCode: 'Код выполнен',
-        runningCode: 'Скриптинг'
+        runningCode: 'Скриптинг',
+        blocked: 'Заблокировано'
       },
       prefixes: {
         browser: 'Браузер',
@@ -4286,6 +4344,28 @@ export const ruOverrides = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `Выполняется: ${prefix.toLowerCase()} ${action.toLowerCase()}`,
         runningTool: action => `Выполняется: ${action.toLowerCase()}`
+      },
+      cronRow: {
+        savedNotScheduled: 'Сохранено, но не запланировано',
+        running: 'Планирую задачу',
+        leftOut: name => `Не выбрано: «${name}»`,
+        leftOutUnnamed: 'Задача не выбрана',
+        proposed: name => `Предложено: «${name}»`,
+        proposedUnnamed: 'Задача предложена',
+        done: {
+          create: name => `Запланировано: «${name}»`,
+          update: name => `Обновлено: «${name}»`,
+          remove: name => `Удалено: «${name}»`,
+          pause: name => `Приостановлено: «${name}»`,
+          resume: name => `Возобновлено: «${name}»`
+        },
+        unnamed: {
+          create: 'Задача запланирована',
+          update: 'Задача обновлена',
+          remove: 'Задача удалена',
+          pause: 'Задача приостановлена',
+          resume: 'Задача возобновлена'
+        }
       },
       titles: {
         browser_click: {

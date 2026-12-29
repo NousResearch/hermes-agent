@@ -109,8 +109,12 @@ class _UnboundedThreadExecutor(concurrent.futures.Executor):
     def _new_worker(self, item, *, start: bool = True) -> tuple[_Worker, threading.Thread]:
         self._n += 1  # callers hold self._lock
         worker = _Worker()
+        # The first item goes through the inbox like every later one, never as a thread argument:
+        # Thread keeps its args until the thread exits, so a parked worker would pin it (and the turn's
+        # agent) until it idled out, or forever on a gateway that keeps it busy.
+        worker.inbox.put(item)
         # health: allow HX012 -- a worker serves many items; each runs in a fresh empty Context, as a new thread would
-        t = threading.Thread(target=self._work, args=(worker, item), name=f"{self._prefix}_{self._n}", daemon=True)
+        t = threading.Thread(target=self._work, args=(worker,), name=f"{self._prefix}_{self._n}", daemon=True)
         worker.thread = t
         if start:
             t.start()
@@ -142,7 +146,8 @@ class _UnboundedThreadExecutor(concurrent.futures.Executor):
                 if not worker.parked:
                     self._threads.add(t)
 
-    def _work(self, worker: _Worker, item) -> None:
+    def _work(self, worker: _Worker) -> None:
+        item = worker.inbox.get()  # the first item, queued before start()
         while item is not None:
             fut, fn, args, kwargs = item
             del item

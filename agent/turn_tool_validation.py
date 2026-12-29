@@ -11,12 +11,15 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent import turn_retry_receipt
 from agent.message_metadata import append_message
 from agent.message_sanitization import (
+    _set_provider_tool_id,
+    _tc_field,
     close_interrupted_tool_sequence,
     deterministic_call_id,
     normalize_provider_tool_call_ids,
@@ -24,7 +27,9 @@ from agent.message_sanitization import (
 from tools.results import tool_may_have_side_effect
 from session_rules.turns import coalesce_tool_call_id
 from agent.turn_failure_copy import site_copy, stamp_failure
+from agent.turn_surface_tools import request_tool_names
 from hermes_constants import FINISH_REASON_LENGTH
+from session_rules.tool_call_entries import is_no_arguments
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -71,16 +76,16 @@ def _route_deferred_call(agent, tc) -> bool:
     """Rewrite a call to a deferred tool by its real name into the ``tool_call`` bridge call, so
     the executor's scope check, schema probe and hooks run on it as on a model-written one."""
     from agent.tool_executor import _canonical_tool_name, _tool_search_scoped_names
-    from session_rules.recovery import TOOL_CALL_NAME
+    from session_rules.tool_call_entries import TOOL_CALL_NAME
 
     # A legacy alias (``process``) names a deferred tool too, and hints still spell it that way.
     name = _canonical_tool_name(tc.function.name)
     if TOOL_CALL_NAME not in agent.valid_tool_names or name not in _tool_search_scoped_names(agent):
         return False
-    args = tc.function.arguments or "{}"
+    args = "{}" if is_no_arguments(tc.function.arguments) else tc.function.arguments
     if isinstance(args, str):
         try:
-            args = json.loads(args.strip() or "{}")
+            args = json.loads(args)
         except json.JSONDecodeError:
             return False
     if not isinstance(args, dict):
@@ -116,13 +121,12 @@ def _partial_exit(agent, messages, conversation_history, api_call_count, final_r
 
 
 def _normalize_tool_args(raw_args: Any) -> str:
-    """Normalize tool-call arguments to a non-empty JSON string; blank/None becomes ``"{}"``."""
+    """Normalize tool-call arguments to a non-empty JSON string; blank, None and JSON null become ``"{}"``."""
     if isinstance(raw_args, (dict, list)):
         return json.dumps(raw_args)
-    if raw_args is None:
+    if is_no_arguments(raw_args):
         return "{}"
-    text = raw_args if isinstance(raw_args, str) else str(raw_args)
-    return text if text.strip() else "{}"
+    return raw_args if isinstance(raw_args, str) else str(raw_args)
 
 
 def _fill_missing_call_ids(tool_calls: Any) -> None:
@@ -131,6 +135,23 @@ def _fill_missing_call_ids(tool_calls: Any) -> None:
     for index, tc in enumerate(tool_calls):
         if not coalesce_tool_call_id(tc):
             tc.id = deterministic_call_id(tc.function.name, _normalize_tool_args(tc.function.arguments), index)
+
+
+def _nonce_delegate_ids(tool_calls: Any) -> None:
+    """Assign a fresh random suffix to delegate_task calls when lineage cannot be verified,
+    updating both composite id and Responses/Codex call_id via _set_provider_tool_id."""
+    for tc in tool_calls:
+        if tc.function.name != "delegate_task":
+            continue
+        cid = coalesce_tool_call_id(tc)
+        new_id = f"{cid}_{uuid.uuid4().hex[:8]}"
+        old = _tc_field(tc, "id")
+        _set_provider_tool_id(
+            tc, "id",
+            f"{new_id}|{old.split('|', 1)[1]}" if isinstance(old, str) and "|" in old else new_id,
+        )
+        if _tc_field(tc, "call_id"):
+            _set_provider_tool_id(tc, "call_id", new_id)
 
 
 def repair_turn_tool_ids(agent, assistant_message, messages, *, initial=False) -> dict | None:
@@ -149,12 +170,31 @@ def repair_turn_tool_ids(agent, assistant_message, messages, *, initial=False) -
         for msg in messages if msg.get("role") == "assistant"
         for tc in msg.get("tool_calls") or ()
     }
+    # A delegate_task request id holding a receipt is taken too, even once compression dropped its call.
+    from agent.subagents.dispatch_receipts import held_request_ids
+    held = held_request_ids(agent, tool_calls)
+    lineage_unavailable = held is None
+    if held:
+        taken |= held
     if initial:
         agent._uniquify_tool_call_ids(tool_calls, taken=taken)
     normalize_provider_tool_call_ids(tool_calls)
-    # Normalization can turn a provider id into a digest already used by an
-    # earlier turn. Repair against persisted history again in that namespace.
+    # Normalization or uniquification can produce a candidate id that is also held by a
+    # compressed-away receipt; loop until every emitted delegate_task id is unused.
     agent._uniquify_tool_call_ids(tool_calls, taken=taken)
+    if lineage_unavailable:
+        _nonce_delegate_ids(tool_calls)
+    else:
+        while True:
+            extra_held = held_request_ids(agent, tool_calls)
+            if extra_held is None:
+                _nonce_delegate_ids(tool_calls)
+                break
+            extra = extra_held - taken
+            if not extra:
+                break
+            taken |= extra
+            agent._uniquify_tool_call_ids(tool_calls, taken=taken)
     if original and isinstance(data, dict):
         from agent.tool_call_batches import sync_native_tool_ids
         sync_native_tool_ids(data, original, tool_calls)
@@ -287,7 +327,7 @@ def validate_tool_calls(
     turn_retry_receipt.resolve(agent, "provider_delay", turn_retry_receipt.REPAIRED)
     # The reserved client video_read tool is never offered as a function; only its Responses items produce it.
     from agent.transports.video_read import VIDEO_READ_TOOL
-    valid_names = {*agent.valid_tool_names, VIDEO_READ_TOOL}
+    valid_names = {*request_tool_names(agent, agent.valid_tool_names), VIDEO_READ_TOOL}
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ToolValidationVerdict:
         return ToolValidationVerdict(action=action, result=result, mixed_invalid_batch=_mixed_invalid_batch)

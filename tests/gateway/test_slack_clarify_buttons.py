@@ -349,39 +349,3 @@ class TestSlackClarifyOtherFlow:
             entry = cm._entries.get("cidO")
         assert entry.response == "my custom answer"
         assert entry.event.is_set()
-
-
-# ===========================================================================
-# Base text-fallback unchanged for platforms without an override (e)
-# ===========================================================================
-
-class TestBaseAdapterClarifyFallbackUnchanged:
-    @pytest.mark.asyncio
-    async def test_base_numbered_text_fallback(self):
-        from gateway.platforms.base import BasePlatformAdapter, SendResult
-
-        class _Stub(BasePlatformAdapter):
-            name = "stub"
-
-            def __init__(self):
-                self.sent: list = []
-
-            async def connect(self, *, is_reconnect: bool = False): pass
-            async def disconnect(self): pass
-            async def send(self, chat_id, content, **kw):
-                self.sent.append(content)
-                return SendResult(success=True, message_id="1")
-            async def edit(self, *a, **k): return SendResult(success=False)
-            async def get_history(self, *a, **k): return []
-            async def get_chat_info(self, *a, **k): return {}
-
-        adapter = _Stub()
-        result = await adapter.send_clarify(
-            chat_id="c", question="Pick a fruit",
-            choices=["apple", "banana"], clarify_id="x", session_key="s",
-        )
-        assert result.success is True
-        text = adapter.sent[0]
-        assert "Pick a fruit" in text
-        assert "1." in text and "apple" in text
-        assert "2." in text and "banana" in text

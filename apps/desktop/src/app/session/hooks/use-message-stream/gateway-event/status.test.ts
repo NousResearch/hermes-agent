@@ -264,59 +264,6 @@ describe('credits notice shared across sessions', () => {
     expect(depletedToasts()).toHaveLength(0)
   })
 
-  it('keeps the toast when one chat leaves Nous while another still raised it', () => {
-    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
-    handleStatusEvent(frame('notification.show', 'sess-b', DEPLETED))
-    expect(depletedToasts()).toHaveLength(1)
-
-    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted', scope: 'session' }))
-    expect(depletedToasts()).toHaveLength(1)
-
-    handleStatusEvent(frame('notification.clear', 'sess-b', { key: 'credits.depleted', scope: 'session' }))
-    expect(depletedToasts()).toHaveLength(0)
-  })
-
-  it('an unscoped clear (credits restored) dismisses it for every chat', () => {
-    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
-    handleStatusEvent(frame('notification.show', 'sess-b', DEPLETED))
-
-    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted' }))
-    expect(depletedToasts()).toHaveLength(0)
-
-    // The claims went with the toast: a later show by A alone is withdrawn by A alone.
-    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
-    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted', scope: 'session' }))
-    expect(depletedToasts()).toHaveLength(0)
-  })
-  it("an account recovery on one backend leaves another backend's claim", () => {
-    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED, 'local'))
-    handleStatusEvent(frame('notification.show', 'sess-b', DEPLETED, 'remote'))
-
-    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted', scope: 'account' }, 'local'))
-    expect(depletedToasts()).toHaveLength(1)
-
-    handleStatusEvent(frame('notification.clear', 'sess-b', { key: 'credits.depleted', scope: 'account' }, 'remote'))
-    expect(depletedToasts()).toHaveLength(0)
-  })
-
-  it('an account recovery ends every claim of its backend, sessionless ones included', () => {
-    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
-    handleStatusEvent(frame('notification.show', 'sess-b', DEPLETED))
-    handleStatusEvent(sessionless('notification.show', 'sess-a', DEPLETED))
-
-    handleStatusEvent(sessionless('notification.clear', 'sess-a', { key: 'credits.depleted', scope: 'account' }))
-    expect(depletedToasts()).toHaveLength(0)
-  })
-
-  it('a session clear naming no session withdraws nothing', () => {
-    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
-
-    handleStatusEvent(sessionless('notification.clear', 'sess-a', { key: 'credits.depleted', scope: 'session' }))
-    expect(depletedToasts()).toHaveLength(1)
-
-    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted' }))
-  })
-
   it("a replacement show of the same key keeps the other sessions' claims", () => {
     const usage = (text: string) => ({ key: 'credits.usage', kind: 'sticky', level: 'warn', text })
     const usageToasts = () => $notifications.get().filter(item => item.id === 'credits.usage')

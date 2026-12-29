@@ -250,7 +250,7 @@ def _session_reach(capture: Any, names: Optional[frozenset]) -> tuple[frozenset,
     deferred catalog, read with the classification the session's own ``tool_call`` unwrap uses
     (:func:`agent.tool_executor._tool_search_scoped_names`). ``unreached`` is None when every name
     is reachable; ``deferred`` holds the names reached only through the bridge."""
-    from session_rules.recovery import TOOL_CALL_NAME
+    from session_rules.tool_call_entries import TOOL_CALL_NAME
 
     if names is None or not all(isinstance(n, str) for n in names):
         return frozenset(), frozenset(names or ())
@@ -278,7 +278,7 @@ def _deferred_call_note(names: Iterable[str]) -> str:
     to reach the tool through ``tool_call`` and given the parameters ``tool_call`` validates
     against. ``tool_describe`` and ``tool_search`` are therefore never needed, and stay refused."""
     from tools.registry import registry
-    from session_rules.recovery import TOOL_CALL_NAME
+    from session_rules.tool_call_entries import TOOL_CALL_NAME
 
     def _parameters(name: str) -> str:
         schema = registry.get_schema(name) or {}
@@ -450,7 +450,7 @@ def _pin_capture(fork: Any, capture: Any) -> None:
 def _called_tool(tc: dict) -> Optional[str]:
     """The tool a call runs: its own name, or a ``tool_call`` carrier's single target (the only
     form the executor unwraps; the dispatch guard then checks the target, never the bridge)."""
-    from session_rules.recovery import TOOL_CALL_NAME, normalize_tool_call_entries
+    from session_rules.tool_call_entries import TOOL_CALL_NAME, normalize_tool_call_entries
 
     fn = tc.get("function") or {}
     name = fn.get("name")
@@ -505,6 +505,7 @@ def _run_job(job: _ForkJob) -> None:
 
 
 def _run_bound_job(job: _ForkJob) -> None:
+    from agent.anthropic_thinking_replay import inherit_rejected_thinking
     from agent.background_review import (
         _bg_review_auto_deny, _bg_review_skip_secret, _digest_history, _interrupt_background_review, _review_input_token_budget,
         _set_thread_approval_callback, build_cache_parity_fork, finish_background_review_run, release_cache_parity_fork,
@@ -535,9 +536,10 @@ def _run_bound_job(job: _ForkJob) -> None:
             if refusal is not None:
                 outcome = f"refused:{refusal}"
                 return
+            fork.session_id = capture.session_id
             if not routed:
                 _pin_capture(fork, capture)
-            fork.session_id = capture.session_id
+                inherit_rejected_thinking(fork, parent)
             # The ceiling is the user's own review bound (auxiliary.background_review), never the
             # fork's routing block: that is {} without ``task`` and the plugin's own defaults with one.
             bounds = [b for b in (fork._review_input_token_budget, _review_input_token_budget(None, fork),

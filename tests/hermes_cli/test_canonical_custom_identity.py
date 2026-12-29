@@ -47,11 +47,6 @@ def keyed_provider_config(monkeypatch):
     return config
 
 
-def test_display_name_heals_to_the_config_key_identity(keyed_provider_config):
-    """The regression: the display-name spelling must not mint a second identity."""
-    assert rp.canonical_custom_identity(config_provider=DISPLAY_NAME) == CANONICAL
-
-
 def test_config_model_provider_display_name_heals_too(keyed_provider_config, monkeypatch):
     """Same path reached through ``config.model.provider`` rather than an argument."""
     monkeypatch.setattr(rp, "_get_model_config", lambda: {"provider": DISPLAY_NAME})

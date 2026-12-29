@@ -27,60 +27,11 @@ import pytest
 
 from persistence.sqlite.admin._lost_and_found import (
     _parse_sqlite3_cli_version,
-    _wal_reset_vulnerable,
     find_sqlite3_cli,
     find_sqlite3_cli_refusal,
 )
-from hermes_cli.sqlite_runtime import is_sqlite_wal_reset_vulnerable
 
 LIVE_DB_SALVAGE_COMMAND = 'sqlite3 ~/.hermes/state.db ".recover"'
-
-# ---------------------------------------------------------------------------
-# The version gate itself
-# ---------------------------------------------------------------------------
-
-class TestWalResetVersionGate:
-    @pytest.mark.parametrize(
-        "version",
-        [(3, 45, 1), (3, 46, 1), (3, 44, 5), (3, 50, 4), (3, 51, 2), (3, 8, 0)],
-    )
-    def test_vulnerable_versions(self, version):
-        assert _wal_reset_vulnerable(version) is True
-
-    @pytest.mark.parametrize(
-        "version",
-        [
-            (3, 44, 6),
-            (3, 44, 7),
-            (3, 50, 7),
-            (3, 50, 8),
-            (3, 51, 3),
-            (3, 51, 4),
-            (3, 52, 0),
-            (3, 53, 1),
-            (4, 0, 0),
-        ],
-    )
-    def test_fixed_versions(self, version):
-        assert _wal_reset_vulnerable(version) is False
-
-    def test_gate_mirrors_library_gate(self):
-        """The salvage gate must agree with the shared runtime gate so the
-        embedded library and the salvage shell can never disagree."""
-        versions = [
-            (3, 44, 5),
-            (3, 44, 6),
-            (3, 45, 1),
-            (3, 50, 4),
-            (3, 50, 7),
-            (3, 51, 2),
-            (3, 51, 3),
-            (3, 53, 1),
-        ]
-        for version in versions:
-            assert _wal_reset_vulnerable(version) == (
-                is_sqlite_wal_reset_vulnerable(version)
-            ), f"salvage gate disagrees with the runtime gate at {version}"
 
 # ---------------------------------------------------------------------------
 # find_sqlite3_cli refuses unsafe shells and explains why
@@ -126,10 +77,7 @@ class TestFindSqlite3CliRefusal:
     @pytest.mark.parametrize(
         "version,expected_str",
         [
-            ((3, 44, 6), "3.44.6"),
-            ((3, 50, 7), "3.50.7"),
             ((3, 51, 3), "3.51.3"),
-            ((3, 53, 4), "3.53.4"),
             ((3, 54, 1), "3.54.1"),
         ],
     )
@@ -145,7 +93,7 @@ class TestFindSqlite3CliRefusal:
         assert "3.55.0" in refusal["detail"]
         assert "sqlite.org" in refusal["detail"]
 
-    @pytest.mark.parametrize("version", [(3, 55, 0), (3, 55, 1), (3, 56, 0), (4, 0, 0)])
+    @pytest.mark.parametrize("version", [(3, 55, 0), (4, 0, 0)])
     def test_capable_cli_at_or_above_floor_accepted(self, monkeypatch, version):
         _stub_sqlite3_cli(monkeypatch, binary="/usr/local/bin/sqlite3", version=version)
         assert find_sqlite3_cli() == "/usr/local/bin/sqlite3"

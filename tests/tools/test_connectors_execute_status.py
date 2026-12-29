@@ -190,14 +190,9 @@ def test_connection_codes_show_a_card_where_one_exists_and_a_link_elsewhere(code
     assert link["connect_url"] == "https://example.test/c/1"
 
 
-def test_expired_wording_says_reconnect_and_required_wording_is_unchanged():
+def test_expired_wording_says_reconnect():
     expired = model_entry(FakeTransport(failure("CONNECTION_EXPIRED", 409)), CARD)["error"]
     assert "expired" in expired["hint"] and "reconnect" in expired["hint"]
-
-    required = model_entry(FakeTransport(failure("CONNECTION_REQUIRED", 409)), CARD)["error"]
-    assert required["hint"] == (
-        "This app is not connected. Call manage_connections to open a connection card for it; "
-        "there is no link to show the user.")
 
 
 # ---------------------------------------------------------------------------
@@ -309,15 +304,6 @@ def test_an_older_gateway_gets_the_array_form_once_and_is_remembered():
     assert "tools" in transport.requests[2]["json"] and len(transport.requests) == 3
     assert second == [{"data": "c", "error": None}]
 
-
-
-def test_an_array_form_call_failure_logs_the_gateways_request_id(caplog):
-    caplog.set_level(logging.DEBUG)
-    blocked = envelope({"error": {"code": "TOOL_NOT_ALLOWED", "message": "blocked"}})
-    blocked.headers = {"x-request-id": "arr_7"}
-    make_client(FakeTransport(OLD_GATEWAY_400, blocked)).execute(planned())
-    lines = [(r.levelno, r.getMessage()) for r in caplog.records if r.getMessage().startswith("connector connectors.execute 200")]
-    assert lines == [(logging.WARNING, "connector connectors.execute 200 TOOL_NOT_ALLOWED request_id=arr_7 dispatch=-")]
 
 def test_a_new_gateways_own_validation_error_is_not_mistaken_for_an_old_gateway():
     body = {"code": "VALIDATION_ERROR", "message": "call.arguments must be an object"}

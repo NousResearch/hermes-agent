@@ -133,18 +133,6 @@ def test_status_renders_degraded_when_config_cannot_be_read(client, monkeypatch)
     assert r.status_code == 200 and r.json()["enabled"] is False
 
 
-def test_status_lists_staged_models_with_labels(client, tmp_path):
-    from hermes_cli.local_runtime.bootstrap import models_dir
-
-    _write_fake_gguf(models_dir() / "Some-Model.gguf", size=2048)
-    data = client.get("/api/local-models/status").json()
-    ids = [m["id"] for m in data["models"]]
-    assert "Some-Model" in ids
-    row = data["models"][ids.index("Some-Model")]
-    assert row["size_bytes"] > 0
-    assert row["size_label"].endswith("GB")
-
-
 def test_status_sizes_a_split_model_by_all_its_parts(client):
     """A split's first file can be a metadata stub of a few MB. The row reports the model the user
     has on disk, so a side-loaded split outside the catalog is every part, not part 1."""

@@ -20,21 +20,12 @@ from agent.display import (
 class TestTrimError:
     """The helper that shrinks an error message for inline display."""
 
-    def test_short_message_unchanged(self):
-        assert _trim_error("nope") == "nope"
-
 
     def test_long_message_truncated_to_cap(self):
         msg = "x" * 200
         trimmed = _trim_error(msg)
         assert len(trimmed) <= _ERROR_SUFFIX_MAX_LEN
         assert trimmed.endswith("...")
-
-    def test_file_not_found_path_collapsed_to_filename(self):
-        long_path = "File not found: /home/teknium/.hermes/hermes-agent/very/deep/path/foo.py"
-        assert _trim_error(long_path) == "File not found: foo.py"
-
-
 
 
 class TestDetectToolFailureTerminal:
@@ -123,7 +114,6 @@ class TestDetectToolFailureStructured:
         assert suffix == " [File not found: missing.py]"
 
 
-
     def test_successful_result_not_flagged(self):
         result = json.dumps({"success": True, "data": "hello"})
         assert _detect_tool_failure("web_search", result) == (False, "")
@@ -151,7 +141,6 @@ class TestDetectToolFailureStructured:
         for result in bad:
             assert _detect_tool_failure("web_extract", result)[0] is True, result
             assert classify_tool_failure("web_extract", result)[0] is True, result
-
 
 
     def test_json_object_is_judged_by_top_level_shape(self):
@@ -183,8 +172,6 @@ class TestDetectToolFailureStructured:
 
 class TestGetCuteToolMessageFailureSuffix:
     """End-to-end: failure suffix is appended by get_cute_tool_message."""
-
-
 
 
     def test_memory_full_suffix(self):

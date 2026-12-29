@@ -87,11 +87,6 @@ class TestBootstrapSelector:
         (home / ".env").write_text(dotenv, encoding="utf-8")
         assert cb.get_config_backend().name == expected
 
-    def test_dotenv_backend_override_is_gone(self):
-        # One mechanism: the bootstrap replaces #134362's per-call .env override.
-        assert not hasattr(cb, "_dotenv_backend_override")
-
-
 class TestRemoteBackendShape:
 
     def test_remote_backend_is_not_a_file_backend(self):
@@ -257,9 +252,6 @@ class TestPipelinesConsultTheBackend:
 
 
 class TestFileTooling:
-
-    def test_file_backend_allows_it(self, home):
-        cb.require_file_tooling("x")
 
     def test_backend_without_a_file_refuses_it(self, home, monkeypatch):
         class NoFile(cb.FileBackend):

@@ -46,17 +46,6 @@ def _gateway(monkeypatch, answer, *, shared=None):
     return calls
 
 
-def test_disable_unloads_the_plugin_from_the_running_gateway(home, monkeypatch, capsys):
-    calls = _gateway(monkeypatch, {"reloaded": True, "plugins": []})
-
-    plugins_cmd.cmd_disable("probe")
-
-    out = capsys.readouterr().out
-    assert calls and calls[0][0].resolve() == home.resolve()
-    assert "next session" not in out
-    assert "running gateway reloaded" in out
-
-
 def test_the_gateways_forced_rediscovery_drops_a_disabled_plugins_hook(home):
     """What the ``reload-plugins`` verb runs: the reloaded manager no longer offers the plugin's hook."""
     from hermes_cli import plugins

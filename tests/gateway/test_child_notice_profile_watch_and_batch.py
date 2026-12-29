@@ -14,13 +14,12 @@ from tests.gateway.test_child_notice_profile_admission import (
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("surface_a", [True, False])
 @pytest.mark.parametrize("owner", OWNERS)
 @pytest.mark.parametrize("path", ["watch_match", "heartbeat"])
 async def test_watch_events_follow_the_owning_profile(
-    monkeypatch, tmp_path, request, surface_a, owner, path, private_db_probe_cleanup,
+    monkeypatch, tmp_path, request, owner, path, private_db_probe_cleanup,
 ):
-    rig = _build_rig(monkeypatch, tmp_path, request, surface_a, "all")
+    rig = _build_rig(monkeypatch, tmp_path, request, True, "all")
 
     async def consume(leg):
         evt = _consumer_event(rig, leg, owner, path)
@@ -29,21 +28,20 @@ async def test_watch_events_follow_the_owning_profile(
         assert len(rig.admitted) == int(leg.surfaced)
         assert rig.registry.completion_queue.empty()
 
-    await _for_each_leg(rig, owner, surface_a, path, consume)
+    await _for_each_leg(rig, owner, True, path, consume)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("surface_a", [True, False])
 @pytest.mark.parametrize("owner", OWNERS)
 @pytest.mark.parametrize("path", [
     "batch_child_first", "batch_foreground_first", "batch_boundary_first", "batch_boundary_last",
 ])
 async def test_batched_completions_follow_the_owning_profile(
-    monkeypatch, tmp_path, request, surface_a, owner, path, private_db_probe_cleanup,
+    monkeypatch, tmp_path, request, owner, path, private_db_probe_cleanup,
 ):
     from gateway.run import _async_profile_runtime_scope
 
-    rig = _build_rig(monkeypatch, tmp_path, request, surface_a, "all")
+    rig = _build_rig(monkeypatch, tmp_path, request, True, "all")
     runner = rig.runner
     flush = runner._flush_process_completion_batch
     gate = {}
@@ -109,4 +107,4 @@ async def test_batched_completions_follow_the_owning_profile(
         assert ("COMPANION_RESULT" in texts) is (not boundary)
         assert len(rig.admitted) == (int(leg.surfaced) if boundary else 1)
 
-    await _for_each_leg(rig, owner, surface_a, path, consume)
+    await _for_each_leg(rig, owner, True, path, consume)

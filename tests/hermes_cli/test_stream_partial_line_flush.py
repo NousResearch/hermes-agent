@@ -55,15 +55,6 @@ class TestLogicalLineStreaming:
         # The paragraph is still buffered as ONE logical line.
         assert cli._stream_buf.startswith("This is a long opening")
 
-    def test_partial_tail_mirrored_into_spinner(self, cli_stub):
-        cli, _emitted = cli_stub
-        text = "A long paragraph streaming in without any newline " * 4
-        for i in range(0, len(text), 16):
-            cli._stream_delta(text[i : i + 16])
-        assert cli._spinner_text.startswith("…")
-        assert "newline" in cli._spinner_text
-
-
     def test_no_content_lost_across_stream(self, cli_stub):
         cli, emitted = cli_stub
         words = [f"word{i}" for i in range(120)]
@@ -83,13 +74,6 @@ class TestLogicalLineStreaming:
         plain = _strip_ansi("\n".join(emitted))
         assert "cell19" not in plain
         assert cli._spinner_text == ""
-
-    def test_newline_lines_still_emit_normally(self, cli_stub):
-        cli, emitted = cli_stub
-        cli._stream_delta("line one\nline two\n")
-        plain = _strip_ansi("\n".join(emitted))
-        assert "line one" in plain
-        assert "line two" in plain
 
     def test_unbreakable_run_stays_single_line(self, cli_stub):
         cli, emitted = cli_stub

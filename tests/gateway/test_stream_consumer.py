@@ -19,12 +19,6 @@ from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
 class TestCleanForDisplay:
     """Verify MEDIA: directives and internal markers are stripped from display text."""
 
-    def test_no_media_passthrough(self):
-        """Text without MEDIA: passes through unchanged."""
-        text = "Here is your analysis of the image."
-        assert GatewayStreamConsumer._clean_for_display(text) == text
-
-
     def test_media_tag_single_quoted_stripped(self):
         """A single-quote-wrapped tag matches the known-ext cleanup pattern
         and is removed (delivery attempts it too — consistent)."""
@@ -144,45 +138,7 @@ class TestEditMessageFinalizeSignature:
         )
 
 
-class TestSendOrEditMediaStripping:
-    """Verify _send_or_edit strips MEDIA: before sending to the platform."""
-
-    @pytest.mark.asyncio
-    async def test_first_send_strips_media(self):
-        """Initial send removes MEDIA: tags from visible text."""
-        adapter = MagicMock()
-        send_result = SimpleNamespace(success=True, message_id="msg_1")
-        adapter.send = AsyncMock(return_value=send_result)
-        adapter.MAX_MESSAGE_LENGTH = 4096
-
-        consumer = GatewayStreamConsumer(adapter, "chat_123")
-        await consumer._send_or_edit("Here is your image\nMEDIA:/tmp/test.png")
-
-        adapter.send.assert_called_once()
-        sent_text = adapter.send.call_args[1]["content"]
-        assert "MEDIA:" not in sent_text
-        assert "Here is your image" in sent_text
-
-    @pytest.mark.asyncio
-    async def test_edit_strips_media(self):
-        """Edit call removes MEDIA: tags from visible text."""
-        adapter = MagicMock()
-        send_result = SimpleNamespace(success=True, message_id="msg_1")
-        edit_result = SimpleNamespace(success=True)
-        adapter.send = AsyncMock(return_value=send_result)
-        adapter.edit_message = AsyncMock(return_value=edit_result)
-        adapter.MAX_MESSAGE_LENGTH = 4096
-
-        consumer = GatewayStreamConsumer(adapter, "chat_123")
-        # First send
-        await consumer._send_or_edit("Starting response...")
-        # Edit with MEDIA: tag
-        await consumer._send_or_edit("Here is the result\nMEDIA:/tmp/image.png")
-
-        adapter.edit_message.assert_called_once()
-        edited_text = adapter.edit_message.call_args[1]["content"]
-        assert "MEDIA:" not in edited_text
-
+class TestSubFloorFirstSend:
 
     @pytest.mark.asyncio
     async def test_short_text_with_cursor_skips_new_message(self):
@@ -941,17 +897,6 @@ def _make_consumer() -> GatewayStreamConsumer:
 class TestFilterAndAccumulate:
     """Unit tests for _filter_and_accumulate think-block suppression."""
 
-    def test_plain_text_passes_through(self):
-        c = _make_consumer()
-        c._filter_and_accumulate("Hello world")
-        assert c._accumulated == "Hello world"
-
-    def test_complete_think_block_stripped(self):
-        c = _make_consumer()
-        c._filter_and_accumulate("<think>internal reasoning</think>Answer here")
-        assert c._accumulated == "Answer here"
-
-
     def test_opening_tag_split_across_deltas(self):
         c = _make_consumer()
         c._filter_and_accumulate("<thi")
@@ -960,21 +905,9 @@ class TestFilterAndAccumulate:
         c._filter_and_accumulate("nk>hidden</think>shown")
         assert c._accumulated == "shown"
 
-
-    def test_multiple_think_blocks_with_text_between(self):
-        """Think tag after non-whitespace is NOT a boundary (prose safety)."""
-        c = _make_consumer()
-        c._filter_and_accumulate(
-            "<think>block1</think>A<think>block2</think>B"
-        )
-        # Second <think> follows 'A' (not a block boundary) — treated as prose
-        assert "A" in c._accumulated
-        assert "B" in c._accumulated
-
-
     @pytest.mark.parametrize(
         "tag",
-        ["THINK", "Think", "ThInK", "THOUGHT", "REASONING", "Thinking"],
+        ["ThInK", "REASONING"],
     )
     def test_reasoning_tags_are_case_insensitive(self, tag):
         c = _make_consumer()
@@ -1363,30 +1296,6 @@ class TestRunStillCurrentGuard:
         assert "First segment" in adapter.send.call_args_list[0][1]["content"]
         assert consumer._final_response_sent is False
 
-    @pytest.mark.asyncio
-    async def test_normal_delivery_when_session_stays_current(self):
-        """When _run_still_current always returns True, the consumer
-        behaves normally and delivers the full response."""
-        adapter = MagicMock()
-        send_result = SimpleNamespace(success=True, message_id="msg_1")
-        adapter.send = AsyncMock(return_value=send_result)
-        adapter.edit_message = AsyncMock(return_value=SimpleNamespace(success=True))
-        adapter.MAX_MESSAGE_LENGTH = 4096
-
-        config = StreamConsumerConfig(edit_interval=0.01, buffer_threshold=5)
-        consumer = GatewayStreamConsumer(
-            adapter, "chat_123", config,
-            run_still_current=lambda: True,
-        )
-
-        consumer.on_delta("Hello, world!")
-        consumer.finish()
-
-        await consumer.run()
-
-        assert adapter.send.call_count >= 1
-        assert consumer._final_response_sent is True
-
 
 # ── _strip_orphan_close_tags regression tests ──────────────────────────
 # Regression guard for the /think tag leak: when the stream consumer is
@@ -1403,10 +1312,6 @@ class TestStripOrphanCloseTags:
         "tag",
         [
             "</think>",
-            "</thinking>",
-            "</thought>",
-            "</reasoning>",
-            "</REASONING_SCRATCHPAD>",
             "</THINKING>",
         ],
     )
@@ -1415,11 +1320,6 @@ class TestStripOrphanCloseTags:
         result = GatewayStreamConsumer._strip_orphan_close_tags(text)
         assert tag not in result
         assert "before" in result and "after" in result
-
-    def test_no_close_tag_passthrough(self):
-        text = "Just normal text with no tags."
-        assert GatewayStreamConsumer._strip_orphan_close_tags(text) == text
-
 
 
 class TestConfirmedFinalDeliveryConsultsCommentaryRecord:

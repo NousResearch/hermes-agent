@@ -4,7 +4,8 @@ Main's HermesCLI read its status bar (context, ``◷`` latency, ``t/s``, the spi
 ``/usage`` and the exit summary straight off the in-process agent's ``session_*`` counters,
 ``context_compressor`` and ``get_rate_limit_state()``. On the session authority the agent lives in
 the gateway, so the same numbers are projected here: published as ``session.usage`` after every API
-call and at turn end of a local-viewer turn, and returned by the ``session.stats`` verb.
+call and at turn end of every turn a session owns (a messaging chat open in Desktop has viewers
+too), and returned by the ``session.stats`` verb.
 """
 from __future__ import annotations
 
@@ -32,11 +33,11 @@ def _context(agent, compressor) -> dict:
     if compressor is None:
         return {"last_prompt_tokens": 0, "context_tokens": 0, "context_length": None,
                 "config_context_length": None, "context_source": None, "compression_count": 0}
-    from agent.context_breakdown import context_display_source, display_prompt_tokens
+    from agent.compaction.ui.display import context_display_source, display_prompt_tokens
     last = display_prompt_tokens(compressor)
     tokens = last
     with contextlib.suppress(Exception):
-        from agent.usage_anchor import anchored_context_tokens
+        from agent.compaction.context_accounting import anchored_context_tokens
         messages = getattr(agent, "_session_messages", None)
         anchored = anchored_context_tokens(messages if isinstance(messages, list) else [],
                                            getattr(agent, "_turn_base_usage_anchor", None),
@@ -128,7 +129,29 @@ def usage_stats(agent) -> dict:
         stats["plan_gauge"] = gauge
     if (warm_until := safe_warm_until(agent)) is not None:
         stats["prompt_cache_warm_until"] = warm_until
+    if (miss := safe_cache_miss(agent)) is not None:
+        stats["prompt_cache_miss"] = miss
     return stats
+
+
+def safe_cache_miss(agent) -> dict | None:
+    """Why the latest prompt-cache miss happened (``prompt_cache_miss``); None before a reply, never raises."""
+    with contextlib.suppress(Exception):
+        from agent.prompt_cache_lifecycle.miss import miss_payload
+        return miss_payload(agent)
+    return None
+
+
+def held_cache_miss(authority, ref, tip: str | None = None) -> dict | None:
+    """:func:`safe_cache_miss` for a session no agent holds: the ledger this owner holds for the transcript the
+    session's context lives in now (its compression tip; *tip* when the caller already resolved it for the same
+    read). Never the logical id's: after /new that still names the ended conversation's ledger, so the fresh chat
+    shows nothing until its first reply. Never raises."""
+    with contextlib.suppress(Exception):
+        from agent.prompt_cache_lifecycle.miss import held_payload
+        from gateway.session_tui_reads import _context_id
+        return held_payload(authority.profile_id, tip or _context_id(authority, ref))
+    return None
 
 
 def safe_warm_until(agent) -> float | None:
@@ -165,6 +188,8 @@ def status_bar_extras(agent) -> dict:
         extras["plan_gauge"] = gauge
     if (warm_until := safe_warm_until(agent)) is not None:
         extras["cache_warm_until"] = warm_until
+    if (miss := safe_cache_miss(agent)) is not None:
+        extras["cache_miss"] = miss
     return extras
 
 
@@ -234,7 +259,7 @@ def tui_usage(stats: dict) -> dict:
              "calls": stats.get("api_calls") or 0}
     used, maximum = stats.get("last_prompt_tokens") or 0, stats.get("context_length") or 0
     if used and maximum:
-        # ``agent/context_breakdown.py::context_usage_fields``: current occupancy, clamped.
+        # ``agent/compaction/ui/display.py::context_usage_fields``: current occupancy, clamped.
         used = min(used, maximum)
         source = stats.get("context_source") or "provider_usage"
         usage.update(context_used=used, context_max=maximum,
@@ -254,6 +279,8 @@ def tui_usage(stats: dict) -> dict:
         usage["plan_gauge"] = stats["plan_gauge"]
     if isinstance(stats.get("prompt_cache_warm_until"), (int, float)):
         usage["cache_warm_until"] = stats["prompt_cache_warm_until"]
+    if isinstance(stats.get("prompt_cache_miss"), dict):
+        usage["cache_miss"] = stats["prompt_cache_miss"]
     return usage
 
 
@@ -284,6 +311,15 @@ def usage_frame(stats: dict) -> dict:
     return {"usage": tui_usage(stats), **stats}
 
 
+def _live_stats(owner, agent) -> dict:
+    """``usage_stats`` with the session's own compaction count: a messaging turn's agent is never seeded
+    with it (``seed_compression_count``), and its frames must agree with the snapshot a viewer opened on."""
+    stats = usage_stats(agent)
+    if owner is not None:
+        stats["compression_count"] = carried_compression_count(owner[0].sessions.get(owner[1]), agent)
+    return stats
+
+
 def publish_usage(turn, agent, *, record: bool = False) -> None:
     """One ``session.usage`` frame on the viewer's stream; never breaks the turn. At turn end
     (``record``) the same dict rides the captured execution result, so the turn's
@@ -291,7 +327,7 @@ def publish_usage(turn, agent, *, record: bool = False) -> None:
     if agent is None:
         return
     with contextlib.suppress(Exception):
-        stats = usage_stats(agent)
+        stats = _live_stats(turn._approval_owner, agent)
         turn._publish_execution("session.usage", usage_frame(stats))
         if record:
             from gateway.session_results import execution_result
@@ -301,7 +337,7 @@ def publish_usage(turn, agent, *, record: bool = False) -> None:
 
 
 def idle_usage_publisher(owner, agent):
-    """The agent's ``prompt_cache_callback`` for a local viewer's session: one ``session.usage`` frame on the
+    """The agent's ``prompt_cache_callback`` for a session's viewers: one ``session.usage`` frame on the
     session's own stream, which outlives the turn's execution, so a keep-alive between turns moves every
     viewer's live/cold indicator (and the totals it billed) instead of leaving it to go cold at the old end.
     An agent the session no longer runs (``/model``, ``/new`` evicted it mid-refresh) publishes nothing."""
@@ -313,7 +349,7 @@ def idle_usage_publisher(owner, agent):
         from gateway.session_contract import SessionRef
         live = authority.sessions.get(session_id)
         if live is not None and authority.agent(SessionRef(authority.profile_id, session_id)) is agent:
-            live.event_stream.publish(session_id, usage_frame(usage_stats(agent)), event_type="session.usage")
+            live.event_stream.publish(session_id, usage_frame(_live_stats(owner, agent)), event_type="session.usage")
     return publish
 
 
@@ -333,7 +369,7 @@ def publish_compacted_context(runner, session_key, compacted_id, compacting_agen
     evicted, so a snapshot read when the frame lands agrees with it. None without a live session (a
     messaging-only chat); never raises into the compaction."""
     with contextlib.suppress(Exception):
-        from agent.conversation_compression_manual import estimate_request_tokens
+        from agent.compaction.modes.manual import estimate_request_tokens
         from gateway.session_contract import SessionRef
         from gateway.session_detached import _route_authority
         # The conversation that compacted (its id from before the commit), never the key's current
@@ -406,6 +442,8 @@ def snapshot_usage(authority, ref, agent) -> dict | None:
     warm_until = safe_warm_until(agent) if agent is not None else stored_warm_until(authority, ref)
     if warm_until is not None:
         usage["cache_warm_until"] = warm_until
+    if agent is None and (miss := held_cache_miss(authority, ref)) is not None:
+        usage["cache_miss"] = miss
     return usage
 
 
@@ -423,6 +461,8 @@ async def account_usage(connection, ref, params):
     from gateway.session_authorities import owner_scope
     from gateway.session_llm_oneshot import _session_runtime
     from hermes_cli.auth import AuthError
+    from gateway.session_local_migration import local_segment_owner
+    ref = local_segment_owner(connection.authority, connection.actor, ref)
     await connection.authority.resolve(connection.actor, ref)
     authority = connection.authority
     runtime = _session_runtime(authority, ref)
@@ -448,6 +488,8 @@ async def stats(connection, ref, params):
     from persistence.core.errors import AuthorityRefusal
     if set(params) - {"session_id", "profile"}:
         raise AuthorityRefusal("invalid_params")
+    from gateway.session_local_migration import local_segment_owner
+    ref = local_segment_owner(connection.authority, connection.actor, ref)
     await connection.authority.resolve(connection.actor, ref)
     agent = connection.authority.agent(ref)
     live = connection.authority.sessions.get(ref.session_id)
@@ -457,4 +499,6 @@ async def stats(connection, ref, params):
         warm_until = await asyncio.to_thread(stored_warm_until, connection.authority, ref)
         if warm_until is not None:
             result["prompt_cache_warm_until"] = warm_until
+        if (miss := await asyncio.to_thread(held_cache_miss, connection.authority, ref)) is not None:
+            result["prompt_cache_miss"] = miss
     return result

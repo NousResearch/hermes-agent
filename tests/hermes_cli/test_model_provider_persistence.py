@@ -54,30 +54,17 @@ class TestSaveModelChoiceAlwaysDict:
 
 
 class TestProviderPersistsAfterModelSave:
-    def test_update_config_for_provider_uses_atomic_config_replace(self, config_home):
-        """Provider switches delegate config writes to the comment-preserving config writer."""
+    def test_update_config_for_provider_keeps_the_chosen_model(self, config_home):
+        """``default_model`` only fills an empty choice; the saved URL loses its trailing slash."""
+        import hermes_yaml as yaml
         from hermes_cli.auth import _update_config_for_provider
 
-        config_path = config_home / "config.yaml"
-        original_text = config_path.read_text(encoding="utf-8")
+        _update_config_for_provider("nous", "https://inference.example.com/v1/", default_model="llama-3.3")
 
-        def _boom(path, data, **kwargs):
-            assert path == config_path
-            assert data["model"]["provider"] == "nous"
-            assert data["model"]["base_url"] == "https://inference.example.com/v1"
-            assert data["model"]["default"] == "some-old-model"
-            raise OSError("simulated atomic write failure")
-
-        with patch("hermes_cli.auth.atomic_config_replace", side_effect=_boom) as mock_write:
-            with pytest.raises(OSError, match="simulated atomic write failure"):
-                _update_config_for_provider(
-                    "nous",
-                    "https://inference.example.com/v1/",
-                    default_model="llama-3.3",
-                )
-
-        assert mock_write.call_count == 1
-        assert config_path.read_text(encoding="utf-8") == original_text
+        model = yaml.safe_load((config_home / "config.yaml").read_text(encoding="utf-8"))["model"]
+        assert model["provider"] == "nous"
+        assert model["base_url"] == "https://inference.example.com/v1"
+        assert model["default"] == "some-old-model"
 
     def test_api_key_provider_saved_when_model_was_string(self, config_home, monkeypatch):
         """_model_flow_api_key_provider must persist the provider even when

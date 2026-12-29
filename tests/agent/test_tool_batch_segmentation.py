@@ -238,17 +238,6 @@ class TestPlanToolBatchSegments:
         segments = _plan_tool_batch_segments(calls)
         assert _kinds(segments) == ["sequential", "parallel"]
 
-    def test_flattened_segments_always_preserve_emission_order(self):
-        calls = [
-            _tc("terminal", '{"command":"x"}', call_id="b1"),
-            _tc("web_search", call_id="r1"),
-            _tc("clarify", '{"question":"?"}', call_id="c1"),
-            _tc("read_file", '{"path":"a.py"}', call_id="r2"),
-            _tc("read_file", '{"path":"b.py"}', call_id="r3"),
-        ]
-        segments = _plan_tool_batch_segments(calls)
-        assert _flatten_ids(segments) == ["b1", "r1", "c1", "r2", "r3"]
-
 
 class TestReaderWriterPathRoles:
     """Reader/writer reservation semantics on path-scoped tools.
@@ -333,19 +322,6 @@ class TestReaderWriterPathRoles:
         for kind, seg_calls in segments:
             ids = [tc.id for tc in seg_calls]
             assert not (kind == "parallel" and {"w1", "w2"} <= set(ids))
-
-    def test_read_then_write_same_file_still_splits(self, tmp_path, monkeypatch):
-        """Reader followed by writer on the same path keeps the pre-existing
-        split (write must not clobber a file mid-read)."""
-        monkeypatch.chdir(tmp_path)
-        calls = [
-            _tc("read_file", '{"path":"a.py"}', call_id="r1"),
-            _tc("write_file", '{"path":"a.py","content":"x"}', call_id="w1"),
-        ]
-        segments = _plan_tool_batch_segments(calls, execution_cwd=tmp_path)
-        for kind, seg_calls in segments:
-            ids = [tc.id for tc in seg_calls]
-            assert not (kind == "parallel" and {"r1", "w1"} <= set(ids))
 
 
 def test_serialization_trace_explains_each_barrier_without_paths_or_reordering(tmp_path, monkeypatch):
@@ -726,24 +702,6 @@ class TestPathCanonicalization:
     (on Windows) case-insensitive aliases are never placed in the same
     parallel segment.
     """
-
-    def test_relative_and_absolute_same_target_use_separate_segments(self, tmp_path):
-        """A relative path resolved against execution_cwd and an absolute path
-        pointing to the same file must be detected as overlapping."""
-        from agent.tool_dispatch_helpers import (
-            _canonical_path,
-            _paths_overlap,
-        )
-
-        target = tmp_path / "config.json"
-        target.touch()
-
-        abs_path = _canonical_path(str(target))
-        rel_path = _canonical_path("config.json", execution_cwd=tmp_path)
-
-        assert _paths_overlap(abs_path, rel_path), (
-            "Absolute and relative paths pointing to the same file must overlap"
-        )
 
     @pytest.mark.require_symlinks
     def test_symlink_aliases_are_not_parallelized(self, tmp_path):

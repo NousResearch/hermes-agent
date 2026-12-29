@@ -6,6 +6,11 @@ description: "How to build a video-generation backend plugin for Hermes Agent"
 
 # Building a Video Generation Provider Plugin
 
+:::caution[Legacy native API]
+`ctx.register_video_gen_provider` is deprecated for new Python plugins. Use `plugin.provider(...)` with [`VideoGenProvider`](./plugins/sdk/providers.md#video-gen-provider); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Existing plugins keep loading, and this page documents their API.
+:::
+
 Video-gen provider plugins register a backend that services every `video_generate` tool call. Built-in providers (xAI, FAL, OpenRouter, DeepInfra) ship as plugins. Add a new one, or override a bundled one, by dropping a directory into `plugins/video_gen/<name>/`.
 
 :::tip

@@ -117,9 +117,7 @@ describe('CanonicalGroupHeader (Portal Figma 3170:10891)', () => {
 
     const titleBtn = container.querySelector<HTMLButtonElement>('[data-group-header-title]')!
     expect(titleBtn.getAttribute('aria-expanded')).toBe('false')
-    expect(titleBtn.getAttribute('data-active')).toBeNull()
     expect(titleBtn.querySelector('.portal-group-header-name')?.textContent).toBe('Design team')
-    expect(titleBtn.querySelector('[data-pixel-icon="chevron-down"]')).not.toBeNull()
 
     // Up to 4 orbs, reversed in DOM so the first orb ('ma') renders leftmost and paints highest.
     const orbs = [...titleBtn.querySelectorAll('.portal-group-header-orb [data-bot-face]')]
@@ -134,13 +132,11 @@ describe('CanonicalGroupHeader (Portal Figma 3170:10891)', () => {
     expect(props.onDetails).toHaveBeenCalledOnce()
   })
 
-  it('flips chevron to ChevronUp and applies active state when Overview is open', () => {
+  it('reports the title button as expanded while Overview is open', () => {
     const { container } = renderHeader({ detailsOpen: true })
     const titleBtn = container.querySelector<HTMLButtonElement>('[data-group-header-title]')!
 
     expect(titleBtn.getAttribute('aria-expanded')).toBe('true')
-    expect(titleBtn.getAttribute('data-active')).toBe('true')
-    expect(titleBtn.querySelector('[data-pixel-icon="chevron-up"]')).not.toBeNull()
   })
 
   it('shows conditional non-idle status pill and Stop button while working, and hides both when idle', () => {

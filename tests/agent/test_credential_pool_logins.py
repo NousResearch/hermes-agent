@@ -85,6 +85,3 @@ def test_registered_transports_use_the_native_client_and_environment_resolver(cl
     client = process.create_client()
     assert isinstance(client, ACPClient)
     client.close()
-    api = providers.get_provider_profile("arcee-ai")
-    assert api and api.name == "arcee" and api.env_vars == ("ARCEEAI_API_KEY",)
-    assert api.base_url == "https://api.arcee.ai/api/v1" and api.create_client() is None

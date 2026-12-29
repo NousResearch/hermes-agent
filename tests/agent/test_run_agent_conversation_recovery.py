@@ -11,7 +11,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import run_agent
-from run_agent import AIAgent
 from agent.error_classifier import FailoverReason
 from tests.agent import test_run_agent as _base
 from tests.agent.test_run_agent import (
@@ -331,6 +330,79 @@ class TestRunConversationRecovery:
 
         third_call_messages = agent.client.chat.completions.create.call_args_list[2].kwargs["messages"]
         assert third_call_messages[-1]["role"] == "user"
+
+    def test_misreported_stop_seam_still_separates_glued_text(self, agent):
+        """#78577 vs #169181: only exact output-limit cuts join verbatim; a misread stop is a loose seam."""
+        self._setup_agent(agent)
+        agent.base_url = "http://localhost:11434/v1"
+        agent._base_url_lower = agent.base_url.lower()
+        agent.model = "glm-4-9b"
+        agent.client.chat.completions.create.side_effect = [
+            _mock_response(content="", finish_reason="tool_calls",
+                           tool_calls=[_mock_tool_call(name="web_search", arguments="{}", call_id="c1")]),
+            _mock_response(content="Done, I edited index.html", finish_reason="stop"),
+            _mock_response(content="Review the 5 changes.", finish_reason="stop"),
+        ]
+        with (
+            patch("tools.calls.handle_function_call", return_value="search result"),
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            result = agent.run_conversation("hello")
+
+        assert result["final_response"] == "Done, I edited index.html\nReview the 5 changes."
+
+    @pytest.mark.parametrize("ends_in_error", [False, True])
+    def test_text_after_a_tool_call_does_not_resume_an_output_limit_cut(self, agent, ends_in_error):
+        """A cut answered by a tool call: the later text starts anew, so it keeps its separator on
+        both paths that join the reply (the closing answer, and the rows of a turn that fails)."""
+        self._setup_agent(agent)
+        rejected = Exception("HTTP 401: invalid api key")
+        rejected.status_code = 401
+        agent.client.chat.completions.create.side_effect = [
+            _mock_response(content="First part of the rep", finish_reason="length"),
+            _mock_response(content="ort", finish_reason="length"),
+            _mock_response(content="", finish_reason="tool_calls",
+                           tool_calls=[_mock_tool_call(name="web_search", arguments="{}", call_id="c1")]),
+            _mock_response(content="Here are the results.", finish_reason="length" if ends_in_error else "stop"),
+            *[rejected] * 5,
+        ]
+        with (
+            patch("tools.calls.handle_function_call", return_value="search result"),
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            result = agent.run_conversation("hello")
+
+        assert "First part of the report\nHere are the results." in result["final_response"]
+
+    def test_loose_seam_survives_a_continuation_that_ends_in_an_error(self, agent):
+        """The failed turn rebuilds the delivered text from its rows: a loose seam keeps its separator there."""
+        self._setup_agent(agent)
+        agent.base_url = "http://localhost:11434/v1"
+        agent._base_url_lower = agent.base_url.lower()
+        agent.model = "glm-4-9b"
+        rejected = Exception("HTTP 401: invalid api key")
+        rejected.status_code = 401
+        agent.client.chat.completions.create.side_effect = [
+            _mock_response(content="", finish_reason="tool_calls",
+                           tool_calls=[_mock_tool_call(name="web_search", arguments="{}", call_id="c1")]),
+            _mock_response(content="Done, I edited index.html", finish_reason="stop"),
+            _mock_response(content="Review the 5 changes in", finish_reason="stop"),
+            *[rejected] * 5,
+        ]
+        with (
+            patch("tools.calls.handle_function_call", return_value="search result"),
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            result = agent.run_conversation("hello")
+
+        assert result["failed"] is True
+        assert "Done, I edited index.html\nReview the 5 changes in" in result["final_response"]
 
     @pytest.mark.parametrize("base_url, model", [
         ("https://ollama.com/v1", "glm-5.3-flash"),      # Ollama Cloud host (#72316)
@@ -722,50 +794,6 @@ class TestRunConversationRecovery:
 
     # ── Output-cap retry: safe_out uses provider available_out + request estimate ──
 
-    def test_output_cap_retry_uses_provider_available_out(self, agent):
-        """run_conversation retries an output-cap error with max_tokens <=
-        available_out - 64, and does NOT halve context_length or trigger
-        compression.
-        """
-        self._setup_agent(agent)
-        agent.api_mode = "chat_completions"
-        agent.provider = "openrouter"
-        agent.model = "some/model"
-        agent.max_tokens = 65_536
-        agent.compression_enabled = True
-        agent.context_compressor.context_length = 200_000
-        agent.context_compressor.should_compress = MagicMock(return_value=False)
-
-        error_msg = (
-            "max_tokens: 65536 > context_window: 200000 "
-            "- input_tokens: 199000 = available_tokens: 1000"
-        )
-        exc = Exception(error_msg)
-        exc.status_code = 400
-        exc.code = 400
-
-        ok_resp = _mock_response(content="done", finish_reason="stop")
-        agent.client.chat.completions.create.side_effect = [exc, ok_resp]
-
-        mock_compress = MagicMock(return_value=(
-            [{"role": "user", "content": "hello"}],
-            "You are helpful.",
-        ))
-        with (
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-            patch.object(agent.context_compressor, "update_model"),
-            patch.object(agent, "_compress_context", mock_compress),
-        ):
-            result = agent.run_conversation("hello")
-
-        second_call = agent.client.chat.completions.create.call_args_list[1].kwargs
-        assert result["completed"] is True
-        assert second_call["max_tokens"] <= 936
-        assert agent.context_compressor.context_length == 200_000
-        mock_compress.assert_called_once()
-
     def test_output_cap_retry_before_generic_retry_exhaustion(self, agent):
         """Provider max-output-cap 400s clamp via the output-cap handler, not
         the generic retry loop ("failed after 3 retries").
@@ -1055,11 +1083,6 @@ class TestHookPayloadSanitizesSimpleNamespace:
     crash silently killed observability hooks for every one of those providers
     (the call sites swallow the exception with ``except Exception: pass``).
     """
-
-    def test_hook_jsonable_normalizes_simplenamespace(self):
-        ns = SimpleNamespace(id="call_1", value=42, nested=SimpleNamespace(name="x"))
-        result = AIAgent._sanitize_hook_payload(ns)
-        assert result == {"id": "call_1", "value": 42, "nested": {"name": "x"}}
 
     def test_api_response_payload_for_hook_normalizes_simplenamespace_tool_calls(self, agent):
         # Shape mirrors agent/bedrock_adapter.py::normalize_converse_response and

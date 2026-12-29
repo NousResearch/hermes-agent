@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from hermes_cli._startup_fast import project_root_str
+from hermes_constants import get_hermes_home, hermes_home_key
 
 logger = logging.getLogger(__name__)
 
@@ -75,11 +76,21 @@ def scope_terminal_cwd() -> str:
     return terminal_env("TERMINAL_CWD", "")
 
 
+# (profile home, label, path) already reported missing. The skills watch resolves every published project
+# scope on each poll (5 s, backing off to 30 s when idle), so an unguarded warning never stops repeating.
+_reported_missing: set[tuple[str, str, str]] = set()
+
+
 def _existing_dir(raw: str, label: str) -> Path | None:
+    """*raw* as a directory, or None after a warning: once per profile and folder, again if it returns and vanishes."""
     p = Path(raw).expanduser()
+    key = (hermes_home_key(get_hermes_home()), label, raw)
     if p.is_dir():
+        _reported_missing.discard(key)
         return p
-    logger.warning("%s does not exist: %s", label, raw)
+    if key not in _reported_missing:
+        _reported_missing.add(key)
+        logger.warning("%s does not exist: %s", label, raw)
     return None
 
 

@@ -12,6 +12,7 @@ because _wait_for_process never got to call _kill_process before python
 died.  See commit message for full context.
 """
 import contextlib
+import json
 import os
 import signal
 import subprocess
@@ -21,6 +22,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from session_rules.tool_outcomes import is_unfinished_tool_result
 from terminal_backends import local as local_mod
 from terminal_backends.local import LocalEnvironment
 
@@ -214,15 +216,24 @@ def _descendant_running(marker: str):
     return None
 
 
-def test_exit_cleanup_kills_foreground_command_still_running(monkeypatch):
+def _assert_reads_as_interrupted(result: dict) -> None:
+    """The result says Hermes stopped the command, so a resumed child's effect fence holds the call."""
+    assert result.get("returncode") == 130 and result.get("hermes_interrupted") is True, result
+    stored = json.dumps({"output": result["output"].strip(), "exit_code": result["returncode"], "error": None})
+    assert is_unfinished_tool_result({"role": "tool", "content": stored}), stored
+
+
+@pytest.mark.parametrize("command", ["sleep 3517", "trap 'exit 0' TERM; sleep 3517 & wait"])
+def test_exit_cleanup_kills_foreground_command_still_running(command):
     """The host-exit funnel (CLI, one-shot, messaging gateway, serve atexit) must take an
     in-flight foreground command's process group with it: it runs in its own session, so
-    the host exiting mid-command would otherwise orphan it to init."""
+    the host exiting mid-command would otherwise orphan it to init. Its result must read as
+    interrupted, not as a command that ended by itself, also when it exits 0 on the signal."""
     from terminal_backends import lifecycle as terminal_tool_lifecycle
 
     env = LocalEnvironment(cwd="/tmp")
     result: dict = {}
-    t = threading.Thread(target=lambda: result.update(env.execute("sleep 3517", timeout=600)), daemon=True)
+    t = threading.Thread(target=lambda: result.update(env.execute(command, timeout=600)), daemon=True)
     try:
         t.start()
         deadline = time.monotonic() + 20.0
@@ -236,11 +247,62 @@ def test_exit_cleanup_kills_foreground_command_still_running(monkeypatch):
         assert _wait_for_pgid_exit(pgid, timeout=15.0), (
             f"foreground command survived exit cleanup:\n{_process_group_snapshot(pgid)}")
         t.join(timeout=15.0)
-        assert not t.is_alive() and result.get("returncode") not in (None, 0), result
+        assert not t.is_alive()
+        _assert_reads_as_interrupted(result)
     finally:
         with contextlib.suppress(Exception):
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
         env.cleanup()
+
+
+@pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize(("command", "code"), [("exit 7", 7), ("kill -TERM $$", -signal.SIGTERM)])
+def test_exit_cleanup_keeps_the_result_of_a_command_it_did_not_kill(monkeypatch, command, code):
+    """A command that ended before the sweep reached it, by itself or by someone else's signal, keeps its exit code."""
+    from terminal_backends import environment_foreground as fg
+
+    env = LocalEnvironment(cwd="/tmp")
+    proc = env._run_bash(command)
+    monkeypatch.setitem(fg._live_foreground, id(proc), (env, proc))
+    try:
+        proc.wait(timeout=20)  # over, but the waiter has not polled it yet
+        fg.kill_live_foreground_processes(now=False)
+        result = env._wait_for_process(proc, timeout=20)
+        assert result["returncode"] == code and "interrupted" not in result["output"], result
+    finally:
+        env.cleanup()
+
+
+def test_exit_cleanup_interrupts_every_command_of_a_shared_sandbox(monkeypatch):
+    """Cancelling one SDK command stops the sandbox it shares, so its siblings can be over before the sweep
+    reaches them: they were killed all the same."""
+    from terminal_backends import environment as base
+    from terminal_backends import environment_foreground as fg
+    from terminal_backends.environment_output import _ThreadedProcessHandle
+
+    class _SdkEnv(base.BaseEnvironment):
+        def cleanup(self):
+            pass
+
+    stopped = threading.Event()
+    handles: list = []
+
+    def cancel():
+        stopped.set()
+        for handle in handles:
+            handle.wait(timeout=10)
+
+    def exec_fn():
+        stopped.wait(30)
+        return "", 1
+
+    env = _SdkEnv(cwd="/", timeout=30)
+    handles += [_ThreadedProcessHandle(exec_fn, cancel_fn=cancel) for _ in range(2)]
+    for handle in handles:
+        monkeypatch.setitem(fg._live_foreground, id(handle), (env, handle))
+    fg.kill_live_foreground_processes(now=False)
+    for handle in handles:
+        _assert_reads_as_interrupted(env._wait_for_process(handle, timeout=20))
 
 
 @pytest.mark.platforms("linux")
@@ -435,7 +497,8 @@ def test_graceful_cleanup_late_registration_after_timeout_self_kills(monkeypatch
             f"late-registered spawn escaped graceful cleanup:\n{_process_group_snapshot(pgid)}"
         )
         t.join(timeout=15.0)
-        assert not t.is_alive() and result.get("returncode") not in (None, 0), result
+        assert not t.is_alive()
+        _assert_reads_as_interrupted(result)
         assert id(holder[0]) not in fg._live_foreground
 
         # Graceful cleanup must not permanently fence subsequent commands.

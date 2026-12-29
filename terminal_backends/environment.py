@@ -31,7 +31,7 @@ from tools.context import (
     CallEnded, bound_call_abandoned, consume_yield, is_interrupted, is_thread_interrupted, refuse_after_dropped_question,
 )
 from terminal_backends.environment_foreground import (
-    _enter_foreground_spawn, _leave_foreground_spawn, _quiet_kill, _unregister_foreground_spawn,
+    _enter_foreground_spawn, _leave_foreground_spawn, _mark_exit_killed, _quiet_kill, _unregister_foreground_spawn,
 )
 from terminal_backends.environment_output import (
     ProcessHandle, RawTextWatch, _finalize_wait_result, _new_output_collector, _start_drain_thread,
@@ -562,6 +562,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             self._kill_process(proc)
             drain_thread.join(timeout=2)
 
+        def _interrupted() -> dict:
+            return {**self._finalize_wait_result(output, output.render(suffix="\n[Command interrupted]"), 130),
+                    "hermes_interrupted": True}
+
         try:
             # Poll every 2 ms for the first 50 ms, then back off toward 200 ms: an exponential
             # schedule from the start finds a 14 ms command at its 21 ms tick, and the early polls
@@ -573,8 +577,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                 if is_interrupted() or is_thread_interrupted(watch_interrupt_tid):
                     trace.interrupted()
                     _kill_and_join()
-                    return {**self._finalize_wait_result(output, output.render(suffix="\n[Command interrupted]"), 130),
-                            "hermes_interrupted": True}
+                    return _interrupted()
                 if yield_handler is not None and consume_yield(watch_interrupt_tid):
                     drain_stop.set()
                     drain_thread.join(timeout=1)
@@ -619,6 +622,9 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             proc.stdout.close()
         except Exception:
             pass
+        if getattr(proc, "_hermes_exit_killed", False):  # killed by the exit sweep, not finished
+            trace.interrupted()
+            return _interrupted()
         trace.natural_exit(proc.returncode)
 
         # Join the stdin writer before reading its error list: a child that exits without
@@ -804,6 +810,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                 kill_mode = _leave_foreground_spawn(self, spawned, entered_epoch)
             proc_holder.append(spawned)
             try:
+                if kill_mode:
+                    _mark_exit_killed(spawned)
                 if kill_mode == "force":  # the hard-exit kill may have stopped waiting for us before we registered
                     _quiet_kill(self._force_kill_process, spawned)
                 elif kill_mode == "graceful":  # graceful cleanup already timed out; self-kill so child cannot escape

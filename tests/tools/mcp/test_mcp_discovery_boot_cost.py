@@ -63,6 +63,50 @@ def test_enabled_servers_still_pass_the_lock_and_registration(hermes_home, monke
     assert list(seen["servers"]) == ["on"]
 
 
+def test_config_load_skips_the_plugin_sweep_when_no_enabled_plugin_declares_a_portable_server(
+    hermes_home, monkeypatch
+):
+    """A profile that only has native mcp_servers (no enabled plugin with a portable MCP server)
+    must not pay the profile's first plugin sweep inside the MCP config load."""
+    from hermes_cli import plugins as plugins_mod
+    from tools.mcp import transport
+
+    hermes_home.write_config({"mcp_servers": {"on": {"command": "x"}}})
+    sweeps = []
+    monkeypatch.setattr(plugins_mod, "discover_plugins", lambda *a, **k: sweeps.append("sweep"))
+
+    cfg = transport._load_mcp_config()
+
+    assert list(cfg) == ["on"]
+    assert sweeps == []
+
+
+def test_config_load_keeps_portable_servers_from_an_enabled_plugin(hermes_home, monkeypatch):
+    """An enabled plugin that declares an MCP server still reaches the connect set: the gate is on
+    the cheap manifest probe, not on the absence of native servers."""
+    import json
+
+    from hermes_cli.agent_plugins import MCP_SCHEMA_V1, PLUGIN_SCHEMA_V1
+    from tools.mcp import transport
+
+    plugin = hermes_home.path / "plugins" / "portable"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.json").write_text(
+        json.dumps({"$schema": PLUGIN_SCHEMA_V1, "name": "portable.test"}), encoding="utf-8")
+    (plugin / "mcp.json").write_text(
+        json.dumps({"$schema": MCP_SCHEMA_V1,
+                    "mcpServers": {"worker": {"type": "stdio", "command": "python"}}}),
+        encoding="utf-8")
+    hermes_home.write_config({
+        "plugins": {"enabled": ["portable.test"]},
+        "mcp_servers": {"on": {"command": "x"}},
+    })
+
+    cfg = transport._load_mcp_config()
+
+    assert set(cfg) == {"on", "worker"}
+
+
 def test_discovery_summary_names_the_phases_that_took_time(caplog, monkeypatch):
     def slow_discovery():
         with mcp_startup.discovery_phase("config"):

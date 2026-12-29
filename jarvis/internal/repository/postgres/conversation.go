@@ -185,9 +185,10 @@ const takeRun = `UPDATE runs r SET status = 'running', lease_token = r.lease_tok
 	attempts = r.attempts + 1, started_at = coalesce(r.started_at, now()) `
 
 // AcquireRun takes ownership of a run that is queued or whose owner died. It returns
-// apperr.ErrConflict when the run belongs to a live process, waits for approval or is finished.
+// apperr.ErrConflict when the run belongs to a live process, waits for approval or is finished, or
+// when the emergency stop is on.
 func (s *Store) AcquireRun(ctx context.Context, id uuid.UUID, owner string, lease time.Duration) (conversation.Run, error) {
-	run, err := one(ctx, s.pool, "run", scanRun, takeRun+`WHERE r.id = $3 AND (r.status = 'queued' OR (r.status = 'running' AND r.lease_until < now())) RETURNING `+runColumns,
+	run, err := one(ctx, s.pool, "run", scanRun, takeRun+`WHERE r.id = $3 AND (r.status = 'queued' OR (r.status = 'running' AND r.lease_until < now())) AND NOT `+stopped+` RETURNING `+runColumns,
 		owner, lease.Milliseconds(), id)
 	if errors.Is(err, apperr.ErrNotFound) {
 		if _, err := s.Run(ctx, id); err != nil {
@@ -203,19 +204,51 @@ func (s *Store) AcquireRun(ctx context.Context, id uuid.UUID, owner string, leas
 func (s *Store) ClaimRun(ctx context.Context, owner string, lease time.Duration) (conversation.Run, error) {
 	return one(ctx, s.pool, "run", scanRun, takeRun+`WHERE r.id = (
 			SELECT id FROM runs WHERE available_at <= now() AND (status = 'queued' OR (status = 'running' AND lease_until < now()))
-				AND NOT EXISTS (SELECT 1 FROM control_flags WHERE name = 'emergency_stop' AND enabled)
+				AND NOT `+stopped+`
 			ORDER BY available_at FOR UPDATE SKIP LOCKED LIMIT 1)
 		RETURNING `+runColumns, owner, lease.Milliseconds())
 }
 
-// RenewRun extends the lease and reports whether the user asked to cancel.
-func (s *Store) RenewRun(ctx context.Context, l conversation.Lease, lease time.Duration) (cancel bool, err error) {
-	err = s.pool.QueryRow(ctx, `UPDATE runs SET lease_until = now() + $3::bigint * interval '1 millisecond'
-		WHERE id = $1 AND lease_token = $2 AND status = 'running' RETURNING cancel_requested`, l.RunID, l.Token, lease.Milliseconds()).Scan(&cancel)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, apperr.ErrLeaseLost
+// RenewRun extends the lease and reports what happened to the run meanwhile.
+func (s *Store) RenewRun(ctx context.Context, l conversation.Lease, lease time.Duration) (conversation.Signal, error) {
+	var cancel, pause bool
+	err := s.pool.QueryRow(ctx, `UPDATE runs SET lease_until = now() + $3::bigint * interval '1 millisecond'
+		WHERE id = $1 AND lease_token = $2 AND status = 'running' RETURNING cancel_requested, `+stopped, l.RunID, l.Token, lease.Milliseconds()).Scan(&cancel, &pause)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return conversation.SignalNone, apperr.ErrLeaseLost
+	case err != nil:
+		return conversation.SignalNone, err
+	case cancel:
+		return conversation.SignalCancel, nil
+	case pause:
+		return conversation.SignalPause, nil
+	default:
+		return conversation.SignalNone, nil
 	}
-	return cancel, err
+}
+
+// stopped is true during an emergency stop.
+const stopped = `EXISTS (SELECT 1 FROM control_flags WHERE name = 'emergency_stop' AND enabled)`
+
+// FinalAnswer returns the last thing the agent said in a run, or "".
+func (s *Store) FinalAnswer(ctx context.Context, run uuid.UUID) (string, error) {
+	var text string
+	err := s.pool.QueryRow(ctx, `SELECT content FROM messages WHERE run_id = $1 AND role = 'assistant' ORDER BY id DESC LIMIT 1`, run).Scan(&text)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return text, err
+}
+
+// ChildTokens adds up what the subagents of a run used, at any depth.
+func (s *Store) ChildTokens(ctx context.Context, run uuid.UUID) (int64, error) {
+	var n int64
+	err := s.pool.QueryRow(ctx, `WITH RECURSIVE tree AS (
+			SELECT id, input_tokens + output_tokens AS used FROM runs WHERE parent_run_id = $1
+			UNION ALL SELECT r.id, r.input_tokens + r.output_tokens FROM runs r JOIN tree t ON r.parent_run_id = t.id)
+		SELECT coalesce(sum(used), 0) FROM tree`, run).Scan(&n)
+	return n, err
 }
 
 // fenced runs f in a transaction that holds the run and fails if the lease has moved on.

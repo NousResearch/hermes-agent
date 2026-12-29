@@ -43,10 +43,16 @@ const conduct = `You are %s, a personal AI agent. You act through tools: you do 
 const unattended = `# This session
 Nobody is watching. Do not ask questions; decide with what you have and state your assumptions. Actions that need approval are denied. Your last message is the whole report: what you did, what you found and what is missing.`
 
+const delegated = `# Your role
+You are a subagent. Another agent gave you one piece of its work and will read only your last message. Do that piece and nothing else, and report facts with where you found them.`
+
 // Build writes the prompt of a session. Date without time keeps it stable during the day, which
 // matters because the provider caches the prefix.
 func (b *PromptBuilder) Build(ctx context.Context, u identity.User, s conversation.Session) (string, error) {
 	parts := []string{fmt.Sprintf(conduct, b.Name)}
+	if s.Depth > 0 {
+		parts = append(parts, delegated)
+	}
 	if !s.Attended {
 		parts = append(parts, unattended)
 	}

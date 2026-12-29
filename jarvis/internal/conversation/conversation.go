@@ -113,6 +113,16 @@ type Run struct {
 	LeaseToken      int64         `json:"-"`
 }
 
+// Signal is what a heartbeat brings back to the process that executes a run.
+type Signal int
+
+// Signals.
+const (
+	SignalNone   Signal = iota
+	SignalCancel        // the user cancelled the run
+	SignalPause         // the emergency stop is on: hand the run back to the queue
+)
+
 // Lease identifies one ownership of a run. The token grows each time the run changes hands, so
 // writes from a previous owner are recognised and refused.
 type Lease struct {

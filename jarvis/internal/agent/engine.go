@@ -29,7 +29,8 @@ import (
 type Store interface {
 	AcquireRun(ctx context.Context, id uuid.UUID, owner string, lease time.Duration) (conversation.Run, error)
 	ClaimRun(ctx context.Context, owner string, lease time.Duration) (conversation.Run, error)
-	RenewRun(ctx context.Context, l conversation.Lease, lease time.Duration) (cancel bool, err error)
+	RenewRun(ctx context.Context, l conversation.Lease, lease time.Duration) (conversation.Signal, error)
+	Run(ctx context.Context, id uuid.UUID) (conversation.Run, error)
 	EndPass(ctx context.Context, l conversation.Lease, e conversation.PassEnd) (conversation.Run, error)
 	User(ctx context.Context, id uuid.UUID) (identity.User, error)
 	Session(ctx context.Context, id uuid.UUID) (conversation.Session, error)
@@ -106,6 +107,7 @@ const (
 	StopSlice        = "slice_ended"
 	StopInternal     = "internal_error"
 	finishGrace      = 15 * time.Second
+	followPoll       = 250 * time.Millisecond
 	heartbeatCeiling = 2 * time.Second
 )
 
@@ -113,6 +115,7 @@ var (
 	errCancelled = errors.New("cancelled by the user")
 	errTimeout   = errors.New("run time limit reached")
 	errSlice     = errors.New("slice ended")
+	errPaused    = errors.New("emergency stop")
 )
 
 // RunNow takes a queued run and executes one pass of it in the calling goroutine.
@@ -122,6 +125,28 @@ func (e *Engine) RunNow(ctx context.Context, id uuid.UUID) (conversation.Run, er
 		return run, err
 	}
 	return e.Execute(ctx, run)
+}
+
+// Follow executes a run here, pass after pass, until it ends. While another process has it, or it
+// cannot start, it waits. When ctx ends the run goes back to the queue and Follow returns the cause.
+func (e *Engine) Follow(ctx context.Context, id uuid.UUID) (conversation.Run, error) {
+	for {
+		run, err := e.RunNow(ctx, id)
+		if errors.Is(err, apperr.ErrConflict) || errors.Is(err, apperr.ErrLeaseLost) || errors.Is(err, apperr.ErrUnavailable) {
+			run, err = e.Store.Run(ctx, id)
+		}
+		if cause := context.Cause(ctx); cause != nil {
+			return run, cause
+		}
+		if err != nil || run.Status.Final() {
+			return run, err
+		}
+		select {
+		case <-ctx.Done():
+			return run, context.Cause(ctx)
+		case <-time.After(followPoll):
+		}
+	}
 }
 
 // Execute runs one pass of an acquired run: until it finishes, waits for approval, uses up its slice
@@ -174,7 +199,7 @@ func (e *Engine) heartbeat(ctx context.Context, l conversation.Lease, stop conte
 			return
 		case <-tick.C:
 		}
-		cancelled, err := e.Store.RenewRun(ctx, l, e.cfg.Lease)
+		signal, err := e.Store.RenewRun(ctx, l, e.cfg.Lease)
 		switch {
 		case ctx.Err() != nil:
 			return
@@ -183,8 +208,11 @@ func (e *Engine) heartbeat(ctx context.Context, l conversation.Lease, stop conte
 			return
 		case err != nil:
 			e.Log.WarnContext(ctx, "heartbeat failed", "run", l.RunID.String(), "err", err)
-		case cancelled:
+		case signal == conversation.SignalCancel:
 			stop(errCancelled)
+			return
+		case signal == conversation.SignalPause:
+			stop(errPaused)
 			return
 		default:
 			renewed = time.Now()

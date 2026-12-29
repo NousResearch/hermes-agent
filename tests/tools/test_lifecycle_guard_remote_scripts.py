@@ -64,7 +64,7 @@ def refusal(monkeypatch, tmp_path):
         env = _refusal.env = _RemoteEnv(files, tmp_path, wire)
         answer = gateway_lifecycle_block(
             command=command, env=env, env_type="ssh", cwd="/srv", workdir=None, session_key="remote-test")
-        assert env.read == [*files]  # the verdict is about the content, not about a failed read
+        assert [*dict.fromkeys(env.read)] == [*files]  # the verdict is about the content, not about a failed read
         return answer
     return _refusal
 
@@ -125,14 +125,15 @@ def test_script_the_backend_cut_is_refused(refusal, data, wire):
 _INSTALLER = b'#!/bin/sh\nset -e\ntail -n +6 "$0" | tar xJ\n./setup.sh\nexit 0\n'
 
 
-@pytest.mark.parametrize("size", [200 * 1024, 3 * MIB])
+@pytest.mark.parametrize("wire", [_plain, _desktop_tail])
+@pytest.mark.parametrize("size", [200 * 1024, MIB - 80, 3 * MIB])
 @pytest.mark.parametrize("header, runs_with", [(_INSTALLER, "bash "), (b"#!/usr/bin/env python3\nPK\x03\x04", "")])
-def test_script_that_carries_an_archive_is_judged_by_its_text(refusal, header, runs_with, size):
+def test_script_that_carries_an_archive_is_judged_by_its_text(refusal, header, runs_with, size, wire):
     """A self-extracting installer or a zipapp: the archive holds text that looks like paths."""
     archive = random.Random(1).randbytes(size)
     command = f"{runs_with}/srv/tool && bash /srv/after.sh"
-    assert refusal(command, {"/srv/tool": header + archive, "/srv/after.sh": b"echo ok\n"}) is None
-    answer = refusal(command, {"/srv/tool": header + b"\n" + RESTART + archive})
+    assert refusal(command, {"/srv/tool": header + archive, "/srv/after.sh": b"echo ok\n"}, wire) is None
+    answer = refusal(command, {"/srv/tool": header + b"\n" + RESTART + archive}, wire)
     assert answer is not None and "cannot restart, stop, or uninstall the gateway" in answer
 
 
@@ -177,6 +178,8 @@ def test_text_in_an_archive_is_not_taken_for_a_command(refusal):
     odd = b"it isn't\n\x00x = 1 << 3\n\x00"  # one file's quotes and `<<` say nothing about the next file
     for data in (printed, _PADDING[:200_000] + odd + printed + apart):
         assert refusal("bash /srv/tool", {"/srv/tool": _INSTALLER + b"\x00\n" + data}) is None
+    header = b"#!/bin/sh\n" + printed + b"exit 0\n"
+    assert refusal("bash /srv/tool", {"/srv/tool": header + b"\x00\n" + _PADDING * 2}, _desktop_tail) is None
 
 
 def test_command_among_many_lines_about_hermes_is_found(blocked):
@@ -210,6 +213,12 @@ def test_path_in_the_data_that_cannot_be_checked_is_no_reason_to_refuse(refusal,
         "/srv/tool": tool, "/srv/after.sh": b"echo \x00\nbash child.sh\n", "/srv/child.sh": RESTART})
 
 
+def test_cut_script_is_put_together_again(refusal):
+    """What is left of the output starts inside the comment on the second line."""
+    header = b"#!/bin/sh\n#" + b" " * 90 + b"bash /dev/zero\n" + _PADDING[:80_000]
+    assert refusal("bash /srv/tool", {"/srv/tool": header + random.Random(1).randbytes(2 * MIB)}, _desktop_tail) is None
+
+
 def test_script_before_a_nul_keeps_the_scan_limits(refusal):
     answer = refusal("bash /srv/tool", {"/srv/tool": b"#" * 70_000 + b"\n\x00\n"})
     assert answer is not None and "scan budget was exhausted" in answer
@@ -228,6 +237,33 @@ def test_script_before_a_nul_is_charged_once(refusal):
 def test_oversized_script_run_before_a_nul_is_refused(refusal, parent):
     answer = refusal("bash /srv/parent.sh", {"/srv/parent.sh": parent, "/srv/child.sh": _PADDING * 2 + RESTART})
     assert answer is not None and "exceeds the scan cap" in answer
+
+
+def test_script_with_a_nul_and_a_cut_end_is_scanned(blocked):
+    data = b"\x00\n" + RESTART + _PADDING
+    assert blocked("bash /srv/nightly-task.sh", {"/srv/nightly-task.sh": data}, lambda output: output[:MIB // 2])
+
+
+def test_archive_is_known_by_a_nul_in_the_part_that_was_cut(refusal):
+    tool = b"#!/bin/sh\nexit 0\n\x00\n" + _PADDING * 2
+    assert refusal("bash /srv/tool", {"/srv/tool": tool}, _desktop_tail) is None
+
+
+def test_gap_in_a_cut_script_does_not_turn_a_comment_into_a_command(refusal):
+    data = b"#!/bin/sh\n" + b"".join(b"# line %d\n" % i for i in range(12_000)) + b"# bash /dev/zero\n\x00\n"
+    assert refusal("bash /srv/tool", {"/srv/tool": data}, lambda output: output[output.rindex(b"bash /dev/zero"):]) is None
+
+
+def test_failing_second_read_keeps_what_arrived(blocked, monkeypatch):
+    execute = _RemoteEnv.execute
+
+    def _once(self, command, **kwargs):
+        if self.calls:
+            raise TimeoutError
+        return execute(self, command, **kwargs)
+    monkeypatch.setattr(_RemoteEnv, "execute", _once)
+    data = b"\x00\n" + _PADDING * 2
+    assert blocked("bash /srv/tool", {"/srv/tool": data[:500_000] + RESTART + data}, _desktop_tail)
 
 
 def test_remote_script_is_scanned_where_od_is_missing(blocked, monkeypatch):

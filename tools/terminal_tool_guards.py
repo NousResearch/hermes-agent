@@ -652,18 +652,55 @@ def trailing_amp_background_command(command: str) -> str | None:
 
 # The leading bytes of an `od -An -tx1` dump; whatever the backend adds after them is not part of it.
 _OD_BYTES_RE = re.compile(r"(?:\s+[0-9a-f]{2}\b)+")
+# Read again when the backend cut a script: longer than an installer's shell header.
+_SCRIPT_START_BYTES = 64 * 1024
+
+
+def _read_remote_start(env: Any, path: str, size: int) -> Optional[tuple[str, bool, bool, bytes]]:
+    """``(text, begun, ended, first_bytes)``: the first *size* bytes of the remote file at the quoted
+    *path*, and whether their start and their end arrived. None when the file cannot be read.
+
+    The output is not always the file alone: ssh and login-shell notices can come first, and the
+    Desktop app keeps only the last 1 MiB. So the text travels between two markers, and the first
+    bytes, which tell a binary, follow it as hex, where neither can touch them."""
+    from cron.script_reader import BINARY_MAGIC_BYTES  # health: allow PLC0415 -- the cron package loads the scheduler's job store
+
+    mark = f"__HERMES_SCRIPT_{uuid.uuid4().hex}"
+    begin, end = f"{mark}_BEGIN__", f"{mark}_END__"
+    try:
+        result = env.execute(
+            f"printf %s {begin}; head -c {size} < {path} && "
+            f"{{ printf %s {end}; od -An -tx1 -N{BINARY_MAGIC_BYTES} < {path}; :; }}")
+        if result.get("returncode", -1) != 0:
+            return None
+        _notices, begun, rest = result.get("output", "").rpartition(begin)
+    except Exception:
+        logger.warning("lifecycle guard could not read %s from the backend", path, exc_info=True)
+        return None
+    text, ended, dump = rest.partition(end)
+    first_bytes = _OD_BYTES_RE.match(dump)
+    return text, bool(begun), bool(ended), bytes.fromhex(first_bytes.group()) if first_bytes else b""
+
+
+def _join_cut_text(start: str, rest: str) -> str:
+    """The file from its *start*, read again, and the *rest* that arrived. Text between the two that did
+    not arrive becomes a NUL, so that the guard takes what follows, from mid-line on, for data."""
+    overlap = start[-260:-4]  # a character cut in half at the very end decodes differently
+    if overlap and overlap in rest:
+        return start[:-4] + rest.partition(overlap)[2]
+    return f"{start}\x00{rest}"
 
 
 def _read_script_for_guard(env: Any, guard_cwd: str, script_path: str, max_bytes: int) -> Optional[str]:
     """Best-effort script read: host filesystem first, then a bounded
     ``env.execute('head -c ... < path')`` for remote backends. The remote text is
     returned as read, NULs included: bash runs a script straight past them. A
-    compiled binary yields None, and text that arrived incomplete comes back over
-    *max_bytes*, so the lifecycle guard refuses it unless it holds a NUL. A host file with a NUL yields
+    compiled binary yields None. Text that arrived incomplete comes back over
+    *max_bytes*, so the lifecycle guard refuses it; with a NUL in it (an installer's
+    archive) it comes back as it arrived, behind the start of the file. A host file with a NUL yields
     None, because the guard already read it with its own reader and found nothing
     to scan."""
-    from cron.script_reader import (  # health: allow PLC0415 -- the cron package loads the scheduler's job store
-        BINARY_MAGIC_BYTES, has_binary_magic)
+    from cron.script_reader import has_binary_magic  # health: allow PLC0415 -- the cron package loads the scheduler's job store
 
     if env is None:
         return None
@@ -686,26 +723,20 @@ def _read_script_for_guard(env: Any, guard_cwd: str, script_path: str, max_bytes
     # `< path` redirect keeps leading-dash paths out of argv.
     if os.name == "nt":  # the guard's Path spells `/srv/x.sh` as `\\srv\\x.sh`; the backend's shell needs it back
         script_path = script_path.replace("\\", "/")
-    # The output is not always the file alone: ssh and login-shell notices can come first, and the
-    # Desktop app keeps only the last 1 MiB. So the text travels between two markers, and the first
-    # bytes, which tell a binary, follow it as hex, where neither can touch them.
-    path, mark = shlex.quote(script_path), f"__HERMES_SCRIPT_{uuid.uuid4().hex}"
-    begin, end = f"{mark}_BEGIN__", f"{mark}_END__"
-    try:
-        result = env.execute(
-            f"printf %s {begin}; head -c {max_bytes + 1} < {path} && "
-            f"{{ printf %s {end}; od -An -tx1 -N{BINARY_MAGIC_BYTES} < {path}; :; }}")
-        if result.get("returncode", -1) != 0:
-            return None
-        _notices, begun, rest = result.get("output", "").rpartition(begin)
-        text, ended, dump = rest.partition(end)
-        first_bytes = _OD_BYTES_RE.match(dump)
-        if first_bytes and has_binary_magic(bytes.fromhex(first_bytes.group())):
-            return None
-        return text if begun and ended else text.ljust(max_bytes + 1)
-    except Exception:
-        pass
-    return None
+    path = shlex.quote(script_path)
+    read = _read_remote_start(env, path, max_bytes + 1)
+    if read is None:
+        return None
+    text, begun, ended, first_bytes = read
+    if has_binary_magic(first_bytes):
+        return None
+    if begun and ended:
+        return text
+    again = _read_remote_start(env, path, _SCRIPT_START_BYTES)
+    start = again[0] if again else ""
+    if "\x00" not in start + text:
+        return text.ljust(max_bytes + 1)
+    return _join_cut_text(start, text)
 
 
 def gateway_lifecycle_block(

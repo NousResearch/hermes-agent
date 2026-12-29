@@ -47,6 +47,11 @@ async def test_internal_file_needs_explicit_tag(root, name):
     ("kanban/boards/b1/notes.md", "kanban/boards/b1/workspaces/t1/out.pdf"),
     ("profiles/work/notes.md", "profiles/work/cache/scratch/r.pdf"),
     ("profiles/work/SOUL.md", "profiles/work/image_cache/chart.png"),
+    ("memories/a.md", "audio_cache/a.mp3"),
+    ("cron/jobs.json", "video_cache/a.mp4"),
+    ("hooks/a.py", "document_cache/a.pdf"),
+    ("gateway_state.json", "browser_screenshots/a.png"),
+    ("kanban/boardsx/b1/workspaces/t1/out.pdf", "downloads/a.pdf"),
 ])
 def test_task_summary_attaches_outputs_but_keeps_internal_names(root, internal, output):
     state = _file(root / internal)
@@ -67,3 +72,22 @@ def test_link_to_internal_file_respects_operator_allow_dirs(root, monkeypatch):
     assert extract(summary) == ([], summary)
     monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(root / "plans"))
     assert extract(summary) == ([str(link)], "See")
+
+
+@pytest.mark.platforms("posix")
+def test_home_reached_through_a_link_is_judged_like_the_home(root, monkeypatch):
+    state, report = _file(root / "plans/a.md"), _file(root / "cache/scratch/r.pdf")
+    link = root.parent / "linked-home"
+    link.symlink_to(root, target_is_directory=True)
+    monkeypatch.setenv("HERMES_HOME", str(link))
+    monkeypatch.setattr(base, "_HERMES_ROOT", link)
+    files, text = _Adapter().extract_local_files(f"See {state}\n{report}")
+    assert files == [report] and text == f"See {state}"
+
+
+def test_citing_a_home_file_is_not_logged_as_a_refused_credential(root, caplog):
+    path = _file(root / "plans/a.md")
+    with caplog.at_level("INFO", logger="gateway.platforms.base"):
+        _Adapter().extract_local_files(f"See {path}")
+    assert [r.levelname for r in caplog.records if "named in reply" in r.getMessage()] == ["INFO"]
+    assert not any("credential" in r.getMessage() for r in caplog.records)

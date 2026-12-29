@@ -1,5 +1,6 @@
 """Which files a reply may attach by naming their path in plain text (no ``MEDIA:`` tag)."""
 
+import logging
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Optional
@@ -8,8 +9,13 @@ from typing import Optional
 # state (prompt snapshots, skills, memories, logs, plans): a reply that cites such a file is not asking to send it.
 _OUTPUT_DIRS = frozenset({
     "image_cache", "audio_cache", "video_cache", "document_cache", "browser_screenshots",
-    "workspace", "home", "sandboxes",
+    "workspace", "home", "sandboxes", "downloads",
 })
+
+# How a withheld path is logged, by its delivery verdict: a refused credential deserves a warning, a reply that
+# cites a Hermes file is ordinary.
+WITHHELD_LOG = {False: (logging.WARNING, "Not attaching credential path named in reply: %s"),
+                None: (logging.INFO, "Not attaching Hermes-own path named in reply: %s")}
 
 
 def bare_path_withheld(verdict: Optional[bool], resolved: Path, homes: Iterable[Path]) -> bool:

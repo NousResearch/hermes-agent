@@ -446,7 +446,7 @@ from hermes_cli.observability.shared_metrics_gateway import records_delivery, st
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
 from agent.file_safety import HOME_CREDENTIAL_FILES, deny_path_under
 from terminal_backends.environment import get_sandbox_dir
-from gateway.media_delivery.prose_paths import bare_path_withheld
+from gateway.media_delivery.prose_paths import WITHHELD_LOG, bare_path_withheld
 from gateway.session import SessionSource, build_session_key
 from gateway.session_dm_threads import dm_thread_batch_suffix, dm_thread_key_source, session_db_for_source
 from gateway.session_transcript import TranscriptReadError
@@ -3122,8 +3122,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if not os.path.isfile(expanded):
                 # Most common reason a promised file never arrives — log the gap.
                 logger.info("Skipping bare file path in reply (no file on disk): %s", _log_safe_path(raw))
-            elif (resolved := _resolve_path(Path(expanded), strict=True)) and bare_path_withheld(_delivery_verdict(resolved), resolved, _credential_home_roots()):
-                logger.warning("Not attaching credential or Hermes-own path named in reply: %s", _log_safe_path(raw))
+            elif (resolved := _resolve_path(Path(expanded), strict=True)) and bare_path_withheld(verdict := _delivery_verdict(resolved), resolved, _credential_home_roots()):
+                logger.log(*WITHHELD_LOG[verdict], _log_safe_path(raw))
             else:
                 unique.setdefault(expanded, raw)
         if not unique:

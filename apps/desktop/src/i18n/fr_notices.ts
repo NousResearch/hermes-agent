@@ -65,5 +65,11 @@ export const frNotices = {
   }
 } satisfies Pick<
   TranslationOverrides,
-  'remoteDisplayBanner' | 'previewDraft' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'billingBlock' | 'freePlanLimit'
+  | 'remoteDisplayBanner'
+  | 'previewDraft'
+  | 'butterbar'
+  | 'promptNotices'
+  | 'keepAwakeOffer'
+  | 'billingBlock'
+  | 'freePlanLimit'
 >

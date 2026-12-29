@@ -416,7 +416,14 @@ describe('the machine name of a Hermes Cloud machine', () => {
   // Every shape the canonical Cloud predicate accepts: a synced row, and a hand-saved remote the sync
   // adopted (kind stays `remote`, the Cloud link is what marks it). A plain remote is the control.
   const synced = { cloudAccountId: 'acct', cloudMachineId: 'm1', id: 'owl', kind: 'cloud', label: 'Night owl' }
-  const adopted = { cloudAccountId: 'acct', cloudMachineId: 'm2', id: 'lark', kind: 'remote', label: 'Lark', url: 'https://lark.example' }
+  const adopted = {
+    cloudAccountId: 'acct',
+    cloudMachineId: 'm2',
+    id: 'lark',
+    kind: 'remote',
+    label: 'Lark',
+    url: 'https://lark.example'
+  }
   const plain = { id: 'lab', kind: 'remote', label: 'Lab box', url: 'https://lab.example' }
 
   async function hoverName(row: { id: string; label: string }) {

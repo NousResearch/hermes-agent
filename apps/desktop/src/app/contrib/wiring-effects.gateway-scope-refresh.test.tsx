@@ -56,7 +56,12 @@ describe('useGatewayScopeRefresh model pick preservation', () => {
     $activeSessionId.set(null)
     $activeGatewayProfile.set('default')
     // Reset composer selection scope back to bare legacy local scope ('').
-    setConnection({ baseUrl: 'http://127.0.0.1:9119', connectionId: 'local', isFullscreen: false, mode: 'local' } as HermesConnection)
+    setConnection({
+      baseUrl: 'http://127.0.0.1:9119',
+      connectionId: 'local',
+      isFullscreen: false,
+      mode: 'local'
+    } as HermesConnection)
     setCurrentModel('')
     setCurrentProvider('')
     setCurrentModelSource('')
@@ -227,7 +232,12 @@ describe('useGatewayScopeRefresh model pick preservation', () => {
     )
 
     // Return to bare-scope local primary (e.g. Settings softSwitch).
-    setConnection({ baseUrl: 'http://127.0.0.1:9119', connectionId: 'local', isFullscreen: false, mode: 'local' } as HermesConnection)
+    setConnection({
+      baseUrl: 'http://127.0.0.1:9119',
+      connectionId: 'local',
+      isFullscreen: false,
+      mode: 'local'
+    } as HermesConnection)
     await act(async () => {
       rerender({ connId: 'local', profile: 'default' })
       await Promise.resolve()
@@ -261,7 +271,12 @@ describe('useGatewayScopeRefresh model pick preservation', () => {
     )
 
     // Switching to named local profile 'work' via legacy profile door sets bare scope '' on same connection 'local'.
-    setConnection({ baseUrl: 'http://127.0.0.1:9119', connectionId: 'local', isFullscreen: false, mode: 'local' } as HermesConnection)
+    setConnection({
+      baseUrl: 'http://127.0.0.1:9119',
+      connectionId: 'local',
+      isFullscreen: false,
+      mode: 'local'
+    } as HermesConnection)
     $activeGatewayProfile.set('work')
     await act(async () => {
       rerender({ connId: 'local', profile: 'work' })
@@ -305,7 +320,12 @@ describe('useGatewayScopeRefresh model pick preservation', () => {
     })
 
     // Return to bare-scope local/work via profile-only route: bare scope was owned by 'default', so 'work' must reseed.
-    setConnection({ baseUrl: 'http://127.0.0.1:9119', connectionId: 'local', isFullscreen: false, mode: 'local' } as HermesConnection)
+    setConnection({
+      baseUrl: 'http://127.0.0.1:9119',
+      connectionId: 'local',
+      isFullscreen: false,
+      mode: 'local'
+    } as HermesConnection)
     $activeGatewayProfile.set('work')
     await act(async () => {
       rerender({ connId: 'local', profile: 'work' })
@@ -358,7 +378,12 @@ describe('useGatewayScopeRefresh model pick preservation', () => {
     })
 
     // Restore local bare scope manual pick and return to local/default (force=false, invalidateInFlight=true).
-    setConnection({ baseUrl: 'http://127.0.0.1:9119', connectionId: 'local', isFullscreen: false, mode: 'local' } as HermesConnection)
+    setConnection({
+      baseUrl: 'http://127.0.0.1:9119',
+      connectionId: 'local',
+      isFullscreen: false,
+      mode: 'local'
+    } as HermesConnection)
     setCurrentModel('gpt-6.3-astra')
     setCurrentProvider('openai-codex')
     setCurrentModelSource('manual')

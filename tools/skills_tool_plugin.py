@@ -38,14 +38,11 @@ _SKILL_FILE_EXTS = {".md", ".py", ".yaml", ".yml", ".json", ".tex", ".sh"}
 
 
 def _has_injection_pattern(content: str) -> bool:
-    """skill_view's prompt-injection heuristic (local and plugin skills): the literal phrases, their
-    word- and whitespace-tolerant forms, and the install-time Skills Guard's ``injection`` patterns."""
+    """skill_view's prompt-injection heuristic (local and plugin skills): the literal phrases and their
+    word- and whitespace-tolerant forms. It runs on every view, so it stays a handful of bounded regexes
+    (about 10 ms on a 70 KB SKILL.md); the install-time Skills Guard table costs ten times that per view."""
     lowered = content.lower()
-    if any(p in lowered for p in _INJECTION_PATTERNS) or any(rx.search(content) for rx in _INJECTION_REGEXES):
-        return True
-    from tools.skills_guard import _COMPILED_THREAT_PATTERNS  # lazy: large regex table, off the import path
-    guard = [rx for rx, _pid, _severity, category, _description in _COMPILED_THREAT_PATTERNS if category == "injection"]
-    return any(rx.search(line) for line in content.split("\n") for rx in guard)  # per line, as the guard scans
+    return any(p in lowered for p in _INJECTION_PATTERNS) or any(rx.search(content) for rx in _INJECTION_REGEXES)
 
 
 def _json(payload: dict) -> str:

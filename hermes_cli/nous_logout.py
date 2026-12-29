@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Any, Callable
 
-from hermes_cli.auth_nous import _clear_shared_nous_state, _nous_shared_store_path, _read_shared_nous_state
+from hermes_cli.auth_nous import _clear_shared_nous_state, _nous_shared_store_path
 
 
 def clear_shared_login(reset_config: Callable[[], Any] | None) -> None:
@@ -15,11 +16,28 @@ def clear_shared_login(reset_config: Callable[[], Any] | None) -> None:
     logout the file still holds a working login, and the next start would sign this profile in with it again.
     """
     _clear_shared_nous_state("logout")
-    if reset_config is not None:
-        reset_config()
-    if _read_shared_nous_state() is not None:
-        path = _nous_shared_store_path()
-        raise SystemExit(
-            f"Signed out of this profile, but the Nous login shared by your profiles is still in {path}: it could "
-            f"not be removed, and Hermes would sign in with it again. Delete that file to finish logging out."
-        )
+    try:
+        if reset_config is not None:
+            reset_config()
+    except Exception:
+        # The config error ends the command, and a retry may never get here: say it now or never.
+        if left_behind := _left_behind():
+            print(left_behind, file=sys.stderr)
+        raise
+    if left_behind := _left_behind():
+        raise SystemExit(left_behind)
+
+
+def _left_behind() -> str | None:
+    """What to tell the user unless the shared file is known to be gone. A file that cannot be read now may be
+    readable at the next start, so only its absence counts, not a failed read."""
+    path = _nous_shared_store_path()
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return (f"Signed out of this profile, but Hermes could not check that the Nous login shared by your profiles "
+                f"is gone from {path}: {exc.strerror}. If that file is still there, delete it to finish logging out.")
+    return (f"Signed out of this profile, but the Nous login shared by your profiles is still in {path}, and Hermes "
+            f"could sign in with it again. Delete that file to finish logging out.")

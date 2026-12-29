@@ -451,11 +451,11 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
     bounded inline truncation instead of referencing an archive that silently lost bytes.
 
     The file is owner-only: it holds raw tool output (``env``, a config file, an MCP reply). The folder keeps
-    its own mode, because the sandboxes mount it. One exception keeps the umask: a prune original on the Docker
-    backend. An image that runs as another non-root user could not open it, and unlike a spill, whose
-    readability is probed first (:func:`_sandbox_visible_spillover_path`), its stub has no fallback.
+    its own mode, because the sandboxes mount it. The Docker backend keeps the umask: an image that runs as
+    another non-root user could not open the file through the mount. A prune original has no other copy, and
+    a spill's fallback copy is in the container's ``/tmp``, a tmpfs that a restart empties.
     """
-    mode = 0o666 if subdir == PRUNED_SUBDIR and _archive_backend() == "docker" else 0o600
+    mode = 0o666 if _archive_backend() == "docker" else 0o600
 
     def create(name, flags):
         return os.open(name, flags, mode)

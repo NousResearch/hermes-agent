@@ -744,6 +744,14 @@ class TestInScriptToolErrors(unittest.TestCase):
         self.assertEqual(failed["tool_errors"], [{"tool": "write_file", "error": "Refusing to overwrite a.py: never read"}])
         self.assertNotIn("tool_errors", clean)
 
+    def test_a_secret_in_an_ignored_error_is_hidden_like_the_output(self):
+        token = "ghp_" + "Qz7" * 12
+        with _kernel_config(), patch("agent.redact._REDACT_ENABLED", True):
+            result = _run(f"from hermes_tools import read_file\nprint(read_file('/nonexistent/{token}.txt')['error'])",
+                          enabled_tools=["read_file"])
+        self.assertIn("File not found", result["tool_errors"][0]["error"])
+        self.assertNotIn(token, json.dumps(result))
+
 
 class TestPerCellRpcAuthority(unittest.TestCase):
     """Interpreter state persists across cells; RPC authority must not."""

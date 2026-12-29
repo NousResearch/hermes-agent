@@ -429,36 +429,35 @@ class TestSandboxRpcAuthorization(unittest.TestCase):
         self.assertEqual([name for name, _ in dispatched], ["terminal"])
 
 
-class TestRpcToolCallLogRedaction(unittest.TestCase):
-    """Regression for #168092: execute_code RPC tool_call_log must never record raw secrets."""
 
-    def test_handle_rpc_request_redacts_args_preview_and_error_even_when_redaction_disabled(self):
-        from tools.code_execution_rpc import _handle_rpc_request
+class TestScriptCallLogHidesSecrets(unittest.TestCase):
+    """The call log and ``tool_errors`` follow the rule of the script output they stand beside (#168092)."""
 
-        token = "github_pat_11ABCDEFG0123456789_secretValueForTest"
-        tool_call_log = []
-        counter = [0]
+    _TOKEN = "ghp_" + "Qz7" * 12
 
-        with patch("agent.redact._REDACT_ENABLED", False):
+    def _entry(self, command, error="", enabled=True):
+        from tools.code_execution_rpc import _handle_rpc_request, tool_errors_since
+
+        log = []
+        with patch("agent.redact._REDACT_ENABLED", enabled):
             _handle_rpc_request(
-                {
-                    "tool": "terminal",
-                    "args": {
-                        "command": f'curl -H "Authorization: Bearer {token}" https://api.github.com/user',
-                    },
-                },
-                allowed_tools=frozenset({"terminal"}),
-                tool_call_counter=counter,
-                max_tool_calls=5,
-                dispatch=lambda _name, _args: json.dumps({"error": f"HTTP 401: Bearer {token}"}),
-                tool_call_log=tool_call_log,
-                call_start=0.0,
-                where="test",
-            )
+                {"tool": "terminal", "args": {"command": command}}, allowed_tools=frozenset({"terminal"}),
+                tool_call_counter=[0], max_tool_calls=5, dispatch=lambda _name, _args: json.dumps({"error": error}),
+                tool_call_log=log, call_start=0.0, where="test")
+        return log[0]["args_preview"], "".join(e["error"] for e in tool_errors_since(log))
 
-        self.assertEqual(len(tool_call_log), 1)
-        entry = tool_call_log[0]
-        self.assertNotIn("11ABCDEFG0123456789", entry["args_preview"])
-        self.assertNotIn("secretValueForTest", entry["args_preview"])
-        self.assertNotIn("11ABCDEFG0123456789", entry.get("error", ""))
-        self.assertNotIn("secretValueForTest", entry.get("error", ""))
+    def test_a_secret_is_hidden_wherever_the_length_limit_falls(self):
+        for pad in range(0, 80, 3):
+            preview, _ = self._entry("x" * pad + " " + self._TOKEN)
+            self.assertNotIn(self._TOKEN[:9], preview, pad)
+            self.assertLessEqual(len(preview), 80)
+        for pad in (0, *range(255, 300, 3)):
+            _, error = self._entry("ls", "y" * pad + " " + self._TOKEN)
+            self.assertNotIn(self._TOKEN[:9], error, pad)
+            self.assertTrue(error.startswith("y" * min(pad, 200)))
+
+    def test_text_without_a_secret_and_an_opted_out_user_see_what_they_saw(self):
+        self.assertEqual(self._entry("z" * 200, "e" * 400), (str({"command": "z" * 200})[:80], "e" * 300))
+        preview, error = self._entry(self._TOKEN, self._TOKEN, enabled=False)
+        self.assertIn(self._TOKEN, preview)
+        self.assertEqual(error, self._TOKEN)

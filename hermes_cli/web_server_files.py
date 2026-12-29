@@ -28,6 +28,17 @@ class ManagedFilesPolicy:
     default_path: Path
     locked_root: Path | None
     can_change_path: bool
+    # Further locked folders. ``locked_root`` stays the first one: relative paths, the listing's
+    # start and the ``root`` a client is told all mean that folder.
+    more_roots: tuple[Path, ...] = ()
+
+    @property
+    def locked_roots(self) -> tuple[Path, ...]:
+        return () if self.locked_root is None else (self.locked_root, *self.more_roots)
+
+    def outside(self, target: Path) -> bool:
+        """True when the files are locked and *target* is in none of the locked folders."""
+        return self.locked_root is not None and not any(_path_is_under(r, target) for r in self.locked_roots)
 
 
 def _resolve_fs_candidate(raw: str, *, cwd: str | None = None) -> Path:
@@ -370,8 +381,8 @@ def _path_is_under(root: Path, target: Path) -> bool:
     return target == root or root in target.parents
 
 
-def _refuse_symlink_publish_outside(candidate: Path, root: Path) -> None:
-    """403 when a write would publish through a symlink to a path outside *root*.
+def _refuse_symlink_publish_outside(candidate: Path, policy: ManagedFilesPolicy) -> None:
+    """403 when a write would publish through a symlink to a path outside the locked folders.
 
     A dangling link does not exist, so the missing-file branch would otherwise
     judge the link's own name. ``atomic_replace`` then renames onto ``realpath``,
@@ -384,7 +395,7 @@ def _refuse_symlink_publish_outside(candidate: Path, root: Path) -> None:
     if not is_link:
         return
     publish = Path(os.path.realpath(candidate))
-    if not _path_is_under(root, publish):
+    if policy.outside(publish):
         raise HTTPException(status_code=403, detail="Path outside managed files root")
 
 
@@ -437,9 +448,12 @@ def _dashboard_local_update_managed_externally() -> bool:
 
 def _managed_files_policy(request: Optional[Request], *, create_root: bool = True) -> ManagedFilesPolicy:
     raw_forced_root = os.environ.get(_MANAGED_FILES_ROOT_ENV, "").strip()
+    # Several folders are separated like PATH entries (``;`` on Windows, so drive letters stay whole).
+    # A value of separators only stays one (odd) folder name rather than no lock at all.
+    forced = [part.strip() for part in raw_forced_root.split(os.pathsep) if part.strip()] or [raw_forced_root]
     if raw_forced_root:
-        root = _ensure_managed_root(raw_forced_root) if create_root else _canonical_path(Path(raw_forced_root))
-        return ManagedFilesPolicy(default_path=root, locked_root=root, can_change_path=False)
+        root, *more = [_ensure_managed_root(part) if create_root else _canonical_path(Path(part)) for part in forced]
+        return ManagedFilesPolicy(default_path=root, locked_root=root, can_change_path=False, more_roots=tuple(more))
 
     # Remote/OAuth access does not imply a hosted container (a gated macOS launchd
     # install still browses its home). Lock to /opt/data only when the Hermes
@@ -492,7 +506,7 @@ def _resolve_managed_path(
         raise HTTPException(status_code=400, detail="Path cannot contain '..'")
 
     if for_write and root is not None:
-        _refuse_symlink_publish_outside(candidate, root)
+        _refuse_symlink_publish_outside(candidate, policy)
 
     if for_write and not candidate.exists():
         parent = _canonical_path(candidate.parent)
@@ -500,7 +514,7 @@ def _resolve_managed_path(
     else:
         resolved = _canonical_path(candidate, require_exists=not for_write)
 
-    if root is not None and not _path_is_under(root, resolved):
+    if policy.outside(resolved):
         raise HTTPException(status_code=403, detail="Path outside managed files root")
 
     return policy, resolved, str(resolved)
@@ -511,24 +525,26 @@ def _managed_response_meta(policy: ManagedFilesPolicy) -> dict[str, Any]:
     return {"root": locked_root, "locked_root": locked_root, "can_change_path": policy.can_change_path}
 
 
-def _hosted_fs_path_allowed(root: Path, target: Path) -> bool:
+def _hosted_fs_path_allowed(policy: ManagedFilesPolicy, target: Path) -> bool:
     from hermes_cli.web_routers.files import _is_local_sensitive_path, _is_sensitive_path
 
     resolved = _canonical_path(target)
-    return (_path_is_under(root, resolved)
+    return (not policy.outside(resolved)
             and not _is_sensitive_path(target) and not _is_local_sensitive_path(resolved))
 
 
-def _hosted_fs_read_guard(target: Path, request: Optional[Request] = None) -> Path | None:
+def _hosted_fs_read_guard(target: Path, request: Optional[Request] = None) -> ManagedFilesPolicy | None:
     """Preview and Git reads share managed-file restrictions on locked deployments.
 
     ``request`` is unused (the policy is env/home driven) and optional so the
     route functions stay callable directly, e.g. from agent-side tests.
     """
-    root = _managed_files_policy(request, create_root=False).locked_root
-    if root is not None and not _hosted_fs_path_allowed(root, target):
+    policy = _managed_files_policy(request, create_root=False)
+    if policy.locked_root is None:
+        return None
+    if not _hosted_fs_path_allowed(policy, target):
         raise HTTPException(status_code=403, detail="Path is outside the managed read boundary")
-    return root
+    return policy
 
 
 def _managed_file_entry(
@@ -553,9 +569,7 @@ def _managed_file_entry(
         except FileNotFoundError:
             # A placeholder may describe only an entry inside the managed root,
             # even when the missing destination is outside it.
-            if policy.locked_root is not None and not _path_is_under(
-                policy.locked_root, target.parent.resolve() / target.name
-            ):
+            if policy.outside(target.parent.resolve() / target.name):
                 raise HTTPException(status_code=403, detail="Path outside managed files root")
             return {
                 "name": target.name or resolved.name or str(resolved),
@@ -569,7 +583,7 @@ def _managed_file_entry(
         except OSError:
             pass
 
-    if policy.locked_root is not None and not _path_is_under(policy.locked_root, resolved):
+    if policy.outside(resolved):
         if skip_missing:
             return None
         raise HTTPException(status_code=403, detail="Path outside managed files root")

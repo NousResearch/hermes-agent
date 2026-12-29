@@ -21,6 +21,11 @@ def test_a_link_lands_on_the_linked_words_only():
     assert restore_link_urls(
         "Do not use Docs; use Docs", "Do not use Docs; use <https://docs.example/new|Docs>",
     ) == "Do not use Docs; use [Docs](https://docs.example/new)"
+    # Nor may the bot mention that argumentText strips shift it to a later "users".
+    assert restore_link_urls(
+        "Open the users page, not the users sheet",
+        "<users/1064> Open the <https://app.example|users> page, not the users sheet",
+    ) == "Open the [users](https://app.example) page, not the users sheet"
     # A label the plain text lost still leaves its URL; bare links and plain messages are untouched.
     assert restore_link_urls("hi", "hi <https://x.example/a|there>") == "hi\nhttps://x.example/a"
     assert restore_link_urls("https://x.example", "<https://x.example|https://x.example>") == "https://x.example"

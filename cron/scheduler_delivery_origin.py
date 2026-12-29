@@ -29,6 +29,13 @@ def target_is_dm(origin: dict, platform_name: str, chat_id) -> bool:
             and looks_like_telegram_private_chat_id(str(chat_id)))
 
 
+def inchannel_seed_allowed(*, is_dm: bool, user_id: Optional[str]) -> bool:
+    """Whether the flat in_channel seed may run. Group keys are user-isolated
+    (``…:group:<chat_id>:<user_id>``): seeding without a real user_id creates an orphan session no
+    reply resolves to — worse than no seed. DM keys omit user_id, so DMs are always seedable."""
+    return bool(is_dm or user_id)
+
+
 def flat_dm_seedable(origin: dict, chat_id) -> bool:
     """Whether a DM that is not the job's origin may get the ``in_channel`` flat seed. The seed takes
     its workspace from the origin and replaces a stopped session, so a job from a group leaves

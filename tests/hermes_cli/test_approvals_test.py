@@ -287,6 +287,7 @@ class TestShellQuotingFidelity:
         rc = at.approvals_test_command(
             _args(["git", "commit", "-m", "x; rm -rf /"], as_json=True))
         payload = json.loads(capsys.readouterr().out)
+        assert rc == 2
         assert payload["command"] == "git commit -m 'x; rm -rf /'"
 
     def test_embedded_quote_word_round_trips(self, isolated_approvals, capsys):
@@ -296,6 +297,52 @@ class TestShellQuotingFidelity:
         capsys.readouterr()
         assert rc == 0
         assert at.evaluate_command('git commit -m "don\'t"')["exit_code"] == rc
+
+    @pytest.mark.parametrize(
+        ("argv", "expected"),
+        [
+            (["echo", "safe", ";", "reboot"], "echo safe ; reboot"),
+            (["echo", "a", "|", "reboot"], "echo a | reboot"),
+            (["echo", "safe", "&&", "reboot"], "echo safe && reboot"),
+            (["cat", "/etc/passwd", ">", "/dev/sda"], "cat /etc/passwd > /dev/sda"),
+            (["cat", "/etc/passwd", "2>", "/dev/sda"], "cat /etc/passwd 2> /dev/sda"),
+        ],
+    )
+    def test_standalone_shell_grammar_tokens_stay_operators(
+        self, isolated_approvals, capsys, argv, expected
+    ):
+        # The outer shell only delivers a standalone operator as an argv word
+        # after quoting/escaping the target's own syntax. Re-quoting it as data
+        # would hide the operator from the detectors and weaken the verdict.
+        rc = at.approvals_test_command(_args(argv, as_json=True))
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["command"] == expected
+        assert rc == at.evaluate_command(expected)["exit_code"]
+        assert rc == 3
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ["echo", "safe", ";", "reboot"],
+            ["echo", "a", "|", "reboot"],
+        ],
+    )
+    def test_parser_pipeline_preserves_standalone_operators(
+        self, isolated_approvals, capsys, argv
+    ):
+        # e2e through the real parser + dispatcher, exactly as the shell
+        # delivers the post-split words (including target operators) via
+        # argparse REMAINDER.
+        from hermes_cli.approvals_suggest import approvals_command
+        from hermes_cli.subcommands.approvals import build_approvals_parser
+        parser = argparse.ArgumentParser()
+        sub = parser.add_subparsers()
+        build_approvals_parser(sub, cmd_approvals=approvals_command)
+        args = parser.parse_args(["approvals", "test", "--", *argv])
+        rc = args.func(args)
+        out = capsys.readouterr().out
+        assert rc == 3
+        assert out.splitlines()[0] == f"command : {' '.join(argv)}"
 
     def test_parser_pipeline_restores_quoting(self, isolated_approvals, capsys):
         # e2e through the real parser + dispatcher, exactly as the shell

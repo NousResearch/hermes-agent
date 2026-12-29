@@ -538,8 +538,7 @@ class ContextCompressor(
     def bind_session_state(self, session_db: Any = None, session_id: str = "", *, persistence: Any = None) -> None:
         """Bind the current session row so durable cooldowns can round-trip. ``persistence`` is the storage
         interface handle beside ``session_db``; binding the same store again without one keeps its handle."""
-        same_session = (session_id or "") == self._session_id
-        if not same_session:
+        if not (same_session := (session_id or "") == self._session_id):
             self._save_prepared_summary()
         if persistence is None and session_db is not None and session_db is self._session_db:
             persistence = self._persistence
@@ -561,37 +560,6 @@ class ContextCompressor(
         self._load_consecutive_overload_aborts()
         self._load_proactive_prune_rearm_tokens()
         self._restore_compression_count(carry=same_session)
-
-    def _restore_compression_count(self, *, carry: bool) -> None:
-        """Restore the committed-compaction count from the bound row (#146153).
-
-        Binding another session takes that row's count: a resumed or rebuilt compressor continues it instead of
-        counting from 0. With ``carry`` (the same session again, or a commit this compressor just made) the
-        count never drops: the higher of memory and row wins and a higher memory count is written back. No row
-        (unbound, or no store) leaves memory as it was."""
-        found, stored = self._durable_read("get_compression_count", "compression count", int, 0)
-        if not found:
-            return
-        stored = stored or 0
-        if not carry or stored > self.compression_count:
-            self.compression_count = stored
-        elif self.compression_count > stored:
-            self._durable_write("set_compression_count", "compression count", self.compression_count)
-
-    def sync_durable_compression_count(self) -> None:
-        """Merge memory and the bound row's committed-compaction count (a rotation's carry); never lowers either."""
-        self._restore_compression_count(carry=True)
-
-    def record_committed_compaction_count(self) -> None:
-        """Count one committed compaction on the bound row (#146153): the row's count plus one becomes the count.
-
-        The row, not memory, is the base: ``compress()`` counts every attempt it summarizes, including one the
-        caller then refused or rolled back, and only committed compactions belong on the row. When the row cannot
-        be read or written (unbound, or a store that does not take the write) memory keeps ``compress()``'s count."""
-        found, stored = self._durable_read("get_compression_count", "compression count", int, 0)
-        count = (stored or 0) + 1
-        if found and self._durable_write("set_compression_count", "compression count", count):
-            self.compression_count = count
 
     def on_session_start(self, session_id: str, **kwargs) -> None:
         """Bind session-scoped compression state for a new or resumed session."""
@@ -624,8 +592,7 @@ class ContextCompressor(
                 "get_compression_overload_streak", "compression parent overload streak", previous_overload_aborts,
             )
             previous_compression_count = max(previous_compression_count, _parent(
-                "get_compression_count", "compression parent count", previous_compression_count,
-            ))
+                "get_compression_count", "compression parent count", previous_compression_count))
         self.bind_session_state(session_db, session_id, persistence=persistence)
         if boundary_reason == "compression":
             # Rotation creates a fresh child row first; carry the streak until boundary bookkeeping persists it.
@@ -640,10 +607,7 @@ class ContextCompressor(
             if self._consecutive_overload_aborts != previous_overload_aborts:
                 self._consecutive_overload_aborts = previous_overload_aborts
                 self._persist_consecutive_overload_aborts()
-            # The rotated child continues the parent's compaction count (#146153).
-            if previous_compression_count > self.compression_count:
-                self.compression_count = previous_compression_count
-                self.sync_durable_compression_count()
+            self.carry_compression_count(previous_compression_count)
 
     def _load_proactive_prune_rearm_tokens(self) -> None:
         """Restore the cache-boundary runway and the cold-prune credit for a resumed durable session."""
@@ -703,9 +667,6 @@ class ContextCompressor(
         """Load the durable anti-thrash strike count so a restart never disarms a guard."""
         self._ineffective_compression_count = self._durable_value_or(
             self._ineffective_compression_count, "get_compression_ineffective_count", "compression ineffective count", int, 0)
-
-    def _persist_ineffective_compression_count(self) -> None:
-        self._durable_write("set_compression_ineffective_count", "compression ineffective count", self._ineffective_compression_count)
 
     def _load_anti_thrash_recovery_deadline(self) -> None:
         """Restore the durable recovery deadline (wall-clock epoch); missing storage leaves it disarmed.

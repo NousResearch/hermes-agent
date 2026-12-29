@@ -15,6 +15,7 @@ from approval.context import (
     set_current_observability_context,
     set_current_session_key,
 )
+from gateway.session_context import clear_session_vars, set_session_vars
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
 from tools.calls import handle_function_call
 from tools.mcp import app_host
@@ -103,3 +104,12 @@ def test_reused_call_id_does_not_republish_an_earlier_view() -> None:
     # After /undo a non-app tool can complete under the same provider-assigned ID.
     assert app_host.view_ref("rewound", "call_0") is None
     assert app_host.get_view("rewound", ref["view_token"]) is view
+
+
+def test_cron_calls_do_not_open_app_views() -> None:
+    server = SimpleNamespace(_tools=[SimpleNamespace(name="show", meta={"ui": {"resourceUri": "ui://srv/show"}})])
+    tokens = set_session_vars(cron_session="1")
+    try:
+        assert _open("cron", "call", server) is None
+    finally:
+        clear_session_vars(tokens)

@@ -23,11 +23,16 @@ from gateway.session_context import session_is_messaging_surface
 from gateway.session_events import SessionEvents
 from gateway.session_local import LocalSessionAdapter
 from gateway.session_mcp_apps import McpAppRefusal
+from gateway.session_mutations import retire_live_sessions
 from gateway.session_results import execution_result
 from gateway.turn_context import TurnContext
 from persistence.core.errors import AuthorityRefusal
+from tests.gateway.test_local_closed_retirement import _close, _create, _owner
 from tests.gateway.test_local_viewer_events_submit import _gateway_runner, _RecordingAgent
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+from tests.tools.mcp.test_mcp_app_host import _open
+from tests.waiting import async_wait_until
+from tools.mcp import app_host
 from tools.mcp.manager import discover_mcp_tools
 from tui_gateway.contracts.events import McpAppViewRef
 
@@ -202,3 +207,23 @@ def test_app_view_follows_its_conversation_when_the_route_is_reassigned(hermes_h
         with pytest.raises(McpAppRefusal) as unknown:
             _call(authority, "mcp.app.view", "next", params)
         assert unknown.value.wire_code == 4064
+
+
+@pytest.mark.asyncio
+async def test_retiring_and_deleting_sessions_release_only_their_own_views(tmp_path, monkeypatch):
+    _, authority, db = await _owner(tmp_path, monkeypatch)
+    try:
+        closed, deleted = _create(authority, "closed"), _create(authority, "deleted")
+        keys = [authority.sessions[ref.session_id].mcp_view_key for ref in (closed, deleted)]
+        server = SimpleNamespace(_tools=[SimpleNamespace(name="show", meta={"ui": {"resourceUri": "ui://srv/show"}})])
+        first, second = [_open(key, "call", server) for key in keys]
+        for view in (first, second):
+            app_host.settle_view(view, {"content": []})
+        await _close(authority, closed)
+        await async_wait_until(lambda: closed.session_id not in authority.sessions, timeout=10, what="retirement")
+        assert app_host.get_view(keys[0], first["token"]) is None
+        assert app_host.get_view(keys[1], second["token"]) is second
+        retire_live_sessions(authority, [deleted.session_id])
+        assert app_host.get_view(keys[1], second["token"]) is None
+    finally:
+        db.close()

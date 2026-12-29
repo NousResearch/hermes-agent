@@ -21,7 +21,9 @@ from contextvars import ContextVar
 from typing import Any, Optional
 
 from approval.context import current_tool_call_id, get_current_session_key
+from gateway.session_context import get_session_env
 from tools.mcp.schema import mcp_prefixed_tool_name
+from utils import is_truthy_value
 
 SETTLED_VIEWS_PER_SESSION = 64
 _MAX_RESULT_CHARS = 2_000_000
@@ -107,7 +109,7 @@ def open_view(server_name: str, server: Any, tool_name: str, arguments: dict) ->
     if uri is None:
         return None
     call_id = current_tool_call_id()
-    if not call_id:
+    if not call_id or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")):
         return None
     session_key = _view_session.get() or get_current_session_key(default="")
     record = {"token": secrets.token_urlsafe(32), "session_key": session_key, "server": server_name,

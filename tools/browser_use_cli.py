@@ -41,7 +41,7 @@ from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
 from browser import harness_sandbox
 from browser.session import (
-    REAL_PROFILE_SUFFIX, build_browser_env, keeps_sign_ins, register_real_profile_session, run_fenced)
+    REAL_PROFILE_SUFFIX, build_browser_env, keeps_sign_ins, register_real_profile_session)
 from browser.session_lifecycle import record_session_created_targets
 from browser.session_real_profile import superseded_copy_endpoints
 from terminal_backends.local import served_profile_child_env
@@ -1322,6 +1322,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             harness_lease.release(lease)
 
     if bot_desktop_browser:
+        from browser.session import run_fenced
         dispatched = run_fenced({"features": {"local": True}}, dispatch)
     else:
         dispatched = dispatch()
@@ -1379,6 +1380,7 @@ def _browser_exec_in_sandbox(code: str, verdict: _CodeUrlVerdict, session: str, 
                              task_id: Optional[str], local: bool, conversation: Optional[str]):
     """browser_exec with ``browser.harness_placement: sandbox``: the harness runs inside the terminal sandbox,
     next to the sandbox's browser (browser/harness_sandbox.py). Never falls back to the host harness."""
+    from browser.session import run_fenced  # health: allow PLC0415 -- looked up per call, as on the host path
     from tools.registry import tool_result  # health: allow PLC0415 -- same lazy registry import as browser_exec
     if session and not _SESSION_RE.match(session):
         return tool_error(_invalid_session_name(session))

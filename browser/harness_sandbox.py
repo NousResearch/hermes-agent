@@ -4,8 +4,8 @@ By default the Python ``code`` a browser_exec call carries runs in ``python -m b
 Hermes host, even when Bot Desktop places the browser itself in the terminal sandbox (#166881): Chromium is
 confined, the agent's Python is not. With ``harness_placement: sandbox`` the harness runs next to that
 Chromium instead, through the sandbox's exec stream, against the browser's sandbox-loopback DevTools port
-(no host forward involved), so the code sees what a terminal command in that sandbox sees (its filesystem
-and network, plus what the operator mounts or forwards into it) and nothing else of the host.
+(no host forward involved), so the code sees the sandbox's filesystem and network, host paths
+only where the operator mounts them into it, and nothing else of the host.
 
 Fail-closed by construction: this mode never falls back to a host harness. It needs the browser in the
 sandbox (Bot Desktop ``placement`` resolving to the terminal backend) and refuses routes that would put the

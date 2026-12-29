@@ -604,9 +604,8 @@ browser:
 
 With `sandbox`:
 
-- The code sees what a terminal command in that sandbox sees: its filesystem
-  and network, plus whatever you mount or forward into it (`docker_volumes`,
-  forwarded credentials), and nothing else of the host. Its `workspace` (with `agent_helpers.py` and `.env`) is a directory
+- The code sees the sandbox's filesystem and network, host paths only where
+  you mount them into it (`docker_volumes`), and nothing else of the host. Its `workspace` (with `agent_helpers.py` and `.env`) is a directory
   inside the sandbox. A screenshot the code prints is copied to the host as
   bytes, so `screenshot_path` and native vision keep working; Hermes keeps the
   20 newest copies.
@@ -642,7 +641,7 @@ With `sandbox`:
   one exits after 30 minutes; in a container all of them end with it.
 - While `config.yaml` cannot be parsed, Hermes runs on the last settings it
   loaded, this one included. If the broken file sets `harness_placement`
-  (outside a comment) or cannot be opened, and no earlier value is known,
+  (outside a comment line) or cannot be opened, and no earlier value is known,
   calls are refused on a sandboxed terminal until the file is fixed.
 
 ## Companion tools

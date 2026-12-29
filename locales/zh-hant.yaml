@@ -2472,6 +2472,7 @@ cli:
     schedule_label: "排程"
     schedule_timeout: "⏱ 逾時 — 未建立工作。"
     schedule_edit_timeout: "⏱ 逾時 — 未修改工作。"
+    spend_label: "付費影片"
     spend_timeout: "⏱ 逾時 — 影片未開始。"
     schedule_outcome_deny: "已拒絕 — 未建立工作"
     schedule_outcome_deny_batch: "已拒絕 — 未建立這些工作"

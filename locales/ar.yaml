@@ -2472,6 +2472,7 @@ cli:
     schedule_label: "جدولة"
     schedule_timeout: "⏱ انتهت المهلة — لم يتم إنشاء المهمة."
     schedule_edit_timeout: "⏱ انتهت المهلة — لم يتم تعديل المهمة."
+    spend_label: "فيديو مدفوع"
     spend_timeout: "⏱ انتهت المهلة — لم يبدأ الفيديو."
     schedule_outcome_deny: "مرفوض — لم يتم إنشاء المهمة"
     schedule_outcome_deny_batch: "مرفوض — لم يتم إنشاء المهام"

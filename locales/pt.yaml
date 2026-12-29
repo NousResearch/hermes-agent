@@ -2472,6 +2472,7 @@ cli:
     schedule_label: "Agendamento"
     schedule_timeout: "⏱ Tempo esgotado — a tarefa não foi criada."
     schedule_edit_timeout: "⏱ Tempo esgotado — a tarefa não foi alterada."
+    spend_label: "Vídeo pago"
     spend_timeout: "⏱ Tempo esgotado — o vídeo não foi iniciado."
     schedule_outcome_deny: "negado — a tarefa não foi criada"
     schedule_outcome_deny_batch: "negado — as tarefas não foram criadas"

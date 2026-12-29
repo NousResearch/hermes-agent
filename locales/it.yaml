@@ -2472,6 +2472,7 @@ cli:
     schedule_label: "Pianificazione"
     schedule_timeout: "⏱ Tempo scaduto — il job non è stato creato."
     schedule_edit_timeout: "⏱ Tempo scaduto — il job non è stato modificato."
+    spend_label: "Video a pagamento"
     spend_timeout: "⏱ Tempo scaduto — il video non è stato avviato."
     schedule_outcome_deny: "negato — il job non è stato creato"
     schedule_outcome_deny_batch: "negato — i job non sono stati creati"

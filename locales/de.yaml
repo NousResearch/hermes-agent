@@ -2472,6 +2472,7 @@ cli:
     schedule_label: "Planen"
     schedule_timeout: "⏱ Zeitüberschreitung — der Job wurde nicht erstellt."
     schedule_edit_timeout: "⏱ Zeitüberschreitung — der Job wurde nicht geändert."
+    spend_label: "Kostenpflichtiges Video"
     spend_timeout: "⏱ Zeitüberschreitung — das Video wurde nicht gestartet."
     schedule_outcome_deny: "abgelehnt — der Job wurde nicht erstellt"
     schedule_outcome_deny_batch: "abgelehnt — die Jobs wurden nicht erstellt"

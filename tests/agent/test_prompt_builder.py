@@ -1,5 +1,6 @@
 """Tests for agent/prompt_builder.py — context scanning, truncation, skills index."""
 
+import codecs
 import json
 import logging
 import os
@@ -466,6 +467,19 @@ class TestBuildContextFilesPrompt:
 
 
     # --- AGENTS.md directory chain (port of grok-cli instructions.ts) ---
+
+    def test_loads_utf16_agents_md(self, tmp_path):
+        # Windows PowerShell 5.1 `Out-File` writes UTF-16 LE with a BOM and CRLF line endings.
+        (tmp_path / "AGENTS.md").write_bytes("Use Ruff.\r\nNo tabs.\r\n".encode("utf-16"))
+        result = build_context_files_prompt(cwd=str(tmp_path))
+        assert "Use Ruff.\nNo tabs." in result
+
+    @pytest.mark.parametrize("encoding, bom", [("utf-32-le", codecs.BOM_UTF32_LE), ("utf-32-be", codecs.BOM_UTF32_BE)])
+    def test_utf32_agents_md_is_skipped_not_garbled(self, tmp_path, encoding, bom):
+        # The UTF-32 LE mark opens with the UTF-16 LE one: read as UTF-16 it gave the model text full of NULs.
+        (tmp_path / "AGENTS.md").write_bytes(bom + "Use Ruff.".encode(encoding))
+        result = build_context_files_prompt(cwd=str(tmp_path))
+        assert "\x00" not in result and "Ruff" not in result
 
     def test_agents_md_chain_merges_root_to_cwd(self, tmp_path):
         # git-root AGENTS.md + intermediate + cwd are all merged, root first

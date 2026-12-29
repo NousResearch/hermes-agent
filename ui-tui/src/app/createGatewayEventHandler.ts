@@ -1,6 +1,6 @@
 import { execFile } from 'child_process'
 
-import { forceRedraw, onTerminalBackground, onTerminalForeground } from '@hermes/ink'
+import { forceRedraw, onTerminalBackground, onTerminalBackgroundChange, onTerminalForeground } from '@hermes/ink'
 import { stripAnsi } from '@hermes/shared/ansi'
 import { relativeLuminance } from '@hermes/shared/color'
 import type { MessageDeltaPayload, SubagentStatus, Usage } from '@hermes/shared/gateway-events'
@@ -355,6 +355,12 @@ export function syncThemeToTerminalBackground(): void {
 
   let resolved = false
 
+  const adopt = (hostBackground: string) => {
+    resolved = true
+    process.env.HERMES_TUI_BACKGROUND = hostBackground
+    reapplyTheme()
+  }
+
   onTerminalBackground(hex => {
     // Exactly-#000000 is the "unset default" fingerprint, not a measurement:
     // xterm.js reports it when the editor theme sets no terminal background
@@ -384,9 +390,15 @@ export function syncThemeToTerminalBackground(): void {
       return
     }
 
-    resolved = true
-    process.env.HERMES_TUI_BACKGROUND = hex
-    reapplyTheme()
+    adopt(hex)
+  })
+
+  // Mid-session theme switch (focus regain or a DEC 2031 notice re-probed OSC 11). Pins still outrank it
+  // in detectLightMode. An answer equal to the active skin's own OSC 11 paint says nothing about the host.
+  onTerminalBackgroundChange(hex => {
+    if (hex !== '#000000' && hex !== lastSkin?.colors?.background?.toLowerCase()) {
+      adopt(hex)
+    }
   })
 
   // Foreground tiebreaker for the distrusted-background case. The two OSC
@@ -400,13 +412,9 @@ export function syncThemeToTerminalBackground(): void {
 
     const inferred = polarityBackgroundFromForeground(hex)
 
-    if (!inferred) {
-      return
+    if (inferred) {
+      adopt(inferred)
     }
-
-    resolved = true
-    process.env.HERMES_TUI_BACKGROUND = inferred
-    reapplyTheme()
   })
 
   // Last-resort inference when the probe never answers (or answered with the
@@ -441,9 +449,7 @@ export function syncThemeToTerminalBackground(): void {
       // A real OSC-11 background answer still corrects it: that listener
       // intentionally doesn't gate on `resolved` (a measurement outranks an
       // inference).
-      resolved = true
-      process.env.HERMES_TUI_BACKGROUND = dark ? '#1e1e1e' : '#ffffff'
-      reapplyTheme()
+      adopt(dark ? '#1e1e1e' : '#ffffff')
     })
   }, 1500).unref?.()
 }

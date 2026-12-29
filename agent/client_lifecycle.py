@@ -903,6 +903,7 @@ class ClientLifecycleMixin:
         # Adopt only while the session still runs on the registry default or the previously-seen env value.
         return (base_url, api_key) != prev and current_base in {default_base, prev[0]} and not unchanged
 
+    @_credential_locked
     def _try_refresh_env_client_credentials(self) -> bool:
         """Adopt ``~/.hermes/.env`` credential/base-url edits at the turn boundary (a Settings save updates ``.env``
         but a live worker keeps init-time values). Adoption rule: ``_should_adopt_env_credentials``.

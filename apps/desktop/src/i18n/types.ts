@@ -3117,6 +3117,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     row: {
       pin: string
       unpin: string
+      /** Toast title when a pin the user made never reached the gateway. Classic says "session";
+       *  the redesign overlay replaces it with "chat". */
+      pinFailed: string
+      unpinFailed: string
       markUnread: string
       markRead: string
       unreadFailed: string

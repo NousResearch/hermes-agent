@@ -69,6 +69,8 @@ class GatewayReadyPayload(Payload):
     hud_origin: bool | None = None
     # Local owner accepts an explicit first-turn desktop observation request.
     observe_computer: bool | None = None
+    # Accepts ``prompt.submit`` ``automatic``; absent on a gateway that would refuse the key.
+    automatic_turns: bool | None = None
     #: Content etag of ``skin`` (``change_watcher.skin_etag``): a client that already holds this
     #: skin body can tell it is unchanged without comparing the body. Reconnects are the case this
     #: exists for; a first connect has no cache either way.

@@ -8,12 +8,7 @@ from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 from hermes_cli.config_schema import (
-    AttachmentsSection,
-    DatabaseSection,
-    FallbackSection,
-    RuntimeSection,
-    SessionSection,
-)
+    AttachmentsSection, DatabaseSection, FallbackSection, RuntimeSection, SessionSection)
 
 #: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
 #: user pins one. LEGACY_SANDBOX_IMAGES are the plain defaults that preceded the desktop stack
@@ -48,6 +43,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # 0/null disables.
     "max_live_sessions": 16,
     "session": SessionSection.defaults(),
+    # allow_cross_profile: false = session_search neither reads other profiles from this one nor this one
+    # from others. It limits that tool only; it does not isolate profiles (terminal/file tools still can).
+    "session_search": {"allow_cross_profile": True},
     # Where the TUI/desktop gateway stages session file attachments (uploads, pasted
     # text). "hermes-home" (default) keeps <profile home>/attachments — the dir
     # container backends bind-mount, so @file: refs resolve in the sandbox (#76577).
@@ -888,8 +886,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # CLI-only: cumulative turn output tokens on the live spinner ("· ↓ 1.2k tok").
         "spinner_token_flow": True,
         # Gateway tool-progress grouping where edits are supported: "accumulate" edits one bubble |
-        # "separate" one message per tool (noisier). Needs tool_progress enabled. Per-platform:
-        # display.platforms.<platform>.tool_progress_grouping.
+        # "latest" edits one that names only the current action | "separate" one message per tool (noisier).
+        # Needs tool_progress enabled. Per-platform: display.platforms.<platform>.tool_progress_grouping.
         "tool_progress_grouping": "accumulate",
         # Custom long-running status phrases. Defaults: gateway/assets/status_phrases.yaml.
         # `path`/`paths` = HERMES_HOME-relative YAML files/dirs (or conventional status_phrases.yaml

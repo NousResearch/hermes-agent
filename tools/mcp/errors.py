@@ -28,6 +28,7 @@ from typing import Any, List, Optional
 from urllib.parse import urlparse
 from agent.retry_utils import parse_retry_after_seconds
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS, _http_rejection_detail, _unwrap_exception_group
+from tools.mcp.missing_scope import insufficient_scope
 from tools.mcp.models import _sanitize_error
 
 logger = logging.getLogger("tools.mcp.client")
@@ -215,9 +216,10 @@ def _tools_call_id(request):
 
 async def _clear_prior_rpc_status(request) -> None:
     """An OAuth resend can run without returning headers to the response hook."""
-    statuses = _TOOL_CALL_STATUSES.get()
-    if statuses and (rid := _tools_call_id(request)) is not None:
-        statuses.pop(rid, None)
+    prior = [seen for seen in (_TOOL_CALL_STATUSES.get(), _TOOL_CALL_REJECTIONS.get()) if seen]
+    if prior and (rid := _tools_call_id(request)) is not None:
+        for seen in prior:
+            seen.pop(rid, None)
 
 
 def _make_http_rejection_recorder(sink: dict):
@@ -274,7 +276,7 @@ def _make_http_rejection_recorder(sink: dict):
                       retry_at=None if retry_after is None else time.monotonic() + retry_after)
         sink.update(detail)
         if rejections is not None and rid is not None:
-            rejections[rid] = detail
+            rejections[rid] = {**detail, "missing_scope": insufficient_scope(response)}
 
     return _record
 

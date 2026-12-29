@@ -271,10 +271,11 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         """True only when native streaming is active (gates in-stream tool progress)."""
         return self._use_native_streaming
 
-    def on_tool_progress(self, line: str) -> None:
-        """Thread-safe: overlay a tool-progress line in the native bubble until the next delta."""
+    def on_tool_progress(self, line: str, *, replace: bool = False) -> None:
+        """Thread-safe: overlay a tool-progress line in the native bubble until the next delta.
+        ``replace``: instead of the lines already there."""
         if line:
-            self._queue.put((_TOOL_PROGRESS, line))
+            self._queue.put((_TOOL_PROGRESS, line, replace))
 
     def _compose_frame_content(self, text: str) -> str:
         """Native frame content: ``text`` (already redacted), with any tool-progress lines below a rule."""
@@ -763,6 +764,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                 self._adopt_final_text(item[1])
             elif kind is _TOOL_PROGRESS:  # keep draining to batch simultaneous lines
                 if self._use_native_streaming:
+                    if item[2]:
+                        self._tool_progress_lines.clear()
                     self._tool_progress_lines.append(item[1])
                     self._tool_progress_active = True
             elif kind is _APPROVAL_BOUNDARY:

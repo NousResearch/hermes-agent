@@ -616,6 +616,9 @@ def _notice_only(name):
 def _command_event(source, typed, files):
     from gateway.platforms.base import MessageEvent
     from gateway.platforms.event import MessageType
+    from gateway.session_identity import replace_source
+    if source.is_bot:
+        source = replace_source(source, is_bot=False)  # the viewer asks, not the bot that wrote last
     if not files:
         return MessageEvent(text=typed, source=source)
     return MessageEvent(text=typed, source=source, message_type=MessageType.DOCUMENT,

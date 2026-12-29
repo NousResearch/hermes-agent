@@ -1130,6 +1130,14 @@ hosted_rooms:
 #   min_vacuum_interval_days: 30
 #   min_interval_hours: 24
 #   orphan_end_grace_s: 300
+#
+# Set allow_cross_profile to false (default: true) to keep this profile out of
+# cross-profile session_search, in both directions: its agent cannot read other
+# profiles' sessions and theirs cannot read its own. It limits session_search
+# only and does not isolate profiles: an agent with terminal or file tools can
+# still read another profile's files.
+# session_search:
+#   allow_cross_profile: false
 
 # Optional direct endpoint for autonomous Bot Mode rooms spanning gateways.
 # Leave unset for the safe default: Desktop coordinates cross-gateway rooms and

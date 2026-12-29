@@ -778,6 +778,7 @@ How `mentions` mode gates:
 - A peer-bot message is accepted **only when the message itself contains a current `@mention` of this bot** — in its text or its Block Kit blocks. Thread history does not count: a bot having been mentioned earlier in the thread, replies to the bot's own messages, and active thread sessions do **not** admit later unmentioned peer-bot messages. This is deliberate — it is what breaks agent-to-agent ack/status loops.
 - Human messages are unaffected; normal mention gating applies to them.
 - Hermes always ignores its own messages, in every mode, to prevent self-echo loops.
+- An admitted bot can talk to the agent, but it runs a slash command (`@hermes /new`, `/approve`, ...) only if `group_allow_admin_from` names it or `group_user_allowed_commands` lists the command. See [Other bots in a chat](./index.md#other-bots-in-a-chat).
 
 `mentions` is the recommended mode for bot-to-bot collaboration: each agent must explicitly summon the other per turn. Avoid `all` unless every peer bot's own reply policy is loop-safe — two bots that answer everything will answer each other forever. Detection covers labeled bot messages (`bot_id`, `subtype: bot_message`), app-originated events, and unlabeled bot *users* (probed via `users.info`), so peer Hermes agents are filtered consistently across workspaces.
 

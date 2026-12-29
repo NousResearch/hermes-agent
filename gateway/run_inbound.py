@@ -42,6 +42,7 @@ from gateway.run_turn_setup_guard import (
     pending_setup_busy_notice, run_bounded_durable_cleanup,
 )
 from gateway.session import SessionSource, build_session_context, label_shared_sender
+from gateway.slash_access import is_peer_bot, policy_for_runner_source
 from gateway.turn_lease import TurnLeaseTimeoutError
 from hermes_cli.observability.shared_metrics_busy import (
     note_busy_admitting, note_busy_outcome, settle_busy_arrival, stamp_busy_arrival)
@@ -337,7 +338,6 @@ class GatewayInboundMixin(
         """Whether *event*'s sender may not answer the pending ``/update`` prompt (not its opener nor
         an admin of the chat scope): their message is ordinary chat, never the update answer."""
         from gateway.approval_actor import update_prompt_refusal
-        from gateway.slash_access import policy_for_runner_source
         return update_prompt_refusal(event.user_id or event.source.user_id,
                                      admin_ids=policy_for_runner_source(self, event.source).admin_user_ids) is not None
 
@@ -481,7 +481,6 @@ class GatewayInboundMixin(
 
     def _prompt_admin_ids(self, event: MessageEvent):
         """The answer policy of the chat *event* arrived in (admins + its slash floor)."""
-        from gateway.slash_access import policy_for_runner_source
         return policy_for_runner_source(self, event.source)
 
     async def _release_pending_clarify(self, pending, source) -> bool:
@@ -644,10 +643,11 @@ class GatewayInboundMixin(
         if _cmd_def_inner is None and (retired := retired_command_notice(_evt_cmd)):
             return True, retired  # renamed: answered mid-run, never queued as the next turn
         if _cmd_def_inner:
-            # /status and /context are intentionally pre-gate so users always see session state.
-            if _cmd_def_inner.name == "status":
+            # /status and /context are intentionally pre-gate so users always see session state (a bot
+            # needs a list for them too: it passes the gate below, then the busy dispatch runs them).
+            if _cmd_def_inner.name == "status" and not is_peer_bot(source):
                 return True, await self._handle_status_command(event)
-            if _cmd_def_inner.name == "context":
+            if _cmd_def_inner.name == "context" and not is_peer_bot(source):
                 return True, await self._handle_context_command(event)
             # Slash access control mirrors the cold-path gate so non-admins can't bypass gating
             # just because an agent is busy. /help and /whoami are the always-allowed floor.
@@ -926,7 +926,7 @@ class GatewayInboundMixin(
             return False, None, command, canonical
 
         # Per-platform slash access control: only active when the operator set ``allow_admin_from``
-        # for the source's scope; then non-admins get ``user_allowed_commands`` plus the
+        # for the source's scope, or for a bot; then non-admins get ``user_allowed_commands`` plus the
         # /help, /whoami floor. Plain chat is never gated.
         _denied = await self._slash_access_reply(source, canonical, event.get_command_args() or "")
         if _denied is not None:

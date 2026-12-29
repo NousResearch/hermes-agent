@@ -11,7 +11,7 @@ from typing import Any, Dict, Optional
 
 from agent.redact import redact_sensitive_text
 from agent.redaction.cut import hidden_head
-from agent.retry_utils import _status_of
+from agent.retry_utils import _status_of, unwrap_error_list
 
 # Substrings of the plain ``ValueError`` jiter (the openai/anthropic SDKs' SSE JSON parser)
 # raises for a truncated/corrupted event-stream frame — wire trouble, not local validation
@@ -261,7 +261,7 @@ class ApiErrorSummaryMixin:
             return timeout_summary
 
         if is_provider_stream_parse_error(error):
-            return f"Malformed provider streaming response: {raw[:300]}"
+            return f"Malformed provider streaming response: {hidden_head(raw, 300, redact_sensitive_text)}"
 
         prefix = _http_prefix(error)
         # Cloudflare / proxy HTML pages: grab the <title> (and Ray ID) for a clean summary
@@ -279,12 +279,12 @@ class ApiErrorSummaryMixin:
             return hidden_head(raw, 1000, redact_sensitive_text)
 
         # JSON body errors from OpenAI/Anthropic SDKs
-        body = getattr(error, "body", None)
+        body = unwrap_error_list(getattr(error, "body", None))
         if isinstance(body, dict):
             msg = body.get("error", {}).get("message") if isinstance(body.get("error"), dict) else body.get("message")
             if msg:
-                msg = ApiErrorSummaryMixin._coerce_api_error_detail(msg)
-                return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{msg[:300]}")
+                msg = hidden_head(ApiErrorSummaryMixin._coerce_api_error_detail(msg), 300, redact_sensitive_text)
+                return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{msg}")
 
         # SDK may leave body empty while httpx has the payload. Redact: the body is attacker-influenced
         # and may echo Authorization / x-api-key / request JSON.
@@ -299,7 +299,7 @@ class ApiErrorSummaryMixin:
                 snippet = ""
             if snippet:
                 try:
-                    payload = json.loads(snippet)
+                    payload = unwrap_error_list(json.loads(snippet))
                 except (json.JSONDecodeError, TypeError):
                     payload = None
                 if isinstance(payload, dict):
@@ -311,7 +311,7 @@ class ApiErrorSummaryMixin:
                 return hidden_head(f"{prefix}{snippet}", len(prefix) + 300, redact_sensitive_text)
 
         # Fallback: truncate the raw string but give more room than 200 chars
-        return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{raw[:500]}")
+        return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{hidden_head(raw, 500, redact_sensitive_text)}")
 
     def _mask_api_key_for_logs(self, key: Any) -> Optional[str]:
         # Azure Foundry Entra ID bearer providers are callables — never invoke them in log

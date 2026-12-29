@@ -184,6 +184,12 @@ class RemotePluginContext:
 
         self._runtime.ctx_call(self._plugin_key, self._load, "register_subagent_observer", receive)
 
+    def request_approval(self, action: str, reason: str, *, rule_key: str = "") -> bool:
+        # Hermes cannot see this host's event loop, so the check on it runs here.
+        from hermes_cli.plugin_choices import refuses_event_loop
+        return not refuses_event_loop("request_approval") and self._runtime.ctx_call(
+            self._plugin_key, self._load, "request_approval", action, reason, rule_key=rule_key) is True
+
     def cron_delivery_platforms(self, job_id: Optional[str] = None) -> Optional[tuple[str, ...]]:
         result = self._runtime.ctx_call(self._plugin_key, self._load, "cron_delivery_platforms", job_id)
         return None if result is None else tuple(result)

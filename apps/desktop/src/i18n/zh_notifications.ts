@@ -4,6 +4,8 @@ export const zhNotifications = {
   intro: '原生桌面通知，区别于应用内提示。设置按设备保存，每台电脑各自独立。',
   enableAll: '启用通知',
   enableAllDesc: '关闭后静音下方所有通知。',
+  soundOnly: '仅声音（无横幅）',
+  soundOnlyDesc: '用一声短促提示音代替系统通知——不显示横幅，macOS 上也不会让 Dock 图标跳动。',
   focusedHint: '完成提醒仅在 Hermes 处于后台时触发。',
   kinds: {
     approval: {

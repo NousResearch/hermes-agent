@@ -389,6 +389,7 @@ export type DesktopFeatureToggle =
   | 'intro_splash'
   | 'native_notifications'
   | 'notification_kind'
+  | 'notification_sound_only'
   | 'reactions'
   | 'simplified_sidebar'
   | 'thread_timeline'

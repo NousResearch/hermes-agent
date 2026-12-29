@@ -23,11 +23,12 @@ vi.mock('@/store/native-notifications', async () => {
   const { atom } = await import('nanostores')
 
   return {
-    $nativeNotifyPrefs: atom({ enabled: false, kinds: {} }),
+    $nativeNotifyPrefs: atom({ enabled: false, kinds: {}, soundOnly: false }),
     NATIVE_NOTIFICATION_KINDS: [],
     sendTestNativeNotification: vi.fn(),
     setNativeNotifyEnabled: vi.fn(),
-    setNativeNotifyKind: vi.fn()
+    setNativeNotifyKind: vi.fn(),
+    setNativeNotifySoundOnly: vi.fn()
   }
 })
 

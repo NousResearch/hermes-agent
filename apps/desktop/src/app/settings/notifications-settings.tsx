@@ -33,7 +33,8 @@ import {
   NATIVE_NOTIFICATION_KINDS,
   sendTestNativeNotification,
   setNativeNotifyEnabled,
-  setNativeNotifyKind
+  setNativeNotifyKind,
+  setNativeNotifySoundOnly
 } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import { type PresenceInputAge, windowPresenceReporter } from '@/store/presence'
@@ -165,7 +166,7 @@ function NotificationsAlertsCard({
   renderKind
 }: {
   kindRows: readonly (typeof NATIVE_NOTIFICATION_KINDS)[number][]
-  prefs: { enabled: boolean }
+  prefs: { enabled: boolean; soundOnly: boolean }
   redesign: boolean
   renderKind: (kind: (typeof NATIVE_NOTIFICATION_KINDS)[number]) => ReactNode
 }) {
@@ -180,6 +181,15 @@ function NotificationsAlertsCard({
         id={settingElementId(SETTING_IDS.notifications.enableAll)}
         label={copy.enableAll}
         onChange={setNativeNotifyEnabled}
+      />
+
+      <ToggleRow
+        checked={prefs.enabled && prefs.soundOnly}
+        description={copy.soundOnlyDesc}
+        disabled={!prefs.enabled}
+        id={settingElementId(SETTING_IDS.notifications.soundOnly)}
+        label={copy.soundOnly}
+        onChange={setNativeNotifySoundOnly}
       />
       {!redesign && hostHas('browserNotifications') && <BrowserPermissionRow />}
       {kindRows.map(renderKind)}

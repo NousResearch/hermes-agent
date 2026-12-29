@@ -4,6 +4,8 @@ export const jaNotifications = {
   intro: 'アプリ内トーストとは別の、ネイティブのデスクトップ通知です。設定は端末ごとに保存されます。',
   enableAll: '通知を有効にする',
   enableAllDesc: 'オフで以下の通知をすべて無効にします。',
+  soundOnly: 'サウンドのみ（バナーなし）',
+  soundOnlyDesc: 'システム通知の代わりに短いチャイムを鳴らします。バナーも macOS の Dock アイコンのバウンドもありません。',
   focusedHint: '完了通知は Hermes がバックグラウンドにあるときのみ表示されます。',
   kinds: {
     approval: {

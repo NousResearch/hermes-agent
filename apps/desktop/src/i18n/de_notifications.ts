@@ -4,6 +4,8 @@ export const deNotifications = {
   intro: 'OS-Benachrichtigungen (keine In-App-Toasts). Pro Gerät.',
   enableAll: 'Benachrichtigungen aktivieren',
   enableAllDesc: 'Aus schaltet jede Benachrichtigung unten stumm.',
+  soundOnly: 'Nur Ton (keine Banner)',
+  soundOnlyDesc: 'Spielt einen kurzen Klingelton, statt Systembenachrichtigungen anzuzeigen — keine Banner und kein Docksymbol-Hüpfen unter macOS.',
   focusedHint: 'Abschluss-Alerts feuern nur, während Hermes im Hintergrund ist.',
   kinds: {
     approval: {

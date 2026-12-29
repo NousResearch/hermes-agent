@@ -1,0 +1,25 @@
+name: meshy-image
+title: Meshy AI Image Generation
+repo: https://github.com/howard-bitruvian/hermes-plugin-meshy-image
+sha: 0e01bf0b81e26792ddb92c67439ac4cbd7c256d6
+version: "0.1.0"
+requires_hermes: ">=1.1.0"
+description: >-
+  Native Meshy AI API v2 ImageGenProvider backend (image_gen.provider: meshy)
+  for Hermes built-in image_generate — text-to-image, image-to-image (up to 5
+  references), 11 Nano Banana and GPT Image models, and per-prompt transparent
+  PNG cutouts with zero third-party dependencies.
+maintainer: howard-bitruvian
+tier: community
+category: tools
+docs_url: https://github.com/howard-bitruvian/hermes-plugin-meshy-image#readme
+readme: true
+image: https://raw.githubusercontent.com/howard-bitruvian/hermes-plugin-meshy-image/0e01bf0b81e26792ddb92c67439ac4cbd7c256d6/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/howard-bitruvian/hermes-plugin-meshy-image/0e01bf0b81e26792ddb92c67439ac4cbd7c256d6/docs/screenshot-overview.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - MESHY_API_KEY

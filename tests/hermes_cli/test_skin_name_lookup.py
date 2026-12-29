@@ -14,6 +14,7 @@ from hermes_constants import get_hermes_home
 def _fresh_skin_state(monkeypatch):
     monkeypatch.setattr(skin_engine, "_active_skin", None)
     monkeypatch.setattr(skin_engine, "_active_skin_name", "default")
+    skin_engine._stays_in_skins_dir.cache_clear()
 
 
 def _write_skin(path, name):
@@ -51,6 +52,14 @@ def test_change_watcher_does_not_look_outside_the_skins_folder(monkeypatch):
     for name in _outside_spellings():
         _configure(name)
         assert server._skin_sig() == ("default", None), name
+
+
+def test_reading_the_setting_repeatedly_warns_once(caplog):
+    """The change watcher reads it twice a second."""
+    for _ in range(5):
+        assert skin_engine.configured_skin_name({"display": {"skin": "../outside"}}) == "default"
+    assert [record.getMessage() for record in caplog.records] == [
+        "Skin '../outside' is not a name in the skins folder, ignoring it"]
 
 
 def test_skin_set_does_not_edit_a_file_outside_the_skins_folder():

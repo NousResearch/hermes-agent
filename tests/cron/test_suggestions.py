@@ -10,19 +10,15 @@ from unittest.mock import patch
 
 import pytest
 
-
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     """A cron.suggestions module bound to an isolated HERMES_HOME."""
     home = tmp_path / ".hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
-    import hermes_constants
-    importlib.reload(hermes_constants)
     import cron.suggestions as s
     importlib.reload(s)
     return s
-
 
 def _add(store, key="k1", title="Test", source="catalog", schedule="0 9 * * *"):
     return store.add_suggestion(
@@ -32,7 +28,6 @@ def _add(store, key="k1", title="Test", source="catalog", schedule="0 9 * * *"):
         job_spec={"prompt": "do it", "schedule": schedule, "name": title, "deliver": "origin"},
         dedup_key=key,
     )
-
 
 class TestStore:
     def test_explicit_file_override_wins_over_profile_home(self, tmp_path, monkeypatch):
@@ -80,13 +75,55 @@ class TestStore:
         assert (profile_b / "cron" / "suggestions.json").exists()
         assert not (profile_a / "cron" / "suggestions.json").exists()
 
-    def test_add_and_list_pending(self, store):
-        rec = _add(store)
-        assert rec is not None
-        pending = store.list_pending()
-        assert len(pending) == 1
-        assert pending[0]["title"] == "Test"
-        assert pending[0]["status"] == "pending"
+    def test_offer_follows_the_writing_profiles_policy_not_a_late_allow(self, tmp_path):
+        """An offer decided while profile A (on) was active, written after the switch to B (off) or C
+        (unreadable value), creates nothing there; the user's own ask still does."""
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        import cron.suggestions as suggestions_mod
+
+        homes = {}
+        for name, cron_yaml in (("on", ""), ("off", "cron:\n  proactive: off\n"),
+                                ("unresolved", "cron:\n  proactive: maybe\n")):
+            homes[name] = tmp_path / name
+            homes[name].mkdir()
+            (homes[name] / "config.yaml").write_text(cron_yaml)
+
+        def in_home(name, fn):
+            token = set_hermes_home_override(homes[name])
+            try:
+                return fn()
+            finally:
+                reset_hermes_home_override(token)
+
+        assert in_home("on", lambda: _add(suggestions_mod, key="a")) is not None  # the "allow" A saw
+        for name in ("off", "unresolved"):
+            assert in_home(name, lambda: _add(suggestions_mod, key="late")) is None
+            assert not (homes[name] / "cron" / "suggestions.json").exists()
+        assert [in_home(n, suggestions_mod.suggestion_policy) for n in homes] == ["on", "off", "unavailable"]
+        asked = in_home("off", lambda: suggestions_mod.add_suggestion(
+            title="Asked", description="d", source="catalog", dedup_key="asked", requested=True,
+            job_spec={"prompt": "p", "schedule": "0 9 * * *", "name": "Asked", "deliver": "origin"}))
+        assert asked is not None and asked["title"] == "Asked"
+
+    @pytest.mark.parametrize("content, expected", [
+        (None, "on"),  # no config.yaml at all: the default stays on
+        ("cron: [unterminated\n", "unavailable"),  # unreadable, nothing good kept: never "on" by default
+    ])
+    def test_an_unreadable_config_without_a_good_copy_offers_nothing(self, tmp_path, content, expected):
+        """Review of 8c316c53: a config.yaml that cannot be parsed, with no last good copy, read as "no
+        cron section" and so as the default "on"; nothing proactive may be offered until it resolves."""
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        import cron.suggestions as suggestions_mod
+        home = tmp_path / "broken"
+        home.mkdir()
+        if content is not None:
+            (home / "config.yaml").write_text(content)
+        token = set_hermes_home_override(home)
+        try:
+            assert suggestions_mod.suggestion_policy() == expected
+            assert (_add(suggestions_mod, key="x") is None) is (expected != "on")
+        finally:
+            reset_hermes_home_override(token)
 
     def test_dedup_blocks_duplicate_pending(self, store):
         assert _add(store, key="dup") is not None
@@ -182,7 +219,6 @@ class TestStore:
         # Dismissed record retained so its dedup_key still latches.
         assert _add(store, key="b") is None
 
-
 class TestCatalog:
     def test_seed_registers_all_entries(self, store):
         from cron.suggestion_catalog import CATALOG, seed_catalog_suggestions
@@ -190,7 +226,6 @@ class TestCatalog:
         created = seed_catalog_suggestions(add_fn=store.add_suggestion)
         assert len(created) == len(CATALOG)
         assert len(store.list_pending()) == min(len(CATALOG), store.MAX_PENDING)
-
 
     def test_no_catalog_prompt_bakes_in_absolute_script_path(self):
         from cron.suggestion_catalog import CATALOG, classify_items_script_path
@@ -201,10 +236,9 @@ class TestCatalog:
         for entry in CATALOG:
             assert classify_items_script_path() not in entry.job_spec.get("prompt", ""), entry.key
 
-
 class TestBlueprintBridge:
     def test_blueprint_registers_suggestion(self, store):
-        from tools.blueprints import BlueprintSpec, register_blueprint_suggestion
+        from cron.skill_blueprints import BlueprintSpec, register_blueprint_suggestion
 
         spec = BlueprintSpec(skill_name="morning-brief", schedule="0 8 * * *", deliver="telegram")
         with patch("cron.suggestions.add_suggestion", store.add_suggestion):
@@ -213,7 +247,7 @@ class TestBlueprintBridge:
         assert rec["source"] == "blueprint"
         assert rec["job_spec"]["skills"] == ["morning-brief"]
         assert rec["job_spec"]["schedule"] == "0 8 * * *"
-
+        assert rec["job_spec"]["deliver"] == "telegram"
 
 class TestCommandHandler:
     def test_bare_lists_pending(self, store):
@@ -224,6 +258,3 @@ class TestCommandHandler:
             with patch.dict("sys.modules"):
                 out = handle_suggestions_command("")
         assert "Daily thing" in out
-
-
-

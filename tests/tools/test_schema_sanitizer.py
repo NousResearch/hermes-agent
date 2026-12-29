@@ -266,6 +266,32 @@ def test_strip_responses_mixed_formats():
     assert result[1]["parameters"]["type"] == "object"
 
 
+def test_strip_keeps_properties_named_like_keywords():
+    """A ``properties`` map is property names, not keywords: a tool with params named ``type``,
+    ``format`` and ``pattern`` keeps all three (only the keywords inside each schema go)."""
+    params = {
+        "type": "object",
+        "properties": {
+            "type": {"type": "string", "enum": ["png", "jpg"]},
+            "format": {"type": "string", "pattern": "^[a-z]+$"},
+            "pattern": {"type": "object", "properties": {"type": {"type": "string"},
+                                                         "format": {"type": "string",
+                                                                    "format": "uri"}}},
+        },
+        "required": ["type", "format", "pattern"],
+    }
+    tools = [{"type": "function", "function": {"name": "export", "parameters": params}}]
+
+    result, stripped = strip_pattern_and_format(tools)
+
+    props = result[0]["function"]["parameters"]["properties"]
+    assert set(props) == {"type", "format", "pattern"}
+    assert set(props["pattern"]["properties"]) == {"type", "format"}
+    assert props["format"] == {"type": "string"}
+    assert props["pattern"]["properties"]["format"] == {"type": "string"}
+    assert stripped == 2
+
+
 # ─────────────────────────────────────────────────────────────────────────
 # strip_slash_enum — reactive recovery when xAI's /v1/responses (and
 # /v1/chat/completions) grammar-compiler rejects enum values containing
@@ -475,7 +501,7 @@ def test_null_plus_const_union_ordering_with_nullable_strip():
     the remaining null branch by collapsing consts and keeping nullability as
     a hint.
     """
-    from tools.mcp_tool_schema import _normalize_mcp_input_schema
+    from tools.mcp.schema import _normalize_mcp_input_schema
 
     schema = {
         "type": "object",
@@ -498,7 +524,7 @@ def test_null_plus_const_union_ordering_with_nullable_strip():
 
 
 def test_normalize_mcp_input_schema_collapses_const_unions():
-    from tools.mcp_tool_schema import _normalize_mcp_input_schema
+    from tools.mcp.schema import _normalize_mcp_input_schema
 
     schema = {
         "type": "object",
@@ -535,7 +561,7 @@ def test_normalize_mcp_input_schema_preserves_constraint_fragments():
     failed client-side validation while the MCP server was healthy.
     """
     from jsonschema.validators import Draft202012Validator  # what tool_search_validation selects
-    from tools.mcp_tool_schema import _normalize_mcp_input_schema
+    from tools.mcp.schema import _normalize_mcp_input_schema
 
     out = _normalize_mcp_input_schema({
         "type": "object",
@@ -563,7 +589,7 @@ def test_normalize_mcp_input_schema_preserves_constraint_fragments():
 def test_normalize_mcp_input_schema_still_repairs_declared_objects():
     """The dangling-``required`` repair (PR #4651, Gemini 400s otherwise) still fires on the
     root and on nested nodes that declare ``properties``/``type`` — only bare fragments are exempt."""
-    from tools.mcp_tool_schema import _normalize_mcp_input_schema
+    from tools.mcp.schema import _normalize_mcp_input_schema
 
     out = _normalize_mcp_input_schema({
         "type": "object",
@@ -591,3 +617,34 @@ def test_builtin_tool_without_required_gets_empty_required_list():
         "properties": {"opts": {"type": "object", "properties": {"k": {"type": "string"}}}},
     })])[0]["function"]["parameters"]
     assert nested["properties"]["opts"]["required"] == []
+
+
+# ---------------------------------------------------------------------------
+# #131278: llama.cpp's json-schema-to-grammar rejects bounded repetition >= 2000
+# ---------------------------------------------------------------------------
+
+
+def _walk_schema(node):
+    if isinstance(node, dict):
+        yield node
+        for v in node.values():
+            yield from _walk_schema(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _walk_schema(v)
+
+
+def test_registered_tool_schemas_stay_inside_llama_cpp_repetition_limit():
+    """No built-in tool may ship a length/count bound of 2000+ (llama.cpp rejects the whole request)."""
+    import model_tools
+    from tools.registry import registry
+    offenders = []
+    for name in registry.get_all_tool_names():
+        entry = registry.get_entry(name)
+        schema = getattr(entry, "schema", None) or {}
+        for node in _walk_schema(schema.get("parameters", {})):
+            for key in ("maxLength", "minLength", "maxItems", "minItems"):
+                val = node.get(key)
+                if isinstance(val, int) and val >= 2000:
+                    offenders.append((name, key, val))
+    assert not offenders, offenders

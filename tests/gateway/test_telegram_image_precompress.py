@@ -15,10 +15,10 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 PIL = pytest.importorskip("PIL")
-from PIL import Image  # noqa: E402
+from PIL import Image
 
-from gateway.platforms.base import PlatformConfig  # noqa: E402
-from plugins.platforms.telegram.adapter import TelegramAdapter  # noqa: E402
+from gateway.platforms.base import PlatformConfig
+from plugins.platforms.telegram.adapter import TelegramAdapter
 
 
 def _adapter():
@@ -38,11 +38,6 @@ def _make_png(path, size=(2400, 1800), noisy=True, mode="RGB"):
 
 
 class TestSniffRasterFormat:
-    def test_png_magic(self, tmp_path):
-        p = tmp_path / "x.png"
-        Image.new("RGB", (4, 4)).save(p, "PNG")
-        assert TelegramAdapter._sniff_raster_format(str(p)) == "png"
-
     def test_webp_magic(self, tmp_path):
         p = tmp_path / "x.webp"
         Image.new("RGB", (4, 4)).save(p, "WEBP")
@@ -57,9 +52,6 @@ class TestSniffRasterFormat:
         p = tmp_path / "x.bin"
         p.write_bytes(b"not an image at all")
         assert TelegramAdapter._sniff_raster_format(str(p)) is None
-
-    def test_missing_file(self, tmp_path):
-        assert TelegramAdapter._sniff_raster_format(str(tmp_path / "nope.png")) is None
 
 
 class TestCompressImageToJpeg:

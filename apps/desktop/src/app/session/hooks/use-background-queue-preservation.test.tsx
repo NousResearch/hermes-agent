@@ -18,6 +18,8 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   $queuedPromptsBySession.set({})
+  // Queue mutations build on the persisted map, not the atom.
+  window.localStorage.removeItem('hermes.desktop.composerQueue.v1')
   $parkedQueueSessions.set({})
   $sessions.set([])
   setSessionsLoading(true)
@@ -66,7 +68,8 @@ it.each(['rejection', 'transport error'])(
     }
 
     expect(submitText).toHaveBeenCalledTimes(MAX_AUTO_DRAIN_ATTEMPTS)
-    expect(submitText.mock.calls.every(call => call[0] === first.text)).toBe(true)
+    // One pop sends the whole waiting run as one message, and every retry resends that same message.
+    expect(submitText.mock.calls.every(call => call[0] === `${first.text}\n\n${second.text}`)).toBe(true)
     expect(getQueuedPrompts('hidden-bot-chat').map(entry => entry.id)).toEqual([first.id, second.id])
   }
 )

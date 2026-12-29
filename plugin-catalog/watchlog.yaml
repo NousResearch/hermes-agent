@@ -1,0 +1,28 @@
+name: watchlog
+title: Watchlog
+repo: https://github.com/watchlogdev/hermes-plugin-watchlog
+sha: c91c4fd1b1d10363a4bc29ca9be2a160ef71cfe6
+version: "1.0.1"
+description: "Luxury watch prices for Hermes through the Watchlog API: search the watch market by model or listing, read the price history of a reference (new or pre-owned, by sellers' region), and keep a watchlist that checks prices on a schedule and emails on drops. Disclosure — sends the tool arguments to www.watchlog.dev with your WATCHLOG_API_KEY. Searching, price history and the watchlist are free; each price check of a tracked product uses 1 Watchlog credit and each alert email a few (stated in each tool description). watchlog_track_product, watchlog_update_tracking, watchlog_check_now and watchlog_stop_tracking change your Watchlog watchlist, and Watchlog emails the account owner on price alerts; watchlog_stop_tracking removes a tracked product and its price history from your Watchlog watchlist without a Hermes approval prompt. Reads the key only through Hermes's secret scope. Registers 9 tools, no hooks or middleware, writes no files, starts no processes, has no telemetry or self-updater, and uses only the Python standard library."
+maintainer: watchlogdev
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/watchlogdev/hermes-plugin-watchlog#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - watchlog_search_watches
+    - watchlog_price_history
+    - watchlog_track_product
+    - watchlog_list_tracked
+    - watchlog_tracked_product
+    - watchlog_update_tracking
+    - watchlog_check_now
+    - watchlog_stop_tracking
+    - watchlog_account
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - WATCHLOG_API_KEY

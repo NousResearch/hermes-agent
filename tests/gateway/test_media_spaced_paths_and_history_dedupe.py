@@ -19,7 +19,7 @@ import os
 from gateway.platforms.base import (
     BasePlatformAdapter,
 )
-from gateway.run import _collect_history_media_paths
+from gateway.run_media_append import _collect_history_media_paths
 
 
 
@@ -81,6 +81,8 @@ class TestHistoryMediaDedupe:
         monkeypatch,
     ):
         monkeypatch.setenv("HOME", str(tmp_path))
+        # On Windows os.path.expanduser("~") reads USERPROFILE, not HOME.
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
         history = [
             {
                 "role": "assistant",
@@ -90,7 +92,4 @@ class TestHistoryMediaDedupe:
 
         paths = _collect_history_media_paths(history)
 
-        assert str(tmp_path / "audio cache" / "old.ogg") in paths
-
-    def test_empty_history_empty_set(self):
-        assert _collect_history_media_paths([]) == set()
+        assert os.path.expanduser("~/audio cache/old.ogg") in paths

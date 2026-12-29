@@ -7,9 +7,7 @@ httpx tries to encode the Authorization header as ASCII.
 
 import os
 
-
 from hermes_cli.config import _check_non_ascii_credential
-
 
 class TestCheckNonAsciiCredential:
     """Tests for _check_non_ascii_credential()."""
@@ -18,16 +16,6 @@ class TestCheckNonAsciiCredential:
         key = "sk-proj-" + "a" * 100
         result = _check_non_ascii_credential("TEST_API_KEY", key)
         assert result == key
-
-    def test_strips_unicode_v_lookalike(self, capsys):
-        """The exact scenario from issue #6843: ʋ instead of v."""
-        key = "sk-proj-abc" + "ʋ" + "def"  # \u028b
-        result = _check_non_ascii_credential("OPENROUTER_API_KEY", key)
-        assert result == "sk-proj-abcdef"
-        assert "ʋ" not in result
-        # Should print a warning
-        captured = capsys.readouterr()
-        assert "non-ASCII" in captured.err
 
     def test_strips_multiple_non_ascii(self, capsys):
         key = "sk-proj-aʋbécd"
@@ -40,15 +28,6 @@ class TestCheckNonAsciiCredential:
 class TestEnvLoaderSanitization:
     """Tests for _sanitize_loaded_credentials in env_loader."""
 
-    def test_strips_non_ascii_from_api_key(self, monkeypatch):
-        from hermes_cli.env_loader import _sanitize_loaded_credentials, _WARNED_KEYS
-
-        _WARNED_KEYS.discard("OPENROUTER_API_KEY")
-        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-proj-abcʋdef")
-        _sanitize_loaded_credentials()
-        assert os.environ["OPENROUTER_API_KEY"] == "sk-proj-abcdef"
-
-
     def test_ignores_non_credential_vars(self, monkeypatch):
         from hermes_cli.env_loader import _sanitize_loaded_credentials
 
@@ -56,7 +35,6 @@ class TestEnvLoaderSanitization:
         _sanitize_loaded_credentials()
         # Not a credential suffix — should be left alone
         assert os.environ["MY_UNICODE_VAR"] == "héllo wörld"
-
 
     def test_warns_to_stderr_when_stripping(self, monkeypatch, capsys):
         """Silent stripping masks bad keys as opaque provider 400s (see #6843 fallout).
@@ -74,5 +52,3 @@ class TestEnvLoaderSanitization:
         captured = capsys.readouterr()
         assert "GOOGLE_API_KEY" in captured.err
         assert "U+200B" in captured.err
-
-

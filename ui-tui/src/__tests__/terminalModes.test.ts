@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  clearNativeTuiFrame,
   isPaintableHex,
   resetTerminalModes,
   setTerminalBackground,
@@ -9,11 +10,31 @@ import {
 } from '../lib/terminalModes.js'
 
 describe('terminal mode reset', () => {
+  it('clears the native frame only on TTY streams', () => {
+    const write = vi.fn()
+    const tty = { isTTY: true, write } as unknown as NodeJS.WriteStream
+    const pipe = { isTTY: false, write: vi.fn() } as unknown as NodeJS.WriteStream
+
+    expect(clearNativeTuiFrame(tty)).toBe(true)
+    expect(write).toHaveBeenCalledWith('\x1b[2J\x1b[H')
+    expect(clearNativeTuiFrame(pipe)).toBe(false)
+    expect(pipe.write).not.toHaveBeenCalled()
+  })
+
   it('writes reset sequence to TTY streams without fds', () => {
     const write = vi.fn()
 
     expect(resetTerminalModes({ isTTY: true, write } as unknown as NodeJS.WriteStream)).toBe(true)
     expect(write).toHaveBeenCalledWith(TERMINAL_MODE_RESET)
+  })
+
+  it('never pops a kitty keyboard mode Hermes did not push', () => {
+    const write = vi.fn()
+
+    resetTerminalModes({ isTTY: true, write } as unknown as NodeJS.WriteStream)
+
+    // A blind CSI < u at startup or exit popped the mode the shell set before launch.
+    expect(write.mock.calls[0]?.[0]).not.toContain('\x1b[<')
   })
 
   it('skips non-TTY streams', () => {

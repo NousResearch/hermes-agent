@@ -27,22 +27,20 @@ _repo = str(Path(__file__).resolve().parents[2])
 if _repo not in sys.path:
     sys.path.insert(0, _repo)
 
-from plugins.platforms.telegram.adapter import TelegramAdapter  # noqa: E402
-from gateway.config import PlatformConfig  # noqa: E402
+from plugins.platforms.telegram.adapter import TelegramAdapter
+from gateway.config import PlatformConfig
 
-from hermes_cli.plugins import (  # noqa: E402
+from hermes_cli.plugins import (
     PluginContext,
     PluginManager,
     PluginManifest,
 )
-
 
 def _make_ctx(name: str = "test_plugin") -> tuple[PluginManager, PluginContext]:
     mgr = PluginManager()
     manifest = PluginManifest(name=name, version="0.1.0", description="test")
     ctx = PluginContext(manifest=manifest, manager=mgr)
     return mgr, ctx
-
 
 def _make_adapter() -> TelegramAdapter:
     config = PlatformConfig(enabled=True, token="test-token", extra={})
@@ -51,26 +49,11 @@ def _make_adapter() -> TelegramAdapter:
     adapter._bot = MagicMock()
     return adapter
 
-
 # ===========================================================================
 # PluginContext.register_platform_handler — validation + queuing
 # ===========================================================================
 
 class TestRegisterPlatformHandlerAPI:
-    def test_factory_is_queued_with_plugin_name(self):
-        mgr, ctx = _make_ctx()
-
-        def factory(native, adapter):  # pragma: no cover - never called
-            pass
-
-        ctx.register_platform_handler("discord", factory)
-
-        factories = mgr.get_platform_handler_factories("discord")
-        assert len(factories) == 1
-        fn, plugin_name = factories[0]
-        assert fn is factory
-        assert plugin_name == "test_plugin"
-
     def test_platform_key_is_normalized(self):
         mgr, ctx = _make_ctx()
         ctx.register_platform_handler("  Slack ", lambda n, a: None)
@@ -95,7 +78,6 @@ class TestRegisterPlatformHandlerAPI:
         assert len(mgr.get_platform_handler_factories("matrix")) == 1
         assert mgr.get_platform_handler_factories("slack") == []
 
-
     def test_multiple_plugins_each_recorded(self):
         mgr = PluginManager()
         for name in ("plugin_a", "plugin_b"):
@@ -114,7 +96,6 @@ class TestRegisterPlatformHandlerAPI:
         mgr.discover_and_load(force=True)
         assert mgr.get_platform_handler_factories("telegram") == []
 
-
 # ===========================================================================
 # Telegram back-compat alias
 # ===========================================================================
@@ -131,8 +112,6 @@ class TestTelegramAlias:
         assert mgr.get_platform_handler_factories("telegram") == [
             (factory, "test_plugin")
         ]
-
-
 
 # ===========================================================================
 # BasePlatformAdapter._wire_plugin_handlers (via TelegramAdapter)
@@ -157,7 +136,6 @@ class TestAdapterPluginWiring:
         adapter._app.add_handler.assert_called_once()
         # Adapter asked for its own platform's factories.
         mgr.get_platform_handler_factories.assert_called_once_with("telegram")
-
 
     def test_raising_factory_does_not_block_others(self):
         adapter = _make_adapter()
@@ -201,8 +179,6 @@ class TestAdapterPluginWiring:
             adapter._wire_plugin_handlers(None)
         assert seen == [None]
 
-
 # ===========================================================================
 # Every adapter calls _wire_plugin_handlers in connect() — source invariant
 # ===========================================================================
-

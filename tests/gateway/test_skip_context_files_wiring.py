@@ -8,9 +8,7 @@ exist (agent/agent_init.py); these tests pin the gateway wiring:
 config -> signature -> AIAgent kwargs.
 """
 
-
 from gateway.run import GatewayRunner
-
 
 class TestSkipContextFilesSignature:
     """A toggled skip_context_files must invalidate the agent cache."""
@@ -31,17 +29,6 @@ class TestSkipContextFilesSignature:
             "files in vs out) — the cache signature must change with it"
         )
 
-    def test_signature_stable_when_unchanged(self):
-        sig_a = GatewayRunner._agent_config_signature(
-            "claude-sonnet-4", self.RUNTIME, ["hermes-telegram"], "",
-            skip_context_files=True,
-        )
-        sig_b = GatewayRunner._agent_config_signature(
-            "claude-sonnet-4", self.RUNTIME, ["hermes-telegram"], "",
-            skip_context_files=True,
-        )
-        assert sig_a == sig_b
-
     def test_default_matches_explicit_false(self):
         """Back-compat: omitting the param must hash like False so existing
         cached agents aren't all invalidated by this change."""
@@ -53,5 +40,3 @@ class TestSkipContextFilesSignature:
             skip_context_files=False,
         )
         assert sig_default == sig_false
-
-

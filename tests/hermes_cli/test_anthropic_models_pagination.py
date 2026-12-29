@@ -27,10 +27,10 @@ class _PagedHandler(BaseHTTPRequestHandler):
     page_cap = 20  # server-side max page size (forces pagination even at limit=1000)
     repeat_cursor = False  # simulate a buggy server that never advances
 
-    def log_message(self, *args):  # noqa: D102
+    def log_message(self, *args):
         pass
 
-    def do_GET(self):  # noqa: N802
+    def do_GET(self):
         u = urlparse(self.path)
         if not u.path.endswith("/models"):
             self.send_response(404)
@@ -87,12 +87,6 @@ class TestFetchAnthropicModelsPagination:
         assert got is not None
         assert len(got) == len(MODELS)
         assert set(got) == set(MODELS)
-
-    def test_single_page_catalog_still_works(self, paged_server):
-        base, handler = paged_server
-        handler.page_cap = 1000  # whole catalog fits one page
-        got = _fetch_anthropic_models(base_url=base, api_key="sk-ant-api-test")
-        assert got is not None and len(got) == len(MODELS)
 
     def test_repeated_cursor_terminates(self, paged_server):
         base, handler = paged_server

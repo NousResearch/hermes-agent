@@ -569,6 +569,28 @@ On each tick Hermes:
 
 A file lock at `~/.hermes/cron/.tick.lock` prevents overlapping scheduler ticks from double-running the same job batch.
 
+### Scheduled jobs and scale-to-zero
+
+When multiple profiles share a Chronos registry, Hermes uses the built-in
+ticker to run their jobs. Before suspending, the gateway asks Chronos to wake
+the instance a minute before the earliest runnable job. It stays awake if the
+job is due soon or Chronos cannot confirm the wake. A standalone profile
+counts when its own gateway is running. Jobs covered by `hermes pause` do
+not keep the host awake. Once Hermes resumes, the gateway checks them again
+before it sleeps.
+
+If the gateway keeps running, check its logs for a scale-to-zero warning.
+A missing deadline on a recurring job or repeated wake registration failures
+can keep the gateway awake until the schedule or service is repaired.
+
+This protection applies when Hermes switches from Chronos to the ticker for
+multiple profiles. It does not cover an unavailable provider at startup or a
+single-profile gateway that loses its Chronos identity. A gateway configured
+to use only the built-in ticker keeps its existing sleep behavior. If you run your own wake service, keep it enabled.
+A suspended ticker cannot start a job on its own. If you maintain a custom
+scheduler, you can [add support for waking the fallback ticker](../../developer-guide/cron-internals.md#wake-the-fallback-ticker)
+using an external alarm service.
+
 ### Restart-safe workers under systemd
 
 When the gateway runs as a systemd service, each due job is handed to an external worker process launched in a transient user scope (`systemd-run --user --scope`), so restarting the gateway mid-job does not kill the job. Creating that scope needs a user systemd session; hosts without one (containers, minimal LXCs, a service user without linger) cannot provide it.

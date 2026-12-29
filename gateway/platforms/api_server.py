@@ -3320,16 +3320,15 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             lambda jid: _cron_trigger(jid, extra_prompt=extra_prompt) if _cron_trigger is not None else None, job_id, notify=False)
 
     async def _handle_cron_fire(self, request: web.Request) -> web.Response:
-        """POST /api/cron/fire — Chronos fire webhook (NAS -> agent), authenticated by a
-        NAS-minted JWT via the pluggable verifier, NOT API_SERVER_KEY. 202 + background run so
-        a long turn never trips NAS's timeout; the store CAS claim guards double-fire on retry."""
+        """Verify NAS using the root instance JWT settings, independent of API_SERVER_KEY.
+        Acknowledge wake alarms immediately. Claim jobs once and return 202 before execution."""
+        assert web is not None  # Only the running aiohttp adapter can receive this request.
         # Startup-wait budget starts here so a slow JWKS fetch cannot outlast the forwarder timeout.
         received_at = asyncio.get_running_loop().time()
         from plugins.cron_providers.chronos.verify import fire_verification_settings, get_fire_verifier
         auth = request.headers.get("Authorization", "")
         token = auth[7:].strip() if auth.startswith("Bearer ") else ""
         verifier = get_fire_verifier()
-        # Root-config settings in any profile scope or launch: the token identifies the instance.
         verify_kwargs = dict(token=token, **fire_verification_settings())
         try:
             claims = await _call_verifier(verifier, **verify_kwargs)
@@ -3350,11 +3349,12 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             job_id = (body or {}).get("job_id")
             if not job_id:
                 return web.json_response({"error": "missing job_id"}, status=400)
-            # `hermes pause` ESTOP: refuse the fire, NAS retries. After JWT verify (no leak to unauth callers)
-            # and after the drain check (drain is transient shutdown, ESTOP is
-            # operator override). 503 + Retry-After reschedules the job via NAS
-            # retry or the misfire backstop rather than silently dropping it —
-            # matches _CRON_FIRE_RETRY_AFTER_SECONDS in web_routers/cron.py.
+            from cron.scheduler_provider import CronScheduler
+            if job_id == CronScheduler.TICKER_WAKE_ID:
+                return web.json_response({"status": "awake", "job_id": job_id})
+            # Check ESTOP after JWT verification (avoid leaks) and transient drain. Return
+            # 503 + Retry-After so NAS can retry an operator-paused job. Match the dashboard
+            # _CRON_FIRE_RETRY_AFTER_SECONDS in web_routers/cron.py.
             with suppress(ImportError):
                 from agent.estop import check_paused as _estop_check_paused
                 if _estop_check_paused("cron-webhook", logger):

@@ -623,3 +623,24 @@ def test_reachable_gateway_does_not_stamp(monkeypatch):
     finally:
         _restore(pa, ph)
         client.close()
+
+
+def test_ticker_wake_requires_auth_and_never_resolves_a_job_name(monkeypatch):
+    wake_id = "__hermes_ticker_wake_v1__"  # NAS wire contract
+
+    monkeypatch.setattr("plugins.cron_providers.chronos.verify.get_fire_verifier",
+                        lambda: lambda token, **kw: {} if token == "good" else None)
+    looked_up = []
+    monkeypatch.setattr(_web_server_cron, "_find_cron_job_profile", looked_up.append)
+    client, pa, ph = _client(auth_required=True)
+    try:
+        for token, expected in [("bad", 401), ("good", 200), ("good", 200)]:
+            response = client.post("/api/cron/fire", headers={"Authorization": f"Bearer {token}"},
+                                   json={"job_id": wake_id})
+            assert response.status_code == expected
+            if expected == 200:
+                assert response.json()["status"] == "awake"
+        assert looked_up == []
+    finally:
+        _restore(pa, ph)
+        client.close()

@@ -152,22 +152,56 @@ async def test_watcher_does_not_quiesce_when_no_suspend_lever_exists(
         ("brokered", {"brokered": True}, ["hold"]),
     ],
 )
+@pytest.mark.parametrize("scheduler", [None, "local-only", "chronos-fallback"])
 async def test_watcher_quiesces_then_suspends_on_either_lever(
-    monkeypatch, lever, kwargs, redial
+    tmp_path, monkeypatch, lever, kwargs, redial, scheduler
 ):
-    """Flip first, freeze second, re-dial held across it: the ordering the feature rests on."""
+    """Quiesce before suspend. A managed fallback also needs an alarm before the freeze."""
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    from cron import scheduler_provider as sched
+    from plugins.cron_providers import chronos
+    from tests.plugins.test_chronos_cron import FakeClient
+
     r, adapter = _runner_with(monkeypatch, idle=True, **kwargs)
-    monkeypatch.setattr("gateway.scale_to_zero.suspend_self", lambda *a, **k: True)
-    monkeypatch.setattr(
-        "gateway.scale_to_zero.request_brokered_suspend", lambda *a, **k: True
-    )
-    # Not what this test is about; the freeze gap has its own case below.
+    nas = FakeClient()
+    deadline = datetime.now(UTC) + timedelta(hours=1)
+    if scheduler is not None:
+        homes = [("default", tmp_path), ("other", tmp_path / "other")]
+        monkeypatch.setattr("gateway.run._cron_tick_profile_homes", lambda config: homes)
+        provider = sched.InProcessCronScheduler()
+        if scheduler == "chronos-fallback":
+            provider = chronos.ChronosCronScheduler()
+            monkeypatch.setattr(provider, "_client", nas)
+            monkeypatch.setattr(chronos, "_cfg", lambda key: "https://agent.example")
+        r._cron_provider = sched.effective_cron_scheduler(provider, ticked=homes)
+        path = homes[1][1] / "cron" / "jobs.json"
+        path.parent.mkdir(parents=True)
+        job = {"id": "a", "next_run_at": deadline.isoformat()}
+        path.write_text(json.dumps({"jobs": [job]}), encoding="utf-8")
+
+    attempts = []
+
+    def suspend(route):
+        attempts.append((route, adapter.go_dormant_calls, list(nas.provisions)))
+        r._running = False
+        return True
+
+    monkeypatch.setattr("gateway.scale_to_zero.suspend_self", lambda: suspend("in-guest"))
+    monkeypatch.setattr("gateway.scale_to_zero.request_brokered_suspend", lambda url: suspend("brokered"))
     monkeypatch.setattr("gateway.scale_to_zero.FLY_FREEZE_GRACE_S", 0.0)
+    await asyncio.wait_for(r._scale_to_zero_watcher(interval=0.01), timeout=5)
 
-    await _run_one_iteration(r, settle=0.15)
-
-    assert adapter.go_dormant_calls == 1, lever
+    [(used, flips, alarms)] = attempts
+    assert (used, flips) == (lever, 1)
     assert adapter.redial == redial, lever
+    if scheduler == "chronos-fallback":
+        assert alarms, "suspended before arming a wake"
+        assert {alarm["job_id"] for alarm in alarms} == {sched.CronScheduler.TICKER_WAKE_ID}
+        assert datetime.now(UTC) < datetime.fromisoformat(alarms[-1]["fire_at"]) < deadline
+    else:
+        assert alarms == []
 
 
 @pytest.mark.asyncio

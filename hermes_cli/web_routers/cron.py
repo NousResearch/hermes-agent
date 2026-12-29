@@ -947,6 +947,10 @@ async def cron_fire_webhook(request: Request):
     if not job_id:
         return JSONResponse({"error": "missing job_id"}, status_code=400)
 
+    from cron.scheduler_provider import CronScheduler
+    if job_id == CronScheduler.TICKER_WAKE_ID:  # Authenticated wake only. Never look up a job by name.
+        return JSONResponse({"status": "awake", "job_id": job_id})
+
     # Walks every profile's job list (file I/O) — off the event loop.
     profile = await _run_cron_dashboard_io(_find_cron_job_profile, job_id)
     if not profile:  # job is gone (cancelled / completed): 200 so NAS does not retry

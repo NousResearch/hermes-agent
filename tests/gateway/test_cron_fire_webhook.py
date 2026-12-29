@@ -441,3 +441,21 @@ async def test_redelivered_fire_for_a_slot_already_run_does_not_run_it_again(ada
                 break
             await asyncio.sleep(0.05)
     assert effect.read_text().splitlines() == ["x"], "the redelivered slot ran a second time"
+
+
+@pytest.mark.asyncio
+async def test_ticker_wake_does_not_claim_or_dispatch(adapter, monkeypatch):
+    wake_id = "__hermes_ticker_wake_v1__"  # NAS wire contract
+
+    spy = _SpyProvider()
+    monkeypatch.setattr("cron.scheduler_provider.resolve_cron_scheduler", lambda: spy)
+    monkeypatch.setattr("plugins.cron_providers.chronos.verify.get_fire_verifier",
+                        lambda: lambda token, **kw: {} if token == "good" else None)
+    async with TestClient(TestServer(_create_app(adapter))) as client:
+        for token, expected in [("bad", 401), ("good", 200), ("good", 200)]:
+            response = await client.post("/api/cron/fire", headers={"Authorization": f"Bearer {token}"},
+                                         json={"job_id": wake_id})
+            assert response.status == expected
+            if expected == 200:
+                assert (await response.json())["status"] == "awake"
+    assert spy.claimed == spy.fired == []

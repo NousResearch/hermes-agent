@@ -75,7 +75,7 @@ class _Runner:
 
 
 def _forward_through_real_socket(monkeypatch, provider, authorization, *, scheduler=None, profile_home=None,
-                                 during=None):
+                                 during=None, job_id="job1"):
     """Real ``_forward_cron_fire_to_gateway`` -> real control socket -> real ``cron-fire`` verb.
     *scheduler* is what bootstrap started (default: *provider*); *during* runs on a thread while the
     hand-off is in flight."""
@@ -96,7 +96,7 @@ def _forward_through_real_socket(monkeypatch, provider, authorization, *, schedu
         assert await server.start()
         try:
             forward = web_server_cron._forward_cron_fire_to_gateway(
-                "default", "job1", authorization, fire_at="2026-12-01T09:00:00+00:00")
+                "default", job_id, authorization, fire_at="2026-12-01T09:00:00+00:00")
             if during is None:
                 return await forward
             task = asyncio.ensure_future(forward)
@@ -167,9 +167,18 @@ def test_fire_uses_the_started_scheduler_and_the_target_profiles_bot(monkeypatch
     assert provider.fired_with["adapters"] is runner._profile_adapters["worker"]
 
 
-def test_gateway_refuses_a_fire_its_provider_does_not_verify(monkeypatch):
+@pytest.mark.parametrize("token,job_id,expected", [
+    ("forged", "job1", 401),
+    ("forged", CronScheduler.TICKER_WAKE_ID, 401),
+    ("good", CronScheduler.TICKER_WAKE_ID, 200),
+])
+def test_gateway_never_dispatches_unverified_fires_or_wakes(monkeypatch, token, job_id, expected):
     provider = _Provider()
-    answer, _ = _forward_through_real_socket(monkeypatch, provider, "Bearer forged")
+    (status, body), _ = _forward_through_real_socket(monkeypatch, provider, f"Bearer {token}", job_id=job_id)
 
-    assert answer == (401, {"error": "invalid fire token"})
+    assert status == expected
+    if expected == 401:
+        assert body["error"] == "invalid fire token"
+    else:
+        assert body["status"] == "awake"
     assert provider.claimed == [] and not provider.fired.is_set()

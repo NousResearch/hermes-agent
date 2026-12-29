@@ -451,13 +451,13 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         return self.adapters.get(Platform.RELAY)
 
     async def _scale_to_zero_watcher(self, interval: float = 30.0) -> None:
-        """Watch for idle, drive the relay dormant, then self-suspend. On sustained idle: status
-        `draining` (NOT _running=False), relay go_dormant() (socket close, NOT disconnect()), no
-        mark_resume_pending (suspend preserves RAM), THEN suspend via the flaps socket — Fly autostop
-        sees only INBOUND connections and would freeze mid-job. Without a flaps socket NAS brokers
-        the stop through the stamped GATEWAY_RELAY_SLEEP_URL; with no lever at all the watcher
-        abstains."""
+        """Fly autostop sees only inbound traffic and can freeze a busy agent. Mark draining,
+        hold redial and call go_dormant() before rechecking idle and cron. Suspend preserves RAM,
+        so keep the runner live and skip mark_resume_pending. Use the flaps socket or the NAS
+        broker at GATEWAY_RELAY_SLEEP_URL. Without either lever, leave the relay connected."""
+        from gateway.cron_wake import CronWakeGuard
         from gateway.scale_to_zero import messaging_is_relay_only_or_absent
+        cron_wake = CronWakeGuard(interval)
         await asyncio.sleep(min(interval, 30.0))  # let startup settle
         while self._running:
             try:
@@ -485,8 +485,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 go_dormant = getattr(self._relay_adapter_for_dormancy(), "go_dormant", None)
                 if not callable(go_dormant):
                     continue
-                # Quiesce only when a suspend can follow: otherwise the re-dial after the socket
-                # close just clears the flip again.
+                # Without a suspend lever, the redial after socket close just clears dormancy.
                 from gateway.scale_to_zero import suspend_available
                 if not suspend_available():
                     if not self._scale_to_zero_no_suspend_logged:
@@ -496,6 +495,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                             "in-machine API and no brokered sleep URL); staying connected rather "
                             "than quiescing"
                         )
+                    continue
+                if not await cron_wake.allows_suspend(self):
                     continue
                 logger.info(
                     "scale-to-zero: gateway idle for >= %.0fs — going dormant "
@@ -533,9 +534,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 # After a wake the drained inbound updates _last_inbound_at; give it a window so we
                 # don't immediately re-go-dormant on the same idle reading before traffic lands.
                 self._scale_to_zero_cooldown_until = time.time() + max(interval, 60.0)
-                # Suspend ONLY after an ACKED quiesce (else inbound black-holes while we sleep), and
-                # re-check idle — inbound may have landed during the quiesce await.
-                if not dormant_ok:
+                # Require an ACK before sleep. New jobs or inbound work may have arrived meanwhile.
+                if not dormant_ok or not await cron_wake.allows_suspend(self, recheck=True):
                     self._scale_to_zero_abandon_suspend()
                     continue
                 if not self._scale_to_zero_is_idle():

@@ -160,6 +160,29 @@ class CronScheduler(ABC):
 
     # Optional hooks for external providers — default-safe; keep NON-abstract.
 
+    # Reserved by the HTTP fire handlers, outside the generated 12-hex job ID namespace.
+    TICKER_WAKE_ID = "__hermes_ticker_wake_v1__"
+
+    @property
+    def supports_ticker_wake(self) -> bool:
+        """Opt in to waking the host when multiple profiles require the built-in ticker.
+
+        Return a stable bool without I/O. See "Wake the fallback ticker" in Cron Internals.
+        """
+        return False
+
+    def register_ticker_wake(self, fire_at: str) -> bool:
+        """Replace the host's wake-only alarm at a UTC ISO 8601 instant, even before start().
+
+        Return True only after confirmation. False or an exception prevents this suspend.
+        Repeating a request must be safe. The alarm must never dispatch a job.
+        """
+        return False
+
+    def unregister_ticker_wake(self) -> None:
+        """Cancel the host alarm if present. An already fired or absent alarm is a success."""
+        return
+
     def on_jobs_changed(self) -> None:
         """After a successful store mutation; external providers reconcile. Built-in: no-op."""
         return
@@ -474,6 +497,24 @@ def resolve_cron_scheduler() -> CronScheduler:
         return InProcessCronScheduler()
 
 
+_wake_probe_warned = False
+
+
+def provider_supports_ticker_wake(provider: Any) -> bool:
+    """A broken optional hook must never keep the local ticker from starting."""
+    global _wake_probe_warned
+    try:
+        return getattr(provider, "supports_ticker_wake", False) is True
+    # Config backend failures are SystemExit. A failed optional probe must not stop startup.
+    # health: allow BLE001 -- a user plugin or host proxy can raise any error, including credential details
+    except (Exception, SystemExit) as exc:
+        if not _wake_probe_warned:
+            _wake_probe_warned = True
+            logger.warning("Cron wake capability unavailable (%s). Continuing without a wake provider.",
+                           type(exc).__name__)
+        return False
+
+
 def scheduler_for_profile_mode(
     provider: CronScheduler, *, multiplex_profiles: bool
 ) -> CronScheduler:
@@ -482,7 +523,10 @@ def scheduler_for_profile_mode(
     if not multiplex_profiles or isinstance(provider, InProcessCronScheduler):
         return provider
     # No log here: every job mutation and cron status asks this; gateway start logs the fallback once.
-    return InProcessCronScheduler()
+    ticker = InProcessCronScheduler()
+    if provider_supports_ticker_wake(provider):
+        ticker.wake_provider = provider
+    return ticker
 
 
 def cron_registry_profile_count(ticked=()) -> int:
@@ -546,6 +590,10 @@ class InProcessCronScheduler(CronScheduler):
     @property
     def name(self) -> str:
         return "builtin"
+
+    # Only the multi-profile fallback above retains a wake provider. A plain
+    # ticker (including unavailable-provider fallback) keeps its old behavior.
+    wake_provider: CronScheduler | None = None
 
     def start(
         self, stop_event, *, adapters=None, loop=None, interval=60, can_dispatch=None,

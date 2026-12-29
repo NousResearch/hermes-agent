@@ -1,8 +1,10 @@
 """Chronos — NAS-mediated managed cron provider (scale-to-zero).
 
-Instead of a 60s ticker, asks NAS to arm one external one-shot per job at its next-fire time;
+With one profile, asks NAS to arm one external one-shot per job at its next-fire time.
 NAS calls back ``/api/cron/fire`` and the job re-arms after running. start() never blocks or
 spawns a periodic wake; reconcile runs only on a warm process (start / on_jobs_changed / fire).
+With multiple profiles, the built-in ticker runs the jobs. Before suspend the gateway can
+ask Chronos to register one host wake. See CronScheduler.register_ticker_wake.
 Holds no scheduler credentials — speaks only to NAS ``agent-cron`` endpoints with the Nous token.
 Inert unless ``cron.provider: chronos``. Wire contract: ``apps/docs/content/en/developer-guide/chronos-managed-cron-contract.md``.
 """
@@ -12,6 +14,7 @@ from __future__ import annotations
 import logging
 import threading
 from typing import Any, Dict
+from uuid import uuid4
 
 from cron.scheduler_provider import CronScheduler
 
@@ -51,6 +54,7 @@ class ChronosCronScheduler(CronScheduler):
         # Best-effort job_id -> fire_at cache; a cold process simply re-arms (idempotent).
         self._armed: dict[str, str] = {}
         self._lock = threading.Lock()
+        self._wake_request: tuple[tuple[str, str], str] | None = None
         self._client = None  # lazily constructed (no network in is_available)
         # Set when NAS answered 403 invalid_client: the Nous token in auth.json is not this
         # instance's provisioned identity, so every arm would fail the same way for the life of
@@ -84,7 +88,10 @@ class ChronosCronScheduler(CronScheduler):
     def _get_client(self):
         if self._client is None:
             from ._nas_client import NasCronClient
-            self._client = NasCronClient(_cfg("portal_url"))
+            portal_url = _cfg("portal_url")
+            if not isinstance(portal_url, str) or not portal_url.strip():
+                raise NasCronClientError("Chronos portal URL unavailable")
+            self._client = NasCronClient(portal_url.strip())
         return self._client
 
     def _reconcile_logged(self, log, what: str) -> None:
@@ -110,6 +117,42 @@ class ChronosCronScheduler(CronScheduler):
         if not self._identity_rejected:
             self._reconcile_logged(logger.debug, "on_jobs_changed")
 
+    @property
+    def supports_ticker_wake(self) -> bool:
+        return True
+
+    def register_ticker_wake(self, fire_at: str) -> bool:
+        """Use the instance registry only as an alarm. Never cache it as an armed job."""
+        if self._identity_rejected:
+            return False
+        callback_url = _cfg("callback_url")
+        if not isinstance(callback_url, str) or not callback_url.strip():
+            return False
+        callback_url = callback_url.strip()
+        # A receipt for the same time at a previous address cannot confirm this wake.
+        # A -> B -> A must also replace B even when NAS retains the first A receipt.
+        target = (fire_at, callback_url)
+        with self._lock:
+            if self._wake_request is None or self._wake_request[0] != target:
+                self._wake_request = (target, f"{self.TICKER_WAKE_ID}:{uuid4().hex}")
+            _, key = self._wake_request
+        try:
+            reply = self._get_client().provision(
+                job_id=self.TICKER_WAKE_ID, fire_at=fire_at, dedup_key=key,
+                agent_callback_url=callback_url)
+        except NasCronClientError as exc:
+            if not exc.identity_rejected:
+                raise
+            self._note_identity_rejected(ticker_running=True)
+            return False
+        schedule_id = reply.get("schedule_id") if isinstance(reply, dict) else None
+        return isinstance(schedule_id, str) and bool(schedule_id.strip())
+
+    def unregister_ticker_wake(self) -> None:
+        with self._lock:
+            self._wake_request = None
+        self._get_client().cancel(job_id=self.TICKER_WAKE_ID)
+
     def register_job(self, job: dict[str, Any]) -> None:
         """Arm the first one-shot for a new job; may raise so creation can report it."""
         try:
@@ -125,6 +168,8 @@ class ChronosCronScheduler(CronScheduler):
         if self._identity_rejected:
             return  # the built-in ticker owns this process's fires; NAS would 403 again
         job_id = job["id"]
+        if job_id == self.TICKER_WAKE_ID:
+            raise ValueError("reserved scheduler wake ID")
         fire_at = job.get("next_run_at")
         if not fire_at:
             return
@@ -134,7 +179,7 @@ class ChronosCronScheduler(CronScheduler):
         with self._lock:
             self._armed[job_id] = fire_at
 
-    def _note_identity_rejected(self) -> None:
+    def _note_identity_rejected(self, *, ticker_running: bool = False) -> None:
         """403 invalid_client is deterministic: NAS maps the bearer to a provisioned instance via an
         ``agent:*`` client or the hosted bootstrap session, and a plain ``hermes auth`` login is
         neither — re-logging in cannot fix it, which is what users try first (#97494). Without
@@ -148,9 +193,10 @@ class ChronosCronScheduler(CronScheduler):
             "Chronos: NAS rejected this agent's Nous credential for agent-cron (403 invalid_client). "
             "The Nous token in auth.json is not this instance's provisioned identity (an agent:* client "
             "or the hosted bootstrap session), so no job can be armed. A normal `hermes auth` re-login "
-            "cannot fix this; the hosted credential has to be restored from the Nous Portal. Falling back "
-            "to the built-in cron ticker for this process so scheduled jobs keep firing on time.")
-        if self._stop_event is None:
+            "cannot fix this; the hosted credential has to be restored from the Nous Portal. %s",
+            "The local ticker keeps the instance awake while jobs are pending." if ticker_running else
+            "Falling back to the built-in cron ticker for this process so scheduled jobs keep firing on time.")
+        if ticker_running or self._stop_event is None:
             return  # start() never ran (e.g. a CLI `hermes cron add`); nothing to tick here
         from agent.memory_provider import spawn_context_thread
         from cron.scheduler_provider import InProcessCronScheduler
@@ -169,6 +215,8 @@ class ChronosCronScheduler(CronScheduler):
             logger.warning("Chronos failed to %s: %s", what, e)
 
     def unregister_job(self, job_id: str) -> None:
+        if job_id == self.TICKER_WAKE_ID:
+            return
         try:
             self._get_client().cancel(job_id=job_id)
         finally:
@@ -183,7 +231,8 @@ class ChronosCronScheduler(CronScheduler):
                 return dict(self._armed)
         try:
             observed = {item["job_id"]: item.get("fire_at", "")
-                        for item in self._get_client().list_armed() if item.get("job_id")}
+                        for item in self._get_client().list_armed()
+                        if item.get("job_id") and item["job_id"] != self.TICKER_WAKE_ID}
             with self._lock:
                 self._armed.update(observed)
             return observed

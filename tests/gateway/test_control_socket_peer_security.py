@@ -353,6 +353,62 @@ def test_the_service_lookup_copes_with_older_modules_and_keeps_the_callers_timeo
     assert _answer_as(tmp_path, monkeypatch, service, client_uid=0, prepare=late, timeout=0.05) == (None, False, [])
 
 
+def test_slow_lookups_do_not_lose_the_request(tmp_path, monkeypatch):
+    # The server hangs up on a client that stays silent for 2 s, so a longer check loses the request.
+    import pwd
+    import time
+    from types import SimpleNamespace
+    service, bot = os.getuid() + 1000, "/system.slice/bot.service"
+    answers, unsent = ({"pid": 1}, True, ["identify"]), (None, False, [])  # unsent: the caller may retry
+
+    def stall(seconds):
+        time.sleep(seconds)  # health: allow HX013 -- the slow step is the behaviour under test
+
+    def getpwnam(name):
+        stall(2.3 if name == "slow" else 0)
+        return SimpleNamespace(pw_name=name, pw_uid=service, pw_gid=service)
+    monkeypatch.setattr(pwd, "getpwnam", getpwnam)
+
+    def ask(units=None, listener=service, client=0, prepare=None):
+        return _answer_as(tmp_path, monkeypatch, listener, client_uid=client, units=units, prepare=prepare, timeout=4.0)
+    # The account of a unit for another home does not matter, so it is not looked up.
+    known = _systemd(tmp_path, bot, {"bot.service": service}, service)
+    assert ask({"other.service": _unit("slow", "HERMES_HOME=/srv/other")}, prepare=known) == answers
+    # Nothing is sent once the server may have hung up, and the caller learns that.
+    assert ask({"bot.service": _unit("slow")}) == unsent
+
+    # Who owns the home does not matter when the listener is the caller.
+    def slow_home(patch):
+        from hermes_cli import gateway_runtime_discovery as discovery
+        real_uid, real_stat, connected = discovery.socket_peer_uid, Path.stat, []
+
+        def stat(path, **kwargs):
+            stall(2.3 if connected and path.name.startswith("50%") else 0)
+            return real_stat(path, **kwargs)
+        patch.setattr(discovery, "socket_peer_uid", lambda sock: connected.append(1) or real_uid(sock))
+        patch.setattr(Path, "stat", stat)
+    assert ask(listener=None, client=None, prepare=slow_home) == answers
+
+    # systemctl gets the time that is left, not its own allowance on top of a slow step before it.
+    finished = tmp_path / "finished"
+    known = _systemd(tmp_path, bot, {"bot.service": service}, service,
+                     f"#!/bin/sh\n/bin/sleep 1\n: > '{finished}'\necho {service}\n")
+
+    def slow_entry(patch):
+        known(patch)
+        entry_lstat = Path.lstat
+
+        def lstat(path):
+            stall(1.7 if path.name.startswith("gateway.sock") and "50%" in str(path) and armed else 0)
+            return entry_lstat(path)
+        from hermes_cli import gateway_runtime_discovery as discovery
+        armed = []
+        patch.setattr(discovery, "socket_peer_uid", lambda _sock: armed.append(1) or service)
+        patch.setattr(Path, "lstat", lstat)
+    assert ask(prepare=slow_entry) == unsent
+    assert not finished.exists()
+
+
 def test_long_home_survives_a_squatted_shared_fallback_directory(tmp_path, monkeypatch):
     # Any local user can pre-create the predictable shared-temp name; that must not stop the
     # gateway from publishing its control socket (the bootstrap treats that as fatal).

@@ -42,6 +42,8 @@ _MAX_UNIX_PATH = 100  # sun_path limit is 104 on macOS/BSD, 108 on Linux; margin
 _MAX_REQUEST_BYTES = 64 * 1024
 _MAX_RESPONSE_BYTES = 512 * 1024
 _DEFAULT_CLIENT_TIMEOUT = 2.0
+# The client checks who listens before it sends; the server waits only the time above for a request.
+_LISTENER_CHECK_SECONDS = _DEFAULT_CLIENT_TIMEOUT - 0.2
 # Store allows the handler's loop wait plus a round trip. Other updaters have shorter
 # whole-helper deadlines for their sequential calls and retain the usual client timeout.
 UPDATE_PAUSE_HANDLER_WAIT_SECONDS = 5.0
@@ -720,10 +722,6 @@ def _system_unit_runs_home_as(home: Path, uid: int) -> bool:
     from hermes_cli.gateway_systemd_unit_text import _unit_lines, account_ids, installed_unit_account
     for unit_path in gw._SYSTEM_UNIT_DIR.glob("*.service"):
         with contextlib.suppress(OSError, RuntimeError, ValueError):  # this unit only: another may match
-            account = installed_unit_account(unit_path)
-            ids = account_ids(account) if account is not None else None
-            if ids is None or ids[1] != uid:
-                continue
             section, pinned = "", ""
             for line, _ in _unit_lines(unit_path.read_text(encoding="utf-8-sig")):
                 section = line if line.startswith("[") else section
@@ -732,12 +730,17 @@ def _system_unit_runs_home_as(home: Path, uid: int) -> bool:
                     assignments = dict(token.partition("=")[::2] for token in shlex.split(value))
                     pinned = assignments.get("HERMES_HOME", pinned if assignments else "")  # an empty line resets
             # A specifier (``%h``) stays as written, so it matches no home.
-            if pinned and Path(pinned.replace("%%", "%")).resolve() == home.resolve():
+            if not pinned or Path(pinned.replace("%%", "%")).resolve() != home.resolve():
+                continue
+            # Last, for this home's units only: a network directory can take long to look up an account.
+            account = installed_unit_account(unit_path)
+            ids = account_ids(account) if account is not None else None
+            if ids is not None and ids[1] == uid:
                 return True
     return False
 
 
-def _system_service_serves_home(sock: socket.socket, home: Path, path: Path, uid: int) -> bool:
+def _system_service_serves_home(sock: socket.socket, home: Path, path: Path, uid: int, deadline: float) -> bool:
     """Whether the listener is a process of a system service that systemd started as the account ``uid``,
     and that account published the socket in ``home``. This covers what the unit file alone does not show:
     drop-ins, ``EnvironmentFile=``, specifiers, a ``--profile`` in ``ExecStart``. Two facts, because either
@@ -758,15 +761,15 @@ def _system_service_serves_home(sock: socket.socket, home: Path, path: Path, uid
                          groups, re.MULTILINE)  # systemd puts "_" before a name the kernel reserves (memory.service)
         if unit is None:
             return False
-        # ``UID`` is what the running service was started as. The server drops a silent client after 2 s.
+        # ``UID`` is what the running service was started as.
         shown = subprocess.run(["systemctl", "show", "--property=UID", "--value", "--", unit[1]], check=False,
                                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               timeout=min(1.5, sock.gettimeout() or 1.5))
+                               timeout=min(deadline - time.monotonic(), sock.gettimeout() or _LISTENER_CHECK_SECONDS))
         return shown.returncode == 0 and shown.stdout.strip() == str(uid)
     return False
 
 
-def _listener_account_trusted(sock: socket.socket, home: Path, path: Path) -> bool:
+def _listener_account_trusted(sock: socket.socket, home: Path, path: Path, deadline: float) -> bool:
     """Whether the process listening on the connected ``sock`` runs as this user, as the owner of
     ``home`` (a root CLI asking a service account's gateway) or as root. A root caller also accepts
     the account a system service runs on ``home``, which need not own it. The pointer can outlive
@@ -776,13 +779,13 @@ def _listener_account_trusted(sock: socket.socket, home: Path, path: Path) -> bo
     from hermes_cli.gateway_runtime_discovery import socket_peer_uid
     try:
         uid = socket_peer_uid(sock)
-        trusted = uid is None or uid in {0, os.getuid(), home.stat().st_uid}  # windows-footgun: ok — POSIX socket peer only
+        trusted = uid is None or uid in {0, os.getuid()} or uid == home.stat().st_uid  # windows-footgun: ok — POSIX socket peer only
     except OSError:
         return False
     if not trusted and os.getuid() == 0:  # windows-footgun: ok — POSIX socket peer only
         with contextlib.suppress(AttributeError, ImportError, OSError):  # an updater's older modules lack some names
             trusted = _system_unit_runs_home_as(home, uid)
-        trusted = trusted or _system_service_serves_home(sock, home, path, uid)
+        trusted = trusted or _system_service_serves_home(sock, home, path, uid, deadline)
     if not trusted:
         logger.warning("Ignoring control socket %s: its listener runs as uid %s", path, uid)
     return trusted
@@ -801,8 +804,12 @@ def _query_unix_socket_with_status(home: Path, request: bytes, timeout: float) -
             sock.connect(str(path))
         except OSError:
             return None, False
-        if not _listener_account_trusted(sock, home, path):
+        deadline = time.monotonic() + _LISTENER_CHECK_SECONDS
+        if not _listener_account_trusted(sock, home, path, deadline):
             return None, False  # nothing was sent: the same answer as no listener
+        if time.monotonic() >= deadline:  # the server may have hung up: sending now could lose the request
+            logger.warning("Control socket %s: checking its listener took too long, nothing was sent", path)
+            return None, False
         with contextlib.suppress(OSError):
             sock.sendall(request)
             return _read_response_line(lambda: sock.recv(65536), time.monotonic() + timeout), True

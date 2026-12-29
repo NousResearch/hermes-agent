@@ -386,26 +386,7 @@ def read_text(path: str) -> str:
     return Path(path).read_text(encoding="utf-8")
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="检查中文成稿的硬禁令与模型化形状")
-    parser.add_argument("path", help="Markdown 或文本文件路径。使用 - 从标准输入读取")
-    args = parser.parse_args()
-
-    try:
-        text = read_text(args.path)
-    except (OSError, UnicodeError) as error:
-        print(f"无法读取稿件。{error}", file=sys.stderr)
-        return 2
-
-    prose = mask_non_prose(text)
-    total_han = han_count(prose)
-    if total_han == 0:
-        print("没有检测到汉字。", file=sys.stderr)
-        return 2
-
-    failures = []
-    warnings = []
-
+def _check_punctuation(text: str, prose: str, failures: list[str], warnings: list[str]) -> None:
     quote_colons = []
     for symbol, label in FORBIDDEN_PUNCTUATION.items():
         matches = list(re.finditer(re.escape(symbol), prose))
@@ -429,6 +410,8 @@ def main() -> int:
             f"引出原话的冒号 {len(quote_colons)} 处，第 {lines} 行。确认引号里确实是原话，且不是提示性用法。"
         )
 
+
+def _check_vocabulary(text: str, prose: str, failures: list[str], warnings: list[str]) -> dict[str, int]:
     stop_matches = non_overlapping_terms(prose, HARD_STOPS)
     for position, phrase in stop_matches:
         failures.append(f"硬停词，第 {line_number(text, position)} 行，{phrase}")
@@ -470,7 +453,10 @@ def main() -> int:
             f"模型路标，第 {line_number(text, match.start())} 行，"
             f"“{excerpt(match.group().lstrip(ROAD_STRIP_CHARS))}”"
         )
+    return {"stops": len(stop_matches), "jargon": len(jargon_matches), "context": len(context_jargon_matches), "road_signs": len(road_signs)}
 
+
+def _check_pivots(text: str, prose: str, failures: list[str], warnings: list[str]) -> dict[str, int]:
     pivots = all_matches(prose, PIVOT_PATTERNS)
     for match in pivots:
         failures.append(
@@ -500,7 +486,10 @@ def main() -> int:
             f"三连以上同构排比，第 {line_number(text, match.start())} 行，"
             f"“{excerpt(match.group(), 44)}”。留两项，第三项换说法或删掉。"
         )
+    return {"pivots": len(pivots), "semantic_pivots": len(semantic_pivots), "anaphoras": len(anaphoras)}
 
+
+def _check_phrasing(text: str, prose: str, total_han: int, warnings: list[str]) -> dict[str, int]:
     lyric_matches = non_overlapping_terms(prose, LYRIC_WORDS)
     if len(lyric_matches) >= 2:
         samples = "、".join(dict.fromkeys(term for _, term in lyric_matches))
@@ -536,7 +525,10 @@ def main() -> int:
         warnings.append(
             f"「」括起的短语共 {len(highlights)} 处。{samples}。太密说明在批量造金句。"
         )
+    return {"lyric": len(lyric_matches), "nominalizations": len(nominalizations)}
 
+
+def _check_density(text: str, prose: str, total_han: int, warnings: list[str]) -> dict[str, int]:
     cv_result = sentence_length_cv(prose)
     if cv_result and cv_result[0] < 0.42:
         warnings.append(
@@ -574,7 +566,10 @@ def main() -> int:
         warnings.append(
             f"有 {len(dense_de)} 个长句包含四个以上的“的”，可能要先交代人和动作。{samples}"
         )
+    return {"markers": len(marker_matches), "left_branches": len(left_branches), "dense_de": len(dense_de)}
 
+
+def _check_paragraphs(text: str, prose: str, warnings: list[str]) -> None:
     paragraphs = prose_paragraphs(prose)
     if len(paragraphs) >= 10:
         one_sentence = sum(paragraph.sentences <= 1 for paragraph in paragraphs)
@@ -610,14 +605,42 @@ def main() -> int:
             f"例词有 {samples}。"
         )
 
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="检查中文成稿的硬禁令与模型化形状")
+    parser.add_argument("path", help="Markdown 或文本文件路径。使用 - 从标准输入读取")
+    args = parser.parse_args()
+
+    try:
+        text = read_text(args.path)
+    except (OSError, UnicodeError) as error:
+        print(f"无法读取稿件。{error}", file=sys.stderr)
+        return 2
+
+    prose = mask_non_prose(text)
+    total_han = han_count(prose)
+    if total_han == 0:
+        print("没有检测到汉字。", file=sys.stderr)
+        return 2
+
+    failures: list[str] = []
+    warnings: list[str] = []
+    counts: dict[str, int] = {}
+    _check_punctuation(text, prose, failures, warnings)
+    counts.update(_check_vocabulary(text, prose, failures, warnings))
+    counts.update(_check_pivots(text, prose, failures, warnings))
+    counts.update(_check_phrasing(text, prose, total_han, warnings))
+    counts.update(_check_density(text, prose, total_han, warnings))
+    _check_paragraphs(text, prose, warnings)
+
     print(f"汉字数 {total_han}")
     print(
-        f"翻案句 {len(pivots)}，翻案腔变形 {len(semantic_pivots)}，"
-        f"同构排比 {len(anaphoras)}，名词化 {len(nominalizations)}，"
-        f"黑话 {len(jargon_matches)}，硬停词 {len(stop_matches)}，"
-        f"模型路标 {len(road_signs)}，需辨语境词 {len(context_jargon_matches)}，"
-        f"抒情词 {len(lyric_matches)}，洞察路标 {len(marker_matches)}，"
-        f"长前置成分 {len(left_branches)}，重定语句 {len(dense_de)}"
+        f"翻案句 {counts['pivots']}，翻案腔变形 {counts['semantic_pivots']}，"
+        f"同构排比 {counts['anaphoras']}，名词化 {counts['nominalizations']}，"
+        f"黑话 {counts['jargon']}，硬停词 {counts['stops']}，"
+        f"模型路标 {counts['road_signs']}，需辨语境词 {counts['context']}，"
+        f"抒情词 {counts['lyric']}，洞察路标 {counts['markers']}，"
+        f"长前置成分 {counts['left_branches']}，重定语句 {counts['dense_de']}"
     )
 
     if failures:

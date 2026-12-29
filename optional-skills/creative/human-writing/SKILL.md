@@ -1,6 +1,6 @@
 ---
 name: human-writing
-description: "Natural-sounding Chinese prose (活人感写作): write or revise Chinese long-form content — Zhihu answers, forum posts, WeChat articles, blogs, stories, scripts — so it reads like a real person, not a model. Enforces material-first drafting and hard bans on AI-tell rhetoric (翻案句, 破折号滥用, 黑话), with an automated checker script."
+description: Write or revise Chinese prose that reads human (活人感写作).
 version: 1.1.0
 author: KKKKhazix (https://github.com/KKKKhazix/human-writing), ported by Hermes Agent
 license: MIT

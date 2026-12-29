@@ -84,15 +84,19 @@ def _native_reader(authority, actor):
 def legacy_readable(authority, actor, sid):
     """Whether this picker lists old local row *sid* (unadopted: no receipt, no route) to *actor*, so a
     read of it may show it without adopting it (``gateway/session_stored_reads.py``)."""
-    from gateway.session_local_migration import legacy_row
+    if actor.profile_id != authority.profile_id or not _native_reader(authority, actor):
+        return False
     store = authority_persistence(authority)
     row = store.sessions.get(sid)
-    if actor.profile_id != authority.profile_id or row is None or not _native_reader(authority, actor):
-        return False
-    rule = owner_rule()
+    return row is not None and _legacy_row_readable(store, actor, row, owner_rule(), _own_profile(store))
+
+
+def _legacy_row_readable(store, actor, row, rule, own_profile):
+    from gateway.session_local_migration import legacy_row
+
     try:
-        validate_legacy_row(_own_profile(store), legacy_row(row), subject=actor.subject, rule=rule)
-        return store.bindings.authorize_history(session_id=sid, profile_id=actor.profile_id, subject=actor.subject,
+        validate_legacy_row(own_profile, legacy_row(row), subject=actor.subject, rule=rule)
+        return store.bindings.authorize_history(session_id=row.session_id, profile_id=actor.profile_id, subject=actor.subject,
                                                 may_create='session:create' in actor.capabilities, owner=rule)
     except AuthorityRefusal as exc:
         if exc.reason not in {'not_found', 'permission_denied'}:
@@ -159,7 +163,7 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
                 if len(sessions) == limit:
                     break
                 continue
-            if not legacy_readable(authority, actor, sid):
+            if not _native_reader(authority, actor) or not _legacy_row_readable(store, actor, tip, rule, own_profile):
                 continue
             sessions.append(_picker_row(row.session_id, row, tip, sid))
             sources.append((entry.lineage_root_id or row.session_id, sid, entry))

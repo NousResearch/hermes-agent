@@ -47,7 +47,8 @@ PR labeled run-e2e       → label-rerun.yml (reruns CI, Docker, Nix)
 PR comment /preview      → docker-preview.yml (a member's request: build and publish a preview image)
 
 schedule daily 06:41 UTC → canary-release.yml → (release.py dispatches) stable-release.yml
-                                                 └─ track-canary-red job → one `install-e2e-red` tracker issue
+                                                 ├─ track-canary-red job → one `install-e2e-red` tracker issue
+                                                 └─ notify-canary-discord job → one status line in Discord
 
 release.py release       → stable-release.yml ─┬─ ci.yaml (release: true, strict gate)
  (pushes rc.N-vX.Y.Z,                          ├─ docker.yml (release-phase test → publish)
@@ -133,6 +134,7 @@ did not select it. In release mode a skipped required job **fails** the gate
   `termux-verify` → `r2-provisioned`. An unprovisioned fork or environment
   stays green and does not go red. `purge-cdn` (CDN77, `CDN77_API_TOKEN` /
   `CDN77_CDN_ID`) warns and exits 0 when unprovisioned, and cannot redden a run.
+  `notify-canary-discord` (`DISCORD_WEBHOOK_URL`) does the same.
 - `ci-review-comment.yml` skips PRs from forks (it needs a write token).
 
 ### Events created by `GITHUB_TOKEN` do not start workflows
@@ -689,6 +691,9 @@ Long-form reference: `apps/docs/content/en/developer-guide/stable-releases.md`.
   `stable-release.yml`** (a separate run titled `Canary release <tag>`).
   `prune` deletes canaries older than 14 days (GitHub, plus R2 when secrets
   are present, keeping the live canary head and APT pool).
+- **Status:** when the build finishes, `stable-release.yml`'s `notify-canary-discord` job posts
+  one ✅ or ❌ line linking the run to the Discord channel behind the `DISCORD_WEBHOOK_URL` secret
+  (environment `trusted-automation`). A cancelled run posts nothing.
 - **Manual:** `gh workflow run canary-release.yml` (on `main`).
 
 ### Canary E2E

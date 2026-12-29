@@ -1470,3 +1470,36 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           COMPLETE_RESULT: ${{ needs.complete.result }}
         run: node tests/install/e2e-assets/red-tracker.mjs --run-id "$RUN_ID" --conclusion "$COMPLETE_RESULT"
+
+  notify-canary-discord:
+    name: Post the canary status to Discord
+    # One line in #hermes-agent per finished canary, green or red. Here rather than in
+    # canary-release.yml, which only dispatches this run and ends long before the build does.
+    # Reads the tag, not admit's policy: a canary refused at admission has no policy output and
+    # is still a failed build. A cancelled run posts nothing.
+    needs: [admit, complete]
+    if: always() && !cancelled() && startsWith(inputs.tag, 'canary.')
+    continue-on-error: true
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    # Holds DISCORD_WEBHOOK_URL; the webhook itself decides the channel.
+    environment: trusted-automation
+    permissions: {}
+    steps:
+      - name: Post the status line
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          CANARY_TAG: ${{ inputs.tag }}
+          COMPLETE_RESULT: ${{ needs.complete.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$COMPLETE_RESULT" = success ]; then status='✅ Canary build succeeded'; else status='❌ Canary build failed'; fi
+          line="$status: [$CANARY_TAG]($RUN_URL)"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "::warning::DISCORD_WEBHOOK_URL is not set in the trusted-automation environment; nothing was posted."
+            exit 0
+          fi
+          # flags 4 = SUPPRESS_EMBEDS: no link preview card under the line.
+          jq -n --arg content "$line" '{content: $content, flags: 4, allowed_mentions: {parse: []}}' |
+            curl -sS --fail --retry 3 --max-time 30 -o /dev/null -H 'Content-Type: application/json' --data-binary @- "$DISCORD_WEBHOOK_URL"

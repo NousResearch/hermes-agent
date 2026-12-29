@@ -970,12 +970,23 @@ def test_add_keeps_the_endpoints_key_reference_and_names_the_missing_key(
         ({"provider": "zai"}, "GLM_API_KEY"),
         ({"provider": "openrouter"}, "OPENROUTER_API_KEY"),
         ({"provider": "openai"}, "OPENAI_API_KEY"),
+        ({"provider": "auto"}, "ANTHROPIC_API_KEY"),
+        ({"provider": "auto"}, "DEEPSEEK_API_KEY"),
+        ({"provider": "auto"}, "OPENROUTER_API_KEY"),
         (
             {"provider": "custom", "base_url": LAB_URL, "key_env": "LAB_API_KEY"},
             "LAB_API_KEY",
         ),
     ],
-    ids=["zai", "openrouter", "openai", "model_block"],
+    ids=[
+        "zai",
+        "openrouter",
+        "openai",
+        "auto_anthropic",
+        "auto_deepseek",
+        "auto_openrouter",
+        "model_block",
+    ],
 )
 def test_add_names_the_env_key_a_provider_reads(shipped, monkeypatch, model, variable):
     _, home = shipped
@@ -991,7 +1002,10 @@ def test_add_names_the_env_key_a_provider_reads(shipped, monkeypatch, model, var
     assert _chat_route(result.path)["api_key"] == key
 
 
-def test_add_does_not_ask_for_a_key_the_shared_login_has(shipped, monkeypatch):
+@pytest.mark.parametrize("provider", ["openrouter", "auto"])
+def test_add_does_not_ask_for_a_key_the_shared_login_has(
+    shipped, monkeypatch, provider
+):
     _, home = shipped
     row = {
         "id": "one",
@@ -1004,10 +1018,41 @@ def test_add_does_not_ask_for_a_key_the_shared_login_has(shipped, monkeypatch):
         json.dumps({"version": 1, "credential_pool": {"openrouter": [row]}})
     )
     result = _add_with_model(
-        home, monkeypatch, {"model": {"provider": "openrouter", "default": "m"}}
+        home, monkeypatch, {"model": {"provider": provider, "default": "m"}}
     )
     assert result.warnings == []
     assert _chat_route(result.path)["api_key"] == f"sk-or-{LAB_KEY}"
+
+
+def test_add_checks_the_shared_login_for_the_provider_auto_picked(shipped, monkeypatch):
+    _, home = shipped
+    row = {
+        "id": "one",
+        "label": "one",
+        "source": "manual",
+        "auth_type": "api_key",
+        "access_token": LAB_KEY,
+    }
+    (home / "auth.json").write_text(
+        json.dumps({"version": 1, "credential_pool": {"deepseek": [row]}})
+    )
+    config = {"model": {"provider": "auto", "default": "m"}}
+    env = f"DEEPSEEK_API_KEY={LAB_KEY}\n"
+    assert _add_with_model(home, monkeypatch, config, env).warnings == []
+
+
+def test_add_leaves_a_key_command_behind_even_as_a_reference(shipped, monkeypatch):
+    _, home = shipped
+    entry = {"base_url": LAB_URL, "key_cmd": "${GET_LAB_KEY}"}
+    config = {
+        "model": {"provider": "custom:lab", "default": "m"},
+        "providers": {"lab": entry},
+    }
+    result = _add_with_model(home, monkeypatch, config, "GET_LAB_KEY=fetch-tool\n")
+    copied = read_user_config_raw(result.path / "config.yaml")["providers"]
+    assert copied == {"lab": {"base_url": LAB_URL}}
+    [warning] = result.warnings
+    assert "Set up the model for this agent" in warning
 
 
 @pytest.mark.parametrize(

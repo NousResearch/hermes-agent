@@ -1134,9 +1134,9 @@ class PluginApiWebSocketGate:
     on its websocket routes until restart (#134889).
 
     It refuses before the route's own credential check, which is the disabled plugin's code, so it
-    cannot wait for auth. That is no plugin-name oracle: a close before accept reaches the client as
-    the same 403 handshake answer whether the plugin is disabled, unknown, or the credential was
-    refused.
+    cannot leave that to the route. That is no plugin-name oracle: the gate judges the credential
+    first, and a close before accept reaches the client as the same 403 handshake answer whether
+    the plugin is disabled, unknown, or the credential was refused.
 
     A Desktop's native grant is the exception: it names the profile the socket acts for, so it is
     redeemed here, once (:func:`_native_ws_scope`), and consent is checked in that profile. A

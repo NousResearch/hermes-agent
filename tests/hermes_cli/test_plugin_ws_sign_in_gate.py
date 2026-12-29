@@ -148,3 +148,21 @@ def test_loopback_plugin_socket_still_closes_at_sign_out(loopback):
         with pytest.raises(WebSocketDisconnect) as exc:
             sock.receive_text()
     assert exc.value.code == web_session_sockets.SIGNED_OUT_CODE
+
+
+def test_loopback_webapp_ticket_is_redeemed_once_for_a_route_that_checks_again(tmp_path, monkeypatch):
+    """On a loopback Webapp a one-use ticket is a credential too. The gate redeems it, the route's
+    own check reads the gate's stamp instead of spending it again, and a replay never reaches the
+    route."""
+    from hermes_cli.dashboard_auth import ws_tickets
+
+    client = _client("webapp", tmp_path, monkeypatch, bound_host="127.0.0.1", auth_required=False)
+    ws_tickets._reset_for_tests()
+    url = f"/api/plugins/signinprobe/checked?ticket={ws_tickets.mint_ticket(user_id='u-TEST', provider='password')}"
+    with client.websocket_connect(url, headers=_LOOPBACK) as sock:
+        assert sock.receive_text() == "reached"
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with client.websocket_connect(url, headers=_LOOPBACK) as sock:
+            sock.receive_text()
+    ws_tickets._reset_for_tests()
+    assert exc.value.code == 4401

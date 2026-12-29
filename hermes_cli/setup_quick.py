@@ -179,12 +179,12 @@ def first_run_power_rows(config: dict, imported_from: str = "") -> list[tuple[st
     """The power choices a first run can offer here: a model an agent import brought (with working
     credentials), else an API key already set, the free tier when this person can claim it, then the
     two sign-up routes."""
-    from hermes_cli.key_only_route import detected_key_model
+    from hermes_cli.key_only_route import detected_key_model, unset_model_route
     from hermes_cli.models import provider_label
     from hermes_cli.welcome_trial import claim_blocker
 
     imported = _imported_model_label(config) if imported_from else ""
-    provider, model = ("", "") if imported else detected_key_model()
+    provider, model = ("", "") if imported or not unset_model_route(config)[0] else detected_key_model()
     offered = {"imported": bool(imported), "detected": bool(provider),
                "free": claim_blocker(surface="cli_setup") is None}
     names = {"label": imported, "provider": provider_label(provider) if provider else "", "model": model}

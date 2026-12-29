@@ -292,6 +292,24 @@ def _convert_to_opus(mp3_path: str) -> Optional[str]:
     return transcode_to_ogg_opus(mp3_path, bitrate="48k", timeout=30, output_path=mp3_path.rsplit(".", 1)[0] + ".ogg")
 
 
+def _convert_to_amr(audio_path: str) -> Optional[str]:
+    """Convert any ffmpeg-readable audio file to AMR-NB (8 kHz mono) next to it; None on failure.
+
+    AMR-only voice platforms (WeCom) render MP3/WAV/Opus as file attachments, so auto-TTS
+    output is transcoded before delivery. When the source is an ``.amr``-named file with
+    foreign bytes (a renamed MP3/WAV), ``output_path`` resolves to the same path and the
+    transcode repairs it in place (sidecar-protected)."""
+    from gateway.platforms.amr_voice import transcode_to_amr
+    return transcode_to_amr(audio_path, timeout=30, output_path=audio_path.rsplit(".", 1)[0] + ".amr")
+
+
+def _looks_like_amr(path: str) -> bool:
+    """True when the file carries the ``#!AMR`` magic (real AMR bytes, not a renamed
+    MP3/WAV); AMR-voice passthrough requires it (``gateway.platforms.amr_voice``)."""
+    from gateway.platforms.amr_voice import looks_like_amr
+    return looks_like_amr(path)
+
+
 # --- Container sniffing / repair ---
 # Several backends ignore the requested opus format (Edge/xAI emit MP3, Piper WAV, some
 # OpenAI-compatible servers ignore response_format="opus"), which breaks native voice bubbles:
@@ -331,7 +349,8 @@ def _repair_ogg_container(file_str: str) -> str:
 # --- Long-form audio combination and delivery packing ---
 def _concat_audio_files(audio_paths: list[str], output_path: str, *, voice_compatible: bool = False) -> Optional[str]:
     """Combine independently encoded chunks with ffmpeg (never byte-joined). OGG/Opus is always
-    re-encoded (even without voice opt-in); matching MP3 chunks keep their frames (``-c:a copy``).
+    re-encoded (even without voice opt-in); AMR output re-encodes to AMR-NB (an Opus payload in
+    an ``.amr`` container is invalid); matching MP3 chunks keep their frames (``-c:a copy``).
     None when ffmpeg is missing/fails so callers keep the valid parts."""
     if not audio_paths:
         raise ValueError("No audio chunks to combine")
@@ -351,7 +370,9 @@ def _concat_audio_files(audio_paths: list[str], output_path: str, *, voice_compa
         concat_path.write_text(entries, encoding="utf-8")
         args = ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(concat_path), "-vn"]
         suffix = destination.suffix.lower()
-        if voice_compatible or suffix in {".ogg", ".opus"}:
+        if suffix == ".amr":
+            args += ["-c:a", "libopencore_amrnb", "-ar", "8000", "-ac", "1", "-b:a", "12.2k", "-f", "amr"]
+        elif voice_compatible or suffix in {".ogg", ".opus"}:
             args += ["-c:a", "libopus", "-ac", "1", "-b:a", "64k", "-vbr", "off"]
         elif suffix == ".mp3" and all(Path(path).suffix.lower() == ".mp3" for path in audio_paths):
             args += ["-c:a", "copy"]

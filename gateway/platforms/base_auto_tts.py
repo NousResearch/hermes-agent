@@ -15,7 +15,7 @@ from typing import Optional
 
 from agent.i18n import t
 from agent.redact_phone_policy import redact_for_chat_egress
-from gateway.platforms.base import _thread_metadata_for_source
+from gateway.platforms.base import _platform_name, _thread_metadata_for_source
 
 logger = logging.getLogger(__name__)
 
@@ -28,10 +28,31 @@ def _profile_scope(adapter, source) -> contextlib.AbstractAsyncContextManager:
     return resolve(source)
 
 
+def _output_path_for(adapter, output_path_for) -> str:
+    """``output_path_for`` (base.py's ``build_auto_tts_output_path``) with an AMR upgrade: the
+    builder only knows Opus, so an AMR-voice platform (WeCom) would get a ``.mp3`` request and
+    its voice reply would fall out of the voice path (#78595 Bug B)."""
+    path = output_path_for(adapter.platform)
+    from tools.tts_tool import wants_amr_voice
+    if path.endswith(".mp3") and wants_amr_voice(_platform_name(adapter.platform)):
+        path = path[:-4] + ".amr"
+    return path
+
+
 def _synthesize(adapter, text: str, output_path: str) -> tuple[list[str], Optional[str]]:
-    """Worker-thread half: run the TTS tool -> ``(existing files, None)`` or ``([], why it failed)``."""
+    """Worker-thread half: run the TTS tool -> ``(existing files, None)`` or ``([], why it failed)``.
+
+    Re-binds ONLY the platform session var around the call: the post-handler cleared the session
+    context before this block (#57049), so without it the tool's platform-aware voice routing
+    (Opus/AMR output, #78595 Bug C) sees no platform. Other bindings stay untouched - the profile
+    scope wrapping this synthesis (#145151) owns them."""
+    from gateway.session_context import set_session_platform
     from tools.tts_tool import text_to_speech_tool
-    tts_data = json.loads(text_to_speech_tool(text=text, output_path=output_path))
+    set_session_platform(_platform_name(adapter.platform))
+    try:
+        tts_data = json.loads(text_to_speech_tool(text=text, output_path=output_path))
+    finally:
+        set_session_platform("")
     if not tts_data.get("success", True):
         error = tts_data.get("error") or "unknown tool error"
         logger.warning("[%s] Auto-TTS failed: %s", adapter.name, error)
@@ -54,7 +75,7 @@ async def _attempt(adapter, text_content: str, output_path_for) -> tuple[list[st
         if not speech_text:
             logger.debug("[%s] Auto-TTS skipped: nothing speakable after markdown cleanup", adapter.name)
             return [], None, None
-        requested_path = output_path_for(adapter.platform)
+        requested_path = _output_path_for(adapter, output_path_for)
         paths, error = await asyncio.to_thread(_synthesize, adapter, speech_text, requested_path)
         return paths, requested_path, error
     except Exception as tts_err:  # an auto voice reply never fails the text reply it accompanies
@@ -65,7 +86,7 @@ async def _attempt(adapter, text_content: str, output_path_for) -> tuple[list[st
 async def synthesize_auto_tts(adapter, text_content: str, source, output_path_for) -> tuple[list[str], Optional[str]]:
     """``(existing_paths, requested_path)``; empty/None on failure (logged, never raised, and the chat
     is told once why its voice reply is missing). ``output_path_for(platform)`` builds the
-    platform-aware temp path (``.ogg`` for Opus platforms)."""
+    platform-aware temp path (``.ogg`` for Opus, ``.amr`` for AMR-voice platforms)."""
     paths: list[str] = []
     requested_path = None
     try:

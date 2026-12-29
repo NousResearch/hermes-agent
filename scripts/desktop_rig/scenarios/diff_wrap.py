@@ -6,7 +6,8 @@ window, and finds a match inside a wrapped row of a 6,000-line diff:
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/diff_wrap.py \\
         --expect "main.has_toggle=False" --expect "head.has_toggle=True" \\
-        --expect "head.after_reload=True" --expect "head.find_visible=True" --expect "head.copy_same=True"
+        --expect "head.after_reload=True" --expect "head.find_visible=True" --expect "head.copy_same=True" \\
+        --expect "head.near_top_held=True" --expect "head.resize_held=True"
 """
 
 import json
@@ -173,6 +174,8 @@ def run(leg):
     scroller = f"""[...document.querySelectorAll('{PREVIEW} [data-slot="file-diff-panel"] > div')].find({VISIBLE})"""
     first = f"""(() => {{ const b = {scroller}, top = b.getBoundingClientRect().top;
         return [...b.querySelectorAll('[data-find-row]')].find(e => e.getBoundingClientRect().bottom > top + 1)?.innerText.slice(0, 20) }})()"""
+    first_row = f"""(() => {{ const b = {scroller}, top = b.getBoundingClientRect().top;
+        return Number([...b.querySelectorAll('[data-find-row]')].find(e => e.getBoundingClientRect().bottom > top + 1)?.dataset.findRow) }})()"""
     walk = f"""(async () => {{ const b = {scroller}; let worst = 0, rows = 0, last = performance.now();
         for (let i = 0; i <= 60; i++) {{ b.scrollTop = (b.scrollHeight - b.clientHeight) * i / 60;
           await new Promise(r => requestAnimationFrame(() => setTimeout(r))); const now = performance.now();
@@ -183,6 +186,31 @@ def run(leg):
     leg.record("big_off", leg.eval(walk))
     if not has_toggle:
         return
+    # Near the top the rows' own chunk is mounted from the start; short panes hide what comes after it.
+    near = []
+    for row in (30, 50, 70, 120):
+        _set(leg, False)
+        leg.eval(f"({scroller}.scrollTop = {row * 20}, 1)")
+        time.sleep(0.6)
+        before = leg.eval(first_row)
+        _set(leg, True)
+        near.append([before, leg.eval(first_row)])
+    leg.record("near_top_rows", near)
+    leg.record("near_top_held", all(a == b for a, b in near))
+    leg.eval(walk)
+    leg.eval(f"({scroller}.scrollTop = {scroller}.scrollHeight / 2, 1)")
+    time.sleep(0.6)
+    before, total = leg.eval(first_row), f"{scroller}.scrollHeight"
+    leg.eval(f"({scroller}.closest('[data-slot=\"file-diff-panel\"]').style.width = '260px', 1)")
+    time.sleep(1)
+    resized, held = leg.eval(total), leg.eval(first_row)
+    _set(leg, False)
+    _set(leg, True)
+    leg.record("resize", {"row_before": before, "row_after": held, "height": resized, "height_reopened": leg.eval(total)})
+    # Which chunks are measured differs a little between the two, so their heights only come close.
+    leg.record("resize_held", abs(held - before) <= 1 and abs(resized / leg.eval(total) - 1) < 0.05)
+    leg.eval(f"({scroller}.closest('[data-slot=\"file-diff-panel\"]').style.width = '', 1)")
+    _set(leg, False)
     leg.eval(f"({scroller}.scrollTop = 60000, 1)")
     time.sleep(1)
     leg.record("anchor_off", leg.eval(first))

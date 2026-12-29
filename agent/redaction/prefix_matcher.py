@@ -1,5 +1,6 @@
 """Compile the key-prefix patterns of ``agent.redact`` into the two alternations it scans with."""
 
+import functools
 import re
 
 
@@ -42,8 +43,16 @@ def _trailing_guard(pattern: str) -> str:
     return r"(?![A-Za-z0-9_-])" if seps is None else f"(?![A-Za-z0-9{seps}])"
 
 
-_ESCAPED_SEP = r"(?:[0-2][0-9a-fA-F]|3[a-fA-F]|40|5[b-eB-E]|60|7[b-fB-F])"
-_ESCAPED_BOUNDARY = rf"(?<=\\[nrtbfv])|(?<=%{_ESCAPED_SEP})|(?<=\\x{_ESCAPED_SEP})|(?<=\\u(?:00{_ESCAPED_SEP}|20[0-6][0-9a-fA-F]))|(?<=\\U0000(?:00{_ESCAPED_SEP}|20[0-6][0-9a-fA-F]))"
+# An escape that stands for a separator ends the text before a key like the separator itself: ``%22``,
+# ``\\u0022`` or a JSON-escaped line break (backslash + ``n``) in front of a key. Escapes of letters, digits
+# and ``_`` do not count (``Gda\\u0144sk-…`` is a word), and neither does an escaped ``-`` (``2D``): a
+# literal ``-`` before a key is no boundary for _PREFIX_RE either. ``20xx`` is General Punctuation.
+# A backslash + letter is also how a Windows path reads (``C:\\projects\\tsk-build-scripts``), so there
+# (group ``path``) only a random-looking body is masked, the rule for a key glued to other text.
+_ESCAPED_SEP = r"(?:[01][0-9a-fA-F]|2[0-9a-cA-CeEfF]|3[a-fA-F]|40|5[b-eB-E]|60|7[b-fB-F])"
+_ESCAPED_BOUNDARY = (rf"(?:(?P<path>\\[nrtbfv])|%{_ESCAPED_SEP}|\\x{_ESCAPED_SEP}|\\u(?:00{_ESCAPED_SEP}|20[0-6][0-9a-fA-F])"
+                     rf"|\\U0000(?:00{_ESCAPED_SEP}|20[0-6][0-9a-fA-F]))")
+_SUB_LEFT_EDGE = r"(?<![A-Za-z0-9])"
 
 
 def _compile_prefix_matcher(patterns: list) -> re.Pattern[str]:
@@ -52,7 +61,7 @@ def _compile_prefix_matcher(patterns: list) -> re.Pattern[str]:
     # ``(?![A-Za-z0-9_-])`` failed ``ghp_…[A-Za-z0-9]{10,}`` at the body's end and at every
     # backtrack step, so a token followed by ``_``/``-`` was missed and shipped in cleartext
     # (#142852). A pattern without a ``[...]`` class falls back to the shared class.
-    return re.compile(f"(?=[{re.escape(''.join({p[0] for p in patterns}))}])(?:(?<![A-Za-z0-9_-])|{_ESCAPED_BOUNDARY})(" + "|".join(f"(?:{p}){_trailing_guard(p)}" for p in patterns) + r")")
+    return re.compile(r"(?<![A-Za-z0-9_-])(" + "|".join(f"(?:{p}){_trailing_guard(p)}" for p in patterns) + r")")
 
 
 def _compile_prefix_sub_matcher(patterns: list) -> re.Pattern[str]:
@@ -68,4 +77,24 @@ def _compile_prefix_sub_matcher(patterns: list) -> re.Pattern[str]:
     for pattern in patterns:
         by_first.setdefault(pattern[0], []).append(f"(?:{pattern[1:]}){_trailing_guard(pattern)}")
     body = "|".join(f"{re.escape(c)}(?:{'|'.join(rest)})" for c, rest in by_first.items())
-    return re.compile(f"(?=[{re.escape(''.join(by_first))}])(?:(?<![A-Za-z0-9])|{_ESCAPED_BOUNDARY})(" + body + r")")
+    return re.compile(_SUB_LEFT_EDGE + "(" + body + r")")
+
+
+@functools.lru_cache(maxsize=4)
+def _after_escape_matcher(sub_re: re.Pattern[str]) -> re.Pattern[str]:
+    """*sub_re* (from _compile_prefix_sub_matcher) with an escaped separator as its left edge. Its own pattern,
+    so the scan stops only at a ``\\`` or ``%`` and the two main matchers keep their one-character edge."""
+    return re.compile(_ESCAPED_BOUNDARY + sub_re.pattern.removeprefix(_SUB_LEFT_EDGE))
+
+
+def mask_keys_after_escapes(text: str, mask_fn, sub_re: re.Pattern[str], is_opaque) -> str:
+    """Mask every *sub_re* key that directly follows an escaped separator; the escape itself is kept. After a
+    backslash + letter the key is masked only when ``is_opaque(key)``."""
+    if "\\" not in text and "%" not in text:
+        return text
+
+    def mask(m: re.Match[str]) -> str:
+        key = m.group(2)
+        return m.group() if m["path"] and not is_opaque(key) else m.group()[:-len(key)] + mask_fn(key)
+
+    return _after_escape_matcher(sub_re).sub(mask, text)

@@ -35,6 +35,7 @@ WITHHELD = {
     "USER_DB_SQLSERVER_LOGIN": "sqlserver://u:hunter2TEST@db/app",
     "HOME_DB_SPACED_EQUALS": "jdbc:sqlserver://db:1433;user = sa;password = hunter2TEST",
     "HOME_DB_VERSIONED": "jdbc:tc:postgresql:9.6.8:///app?user=t&password=hunter2TEST",
+    "HOME_DB_NUMBERED": "jdbc:mysql://db/app?user=a&password1=hunter2TEST",
 }
 KEPT = {
     "USER": "alice", "HOME_COMPASS_DIR": "/srv/compass", "TERMINAL_PASSTHROUGH": "on", "USER_PASSENGER_HOST": "h",
@@ -49,6 +50,7 @@ KEPT = {
     "USER_CACHE_LIST": "redis://cache:6379 redis://app@cache2:6379",
     "HOME_DB_REPLICATION_RO": "jdbc:mysql:replication://h1:3306,h2:3306/db?user=app@b",
     "USER_CACHE_QUOTED": "'redis://cache:6379' 'redis://app@cache2:6379'", "USER_CACHE_SEMICOLON": "redis://cache:6379; redis://app@cache2:6379",
+    "HOME_DB_NUMBERED_EMPTY": "jdbc:mysql://db/app?user=a&password1=&password2=", "HOME_DB_POLICY": "jdbc:mysql://db/app?user=a&passwordPolicy1=strict",
 }
 
 

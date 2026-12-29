@@ -43,14 +43,15 @@ _SAFE_ENV_PREFIXES = ("PATH", "HOME", "USER", "LANG", "LC_", "TERM", "TMPDIR", "
 # or a database URL with a password in it still withholds one. A bare "PASS" substring would hit
 # COMPASS_DIR (session_rules.local_create); other URL schemes stay, a package index may need its login.
 # The password is the login's (clients accept a raw ``@`` in the user name and ``/?#`` or a space in the
-# password, so only a port or a list of hosts after the ``:`` rules one out) or a query field's. SQL Server
+# password, so only a port or a list of hosts after the ``:`` rules one out) or a query field's (MySQL
+# numbers them for multi-factor logins: ``password1=``). SQL Server
 # puts ``;name=value`` settings right after the host, where an ``@`` belongs to a setting and not to a login.
 _DB_URL_PASSWORD_RE = re.compile(
     r"[\s\"']*(?:(?:jdbc|r2dbcs?):(?:[\w-]+:)?)?"
     r"(?:postgres(?:ql)?|postgis|cockroachdb|mysql2?|mariadb|mssql|(?P<settings>sqlserver)|oracle|clickhouse|mongodb|rediss?|amqps?)"
     r"(?:[+:][\w.-]+)*://(?:(?(settings)(?![^:;/?#@\s]*(?::\d+)?;[\w\s]+=))"
     r"[^:/?#\[\s]*:(?!\d+(?:,[^/?#@\s]*)?(?:[/?#]|['\"]?[;,]?\s))[^\r\n]+@"
-    r"|[^\r\n]*[?&;]\s*\w*(?:password|passwd|pwd)\s*=[ \t]*[^&;\s])", re.IGNORECASE)
+    r"|[^\r\n]*[?&;]\s*\w*(?:password|passwd|pwd)\d*\s*=[ \t]*[^&;\s])", re.IGNORECASE)
 
 # Non-secret runtime-location flags that repo-root modules a sandbox script
 # imports may read at import time. HERMES_DELEGATED_CHILD_CONTEXT must ride

@@ -238,6 +238,21 @@ class TestSymlinkChains:
         assert secret.read_text() == "outside dest"
         assert (dest / secret.name).is_symlink() and not (dest / "a").is_symlink()
 
+    def test_a_hoisted_link_cannot_point_outside(self, tmp_path):
+        """``pkg/a -> ..`` is dest itself until the lone wrapper is hoisted away."""
+        dest, secret = self._outside(tmp_path)
+        archive = tmp_path / "wrapped.tar.gz"
+        with tarfile.open(archive, "w:gz") as tf:
+            _tar_symlink(tf, "pkg/a", "..")
+            _tar_symlink(tf, "pkg/tool", "tool-1.2")
+            tf.addfile(tarfile.TarInfo("pkg/tool-1.2"))
+        extract(archive, dest)
+
+        flatten_single_dir(dest)
+
+        assert not (dest / "a" / secret.name).exists()
+        assert (dest / "tool").is_symlink() and (dest / "tool").is_file()
+
     def test_honest_relative_links_survive(self, tmp_path):
         """Shared-library style links, including one resolved through another
         link, stay in place."""

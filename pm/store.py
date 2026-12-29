@@ -364,6 +364,7 @@ def flatten_single_dir(dest: Path) -> None:
             retry_held(target.unlink)  # both entries were verified as regular metadata
         retry_held(lambda: item.rename(target))
     retry_held(inner.rmdir)
+    _drop_escaping_links(dest)  # each link moved up one level: wrapper/a -> .. was inside dest
 
 
 def merge_tree(src: Path, dst: Path) -> None:

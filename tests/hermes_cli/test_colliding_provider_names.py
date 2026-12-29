@@ -524,6 +524,54 @@ def test_an_entry_saved_under_its_bare_key_stays_a_custom_endpoint(name, prefixe
         assert _switch(config, f"{name}/m", current, explicit_provider=current).new_model == "m"
 
 
+@ORDERS
+@pytest.mark.parametrize("b_url", [A_URL, B_URL], ids=["one-address", "two-addresses"])
+@pytest.mark.parametrize("name", ["relay", "openrouter"])
+def test_a_model_id_is_read_from_the_picked_entry(name, b_url, prefixed_first):
+    """``<name>/m`` is one entry's own model id and, for the other, ``m`` behind the picker's prefix."""
+    full = f"{name}/m"
+    for a_models, b_models, a_sent, b_sent in (({"m": {}}, {full: {}}, "m", full), ({full: {}}, {"m": {}}, full, "m")):
+        config = _write(_rows(name, b_url=b_url, a={"models": a_models}, b={"models": b_models}), prefixed_first)
+        for picked, sent in ((f"custom:{name}", a_sent), (name, b_sent)):
+            result = _switch(config, full, "openai-codex", explicit_provider=picked)
+            assert (_resolved(result.target_provider), result.new_model) == (_resolved(picked), sent), (picked, a_models)
+
+
+@ORDERS
+def test_a_model_id_the_picked_entry_does_not_list_is_sent_as_typed(prefixed_first):
+    config = _write(_rows("relay", a={"name": "Side A"}), prefixed_first)
+    for picked, typed in (("relay", "relay/only-a"), ("relay", "side-a/only-a"), ("custom:relay", "relay/only-b")):
+        assert _switch(config, typed, "openai-codex", explicit_provider=picked).new_model == typed
+
+
+@ORDERS
+def test_an_entrys_default_model_counts_as_its_own_id(prefixed_first):
+    config = _write(_rows("relay", b_url=A_URL, b={"models": {}, "default_model": "relay/m"}), prefixed_first)
+    assert _switch(config, "relay/m", "openai-codex", explicit_provider="relay").new_model == "relay/m"
+
+
+def test_a_builtins_model_id_is_not_read_from_an_entry_named_like_it(monkeypatch):
+    from hermes_cli.model_switch import switch_model
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "tok-test-ambient-builtin")
+    monkeypatch.setattr("hermes_cli.models_validate.validate_requested_model", lambda *a, **k: {
+        "accepted": True, "persist": True, "recognized": True, "message": None})
+    _write([])
+    result = switch_model("openrouter/m", "openai-codex", "x", explicit_provider="openrouter", user_providers={},
+                          custom_providers=[{"name": "openrouter", "base_url": A_URL, "models": {"m": {}}}])
+    assert (result.target_provider, result.new_model) == ("openrouter", "openrouter/m"), result.error_message
+
+
+@ORDERS
+def test_a_prefixed_model_is_found_in_every_entry_of_one_endpoint(prefixed_first):
+    """The v12 migration's ``shared`` and ``shared-1`` each hold some of one endpoint's models."""
+    rows = [(key, {"name": "Shared", "api": A_URL, "api_key": KEYS[A_URL], "models": {model: {}}})
+            for key, model in (("shared", "m"), ("shared-1", "n"))]
+    config = _write(rows[::-1] if prefixed_first else rows)
+    for picked, model in (("custom:shared", "m"), ("custom:shared", "n"), ("custom:shared-1", "n")):
+        assert _switch(config, f"shared/{model}", "openai-codex", explicit_provider=picked).new_model == model
+
+
 @pytest.mark.parametrize("name", ["openai", "deepseek"])
 def test_a_settings_only_block_keeps_the_builtins_detection(name, monkeypatch):
     from hermes_cli.models_detect import custom_current

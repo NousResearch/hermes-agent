@@ -588,6 +588,18 @@ def closest_named_first(requested: str, entries: list) -> list:
                   if isinstance(e, dict) else 2)
 
 
+def entries_behind_name(requested: str, entries: list) -> list[dict[str, Any]]:
+    """The entries whose models *requested* can mean: the closest named, then others it names on the same
+    address (one endpoint may be listed once per model). An alias on another address is another endpoint."""
+    wanted = str(requested or "").strip().lower()
+    named = [e for e in closest_named_first(wanted, entries) if isinstance(e, dict) and wanted in custom_provider_aliases(
+        str(e.get("name") or ""), str(e.get("provider_key") or ""))]
+    ranks = [custom_provider_match_rank(wanted, e.get("provider_key"), e.get("name")) for e in named]
+    urls = [str(e.get("base_url") or "").strip().rstrip("/") for e in named]
+    own = {url for url, rank in zip(urls, ranks) if rank == ranks[0]}
+    return [e for e, url in zip(named, urls) if url in own]
+
+
 def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str, Any]]]) -> Optional[ProviderDef]:
     """Resolve a provider from the user's config.yaml ``custom_providers`` list. A stored bare
     ``"custom"`` (corrupt state from a prior model-switch bug) falls back to the first valid entry

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple, Optional
 
 from hermes_cli.providers import (
-    LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, determine_api_mode, get_label,
+    LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, determine_api_mode, entries_behind_name, get_label,
     host_mandated_api_mode, is_aggregator, normalize_provider, overlay_profile_id, resolve_provider_full)
 from hermes_cli.model_normalize import normalize_model_for_provider
 from agent.models_dev import (
@@ -1026,19 +1026,18 @@ def _current_provider_match(st: _Switch, cfg_matches: dict[str, str]) -> Optiona
 
 def _resolve_named_custom_model_id(model_name: str, target_provider: str, custom_providers: Optional[list]) -> str:
     """Map a picker-prefixed custom model selection (``prefix/model``) to its configured ID."""
-    provider = _clean(target_provider).lower()
-    if not provider.startswith("custom:") or "/" not in model_name:
+    if "/" not in model_name:
         return model_name
 
     prefix, candidate = (part.strip() for part in model_name.split("/", 1))
     if not prefix or not candidate:
         return model_name
-    for entry in _custom_entries(custom_providers):
-        entry_slugs = _entry_aliases(entry)
-        if provider in entry_slugs and f"custom:{prefix.lower()}" in entry_slugs:
-            for model_id in _declared_model_ids(entry.get("models")):
-                if model_id.lower() == candidate.lower():
-                    return model_id
+    for entry in entries_behind_name(target_provider, _custom_entries(custom_providers)):
+        ids = {model_id.lower(): model_id for model_id in _declared_model_ids(entry.get("models"))}
+        if f"custom:{prefix.lower()}" in _entry_aliases(entry) and candidate.lower() in ids:
+            return ids[candidate.lower()]
+        if model_name.lower() in (*ids, _clean(entry.get("model")).lower()):
+            return model_name  # this entry's own id: another entry's shorter one is not meant
     return model_name
 
 
@@ -1654,8 +1653,9 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
     from hermes_cli.models_local import _get_ollama_request_headers
     from hermes_cli.models_validate import validate_requested_model
     spelled = custom_spelling(st.target_provider, st.user_providers)
-    st.new_model = normalize_model_for_provider(
-        _resolve_named_custom_model_id(st.new_model, spelled, st.custom_providers), spelled)
+    if spelled.strip().lower().startswith("custom:"):  # the entry is looked up by its real name, not by *spelled*
+        st.new_model = _resolve_named_custom_model_id(st.new_model, st.target_provider, st.custom_providers)
+    st.new_model = normalize_model_for_provider(st.new_model, spelled)
 
     from hermes_cli.chat_catalog import is_known_non_chat_model
     if is_known_non_chat_model(st.new_model):

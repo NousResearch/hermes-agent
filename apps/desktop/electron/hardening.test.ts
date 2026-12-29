@@ -1577,6 +1577,67 @@ test('a path:line link opens the file, unless a file really has that name', () =
   })
 })
 
+// Runs `change` after every path check has passed and before the file is read.
+const fsChangingAfterChecks = (change: () => void) =>
+  ({
+    ...fs,
+    promises: {
+      ...fs.promises,
+      access: async (...args: Parameters<typeof fs.promises.access>) => {
+        await fs.promises.access(...args)
+        change()
+      }
+    }
+  }) as typeof fs
+
+test('readFileDataUrlForIpc refuses a file that grows past the cap after the check', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-data-url-grow-'))
+
+  try {
+    const image = path.join(tempDir, 'shot.png')
+    fs.writeFileSync(image, 'small')
+
+    await assert.rejects(
+      readFileDataUrlForIpc(image, {
+        fs: fsChangingAfterChecks(() => fs.appendFileSync(image, 'x'.repeat(64))),
+        maxBytes: 16,
+        mimeType: 'image/png',
+        purpose: 'File preview'
+      }),
+      /changed while opening/
+    )
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+// Windows can report different ids for a path and a handle, so the swap check is off there.
+test.skipIf(process.platform === 'win32')('readFileDataUrlForIpc refuses a file swapped in late', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-data-url-swap-'))
+
+  try {
+    const image = path.join(tempDir, 'shot.png')
+    const other = path.join(tempDir, '.env')
+    fs.writeFileSync(image, 'image')
+    fs.writeFileSync(other, 'KEY=tok-TEST')
+
+    await assert.rejects(
+      readFileDataUrlForIpc(image, {
+        fs: fsChangingAfterChecks(() => {
+          fs.rmSync(image)
+          fs.symlinkSync(other, image)
+        }),
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'File preview'
+      }),
+      /changed while opening/
+    )
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
 test('readFileDataUrlForIpc decodes percent-encoded filenames on ENOENT without allowing traversal', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-data-url-decode-'))
 

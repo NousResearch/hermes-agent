@@ -43,8 +43,17 @@ def _turn_failed(terminal):
     ``details: admitted_turn_failed``, so an editor can tell a plan limit from a crash and fail over or
     wait without parsing the reply text. The SDK turns a JSON ``str(exc)`` into ``error.data``."""
     import json
+    from agent.redact import redact_sensitive_text
+
+    def masked(value):  # its free-text fields can repeat a provider's words or a configured URL
+        if isinstance(value, dict):
+            return {k: masked(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [masked(v) for v in value]
+        return redact_sensitive_text(value, force=True, redact_url_credentials=True) if isinstance(value, str) else value
+
     surface = terminal.get("error_surface")
-    data = {"details": "admitted_turn_failed", **({"error_surface": surface} if isinstance(surface, dict) else {})}
+    data = {"details": "admitted_turn_failed", **({"error_surface": masked(surface)} if isinstance(surface, dict) else {})}
     return GatewayClientError(json.dumps(data, default=str))
 
 

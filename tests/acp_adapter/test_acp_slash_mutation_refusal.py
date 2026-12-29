@@ -59,9 +59,23 @@ async def test_refused_model_pick_is_the_command_reply(tmp_path):
 def test_refusal_never_prints_a_key():
     from acp_adapter.gateway_commands import _refused_text
     key = 'sk-live-' + '9f8e7d6c5b4a39281706'
-    text = _refused_text('model', GatewayRPCError('model_resolution_failed', code=4001, data={
+    text = _refused_text('model', 'x', GatewayRPCError('model_resolution_failed', code=4001, data={
         'detail': f"Unknown provider '{key}'. No model detected on x (http://bob:hunter2pass@host/v1)."}))
     assert key not in text and 'hunter2pass' not in text and 'Unknown provider' in text
+
+    # A key typed as the model name reaches the detail lowercased, a form the redactor does not know.
+    typed = 'AIza' + 'SyDummyFakeKey1234567890abcdefGHIJ12345'
+    text = _refused_text('model', typed, GatewayRPCError('model_resolution_failed', code=4001, data={
+        'detail': f"Model `{typed.lower()}` was not found."}))
+    assert typed.lower() not in text and text.startswith('Model not switched')
+
+
+def test_failed_turn_details_never_print_a_key():
+    from acp_adapter.gateway_server import _turn_failed
+    key = 'sk-live-' + '9f8e7d6c5b4a39281706'
+    text = str(_turn_failed({'error_surface': {'layer': 'auth', 'code': 'invalid_provider', 'resets_at': 1.5,
+        'provider': key, 'message': f'{key} rejected at http://bob:hunter2pass@host/v1'}}))
+    assert key not in text and 'hunter2pass' not in text and '"code": "invalid_provider"' in text and '1.5' in text
 
 
 @pytest.mark.asyncio

@@ -244,6 +244,20 @@ def _configured_volume_mounts() -> list[tuple[Path, Path]]:
     return _parse_docker_volume_mounts() if tenv("TERMINAL_ENV").strip().lower() in ("", "docker") else []
 
 
+def live_container_mounts(env) -> list[tuple[Path | None, Path]]:
+    """``(host, container)`` for the mounts of the running container ``env``: the configured volumes, and the working
+    folder and own folders it recorded at start, since this turn's settings can name another project. A named volume
+    has no host path (None), but it hides whatever a shallower mount has at that place."""
+    from terminal_backends.docker import _split_volume_spec
+
+    mounts: list[tuple[Path | None, Path]] = [*_configured_volume_mounts()]
+    mounts += [(None, Path(parts[1])) for spec in _docker_volume_specs() if (parts := _split_volume_spec(spec))]
+    if (cwd := getattr(env, "host_cwd", None)) and (mount := getattr(env, "host_cwd_mount", None)):
+        mounts.append((Path(cwd), Path(mount)))
+    mounts += [(Path(host), Path(container)) for host, container in getattr(env, "_sandbox_mounts", None) or ()]
+    return mounts
+
+
 def docker_media_mounts(
     candidate: Path, session_key: str, workspace_key: str, workspace_cwd: str, terminal_task_id: str | None,
 ) -> list[tuple[Path, Path]]:

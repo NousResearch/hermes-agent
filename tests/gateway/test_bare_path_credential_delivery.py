@@ -265,6 +265,61 @@ def test_live_sandbox_working_folder_bind_is_a_mount_too(sandbox):
     assert [Path(p).name.split("_")[-1] for p in kept] == ["report.pdf"]
 
 
+def test_live_sandbox_named_volume_hides_the_store_below_it(sandbox):
+    """A named volume has no host path, but the container's file there is not the host's."""
+    volume, attached = sandbox
+    assert len(attached(["/data/aws/plot.pdf"], f"{volume}:/data", "reports:/data/aws")) == 1
+    assert attached(["/data/aws/plot.pdf"], f"{volume}:/data", "reports:/data/other") == []
+
+
+def test_live_sandbox_working_folder_is_the_one_it_was_started_with(sandbox, monkeypatch):
+    """The turn's ``TERMINAL_CWD`` can name another project than the one bound in the running container."""
+    volume, attached = sandbox
+    project = volume.parent / "project"
+    project.mkdir()
+    monkeypatch.setenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "true")
+    monkeypatch.setattr("hermes_constants._account_home", lambda: volume.parent / "account")
+    monkeypatch.setenv("TERMINAL_CWD", str(volume))
+    path = "/workspace/aws/plot.pdf"
+    assert len(attached([path], host_cwd=str(project), host_cwd_mount="/workspace")) == 1
+    assert attached([path], host_cwd=str(volume), host_cwd_mount="/workspace") == []
+
+
+def test_live_sandbox_own_folders_are_mounts_too(sandbox, monkeypatch):
+    volume, attached = sandbox
+    monkeypatch.setenv("CODEX_HOME", str(volume / "workspace"))
+    kept = attached(["/workspace/auth.json", "/workspace/plot.pdf"],
+                    _sandbox_mounts=[(str(volume / "home"), "/root"), (str(volume / "workspace"), "/workspace")])
+    assert [Path(p).name.split("_")[-1] for p in kept] == ["plot.pdf"]
+
+
+@pytest.mark.parametrize("backend", ["ssh", "modal", "docker"])
+def test_live_sandbox_does_not_hand_over_a_moved_login_under_its_own_path(sandbox, monkeypatch, backend):
+    """An ssh host can be this machine, or share its home."""
+    volume, attached = sandbox
+    login = str(volume / "claude-work" / ".credentials.json")
+    kept = attached([login, str(volume / "claude-work" / "plot.pdf")], backend=backend)
+    assert [Path(p).name.split("_")[-1] for p in kept] == ["plot.pdf"]
+    assert attached(["/tmp/link.txt"], backend=backend, link=login) == []
+    monkeypatch.setattr("gateway.media_policy.media_delivery_allow_dirs", lambda: str(volume / "claude-work"))
+    assert len(attached(["/tmp/link.txt"], backend=backend, link=login)) == 1
+
+
+@pytest.mark.parametrize("backend, seen_as", [("ssh", None), ("docker", "/h")])
+def test_live_sandbox_does_not_hand_over_an_added_cli_account(home, sandbox, monkeypatch, backend, seen_as):
+    """A Hermes home at a place of its own: read over ssh to this machine, or mounted outside the container home."""
+    _volume, attached = sandbox
+    root = home.parent / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setattr("gateway.platforms.base._HERMES_ROOT", root)
+    (root / "profiles" / "work").mkdir(parents=True)
+    base = seen_as or str(root)
+    login = "cli-logins/some-cli/account-x1/.credentials.json"
+    kept = attached([f"{base}/{login}", f"{base}/profiles/work/{login}", f"{base}/out/plot.pdf"],
+                    f"{root}:/h", backend=backend)
+    assert [Path(p).name.split("_")[-1] for p in kept] == ["plot.pdf"]
+
+
 def test_live_sandbox_still_hands_over_other_mounted_files(home, sandbox, monkeypatch):
     """A mounted private or system folder, an operator's allowed folder and a backend without these mounts are as before."""
     volume, attached = sandbox

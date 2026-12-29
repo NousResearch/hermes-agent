@@ -11,6 +11,7 @@ import { __resetElapsedTimerRegistryForTests } from '@/components/chat/activity-
 import type { ChatMessage } from '@/lib/chat-messages'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 import { $activeSessionId, $busy, $messages, $turnStartedAt } from '@/store/session'
+import { $draftingToolSessions, setSessionDraftingTool } from '@/store/tool-drafting'
 
 import { stubThreadEnvironment, ThreadRuntime, userMessage } from '../test-utils'
 
@@ -77,6 +78,7 @@ describe('the turn timer covers the gaps, not just the streaming', () => {
     $activeSessionId.set(null)
     $turnStartedAt.set(null)
     $busy.set(false)
+    $draftingToolSessions.set({})
     __resetElapsedTimerRegistryForTests()
     vi.restoreAllMocks()
     vi.useRealTimers()
@@ -153,6 +155,28 @@ describe('the turn timer covers the gaps, not just the streaming', () => {
     // The run then really waits, and the row speaks.
     await act(() => vi.advanceTimersByTimeAsync(200))
     expect(row()?.textContent).toContain('Reviewing tool output')
+  })
+
+  it.each([
+    ['terminal', 'Writing command…'],
+    ['write_file', 'Preparing edit…'],
+    ['web_search', 'Preparing search…'],
+    ['mcp_custom_thing', 'Preparing tool call…']
+  ])('says %s is being written, not running, until it starts', async (tool, label) => {
+    const text = { type: 'text', text: 'On it.' }
+    const user = userMessage('u1', 'do it')
+    const { container, rerender } = render(<Harness messages={[user, assistant('a1', [text], true)]} />)
+    const status = () => container.querySelector('[data-slot="aui_turn-activity"]')
+
+    act(() => setSessionDraftingTool(sessionId, tool))
+    await act(() => vi.advanceTimersByTimeAsync(300))
+    expect(status()?.getAttribute('aria-label')).toBe(label)
+    expect(container.textContent).not.toMatch(/Running|Editing|Searching|Using/)
+
+    act(() => setSessionDraftingTool(sessionId, ''))
+    rerender(<Harness messages={[user, assistant('a1', [text, toolCall(tool, false)], true)]} />)
+    await act(() => vi.advanceTimersByTimeAsync(300))
+    expect(container.textContent).not.toContain(label)
   })
 
   it('keeps the longer pause after text, where an ending turn would flash a row', () => {

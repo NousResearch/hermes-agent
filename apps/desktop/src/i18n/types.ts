@@ -4642,6 +4642,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       copyPath: string
       failedCalls: (count: number) => string
       notRecordedCalls: (count: number) => string
+      drafting: {
+        browser: string
+        command: string
+        delegate: string
+        edit: string
+        lookup: string
+        other: string
+        page: string
+        search: string
+      }
       skillActivity: {
         loading: string
         loaded: string

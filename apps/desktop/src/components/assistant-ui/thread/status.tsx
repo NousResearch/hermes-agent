@@ -14,7 +14,7 @@ import {
   TURN_QUIET_S,
   type WaitPhaseKind
 } from '@/components/assistant-ui/thread/turn-activity'
-import { toolPresentVerb } from '@/components/assistant-ui/tool/run-summary'
+import { toolDraftingLabel } from '@/components/assistant-ui/tool/run-summary'
 import { useElapsedSeconds } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { SCAFFOLD_LABEL_CLASS } from '@/components/chat/scaffold-row'
@@ -38,7 +38,7 @@ import { usePortalShell } from '@/store/shell-variant'
 import { type DraftingTool, sessionDraftingTool } from '@/store/tool-drafting'
 import type { LocalModelLoadProgress } from '@/types/hermes'
 
-// A status line is scaffolding like any other — "Editing" while the model
+// A status line is scaffolding like any other — "Preparing edit…" while the model
 // drafts a call is the same kind of line as "Explored 3 files" once it has run,
 // and reads as one continuous column only if it shares their type and colour.
 const StatusRow: FC<{ children: ReactNode; label: string } & React.ComponentPropsWithoutRef<'div'>> = ({
@@ -258,7 +258,7 @@ function useStatusHint(compacting: boolean, drafting: DraftingTool | null, provi
     return providerWait
   }
 
-  return revealed && name ? toolPresentVerb(name) : ''
+  return revealed && name ? toolDraftingLabel(name) : ''
 }
 
 // A prompt and its answer, twice: the shape of the tail about to land.

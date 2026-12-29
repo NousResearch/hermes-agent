@@ -4283,6 +4283,16 @@ export const ruOverrides = {
       copyPath: 'Копировать путь',
       failedCalls: (count: number) => `Вызовов с ошибкой: ${count}`,
       notRecordedCalls: (count: number) => `Ещё вызовов без записи: ${count}`,
+      drafting: {
+        browser: 'Подготовка действия в браузере…',
+        command: 'Составление команды…',
+        delegate: 'Подготовка задачи…',
+        edit: 'Подготовка правки…',
+        lookup: 'Подготовка просмотра файлов…',
+        other: 'Подготовка вызова инструмента…',
+        page: 'Подготовка к открытию страницы…',
+        search: 'Подготовка поиска…'
+      },
       skillActivity: {
         loading: 'Загружается скилл',
         loaded: 'Загружен скилл',

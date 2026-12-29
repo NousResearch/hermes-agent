@@ -56,6 +56,17 @@ const DRAFT_SUPERSEDING_EVENT_TYPES = new Set([
   'tool.start'
 ])
 
+/** Two frames close a reply without adding to it: an empty `thinking.delta` clears the spinner, and a `message.delta`
+ * with null text ends the text above the call. The call just written has yet to start, so its label holds until
+ * `tool.start` instead of flashing "Continuing" in between. */
+function supersedesDraft(event: GatewayEvent, payload: GatewayEventPayload | undefined): boolean {
+  return (
+    DRAFT_SUPERSEDING_EVENT_TYPES.has(event.type) &&
+    (event.type !== 'thinking.delta' || Boolean(payload?.text)) &&
+    (event.type !== 'message.delta' || payload?.text !== null)
+  )
+}
+
 const COMPACTION_RESUME_EVENT_TYPES = new Set([
   'message.delta',
   'message.interim',
@@ -287,7 +298,7 @@ export function useGatewayEventHandler(deps: GatewayEventDeps) {
         reconcileSessionCompacting(sessionId, 'resumed')
       }
 
-      if (sessionId && DRAFT_SUPERSEDING_EVENT_TYPES.has(event.type)) {
+      if (sessionId && supersedesDraft(event, payload)) {
         setSessionDraftingTool(sessionId, '')
       }
 

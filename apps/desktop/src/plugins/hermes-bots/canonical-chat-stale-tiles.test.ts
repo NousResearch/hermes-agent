@@ -80,6 +80,16 @@ describe('120810: compressed Bot Chat discards the stale tile', () => {
     expect(hostMock.openSession.mock.calls[0][0]).toBe('tip-9')
   })
 
+  it('lets the open settle on the registry id the gateway answers with after a reset', async () => {
+    const { openBotCanonicalChat } = await loadModule()
+    await openBotCanonicalChat('ops')
+
+    expect(hostMock.openSession.mock.calls[0]).toEqual([
+      'tip-9',
+      expect.objectContaining({ aliasStoredSessionIds: ['root-1'] })
+    ])
+  })
+
   it('a background refresh discards stale tiles without fronting the live one (#121874)', async () => {
     const { openBotCanonicalChat } = await loadModule()
     await openBotCanonicalChat('ops', { background: true })

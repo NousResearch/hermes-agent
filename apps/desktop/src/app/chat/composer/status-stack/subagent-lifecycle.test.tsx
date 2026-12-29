@@ -49,3 +49,16 @@ it('measures detail elapsed from worker start rather than first inspection', () 
     )?.textContent
   ).toBe('17s')
 })
+
+// HADESK-597: the sweeping highlight on a delegated worker's goal competed
+// with the spinners in the chat, so the label reads at a steady contrast.
+it('paints a running worker goal at a steady contrast with no light sweep', () => {
+  upsertSubagent('parent', { subagent_id: 'steady', goal: 'Steady worker' })
+  const { container } = render(<SubagentSection sessionId="parent" />)
+  fireEvent.click(screen.getByRole('button', { name: /1 Subagent/ }))
+  fireEvent.click(screen.getByRole('button', { name: /Steady worker/ }))
+
+  const detail = container.querySelector('[data-slot="composer-subagent-detail"]')
+  expect(detail?.textContent).toContain('Steady worker')
+  expect(detail?.querySelector('.shimmer')).toBeNull()
+})

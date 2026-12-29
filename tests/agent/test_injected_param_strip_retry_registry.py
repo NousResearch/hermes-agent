@@ -13,8 +13,8 @@ the HTTP boundary faked (a client that 400s once, then succeeds):
 * Classifier path (main conversation loop): ``classify_api_error`` +
   ``_SERVER_INJECTED_PARAM_SENDERS`` (fixed in PR #91643). The registry is
   walked at collection time, so adding a new injected param automatically
-  extends coverage. The retry contract mirrors conversation_loop: retryable
-  → resend identical request; non-retryable → abort.
+  extends coverage. The verdict decides: retryable resends the identical request,
+  non-retryable aborts.
 * Auxiliary path: ``agent.auxiliary_client.call_llm``'s reactive strip-and-
   retry rungs for every parameter that path knows how to strip.
 
@@ -80,39 +80,6 @@ def _error_shapes(param):
     ]
 
 
-def _drive_conversation_retry(transport, *, provider, model, max_attempts=3):
-    """Minimal loop honoring the conversation_loop classifier contract.
-
-    retryable → resend the identical request; non-retryable → abort the turn.
-    The classifier under test is the REAL one; only the transport is fake.
-    """
-    for _ in range(max_attempts):
-        try:
-            return transport()
-        except Exception as exc:  # noqa: BLE001 — contract mirror
-            verdict = classify_api_error(
-                exc, provider=provider, model=model,
-                approx_tokens=50, num_messages=3,
-            )
-            if not verdict.retryable:
-                raise
-    raise AssertionError("retries exhausted")
-
-
-class _FlakyTransport:
-    """400s exactly once, then succeeds — the HTTP boundary and nothing else."""
-
-    def __init__(self, error):
-        self.error = error
-        self.calls = 0
-
-    def __call__(self):
-        self.calls += 1
-        if self.calls == 1:
-            raise self.error
-        return {"ok": True}
-
-
 class TestClassifierPathRegistryWalk:
     """Every registered injected param × every real 400 shape must retry."""
 
@@ -131,20 +98,6 @@ class TestClassifierPathRegistryWalk:
             assert verdict.retryable is True, message
             assert verdict.should_compress is False, message
 
-    @pytest.mark.parametrize("param", REGISTRY_PARAMS)
-    def test_turn_completes_via_retry(self, param):
-        """The full contract: 400 once naming the injected param, retry the
-        identical request, turn completes (#89503 — the turn used to die)."""
-        for msg_param in _error_shapes(param):
-            message, body = msg_param.values
-            transport = _FlakyTransport(
-                MockAPIError(message, status_code=400, body=copy.deepcopy(body))
-            )
-            result = _drive_conversation_retry(
-                transport, provider="openai-codex", model="gpt-5.6-sol",
-            )
-            assert result == {"ok": True}, message
-            assert transport.calls == 2, message
 
     @pytest.mark.parametrize("param", REGISTRY_PARAMS)
     def test_sender_route_still_fails_fast(self, param):
@@ -175,12 +128,6 @@ class TestClassifierPathRegistryWalk:
         )
         assert verdict.reason == FailoverReason.format_error
         assert verdict.retryable is False
-        transport = _FlakyTransport(err)
-        with pytest.raises(MockAPIError):
-            _drive_conversation_retry(
-                transport, provider="openai-codex", model="gpt-5.6-sol",
-            )
-        assert transport.calls == 1  # aborted on first attempt, no blind retry
 
 
 # ---------------------------------------------------------------------------

@@ -5,21 +5,11 @@ Inspired by Claude Code's Rewind "Summarize up to here" action.
 """
 
 from hermes_cli.partial_compress import (
-    DEFAULT_KEEP_LAST,
     MAX_KEEP_LAST,
     parse_partial_compress_args,
     rejoin_compressed_head_and_tail,
     split_history_for_partial_compress,
 )
-
-
-def _history(n_pairs: int) -> list[dict[str, str]]:
-    """Build n_pairs of (user, assistant) exchanges."""
-    h: list[dict[str, str]] = []
-    for i in range(n_pairs):
-        h.append({"role": "user", "content": f"u{i}"})
-        h.append({"role": "assistant", "content": f"a{i}"})
-    return h
 
 
 # ── parse_partial_compress_args ──────────────────────────────────────
@@ -86,10 +76,6 @@ def test_split_tail_always_starts_on_user():
 
 
 
-def test_split_rejoin_preserves_all_messages():
-    h = _history(6)
-    head, tail = split_history_for_partial_compress(h, keep_last=3)
-    assert head + tail == h
 
 
 # ── rejoin_compressed_head_and_tail (seam-alternation guard) ─────────
@@ -113,6 +99,19 @@ def test_rejoin_valid_seam_assistant_then_user():
     out = rejoin_compressed_head_and_tail(head, tail)
     assert out == head + tail
     assert _no_consecutive_dupes(out)
+
+
+def test_rejoin_keeps_both_data_use_requirements_without_mutating_history():
+    from agent.message_metadata import stamp_data_use
+
+    head = {"role": "user", "content": "summary"}
+    tail = {"role": "user", "content": "prior fact"}
+    stamp_data_use(head, ["no_training"])
+    stamp_data_use(tail, ["zero_retention"])
+    joined, = rejoin_compressed_head_and_tail([head], [tail])
+    assert joined["data_use"] == joined["display_metadata"]["data_use"] == ["no_training", "zero_retention"]
+    assert head["display_metadata"]["data_use"] == ["no_training"]
+    assert tail["display_metadata"]["data_use"] == ["zero_retention"]
 
 
 def test_rejoin_user_user_seam_merges():

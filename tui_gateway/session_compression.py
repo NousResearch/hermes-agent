@@ -5,10 +5,12 @@ onto server.py's globals (method_ctx.bind_module) and reference them bare."""
 from __future__ import annotations
 
 import contextlib
-
-from utils import is_truthy_value
+from typing import Any
 
 from .method_ctx import bind_module
+
+# Supplied by server.py when bind_module installs these functions.
+_adopt_continuation_key: Any
 
 
 def _tui_compression_config_signature(cfg: dict | None) -> tuple:
@@ -32,7 +34,7 @@ def _compressor_ctor_default(name: str, fallback: Any) -> Any:
     """
     try:
         import inspect
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
         default = inspect.signature(ContextCompressor.__init__).parameters[name].default
         return fallback if default is inspect.Parameter.empty else default
     except Exception:
@@ -42,9 +44,8 @@ def _compressor_ctor_default(name: str, fallback: Any) -> Any:
 def _default_threshold_tokens_cap():
     """The cap a fresh agent build installs when the key is absent: DEFAULT_CONFIG's
     ``compression.threshold_tokens``. agent_init reads the MERGED config, so "no key in
-    config.yaml" still installs the 256K default at construction; key removal here must
-    restore that same value. ``None`` instead would re-derive the uncapped ratio trigger
-    (500K on a 1M-window model) and the default cap would be gone after the first turn
+    config.yaml" installs that default at construction; key removal here must restore the
+    same value, or a live session would diverge from a rebuilt one after the first turn
     (#117093). An explicit ``threshold_tokens: null`` stays ratio-only — the key is present,
     so ``.get`` returns it untouched."""
     from hermes_cli.config_defaults import DEFAULT_CONFIG
@@ -77,11 +78,94 @@ def _derived_default_threshold_percent(agent: Any, compression: dict) -> float:
 # (config key == compressor attr, ctor-default fallback, min_value)
 _COMPRESSION_INT_KEYS = (
     ("proactive_prune_tokens", 0, 0),
-    ("proactive_prune_min_result_chars", 8000, 0),
+    ("proactive_prune_min_result_chars", 8000, 200),
     ("proactive_prune_min_reclaim_tokens", 4096, 0),
     ("protect_last_n", 20, 0),
     ("min_tail_user_messages", 1, 1),
 )
+
+
+def _runtime_context_length_pin(agent: Any, cfg: dict) -> int | None:
+    """The ``model.context_length`` pin for *agent*'s CURRENT runtime (``None`` = absent, invalid or scoped
+    out), after updating a fallback session's saved primary against its own identity.
+
+    Same scoping rule as construction and the switch path: the pin describes the configured default route,
+    so a session that /model-switched elsewhere must not have it re-applied on a config save. This settings
+    revision is consumed once, even if a backup is still serving: the saved primary is updated without
+    giving its pin to the backup."""
+    from agent.agent_init import config_context_length_for_runtime
+    primary = getattr(agent, "_primary_runtime", None)
+    if getattr(agent, "_fallback_activated", False) and isinstance(primary, dict) and primary.get("model"):
+        from agent.voice_turn_route import _SessionRuntimeView
+        view = _SessionRuntimeView(agent, {"snapshot": primary})
+        pin = config_context_length_for_runtime(view, cfg)
+        if pin != primary.get("config_context_length"):
+            primary["config_context_length"] = pin
+            primary["compressor_context_length"] = pin  # None: infer on restore, not while on backup.
+    return config_context_length_for_runtime(agent, cfg)
+
+
+def _sync_live_context_length_pin(agent: Any, cfg: dict, compressor: Any) -> None:
+    """Adopt a ``model.context_length`` edit on the agent and the built-in *compressor*'s cached window."""
+    from agent.agent_init import set_config_context_length
+    new_ctx = _runtime_context_length_pin(agent, cfg)
+    if new_ctx is not None:
+        # Both cached copies: the compressor's (its own re-resolution) and the agent's
+        # (switch/fallback + every display surface). Writing one left the other stale, so the
+        # session showed a pinned ceiling while compressing against a different window (#116467).
+        set_config_context_length(agent, new_ctx)
+        with contextlib.suppress(Exception):
+            compressor.context_length = new_ctx
+    elif getattr(compressor, "_config_context_length", None) is not None:
+        # model.context_length removed: drop the override and force re-inference from model metadata on
+        # next access (construction's deferred resolution); re-applies the small-context floor too.
+        set_config_context_length(agent, None)
+        compressor._resolved_context_length = None
+
+
+def _live_model_thresholds(compression: dict) -> dict[str, float]:
+    """``compression.model_thresholds`` as construction reads it: an absent or invalid shape is empty, so a
+    removed override stops steering."""
+    raw = compression.get("model_thresholds")
+    return {
+        str(k): float(v) for k, v in raw.items() if isinstance(v, (int, float)) and not isinstance(v, bool)
+    } if isinstance(raw, dict) else {}
+
+
+def _sync_plugin_engine_live_config(agent: Any, cfg: dict, engine: Any, thresholds: dict[str, float]) -> None:
+    """Apply a live config edit to a plugin context engine through the contract alone.
+
+    Construction (``agent_init._build_context_engine``) gives a plugin engine exactly two things from
+    config: ``compression.model_thresholds`` and the window resolved with the ``model.context_length`` pin,
+    both through ``update_model``. The live path gives the same two and nothing else: no compressor-only
+    knob and no private attribute is written (#103410). Only when one of them changed is ``update_model``
+    called, so a compression-only edit leaves the engine alone. The pin is the current runtime's
+    (``_runtime_context_length_pin``), so a session serving from a fallback never receives the primary's.
+    """
+    from agent.compaction.route_plan import engine_policy
+    from agent.model_metadata import get_model_context_length
+    from hermes_cli.config import get_compatible_custom_providers
+
+    new_ctx = _runtime_context_length_pin(agent, cfg)
+    pin_changed = new_ctx != getattr(agent, "_config_context_length", None)
+    current = getattr(engine, "model_thresholds", None)
+    thresholds_changed = thresholds != (current if isinstance(current, dict) else {})
+    if pin_changed or thresholds_changed:
+        if thresholds_changed:  # before update_model, which resolves the per-model threshold from it
+            engine.model_thresholds = thresholds
+        base_url, api_key = getattr(agent, "base_url", "") or "", getattr(agent, "api_key", "")
+        api_key = api_key if isinstance(api_key, str) else ""
+        window = get_model_context_length(
+            agent.model, base_url=base_url, api_key=api_key, config_context_length=new_ctx,
+            provider=agent.provider, custom_providers=get_compatible_custom_providers(cfg),
+        ) if pin_changed else engine_policy(engine).context_length
+        if window > 0:  # an engine that reports no window yet keeps the one it will resolve itself
+            engine.update_model(
+                model=agent.model, context_length=window, base_url=base_url, api_key=api_key,
+                provider=agent.provider, api_mode=getattr(agent, "api_mode", "") or "",
+            )
+    # The agent's copy only: the engine resolved its window above and keeps no Hermes pin.
+    agent._config_context_length = new_ctx
 
 
 def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
@@ -96,25 +180,21 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     the deferred ``get_model_context_length`` resolution).
     """
     cfg = cfg if isinstance(cfg, dict) else {}
-    compression = cfg.get("compression") if isinstance(cfg.get("compression"), dict) else {}
-    model_cfg = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
-    from agent.agent_init import config_context_length_for_runtime, set_config_context_length
-    enabled_raw = compression.get("enabled", True)
-    agent.compression_enabled = enabled_raw if isinstance(enabled_raw, bool) else str(enabled_raw).lower() in {"true", "1", "yes"}
-    agent.codex_responses_native_compaction = is_truthy_value(compression.get("codex_responses_native", False))
-    native_threshold_raw = compression.get("codex_responses_compact_threshold", 200_000)
-    try:
-        if isinstance(native_threshold_raw, bool) or (native_threshold := int(native_threshold_raw)) <= 0:
-            raise ValueError
-    except (TypeError, ValueError):
-        logger.warning("Invalid compression.codex_responses_compact_threshold=%r; using 200000.", native_threshold_raw)
-        native_threshold = 200_000
-    agent.codex_responses_compact_threshold = native_threshold
+    section = cfg.get("compression")
+    compression = section if isinstance(section, dict) else {}
+    from agent.compaction.modes.native import apply_live_compaction_settings
+    apply_live_compaction_settings(agent, compression)
     # Absence restores the agent_init/config default (0 = disabled).
-    with contextlib.suppress(TypeError, ValueError):
+    with contextlib.suppress(TypeError, ValueError, OverflowError):
         agent.compression_idle_compact_after_seconds = max(0, int(compression.get("idle_compact_after_seconds", 0) or 0))
     cc = getattr(agent, "context_compressor", None)
     if cc is None:
+        return
+    from agent.compaction.context_compressor import ContextCompressor
+    thresholds = _live_model_thresholds(compression)
+    if not isinstance(cc, ContextCompressor):
+        # A plugin context engine implements none of the built-in compressor's internals (#103410).
+        _sync_plugin_engine_live_config(agent, cfg, cc, thresholds)
         return
     # tail_mode: unknown/absent values land on the ctor default ("lean"), matching agent_init.
     default_tail = str(_compressor_ctor_default("tail_mode", "lean"))
@@ -123,21 +203,22 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     for key, fallback, min_value in _COMPRESSION_INT_KEYS:
         default = int(_compressor_ctor_default(key, fallback))
         raw = compression.get(key, default)
-        with contextlib.suppress(TypeError, ValueError):
-            setattr(cc, key, max(min_value, default if raw is None else int(raw)))
+        if key.startswith("proactive_prune_") and raw is not None:
+            # agent_init's parser for these keys: a bool is never a count (YAML `true` is not a 1-token trigger).
+            from agent.agent_init import _parse_config_int
+            raw = _parse_config_int(raw, default)
+        with contextlib.suppress(TypeError, ValueError, OverflowError):
+            setattr(cc, key, max(min_value, default if raw is None else int(raw or default) if key == "proactive_prune_min_result_chars" else int(raw)))
     with contextlib.suppress(TypeError, ValueError):
         ratio_raw = compression.get("target_ratio", _compressor_ctor_default("summary_target_ratio", 0.20))
         cc.summary_target_ratio = max(0.10, min(float(ratio_raw), 0.80))
     # Absent or invalid shape (agent_init treats both as empty): stale overrides must stop steering.
-    raw_thresholds = compression.get("model_thresholds")
-    cc.model_thresholds = {
-        str(k): float(v) for k, v in raw_thresholds.items() if isinstance(v, (int, float)) and not isinstance(v, bool)
-    } if isinstance(raw_thresholds, dict) else {}
+    cc.model_thresholds = thresholds
     # threshold: present value wins; absence derives via the agent_init resolution (default + autoraise).
     # resolve_model_threshold returns ``pct`` unchanged when model_thresholds is empty.
-    from agent.context_compressor import resolve_model_threshold
+    from agent.compaction.context_compressor import resolve_model_threshold
     pct: float | None = None
-    if "threshold" in compression:
+    if isinstance(compression, dict) and "threshold" in compression:
         with contextlib.suppress(TypeError, ValueError):
             pct = float(compression["threshold"])
     if pct is None:
@@ -150,22 +231,7 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
         cc.threshold_percent = cc._effective_threshold_percent(cc.context_length, base)
     except Exception:
         cc.threshold_percent = pct
-    # Same scoping rule as construction and the switch path: the pin describes the configured default
-    # route, so a session that /model-switched elsewhere must not have it re-applied on a config save
-    # (None = absent, invalid, or scoped out).
-    new_ctx = config_context_length_for_runtime(agent, cfg)
-    if new_ctx is not None:
-        # Both cached copies: the compressor's (its own re-resolution) and the agent's
-        # (switch/fallback + every display surface). Writing one left the other stale, so the
-        # session showed a pinned ceiling while compressing against a different window (#116467).
-        set_config_context_length(agent, new_ctx)
-        with contextlib.suppress(Exception):
-            cc.context_length = new_ctx
-    elif getattr(cc, "_config_context_length", None) is not None:
-        # model.context_length removed: drop the override and force re-inference from model metadata on
-        # next access (construction's deferred resolution); re-applies the small-context floor too.
-        set_config_context_length(agent, None)
-        cc._resolved_context_length = None
+    _sync_live_context_length_pin(agent, cfg, cc)
     cc.threshold_tokens_cap = cc._coerce_threshold_tokens_cap(
         compression.get("threshold_tokens", _default_threshold_tokens_cap())
     )
@@ -198,18 +264,34 @@ def _sync_agent_compression_with_config(sid: str, session: dict) -> None:
 def _apply_pending_model_switch(sid: str, session: dict) -> None:
     """Apply a model switch queued (``session["pending_model_switch"]``) while a turn was running. Runs on
     the TURN thread at turn start — nothing in flight — so the in-place swap (client rebuild) is safe. A
-    failed switch keeps the current model and never blocks the turn."""
+    failed switch keeps the current model and never blocks the turn.
+
+    A dropped pick is a warning notice, not an ``error``: clients paint ``error`` as a failed turn
+    (Desktop's red retry card under the user's message) while this turn runs normally on the old model.
+    The session.info re-sync moves the pill off the pick the session never adopted."""
     pending = session.pop("pending_model_switch", None)
     if not pending or session.get("agent") is None:
         return
+    model = pending.get("display_model") or pending["raw"]
     try:
         result = _apply_model_switch(sid, session, pending["raw"], confirm_expensive_model=bool(pending.get("confirm_expensive_model")))
-        # Honour the expensive-model confirm: surface the warning and drop the switch rather than spend
-        # on a model the user never confirmed.
-        if result.get("confirm_required"):
-            _emit("error", sid, {"message": result.get("confirm_message") or result.get("warning") or ""})
+        # Honour the expensive-model confirm: drop the switch rather than spend on a model the user
+        # never confirmed.
+        if not result.get("confirm_required"):
+            return
+        detail = result.get("confirm_message") or result.get("warning") or ""
+        logger.warning("Queued model switch to %s dropped for session %s: %s", model, sid, detail.split("\n", 1)[0])
+        current = getattr(session["agent"], "model", "") or "the current model"
+        # One line: the TUI status bar truncates and the Desktop toast collapses newlines. The full
+        # guard text comes back in the confirm prompt when the user picks it again.
+        text = f"Stayed on {current}: switching to {model} needs confirmation. Pick it again to confirm."
     except Exception as e:
-        _emit("error", sid, {"message": f"Could not switch model: {e}"})
+        logger.warning("Queued model switch to %s failed for session %s: %s", model, sid, e)
+        text = f"Could not switch model: {e}"
+    _emit("notification.show", sid, {
+        "text": text.rstrip(), "level": "warn", "kind": "ttl", "ttl_ms": 12000,
+        "key": "model_switch.dropped", "id": "model_switch.dropped"})
+    _emit_session_info(sid, session)
 
 
 class CompressionLockHeld(Exception):
@@ -220,18 +302,53 @@ class CompressionLockHeld(Exception):
         super().__init__(f"Compression lock held: {holder or 'unknown'}")
 
 
+class CompressionBusy(Exception):
+    """Raised by _manual_compress_turn when a turn already holds the session; callers map it to their busy reply."""
+
+
+@contextlib.contextmanager
+def _manual_compress_turn(sid: str, session: dict):
+    """Hold the session busy (``running``) for a whole manual compaction: snapshot, LLM summary, commit
+    and session-key re-anchor. A prompt.submit arriving meanwhile takes the busy path (demoted to queue
+    by ``_session_compression_in_flight``) instead of snapshotting a history version the compaction is
+    about to bump, which dropped the turn's reply (#133504). The queued prompt drains on release."""
+    with session["history_lock"]:
+        if session.get("running"):
+            raise CompressionBusy(busy_message("compress", bool(session.get("_manual_compress_active"))))
+        if session.get("_closing") or session.get("_finalized"):
+            # A queued job (cache-expiry) holding the dict of a chat closed meanwhile (``_pop_session_by_id``
+            # sets ``_closing`` as it unregisters it): never summarize or rewrite it.
+            raise CompressionBusy("session closed")
+        _require_transcript_owner(session)  # the commit archives and rewrites the chat's transcript
+        session["running"] = session["_manual_compress_active"] = True
+        session.pop("_notif_turn_claim", None)
+    try:
+        yield
+    finally:
+        with session["history_lock"]:
+            session.pop("_manual_compress_active", None)
+            session["running"] = False
+        # The compaction emitted session.info with running=true; close that edge or Desktop latches busy.
+        _emit_session_info_for_session(sid, session)
+        _drain_queued_prompt("__compress__", sid, session)
+
+
 def _compress_session_history(
     session: dict, focus_topic: str | None = None, approx_tokens: int | None = None,
-    before_messages: list | None = None, history_version: int | None = None,
+    before_messages: list | None = None, history_version: int | None = None, trigger: str | None = None,
 ) -> tuple[int, dict]:
     """Single choke point for all manual-compress routes. ``focus_topic`` is the RAW argument string after
-    ``/compress``; the shared core (``agent.conversation_compression_manual``) parses boundary forms
+    ``/compress``; the shared core (``agent.compaction.modes.manual``) parses boundary forms
     (``here [N]``, ``up to here``, ``--keep N``) so a partial compress triggers on EVERY route instead of a
     FULL compress focused on the literal text. ``--preview`` returns without touching history."""
-    from agent.conversation_compression import finalize_context_engine_compression_notification
-    from agent.conversation_compression_manual import (
+    from dataclasses import replace
+
+    from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
+    from agent.compaction.modes.manual import (
         AGGRESSIVE_UNSUPPORTED, MIN_MESSAGES, compress_now, parse_compress_args)
+    from agent.compaction.ui.display import CompressionOutcome
     agent = session["agent"]
+    agent._last_compression_outcome = None  # callers report from it, also when no attempt runs below
     # Snapshot under the lock so the LLM-bound compression call does NOT hold history_lock for the
     # request — otherwise prompt.submit etc. block on the dispatcher loop while compaction runs.
     if before_messages is None or history_version is None:
@@ -242,7 +359,18 @@ def _compress_session_history(
     request = parse_compress_args(focus_topic or "")
     if request.aggressive:
         raise ValueError(AGGRESSIVE_UNSUPPORTED)
-    result = compress_now(agent, before_messages, request, task_id=session.get("session_key") or "default")
+    # RPC thread: bind the session cwd, or the boundary prompt rebuild resolves the backend's cwd and
+    # persists a prompt every other process then rejects as stale runtime (fresh build, no tools pin).
+    tokens = _set_session_context(session.get("session_key") or "", cwd=_session_cwd(session))
+    def snapshot_is_current():
+        with session["history_lock"]:
+            return int(session.get("history_version", 0)) == history_version
+
+    try:
+        result = compress_now(agent, before_messages, request, task_id=session.get("session_key") or "default",
+                              snapshot_is_current=snapshot_is_current, trigger=trigger)
+    finally:
+        _clear_session_context(tokens)
     if result.status == "preview":
         return 0, _get_usage(agent)
     # Lock-skipped: raise so callers surface a clear message instead of "No changes from compression".
@@ -252,7 +380,13 @@ def _compress_session_history(
         return 0, _get_usage(agent)
     with session["history_lock"]:
         if int(session.get("history_version", 0)) != history_version:
-            # External mutation during compaction — drop the result so we don't clobber concurrent edits.
+            # External mutation during compaction — drop the result so we don't clobber concurrent edits. The
+            # session keeps its own history either way; a save the store already committed is still reported.
+            saved = agent._last_compression_outcome
+            if isinstance(saved, CompressionOutcome) and saved.status == "committed":
+                agent._last_compression_outcome = replace(saved, saved_not_adopted=True)
+            elif not isinstance(saved, CompressionOutcome) or saved.status != "commit_failed":
+                agent._last_compression_outcome = CompressionOutcome("unchanged")
             finalize_context_engine_compression_notification(agent, committed=False)
             return 0, _get_usage(agent)
         session["history"] = result.after_messages
@@ -278,15 +412,13 @@ def _sync_session_key_after_compress(
             sid, old_key, new_session_id,
         )
     # Even if the approval module fails to import, anchor session_key on the continuation id.
-    session["session_key"] = new_session_id
+    _adopt_continuation_key(session, new_session_id)
     with contextlib.suppress(Exception):
-        from tools import approval
+        from approval import gate as approval
         with contextlib.suppress(Exception):
             approval.unregister_gateway_notify(old_key)
-        with contextlib.suppress(Exception):
-            if approval.is_session_yolo_enabled(old_key):
-                approval.enable_session_yolo(new_session_id)
-                approval.disable_session_yolo(old_key)
+        from approval.yolo import transfer_session_yolo
+        transfer_session_yolo(old_key, new_session_id)
         with contextlib.suppress(Exception):
             approval.register_gateway_notify(new_session_id, lambda data: _emit_approval_request(sid, data))
     # Invalidate any in-flight ``_drain_queued_prompt`` claim taken under the pre-rotation key: a raced

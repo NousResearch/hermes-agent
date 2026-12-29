@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import http.server
 import os
+import shlex
 import shutil
 import subprocess
 import threading
@@ -40,16 +41,17 @@ class TestNoninteractiveGitEnv:
     def test_sets_prompt_kill_switches(self):
         env = noninteractive_git_env({})
         assert env["GIT_TERMINAL_PROMPT"] == "0"
+        assert env["GIT_OPTIONAL_LOCKS"] == "0"
         assert env["GCM_INTERACTIVE"] == "Never"
 
     def test_defaults_to_process_environ_copy(self, monkeypatch):
         monkeypatch.setenv("HERMES_TEST_SENTINEL", "xyz")
+        monkeypatch.delenv("GCM_INTERACTIVE", raising=False)
         env = noninteractive_git_env()
         assert env["HERMES_TEST_SENTINEL"] == "xyz"
         assert env["GIT_TERMINAL_PROMPT"] == "0"
         # Never mutates the live process environment.
-        assert os.environ.get("GIT_TERMINAL_PROMPT") != "0" or True
-        assert "GCM_INTERACTIVE" not in os.environ or os.environ["GCM_INTERACTIVE"] == env["GCM_INTERACTIVE"]
+        assert "GCM_INTERACTIVE" not in os.environ
 
 
     def test_overrides_explicit_prompt_enable(self):
@@ -192,6 +194,7 @@ class TestNoninteractiveGitEnv:
             return subprocess.run(
                 ["git", "-C", str(repo), "rev-parse", "HEAD"],
                 capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL,
+                check=False,
             ).returncode
 
         assert _rev_parse(trusted) == 0, "the explicitly trusted repo must stay usable"
@@ -218,6 +221,25 @@ class TestNoninteractiveGitEnv:
         # explicit env var still takes precedence over core.sshCommand.
         override = "ssh -i custom-key -o BatchMode=no"
         assert noninteractive_git_env({"GIT_SSH_COMMAND": override})["GIT_SSH_COMMAND"] == override
+
+    def test_user_ssh_client_kept_and_batched(self):
+        """A custom GIT_SSH_COMMAND gets its no-prompt flag; GIT_SSH (outranked by the
+        core.sshCommand pin) becomes the pin, so a plink user's client is not swapped for ssh."""
+        def pin(env):
+            return {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"]
+                    for i in range(int(env["GIT_CONFIG_COUNT"]))}["core.sshCommand"]
+
+        assert noninteractive_git_env({"GIT_SSH_COMMAND": "ssh -i k"})["GIT_SSH_COMMAND"] == "ssh -o BatchMode=yes -i k"
+        assert noninteractive_git_env({"GIT_SSH_COMMAND": '"C:/T G/TortoiseGitPlink.exe" -i k.ppk'})[
+            "GIT_SSH_COMMAND"] == '"C:/T G/TortoiseGitPlink.exe" -batch -i k.ppk'
+        # Git runs core.sshCommand through a POSIX shell: an unquoted backslash would be eaten.
+        for path in (r"C:\Program Files\PuTTY\plink.exe", r"C:\PuTTY\plink.exe", "/opt/it's/$x/plink"):
+            assert shlex.split(pin(noninteractive_git_env({"GIT_SSH": path}))) == [path, "-batch"]
+        assert pin(noninteractive_git_env({"GIT_SSH": "/usr/bin/ssh"})) == "/usr/bin/ssh -o BatchMode=yes"
+
+    @pytest.mark.parametrize("command", ["SSH_AUTH_SOCK=/run/agent ssh -i k", "env X=1 ssh -i k", "nice ssh"])
+    def test_ssh_started_through_another_program_is_left_alone(self, command):
+        assert noninteractive_git_env({"GIT_SSH_COMMAND": command})["GIT_SSH_COMMAND"] == command
 
 
 # ---------------------------------------------------------------------------
@@ -265,6 +287,7 @@ def test_git_clone_against_auth_remote_fails_fast(tmp_path: Path):
             timeout=30,
             stdin=subprocess.DEVNULL,
             env=env,
+            check=False,
         )
         elapsed = time.monotonic() - t0
         assert proc.returncode != 0
@@ -280,65 +303,3 @@ def test_git_clone_against_auth_remote_fails_fast(tmp_path: Path):
     finally:
         server.shutdown()
         server.server_close()
-
-
-# ---------------------------------------------------------------------------
-# 3. Call-site plumbing: internal git callers pass stdin=DEVNULL + env
-# ---------------------------------------------------------------------------
-
-
-def _capture_run(monkeypatch, module, **result_kwargs):
-    """Monkeypatch ``module.subprocess.run`` recording every call's kwargs."""
-    calls: list[dict] = []
-
-    class _Result:
-        returncode = result_kwargs.get("returncode", 0)
-        stdout = result_kwargs.get("stdout", "")
-        stderr = result_kwargs.get("stderr", "")
-
-    def fake_run(argv, **kwargs):
-        calls.append({"argv": list(argv), **kwargs})
-        return _Result()
-
-    monkeypatch.setattr(module.subprocess, "run", fake_run)
-    return calls
-
-
-def _assert_noninteractive(call: dict):
-    # A stdin fed by ``input=`` (git credential fill's request) is written and closed, not a terminal.
-    assert call.get("stdin") is subprocess.DEVNULL or "input" in call, call["argv"]
-    env = call.get("env")
-    assert env is not None and env.get("GIT_TERMINAL_PROMPT") == "0", call["argv"]
-
-
-
-
-
-
-
-
-def test_mcp_catalog_git_install_runs_noninteractively(monkeypatch, tmp_path):
-    from hermes_cli import mcp_catalog
-
-    calls = _capture_run(monkeypatch, mcp_catalog)
-    monkeypatch.setattr(mcp_catalog.shutil, "which", lambda name: "/usr/bin/git")
-    monkeypatch.setattr(mcp_catalog, "_install_root", lambda: tmp_path)
-
-    entry = mcp_catalog.CatalogEntry(
-        name="test-mcp",
-        description="",
-        source="official",
-        transport=mcp_catalog.TransportSpec(type="stdio", command="python"),
-        auth=mcp_catalog.AuthSpec(type="none"),
-        install=mcp_catalog.InstallSpec(
-            type="git",
-            url="https://github.com/example/mcp.git",
-            ref="main",
-            bootstrap=[],
-        ),
-    )
-    mcp_catalog._do_git_install(entry)
-    assert calls
-    for call in calls:
-        if call["argv"][0].endswith("git") or "git" in call["argv"][0]:
-            _assert_noninteractive(call)

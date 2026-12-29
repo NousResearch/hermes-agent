@@ -633,8 +633,8 @@ def _constraint_failure(dep_id: str, installed_version: str, constraint: str) ->
 def _resolve_dependencies(
     plugins: Mapping[str, PluginManifest],
     manifest: PluginManifest,
-    chain: Optional[Set[str]] = None,
-    _visited: Optional[Set[str]] = None,
+    chain: Optional[set[str]] = None,
+    _visited: Optional[set[str]] = None,
 ) -> list[str]:
     """Resolve *manifest*'s ``requires_plugins`` transitively; return missing/unsatisfied entries.
 

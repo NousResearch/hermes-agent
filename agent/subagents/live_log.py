@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import threading
 import time
@@ -37,6 +38,7 @@ _KICKOFF_MAX = 500
 # event type arrives (or on completion); capped so a huge reply can't hold memory.
 _STREAM_BUFFER_FLUSH_CHARS = 4000
 _TIME_FMT = "%Y-%m-%d %H:%M:%S"
+_WHITESPACE_RE = re.compile(r"\s+")
 
 
 def show_transcript_paths() -> bool:
@@ -193,7 +195,8 @@ class LiveTranscriptWriter:
         """Write buffered reply text, one line per cap, until at most *keep* chars are left. A cut that would go
         through a secret moves in front of it, or behind it when the secret starts the text.
         The caller holds ``_stream_lock``."""
-        text = "".join(self._stream_buf)
+        # Cut the text as it is masked later, on one line: a header's value can stand on the line below its name.
+        text = _WHITESPACE_RE.sub(" ", "".join(self._stream_buf))
         while len(text) > keep:
             cut = (clean_cut(text, _STREAM_BUFFER_FLUSH_CHARS, _redact, keep="head")
                    or clean_cut(text, _STREAM_BUFFER_FLUSH_CHARS, _redact, keep="tail"))

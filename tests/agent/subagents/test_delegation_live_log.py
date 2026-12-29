@@ -433,6 +433,22 @@ def test_a_streamed_secret_straddling_the_flush_cap_is_redacted(secret, part, ta
     assert part not in w.path.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(("name", "value"), [("x-api-key:", "Zq7" * 12), ("Cookie:", "session=" + "Zq7" * 12)],
+                         ids=["api-key", "cookie"])
+@pytest.mark.parametrize("before_cut", [0, 1, 20], ids=["at-the-value", "after-the-break", "in-the-value"])
+def test_a_streamed_header_value_on_the_line_below_its_name_is_redacted(name, value, before_cut):
+    """The log line is masked with its whitespace collapsed, so the cut has to be chosen on that text too."""
+    w = LiveTranscriptWriter("deleg_redact_header", 0, "g")
+    head = "send " + name + "\n"
+    text = "a" * (_STREAM_BUFFER_FLUSH_CHARS - len(head) - before_cut - 1) + " " + head + value + "\nand that is all"
+    for i in range(0, len(text), 7):
+        w.add_stream_delta(text[i:i + 7])
+    w.flush_stream()
+    body = w.path.read_text(encoding="utf-8")
+    assert "Zq7Zq7" not in body
+    assert f"send {name} ***" in body, "the name and its masked value share a line"
+
+
 @pytest.mark.parametrize("other", ["append", "finalize"])
 def test_a_flush_that_overlaps_another_thread_keeps_every_word_once(other):
     """An interrupted batch finalizes the log from the parent's thread while the child still streams."""

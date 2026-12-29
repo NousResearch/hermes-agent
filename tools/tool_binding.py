@@ -54,7 +54,8 @@ def bind_policy(manager, name) -> None:
 
 
 def bind_revival(name: str, entry) -> None:
-    """A parked MCP tool is registered by the approved revival path after policy."""
+    """A parked MCP tool is registered after policy, by the revival path of this call or of a parallel
+    call that was checked while the tool was parked too."""
     bound = _current.get()
     if isinstance(bound, _Binding) and bound.name == name and bound.entry is None:
         _current.set(replace(bound, entry=entry))

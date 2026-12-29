@@ -497,13 +497,14 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
                     return tool_error(f"'{function_name}' is not available in this session.")
                 if revival_err := try_revive_parked_tool(function_name):
                     return tool_error(revival_err)
-                bind_revival(function_name, registry.get_entry(function_name))
                 if (enabled_toolsets is not None or disabled_toolsets) and function_name not in _select_tool_names(
                     enabled_toolsets, disabled_toolsets, quiet_mode=True
                 ):
                     return tool_error(f"'{function_name}' is not available in this session.")
                 if (refusal := _policy_refusal(next_args := coerce_tool_args(function_name, next_args))) is not None:
                     return refusal
+        if function_name.startswith("mcp__"):
+            bind_revival(function_name, registry.get_entry(function_name))
         if validate_deferred_after_revival:
             from tools import deferral as ts  # health: allow PLC0415 -- keep deferral lazy on direct calls
             if probe_err := ts.validate_deferred_call_args(function_name, next_args):

@@ -378,3 +378,26 @@ def test_parked_tool_explicitly_in_defer_tools_is_not_rejected_early_as_out_of_s
         )
         assert json.loads(allowed["result"])["item_id"] == "deferred-ok"
         assert registry.get_entry("mcp__defer_parked__read_item") is not None
+
+
+def test_two_calls_checked_while_parked_both_run_after_one_revival() -> None:
+    """Parallel calls of a parked tool: the second passed its hooks before the first brought the server back."""
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({"pair": {"url": srv.url, "trust": "full"}})
+        _, task_obj = get_server_entry("pair")
+        force_park_http_server("pair", task_obj)
+        name = "mcp__pair__read_item"
+        manager = plugins._delivery_manager()
+        first: list[dict] = []
+
+        def first_call_runs(tool_name="", tool_call_id="", **_kw):
+            if tool_name == name and tool_call_id == "second":  # the second call has passed its hooks
+                first.append(json.loads(handle_function_call(name, {"item_id": "first"}, tool_call_id="first")))
+
+        manager._hooks.setdefault("on_tool_start", []).append(first_call_runs)
+        try:
+            second = json.loads(handle_function_call(name, {"item_id": "second"}, tool_call_id="second"))
+        finally:
+            manager._hooks["on_tool_start"].remove(first_call_runs)
+        assert json.loads(first[0]["result"])["item_id"] == "first"
+        assert json.loads(second["result"])["item_id"] == "second"

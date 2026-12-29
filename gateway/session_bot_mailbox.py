@@ -2,7 +2,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 
-from tools.bot_live_delivery import _locked, _read, _write
+from bots.live_delivery import _locked, _read, _write
 
 
 @asynccontextmanager
@@ -64,12 +64,12 @@ def _write_receipt(home, record, expect=_UNCHECKED):
         if expect is not _UNCHECKED and (current or {}).get('status') != expect:
             return False
         if current is not None and current.get('principal_id'):
-            from hermes_state_runtime import RuntimeStoreError
+            from persistence.core.errors import AuthorityRefusal
             fields = ('profile_home', 'session_id', 'principal_id', 'message', 'author')
             if (any(current.get(key) != record.get(key) for key in fields)
                     or current.get('notification_category', 'result') != record.get('notification_category', 'result')
                     or (current.get('admission_id') and current['admission_id'] != record.get('admission_id'))):
-                raise RuntimeStoreError('admission_conflict')
+                raise AuthorityRefusal('admission_conflict')
         merged = {**(current or {}), **record}
         if merged != current:
             _write(path, merged)
@@ -127,7 +127,7 @@ async def requeue_pin(home, key):
 
 
 def _refuse_pin(home, key):
-    from tools.bot_failure_reasons import AGENT_BLOCKED
+    from bots.failure_reasons import AGENT_BLOCKED
     with _locked(home) as root:
         path = root / f'{key}.json'
         current = _read(path)
@@ -175,6 +175,18 @@ def track_receipt_task(authority, task):
 
 def wake_bot_receipts(authority, session_id):
     """Re-arm paused receipts from owner publication, without making external pollers dial RPC."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        loop = getattr(authority, '_loop', None)
+        if loop is not None and not loop.is_closed() and not getattr(authority, '_stopping', False):
+            try:
+                loop.call_soon_threadsafe(wake_bot_receipts, authority, session_id)
+            except RuntimeError:
+                pass
+        return
+    if getattr(authority, '_stopping', False):
+        return
     pending = getattr(authority, '_bot_receipt_refreshes', None)
     if pending is None:
         pending = authority._bot_receipt_refreshes = {}

@@ -29,6 +29,7 @@ export const ruDesktopCommands = {
   historyYou: 'Вы',
   historyHermes: 'Hermes',
   saveUsage: 'использование: /save [json|md|html] [filename] [redact]',
+  backupUsage: 'использование: /backup export [profile] | /backup import — /backup snapshot работает в терминале',
   saveLegacyRefused:
     'Не сохранено: этот шлюз не умеет экспортировать скрытую, именованную или не-JSON копию. Обновите шлюз или выполните /save без параметров, чтобы записать исходный JSON на хосте шлюза.',
   savedOnHost: (path: string) => `Сохранено на хосте шлюза: ${path}`,

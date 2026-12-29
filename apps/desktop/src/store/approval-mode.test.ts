@@ -4,32 +4,35 @@ import { deferred } from '../test/deferred'
 
 import {
   $approvalModes,
-  approvalModeForProfile,
-  reconcileApprovalModeForProfile,
-  setApprovalModeForProfile,
-  syncApprovalModeForProfile
+  approvalModeForOwner,
+  type ApprovalOwner,
+  reconcileApprovalModeForOwner,
+  setApprovalModeForOwner,
+  syncApprovalModeForOwner
 } from './approval-mode'
 
-describe('profile-scoped approval mode cache', () => {
+const on = (profile: string, connectionId: null | string = 'local'): ApprovalOwner => ({ connectionId, profile })
+
+describe('agent-scoped approval mode cache', () => {
   beforeEach(() => $approvalModes.set({}))
 
   it('labels an unread profile Smart by default and adopts backend truth', async () => {
-    expect(approvalModeForProfile('default')).toBe('smart')
+    expect(approvalModeForOwner(on('default'))).toBe('smart')
 
     const request = vi.fn(async () => ({ value: 'manual' }))
-    await syncApprovalModeForProfile(request, 'default')
+    await syncApprovalModeForOwner(request, on('default'))
 
     expect(request).toHaveBeenCalledWith('config.get', { key: 'approvals.mode', profile: 'default' })
-    expect(approvalModeForProfile('default')).toBe('manual')
+    expect(approvalModeForOwner(on('default'))).toBe('manual')
   })
 
   it('scopes reads and writes to the named profile so a non-launch profile is not misrouted', async () => {
     const readWork = vi.fn(async () => ({ value: 'off' }))
-    await syncApprovalModeForProfile(readWork, 'work')
+    await syncApprovalModeForOwner(readWork, on('work'))
     expect(readWork).toHaveBeenCalledWith('config.get', { key: 'approvals.mode', profile: 'work' })
 
     const writeWork = vi.fn(async () => ({ value: 'manual' }))
-    await setApprovalModeForProfile(writeWork, 'work', 'manual')
+    await setApprovalModeForOwner(writeWork, on('work'), 'manual')
     expect(writeWork).toHaveBeenCalledWith('config.set', {
       key: 'approvals.mode',
       value: 'manual',
@@ -39,33 +42,63 @@ describe('profile-scoped approval mode cache', () => {
 
   it('omits the profile param for a blank profile so the backend keeps its launch scope', async () => {
     const request = vi.fn(async () => ({ value: 'smart' }))
-    await syncApprovalModeForProfile(request, '   ')
+    await syncApprovalModeForOwner(request, on('   '))
     expect(request).toHaveBeenCalledWith('config.get', { key: 'approvals.mode' })
 
     const write = vi.fn(async () => ({ value: 'off' }))
-    await setApprovalModeForProfile(write, '', 'off')
+    await setApprovalModeForOwner(write, on(''), 'off')
     expect(write).toHaveBeenCalledWith('config.set', { key: 'approvals.mode', value: 'off' })
   })
 
   it('keeps profile values isolated', async () => {
-    await syncApprovalModeForProfile(
+    await syncApprovalModeForOwner(
       vi.fn(async () => ({ value: 'manual' })),
-      'work'
+      on('work')
     )
-    await syncApprovalModeForProfile(
+    await syncApprovalModeForOwner(
       vi.fn(async () => ({ value: 'off' })),
-      'personal'
+      on('personal')
     )
 
-    expect(approvalModeForProfile('work')).toBe('manual')
-    expect(approvalModeForProfile('personal')).toBe('off')
-    expect(approvalModeForProfile('default')).toBe('smart')
+    expect(approvalModeForOwner(on('work'))).toBe('manual')
+    expect(approvalModeForOwner(on('personal'))).toBe('off')
+    expect(approvalModeForOwner(on('default'))).toBe('smart')
+  })
+
+  it('keeps same-named profiles on different gateways apart (#166589)', async () => {
+    await syncApprovalModeForOwner(
+      vi.fn(async () => ({ value: 'off' })),
+      on('default', 'local')
+    )
+    await syncApprovalModeForOwner(
+      vi.fn(async () => ({ value: 'smart' })),
+      on('default', 'box')
+    )
+
+    expect(approvalModeForOwner(on('default', 'local'))).toBe('off')
+    expect(approvalModeForOwner(on('default', 'box'))).toBe('smart')
+    expect(approvalModeForOwner(on('default', 'other'))).toBe('smart')
+
+    await setApprovalModeForOwner(
+      vi.fn(async () => ({ value: 'manual' })),
+      on('default', 'box'),
+      'manual'
+    )
+    expect(approvalModeForOwner(on('default', 'box'))).toBe('manual')
+    expect(approvalModeForOwner(on('default', 'local'))).toBe('off')
+  })
+
+  it("files a blank connection under the window's own gateway", () => {
+    reconcileApprovalModeForOwner(on('work', null), 'off')
+
+    expect(approvalModeForOwner(on('work', 'local'))).toBe('off')
+    expect(approvalModeForOwner(on('work', 'box'))).toBe('smart')
   })
 
   it('rolls consecutive failed writes back to the last authoritative value', async () => {
-    await syncApprovalModeForProfile(
+    await syncApprovalModeForOwner(
       vi.fn(async () => ({ value: 'smart' })),
-      'default'
+      on('default')
     )
     const first = deferred<{ value: string }>()
     const second = deferred<{ value: string }>()
@@ -75,34 +108,34 @@ describe('profile-scoped approval mode cache', () => {
       .mockImplementationOnce(() => first.promise)
       .mockImplementationOnce(() => second.promise)
 
-    const staleWrite = setApprovalModeForProfile(request, 'default', 'manual')
-    const currentWrite = setApprovalModeForProfile(request, 'default', 'off')
-    expect(approvalModeForProfile('default')).toBe('off')
+    const staleWrite = setApprovalModeForOwner(request, on('default'), 'manual')
+    const currentWrite = setApprovalModeForOwner(request, on('default'), 'off')
+    expect(approvalModeForOwner(on('default'))).toBe('off')
 
     first.reject(new Error('old failure'))
     await expect(staleWrite).rejects.toThrow('old failure')
-    expect(approvalModeForProfile('default')).toBe('off')
+    expect(approvalModeForOwner(on('default'))).toBe('off')
 
     second.reject(new Error('current failure'))
     await expect(currentWrite).rejects.toThrow('current failure')
-    expect(approvalModeForProfile('default')).toBe('smart')
+    expect(approvalModeForOwner(on('default'))).toBe('smart')
   })
 
   it('lets a backend event supersede an optimistic write and its later failure', async () => {
     const write = deferred<{ value: string }>()
 
-    const pending = setApprovalModeForProfile(
+    const pending = setApprovalModeForOwner(
       vi.fn(() => write.promise),
-      'work',
+      on('work'),
       'off'
     )
 
-    reconcileApprovalModeForProfile('work', 'smart')
-    expect(approvalModeForProfile('work')).toBe('smart')
+    reconcileApprovalModeForOwner(on('work'), 'smart')
+    expect(approvalModeForOwner(on('work'))).toBe('smart')
 
     write.reject(new Error('late failure'))
     await expect(pending).rejects.toThrow('late failure')
-    expect(approvalModeForProfile('work')).toBe('smart')
+    expect(approvalModeForOwner(on('work'))).toBe('smart')
   })
 
   it('ignores a stale initial read after a newer write succeeds', async () => {
@@ -113,11 +146,11 @@ describe('profile-scoped approval mode cache', () => {
       .mockImplementationOnce(() => read.promise)
       .mockResolvedValueOnce({ value: 'off' })
 
-    const staleRead = syncApprovalModeForProfile(request, 'default')
-    await setApprovalModeForProfile(request, 'default', 'off')
+    const staleRead = syncApprovalModeForOwner(request, on('default'))
+    await setApprovalModeForOwner(request, on('default'), 'off')
     read.resolve({ value: 'manual' })
     await staleRead
 
-    expect(approvalModeForProfile('default')).toBe('off')
+    expect(approvalModeForOwner(on('default'))).toBe('off')
   })
 })

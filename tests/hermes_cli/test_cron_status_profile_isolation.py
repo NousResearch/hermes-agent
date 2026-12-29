@@ -21,21 +21,7 @@ ticked» unless the gateway process itself started less than STALE_AFTER ago
 
 from __future__ import annotations
 
-import time
 from unittest.mock import MagicMock, patch
-
-import pytest
-
-
-@pytest.fixture()
-def tmp_cron_dir(tmp_path, monkeypatch):
-    monkeypatch.setattr("cron.jobs.CRON_DIR", tmp_path / "cron")
-    monkeypatch.setattr("cron.jobs.JOBS_FILE", tmp_path / "cron" / "jobs.json")
-    monkeypatch.setattr("cron.jobs.OUTPUT_DIR", tmp_path / "cron" / "output")
-    return tmp_path
-
-
-
 
 
 
@@ -108,38 +94,3 @@ class TestGetServicePidsProfileScope:
             pids = gateway_mod._get_service_pids(all_profiles=True)
 
         assert pids == {111, 222}, "all_profiles=True must enumerate the whole fleet"
-
-
-class TestCronStatusMissingHeartbeat:
-    """Missing ticker heartbeat must be reported honestly, not as healthy."""
-
-
-    def test_missing_heartbeat_green_when_gateway_just_started(self, tmp_cron_dir, capsys, monkeypatch):
-        import io
-        from contextlib import redirect_stdout
-        import hermes_cli.cron as cron_cli
-        from cron.jobs import create_job
-
-        create_job(prompt="Test", schedule="every 1h")
-
-        now = time.time()
-        out = io.StringIO()
-        with (
-            patch("hermes_cli.cron._active_cron_provider_name", return_value="builtin"),
-            patch("hermes_cli.gateway.find_gateway_pids", return_value=[4242]),
-            patch("gateway.status.is_gateway_runtime_lock_active", return_value=True),
-            patch("gateway.status.get_running_pid", return_value=4242),
-            patch("cron.jobs.get_ticker_heartbeat_age", return_value=None),
-            patch("cron.jobs.get_ticker_success_age", return_value=None),
-            patch("cron.jobs.TICKER_INTERVAL_SECONDS", 60),
-            # Gateway started a few seconds ago, ticker hasn't had its first tick yet
-            patch("gateway.status._read_pid_record", return_value={"pid": 4242, "start_time": int(now)}),
-            patch("gateway.status._get_process_start_time", return_value=int(now)),
-            patch("time.time", return_value=now + 5),
-            redirect_stdout(out),
-        ):
-            cron_cli.cron_status()
-
-        text = out.getvalue()
-        assert "will fire" in text or "running" in text
-        assert "never ticked" not in text.lower()

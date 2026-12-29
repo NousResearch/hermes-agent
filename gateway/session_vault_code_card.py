@@ -16,7 +16,8 @@ The adapter method is optional and detected on the class::
 
 ``user_id`` is the turn's author, the only person the card may accept a code from. ``submit(code)`` hands
 the code to the waiting thread and returns False when the request already ended (answered, timed out,
-interrupted, turn over), in which case nothing was entered.
+interrupted, turn over), in which case nothing was entered. The card has no decline, so a prompt that
+ends without a code raises ``VaultPromptUnavailable`` and the tool never reports the user's refusal.
 """
 from __future__ import annotations
 
@@ -88,7 +89,7 @@ def code_card_scope(turn, agent):
     from gateway.run import _approval_send_outcome
     from gateway.run_turn_runner_clarify_delivery import SEND_ACK_WINDOW
     from gateway.session_vault_prompt import CODE_TIMEOUT_S
-    from tools.approval_human_wait import activity_heartbeat, human_wait_window
+    from approval.human_wait import activity_heartbeat, human_wait_window
     open_requests: list[_CodeRequest] = []
     scope_lock = threading.Lock()
     scope_open = [True]
@@ -100,7 +101,7 @@ def code_card_scope(turn, agent):
         with scope_lock:
             if not scope_open[0] or live_adapter is None:
                 # A tool worker that outlived its turn keeps this callback: it may not ask again.
-                return ""
+                raise unlock.VaultPromptUnavailable
             open_requests.append(request)
         fut = turn._schedule(
             live_adapter.send_vault_code_prompt(
@@ -110,10 +111,14 @@ def code_card_scope(turn, agent):
         # ``ambiguous`` = the card may have posted with a late ack: keep waiting, as clarify does.
         if _approval_send_outcome(fut, timeout=SEND_ACK_WINDOW) not in ("sent", "ambiguous"):
             request.close()
-            return ""
+            raise unlock.VaultPromptUnavailable
         with human_wait_window(ctx.session_key or None):
-            return request.wait(CODE_TIMEOUT_S, lambda: bool(getattr(agent, "_interrupt_requested", False)),
+            code = request.wait(CODE_TIMEOUT_S, lambda: bool(getattr(agent, "_interrupt_requested", False)),
                                 activity_heartbeat("waiting for a one-time code"))
+        if not code:
+            # The card has no decline (an empty submit is refused): no code means nobody answered it.
+            raise unlock.VaultPromptUnavailable
+        return code
 
     previous = unlock.get_code_prompt_callback()
     unlock.set_code_prompt_callback(code_prompt)

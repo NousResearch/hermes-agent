@@ -72,6 +72,8 @@ def test_model_options_uses_frozen_selection_without_composer_global_writes(tmp_
                                  model='frozen-picker', toolsets=[]))['result']['session_id']
                 before = (home / 'config.yaml').read_bytes()
                 result = await rpc(ws, 'model.options', session_id=sid, include_unconfigured=True)
+                detail = await rpc(ws, 'model.options', session_id=sid, picker_usage=True)
+                assert detail['result']['providers'] == []
                 assert result.get('result', {}).get('model') == 'frozen-picker', result
                 assert result['result']['providers']
                 assert all('slug' in row and isinstance(row['models'], list) for row in result['result']['providers'])

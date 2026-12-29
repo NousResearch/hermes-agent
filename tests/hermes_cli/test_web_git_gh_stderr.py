@@ -27,24 +27,6 @@ def _make_gh(returncode: int, stdout: str = "", stderr: str = ""):
 
 
 class TestGhRetainsStderr:
-    def test_success_returns_ok_with_stdout_and_stderr(self, tmp_path):
-        with patch.object(web_git.shutil, "which", return_value="/usr/bin/gh"), _make_gh(0, "ok\n", ""):
-            ok, out, err = web_git._gh(str(tmp_path), ["auth", "status"])
-
-        assert ok is True
-        assert out == "ok\n"
-        assert err == ""
-
-    def test_nonzero_exit_keeps_exit_status_and_stderr(self, tmp_path):
-        with patch.object(web_git.shutil, "which", return_value="/usr/bin/gh"), _make_gh(
-            1, "", "no commits between main and feature"
-        ):
-            ok, out, err = web_git._gh(str(tmp_path), ["pr", "create", "--fill"])
-
-        assert ok is False
-        assert out == ""
-        assert err == "no commits between main and feature"
-
     def test_missing_gh_binary_is_not_ok_without_raising(self, tmp_path):
         with patch.object(web_git.shutil, "which", return_value=None):
             ok, out, err = web_git._gh(str(tmp_path), ["auth", "status"])

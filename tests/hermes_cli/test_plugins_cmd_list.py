@@ -22,29 +22,12 @@ def _args(**kwargs):
     return argparse.Namespace(**defaults)
 
 
-def test_filter_plugin_entries_enabled_only():
-    entries = [
-        ("disk-cleanup", "2.0.0", "Bundled", "bundled", None, "disk-cleanup"),
-        ("web-search-plus", "2.2.0", "Search", "git", None, "web-search-plus"),
-        ("old-plugin", "1.0.0", "Old", "user", None, "old-plugin"),
-    ]
-
-    filtered = plugins_cmd._filter_plugin_entries(
-        entries,
-        _args(enabled=True),
-        enabled={"disk-cleanup", "web-search-plus"},
-        disabled={"old-plugin"},
-    )
-
-    assert [entry[0] for entry in filtered] == ["disk-cleanup", "web-search-plus"]
-
-
 def test_cmd_list_plain_compact_output(monkeypatch, capsys):
     entries = [
         ("disk-cleanup", "2.0.0", "Bundled", "bundled", None, "disk-cleanup"),
         ("web-search-plus", "2.2.0", "Search", "git", None, "web-search-plus"),
     ]
-    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", lambda: entries)
+    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", lambda: plugins_cmd._PluginInventory(entries))
     monkeypatch.setattr(plugins_cmd, "_get_enabled_set", lambda: {"web-search-plus"})
     monkeypatch.setattr(plugins_cmd, "_get_disabled_set", lambda: set())
 
@@ -55,6 +38,22 @@ def test_cmd_list_plain_compact_output(monkeypatch, capsys):
     assert "enabled" in out
     assert "disk-cleanup" not in out
     assert "Search" not in out  # plain mode stays compact, no descriptions
+
+
+def test_cmd_list_survives_corrupt_install_metadata(monkeypatch, capsys):
+    entries = [("web-search-plus", "2.2.0", "Search", "git", None, "web-search-plus")]
+    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", lambda: plugins_cmd._PluginInventory(entries))
+
+    def _corrupt():
+        raise plugins_cmd.PluginOperationError("Could not read plugin install metadata: bad JSON")
+
+    monkeypatch.setattr(plugins_cmd, "_read_install_metadata", _corrupt)
+
+    plugins_cmd.cmd_list(_args(json=True))
+
+    captured = capsys.readouterr()
+    assert [row["name"] for row in json.loads(captured.out)] == ["web-search-plus"]  # stdout stays JSON
+    assert "Could not read plugin install metadata" in captured.err
 
 
 def test_discover_all_plugins_includes_entrypoint_plugins(monkeypatch, tmp_path):

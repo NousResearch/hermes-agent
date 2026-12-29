@@ -14,8 +14,9 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
+    SUMMARY_PREFIX,
     ContextCompressor,
     _ACTIVE_TASK_MAX_CHARS,
     _INFLIGHT_TASK_REPLAY_HEADER,
@@ -40,7 +41,7 @@ def _make_compressor(**overrides) -> ContextCompressor:
     }
     kwargs.update(overrides)
     with patch(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         return_value=100_000,
     ):
         instance = ContextCompressor(**kwargs)
@@ -230,16 +231,33 @@ def test_a_tail_that_fits_the_budget_still_anchors_the_active_request() -> None:
     )
 
 
+@pytest.mark.parametrize("quote", ["`{}`", "\n```\n{}\n```\n", "\n\n{}\n\n"])
+def test_request_quoting_the_end_marker_survives_a_second_compaction(compressor, quote):
+    """A quote in the request must not move the boundary past the replay header."""
+    ask = f"Find the log line containing {quote.format(_SUMMARY_END_MARKER)} and explain it."
+    messages = _oversized_active_turn(ask)
+    for cycle in range(2):
+        if cycle:
+            for index in range(10, 20):
+                messages.extend(_tool_group(index))
+        with patch.object(compressor, "_generate_summary", return_value=SUMMARY_PREFIX + "\n## Goal\nRead logs."):
+            messages = compressor.compress(messages, current_tokens=90_000, force=True)
+        replay = _INFLIGHT_TASK_REPLAY_HEADER + "\n" + ask
+        assert sum(str(row["content"]).count(replay) for row in messages if row["role"] == "user") == 1, cycle
+
+
 def test_active_request_survives_repeated_compaction_and_restart(tmp_path) -> None:
     # Fallback compaction (no LLM summary) + SQLite reload between cycles:
     # the active request must be recognized from persisted content alone.
-    from agent.conversation_compression import _ensure_compressed_has_user_turn
-    from hermes_state import SessionDB
+    from agent.compaction.conversation_compression import _ensure_compressed_has_user_turn
+    from persistence.conversation.messages import NewMessage
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_session
 
-    db_path = tmp_path / "state.db"
-    db = SessionDB(db_path=db_path)
+    db = open_persistence(profile_scope(home=tmp_path))
     session_id = "active-turn-restart"
-    db.create_session(session_id, "test")
+    seed_session(db, session_id, "test")
     messages = _oversized_active_turn()
     try:
         for cycle in range(3):
@@ -259,16 +277,16 @@ def test_active_request_survives_repeated_compaction_and_restart(tmp_path) -> No
             assert user_content.count(_ACTIVE_REQUEST) == 1
             assert user_content.count(_INFLIGHT_TASK_REPLAY_HEADER) == 1
             assert user_content.rfind(_ACTIVE_REQUEST) > user_content.rfind(_SUMMARY_END_MARKER)
-            db.archive_and_compact(session_id, messages)
+            db.messages.compact(session_id, [NewMessage.from_live(m) for m in messages])
             db.close()
-            db = SessionDB(db_path=db_path)
-            messages = db.get_messages_as_conversation(session_id)
+            db = open_persistence(profile_scope(home=tmp_path))
+            messages = conversation(db, session_id)
     finally:
         db.close()
 
     # Only a replay after the LAST end marker is live: a carrier merged into a
     # newer summary's prior context is history, and a leftover flag is not content.
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         SUMMARY_PREFIX,
         _MERGED_PRIOR_CONTEXT_HEADER,
         _MERGED_SUMMARY_DELIMITER,
@@ -511,7 +529,7 @@ def _plain_text_oversized_region() -> list[dict]:
 @pytest.mark.parametrize(
     ("build", "allow_split_turn"),
     [
-        # Rolling micro-compaction consumes complete exchanges only (allow_split_turn=False).
+        # A caller that consumes complete exchanges only (allow_split_turn=False).
         (_textless_oversized_turn, False),
         # Stale thinking never reaches the wire on this route, so the escape must price the
         # region like the walk does (#84371) and not drop a reply that fits (#29824).

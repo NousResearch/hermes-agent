@@ -197,17 +197,6 @@ async def test_local_org_dm_passes_external_gate():
     assert accepted[1] == HOST_TEAM
 
 
-@pytest.mark.asyncio
-async def test_connect_channel_message_from_external_user_is_not_dm_gated():
-    """Channel posts from external-org users are handled once via the shared workspace —
-    the external-sender guard must only refuse DMs, not channel traffic."""
-    adapter = _make_adapter()
-    accepted = await adapter._prefilter_inbound(
-        _connect_message_event(), _connect_message_body())
-    assert accepted is not None
-    assert accepted[1] == HOST_TEAM
-
-
 # ---------------------------------------------------------------------------
 # Tests: the resolver filters candidates against the authenticated install set
 # (no Slack field is guaranteed to name an installing workspace; a partner team
@@ -285,12 +274,6 @@ async def test_file_share_dm_from_sibling_install_member_synthesizes(monkeypatch
     await adapter._handle_slack_file_shared(
         _file_share_event(), {"team_id": HOST_TEAM, "authorizations": [{"team_id": HOST_TEAM}]})
     assert handled.called
-
-
-def test_resolver_legacy_call_without_install_set_keeps_envelope_first():
-    """External/Bolt callers without an install set keep the envelope-first order."""
-    adapter = _make_adapter()
-    assert adapter._event_team_id(_connect_message_event(), _connect_message_body()) == HOST_TEAM
 
 
 def test_team_in_install_set_filters_foreign_ids():

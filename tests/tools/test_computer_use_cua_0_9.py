@@ -23,11 +23,11 @@ FIXTURE = Path(__file__).parents[1] / "fixtures" / "cua_driver_0_9_tools_list.js
 
 @pytest.fixture(autouse=True)
 def _reset_computer_use_state():
-    from tools.computer_use.tool import reset_backend_for_tests
+    from tests.computer_use_fakes import reset_backend
 
-    reset_backend_for_tests()
+    reset_backend()
     yield
-    reset_backend_for_tests()
+    reset_backend()
 
 
 class _FakeSession:
@@ -68,6 +68,7 @@ def _make_backend(session: _FakeSession):
     backend._session = session
     backend._session_id = "hermes-session"
     backend._snapshot_tokens = {}
+    backend._snapshot_elements, backend._snapshot_read = {}, None
     backend._active_pid = 42
     backend._active_window_id = 7
     return backend

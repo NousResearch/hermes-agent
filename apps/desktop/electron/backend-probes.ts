@@ -104,7 +104,7 @@ async function execProbe(
 
 /** Probe the checkout at cwd with the same dependency activation as launch. */
 async function canImportHermesCli(
-  pythonPath: string,
+  pythonPath: string | null | undefined,
   opts: { env?: NodeJS.ProcessEnv; cwd?: string } = {}
 ): Promise<boolean> {
   if (!pythonPath) {
@@ -163,7 +163,7 @@ function shouldTrustHermesOverride(hermesOverride?: string) {
   return typeof hermesOverride === 'string' && hermesOverride.trim().length > 0
 }
 
-async function verifyHermesCli(hermesCommand: string, opts?: { shell?: boolean }) {
+async function verifyHermesCli(hermesCommand: string | null | undefined, opts?: { shell?: boolean }) {
   if (!hermesCommand) {
     return false
   }

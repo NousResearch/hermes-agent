@@ -6,6 +6,7 @@ host and the public full-backup paths, rather than inferring liveness from PIDs.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import signal
@@ -18,9 +19,19 @@ import zipfile
 from argparse import Namespace
 from pathlib import Path
 
+import psutil
 import pytest
 
 from hermes_cli import backup
+from tests.fixtures.storage_holder import store_copy_seam
+from tests.waiting import wait_until
+
+
+def _patch_db_copies(monkeypatch, copy) -> None:
+    """Route every WAL-safe database copy a full backup makes through *copy*: a store file snapshots through the
+    store admin's copy, any other database through ``backup._safe_copy_db``."""
+    monkeypatch.setattr(backup, "_safe_copy_db", copy)
+    monkeypatch.setattr(*store_copy_seam(), lambda src, dst, **_kwargs: copy(src, dst))
 
 
 def _home(path: Path) -> Path:
@@ -34,23 +45,27 @@ def _home(path: Path) -> Path:
 
 def _child(home: Path, output: Path) -> tuple[subprocess.Popen[str], Path]:
     script = """
+        import importlib
         import sys
         from pathlib import Path
         from argparse import Namespace
         from hermes_cli import backup
 
-        def pause_copy(src, dst):
+        def pause_copy(src, dst, **_kwargs):
             dst.write_bytes(b'\\0' * 4096)
             print('READY ' + str(dst), flush=True)
             sys.stdin.read(1)
             return False
 
         backup._safe_copy_db = pause_copy
+        setattr(importlib.import_module(sys.argv[3]), sys.argv[4], pause_copy)
         backup._run_backup_locked(Namespace(output=sys.argv[2]), Path(sys.argv[1]))
     """
+    store_copy_module, store_copy_name = store_copy_seam()
     env = {**os.environ, "HERMES_HOME": str(home)}
     proc: subprocess.Popen[str] = subprocess.Popen(
-        [sys.executable, "-c", textwrap.dedent(script), str(home), str(output)],
+        [sys.executable, "-c", textwrap.dedent(script), str(home), str(output),
+         store_copy_module.__name__, store_copy_name],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -72,7 +87,8 @@ def _child(home: Path, output: Path) -> tuple[subprocess.Popen[str], Path]:
 
     reader = threading.Thread(target=read_ready, daemon=True)
     reader.start()
-    if not ready.wait(30):
+    # A hang bound, not a delay: a cold child on a CPU-starved Windows runner took over 30 s.
+    if not ready.wait(120):
         proc.kill()
         _, stderr = proc.communicate(timeout=30)
         reader.join(timeout=30)
@@ -82,9 +98,47 @@ def _child(home: Path, output: Path) -> tuple[subprocess.Popen[str], Path]:
 
 
 def _kill(proc: subprocess.Popen[str]) -> None:
-    if proc.poll() is None:
-        proc.kill()
+    """Kill the backup child AND its descendants, and reap them all.
+
+    A Windows venv ``python.exe`` is a launcher whose child is the real interpreter, so killing
+    ``proc`` alone left the backup running: it then read EOF on stdin and unwound normally,
+    deleting the stage (and its ``owner.lock``) this test is about to inspect as abandoned."""
+    targets = []
+    with contextlib.suppress(psutil.Error):
+        launcher = psutil.Process(proc.pid)
+        targets = [*launcher.children(recursive=True), launcher]
+    for target in targets:
+        with contextlib.suppress(psutil.Error):
+            target.kill()
+    psutil.wait_procs(targets, timeout=30)
     proc.communicate(timeout=30)
+
+
+def _lease_released(stage: Path) -> bool:
+    from hermes_cli import backup_staging
+
+    with (stage / "owner.lock").open("r+b") as lease:
+        try:
+            backup_staging._lock(lease)
+        except OSError:
+            return False
+        lease.seek(0)
+        # Unlock before close: a lock left for close() is freed just as lazily.
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(lease.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lease.fileno(), fcntl.LOCK_UN)
+    return True
+
+
+def _await_lease_release(stage: Path) -> None:
+    """Windows frees a killed process's byte-range locks asynchronously (LockFileEx docs), so
+    a reaper started the moment the child is reaped can still see it as a live owner."""
+    wait_until(lambda: _lease_released(stage), timeout=30, what=f"killed child's lock on {stage}")
 
 
 @pytest.mark.platforms("windows", "posix")
@@ -112,6 +166,7 @@ def test_killed_backup_recovers_and_preserves_live_peer(
         assert active_snapshot.read_bytes() == b"\0" * 4096
     finally:
         _kill(child)
+    _await_lease_release(active_snapshot.parent)
     # Retry into the default excluded backups directory instead of the old root
     # output. The walk must still reclaim the abandoned root stages.
     retry_dir = home / "backups"
@@ -160,7 +215,7 @@ def test_failed_snapshot_cleans_staging_but_keeps_failure(tmp_path, monkeypatch)
         dst.write_bytes(b"incomplete")
         return False
 
-    monkeypatch.setattr(backup, "_safe_copy_db", fail)
+    _patch_db_copies(monkeypatch, fail)
     monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
     assert not backup._run_backup_locked(Namespace(output=str(output)), home)
     assert not any(p.name.startswith(".hermes-backup-stage-") for p in home.iterdir())
@@ -182,7 +237,7 @@ def test_stage_stays_on_output_filesystem_and_snapshot_preserves_wal(
         assert dst.parent.parent == output_dir
         return safe_copy(src, dst)
 
-    monkeypatch.setattr(backup, "_safe_copy_db", copy_on_output)
+    _patch_db_copies(monkeypatch, copy_on_output)
     with sqlite3.connect(home / "state.db") as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("INSERT INTO messages VALUES ('in WAL')")
@@ -373,6 +428,7 @@ def test_retry_elsewhere_reclaims_default_backup_stages_but_preserves_live_ones(
         assert snapshot.read_bytes() == b"\0" * 4096
     finally:
         _kill(child)
+    _await_lease_release(snapshot.parent)
     run()
     assert not snapshot.parent.exists()
     assert set(backup_dir.glob(".hermes-backup-stage-*")) == {lookalike}
@@ -497,3 +553,140 @@ def test_failed_stage_creation_preserves_the_existing_path(tmp_path, monkeypatch
         with backup_staging.staged_backup_file(tmp_path, "snapshot.db"):
             pytest.fail("stage creation should fail")
     assert user_file.read_bytes() == b"keep me"
+
+
+def _unmarked_stage(directory: Path) -> Path:
+    """What a hard kill leaves when the run could not lock its stage: a lease with no marker."""
+    stage = directory / (".hermes-backup-stage-" + "a" * 32)
+    stage.mkdir()
+    (stage / "owner.lock").write_bytes(b" ")
+    (stage / "archive.partial").write_bytes(b"stale partial archive")
+    return stage
+
+
+def _run(automatic: bool, output: Path, home: Path) -> None:
+    if automatic:
+        assert backup._write_full_zip_backup(output, home) == output
+    else:
+        assert backup._run_backup_locked(Namespace(output=str(output)), home)
+
+
+@pytest.mark.platforms("windows", "posix")
+@pytest.mark.parametrize("automatic", [False, True])
+def test_unmarked_stage_in_the_home_is_named_and_kept_out_of_the_archive(
+    tmp_path, monkeypatch, caplog, automatic
+):
+    home = _home(tmp_path / "home")
+    stage = _unmarked_stage(home)
+    # A folder that only shares the name is the user's: it has no lease, so it is still archived.
+    lookalike = home / (".hermes-backup-stage-" + "0" * 32)
+    lookalike.mkdir()
+    (lookalike / "archive.partial").write_bytes(b"user data")
+    output = tmp_path / "backup.zip"
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+    _run(automatic, output, home)
+    with zipfile.ZipFile(output) as archive:
+        names = archive.namelist()
+    assert not any(stage.name in name for name in names)
+    assert f"{lookalike.name}/archive.partial" in names
+    assert (stage / "archive.partial").read_bytes() == b"stale partial archive"
+    assert str(stage) in caplog.text
+    assert str(lookalike) not in caplog.text
+
+
+@pytest.mark.platforms("windows", "posix")
+def test_a_running_backups_own_unlocked_stage_is_not_reported(tmp_path, monkeypatch, caplog):
+    from hermes_cli import backup_staging
+
+    def refuse_lock(lease):
+        raise OSError(errno.ENOLCK, "locks unavailable")
+
+    monkeypatch.setattr(backup_staging, "_lock", refuse_lock)
+    with backup_staging.staged_backup_file(tmp_path, "snapshot.db") as staged:
+        staged.write_bytes(b"active backup")
+        caplog.clear()
+        assert backup_staging.prune_backup_staging(tmp_path, [staged.parent.name]) == []
+        assert "leftover" not in caplog.text
+        assert staged.read_bytes() == b"active backup"
+
+
+@pytest.mark.platforms("windows", "posix")
+@pytest.mark.parametrize("automatic", [False, True])
+def test_complete_legacy_snapshot_in_the_home_is_named(tmp_path, monkeypatch, caplog, automatic):
+    home = _home(tmp_path / "home")
+    legacy = home / "tmpold123.db"
+    with sqlite3.connect(legacy) as conn:
+        conn.execute("CREATE TABLE data (value TEXT)")
+    output = tmp_path / "backup.zip"
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+    _run(automatic, output, home)
+    assert "Possible leftover from an interrupted backup" in caplog.text
+    assert str(legacy) in caplog.text
+    with zipfile.ZipFile(output) as archive:
+        assert legacy.name in archive.namelist()
+
+
+@pytest.mark.platforms("windows", "posix")
+@pytest.mark.parametrize("automatic", [False, True])
+def test_leftovers_outside_the_walk_are_named_and_preserved(
+    tmp_path, monkeypatch, caplog, automatic
+):
+    home = _home(tmp_path / "home")
+    (home / "backups").mkdir()
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    leftovers = [
+        home / "backups" / "tmpabc123.db",
+        home / "backups" / ".old.zip.123-456.partial",
+        output_dir / "tmpdef456.db",
+        _unmarked_stage(home / "backups"),
+        _unmarked_stage(output_dir),
+    ]
+    for path in leftovers[:3]:
+        path.write_bytes(b"legacy residue")
+    bystander = output_dir / "notes.db"
+    bystander.write_bytes(b"user file")
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+    _run(automatic, output_dir / "backup.zip", home)
+    for path in leftovers:
+        assert str(path) in caplog.text
+        assert path.exists()
+    assert str(bystander) not in caplog.text
+    assert caplog.text.count(str(leftovers[0])) == 1
+
+
+@pytest.mark.platforms("windows", "posix")
+def test_manual_backup_shows_leftovers_in_the_terminal(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path / "home")
+    legacy = home / "tmpabc123.db"
+    legacy.write_bytes(b"unfinished legacy snapshot")
+    stage = _unmarked_stage(home)
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+    monkeypatch.setattr(backup, "get_default_hermes_root", lambda: home)
+    assert not backup.run_backup(Namespace(output=str(tmp_path / "backup.zip")))
+    shown = capsys.readouterr().out
+    assert "SQLite safe copy failed" in shown
+    assert str(legacy) in shown
+    assert str(stage) in shown
+    assert "Inspect" in shown
+
+
+@pytest.mark.platforms("windows", "posix")
+@pytest.mark.parametrize("automatic", [False, True])
+def test_retry_elsewhere_reclaims_a_named_profiles_backup_stages(
+    tmp_path, monkeypatch, automatic
+):
+    home = _home(tmp_path / "home")
+    profile_backups = home / "profiles" / "work" / "backups"
+    profile_backups.mkdir(parents=True)
+    (profile_backups.parent / "config.yaml").write_bytes(b"model: {}\n")
+    # Only a real backups folder directly under a profile is swept, never one reached by a link.
+    stray = home / "profiles" / "notes.txt"
+    stray.write_bytes(b"not a profile")
+    child, snapshot = _child(home, profile_backups / "interrupted.zip")
+    _kill(child)
+    assert snapshot.read_bytes() == b"\0" * 4096
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+    _run(automatic, tmp_path / "elsewhere.zip", home)
+    assert not snapshot.parent.exists()
+    assert stray.read_bytes() == b"not a profile"

@@ -6,8 +6,6 @@ import hashlib
 import logging
 from typing import Any
 
-import hermes_time
-
 logger = logging.getLogger(__name__)
 
 # Fingerprints (sha256 of the dropped-entry descriptions) of configs already warned
@@ -243,9 +241,11 @@ def apply_fallback_chain_to_agent(agent: Any, chain: list | None) -> None:
     if agent is None:
         return
     new_chain = list(chain or [])
-    rate_limited_until = getattr(agent, "_rate_limited_until", 0) or 0
-    if getattr(agent, "_fallback_activated", False) and rate_limited_until > hermes_time.deadline_clock():
-        return
+    if getattr(agent, "_fallback_activated", False):
+        # Lazy: the CLI imports this module at startup, and the owner pulls in the error classifier.
+        from agent.fallback_cooldown import is_rate_limit_cooldown_active
+        if is_rate_limit_cooldown_active(agent):
+            return
     old_chain = list(getattr(agent, "_fallback_chain", []) or [])
     agent._fallback_chain = new_chain
     agent._fallback_model = new_chain[0] if new_chain else None

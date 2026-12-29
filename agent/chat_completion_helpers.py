@@ -1922,14 +1922,14 @@ def _update_fallback_context_compressor(agent) -> None:
     compressor = getattr(agent, "context_compressor", None)
     if not compressor:
         return
+    from agent.compaction.output_reservation import refresh_compressor_output_reservation
     from agent.model_metadata import get_model_context_length
-    fb_context_length = get_model_context_length(
-        agent.model, base_url=agent.base_url,
+    fb_context_length = get_model_context_length(agent.model, base_url=agent.base_url,
         api_key=agent.api_key if isinstance(agent.api_key, str) else "",  # callable (Entra ID) → probes need str
-        provider=agent.provider,
-        config_context_length=getattr(agent, "_config_context_length", None),
+        provider=agent.provider, config_context_length=getattr(agent, "_config_context_length", None),
         custom_providers=getattr(agent, "_custom_providers", None),
     )
+    refresh_compressor_output_reservation(agent)  # update_model() keeps the old route's reservation
     compressor.update_model(  # callable api_key preserved → call_llm
         model=agent.model, context_length=fb_context_length, base_url=agent.base_url,
         api_key=getattr(agent, "api_key", ""), provider=agent.provider, api_mode=agent.api_mode,
@@ -2111,11 +2111,11 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
     for api_msg in api_messages:
         if isinstance(api_msg.get("content"), str):
             api_msg["content"] = api_msg["content"].strip()
+    from agent.codex_headers import replays_arguments_as_written
     from agent.conversation_loop import _canonicalize_api_tool_calls, _clone_message_for_send
-    _canonicalize_api_tool_calls(api_messages)
-    # Third closing pass of the main path: lone surrogates -> U+FFFD (else the SDK's utf-8
-    # wire encode raises and burns the summary retries). The sanitizer is in-place and these
-    # rows still share nested dicts with history, so clone first like the main path does.
+    _canonicalize_api_tool_calls(api_messages, as_written=replays_arguments_as_written(agent))
+    # Third closing pass of the main path: lone surrogates -> U+FFFD (else the SDK's utf-8 wire encode raises and
+    # burns the summary retries). It works in place on dicts shared with history, so clone first like the main path.
     api_messages = [_clone_message_for_send(m) for m in api_messages]
     _sanitize_messages_surrogates(api_messages)
     return api_messages

@@ -155,6 +155,7 @@ def test_session_compress_reports_aborted_summary_without_success(monkeypatch):
         assert statuses[-1] == {
             "kind": "compacted",
             "text": "Compression skipped (aborted): no messages were removed.",
+            "outcome": "skipped",
         }
         assert result["removed"] == 0
         assert result["summary"]["aborted"] is True

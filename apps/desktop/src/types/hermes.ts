@@ -1026,6 +1026,8 @@ export interface SessionResumeResult {
 
 export interface SessionRuntimeInfo {
   stored_session_id?: string
+  /** No agent is bound yet: the backend answered from the stored row (see `usage`). */
+  lazy?: boolean
   pending_submissions?: unknown
   /** Canonical snapshot only: a Stop held the queued rows (`session.interrupt` `hold_queue`). */
   queue_held?: boolean

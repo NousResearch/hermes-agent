@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 from agent.compaction.context_compressor import ContextCompressor
+from agent.compaction.output_reservation import route_output_reservation as _compressor_max_tokens
 from agent.context_engine.host import bind_engine_host, build_stock_compressor, current_context_length
 from agent.agent_init_fallback import (
     bind_init_fallback_runtime, _fallback_entries, _init_fallback_chain, raise_init_provider_unresolved,
@@ -1723,24 +1724,6 @@ def _select_context_engine(_agent_cfg):
             "Context engine '%s' not found — falling back to built-in compressor", _engine_name
         )
     return _selected_engine
-
-
-def _compressor_max_tokens(agent):
-    """``agent.max_tokens``, or the provider's implicit output reservation when unset (native Gemini
-    still sends maxOutputTokens=65,535 so reserving 0 let the provider 400 before compaction fired)."""
-    if agent.max_tokens is not None:
-        return agent.max_tokens
-    with suppress(Exception):
-        from providers import get_provider_profile
-        profile = get_provider_profile(getattr(agent, "provider", "") or "")
-        reserved = profile.implicit_max_output_tokens(
-            model=getattr(agent, "model", None), base_url=str(getattr(agent, "base_url", "") or ""),
-        ) if profile is not None else None
-        if reserved is not None:
-            return reserved
-    from agent.gemini_model_family import GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
-    from agent.gemini_urls import is_native_gemini_base_url
-    return GEMINI_DEFAULT_MAX_OUTPUT_TOKENS if is_native_gemini_base_url(agent.base_url) else None
 
 
 def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_context_length, session_db,

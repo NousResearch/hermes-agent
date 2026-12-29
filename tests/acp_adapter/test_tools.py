@@ -201,3 +201,9 @@ class TestExtractLocations:
         diff = "--- a//repo/f.txt\n+++ b//repo/f.txt\n@@ -80,2 +80,2 @@\n-e\n+E\n f\n--- /dev/null\n+++ b//repo/new.txt\n+one\n+two"
         done = build_tool_complete("tc-m", "patch", json.dumps({"success": True, "diff": diff}))
         assert [(loc.path, loc.line) for loc in done.locations] == [("/repo/f.txt", 80), ("/repo/new.txt", 1)]
+
+    def test_a_deleted_file_is_not_a_place_to_open(self):
+        diff = "--- a//repo/gone.txt\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-old\n"
+        done = build_tool_complete("tc-d", "patch", json.dumps(
+            {"success": True, "diff": diff, "resolved_path": "/repo/gone.txt"}))
+        assert not done.locations

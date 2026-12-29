@@ -166,6 +166,12 @@ def delegated_profile_scope(home: Any) -> Iterator[None]:
         yield
 
 
+def leaves_profile(home: Any) -> bool:
+    """Whether a child routed to profile ``home`` runs outside the profile in effect (``None``: no profile route)."""
+    from hermes_constants import get_hermes_home, hermes_home_key
+    return home is not None and hermes_home_key(home) != hermes_home_key(get_hermes_home())
+
+
 def child_profile_scope(child: Any) -> contextlib.AbstractContextManager:
     """The profile scope a built child's own work runs in (its startup credential lease, every conversation turn
     incl. the output_schema retry); a no-op for children without a profile route. Parent bookkeeping (registry,

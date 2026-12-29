@@ -31,7 +31,7 @@ from agent.compaction.guard import (
     evaluate_local,
     trigger_class,
 )
-from agent.compaction.policy import CompactionPolicy, compute_tail_budget, stated_window
+from agent.compaction.policy import CompactionPolicy, compute_tail_budget
 from agent.compaction.route_plan import confirmed_window_budget
 # Re-exported API; in-tree callers import agent.compaction._engine_bindings directly (its docstring says why).
 from agent.compaction._engine_bindings import (
@@ -43,6 +43,7 @@ from agent.compaction._engine_bindings import (
 
 if TYPE_CHECKING:
     from agent.compaction.decision import CompactionDecision, CompactionSnapshot
+    from agent.compaction.turn.admission import Admission, RequestFacts
     from agent.context_engine.contract import ContextEngine
 
 logger = logging.getLogger(__name__)
@@ -177,8 +178,6 @@ def _clamp_policy(policy: CompactionPolicy, stated: int) -> CompactionPolicy:
     )
 
 
-_DISABLED = GuardDecision(allow=False, reason="disabled")
-_BELOW_THRESHOLD = GuardDecision(allow=False, reason="below_threshold")
 _TOO_FEW_MESSAGES = GuardDecision(allow=False, reason="too_few_messages")
 _ALLOW = GuardDecision(allow=True)
 
@@ -249,53 +248,42 @@ class CompactionSession:
         guard = CompactionGuard(block_reason=None if allowed else (reason or "blocked"), enabled=enabled)
         return evaluate_compaction_decision(snapshot, guard), latches
 
-    def _request_snapshot(self, request_tokens: int, *, overflow: bool) -> CompactionSnapshot:
-        """The facts a bare request size gives: no lock, prepared pass or window fit is known here."""
-        from agent.compaction.decision import CompactionSnapshot
-
-        policy = self.policy
-        return CompactionSnapshot(
-            prompt_tokens=request_tokens, threshold_tokens=policy.threshold, context_window=policy.context_length,
-            strategy="sync", prepared_enabled=False, lock_held=False, turn_fits_window=False,
-            has_pending_prepared=False, is_overflow=overflow, new_messages_since_last_compaction=0,
-        )
-
-    def _guard_decision(
-        self, snapshot: CompactionSnapshot, *, now_monotonic: float, now_wall: float,
-    ) -> GuardDecision:
-        """``evaluate`` reported in the ``GuardDecision`` shape admission callers read."""
-        decision, latches = self._verdict(snapshot, now_monotonic=now_monotonic, now_wall=now_wall)
-        if decision.reason == "disabled":
-            return _DISABLED
-        if latches is None:
-            return _BELOW_THRESHOLD
-        return latches
-
     def before_request(
         self, request_tokens: int, *, now_monotonic: float, now_wall: float, trigger: Trigger = Trigger.PRE_API,
+        admission: Admission | None = None, facts: RequestFacts | None = None,
     ) -> GuardDecision:
-        """Should this request be compacted first? Threshold, then the latches for *trigger*:
-        elective (``PRE_API``) honours every latch; the re-check after a provider overflow
-        (``OVERFLOW``) measures the rebuilt request against the threshold (post-truncation) and
-        bypasses the elective cooldown, never the breaker or structural backoff. Decided by ``evaluate``."""
-        self.last_prompt_tokens = max(0, request_tokens)
-        snapshot = self._request_snapshot(request_tokens, overflow=trigger_class(trigger) is TriggerClass.OVERFLOW)
-        if snapshot.is_overflow:
-            snapshot = replace(snapshot, post_truncation_tokens=request_tokens)
-        return self._guard_decision(snapshot, now_monotonic=now_monotonic, now_wall=now_wall)
+        """Should this request be compacted first? The live decision every automatic request site asks.
+        Threshold, then the host holds in *facts*, then the latches for *trigger*, read once: *admission* is the
+        engine's own reading when the caller hands one in. See ``agent.compaction.turn.admission.request_verdict``
+        (the implementation, kept in a leaf the turn sites can import across a rolling update)."""
+        from agent.compaction.turn.admission import request_verdict
+
+        return request_verdict(
+            self, request_tokens, now_monotonic=now_monotonic, now_wall=now_wall, trigger=trigger,
+            admission=admission, facts=facts,
+        )
 
     def on_overflow(
         self, error_message: str, request_tokens: int, *, now_monotonic: float, now_wall: float,
+        stated_window: int | None = None, admission: Admission | None = None,
     ) -> tuple[CompactionPolicy, GuardDecision]:
-        """The provider rejected *request_tokens* as too long. Learn any window it states (never
-        larger than the one we had), then admit recovery past the elective cooldown (via ``evaluate``;
-        ``compression.enabled: false`` forbids overflow recovery too)."""
-        self.last_prompt_tokens = max(0, request_tokens)
-        stated = stated_window(error_message)
-        if stated is not None:
-            self.policy = _clamp_policy(self.policy, stated)
-        snapshot = self._request_snapshot(request_tokens, overflow=True)
-        return self.policy, self._guard_decision(snapshot, now_monotonic=now_monotonic, now_wall=now_wall)
+        """The provider rejected *request_tokens* as too long. Learn any window it states (or *stated_window*,
+        never larger than the one we had), then decide recovery past the elective cooldown with one latch
+        reading (``compression.enabled: false`` forbids overflow recovery too). The caller acts on the verdict.
+        See ``agent.compaction.turn.admission.overflow_verdict``."""
+        from agent.compaction.turn.admission import overflow_verdict
+
+        return overflow_verdict(
+            self, error_message, request_tokens, now_monotonic=now_monotonic, now_wall=now_wall,
+            stated_window=stated_window, admission=admission,
+        )
+
+    def overflow_needs_pass(self, request_tokens: int) -> bool:
+        """After a provider overflow, does the rebuilt request still need a forced pass? The threshold alone
+        decides (no latch is read). See ``agent.compaction.turn.admission.overflow_needs_pass``."""
+        from agent.compaction.turn.admission import overflow_needs_pass
+
+        return overflow_needs_pass(self, request_tokens)
 
     def manual_check(self, message_count: int, *, min_messages: int = MANUAL_MIN_MESSAGES) -> GuardDecision:
         """``/compress``: the user's explicit ask clears every automatic latch and is refused only

@@ -51,7 +51,7 @@ from approval.floors import (
     _command_matches_permanent_allowlist, _hardline_block_result, _has_allowlist_shell_operator,
     _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result, _user_deny_block_result,
 )
-from approval.gateway_wait import _await_gateway_decision
+from approval.gateway_wait import _await_gateway_decision, live_entries
 from approval.gate_cards import _kept_jobs, _kind_field
 from approval.policy_breaker import policy_denial
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
@@ -183,11 +183,12 @@ def resolve_gateway_approval(session_key: str, choice: str,
     # gates read ``entry.result`` directly, so an alias of "once" must already be "once" here.
     choice = canonical_approval_choice(choice)
     with _lock:  # the card checked is the card settled: one critical section
-        queue = _gateway_queues.get(session_key)
+        queue = _gateway_queues.get(session_key, [])
+        live = live_entries(queue)
         entry = _entry_for_request(session_key, request_id) if request_id else None
-        if not queue or (request_id and entry is None):
+        if not live or (request_id and entry not in live):
             return 0
-        targets = [entry] if entry else list(queue) if resolve_all else queue[:1]
+        targets = [entry] if entry else live if resolve_all else live[:1]
         if include is not None and choice != "deny" and (resolve_all or any(
                 not 1 <= i <= len(targets[0].data.get("jobs") or ()) for i in include)):
             raise ValueError(f"a job selection names jobs of the one card answered, not {sorted(include)}")
@@ -229,7 +230,7 @@ def _entry_for_request(session_key: str, request_id: Optional[str]):
 def has_pending_request(session_key: str, request_id: Optional[str]) -> bool:
     """True while the request with this id is still waiting for an answer in *session_key*."""
     with _lock:
-        return _entry_for_request(session_key, request_id) is not None
+        return _entry_for_request(session_key, request_id) in live_entries(_gateway_queues.get(session_key, []))
 
 
 def restrict_gateway_approval_card_to_deny(session_key: str, request_id: Optional[str], restricted: bool = True) -> None:
@@ -315,13 +316,14 @@ def withdraw_gateway_approval(session_key: str, request_id: str, cause: str) -> 
 def list_gateway_approvals(session_key: str) -> list[dict]:
     """Return replay-safe snapshots of unresolved approvals for one session."""
     with _lock:
-        return [dict(entry.data) for entry in _gateway_queues.get(session_key, [])]
+        return [dict(entry.data) for entry in live_entries(_gateway_queues.get(session_key, []))]
 
 
 def list_gateway_approval_authority(session_key: str) -> list[dict]:
     """Per unresolved approval: its ``request_id`` and who may answer it (requester, approvers)."""
     with _lock:
-        return [{"request_id": e.data.get("request_id"), **e.authority} for e in _gateway_queues.get(session_key, [])]
+        return [{"request_id": e.data.get("request_id"), **e.authority}
+                for e in live_entries(_gateway_queues.get(session_key, []))]
 
 
 def register_gateway_settle(session_key: str, request_id: str, settle) -> bool:
@@ -347,14 +349,13 @@ def observe_gateway_settle(session_key: str, request_id: str, observer) -> bool:
 
 def ack_gateway_approval(session_key: str, request_id: str) -> bool:
     """A client's receipt of one approval request: True while that request is still pending."""
-    with _lock:
-        return _entry_for_request(session_key, request_id) is not None
+    return has_pending_request(session_key, request_id)
 
 
 def has_blocking_approval(session_key: str) -> bool:
     """Check if a session has one or more blocking gateway approvals waiting."""
     with _lock:
-        return bool(_gateway_queues.get(session_key))
+        return bool(live_entries(_gateway_queues.get(session_key, [])))
 
 
 def pending_gateway_approval_count() -> int:
@@ -368,13 +369,7 @@ def pending_gateway_approval_count() -> int:
 def get_pending_gateway_approval(session_key: str) -> dict | None:
     """Copy of the oldest unresolved gateway approval, for reconnecting clients
     to restore a prompt. Read-only snapshot — the queue stays authoritative."""
-    if not session_key:
-        return None
-    with _lock:
-        queue = _gateway_queues.get(session_key)
-        if not queue:
-            return None
-        return dict(queue[0].data)
+    return next(iter(list_gateway_approvals(session_key)), None)
 
 
 def approve_session(session_key: str, pattern_key: str):

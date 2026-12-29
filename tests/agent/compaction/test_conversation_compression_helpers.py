@@ -20,9 +20,13 @@ from agent.compaction.attempt import (
 from agent.compaction._feasibility import _direct_messages_for_pre_compress_memory, _emit_feasibility_notice
 
 
+class _PluginEngine:
+    """A plain third-party engine: its attempt ownership is kept beside it."""
+
+
 @given(n_claims=st.integers(min_value=2, max_value=10))
 def test_only_latest_claimed_attempt_is_current(n_claims: int):
-    comp = SimpleNamespace()
+    comp = _PluginEngine()
     tokens = [_claim_compressor_attempt(comp) for _ in range(n_claims)]
     for t in tokens[:-1]:
         assert not _compressor_attempt_is_current(comp, t)

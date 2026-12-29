@@ -59,6 +59,16 @@ def test_a_number_approves_that_command_and_all_approves_every_one(chat):
     assert (first.result, third.result) == ("once", "once")
 
 
+def test_a_request_whose_asker_stopped_waiting_is_not_listed(chat):
+    ask, say = chat
+    first, gone, third = (ask(f"rm -rf /srv/{n}") for n in "abc")
+    gone.ended = lambda: True
+    reply = say("/approve")
+    assert "1. rm -rf /srv/a\n2. rm -rf /srv/c" in reply and "/srv/b" not in reply, reply
+    say("/approve 2")
+    assert (first.result, gone.result, third.result) == (None, None, "once")
+
+
 def test_a_number_never_moves_to_another_command(chat):
     """The list is on screen while the queue changes: 2 stays 2 when 1 is gone, 1 answers nothing, and a
     command that arrived later has no number until a reply showed it."""

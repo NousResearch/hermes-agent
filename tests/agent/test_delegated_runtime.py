@@ -616,6 +616,8 @@ class TestTraitsAndLifecycle:
         from agent.compaction.modes.prepared import PreparedCompaction
 
         mgr = PreparedCompaction()
+        from agent.compaction.policy import CompactionPolicy
+
         comp = SimpleNamespace(
             _micro_compact_enabled=False,
             awaiting_real_usage_after_compression=False,
@@ -623,6 +625,11 @@ class TestTraitsAndLifecycle:
             last_prompt_tokens=900,
             threshold_tokens=1000,
             _summary_failure_cooldown_until=0.0,
+            policy=CompactionPolicy(
+                enabled=True, context_length=4000, threshold=1000, tail_budget=1000,
+                protect_first_n=3, protect_last_n=20, max_attempts=3, abort_on_failure=False,
+                input_window=4000,
+            ),
         )
         blocked_agent = SimpleNamespace(
             api_mode="delegated_owns_thread",

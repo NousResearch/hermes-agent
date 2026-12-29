@@ -1046,3 +1046,26 @@ def test_an_ordinary_distribution_keeps_its_free_form_setup_notes(profile_env, a
         install_distribution(str(package), name="second")
     kept = read_manifest(home)
     assert kept is not None and kept.version == "1.1.0"
+
+
+@pytest.mark.parametrize("notes", ["revision: 42", "revision: r42", "subdir: agents/x", "subdir: [a, b]"])
+def test_an_ordinary_distribution_may_use_revision_and_subdir_for_its_own_notes(profile_env, notes):
+    from hermes_cli.profile_distribution import DistributionManifestError
+
+    package = _make_staging_dir(profile_env, "notes")
+    manifest = package / MANIFEST_FILENAME
+    manifest.write_text(f"name: notes\nversion: '1.0'\n{notes}\n", encoding="utf-8")
+    home = install_distribution(str(package)).target_dir
+    update_distribution("notes")
+    installed = read_manifest(home)
+    assert installed is not None and installed.version == "1.0"
+    assert installed.catalog_id == installed.revision == installed.subdir == ""
+    assert not {"revision", "subdir"} & installed.to_dict().keys()
+
+    # The same keys are provenance, and still checked, once a catalog is involved.
+    with pytest.raises(DistributionManifestError):
+        read_manifest(package, catalog=True)
+    with manifest.open("a", encoding="utf-8") as out:
+        out.write("catalog_id: notes\n")
+    with pytest.raises(DistributionManifestError):
+        read_manifest(package)

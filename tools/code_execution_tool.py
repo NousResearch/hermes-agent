@@ -82,11 +82,9 @@ def _truncate_stdout_text(stdout_text: str, env: Any = None) -> tuple[str, dict[
         if len(stdout_text) > MAX_SPILLED_STDOUT_BYTES:
             # The spill file holds only a prefix: never call it the full output (#109757 class).
             metadata["stdout_spill_capped"] = True
-            metadata["warning"] = ("execute_code stdout was truncated (head/tail shown); the script did "
-                                   f"run. Only about the first {MAX_SPILLED_STDOUT_BYTES:,} chars of the "
-                                   f"{len(stdout_text):,}-char output are saved to {spill_path} — the file is "
-                                   "INCOMPLETE; treat it as partial. To read it, "
-                                   + saved_output_advice(spill_path, stdout_text))
+            metadata["warning"] = ("execute_code stdout was truncated (head/tail shown); the script did run. "
+                                   f"Only the start of the output was saved to {spill_path}: the file is "
+                                   "INCOMPLETE, so treat it as partial; " + saved_output_advice(spill_path, stdout_text))
         else:
             metadata["warning"] = ("execute_code stdout was truncated (head/tail shown); the "
                                    f"script did run. FULL output saved to {spill_path} — "

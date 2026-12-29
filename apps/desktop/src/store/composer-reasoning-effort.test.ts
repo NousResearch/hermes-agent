@@ -54,6 +54,19 @@ describe('composer effort ownership', () => {
     expect($composerReasoningEffort.get()).toBe('')
   })
 
+  it('keeps this window\'s pick when another window saves its own', async () => {
+    setComposerSelectionOwner('local', 'default')
+    setComposerReasoningEffort('low')
+    const key = 'hermes.desktop.composer.reasoning-override.v1.registry.local.default'
+    expect(localStorage.getItem(key)).toBe('low')
+    vi.resetModules()
+    const other = await import('./composer-reasoning-effort')
+    other.setComposerReasoningEffort('max')
+    expect(localStorage.getItem(key)).toBe('max')
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: 'max' }))
+    expect($composerReasoningEffort.get()).toBe('low')
+  })
+
   it('keeps a choice saved under the new name while profile migration is pending', async () => {
     setComposerSelectionOwner('local', 'default')
     setComposerReasoningEffort('none')

@@ -6,7 +6,8 @@ import { persistString, storedString } from '@/lib/storage'
 import { composerScopeForOwner } from './composer-scope'
 
 /** One option the user picked for new chats, kept per connection and profile; '' is no pick, so a new chat
- *  follows its own profile. Runtime reports and config defaults never enter it. */
+ *  follows its own profile. Runtime reports and config defaults never enter it. Like the model pick, a window does
+ *  not take over another window's: that would change a draft already typed there. */
 export interface ComposerOwnerPick {
   $pick: ReadableAtom<string>
   drop: (profile: string, connectionId?: string) => void
@@ -36,14 +37,6 @@ export function composerOwnerPick(storageKey: string): ComposerOwnerPick {
       scope = nextScope
       paint(stored())
     }
-  }
-
-  if (typeof window !== 'undefined') {
-    window.addEventListener('storage', event => {
-      if (event.key === null || event.key === storageKey + scope) {
-        paint(stored())
-      }
-    })
   }
 
   return {

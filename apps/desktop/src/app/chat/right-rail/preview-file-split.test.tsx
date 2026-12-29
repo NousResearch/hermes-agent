@@ -211,6 +211,27 @@ describe('Markdown links in classic splits', () => {
     await checkHeading()
   })
 
+  it('keeps the focused group minimized when its remaining tab becomes active', async () => {
+    const { finish, other } = await start('ba', 'target')
+    const target = pane('target.md')
+    press('b')
+    expect($previewTarget.get()?.path).toBe('/vault/target.md')
+    act(() => setTreeGroupMinimized('b', true))
+    expect(isPaneVisible(target)).toBe(false)
+    await finish()
+
+    expect(active('a')).toBe(target)
+    expect(active('b')).toBe(other)
+    expect(isPaneVisible(other)).toBe(false)
+    expect($previewTarget.get()?.path).toBe('/vault/target.md')
+    expect($activeTreeGroup.get()).toBe('b')
+    await checkHeading()
+
+    act(() => setTreeGroupMinimized('b', false))
+    expect(isPaneVisible(other)).toBe(true)
+    expect($previewTarget.get()?.path).toBe('/vault/other.md')
+  })
+
   it('opens a literal image in the source group while another preview has focus', async () => {
     const { finish, normalize, other } = await start('ba', 'workspace', true)
     press('b')

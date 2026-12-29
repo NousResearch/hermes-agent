@@ -825,12 +825,13 @@ def test_agent_disabled_toolsets_python_literal_string_form_still_wins():
     assert not (_RECENTLY_SHIPPED_TOOLSETS & enabled)
 
 
-def test_agent_disabled_toolsets_comma_string_removes_every_named_toolset(monkeypatch):
+@pytest.mark.parametrize("saved", ["file, terminal", ["file,terminal"]])  # the list: what ``config set`` used to save
+def test_agent_disabled_toolsets_comma_string_removes_every_named_toolset(monkeypatch, saved):
     """``"file,terminal"`` names two toolsets; read as one unknown name it left both on, without a warning."""
     from hermes_cli import gateway_chat_listing
     from tools.toolsets import _select_tool_names, resolve_toolset
 
-    config = {"platform_toolsets": {"cli": ["hermes-cli"]}, "agent": {"disabled_toolsets": "file, terminal"}}
+    config = {"platform_toolsets": {"cli": ["hermes-cli"]}, "agent": {"disabled_toolsets": saved}}
 
     assert not {"file", "terminal"} & _get_platform_tools(config, "cli", include_default_mcp_servers=False)
 

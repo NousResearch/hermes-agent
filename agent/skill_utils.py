@@ -392,6 +392,9 @@ def parse_config_string_list(value, *, split_commas: bool = True) -> list[str]:
 
     See #13026, #86661.
     """
+    # ``hermes config set`` used to save "file,terminal" as the one-item list ["file,terminal"].
+    if split_commas and isinstance(value, list) and len(value) == 1 and isinstance(value[0], str) and "," in value[0]:
+        value = value[0]
     if isinstance(value, str):
         if value.strip().startswith("["):
             try:

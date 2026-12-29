@@ -7,6 +7,7 @@ run at picker time on multi-GB files.
 from __future__ import annotations
 
 import logging
+import math
 import re
 import struct
 from dataclasses import dataclass, field
@@ -55,6 +56,16 @@ _GGML_TYPE_SIZES = {
     41: (18, 128),  # Q1_0
     42: (18, 64),  # Q2_0
 }
+
+
+def tensor_nbytes(ggml_type: int, elems: int) -> int | None:
+    """On-disk size of a tensor of ``elems`` elements, or None for a type this table lacks."""
+    size = _GGML_TYPE_SIZES.get(ggml_type)
+    if size is None:
+        return None
+    block_bytes, block_elems = size
+    return (elems // block_elems) * block_bytes
+
 
 # GGUF metadata value types -> struct format; STRING (8) and ARRAY (9) are variable-length.
 _V_STRING, _V_ARRAY = 8, 9
@@ -300,14 +311,9 @@ def _read_part(path: Path) -> GGUFHeader:
             dims = read(f, f"<{n_dims}Q")
             (ttype,) = read(f, "<I")
             f.read(8)  # offset
-            size = _GGML_TYPE_SIZES.get(ttype)
-            if size is None:
+            nbytes = tensor_nbytes(ttype, math.prod(dims))
+            if nbytes is None:
                 raise ValueError(f"unknown ggml tensor type {ttype} in {path}")
-            block_bytes, block_elems = size
-            elems = 1
-            for d in dims:
-                elems *= d
-            nbytes = (elems // block_elems) * block_bytes
             tensor_bytes += nbytes
             if name == "token_embd.weight":
                 embd_bytes = nbytes

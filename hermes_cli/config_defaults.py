@@ -1695,9 +1695,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # banner. Add via `hermes doctor --ack <id>`; remove by editing the list. Catalog:
         # hermes_cli/security_advisories.py.
         "acked_advisories": [],
-        # Lazy-install opt-in backend packages from PyPI when a backend that needs them is first
-        # enabled (e.g. `elevenlabs`). False = explicit pip installs only (air-gapped setups).
+        # Install a backend's opt-in PyPI packages on first use. False = explicit installs only (air-gapped).
         "allow_lazy_installs": True,
+        "local_model_check": True,  # warn before a local model with suspicious files is used; never blocks
         "require_https_downloads": False,  # True: PM refuses a plain-http npm mirror, even pinned
     },
 

@@ -136,6 +136,10 @@ models** section on the same page searches all of Hugging Face:
   your library without copying it (the original stays where it is), and
   it's usable immediately.
 
+Hermes checks a model's files for suspicious content before it uses them, and
+warns you if it finds any. No warning does not mean a model is safe: see
+[Local model file checks](./security.md#local-model-file-checks).
+
 ## Using your own llama-server
 
 If a llama-server is already running on your machine, Hermes detects it

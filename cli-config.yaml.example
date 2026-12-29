@@ -614,6 +614,9 @@ terminal:
 #   # disable the gate; add fnmatch patterns on the basename to protect more files.
 #   protected_instruction_files: true
 #   protected_instruction_extra_patterns: []
+#   # Check the files of a local model (LM Studio, Hermes' own) for suspicious
+#   # content before it is used. Warns only; no warning does not mean it is safe.
+#   local_model_check: true
 
 # =============================================================================
 # LSP Diagnostics (post-write lint for write_file / patch)

@@ -521,7 +521,10 @@ class AIAgent(
         )
 
     def _ensure_lmstudio_runtime_loaded(self, config_context_length: Optional[int] = None) -> Any:
-        """Preload LM Studio unless configured to rely on JIT loading."""
+        """Check a local model's files, then preload LM Studio unless configured to rely on JIT loading."""
+        from hermes_cli.model_file_scan.startup import warn_before_use
+
+        warn_before_use(self)
         if (self.provider or "").strip().lower() != "lmstudio":
             return None
         if (getattr(self, "lmstudio_load_mode", "explicit") or "explicit").strip().lower() == "jit":

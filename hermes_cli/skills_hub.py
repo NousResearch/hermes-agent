@@ -1182,6 +1182,7 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
     from tools.skills_tool import _skill_catalog
     from agent.skill_utils import TIER_CREATE_DIR, TIER_EXTERNAL, TIER_PROJECT, get_disabled_skill_names
     from agent.skill_commands import skill_command_collision_note
+    from hermes_cli.skill_catalog.installed import hidden_skill_notes
     c = console or _console
     ensure_hub_dirs()
     hub_installed = {e["name"]: e for e in HubLockFile().list_installed()}
@@ -1228,26 +1229,8 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
             f"{counts['local']} local — {tail}[/]\n")
     for notice in filter(None, (skill["revoked"] for skill in all_skills)):
         c.print(notice, style="red", markup=False, emoji=False, soft_wrap=True)
-    if hidden := _hidden_skill_notes(catalog):
+    if hidden := hidden_skill_notes(catalog):
         c.print("[yellow]Not listed (same name as another skill):[/]\n" + escape("\n".join(hidden)) + "\n")
-
-
-def _hidden_skill_notes(catalog: list[dict]) -> list[str]:
-    """One line per scanned copy the table leaves out: a different skill shadowed by a
-    higher-precedence one (project > local > create_dir > external_dirs), or a same-tier
-    duplicate even its exact path cannot load. Symlink views / identical copies stay silent."""
-    from agent.skill_utils import provably_same_skill
-    notes = []
-    for s in catalog:
-        if s["status"] == "ambiguous" and not s["load_name"]:
-            notes.append(f"  {s['name']}: {s['path']} — shares its name and path with another skill in "
-                         "the same tier, so it cannot load; rename one")
-        elif s["status"] == "shadowed":
-            top = min(o["tier"] for o in catalog if o["name"] == s["name"])
-            winners = [o["path"] for o in catalog if o["name"] == s["name"] and o["tier"] == top and o is not s]
-            if winners and not any(provably_same_skill([s["path"], w]) for w in winners):
-                notes.append(f"  {s['name']}: {s['path']} — shadowed by {'; '.join(map(str, winners))}")
-    return notes
 
 
 def _print_revoked(c: Console, rows: list[dict]) -> bool:

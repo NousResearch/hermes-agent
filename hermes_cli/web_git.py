@@ -489,15 +489,19 @@ def _name_note(title: str, paths: list[str]) -> str:
 
 
 def _withheld_names(name_status: str, allowed: Callable[[str], bool]) -> list[str]:
-    """Files of a ``--name-status -z`` listing to keep out of a diff: each one *allowed* rejects, and the other
-    side of its rename. With one side excluded git no longer pairs them and prints the other in full."""
+    """Files of a ``--name-status -z`` listing to keep out of a diff: each one *allowed* rejects, and its other
+    names. With one side of a rename or copy excluded git no longer pairs them and prints the other in full."""
     fields = iter(name_status.split("\0"))
-    withheld: list[str] = []
+    withheld: dict[str, None] = {}
+    pairs: list[list[str]] = []
     for status in fields:
         paths = list(itertools.islice(fields, 2 if status[:1] in ("R", "C") else 1))
-        if not all(map(allowed, paths)):
-            withheld += paths
-    return withheld
+        rejected = [path for path in paths if not allowed(path)]
+        withheld.update(dict.fromkeys(paths if rejected and status[:1] == "R" else rejected))
+        if len(paths) == 2:
+            pairs.append(paths)
+    withheld.update({target: None for source, target in pairs if source in withheld})
+    return list(withheld)
 
 
 def _diff_without(repo: str, args: list[str], withheld: list[str]) -> str:
@@ -519,8 +523,11 @@ def review_commit_context(cwd: str, path_allowed: Callable[[Path], bool] | None 
     code, repo, withheld = 0, "", []
     if path_allowed is not None:
         repo = _git_line(cwd, ["rev-parse", "--show-toplevel"])
-        code, names, _ = _git(repo, [*args, "-M", "--name-status", "-z"]) if repo else (1, "", "")
-        withheld = _withheld_names(names, lambda name: path_allowed(Path(repo) / name))
+        # -C also finds further copies, but its larger search gives up on edited files sooner than -M.
+        listings = [_git(repo, [*args, find, "--name-status", "-z"]) for find in ("-M", "-C")] if repo else []
+        code = 0 if listings and not any(result[0] for result in listings) else 1
+        withheld = _withheld_names("".join(result[1] for result in listings),
+                                   lambda name: path_allowed(Path(repo) / name))
     if code != 0:  # no commit yet, or the names to withhold are unknown
         diff = ""
     else:

@@ -16,11 +16,10 @@ PUBLIC_API_PATHS: frozenset[str] = frozenset({
     # Read-only config-defaults / schema feeds for the SPA's Config page.
     "/api/config/defaults",
     "/api/config/schema",
-    # Read-only model metadata — same shape as public provider catalogs.
-    "/api/model/info",
-    # Read-only theme + plugin manifests for the dashboard skin engine.
+    # Read-only theme manifests for the dashboard skin engine. The configured model
+    # (``/api/model/info``) and the installed plugins (``/api/dashboard/plugins``) describe this
+    # install, so they are not listed here: the page loads them after sign-in.
     "/api/dashboard/themes",
-    "/api/dashboard/plugins",
     # Chronos managed-cron fire webhook (NAS -> agent). NOT cookie-gated: it
     # carries its own short-lived NAS-minted JWT (purpose=cron_fire), which the
     # handler verifies — the JWT, not this allowlist, is the security boundary.

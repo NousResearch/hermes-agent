@@ -83,6 +83,11 @@ def test_a_key_the_user_gave_hermes_is_not_reported(home, store, monkeypatch, ca
     (home / ".env").write_text(f"DEEPSEEK_API_KEY={KEY}\n", encoding="utf-8")
     assert _chat(store) == []
     assert "Ingested DEEPSEEK_API_KEY" not in caplog.text
+    from agent.credential_pool import load_pool
+    from agent.credential_sources import found_credential_notice
+    (home / ".env").unlink()  # the same key is reported once only the environment has it
+    agent = SimpleNamespace(provider="deepseek", api_key=KEY, _credential_pool=load_pool("deepseek"))
+    assert "DEEPSEEK_API_KEY" in found_credential_notice(agent)
 
 
 def _claude_login(home, token="sk-ant-" + "oat01-found-fixture"):

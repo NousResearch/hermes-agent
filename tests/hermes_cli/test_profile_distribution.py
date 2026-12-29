@@ -458,6 +458,35 @@ class TestUpdate:
         assert not stale.exists()
 
     @pytest.mark.platforms("posix")
+    def test_update_keeps_a_package_directory_closed_to_other_users(self, profile_env):
+        manifest = DistributionManifest(
+            name="closed-source", version="0.1.0", distribution_owned=["skills/closed"])
+        staged = _make_staging_dir(profile_env, "closed", manifest=manifest)
+        for sub in ("private", "shared"):
+            (staged / "skills/closed" / sub).mkdir(parents=True)
+            (staged / "skills/closed" / sub / "notes.md").write_text("old\n", encoding="utf-8")
+        (staged / "skills/closed/SKILL.md").write_text("closed\n", encoding="utf-8")
+        plan = install_distribution(str(staged), name="closed-target")
+        package = plan.target_dir / "skills/closed"
+        package.chmod(0o700)
+        (package / "private/notes.md").chmod(0o600)
+        (package / "private").chmod(0o300)  # not even listable
+        (package / "shared").chmod(0o775)
+        for path in (staged / "skills/closed", *(staged / "skills/closed").rglob("*")):
+            path.chmod(0o755 if path.is_dir() else 0o644)
+        (staged / "skills/closed/new").mkdir()
+        (staged / "skills/closed/new").chmod(0o755)
+        (staged / "skills/closed/new/a.md").write_text("new\n", encoding="utf-8")
+
+        update_distribution("closed-target")
+
+        for leftover in package.parent.glob(".hermes-dist/closed.old-*/private"):
+            leftover.chmod(0o700)  # the old copy could not be removed; let the test's temp dir go
+        modes = {name: stat.S_IMODE((package / name).stat().st_mode) for name in (".", "private", "shared", "new")}
+        assert modes == {".": 0o700, "private": 0o700, "shared": 0o775, "new": 0o755}
+        assert stat.S_IMODE((package / "private/notes.md").stat().st_mode) == 0o600
+
+    @pytest.mark.platforms("posix")
     def test_directory_mode_preservation_does_not_follow_nested_target_symlinks(
         self, profile_env
     ):
@@ -477,6 +506,12 @@ class TestUpdate:
         _symlink_file_or_skip(installed_package / "linked.txt", outside)
         (source_package / "linked.txt").write_text("replacement\n", encoding="utf-8")
         (source_package / "linked.txt").chmod(0o644)
+        outside_dir = profile_env / "outside-dir"
+        outside_dir.mkdir()
+        outside_dir.chmod(0o700)
+        _symlink_file_or_skip(installed_package / "linked-dir", outside_dir)
+        (source_package / "linked-dir").mkdir()
+        (source_package / "linked-dir").chmod(0o755)
 
         update_distribution("symlink-package-target")
 
@@ -484,6 +519,9 @@ class TestUpdate:
         assert stat.S_IMODE(outside.stat().st_mode) == 0o600
         assert (installed_package / "linked.txt").read_text(encoding="utf-8") == "replacement\n"
         assert not (installed_package / "linked.txt").is_symlink()
+        assert stat.S_IMODE((installed_package / "linked.txt").stat().st_mode) == 0o644
+        assert stat.S_IMODE((installed_package / "linked-dir").lstat().st_mode) == 0o755
+        assert stat.S_IMODE(outside_dir.stat().st_mode) == 0o700
 
     @pytest.mark.platforms("posix")
     @pytest.mark.parametrize(

@@ -399,26 +399,21 @@ def _updated_regular_file_mode(previous_mode: int, source_mode: int) -> int:
     return (previous_mode & 0o666) | (source_mode & executable_classes)
 
 
-def _regular_file_modes(root: Path) -> dict[Path, int]:
-    """Return relative regular-file modes without following symlinked entries."""
-    modes = {}
-    for current, dirnames, filenames in os.walk(root, followlinks=False):
-        current_path = Path(current)
-        dirnames[:] = [name for name in dirnames if not (current_path / name).is_symlink()]
+def _preserve_installed_modes(staging: Path, dest: Path) -> None:
+    """Preserve recipient access classes for files and directories that survive a directory replacement,
+    without following symlinked entries. The owner keeps full access to directories, which the swap and
+    the next update need."""
+    for current, dirnames, filenames in os.walk(staging):
+        installed = dest / Path(current).relative_to(staging)
+        if installed.is_symlink() or not installed.is_dir():
+            dirnames.clear()  # nothing below was installed
+            continue
         for name in filenames:
-            path = current_path / name
-            if path.is_file() and not path.is_symlink():
-                modes[path.relative_to(root)] = stat.S_IMODE(path.stat().st_mode)
-    return modes
-
-
-def _preserve_matching_regular_file_modes(staging: Path, dest: Path) -> None:
-    """Preserve recipient access classes for files that survive a directory replacement."""
-    previous_modes = _regular_file_modes(dest)
-    for relative, source_mode in _regular_file_modes(staging).items():
-        previous_mode = previous_modes.get(relative)
-        if previous_mode is not None:
-            (staging / relative).chmod(_updated_regular_file_mode(previous_mode, source_mode))
+            old, new = installed / name, Path(current, name)
+            if old.is_file() and not old.is_symlink():
+                new.chmod(_updated_regular_file_mode(
+                    stat.S_IMODE(old.stat().st_mode), stat.S_IMODE(new.stat().st_mode)))
+        os.chmod(current, stat.S_IMODE(installed.stat().st_mode) | stat.S_IRWXU)
 
 
 def _replace_entry(src: Path, dest: Path) -> None:
@@ -438,7 +433,7 @@ def _replace_entry(src: Path, dest: Path) -> None:
         if src.is_dir():
             shutil.copytree(src, staging)
             if dest.is_dir() and not dest.is_symlink():
-                _preserve_matching_regular_file_modes(staging, dest)
+                _preserve_installed_modes(staging, dest)
         else:
             source_mode = stat.S_IMODE(src.stat().st_mode)
             previous_mode = (

@@ -546,6 +546,7 @@ class CLIChatTurnMixin:
             _approval_session_token = None
         agent_message = message
         self.agent._voice_turn_pending = turn.voice_input
+        self.agent._typed_turn_pending = getattr(self, "_typed_turn", False)  # ty: ignore[missing-attribute]
         self.agent._client_surface_pending = (self._voice_realtime_turn_surface(message)  # ty: ignore[missing-attribute]
                                               if getattr(self, "_voice_rt_ctrl", None) is not None else None)
         # One-shot /model and /reload skills notes; _prepend_note_to_message also handles
@@ -1063,8 +1064,9 @@ def print_reply_box(cli, response, *, mode=None):
         if _word and mode in ("raw", "strip"):
             from cli import _terminal_width_for_streaming, realign_markdown_tables
             from hermes_cli.cli_modern_layout import wrap_answer_rows
+            from agent.markdown_tables import mark_line_breaks
             _strip = mode == "strip"
-            _text = "\n".join(wrap_answer_rows(response, _terminal_width_for_streaming(), strip=_strip))
+            _text = "\n".join(wrap_answer_rows(mark_line_breaks(response) if _strip else response, _terminal_width_for_streaming(), strip=_strip))
             if _strip:  # the strip path always re-padded tables; keep that
                 _text = realign_markdown_tables(_text, _terminal_width_for_streaming())
             ChatConsole().print(_render_final_assistant_content(_text, mode="raw"),

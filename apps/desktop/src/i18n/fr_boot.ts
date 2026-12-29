@@ -42,6 +42,7 @@ export const frBoot = {
       gatewaySignInRequiredDetail:
         'Reconnectez-vous pour rétablir la connexion. Vos conversations et paramètres sont en sécurité.',
       signInAgain: 'Se reconnecter',
+      machineSignedOut: machine => `Déconnecté de ${machine}`,
       ipcBridgeUnavailable: 'Le pont IPC du desktop est indisponible.'
     },
     causes: {

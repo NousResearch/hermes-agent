@@ -39,10 +39,10 @@ import shutil
 import subprocess
 import sys
 import time
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 from dataclasses import dataclass, field
 
-from html import escape as _html_escape
+from html import escape as _html_escape, unescape as _html_unescape
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
 
@@ -63,7 +63,7 @@ except ImportError:
     ContentURI = EventID = RoomID = UserID = str  # type: ignore[misc,assignment]
 
     EventType = type("_EventTypeStub", (), {  # type: ignore[misc,assignment]
-        "ROOM_MESSAGE": "m.room.message", "REACTION": "m.reaction",
+        "ROOM_MESSAGE": "m.room.message", "REACTION": "m.reaction", "ROOM_ENCRYPTION": "m.room.encryption",
         "ROOM_ENCRYPTED": "m.room.encrypted", "ROOM_NAME": "m.room.name"})
     PresenceState = type("_PresenceStateStub", (), {  # type: ignore[misc,assignment]
         "ONLINE": "online", "OFFLINE": "offline", "UNAVAILABLE": "unavailable"})
@@ -78,12 +78,14 @@ from gateway.platforms.base import (
     SendResult, resolve_proxy_url, proxy_kwargs_for_aiohttp, safe_proxy_url_for_log, ssrf_redirect_guard, describe_proxy_error,
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
-from gateway.platforms.helpers import ThreadParticipationTracker, authorization_ready, hash_for_log
+from gateway.platforms.helpers import (
+    MD_LINK_LABEL, ThreadParticipationTracker, authorization_ready, hash_for_log, unescape_md_link_label)
 from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
 from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
 from plugins.platforms.matrix.reactions.redaction import schedule_reaction_redaction
+from plugins.platforms.matrix.rooms.membership import is_joined_member, room_member_count
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
 
@@ -173,6 +175,10 @@ def _normalize_matrix_bang_command(text: str) -> str:
         return text
     return f"/{resolved}{match.group(2) or ''}"
 
+
+# The user pill that opens ``formatted_body``, past any quoted reply: (linked user ID, visible label).
+_MATRIX_LEADING_PILL_RE = re.compile(
+    r"""\s*(?:<mx-reply>.*?</mx-reply>\s*)?(?:<p>\s*)?<a\s[^>]*?href=["']https://matrix\.to/#/([^"']+)["'][^>]*>(.*?)</a>""", re.IGNORECASE | re.DOTALL)
 
 # Reply fallback prefix: "> <@alice:example.org> quoted\n> more\n\nactual reply".
 _MATRIX_REPLY_FALLBACK_PILL_RE = re.compile(r"^>\s*<(@[^>]+)>\s*(.*)$")
@@ -1087,11 +1093,11 @@ class MatrixAdapter(BasePlatformAdapter):
             if not _store_was_reset and not await self._migrate_legacy_crypto_pickle(
                     crypto_store, crypto_db, _acct_id, _pickle_key):
                 logger.warning("Matrix: crypto pickle migration failed — E2EE may not work correctly")
-            from plugins.platforms.matrix.adapter_crypto import _CryptoStateStore
+            from plugins.platforms.matrix.adapter_crypto import MissedKeyShares, _CryptoStateStore
             crypto_state = _CryptoStateStore(state_store, self._joined_rooms, client)
             olm = OlmMachine(client, crypto_store, crypto_state)
-            olm.share_keys_min_trust = TrustState.UNVERIFIED
-            olm.send_keys_min_trust = TrustState.UNVERIFIED
+            MissedKeyShares(olm)
+            olm.share_keys_min_trust = olm.send_keys_min_trust = TrustState.UNVERIFIED
             await olm.load()
             if not await self._verify_device_keys_on_server(client, olm):
                 return await self._abort_connect(api, crypto_db)
@@ -1386,7 +1392,7 @@ class MatrixAdapter(BasePlatformAdapter):
         self, chat_id: str, image_url: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None) -> SendResult:
         from utils.url_safety import is_safe_url
-        if not is_safe_url(image_url):
+        if not await asyncio.to_thread(is_safe_url, image_url):
             logger.warning("Matrix: blocked unsafe image URL (SSRF protection)")
             return await super().send_image(chat_id, image_url, caption, reply_to, metadata=metadata)
         try:
@@ -1400,7 +1406,7 @@ class MatrixAdapter(BasePlatformAdapter):
     async def _download_external_media_with_cap(self, url: str) -> tuple[bytes, str, str]:
         """Download external media while enforcing redirect safety and size caps."""
         from utils.url_safety import is_safe_url
-        if not is_safe_url(url):
+        if not await asyncio.to_thread(is_safe_url, url):
             raise ValueError("blocked unsafe media URL")
 
         async def _read_capped(resp, chunks, content_type) -> tuple[bytes, str]:
@@ -1426,7 +1432,7 @@ class MatrixAdapter(BasePlatformAdapter):
                             # Re-validate EVERY hop: a public URL can 302 toward loopback/metadata endpoints,
                             # and checking only the final URL is too late (the hop already connected).
                             fetch_url = urljoin(fetch_url, location)
-                            if not is_safe_url(fetch_url):
+                            if not await asyncio.to_thread(is_safe_url, fetch_url):
                                 raise ValueError("blocked unsafe redirect URL")
                             continue
                         resp.raise_for_status()
@@ -1653,16 +1659,14 @@ class MatrixAdapter(BasePlatformAdapter):
             return self._media_too_large(len(data))
         upload_data = data
         encrypted_file = None
-        if await self._room_needs_encrypted_upload(room_id):
-            try:
+        try:
+            encrypted = await self._room_needs_encrypted_upload(room_id)
+            if encrypted:
                 from mautrix.crypto.attachments import encrypt_attachment
                 upload_data, encrypted_file = encrypt_attachment(data)
-            except Exception as exc:
-                logger.error("Matrix: attachment encryption failed: %s", exc)
-                return SendResult(success=False, error=str(exc))
-        try:
             mxc_url = await self._client.upload_media(
-                upload_data, mime_type=content_type, filename=filename, size=len(upload_data))
+                upload_data, mime_type="application/octet-stream" if encrypted else content_type,
+                filename=None if encrypted else filename, size=len(upload_data))
         except Exception as exc:
             logger.error("Matrix: upload failed: %s", exc)
             return SendResult(success=False, error=str(exc))
@@ -1684,16 +1688,18 @@ class MatrixAdapter(BasePlatformAdapter):
         return await self._send_content_event(room_id, msg_content)
 
     async def _room_needs_encrypted_upload(self, room_id: str) -> bool:
-        """E2EE on, Olm machine loaded, and the state store says the room is encrypted."""
+        """Resolve unknown room state before uploading, just as for message events."""
         if not (self._encryption and getattr(self._client, "crypto", None)):
             return False
-        state_store = getattr(self._client, "state_store", None)
-        if not state_store:
-            return False
+        cached = await self._client.state_store.is_encrypted(RoomID(room_id))
+        if cached is not None:
+            return cached
+        from mautrix.errors import MNotFound
         try:
-            return bool(await state_store.is_encrypted(RoomID(room_id)))
-        except Exception:
+            await self._client.get_state_event(RoomID(room_id), EventType.ROOM_ENCRYPTION)
+        except MNotFound:
             return False
+        return True
 
     def _media_too_large(self, size: int) -> SendResult:
         return SendResult(
@@ -1994,9 +2000,10 @@ class MatrixAdapter(BasePlatformAdapter):
             # pill; a hand-typed blockquote in a plain message is stripped whole as before.
             if relates_to.get("m.in_reply_to"):
                 quote_block, reply_text = _split_reply_fallback(body)
-                body = quote_block + self._strip_mention(reply_text)
+                # A bare display-name ping keeps its text, or the model would get an empty message.
+                body = quote_block + (self._strip_mention(reply_text, source_content) or self._strip_mention(reply_text))
             else:
-                body = self._strip_mention(body)
+                body = self._strip_mention(body, source_content) or self._strip_mention(body)
         # Real thread roots are preserved above; synthetic roots (this event) follow policy: DM
         # @mention threads / DM auto-thread, or room auto-thread unless session_scope pins the room.
         if not thread_id:
@@ -2021,9 +2028,9 @@ class MatrixAdapter(BasePlatformAdapter):
             is_bot=is_bot)
         # An unnamed m.direct room is classed "dm" whatever its size; its one room-keyed session is
         # shared unless it provably has at most two members, so session-scoped state (turning the /yolo
-        # bypass on) fails closed when the count is unknown.
-        members = getattr(identity, "joined_member_count", None)
-        source.shared_session = bool(is_dm and (members is None or members > 2))
+        # bypass on) fails closed when the count is unknown: a guess, good for this message only.
+        members = getattr(identity, "joined_member_count", None) if is_dm else 2
+        source.shared_session, source.shared_session_assumed = members is None or members > 2, members is None
         if thread_id:
             await self._threads.mark_async(thread_id)  # covers real roots and synthetic ones alike
         self._background_read_receipt(room_id, event_id)
@@ -2082,7 +2089,7 @@ class MatrixAdapter(BasePlatformAdapter):
         # Dict lookup first: the mention regexes only run when a voice is parked or being gated
         # (both only happen under require_mention).
         if (self._parked_voices.pending(room_id, sender)
-                and not self._strip_mention(body).strip() and self._content_mentions_bot(body, source_content)):
+                and not self._strip_mention(body, source_content).strip() and self._content_mentions_bot(body, source_content)):
             limit = self._parked_voices.mark()  # never claim a voice sent after this mention
             await self._parked_voices.settle(room_id, sender)  # same-/sync-batch voice still gating
             parked = self._parked_voices.claim(room_id, sender, before=limit)
@@ -2666,20 +2673,11 @@ class MatrixAdapter(BasePlatformAdapter):
         return None
 
     async def _get_room_member_count(self, room_id: str) -> Optional[int]:
-        """state_store first (cached), then a direct joined_members API query."""
-        state_store = getattr(self._client, "state_store", None) if self._client else None
-        if state_store:
-            with suppress(Exception):
-                members = await state_store.get_members(room_id)
-                if members is not None:
-                    return len(members)
-        client = getattr(self, "_client", None)  # object.__new__-built test doubles may lack it
-        if client is not None and hasattr(client, "joined_members"):
-            with suppress(Exception):
-                resp = await client.joined_members(room_id)
-                if getattr(resp, "members", None) is not None:
-                    return len(resp.members)
-        return None
+        return await room_member_count(getattr(self, "_client", None), room_id)  # test doubles may lack it
+
+    async def is_joined_member(self, room_id: str, user_id: str) -> bool:
+        """Whether the homeserver confirms *user_id* is in *room_id* now (``/resume --cross-room``)."""
+        return await is_joined_member(self._client, room_id, user_id)
 
     async def _get_room_state_value(self, room_id: str, event_type: str, key: str) -> Optional[str]:
         """Fetch a stripped string field from a room state event, or None."""
@@ -2826,7 +2824,7 @@ class MatrixAdapter(BasePlatformAdapter):
             return text
         protected, placeholders = self._protect_outbound_mention_regions(text)
         linked = _OUTBOUND_MENTION_RE.sub(lambda m: f"[{m.group(1)}](https://matrix.to/#/{m.group(1)})", protected)
-        for idx, original in enumerate(placeholders):
+        for idx, original in reversed(list(enumerate(placeholders))):  # a link holds the code stashed before it
             linked = linked.replace(f"\x00MENTION_PROTECTED{idx}\x00", original)
         return linked
 
@@ -2839,7 +2837,7 @@ class MatrixAdapter(BasePlatformAdapter):
             placeholders.append(fragment)
             return f"\x00MENTION_PROTECTED{idx}\x00"
         protected = text or ""
-        for pattern in (r"```[\s\S]*?```", r"`[^`\n]+`", r"\[[^\]]+\]\([^)]+\)"):
+        for pattern in (r"```[\s\S]*?```", r"`[^`\n]+`", r"\[" + MD_LINK_LABEL + r"\]\([^)]+\)"):
             protected = re.sub(pattern, lambda match: _protect(match.group(0)), protected)
         return protected, placeholders
 
@@ -2881,19 +2879,38 @@ class MatrixAdapter(BasePlatformAdapter):
         """``@bot:server`` -> ``bot``; empty when the user ID has no server part."""
         return self._user_id.split(":")[0].lstrip("@") if self._user_id and ":" in self._user_id else ""
 
-    def _strip_mention(self, body: str) -> str:
-        """Strip explicit ``@user:server`` / ``@localpart`` tokens only — never bare localpart
-        words, or "Hermes Agent" would become "Agent"."""
+    def _strip_leading_pill(self, body: str, formatted_body: Any) -> str:
+        """Drop our own mention pill from the start of ``body``. Clients write a pill there as the bare
+        display name (``Hermes Bot: !stop``), which hides the command behind it. The label is read from
+        the matrix.to link to us that opens ``formatted_body``, so a name typed as prose is never touched."""
+        if not self._user_id or not isinstance(formatted_body, str):
+            return body
+        pill = _MATRIX_LEADING_PILL_RE.match(formatted_body)
+        if not pill or unquote(_html_unescape(pill[1])).split("?", 1)[0] != self._user_id:
+            return body
+        name = _html_unescape(re.sub(r"<[^<>]+>", "", pill[2])).strip().lstrip("@").strip()
+        # Only as an address: before ":" or ",", before a command, or alone ("Hermes Bot's reply" is prose).
+        rest = body.lstrip().removeprefix("@").lstrip()
+        if not name or not rest.startswith(name):
+            return body
+        rest = rest[len(name):].lstrip()
+        if rest[:1] in (":", ","):
+            return rest[1:].lstrip()
+        return rest if not rest or re.match(r"[!/][A-Za-z]", rest) else body
+
+    def _strip_mention(self, body: str, content: Optional[dict] = None) -> str:
+        """Strip our leading pill and explicit ``@user:server`` / ``@localpart`` tokens only — never
+        bare localpart words, or "Hermes Agent" would become "Agent"."""
         if not body:
             return ""
-        if self._user_id:
-            body = body.replace(self._user_id, "")
-        localpart = self._user_localpart()
-        if localpart:
-            body = re.sub(r'(?<![\w])@' + re.escape(localpart) + r'\b', '', body, flags=re.IGNORECASE)
-        # Normalize spacing after mention removal.
-        body = re.sub(r'[ \t]{2,}', ' ', body)
-        body = re.sub(r'\s+([,.;:!?])', r'\1', body)
+        body = self._strip_leading_pill(body, (content or {}).get("formatted_body"))
+        tokens = [re.escape(self._user_id)] if self._user_id else []
+        if localpart := self._user_localpart():
+            tokens.append(r'(?<![\w])@' + re.escape(localpart) + r'\b')
+        for token in tokens:
+            # Only the mention's own spacing goes ("hi @bot, x" -> "hi, x"); indentation stays.
+            body = re.sub(r'[ \t]*' + token + r'(?=[,.;:!?])', '', body, flags=re.IGNORECASE)
+            body = re.sub(r'(?<!\S)' + token + r'[ \t]*|' + token, '', body, flags=re.IGNORECASE)
         return body.strip()
 
     async def _get_display_name(self, room_id: str, user_id: str) -> str:
@@ -2958,9 +2975,9 @@ class MatrixAdapter(BasePlatformAdapter):
         result = re.sub(r"`([^`\n]+)`", lambda m: _protect_html(f"<code>{_html_escape(m.group(1))}</code>"), result)
         # Protect markdown links before escaping.
         result = re.sub(
-            r"\[([^\]]+)\]\(([^)]+)\)",
+            r"\[(" + MD_LINK_LABEL + r")\]\(([^)]+)\)",
             lambda m: _protect_html(
-                f'<a href="{MatrixAdapter._sanitize_link_url(m.group(2))}">{_html_escape(m.group(1))}</a>'),
+                f'<a href="{MatrixAdapter._sanitize_link_url(m.group(2))}">{_html_escape(unescape_md_link_label(m.group(1)))}</a>'),
             result)
         result = "".join(p if p.startswith("\x00PROTECTED") else _html_escape(p)
                          for p in re.split(r"(\x00PROTECTED\d+\x00)", result))
@@ -3008,7 +3025,7 @@ class MatrixAdapter(BasePlatformAdapter):
         result = re.sub(r"\n", "<br>\n", result)
         result = re.sub(r"<br>\n(</?(?:pre|blockquote|h[1-6]|ul|ol|li|hr))", r"\n\1", result)
         result = re.sub(r"(</(?:pre|blockquote|h[1-6]|ul|ol|li)>)<br>", r"\1", result)
-        for idx, original in enumerate(placeholders):
+        for idx, original in reversed(list(enumerate(placeholders))):  # a link holds the code stashed before it
             result = result.replace(f"\x00PROTECTED{idx}\x00", original)
         return result
 

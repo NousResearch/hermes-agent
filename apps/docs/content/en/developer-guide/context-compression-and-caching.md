@@ -3,7 +3,7 @@
 Hermes Agent uses a dual compression system and Anthropic prompt caching to
 manage context window usage efficiently across long conversations.
 
-Source files: `agent/context_engine.py` (ABC), `agent/context_compressor.py` (default engine),
+Source files: `agent/context_engine.py` (ABC), `agent/compaction/context_compressor.py` (default engine),
 `agent/prompt_caching.py`, `gateway/run_turn_hygiene.py` (session hygiene), `agent/compaction/turn/runtime_bridge.py` (search for `_compress_context`)
 
 
@@ -100,7 +100,7 @@ in long gateway sessions.
 
 ### 2. Agent ContextCompressor (50% threshold, configurable)
 
-Located in `agent/context_compressor.py`. This is the **primary compression
+Located in `agent/compaction/context_compressor.py`. This is the **primary compression
 system** that runs inside the agent's tool loop with access to accurate,
 API-reported token counts.
 
@@ -242,7 +242,7 @@ attempt anyway:
 
 Every `compress_context` call that returns logs one content-free INFO line,
 `context compression attempt telemetry: {...}` (logger
-`agent.conversation_compression`). It never carries message text, summary
+`agent.compaction.conversation_compression`). It never carries message text, summary
 text, the focus topic or error messages.
 
 - `trigger_source` names why the attempt ran: `manual`, `idle`,
@@ -422,7 +422,7 @@ Resolution rules:
   (e.g. `0.80`) wins.
 
 Plugin context engines can reuse the same resolution logic via
-`from agent.context_compressor import resolve_model_threshold`; engines that
+`from agent.compaction.context_compressor import resolve_model_threshold`; engines that
 override `update_model()` own their own compaction policy and may ignore the
 map.
 

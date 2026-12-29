@@ -56,7 +56,7 @@ def _engine_stub():
 
 
 def _agent(checkpoint_required: bool):
-    return SimpleNamespace(compression_checkpoint_required=checkpoint_required)
+    return SimpleNamespace(compression_checkpoint_required=checkpoint_required, _checkpoint_gate_suppression_count=0)
 
 
 def _prune_warnings(caplog):
@@ -120,7 +120,7 @@ def test_prune_suppression_logs_once_and_names_the_availability_consequence(capl
     compressor = _CountingPruneCompressor()
     agent = _agent(True)
 
-    with caplog.at_level(logging.WARNING, logger="agent.conversation_compression"):
+    with caplog.at_level(logging.WARNING, logger="agent.compaction.conversation_compression"):
         for _ in range(2):
             _proactive_tool_result_prune(agent, compressor, [], 400_000)
 
@@ -138,7 +138,7 @@ def test_disabled_prune_is_not_reported_as_a_suppressed_authority(caplog):
     messages = [{"role": "user", "content": "scan"}]
     agent = _agent(True)
 
-    with caplog.at_level(logging.WARNING, logger="agent.conversation_compression"):
+    with caplog.at_level(logging.WARNING, logger="agent.compaction.conversation_compression"):
         assert _proactive_tool_result_prune(agent, compressor, messages, 400_000) is messages
 
     assert compressor.calls == 0
@@ -150,13 +150,13 @@ def test_prune_below_its_trigger_is_not_reported_as_a_suppressed_authority(caplo
     compressor = _CountingPruneCompressor(proactive_prune_tokens=400_000)
     agent = _agent(True)
 
-    with caplog.at_level(logging.WARNING, logger="agent.conversation_compression"):
+    with caplog.at_level(logging.WARNING, logger="agent.compaction.conversation_compression"):
         _proactive_tool_result_prune(agent, compressor, [], 399_999)
     assert getattr(agent, "_checkpoint_gate_suppression_count", 0) == 0
     assert _prune_warnings(caplog) == []
 
     # One token more and the same compressor IS a withheld authority.
-    with caplog.at_level(logging.WARNING, logger="agent.conversation_compression"):
+    with caplog.at_level(logging.WARNING, logger="agent.compaction.conversation_compression"):
         _proactive_tool_result_prune(agent, compressor, [], 400_000)
     assert agent._checkpoint_gate_suppression_count == 1
     assert len(_prune_warnings(caplog)) == 1
@@ -164,9 +164,9 @@ def test_prune_below_its_trigger_is_not_reported_as_a_suppressed_authority(caplo
 
 def test_would_proactively_prune_is_the_compressors_own_precondition():
     """Answered by the real ``ContextCompressor``, so the report cannot drift from its trigger."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
-    with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=1_000_000):
         default = ContextCompressor(model="test", quiet_mode=True)
         configured = ContextCompressor(model="test", quiet_mode=True, proactive_prune_tokens=48_000)
 

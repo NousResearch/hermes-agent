@@ -21,12 +21,12 @@ import importlib
 import logging
 import sys
 import threading
-from typing import Any, Callable, Dict, List, Literal, Optional
+from typing import Any, Callable, Dict, List, Literal, Optional, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 # Codex app-server compaction logs under the facade's logger name so log consumers keep one source.
-_codex_logger = logging.getLogger("agent.conversation_compression")
+_codex_logger = logging.getLogger("agent.compaction.conversation_compression")
 
 # Names releases imported through ``agent.native_compaction`` / ``agent.compaction.native_compaction``
 # that this module only re-exports from their owner; resolved on first read (``__getattr__``).
@@ -86,18 +86,34 @@ def is_codex_compaction_route(agent: Any) -> bool:
     from agent.codex_headers import is_official_codex_base_url
 
     return (
-        getattr(agent, "api_mode", None) == "codex_responses"
-        and (getattr(agent, "provider", None) or "").strip().lower() == "openai-codex"
-        and is_official_codex_base_url(getattr(agent, "base_url", None) or "")
+        agent.api_mode == "codex_responses"
+        and (agent.provider or "").strip().lower() == "openai-codex"
+        and is_official_codex_base_url(agent.base_url or "")
     )
 
 
+@runtime_checkable
+class NativeCompactionHost(Protocol):
+    """The configured native-compaction mode and this route's rejection verdict, which a local agent carries
+    (agent init sets the mode; ``CompactionHostDefaults`` declares the verdict). A host without them (a
+    gateway-backed agent the route plan also sizes) never asks for native compaction."""
+
+    codex_responses_native_compaction: NativeCompactionMode
+    _native_compaction_rejected: bool
+
+
 def native_compaction_enabled(agent: Any) -> bool:
-    """Resolve the policy against the live destination, including model switches and fallbacks."""
-    if getattr(agent, "_native_compaction_rejected", False) is True:
+    """Whether config asks for server-side compaction on the live destination (model switches and
+    fallbacks included); ``agent.compaction.route_plan.native_api_requested`` decides."""
+    from agent.compaction.route_plan import native_api_requested
+
+    if not isinstance(agent, NativeCompactionHost):
         return False
-    mode = getattr(agent, "codex_responses_native_compaction", False)
-    return mode is True or (mode == "auto" and is_codex_compaction_route(agent))
+    return native_api_requested(
+        agent.codex_responses_native_compaction,
+        rejected=agent._native_compaction_rejected is True,
+        codex_route=lambda: is_codex_compaction_route(agent),
+    )
 
 
 def is_native_compaction_model(
@@ -203,30 +219,29 @@ def native_compaction_context_management(agent: Any, *, is_codex_backend: bool, 
 
     Re-check each request so a route switch or provider rejection takes effect next call.
     """
-    capabilities = getattr(agent, "runtime_capabilities", None)
+    from agent.compaction.route_plan import route_plan_for_agent
+
+    capabilities = agent.runtime_capabilities
     if isinstance(capabilities, dict) and not capabilities.get("native_compaction", False):
         return None
-    # compression.enabled: false disables ALL automatic compaction, native included.
-    if not native_compaction_enabled(agent) or not getattr(agent, "compression_enabled", True):
-        return None
-    # Server-side compaction is a lossy boundary the provider owns (no pre-compress checkpoint
-    # can run first), so the checkpoint-aware compressor stays authoritative. Explicit-True
-    # matches compress_context().
-    if getattr(agent, "compression_checkpoint_required", False) is True:
-        _warn_native_compaction_suppressed_by_checkpoint_gate()
+    # The route plan owns eligibility: compression.enabled: false disables ALL automatic compaction,
+    # native included, and checkpoint_required keeps the checkpoint-aware compressor authoritative
+    # (server-side compaction is a lossy boundary no pre-compress checkpoint can precede).
+    plan = route_plan_for_agent(agent)
+    if plan.strategy != "native_api":
+        if plan.native_requested and plan.strategy == "local":
+            _warn_native_compaction_suppressed_by_checkpoint_gate()
         return None
     if is_xai_responses or (endpoint is not None and not endpoint.native_compaction) or not is_native_compaction_model(
-        getattr(agent, "model", None), provider=getattr(agent, "provider", None),
-        base_url=getattr(agent, "base_url", None),
+        agent.model, provider=agent.provider, base_url=agent.base_url,
     ):
         return None
-    trusted_proxy = bool(getattr(agent, "capabilities", {}).get("openai_native_compaction", False))
-    if not trusted_proxy and not is_direct_openai_route(getattr(agent, "base_url", None), is_codex_backend=is_codex_backend):
+    trusted_proxy = bool(agent.capabilities.get("openai_native_compaction", False))
+    if not trusted_proxy and not is_direct_openai_route(agent.base_url, is_codex_backend=is_codex_backend):
         return None
 
-    compressor = getattr(agent, "context_compressor", None)
-    local_trigger = getattr(compressor, "threshold_tokens", None) if compressor is not None else None
-    threshold = resolve_compact_threshold(getattr(agent, "codex_responses_compact_threshold", None), local_trigger)
+    threshold = resolve_compact_threshold(agent.codex_responses_compact_threshold,
+                                          plan.threshold_tokens)
     return [{"type": "compaction", "compact_threshold": threshold}]
 
 
@@ -581,15 +596,15 @@ def _resolve_native_manual_route(
     ``/compress`` should try native ``compaction_trigger``, else ``None``."""
     if not force or (focus_topic or "").strip():
         return None
-    if getattr(agent, "api_mode", None) != "codex_responses":
+    if agent.api_mode != "codex_responses":
         return None
-    if not bool(getattr(agent, "_codex_reasoning_replay_enabled", True)):
+    if not bool(agent._codex_reasoning_replay_enabled):
         return None
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
-    if not isinstance(getattr(agent, "context_compressor", None), ContextCompressor):
+    if not isinstance(agent.context_compressor, ContextCompressor):
         return None
-    client = getattr(agent, "client", None)
+    client = agent.client
     responses_api = getattr(client, "responses", None)
     if not callable(getattr(responses_api, "create", None)):
         return None
@@ -620,7 +635,7 @@ def _extract_compaction_items(
     normalized_msg, _ = _normalize_codex_response(
         final_response, issuer_kind=issuer_kind, issuer_model=issuer_model, recover_leaked_tool_call=False,
     )
-    raw_items = getattr(normalized_msg, "codex_reasoning_items", None)
+    raw_items = normalized_msg.codex_reasoning_items
     if not isinstance(raw_items, list):
         return []
     return [item for item in raw_items if is_usable_checkpoint(item)]
@@ -630,7 +645,7 @@ def _build_compacted_messages(
     messages: list[dict[str, Any]], compaction_items: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Preserve plaintext history and attach the new checkpoint to the newest assistant row."""
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         _fresh_compaction_message_copy,
         _last_assistant_index,
         drop_shadowed_checkpoints,
@@ -691,29 +706,25 @@ def try_native_manual_compaction(
         from agent.codex_runtime import _consume_codex_event_stream
         from agent.memory_provider import spawn_context_thread
         from agent.sdk_transform_bypass import bypass_sdk_request_transform
-        from agent.transports.codex import ResponsesApiTransport
         from agent.turn_surface_tools import request_tools
 
-        sys_prompt = system_message or getattr(agent, "_cached_system_prompt", "") or ""
+        sys_prompt = system_message or agent._cached_system_prompt or ""
         api_messages = ([{"role": "system", "content": sys_prompt}] if sys_prompt else []) + list(messages)
-        prepare_fn = getattr(agent, "_prepare_messages_for_non_vision_model", None)
-        if callable(prepare_fn):
-            api_messages = prepare_fn(api_messages)
-        transport = agent._get_transport() if callable(getattr(agent, "_get_transport", None)) else ResponsesApiTransport()
-        timeout_fn = getattr(agent, "_resolved_api_call_timeout", None)
-        timeout = timeout_fn() if callable(timeout_fn) else None
-        cache_scope_id = getattr(agent, "_prompt_cache_scope", None) or getattr(agent, "session_id", None)
+        api_messages = agent._prepare_messages_for_non_vision_model(api_messages)
+        transport = agent._get_transport()
+        timeout = agent._resolved_api_call_timeout()
+        cache_scope_id = agent._prompt_cache_scope or agent.session_id
 
         resp_kwargs = transport.build_kwargs(
             model=agent.model,
             messages=api_messages,
-            tools=request_tools(agent, getattr(agent, "tools", None)),
+            tools=request_tools(agent, agent.tools),
             reasoning_config={"enabled": True, "effort": "low"},
-            session_id=getattr(agent, "session_id", None),
+            session_id=agent.session_id,
             cache_scope_id=cache_scope_id,
-            base_url=getattr(agent, "base_url", None),
+            base_url=agent.base_url,
             timeout=timeout,
-            provider=getattr(agent, "provider", None),
+            provider=agent.provider,
             is_codex_backend=is_codex_backend,
             is_xai_responses=is_xai_responses,
             replay_encrypted_reasoning=True,
@@ -727,7 +738,7 @@ def try_native_manual_compaction(
         issuer_kind = _classify_responses_issuer(
             is_xai_responses=is_xai_responses,
             is_codex_backend=is_codex_backend,
-            base_url=getattr(agent, "base_url", None),
+            base_url=agent.base_url,
             endpoint=endpoint,
         )
         issuer_model = _wire_model_identity(resp_kwargs.get("model") or agent.model)
@@ -849,19 +860,20 @@ def wrap_compress_with_native_manual(
 
 
 # --- Codex app-server compaction ---------------------------------------------------------------------------
-# The route ``compress_context`` takes for Codex-owned threads. ``agent.conversation_compression`` imports it at
+# The route ``compress_context`` takes for Codex-owned threads. ``agent.compaction.conversation_compression`` imports it at
 # module level, so nothing here imports the facade at module level (import cycle): its shared helpers are
 # imported inside the functions that use them.
 
 
 def _codex_compaction_cooldown_remaining(agent: Any) -> float:
     """Seconds left on this session's compaction-failure cooldown (0 = clear)."""
-    compressor = getattr(agent, "context_compressor", None)
-    getter = getattr(compressor, "get_active_compression_failure_cooldown", None)
-    if not callable(getter):
+    from agent.compaction.protocols import CooldownEngine
+
+    compressor = agent.context_compressor
+    if not isinstance(compressor, CooldownEngine):
         return 0.0
     try:
-        state = getter(refresh=True)
+        state = compressor.get_active_compression_failure_cooldown(refresh=True)
     except Exception:
         _codex_logger.debug("codex compaction cooldown lookup failed", exc_info=True)
         return 0.0
@@ -875,14 +887,14 @@ def _record_codex_compaction_failure(agent: Any, error: str) -> None:
     """Arm the shared compression-failure cooldown after a failed codex compaction.
     The codex path returns the transcript unchanged, so without a cooldown the still-over-threshold session
     would retry every turn."""
-    from agent.context_compressor import _SUMMARY_FAILURE_COOLDOWN_SECONDS
-    from agent.conversation_compression import _swallow
-    compressor = getattr(agent, "context_compressor", None)
-    recorder = getattr(compressor, "_record_compression_failure_cooldown", None)
-    if not callable(recorder):
+    from agent.compaction.context_compressor import _SUMMARY_FAILURE_COOLDOWN_SECONDS
+    from agent.compaction.conversation_compression import _swallow
+    from agent.compaction.protocols import CooldownEngine
+    compressor = agent.context_compressor
+    if not isinstance(compressor, CooldownEngine):
         return
     with _swallow('codex compaction cooldown persist failed', exc_info=True):
-        recorder(_SUMMARY_FAILURE_COOLDOWN_SECONDS, error)
+        compressor._record_compression_failure_cooldown(_SUMMARY_FAILURE_COOLDOWN_SECONDS, error)
 
 
 def _compress_context_via_codex_app_server(
@@ -893,7 +905,8 @@ def _compress_context_via_codex_app_server(
     Rewriting the local transcript would not shrink the Codex thread, so Codex compacts its own thread and
     Hermes' transcript is left unchanged. Every exit, raising ones included, logs one attempt record."""
     from agent.compaction.ui.telemetry import _emit_bypassed_attempt_telemetry
-    from agent.conversation_compression import (
+    from agent.context_engine import ContextEngine  # the pre-package flat module defines it too
+    from agent.compaction.conversation_compression import (
         COMPACTION_STATUS, _CompressionActivityHeartbeat, _emit_compaction_done, _existing_system_prompt,
         _reset_read_dedup_caches, _swallow,
     )
@@ -905,11 +918,11 @@ def _compress_context_via_codex_app_server(
             route="codex_app_server", method=method, attempt_seed=attempt_seed,
         )
 
-    _sid = getattr(agent, "session_id", None) or "none"
+    _sid = agent.session_id or "none"
     _tokens = f"{approx_tokens:,}" if approx_tokens else "unknown"
-    auto_mode = str(getattr(agent, "codex_app_server_auto_compaction", "native") or "native").lower()
-    if auto_mode not in {"native", "hermes", "off"}:
-        auto_mode = "native"
+    from agent.compaction.route_plan import codex_app_server_mode
+
+    auto_mode = codex_app_server_mode(agent.codex_app_server_auto_compaction)
     skip_reason: Optional[str] = None
     skip_status, skip_class = "", None
     if not force and auto_mode != "hermes":
@@ -921,7 +934,7 @@ def _compress_context_via_codex_app_server(
         if _cooldown_remaining > 0:
             skip_reason = f"failure cooldown active for {_cooldown_remaining:.0f}s"
             skip_status, skip_class = "blocked", "blocked:cooldown"
-    codex_session = getattr(agent, "_codex_session", None)
+    codex_session = agent._codex_session
     if skip_reason is None and codex_session is None:
         skip_reason, skip_status, skip_class = "no active codex thread", "skipped", "codex_no_thread"
     if skip_reason is not None or codex_session is None:
@@ -945,9 +958,9 @@ def _compress_context_via_codex_app_server(
         # Same class shape as the Hermes route's raising exits; the caller still gets the original error.
         _record("aborted", f"exception:{type(exc).__name__}")
         raise
-    failed = bool(getattr(result, "interrupted", False) or getattr(result, "error", None))
+    failed = bool(result.interrupted or result.error)
     _activity_heartbeat.stop("context compression failed" if failed else "context compression completed")
-    if getattr(result, "should_retire", False):
+    if result.should_retire:
         from agent.codex_runtime import _close_codex_session
         _close_codex_session(agent)
     if failed:
@@ -955,7 +968,7 @@ def _compress_context_via_codex_app_server(
             agent._emit_warning(f"⚠ Codex app-server compaction failed: {result.error}")
         # The transcript is returned unchanged, so the session is still over
         # threshold. Without a brake the next turn retries immediately.
-        _record_codex_compaction_failure(agent, str(getattr(result, "error", None) or "compaction interrupted"))
+        _record_codex_compaction_failure(agent, str(result.error or "compaction interrupted"))
         _record("failed", "codex_compaction_failed")
         return messages, _existing_system_prompt(agent, system_message)
     with _swallow('codex compaction bookkeeping failed', exc_info=True):
@@ -963,13 +976,13 @@ def _compress_context_via_codex_app_server(
         _record_codex_app_server_compaction(agent, result, approx_tokens=approx_tokens, force=True)
         # A compact-only turn sampled no request on the compacted thread: its reading is the old history's
         # price or codex's post-install estimate (inputTokens=0). Account it, but leave the verdict to the
-        # next real turn; minimal test engines may lack update_from_response.
-        if hasattr(agent.context_compressor, "update_from_response"):
+        # next real turn; only a ContextEngine declares update_from_response.
+        if isinstance(agent.context_compressor, ContextEngine):
             _record_codex_app_server_usage(agent, result, messages=messages, adjudicate=False)
-    _reset_read_dedup_caches(task_id, session_id=agent.session_id or "")
+    _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent)
     _codex_logger.info(
         "codex app-server compaction done: session=%s thread=%s turn=%s", _sid,
-        getattr(result, "thread_id", None) or "", getattr(result, "turn_id", None) or "",
+        result.thread_id or "", result.turn_id or "",
     )
     existing_prompt = _existing_system_prompt(agent, system_message)
     _record("committed", None, method="provider")

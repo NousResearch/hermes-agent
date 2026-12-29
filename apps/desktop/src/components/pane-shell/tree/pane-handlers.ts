@@ -35,6 +35,18 @@ export function registerPaneOpener(paneId: string, open: () => void) {
   paneOpeners[paneId] = open
 }
 
+const paneIntents: Record<string, () => boolean> = {}
+
+/** The owning store's own open/closed answer for a pane, apart from any
+ *  environmental gate folded into its tree visibility (files hides while no
+ *  workspace exists, yet ⌘J still reads open). Saving a layout rests a pane by
+ *  this answer, so an apply never closes a side the user left open. */
+export function registerPaneIntent(paneId: string, read: () => boolean) {
+  paneIntents[paneId] = read
+}
+
+export const paneIntent = (paneId: string): (() => boolean) | undefined => paneIntents[paneId]
+
 export const paneCloser = (paneId: string): (() => void) | undefined => paneClosers[paneId]
 
 export const paneOpener = (paneId: string): (() => void) | undefined => paneOpeners[paneId]

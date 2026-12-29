@@ -17,13 +17,16 @@ import os
 import signal
 import subprocess
 import sys
-from typing import Optional, Tuple
+from typing import TYPE_CHECKING, Optional, Tuple
 
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent
 from gateway.run_compression_hold import detached_hygiene, hold_for_inflight_compression
 from gateway.session import AsyncSessionStore, SessionSource, build_session_context
 from gateway.session_claim_return import give_back_claim
+
+if TYPE_CHECKING:
+    from hermes_cli.commands import CommandDef
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -203,6 +206,19 @@ class GatewayInboundHooksMixin:
         key = registered_command_key(quick, command) if command else None
         return (key, quick[key]) if key is not None else (command, None)
 
+    def _hm_canonical_command(self, command: Optional[str]) -> tuple[Optional[CommandDef], Optional[str]]:
+        """The command that runs for typed *command* → ``(built-in or None, registered name)``, so dispatch,
+        hook names and access checks don't depend on an alias or a ``_``/``-`` spelling. Dispatch's
+        precedence: built-in, quick command, plugin command; any other name is returned unchanged. A
+        CLI-only built-in is returned as well: ``is_gateway_known_command`` tells whether the gateway runs it."""
+        from hermes_cli.commands import resolve_command
+        if not command:
+            return None, command
+        if (definition := resolve_command(command)) is not None:
+            return definition, definition.name
+        name, quick = self._hm_quick_command(command)
+        return None, name if quick is not None else self._hm_registered_plugin_name(command)
+
     @staticmethod
     def _hm_expand_alias_quick_command(event: MessageEvent, qcmd: dict) -> Optional[str]:
         """Rewrite ``event.text`` to an alias quick command's target; returns the new command name."""
@@ -359,6 +375,16 @@ class GatewayInboundHooksMixin:
             return False, None
         handled, result, _command = await self._hm_dispatch_plugin_command(event, source, registered)
         return handled, result
+
+    @staticmethod
+    def _hm_registered_plugin_name(command: str) -> str:
+        """The registered name of the plugin command typed as *command*, else *command* unchanged."""
+        try:
+            from hermes_cli.plugins import registered_plugin_command
+            return registered_plugin_command(command) or command
+        except Exception as e:  # health: allow BLE001 -- failed plugin discovery leaves every other command working, as at dispatch below
+            logger.debug("Plugin command lookup failed: %s", e, exc_info=True)
+            return command
 
     async def _hm_dispatch_plugin_command(
         self, event: MessageEvent, source: SessionSource, command: str

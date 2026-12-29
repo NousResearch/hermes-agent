@@ -12,13 +12,14 @@ import {
   resolveNewChatOwnerRoute
 } from '@/store/profile'
 import {
-  $currentCwdExplicit,
   $currentFastMode,
   $currentReasoningEffort,
   $currentServiceTier,
   composerScopeForOwner,
+  createFolderParams,
   getComposerModelSelection,
-  getComposerSelectionScope
+  getComposerSelectionScope,
+  getNewChatModelSelection
 } from '@/store/session'
 import type { SessionCreateResponse } from '@/types/hermes'
 
@@ -150,7 +151,7 @@ export async function createGatewaySession(
 // gateway activation (or when a multiplexed profile rides the primary socket).
 function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
   if (!capturedRoute) {
-    return getComposerModelSelection()
+    return getNewChatModelSelection()
   }
 
   const targetProfile = normalizeProfileKey(capturedRoute.profile)
@@ -161,7 +162,7 @@ function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
     targetProfile === normalizeProfileKey($activeGatewayProfile.get()) &&
     (activeScope === '' || activeScope === targetScope)
 
-  return getComposerModelSelection(activeMatchesTarget ? undefined : targetScope)
+  return activeMatchesTarget ? getNewChatModelSelection() : getComposerModelSelection(targetScope)
 }
 
 // `session.create` params from the current profile + sticky-UI model/effort/fast,
@@ -219,10 +220,7 @@ export async function desktopSessionCreateParams(
   return {
     cols: 96,
     source: 'desktop',
-    ...(cwd && { cwd }),
-    // #52589: explicit provenance for the shipped cwd — an inherited app-global
-    // workspace must not override the target profile's configured terminal.cwd.
-    ...(cwd && { cwd_explicit: $currentCwdExplicit.get() }),
+    ...createFolderParams(cwd),
     ...(profile ? { profile: capturedRoute?.targetProfile || profile } : {}),
     ...(includeComposerSelection
       ? {

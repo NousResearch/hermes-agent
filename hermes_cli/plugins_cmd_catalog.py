@@ -496,16 +496,17 @@ def installed_plugin_removal(name: str, plugin_dir) -> Optional[RemovedEntry]:
     return None
 
 
-def refuse_if_installed_removed(name: str, plugin_dir) -> None:
+def refuse_if_installed_removed(name: str, plugin_dir, *, remedy: str = "") -> None:
     """``PluginOperationError`` form of :func:`installed_plugin_removal` for ``update``/``enable``, which
-    otherwise keep pulling and activating code the catalog recalled."""
+    otherwise keep pulling and activating code the catalog recalled. *remedy* replaces the advice for an install."""
     from hermes_cli.plugins_cmd import PluginOperationError
     removed = installed_plugin_removal(name, plugin_dir)
     if removed is not None:
         raise PluginOperationError(
             f"Plugin '{name}' was removed from the Hermes plugin catalog: "
-            f"{removed.reason or 'no reason recorded'}. Remove it with `hermes plugins remove {name}`, "
-            "or reinstall with `hermes plugins install <source> --force --allow-removed` if you trust it.")
+            f"{removed.reason or 'no reason recorded'}. " + (remedy or (
+                f"Remove it with `hermes plugins remove {name}`, or reinstall with "
+                "`hermes plugins install <source> --force --allow-removed` if you trust it.")))
 
 
 _PRESERVE_SKIP = ("__pycache__", ".git", CATALOG_SIDECAR)
@@ -547,7 +548,7 @@ def _local_changes(target: Path) -> tuple[Optional[list[str]], list[str]]:
         raise PluginOperationError(
             f"Could not inspect local changes for '{target.name}': git executable is unavailable."
         )
-    status = _run_plugin_git(git_exe, target, "status", "--porcelain", "--ignored", "-z", "--untracked-files=all",
+    status = _run_plugin_git(git_exe, target, "status", "--porcelain", "--ignored", "-z", "--no-renames", "--untracked-files=all",
                              "--ignored=matching", timeout=30)
     if status.returncode != 0:
         detail = (status.stderr or status.stdout or "git status failed").strip()

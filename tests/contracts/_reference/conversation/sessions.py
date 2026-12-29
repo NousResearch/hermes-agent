@@ -290,6 +290,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             compression_ineffective_count=row.get("compression_ineffective_count", 0),
             compression_recovery_deadline=row.get("compression_recovery_deadline"),
             compression_overload_streak=row.get("compression_overload_streak", 0),
+            compression_count=row.get("compression_count", 0),
             profile_name=row.get("profile_name"),
             transport_profile=row.get("transport_profile"),
             archived=bool(row["archived"]),
@@ -328,11 +329,19 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             epoch(newest_imported_timestamp(self._backend, scope, row["session_id"])),
         )
 
-    def _last_active(self, scope: ProfileScope, row: Mapping[str, Any]) -> Optional[float]:
-        """The newest trusted ``_activity_stamps``, else a trusted ``started_at``; None when no cell is trusted."""
+    def _activity_and_message_times(
+        self, scope: ProfileScope, row: Mapping[str, Any],
+    ) -> tuple[Optional[float], Optional[float]]:
+        """The newest trusted activity for sorting, and the newest message for the read watermark."""
         sid = row["session_id"]
-        trusted = [instant for stamp in self._activity_stamps(scope, row) if (instant := stored_instant(stamp, session_id=sid, field="last_active")) is not None]
-        return epoch(max(trusted) if trusted else stored_instant(row["started_at"], session_id=sid, field="started_at"))
+        activity, *messages = (stored_instant(stamp, session_id=sid, field="last_active")
+                               for stamp in self._activity_stamps(scope, row))
+        newest = max((stamp for stamp in messages if stamp is not None), default=None)
+        active = max((stamp for stamp in (activity, newest) if stamp is not None), default=None)
+        return epoch(active or stored_instant(row["started_at"], session_id=sid, field="started_at")), epoch(newest)
+
+    def _last_active(self, scope: ProfileScope, row: Mapping[str, Any]) -> Optional[float]:
+        return self._activity_and_message_times(scope, row)[0]
 
     def _lineage_ids(self, table: dict[str, dict[str, Any]], session_id: str) -> list[str]:
         """The connected component over compression-fork edges containing ``session_id``."""

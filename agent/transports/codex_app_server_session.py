@@ -317,13 +317,10 @@ class CodexAppServerSession:
     def _drop_exited_client(self) -> None:
         """Codex exited between turns (idle exit, OOM, killed): its stdin is a broken pipe, so the next
         ``turn/start`` would fail the user's turn. Drop it so ``ensure_started`` respawns and resumes the
-        same thread. A broken codex login is left in place: its own turn error carries the re-auth hint,
-        and a respawn would only die the same way."""
-        stderr = self._stderr_blob(40)
-        if _classify_oauth_failure(stderr=stderr) is not None:
-            return
+        same thread. Its stderr does not decide: old MCP auth errors and token refresh notes look like a
+        broken codex login, and a login that is broken fails the new process with the re-auth hint."""
         logger.warning("codex app-server exited between turns; respawning and resuming thread %s: %s",
-                       (self._thread_id or "")[:8], redact_sensitive_text(stderr[-500:], force=True))
+                       (self._thread_id or "")[:8], redact_sensitive_text(self._stderr_blob(40)[-500:], force=True))
         client, self._client = self._client, None
         if client is not None:
             with contextlib.suppress(Exception):
@@ -425,7 +422,8 @@ class CodexAppServerSession:
         try:
             self.ensure_started()
         except (CodexAppServerError, TimeoutError) as exc:
-            self._retire(result, self._format_error_with_stderr("codex app-server startup failed", exc))
+            hint = _classify_oauth_failure(stderr=self._stderr_blob(40))
+            self._retire(result, hint or self._format_error_with_stderr("codex app-server startup failed", exc))
             return False
         assert self._client is not None and self._thread_id is not None
         result.thread_id = self._thread_id

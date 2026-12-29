@@ -1,0 +1,448 @@
+"""RBAC toolset policy core for the top-level ``toolset_rbac`` config block.
+
+Stage 1 / step A: the policy model only. Nothing here is wired into the turn,
+agent-factory or cron paths yet; those seams call these functions in step B.
+
+Design: ``dispatches/berichte/seniorfullstack_rbac_design_fall2_final_20261229.md``
+(§1 schema/validation, §2 subject formats, §3 owner definition), requirements
+1-24 of ``rbac_requirements_fall2_20261229.md``.
+
+Contract:
+* no ``toolset_rbac`` key -> :func:`load_toolset_policy` returns ``None``: gating
+  is off and every check below passes, exactly like before RBAC.
+* key present but empty or invalid -> an active deny policy (``invalid=True``,
+  empty roles/subjects) plus exactly one WARNING. A present block is never
+  read as "switched off".
+* stdlib only, no import-time side effects. Log lines carry a hashed subject
+  id only (gateway rule: no user content at INFO+).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import hashlib
+import json
+import logging
+import re
+from types import MappingProxyType
+from typing import Any, Iterable, Mapping, Optional
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "NON_OWNER_ALLOWED_TOOLSETS", "NON_OWNER_POSITIVE_TOOLSETS", "OS_EQUAL_TOOLSETS",
+    "PROFILE_WRITE_TOOLSETS", "AccessSubject", "OwnerRequired", "ToolsetPolicy", "apply_role",
+    "is_owner", "load_toolset_policy", "permits", "permits_profile_write", "require_owner",
+    "requires_owner_write", "subject_format", "validate_subject_id",
+]
+
+# --- subject surfaces (design §2, requirement 22) ---------------------------------
+LOGIN_SURFACES = frozenset({"tui", "desktop", "web"})  # dashboard login: auth:v1:[...]
+OS_SURFACES = frozenset({"acp", "local"})  # local:<os-subject>
+MESSAGING_SURFACES = frozenset({
+    "telegram", "discord", "slack", "whatsapp", "whatsapp_cloud", "signal", "email",
+    "mattermost", "matrix", "sms", "bluebubbles", "webhook", "msgraph_webhook", "relay",
+})
+CLOSED_SURFACES = frozenset({"api_server", "hosted_room"})  # stage 1: no subject at all
+NON_SUBJECT_SURFACES = frozenset({"cron", "subagent", "cli", "batch", "kanban"})
+NO_DEFAULT_ROLE_SURFACES = frozenset({"local"})  # only by explicit subjects.local entry
+
+AUTH_SUBJECT_PREFIX = "auth:v1:"
+LOCAL_SUBJECT_PREFIX = "local:"
+
+# --- roles and toolsets (design §1, requirements 14/19/20) ------------------------
+WILDCARD = "*"
+OWNER_ROLE_NAMES = frozenset({"owner", "*"})
+NON_OWNER_POSITIVE_TOOLSETS = frozenset({"web", "vision", "todo", "clarify", "tts", "image_gen"})
+PROFILE_WRITE_TOOLSETS = frozenset({"memory", "skills"})  # readable, writing is owner-only
+NON_OWNER_ALLOWED_TOOLSETS = NON_OWNER_POSITIVE_TOOLSETS | PROFILE_WRITE_TOOLSETS
+OS_EQUAL_TOOLSETS = frozenset({"terminal", "file", "code_execution"})
+
+# Canonical names of the static toolsets in ``tools/toolsets.py::TOOLSETS`` (plus the
+# retired core bundles). Step B should pass ``tools.toolsets.get_toolset_names()``
+# through ``known_toolsets`` so plugin toolsets resolve without touching this list.
+BUILTIN_TOOLSET_NAMES = frozenset({
+    "web", "search", "x_search", "vision", "video", "image_gen", "video_gen",
+    "computer_use", "terminal", "skills", "browser", "cronjob", "file", "tts", "todo",
+    "memory", "context_engine", "session_search", "connections", "project", "bot_room",
+    "desktop_ui", "onboarding", "catalog", "clarify", "code_execution", "delegation",
+    "kanban", "discord", "discord_admin", "debugging", "safe", "coding", "hermes-acp",
+    "hermes-api-server", "hermes-cli", "hermes-cron", "hermes-telegram", "hermes-discord",
+    "hermes-whatsapp", "hermes-slack", "hermes-signal", "hermes-bluebubbles",
+    "hermes-email", "hermes-mattermost", "hermes-matrix", "hermes-sms", "hermes-webhook",
+    "hermes-gateway",
+})
+
+_BLOCK_KEYS = frozenset({"toolset_roles", "subjects", "default_role"})
+_ROLE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+_MCP_TOOLSET_RE = re.compile(r"^mcp-[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+@dataclass(frozen=True)
+class AccessSubject:
+    """One identity, built once per ingress seam (design §2)."""
+
+    surface: str
+    subject_id: str
+    verified: bool = False
+    provenance: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.surface, str) or not isinstance(self.subject_id, str):
+            raise TypeError("AccessSubject surface and subject_id must be strings")
+        if not isinstance(self.verified, bool):
+            raise TypeError("AccessSubject verified must be a bool")
+        if not isinstance(self.provenance, str):
+            raise TypeError("AccessSubject provenance must be a string")
+
+
+@dataclass(frozen=True)
+class ToolsetPolicy:
+    """Parsed ``toolset_rbac`` block. ``invalid`` marks a present-but-rejected block."""
+
+    roles: Mapping[str, frozenset] = field(default_factory=lambda: MappingProxyType({}))
+    subjects: Mapping[str, Mapping[str, str]] = field(default_factory=lambda: MappingProxyType({}))
+    default_role: Optional[str] = None
+    invalid: bool = False
+
+    def __post_init__(self) -> None:
+        roles = MappingProxyType({str(name): frozenset(tools) for name, tools in dict(self.roles).items()})
+        subjects = MappingProxyType({
+            str(surface): MappingProxyType(dict(entries))
+            for surface, entries in dict(self.subjects).items()
+        })
+        object.__setattr__(self, "roles", roles)
+        object.__setattr__(self, "subjects", subjects)
+
+
+class OwnerRequired(PermissionError):
+    """Raised by :func:`require_owner` for an owner-only action."""
+
+
+# --- subject id formats (design §2) ------------------------------------------------
+
+def subject_format(surface: str) -> Optional[str]:
+    """Canonical id format of a ``subjects.<surface>`` key, or None when it has none."""
+    if not isinstance(surface, str) or surface in CLOSED_SURFACES or surface in NON_SUBJECT_SURFACES:
+        return None
+    if surface in LOGIN_SURFACES:
+        return "auth:v1:[provider,issuer,user]"
+    if surface in OS_SURFACES:
+        return "local:<os-subject>"
+    return "<adapter-canonical-user-id>"
+
+
+def validate_subject_id(surface: str, subject_id: Any) -> bool:
+    """True when *subject_id* is in the canonical format of *surface* (any other surface counts as messaging)."""
+    if not isinstance(subject_id, str) or not subject_id:
+        return False
+    if surface in CLOSED_SURFACES or surface in NON_SUBJECT_SURFACES:
+        return False
+    if surface in LOGIN_SURFACES:
+        return _valid_auth_subject(subject_id)
+    if surface in OS_SURFACES:
+        return _valid_os_subject(subject_id)
+    return _valid_adapter_id(subject_id)
+
+
+def _printable_token(text: str) -> bool:
+    return bool(text) and all(ch.isprintable() and not ch.isspace() for ch in text)
+
+
+def _valid_auth_subject(value: str) -> bool:
+    """``auth:v1:[provider,issuer,user]`` in the exact form session_identity mints."""
+    if not value.startswith(AUTH_SUBJECT_PREFIX):
+        return False
+    try:
+        parts = json.loads(value[len(AUTH_SUBJECT_PREFIX):])
+    except ValueError:
+        return False
+    if not (isinstance(parts, list) and len(parts) == 3 and all(isinstance(p, str) for p in parts)):
+        return False
+    if not parts[0] or not parts[2]:
+        return False
+    return value == AUTH_SUBJECT_PREFIX + json.dumps(parts, separators=(",", ":"), ensure_ascii=True)
+
+
+def _valid_os_subject(value: str) -> bool:
+    if not value.startswith(LOCAL_SUBJECT_PREFIX):
+        return False
+    rest = value[len(LOCAL_SUBJECT_PREFIX):]
+    return _printable_token(rest) and ":" not in rest
+
+
+def _valid_adapter_id(value: str) -> bool:
+    if value.startswith(AUTH_SUBJECT_PREFIX) or value.startswith(LOCAL_SUBJECT_PREFIX):
+        return False
+    return _printable_token(value)
+
+
+# --- config parsing (design §1) ----------------------------------------------------
+
+def _log_id(value: Optional[str]) -> str:
+    if not value:
+        return "-"
+    return hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()[:12]
+
+
+def _warn_deny(reason: str, surface: str, subject_id: Optional[str] = None) -> None:
+    logger.warning("toolset_rbac deny: %s (surface=%s subject=%s)", reason, surface or "-", _log_id(subject_id))
+
+
+def _warn_rejected(reasons: list) -> None:
+    head = "; ".join(reasons[:3])
+    more = f" (+{len(reasons) - 3} more)" if len(reasons) > 3 else ""
+    logger.warning("toolset_rbac rejected, gating stays active with deny: %s%s", head, more)
+
+
+def _deny_policy() -> ToolsetPolicy:
+    return ToolsetPolicy(invalid=True)
+
+
+def load_toolset_policy(config: Any, *, known_toolsets: Optional[Iterable[str]] = None,
+                        extra_surfaces: Optional[Iterable[str]] = None) -> Optional[ToolsetPolicy]:
+    """Parse the top-level ``toolset_rbac`` block: None = no gating, invalid = deny all."""
+    if not isinstance(config, Mapping) or "toolset_rbac" not in config:
+        return None
+    block = config["toolset_rbac"]
+    if not isinstance(block, Mapping) or not block:
+        _warn_rejected(["toolset_rbac must be a non-empty mapping"])
+        return _deny_policy()
+    known = BUILTIN_TOOLSET_NAMES | frozenset(known_toolsets or ())
+    surfaces = MESSAGING_SURFACES | frozenset(extra_surfaces or ())
+    reasons: list = []
+    unknown_keys = sorted(str(key) for key in set(block) - _BLOCK_KEYS)
+    if unknown_keys:
+        reasons.append(f"unknown block key(s): {', '.join(unknown_keys)}")
+    roles, role_reasons = _parse_roles(block.get("toolset_roles"), known)
+    reasons += role_reasons
+    subjects, subject_reasons = _parse_subjects(block.get("subjects"), roles, surfaces)
+    reasons += subject_reasons
+    default_role, default_reasons = _parse_default_role(block.get("default_role"), roles)
+    reasons += default_reasons
+    reasons += _non_owner_reasons(subjects, roles, default_role)
+    if reasons:
+        _warn_rejected(reasons)
+        return _deny_policy()
+    return ToolsetPolicy(roles=roles, subjects=subjects, default_role=default_role)
+
+
+def _valid_role_name(name: Any) -> bool:
+    return isinstance(name, str) and (name == WILDCARD or bool(_ROLE_NAME_RE.match(name)))
+
+
+def _valid_toolset_name(name: Any, known: frozenset) -> bool:
+    if not isinstance(name, str) or not name:
+        return False
+    return name == WILDCARD or name in known or bool(_MCP_TOOLSET_RE.match(name))
+
+
+def _parse_roles(raw: Any, known: frozenset) -> tuple:
+    if raw is None:
+        return {}, ["toolset_roles is missing"]
+    if not isinstance(raw, Mapping) or not raw:
+        return {}, ["toolset_roles must be a non-empty mapping"]
+    roles, reasons = {}, []
+    for name, entries in raw.items():
+        if not _valid_role_name(name):
+            reasons.append(f"toolset_roles[{name!r}]: invalid role name")
+            continue
+        if not isinstance(entries, (list, tuple)) or not entries:
+            reasons.append(f"toolset_roles.{name}: must be a non-empty list of toolset names")
+            continue
+        bad = [entry for entry in entries if not _valid_toolset_name(entry, known)]
+        if bad:
+            reasons.append(f"toolset_roles.{name}: unknown or invalid toolset name(s) {bad!r}")
+            continue
+        roles[name] = frozenset(entries)
+    return roles, reasons
+
+
+def _surface_rejection(surface: Any, messaging: frozenset) -> Optional[str]:
+    if not isinstance(surface, str) or not surface:
+        return "surface must be a non-empty string"
+    if surface in CLOSED_SURFACES:
+        return f"surface {surface!r} is closed in stage 1 (no subject)"
+    if surface in NON_SUBJECT_SURFACES:
+        return f"surface {surface!r} has no own subject keys"
+    if surface in LOGIN_SURFACES or surface in OS_SURFACES or surface in messaging:
+        return None
+    return f"unknown surface {surface!r}"
+
+
+def _parse_subjects(raw: Any, roles: Mapping, messaging: frozenset) -> tuple:
+    if raw is None:
+        return {}, []
+    if not isinstance(raw, Mapping):
+        return {}, ["subjects must be a mapping of surface to subject entries"]
+    subjects, reasons = {}, []
+    for surface, entries in raw.items():
+        rejection = _surface_rejection(surface, messaging)
+        if rejection is not None:
+            reasons.append(f"subjects: {rejection}")
+            continue
+        if not isinstance(entries, Mapping):
+            reasons.append(f"subjects.{surface}: must be a mapping of subject id to role")
+            continue
+        parsed = {}
+        for subject_id, role in entries.items():
+            if not validate_subject_id(surface, subject_id):
+                reasons.append(
+                    f"subjects.{surface}[{_log_id(subject_id if isinstance(subject_id, str) else '')}]: "
+                    f"not in canonical format {subject_format(surface)}"
+                )
+                continue
+            if not isinstance(role, str) or role not in roles:
+                reasons.append(f"subjects.{surface}[{_log_id(subject_id)}]: unknown role")
+                continue
+            parsed[subject_id] = role
+        subjects[surface] = parsed
+    return subjects, reasons
+
+
+def _role_is_owner(role: str, toolsets) -> bool:
+    return role in OWNER_ROLE_NAMES or WILDCARD in toolsets
+
+
+def _parse_default_role(raw: Any, roles: Mapping) -> tuple:
+    if raw is None:
+        return None, []
+    if not isinstance(raw, str) or raw not in roles:
+        return None, ["default_role must name a role defined in toolset_roles"]
+    if _role_is_owner(raw, roles[raw]):
+        return None, ["default_role must not grant owner or a wildcard role"]
+    return raw, []
+
+
+def _non_owner_reasons(subjects: Mapping, roles: Mapping, default_role: Optional[str]) -> list:
+    reasons = []
+    if default_role is not None:
+        reasons += _non_owner_role_reasons(default_role, roles, "default_role")
+    for surface, entries in subjects.items():
+        for subject_id, role in entries.items():
+            where = f"subjects.{surface}[{_log_id(subject_id)}]"
+            reasons += _non_owner_role_reasons(role, roles, where)
+    return reasons
+
+
+def _non_owner_role_reasons(role: str, roles: Mapping, where: str) -> list:
+    toolsets = roles.get(role)
+    if toolsets is None or _role_is_owner(role, toolsets):
+        return []
+    forbidden = sorted(t for t in toolsets if t not in NON_OWNER_ALLOWED_TOOLSETS)
+    if not forbidden:
+        return []
+    kind = "OS-equal " if any(t in OS_EQUAL_TOOLSETS for t in forbidden) else ""
+    return [f"{where}: role {role!r} grants {kind}non-owner-forbidden toolset(s) {', '.join(forbidden)}"]
+
+
+# --- checks (design §3, §4 P1/P2) ---------------------------------------------------
+
+def _verified(subject: Any) -> bool:
+    return (isinstance(subject, AccessSubject) and subject.verified is True
+            and bool(subject.subject_id) and bool(subject.surface))
+
+
+def _role_of(policy: ToolsetPolicy, subject: AccessSubject, surface: str):
+    """(role name, toolsets) for a verified identity under an active policy, else None."""
+    entries = policy.subjects.get(surface) or {}
+    role = entries.get(subject.subject_id)
+    if role is None:
+        if surface in NO_DEFAULT_ROLE_SURFACES:
+            return None
+        role = policy.default_role
+    if role is None:
+        return None
+    toolsets = policy.roles.get(role)
+    return None if toolsets is None else (role, toolsets)
+
+
+def is_owner(policy: Optional[ToolsetPolicy], subject: Any) -> bool:
+    """Owner definition (requirement 14): verified + explicit entry + owner/wildcard role.
+
+    Without an active policy (``None``) gating is off and the answer is True so
+    owner-only call sites keep today's behaviour; ``default_role`` never counts.
+    """
+    if policy is None:
+        return True
+    if not _verified(subject):
+        _warn_deny("subject missing or not verified", getattr(subject, "surface", ""))
+        return False
+    entries = policy.subjects.get(subject.surface) or {}
+    role = entries.get(subject.subject_id)
+    if role is None:
+        _warn_deny("no explicit subject entry", subject.surface, subject.subject_id)
+        return False
+    toolsets = policy.roles.get(role)
+    if toolsets is None or not _role_is_owner(role, toolsets):
+        _warn_deny("role is not owner", subject.surface, subject.subject_id)
+        return False
+    return True
+
+
+def _intersect(base: list, allowed: Optional[frozenset]) -> list:
+    if allowed is None:
+        return list(dict.fromkeys(base))
+    return list(dict.fromkeys(tool for tool in base if tool in allowed))
+
+
+def _allowed_for_role(role: str, toolsets) -> Optional[frozenset]:
+    """Toolset cap of a role: None = wildcard (owner only), else the non-owner cap applies."""
+    if _role_is_owner(role, toolsets):
+        return None if WILDCARD in toolsets else toolsets
+    return frozenset(t for t in toolsets if t in NON_OWNER_ALLOWED_TOOLSETS)
+
+
+def apply_role(policy: Optional[ToolsetPolicy], subject: Any, surface: Optional[str],
+               base_toolsets: Iterable[str]) -> list:
+    """P1: the role-filtered toolset list for one session; a role never widens *base*."""
+    base = list(base_toolsets or ())
+    if policy is None:
+        return base
+    lookup_surface = surface or getattr(subject, "surface", "")
+    if not _verified(subject):
+        _warn_deny("subject missing or not verified", str(lookup_surface or ""))
+        return []
+    resolved = _role_of(policy, subject, str(lookup_surface))
+    if resolved is None:
+        _warn_deny("no role for subject", str(lookup_surface), subject.subject_id)
+        return []
+    role, toolsets = resolved
+    return _intersect(base, _allowed_for_role(role, toolsets))
+
+
+def permits(policy: Optional[ToolsetPolicy], subject: Any, toolset: str,
+            *, surface: Optional[str] = None) -> bool:
+    """P2: may this identity use this toolset? Unresolvable toolset or role -> deny."""
+    if policy is None:
+        return True
+    lookup_surface = surface or getattr(subject, "surface", "")
+    if not isinstance(toolset, str) or not toolset:
+        return False
+    if not _verified(subject):
+        _warn_deny("subject missing or not verified", str(lookup_surface or ""))
+        return False
+    resolved = _role_of(policy, subject, str(lookup_surface))
+    if resolved is None:
+        _warn_deny("no role for subject", str(lookup_surface), subject.subject_id)
+        return False
+    role, toolsets = resolved
+    if _role_is_owner(role, toolsets):
+        return WILDCARD in toolsets or toolset in toolsets
+    return toolset in NON_OWNER_ALLOWED_TOOLSETS and toolset in toolsets
+
+
+def require_owner(policy: Optional[ToolsetPolicy], subject: Any) -> None:
+    """Raise :class:`OwnerRequired` unless :func:`is_owner` holds (one WARN on refusal)."""
+    if not is_owner(policy, subject):
+        raise OwnerRequired("owner-only action")
+
+
+def requires_owner_write(toolset: Any) -> bool:
+    """True for surfaces that write profile-wide state (memory tool, skills, curator)."""
+    return toolset in PROFILE_WRITE_TOOLSETS
+
+
+def permits_profile_write(policy: Optional[ToolsetPolicy], subject: Any) -> bool:
+    """Requirement 18: profile-wide writes are owner-only, independent of role permits()."""
+    return is_owner(policy, subject)

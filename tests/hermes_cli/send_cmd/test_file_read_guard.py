@@ -62,6 +62,19 @@ def test_relative_env_path_is_refused(tmp_path, monkeypatch, capsys):
     _refused(capsys, ".env")
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("name", [".env", ".env.production", ".envrc"])
+def test_env_link_to_a_file_with_another_name_is_refused(tmp_path, capsys, name):
+    """A project's ``.env`` is often a link to one shared secrets file."""
+    shared = tmp_path / "shared" / "prod-secrets"
+    shared.parent.mkdir()
+    shared.write_text("API_KEY=secret\n", encoding="utf-8")
+    link = tmp_path / name
+    link.symlink_to(shared)
+
+    assert "environment file" in _refused(capsys, str(link))
+
+
 def test_plain_file_is_still_sent(fake_home, tmp_path):
     report = tmp_path / "report.md"
     report.write_text("# nightly report\nall green\n", encoding="utf-8")

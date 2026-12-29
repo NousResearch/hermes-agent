@@ -102,7 +102,9 @@ def read_block_error(path: str, index: Optional[ReadDenyIndex] = None, *,
                   "(environment, command line, memory layout)." + file_safety._DID_SUFFIX)
     else:
         reason = _store_reason(file_safety.deny_key(resolved), index)
-        if reason is None and file_safety.is_project_env_basename(os.path.basename(resolved)):
+        # Both names: a project's ``.env`` may be a link to a secrets file that is called something else.
+        if reason is None and any(file_safety.is_project_env_basename(os.path.basename(name))
+                                  for name in (local, resolved)):
             reason = ("is a secret-bearing environment file and cannot be read to prevent credential "
                       "leakage. If you need to check the file structure, read .env.example instead."
                       + file_safety._DID_SUFFIX)

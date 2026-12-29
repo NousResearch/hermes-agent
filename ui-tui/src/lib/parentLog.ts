@@ -1,6 +1,8 @@
-import { appendFileSync, mkdirSync } from 'node:fs'
+import { appendFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+
+import { mkdirUnderHome } from './profileHome.js'
 
 // Mirror the Python gateway's panic log (tui_gateway/server.py::_CRASH_LOG) from
 // the Node parent so lifecycle breadcrumbs interleave, by timestamp, with the
@@ -44,9 +46,11 @@ export function recordParentLifecycle(line: string): void {
     const oneLine = line.replace(/[\r\n]+/g, ' ↵ ')
 
     const capped =
-      oneLine.length > MAX_BREADCRUMB ? `${oneLine.slice(0, MAX_BREADCRUMB)}… [truncated ${oneLine.length} chars]` : oneLine
+      oneLine.length > MAX_BREADCRUMB
+        ? `${oneLine.slice(0, MAX_BREADCRUMB)}… [truncated ${oneLine.length} chars]`
+        : oneLine
 
-    mkdirSync(logDir, { recursive: true })
+    mkdirUnderHome(logDir, dirname(logDir))
     appendFileSync(CRASH_LOG, `[tui-parent] ${new Date().toISOString()} ${capped}\n`)
   } catch {
     if (!warned) {

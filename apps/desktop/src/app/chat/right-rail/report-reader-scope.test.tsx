@@ -1,7 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { ChatMessage } from '@/lib/chat-messages/types'
 import { performScopedFind, releaseFindScope, resolveCurrentFindScope } from '@/lib/find-in-page-scope'
+import { $messages } from '@/store/session'
 
 import { RenderedMarkdown } from './preview-file'
 import { previewSelectAllText } from './preview-select-all'
@@ -44,6 +46,7 @@ afterEach(() => {
   releaseFindScope()
   cleanup()
   window.getSelection()?.removeAllRanges()
+  $messages.set([])
   delete (window as { hermesDesktop?: unknown }).hermesDesktop
 })
 
@@ -77,6 +80,16 @@ function find(scope: HTMLElement, query: string) {
   })
 
   return count
+}
+
+function citedParagraphs(container: HTMLElement) {
+  const evidence = container.querySelector<HTMLElement>('[data-slot="report-evidence"]')
+
+  return evidence
+    ? within(evidence)
+        .queryAllByRole('button', { name: /^Go to paragraph/ })
+        .map(button => button.getAttribute('aria-label'))
+    : []
 }
 
 describe('cited report: Select All and Find cover the rendered document only', () => {
@@ -191,5 +204,130 @@ describe('cited report: Select All and Find cover the rendered document only', (
     expect(container.querySelector('[data-slot="report-reader"]')).toBeNull()
     expect(body.matches('[data-preview-body][data-find-scope="preview"]')).toBe(true)
     expect(container.querySelectorAll('[data-preview-body], [data-find-scope]')).toHaveLength(1)
+  })
+})
+
+// Colon-form Sources (`[1]: url`) are also Markdown definitions, so the
+// renderer turns a bare `claim.[1]` into a link to that source.
+const COLON_REPORT = [
+  '# Ice report',
+  '',
+  '## Density',
+  '',
+  '### Findings',
+  '',
+  'Ice is less dense than liquid water.[1] So it floats.',
+  '',
+  '## Authored links',
+  '',
+  'See [the ice page][1] for more.',
+  '',
+  'Full.[1][1]',
+  '',
+  'Collapsed.[1][]',
+  '',
+  'Inline.[1](https://example.com/ice)',
+  '',
+  '## Sources',
+  '',
+  '[1]: https://example.com/ice'
+].join('\n')
+
+function claimLink() {
+  return within(screen.getByText(/less dense than liquid water/)).getByRole('link', { name: '1' })
+}
+
+describe('cited report: colon-form sources', () => {
+  it('credits a bare shortcut citation to its section and parent, with a matching tip, and finds its reads', async () => {
+    $messages.set([
+      {
+        id: 'a1',
+        parts: [
+          {
+            args: { urls: ['https://example.com/ice'] },
+            result: JSON.stringify({ results: [{ content: 'ice', error: null, url: 'https://example.com/ice' }] }),
+            toolCallId: 't1',
+            toolName: 'web_extract',
+            type: 'tool-call'
+          }
+        ],
+        role: 'assistant'
+      } as unknown as ChatMessage
+    ])
+
+    const { container } = renderFile(COLON_REPORT)
+
+    // The shortcut renders as a real link to the listed source.
+    expect(claimLink().getAttribute('href')).toBe('https://example.com/ice')
+
+    const outline = await openOutline(container)
+
+    fireEvent.click(within(outline).getByRole('button', { name: 'Findings' }))
+    expect(citedParagraphs(container)).toEqual(['Go to paragraph 1'])
+
+    const evidence = container.querySelector<HTMLElement>('[data-slot="report-evidence"]')!
+
+    expect(
+      evidence.querySelector('[data-citation-id="1"] [data-retrieval-status]')?.getAttribute('data-retrieval-status')
+    ).toBe('ok')
+
+    // A parent heading counts what its subsection cites.
+    fireEvent.click(within(outline).getByRole('button', { name: 'Density' }))
+    expect(citedParagraphs(container)).toEqual(['Go to paragraph 1'])
+
+    const cited = container.querySelector<HTMLElement>('[data-slot="report-evidence"]')!
+    const jump = within(cited).getByRole('button', { name: 'Go to paragraph 1' })
+
+    // The tip is the paragraph without its marker: snippet and marker offsets agree.
+    fireEvent.keyDown(cited, { key: 'Tab' })
+    act(() => jump.focus())
+    expect((await screen.findByRole('tooltip')).textContent).toBe('Ice is less dense than liquid water. So it floats.')
+
+    fireEvent.click(jump)
+    expect((window.document.activeElement as HTMLElement).textContent).toContain('less dense than liquid water')
+  })
+
+  it('never credits explicit authored links to the same source', async () => {
+    const { container } = renderFile(COLON_REPORT)
+    const outline = await openOutline(container)
+
+    // Each explicit form still renders as a link to the listed source.
+    for (const text of ['Full.', 'Collapsed.', 'Inline.']) {
+      expect(within(screen.getByText(text)).getByRole('link', { name: '1' }).getAttribute('href')).toBe(
+        'https://example.com/ice'
+      )
+    }
+
+    fireEvent.click(within(outline).getByRole('button', { name: 'Authored links' }))
+    expect(citedParagraphs(container)).toEqual([])
+    expect(container.querySelector('[data-slot="report-section-evidence"]')?.textContent).toContain(
+      'This section cites no listed source.'
+    )
+  })
+
+  it('never credits a shortcut whose definition points somewhere other than the listed source', async () => {
+    const text = [
+      '# Ice report',
+      '',
+      '## Findings',
+      '',
+      'Ice is less dense than liquid water.[1]',
+      '',
+      '[1]: https://elsewhere.example/ice',
+      '',
+      '## Sources',
+      '',
+      '[1] https://example.com/ice — Why ice floats'
+    ].join('\n')
+
+    const { container } = renderFile(text)
+
+    // The first definition wins, so the link opens the other address.
+    expect(claimLink().getAttribute('href')).toBe('https://elsewhere.example/ice')
+
+    const outline = await openOutline(container)
+
+    fireEvent.click(within(outline).getByRole('button', { name: 'Findings' }))
+    expect(citedParagraphs(container)).toEqual([])
   })
 })

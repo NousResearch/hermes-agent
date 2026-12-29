@@ -7,7 +7,8 @@ import {
   CITATION_MARKER_RE,
   citationMarkerIds,
   type CitationSource,
-  collectCitationSources
+  collectCitationSources,
+  safeCitationUrl
 } from '@/lib/citation-sources'
 import { ExternalLink } from '@/lib/external-link'
 import { cn } from '@/lib/utils'
@@ -53,10 +54,31 @@ interface ReportSection {
 // just as it does in the reply's Markdown.
 const NOT_PROSE_GAP = '\uFFFC'
 
+/** The preview stamps this on a link written as a bare numeric shortcut
+ *  reference (`claim.[1]` beside a `[1]: url` Sources entry). */
+export const REFERENCE_SHORTCUT_ATTR = 'data-reference-shortcut'
+
+/** The marker a colon-form citation was written as (`[1]`), when `link` is a
+ *  bare numeric shortcut reference whose destination is the listed source for
+ *  every id it names; else null and the link stays authored text. */
+function shortcutCitation(link: Element, sources: Map<string, CitationSource | null>): null | string {
+  if (!link.hasAttribute(REFERENCE_SHORTCUT_ATTR)) {
+    return null
+  }
+
+  const marker = `[${link.textContent ?? ''}]`
+  const ids = citationMarkerIds(marker)
+  const href = safeCitationUrl(link.getAttribute('href') ?? '')?.href
+
+  return ids.length > 0 && ids.every(id => href !== undefined && sources.get(id)?.url === href) ? marker : null
+}
+
 /** A block's own prose: its text minus authored links, code and math spans
- *  and minus nested blocks (a sub-list item is read on its own). */
-function proseText(el: HTMLElement): { snippet: string; text: string } {
+ *  and minus nested blocks (a sub-list item is read on its own). A colon-form
+ *  citation link reads as its marker, in `text` and `snippet` alike. */
+function proseText(el: HTMLElement, sources: Map<string, CitationSource | null>): { snippet: string; text: string } {
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  const cited = new Set<Element>()
   let text = ''
   let snippet = ''
 
@@ -68,8 +90,17 @@ function proseText(el: HTMLElement): { snippet: string; text: string } {
     }
 
     const value = node.nodeValue ?? ''
+    const link = parent.closest('a')
+    const marker = link ? shortcutCitation(link, sources) : null
 
-    if (parent.closest('a')) {
+    if (link && marker !== null) {
+      // The whole marker once per link, however its label is split.
+      if (!cited.has(link)) {
+        cited.add(link)
+        text += marker
+        snippet += marker
+      }
+    } else if (link) {
       // Mask the label at equal width, retaining the closing Markdown boundary
       // so a following [2] still matches. Keep the original label for the tip.
       text += ']'.repeat(value.length)
@@ -87,7 +118,7 @@ function proseText(el: HTMLElement): { snippet: string; text: string } {
 }
 
 function blockEvidence(el: HTMLElement, sources: Map<string, CitationSource | null>) {
-  const { snippet, text } = proseText(el)
+  const { snippet, text } = proseText(el, sources)
   const ids = new Set<string>()
   let start = 0
   let label = ''

@@ -75,7 +75,7 @@ import { MarkdownSpan } from './preview-math'
 import { usePreviewSelectAll } from './preview-select-all'
 import { type SourceBodyProps, WrappedSource } from './preview-wrapped-source'
 import { ReportExportMenu } from './report-export-menu'
-import { ReportReader } from './report-reader'
+import { REFERENCE_SHORTCUT_ATTR, ReportReader } from './report-reader'
 
 const SHIKI_THEME = { dark: 'github-dark-default', light: 'github-light-default' } as const
 const TEXT_PREVIEW_MAX_BYTES = 8 * 1024 * 1024
@@ -429,9 +429,26 @@ function MarkdownImage({ alt, src, ...rest }: ComponentProps<'img'>) {
   )
 }
 
-const PreviewNoteContext = createContext<{ filePath?: string; sessionId?: string }>({})
+const PreviewNoteContext = createContext<{ filePath?: string; sessionId?: string; source?: string }>({})
 
 const MARKDOWN_LINK_CLASS = 'text-foreground underline underline-offset-2 hover:text-primary'
+
+const NUMERIC_SHORTCUT_RE = /^\[\d+(?:\s*,\s*\d+)*\]$/
+
+interface MarkdownSourceNode {
+  position?: { end?: { offset?: number }; start?: { offset?: number } }
+}
+
+/** Whether a rendered link's Markdown source is exactly a bracketed number
+ *  (`claim.[1]` resolved by a `[1]: url` definition). A shortcut reference
+ *  spans only its label; an explicit `[title][1]`, `[1][]` or `[1](url)`
+ *  spans more. A node without offsets never qualifies. */
+function isNumericShortcutReference(node: MarkdownSourceNode | undefined, source: string): boolean {
+  const start = node?.position?.start?.offset
+  const end = node?.position?.end?.offset
+
+  return start !== undefined && end !== undefined && NUMERIC_SHORTCUT_RE.test(source.slice(start, end))
+}
 
 async function openLinkedNote(target: string, filePath?: string, sessionId?: string) {
   const preview = await normalizeOrLocalPreviewTarget(target, noteDirectory(filePath), sessionId ? { sessionId } : undefined)
@@ -451,8 +468,14 @@ async function openLinkedNote(target: string, filePath?: string, sessionId?: str
 // Same doors as chat links: web → ExternalLink (in-app browser, Cmd/Ctrl for
 // native; a blank window is denied by Electron), `#preview/…` → the preview
 // rail, `#fragment` → scroll this note (the hash must never reach the router).
-function MarkdownLink({ children, className, href, node: _node, ...rest }: ComponentProps<'a'> & { node?: unknown }) {
-  const { filePath, sessionId } = useContext(PreviewNoteContext)
+function MarkdownLink({
+  children,
+  className,
+  href,
+  node,
+  ...rest
+}: ComponentProps<'a'> & { node?: MarkdownSourceNode }) {
+  const { filePath, sessionId, source = '' } = useContext(PreviewNoteContext)
   const raw = href?.trim() ?? ''
   const fileTarget = previewTargetFromMarkdownHref(raw)
   const linkClass = cn(MARKDOWN_LINK_CLASS, className)
@@ -462,8 +485,10 @@ function MarkdownLink({ children, className, href, node: _node, ...rest }: Compo
   }
 
   if (!fileTarget && !raw.startsWith('#')) {
+    const shortcut = isNumericShortcutReference(node, source) ? { [REFERENCE_SHORTCUT_ATTR]: '' } : undefined
+
     return (
-      <ExternalLink className={linkClass} href={raw}>
+      <ExternalLink className={linkClass} href={raw} {...shortcut}>
         {children}
       </ExternalLink>
     )
@@ -526,7 +551,8 @@ const PREVIEW_REHYPE_PLUGINS = [...Object.values(defaultRehypePlugins), rehypePr
 export function MarkdownPreview({ filePath, sessionId, text }: { filePath?: string; sessionId?: string; text: string }) {
   const mathText = useMemo(() => normalizeFilePreviewMath(text), [text])
 
-  const note = useMemo(() => ({ filePath, sessionId }), [filePath, sessionId])
+  // `source` is exactly what Streamdown parses, so link offsets index into it.
+  const note = useMemo(() => ({ filePath, sessionId, source: mathText }), [filePath, sessionId, mathText])
 
   return (
     <PreviewNoteContext.Provider value={note}>

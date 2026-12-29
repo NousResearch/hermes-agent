@@ -188,8 +188,9 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-dra
      (Failed Hit Test) on every GestureScrollBegin; each child [data-tree-group] already clips its
      own rectangle. */
   :root[data-shell='portal'] [data-slot='layout-tree'] {
+    --frame-stroke-width: 1px;
     overflow: visible;
-    border: 1px solid var(--portal-stroke-hairline);
+    border: var(--frame-stroke-width) solid var(--portal-stroke-hairline);
     border-radius: var(--portal-radius-frame);
   }
 
@@ -254,9 +255,10 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-dra
   /* The docked sidebar sits over artwork or native Glass, not a flat canvas. Round its paint
      inside the frame stroke; the zone and content column already clip overflow square. */
   :root[data-shell='portal'][data-sessions-docked] [data-tree-group][data-window-start] .portal-sidebar {
+    --frame-inner-radius: calc(var(--portal-radius-frame) - var(--frame-stroke-width));
     overflow: visible;
-    border-start-start-radius: calc(var(--portal-radius-frame) - 1px);
-    border-end-start-radius: calc(var(--portal-radius-frame) - 1px);
+    border-start-start-radius: var(--frame-inner-radius);
+    border-end-start-radius: var(--frame-inner-radius);
   }
 
   /* Leave the real backdrop visible through those corners. Keep the opposite masks anchored. */

@@ -113,6 +113,16 @@ def test_a_policy_that_raises_blocks_the_delivery():
     assert error.startswith("delivery to telegram:111 blocked by policy: ") and "RuntimeError" in error
 
 
+def test_a_cancelled_policy_call_blocks_its_target_and_the_other_targets_are_still_delivered():
+    install_guard("cancel-chat:111")
+
+    error, _live, standalone = _deliver(_job("telegram:111,telegram:222"))
+
+    assert standalone == [("222", "Nightly report: 3 done.")]
+    assert error == ("delivery to telegram:111 blocked by policy: "
+                     "pre_outbound_send_policy could not be evaluated: CancelledError")
+
+
 def test_a_failure_notice_is_asked_like_any_other_delivery():
     guard = install_guard("block")
 

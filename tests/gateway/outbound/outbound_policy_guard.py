@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 
 _SOURCE = '''
-import json, pathlib, time
+import asyncio, json, pathlib, time
 
 HERE = pathlib.Path(__file__).parent
 
@@ -22,6 +22,10 @@ def policy(**payload):
     mode = (HERE / "mode").read_text(encoding="utf-8").strip()
     if mode == "raise":
         raise RuntimeError("policy backend down")
+    if mode == "cancel" or mode == "cancel-chat:" + payload["chat_id"]:
+        raise asyncio.CancelledError()
+    if mode == "block-without-message":
+        return {"action": "block"}
     if mode.startswith("sleep:"):
         time.sleep(float(mode.split(":", 1)[1]))
         return None
@@ -44,7 +48,8 @@ class Guard:
         self._dir = plugin_dir
 
     def mode(self, mode: str) -> None:
-        """``allow``, ``block``, ``block-chat:<chat_id>``, ``raise`` or ``sleep:<seconds>``."""
+        """``allow``, ``block``, ``block-chat:<chat_id>``, ``block-without-message``, ``raise``, ``cancel``,
+        ``cancel-chat:<chat_id>`` or ``sleep:<seconds>``."""
         (self._dir / "mode").write_text(mode, encoding="utf-8")
 
     @property

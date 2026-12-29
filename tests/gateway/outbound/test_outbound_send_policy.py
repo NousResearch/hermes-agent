@@ -83,6 +83,50 @@ def test_a_policy_that_raises_blocks_the_send(capsys):
     sender.assert_not_awaited()
 
 
+def test_a_policy_whose_call_is_cancelled_blocks_the_send(capsys):
+    """``CancelledError`` is not an ``Exception``: it must still end as a refusal, not as a crash."""
+    install_guard("cancel")
+
+    code, result, sender = _hermes_send(capsys)
+
+    assert code != 0
+    assert result == {"error": "Blocked by policy: pre_outbound_send_policy could not be evaluated: CancelledError"}
+    sender.assert_not_awaited()
+
+
+def test_a_block_without_a_message_gets_a_default_one(capsys):
+    install_guard("block-without-message")
+
+    code, result, sender = _hermes_send(capsys)
+
+    assert code != 0 and result == {"error": "Blocked by policy: Message blocked by policy."}
+    sender.assert_not_awaited()
+
+
+def test_a_destination_the_relay_check_refuses_is_not_put_to_the_policy(capsys):
+    guard = install_guard("allow")
+
+    with patch("gateway.outbound.send._authorize_relay_target", return_value="relay refused this target"):
+        code, result, sender = _hermes_send(capsys)
+
+    assert code != 0 and result == {"error": "relay refused this target"}
+    assert guard.asked == []
+    sender.assert_not_awaited()
+
+
+def test_attachments_reach_the_policy_as_paths_and_the_text_without_their_tags(capsys, tmp_path):
+    guard = install_guard("allow")
+    report = tmp_path / "report.txt"
+    report.write_text("numbers", encoding="utf-8")
+
+    with patch("gateway.platforms.base.validate_media_delivery_path", side_effect=lambda path, **_: path):
+        code, _result, sender = _hermes_send(capsys, message=f"see attached MEDIA:{report}")
+
+    assert code == 0
+    sender.assert_awaited_once()
+    assert (guard.asked[0]["text"], guard.asked[0]["media_paths"]) == ("see attached", [str(report)])
+
+
 def test_a_policy_that_does_not_answer_in_time_blocks_the_send(capsys, monkeypatch):
     install_guard("sleep:60")
     monkeypatch.setattr("hermes_cli.plugins._resolve_hook_callback_timeout", lambda: 0.2)

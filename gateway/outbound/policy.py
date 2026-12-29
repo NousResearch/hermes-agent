@@ -8,6 +8,7 @@ platform target of a cron delivery. A reply inside a conversation is not asked h
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import Iterable
@@ -28,7 +29,9 @@ def outbound_send_block(
 
     Fails closed: a callback that raises or runs past ``plugins.hook_callback_timeout`` blocks (the
     dispatcher's fail-closed set), and so does a failure to ask at all. Both callers run on a
-    worker thread or in a CLI process, so the wait for a callback never sits on an event loop.
+    worker thread or in a CLI process, so the wait for a callback never sits on an event loop
+    (a plugin that calls the synchronous ``send_message_tool`` from a coroutine holds its own loop
+    for the whole send, this wait included).
     The payload is plain data (ids, the text, attachment paths): no adapter, config or job object,
     so a policy cannot change what is sent.
     """
@@ -42,7 +45,9 @@ def outbound_send_block(
             chat_id=str(chat_id), thread_id="" if thread_id is None else str(thread_id), text=text,
             media_paths=[str(item[0] if isinstance(item, (tuple, list)) else item) for item in media_files],
             job_id=str(job_id or ""))
-    except Exception as exc:  # health: allow BLE001 -- an unanswered policy question must block, whatever broke
+    # CancelledError (an async callback whose await was cancelled) is not an Exception; this caller is a plain
+    # thread, never a task being cancelled, so it is one more way a policy failed to answer.
+    except (Exception, asyncio.CancelledError) as exc:  # health: allow BLE001 -- an unanswered policy question must block, whatever broke
         logger.warning("%s could not be evaluated; blocking the send", OUTBOUND_SEND_POLICY_HOOK, exc_info=True)
         return f"{OUTBOUND_SEND_POLICY_HOOK} could not be evaluated: {type(exc).__name__}"
     for result in results:

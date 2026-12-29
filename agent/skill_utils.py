@@ -1093,9 +1093,8 @@ def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None 
                            stopping: Callable[[], bool] | None = None, regular_only: bool = True):
     """Walk skills_dir yielding sorted paths matching any of *filenames*; prunes
     EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops. An entry that is
-    not a regular file (a FIFO, socket, or link to a device) is skipped: reading it would never end.
-    ``regular_only=False`` keeps such entries and dangling links, for a caller that needs the
-    directories and never reads the files."""
+    not a regular file (a FIFO, socket, or link to a device) is skipped: reading it would never end
+    (``regular_only=False`` keeps it, see :func:`iter_skill_index_entries`)."""
     # Budget child directories too: a sparse tree may never hit the file limit.
     remaining = None if limit is None else 4 * limit
     matches: list[str] = []
@@ -1138,6 +1137,12 @@ def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None 
         if limit is not None and len(matches) >= limit:
             break  # Only speculative callers may accept a partial index.
     yield from map(Path, sorted(drop_replaced_restore_backups(skills_dir, matches)))
+
+
+def iter_skill_index_entries(skills_dir: Path, *filenames: str):
+    """:func:`iter_skill_index_files` plus the entries that are no regular file (a dangling link, a
+    FIFO), for a caller that needs the directories and never reads the files."""
+    return iter_skill_index_files(skills_dir, *filenames, regular_only=False)
 
 
 # Namespace helpers for plugin-provided skills.

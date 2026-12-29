@@ -22,7 +22,12 @@ import shlex
 from pathlib import PurePath
 from typing import Iterable
 
-from agent.skill_utils import get_all_skills_dirs, iter_skill_index_files
+from agent.skill_utils import get_all_skills_dirs
+
+try:
+    from agent.skill_utils import iter_skill_index_entries
+except ImportError:  # agent.skill_utils was loaded before an update: guard with the walk it has
+    from agent.skill_utils import iter_skill_index_files as iter_skill_index_entries
 
 # Verbs whose every path operand is written (or removed/renamed).
 _WRITES_EVERY_OPERAND = frozenset({
@@ -57,21 +62,12 @@ def _skill_usage():
     return skill_usage
 
 
-def _skill_index_files(base):
-    """The loader's walk of *base*, plus the skills whose SKILL.md is not a readable file (a link
-    that lost its target): locks are keyed by directory name, so such a skill stays guarded."""
-    try:
-        return iter_skill_index_files(base, "SKILL.md", regular_only=False)
-    except TypeError:  # agent.skill_utils was loaded before an update: its walk lacks the keyword
-        return iter_skill_index_files(base, "SKILL.md")
-
-
 def _skill_dirs(names: set[str] | None) -> list[tuple[str, str]]:
     """``(name, path)`` of skills in the active profile from ONE walk of the skills dirs; *names*
     limits the result to them (None = every skill). A name carried by several distinct real
     directories yields one entry per directory, and a skill met through a link yields its real
     directory and the place it is linked in. Locks are keyed by directory name, so no
-    frontmatter is read."""
+    frontmatter is read and a skill whose SKILL.md link lost its target stays guarded."""
     if names is not None and not names:
         return []
     found: set[tuple[str, str]] = set()
@@ -79,7 +75,7 @@ def _skill_dirs(names: set[str] | None) -> list[tuple[str, str]]:
         if not base.is_dir():
             continue
         real_base = os.path.realpath(base)
-        for skill_md in _skill_index_files(base):
+        for skill_md in iter_skill_index_entries(base, "SKILL.md"):
             name = skill_md.parent.name
             if names is not None and name not in names:
                 continue

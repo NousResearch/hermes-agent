@@ -4,8 +4,10 @@ skill_manage's side lives in test_skill_manager_tool.py::TestLockedGuard.
 """
 
 import contextlib
+import importlib
 import json
 import signal
+import sys
 
 import pytest
 
@@ -436,15 +438,21 @@ def test_a_named_pipe_called_skill_md_neither_hangs_the_guards_nor_unlocks_the_s
 
 
 def test_the_guards_hold_beside_a_skill_walk_loaded_before_an_update(locked_home, monkeypatch):
-    """A process that loaded agent.skill_utils before an update keeps that walk, which does not
-    know the newer keyword; the guards then use it as it is instead of failing every write."""
+    """A process that loaded agent.skill_utils before an update keeps that module, which has only the
+    older walk; the guards then use it as it is instead of failing every write."""
+    import tools
     from agent import skill_utils
-    from tools import skill_lock
+    from tools import skill_lock as current
+    walk = skill_utils.iter_skill_index_files
 
     def older_walk(skills_dir, *filenames, limit=None, stopping=None):
-        return skill_utils.iter_skill_index_files(skills_dir, *filenames, limit=limit, stopping=stopping)
+        return walk(skills_dir, *filenames, limit=limit, stopping=stopping)
 
-    monkeypatch.setattr(skill_lock, "iter_skill_index_files", older_walk)
+    monkeypatch.setattr(skill_utils, "iter_skill_index_files", older_walk)
+    monkeypatch.delattr(skill_utils, "iter_skill_index_entries")
+    monkeypatch.setattr(tools, "skill_lock", current)  # put back after the test
+    monkeypatch.delitem(sys.modules, "tools.skill_lock")
+    skill_lock = importlib.import_module("tools.skill_lock")
     locked_md = locked_home / "skills/ops/locked-skill/SKILL.md"
     assert "locked by the user" in (skill_lock.path_refusal([str(locked_md)]) or "")
     assert skill_lock.path_refusal([str(locked_home / "skills/ops/free-skill/SKILL.md")]) is None

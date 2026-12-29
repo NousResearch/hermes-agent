@@ -83,7 +83,6 @@ async def test_close_during_pending_prompt_submit_cancels_late_ack():
     agent._gateway = fake
     agent._client = AsyncMock(return_value=fake)
     agent._prepare_submit = AsyncMock(return_value=("rk", "inp-1", ("hello", [])))
-    agent._run_slash = AsyncMock(return_value=(False, "hello"))
 
     prompt_task = asyncio.create_task(agent.prompt([{"type": "text", "text": "hello"}], "s1"))
     await submit_started.wait()

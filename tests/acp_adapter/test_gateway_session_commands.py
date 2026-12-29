@@ -30,6 +30,31 @@ async def test_queue_submits_its_text_as_the_next_prompt():
     assert response.stop_reason == 'end_turn'
 
 
+@pytest.mark.asyncio
+async def test_goal_resume_keeps_the_gateway_guard_on_only_its_own_turn():
+    submissions = []
+
+    async def rpc(method, **params):
+        if method == 'slash.exec':
+            assert params['command'] == '/goal resume 5'
+            return {'type': 'send', 'message': 'continue work', 'goal_resume': 'round-1',
+                    'display': '/goal resume 5'}
+        assert method == 'prompt.submit'
+        submissions.append(params)
+        admission = f'a{len(submissions)}'
+        await agent._project({'session_id': 's', 'type': 'message.complete', 'admission_id': admission,
+                              'payload': {'outcome': 'completed', 'text': 'done'}})
+        return {'admission_id': admission}
+
+    agent = _agent(rpc)
+    for text in ('/goal resume 5', 'ordinary input'):
+        await asyncio.wait_for(agent.prompt([acp.text_block(text)], 's'), 5)
+    resume, ordinary = submissions
+    assert resume['text'] == 'continue work'
+    assert resume.get('goal_resume') == 'round-1'
+    assert 'goal_resume' not in ordinary
+
+
 def _receipt(status, generation=None):
     return {'admission_id': 'mine', 'status': status, 'execution_generation': generation}
 

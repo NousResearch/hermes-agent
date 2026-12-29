@@ -19,8 +19,8 @@ class CommandRefused(GatewayClientError):
 
 
 async def run_command(agent, session_id, command, arg):
-    """``(reply, None)`` for a command answered here, or ``(None, text)`` when ``text`` is to be
-    submitted as the prompt. A refusal raises ``CommandRefused`` (or the owner's RPC error).
+    """``(reply, None)`` for a command answered here, or ``(None, submit)`` with the fields
+    for ``prompt.submit``. A refusal raises ``CommandRefused`` (or the owner's RPC error).
 
     ``ROUTES`` (below) is the one table of what ACP answers itself; every other registry command,
     the reads included, is the owner's ``slash.exec`` answer (``_forward``)."""
@@ -43,7 +43,7 @@ async def _prompt(agent, session_id, command, arg):
     if not arg:
         return f"Usage: /{command} <{'guidance' if command == 'steer' else 'prompt'}>", None
     steered = await _steer(agent, session_id, arg) if command == 'steer' else None
-    return (steered, None) if steered else (None, arg)
+    return (steered, None) if steered else (None, {'text': arg})
 
 
 async def _title(agent, session_id, command, arg):
@@ -102,7 +102,11 @@ async def _forward(agent, client, session_id, command, arg):
         if reply.get('notice') and agent._conn:
             await agent._conn.session_update(session_id=agent._editor_id(session_id),
                                              update=acp.update_agent_message_text(reply['notice'] + '\n'))
-        return None, reply['message']
+        submit = {'text': reply['message']}
+        # The owner revalidates a queued resume against the current goal at claim time.
+        if reply.get('goal_resume'):
+            submit['goal_resume'] = reply['goal_resume']
+        return None, submit
     return str(reply.get('output') or reply.get('notice') or f'/{command}: no output'), None
 
 
@@ -148,7 +152,7 @@ async def _rewind(agent, client, session_id, command, arg):
             raise CommandRefused(f'/retry: {exc}') from exc
         if not text.strip():
             return t('cli.session.retry_no_user_message'), None
-        return None, text
+        return None, {'text': text}
     removed = content if isinstance(content, str) else ''
     count = result['rewound_count']
     return (f"Undid {turns} turn{'s' if turns != 1 else ''} ({count} message(s)).\n"

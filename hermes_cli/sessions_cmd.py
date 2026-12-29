@@ -19,6 +19,7 @@ from hermes_cli.sessions_cmd_browse import _relative_time, _session_browse_picke
 from persistence.core.errors import PersistenceError, PermanentStoreError, AuthorityRefusal, SessionWriteGuarded
 from persistence.housekeeping.maintenance import PruneCriteria
 from session_retention import prune_with_cleanup
+from session_rules.session_files import session_file_stem
 
 
 def get_hermes_home():
@@ -560,7 +561,6 @@ def _export_trace(store, args, filters):
             print("No session found to export. Pass --session-id.")
             return 1
     from agent.trace_upload import TraceRedactionError, build_trace_jsonl, upload_session_trace
-    from session_rules.session_files import session_file_stem
     redact_trace = not getattr(args, "no_redact", False)
     if getattr(args, "upload", False):
         if not session_id:

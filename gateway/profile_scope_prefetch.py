@@ -157,17 +157,44 @@ def _refresh_off_loop(profile_home: Path) -> asyncio.Task:
     return task
 
 
+def _retire_request_receipt(profile_home: Any) -> None:
+    """Drop THIS task's receipt for *profile_home* (#170910 F2 delta). A fresh preparation that
+    failed must not leave the earlier request's receipt authoritative: the synchronous checks that
+    follow then see no awaited result for this home, exactly like a request that never awaited."""
+    task = _current_task()
+    if task is None:
+        return
+    key = hermes_home_key(Path(profile_home))
+    entries = _REQUEST_RECEIPTS.get()
+    kept = tuple(e for e in entries if not (e[0] == key and e[2] is not None and e[2]() is task))
+    if len(kept) != len(entries):
+        _REQUEST_RECEIPTS.set(kept)
+
+
+def _settle_awaited_preparation(profile_home: Any, prepared: Optional[tuple]) -> None:
+    """Settle what a task awaited as its request receipt (#170910 F2 delta): success records the
+    preparation (replacing any earlier receipt for the home); failure retires the earlier receipt
+    instead of carrying its custody forward as this request's completed result. The outcomes stay
+    distinct: a failed fresh preparation is pending policy answered as main, never a final deny
+    judged on the previous request's snapshot."""
+    if prepared is None:
+        _retire_request_receipt(profile_home)
+    else:
+        _remember_request_receipt(profile_home, prepared)
+
+
 async def await_authorization_ready(profile_home: Any) -> None:
     """For an async adapter entry about to call a synchronous authorization predicate (a button tap, an
     inline query, message intake): wait, off the loop, for *profile_home*'s current secret-source pull
-    (starting one if it is cold), so the predicate then reads the loaded policy. A failed pull (contained
-    by ``_run_refresh``, which drops the stale snapshot) leaves the predicate to answer as main would."""
+    (starting one if it is cold), so the predicate then reads the loaded policy. The awaited result
+    settles this task's request receipt explicitly (#170910 F2 delta): a successful preparation is
+    this request's receipt, a failed one retires the earlier receipt (``_run_refresh`` already dropped
+    the stale snapshot) so the predicate answers as main would instead of binding the earlier result."""
     if profile_home is None or authorization_scope_ready(profile_home):
         return
     with contextlib.suppress(Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the predicate meets it
         prepared = await asyncio.shield(_refresh_off_loop(Path(profile_home)))
-        if prepared is not None:
-            _remember_request_receipt(profile_home, prepared)
+        _settle_awaited_preparation(profile_home, prepared)
 
 
 def with_authorization_prepare(check: Any, profile_home: Any) -> Any:
@@ -180,7 +207,8 @@ def with_authorization_prepare(check: Any, profile_home: Any) -> Any:
     that handles an independent request for the same profile in the same task must await
     ``prepare()`` again for it, so the new request re-pulls instead of reusing the earlier answer
     (a task that did not await for a new request keeps its existing receipt until the scope
-    generation moves)."""
+    generation moves). A prepare whose fresh preparation fails retires the task's earlier receipt
+    instead of leaving it authoritative as this request's result."""
     async def prepare() -> None:
         await await_authorization_ready(profile_home)
     check.prepare = prepare

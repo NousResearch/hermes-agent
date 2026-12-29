@@ -800,3 +800,141 @@ async def test_fresh_positive_helper_is_admitted_for_the_awaited_request(
     finally:
         env_loader.reset_secret_source_cache()
         registry._reset_registry_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hydrate_secrets", [False, True])
+async def test_same_task_second_prepare_success_replaces_request_receipt(
+    tmp_path, monkeypatch, hydrate_secrets
+):
+    """#170910 F2 delta success control: the same task awaits prepare() twice for independent
+    requests. The first preparation is warning-only (attempted, not applied); the helper is then
+    fixed, so the second preparation applies off the loop and replaces this task's receipt with
+    the updated label. The synchronous check binds that updated label; the helper never runs on
+    the event loop."""
+    from agent.secret_scope import get_secret
+    from agent.secret_sources import registry
+    from gateway import profile_scope_prefetch as psp
+    from hermes_cli import env_loader
+    from hermes_constants import hermes_home_key
+    from tests.waiting import async_wait_until
+
+    root = tmp_path / "hermes_home"
+    home = root / "profiles" / "b"
+    home.mkdir(parents=True)
+    runs = root / "runs.log"
+    payload = root / "helper-output.txt"
+    payload.write_text("NOT a KEY=VALUE map yet\n", encoding="utf-8")
+    helper = root / "helper.sh"
+    helper.write_text(f"#!/bin/sh\necho run >> {runs}\ncat {payload}\n", encoding="utf-8")
+    helper.chmod(0o755)
+    (home / "config.yaml").write_text(
+        "secrets:\n  command:\n    enabled: true\n    command: " + str(helper) + "\n", encoding="utf-8")
+    (home / ".env").write_text("B_ONLY_TOKEN=b-token\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    registry._reset_registry_for_tests()
+    env_loader.reset_secret_source_cache()
+    try:
+        calls: list[int] = []
+        real = env_loader.hydrate_profile_secret_sources
+
+        def spy(h):
+            calls.append(threading.get_ident())
+            return real(h)
+
+        monkeypatch.setattr(env_loader, "hydrate_profile_secret_sources", spy)
+        loop_thread = threading.get_ident()
+
+        await psp.await_authorization_ready(home)  # request 1: warning-only, receipt recorded
+        assert calls and all(tid != loop_thread for tid in calls), calls
+        receipt1 = psp._request_receipt(home)
+        assert receipt1 is not None and receipt1[0].get("LABEL_TOKEN") is None
+
+        payload.write_text("LABEL_TOKEN=updated\n", encoding="utf-8")  # helper fixed for request 2
+        calls.clear()
+        before = runs.read_text(encoding="utf-8").count("run")
+
+        await psp.await_authorization_ready(home)  # same task, independent request
+        assert calls and all(tid != loop_thread for tid in calls), calls
+        assert hermes_home_key(home) in env_loader._APPLIED_HOMES
+        receipt2 = psp._request_receipt(home)
+        assert receipt2 is not None and receipt2[0].get("LABEL_TOKEN") == "updated"
+
+        verdict = psp.authorize_under(
+            home, lambda: get_secret("LABEL_TOKEN") == "updated", hydrate_secrets=hydrate_secrets)
+        assert verdict is True
+        assert runs.read_text(encoding="utf-8").count("run") == before + 1, "helper ran on the loop"
+        await async_wait_until(lambda: not psp._REFRESHING, timeout=5, what="off-loop refresh to settle")
+    finally:
+        env_loader.reset_secret_source_cache()
+        registry._reset_registry_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hydrate_secrets", [False, True])
+async def test_same_task_second_prepare_failure_retires_earlier_receipt(
+    tmp_path, monkeypatch, hydrate_secrets
+):
+    """#170910 F2 delta: a failed second prepare must not leave the first preparation's receipt
+    authoritative. The same task awaits prepare() for a warning-only home (a receipt is recorded),
+    the local .env input then changes and the second prepare's worker fails. The earlier receipt
+    is retired, so the synchronous check reads the updated local input under the retryable pending
+    policy instead of binding the earlier result, and no hydrate runs on the event loop."""
+    import gateway.run_profile_scope as rps
+    from agent.secret_scope import get_secret
+    from agent.secret_sources import registry
+    from gateway import profile_scope_prefetch as psp
+    from hermes_cli import env_loader
+    from tests.waiting import async_wait_until
+
+    root = tmp_path / "hermes_home"
+    home = root / "profiles" / "b"
+    home.mkdir(parents=True)
+    payload = root / "helper-output.txt"
+    payload.write_text("NOT a KEY=VALUE map yet\n", encoding="utf-8")
+    helper = root / "helper.sh"
+    helper.write_text(f"#!/bin/sh\ncat {payload}\n", encoding="utf-8")
+    helper.chmod(0o755)
+    (home / "config.yaml").write_text(
+        "secrets:\n  command:\n    enabled: true\n    command: " + str(helper) + "\n", encoding="utf-8")
+    (home / ".env").write_text("B_ONLY_TOKEN=old-local\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    registry._reset_registry_for_tests()
+    env_loader.reset_secret_source_cache()
+    try:
+        calls: list[int] = []
+        real = env_loader.hydrate_profile_secret_sources
+
+        def spy(h):
+            calls.append(threading.get_ident())
+            return real(h)
+
+        monkeypatch.setattr(env_loader, "hydrate_profile_secret_sources", spy)
+        loop_thread = threading.get_ident()
+
+        await psp.await_authorization_ready(home)  # request 1: warning-only, receipt recorded
+        assert calls and all(tid != loop_thread for tid in calls), calls
+        receipt1 = psp._request_receipt(home)
+        assert receipt1 is not None and receipt1[0].get("B_ONLY_TOKEN") == "old-local"
+
+        (home / ".env").write_text("B_ONLY_TOKEN=updated-local\n", encoding="utf-8")
+
+        def failing_worker(*_args, **_kwargs):
+            raise RuntimeError("preparation worker failed")
+
+        monkeypatch.setattr(rps, "prepare_profile_runtime_scope", failing_worker)
+        calls.clear()
+
+        await psp.await_authorization_ready(home)  # same task, independent request; fresh pull fails
+        assert psp._request_receipt(home) is None, "a failed fresh preparation must retire the earlier receipt"
+        assert psp._last_prepared(home) is None
+
+        calls.clear()
+        verdict = psp.authorize_under(
+            home, lambda: get_secret("B_ONLY_TOKEN") == "updated-local", hydrate_secrets=hydrate_secrets)
+        assert verdict is True, "the check bound the earlier receipt instead of the updated local input"
+        assert [tid for tid in calls if tid == loop_thread] == [], calls
+        await async_wait_until(lambda: not psp._REFRESHING, timeout=5, what="off-loop refresh to settle")
+    finally:
+        env_loader.reset_secret_source_cache()
+        registry._reset_registry_for_tests()

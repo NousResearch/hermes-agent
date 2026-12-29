@@ -348,12 +348,17 @@ real=$(env pwd -P) && [ "${{real##*/}}" = "${{stage##*/}}" ] || exit 1
 locked= meta=
 [ -O . ] && chmod go-rwx . 2>/dev/null && locked=1
 if [ -f "$target" ]; then
-  # GNU, then BSD stat; a link gives its file's. Neither: no editor could open the file (reads need its size).
-  meta=$(stat -L -c '%a %u:%g' "$target" 2>/dev/null || stat -L -f '%Mp%Lp %u:%g' "$target" 2>/dev/null) || exit 1
+  # GNU, then BSD stat. Neither: no editor could open the file (reads need its size).
+  look() {{ stat "$@" -c '%A %a %u:%g' "$target" 2>/dev/null || stat "$@" -f '%Sp %Mp%Lp %u:%g' "$target" 2>/dev/null; }}
+  # Type and mode in one look: between two, a link to a set-id file could be swapped for a plain file.
+  meta=$(look) || exit 1
+  link=
+  # The file that replaces a link goes to the linked file's owner: who could read and edit it still can.
+  case $meta in l*) link=1; meta=$(look -L) || exit 1;; esac
+  meta=${{meta#* }}
   mode=${{meta%% *}} owner=${{meta##* }}
   plain=$(printf %o $((0$mode & 0777)))
-  # The file that replaces a link goes to the linked file's owner: who could read and edit it still can.
-  [ ! -L "$target" ] || mode=$plain
+  [ -z "$link" ] || mode=$plain
   # Created with the old file's readers and no others, so a refused chmod neither adds nor removes any.
   umask "$(printf %o $((0177 & ~0$mode)))"
 fi

@@ -309,3 +309,38 @@ def test_an_editor_save_over_a_link_takes_no_set_id_bit(tmp_path):
     assert not link.is_symlink()
     assert stat.S_IMODE(link.stat().st_mode) == 0o755
     assert program.read_text(encoding="utf-8") == "old\n"
+
+
+@pytest.mark.platforms("posix")
+def test_an_editor_save_keeps_the_set_id_bit_of_a_plain_file(tmp_path):
+    shell, target = _RemoteShell(tmp_path), tmp_path / "program"
+    target.write_text("old\n", encoding="utf-8")
+    target.chmod(0o4755)
+    assert not _editor_save(shell, str(target), "new\n")
+    assert stat.S_IMODE(target.stat().st_mode) == 0o4755
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("first", "look", "kept"), [("link", "-L", 0o755), ("link", "*", 0o640), ("file", "*", 0o640)])
+def test_an_editor_save_takes_no_set_id_bit_from_a_link_swapped_during_the_look(tmp_path, first, look, kept):
+    """Whoever may write to the folder swaps a link to a set-id program and a plain file, right after the
+    save followed the link (-L) or first looked at what is there."""
+    folder, program, other = tmp_path / "shared", tmp_path / "program", tmp_path / "other"
+    folder.mkdir()
+    shell, target = _RemoteShell(folder), folder / "notes.txt"
+    program.write_text("old\n", encoding="utf-8")
+    program.chmod(0o4755)
+    link, plain = (target, other) if first == "link" else (other, target)
+    link.symlink_to(program)
+    plain.write_text("old\n", encoding="utf-8")
+    plain.chmod(0o640)
+    _spy(shell, tmp_path / "bin", "stat", f"""
+PATH="$REAL_PATH"; stat "$@"; rc=$?
+case "$rc$1" in 0{look}) [ ! -e "{other}" ] || mv -f "{other}" "{target}";; esac
+exit $rc""")
+    assert not _editor_save(shell, str(target), "new\n")
+    assert not other.is_symlink() and not other.exists()
+    assert not target.is_symlink()
+    assert target.read_text(encoding="utf-8") == "new\n"
+    assert stat.S_IMODE(target.stat().st_mode) == kept
+    assert program.read_text(encoding="utf-8") == "old\n"

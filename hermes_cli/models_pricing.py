@@ -635,28 +635,12 @@ def resolve_pricing_provider(provider: str, *, base_url: str = "") -> str:
     if not base_url:
         return ""
     try:
-        from agent.model_metadata import _URL_TO_PROVIDER, _infer_provider_from_url
-        from providers import get_provider_profile
-        from providers.base import inferred_hostname
-        from utils import base_url_host_matches, base_url_hostname
+        from agent.model_metadata import _infer_provider_from_url
 
-        inferred = _infer_provider_from_url(base_url)
-        profile = get_provider_profile(inferred) if inferred else None
+        inferred = _infer_provider_from_url(base_url, pricing=True)
     except Exception:
         return ""
-    # Pricing is a trust boundary: beyond ``_infer_provider_from_url``'s host-or-subdomain match,
-    # require a host-specific table entry. A profile's claimed hosts count only when named exactly.
-    if not inferred:
-        return ""
-    host = base_url_hostname(base_url)
-    if profile is not None and host in (*profile.hostnames, *profile.metadata_hostnames):
-        return normalize_provider(inferred)
-    if any(owner == inferred and base_url_host_matches(base_url, domain)
-           for domain, owner in _URL_TO_PROVIDER.items()):
-        return normalize_provider(inferred)
-    if profile is not None and host and host == inferred_hostname(profile):
-        return normalize_provider(inferred)
-    return ""
+    return normalize_provider(inferred) if inferred else ""
 
 
 def pricing_cache_scope(

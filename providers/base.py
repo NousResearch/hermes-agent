@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import threading
+import time
 from dataclasses import KW_ONLY, dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Mapping, Protocol, Required, TypedDict
 
@@ -28,12 +30,35 @@ logger = logging.getLogger(__name__)
 OMIT_TEMPERATURE = object()
 
 
+_hostname_reported: dict[str, float] = {}
+_hostname_report_lock = threading.Lock()
+
+
+def _report_hostname_failure(name: str, error_type: str) -> None:
+    """Throttle diagnostics only. Never retain plugin objects, exceptions, URLs or lookup results."""
+    if not logger.isEnabledFor(logging.DEBUG):
+        return
+    # Plugin-defined labels are not necessarily IDs. Never echo URLs or multiline names.
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", name):
+        name = "<unknown>"
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}", error_type):
+        error_type = "Exception"
+    with _hostname_report_lock:
+        now = time.monotonic()
+        if now < _hostname_reported.get(name, -math.inf):
+            return
+        if name not in _hostname_reported and len(_hostname_reported) >= 128:
+            del _hostname_reported[next(iter(_hostname_reported))]
+        _hostname_reported[name] = now + 60
+    logger.debug("Hostname lookup for %s failed (%s)", name, error_type)
+
+
 def inferred_hostname(profile: ProviderProfile) -> str:
     """A failed plugin hook contributes no host, without masking other providers."""
     try:
         host = profile.get_hostname()
-    except Exception:
-        logger.debug("Hostname lookup for %s failed", profile.name, exc_info=True)
+    except Exception as exc:  # health: allow BLE001 -- plugin exceptions may embed credentials; never log their traceback
+        _report_hostname_failure(profile.name, type(exc).__name__)
         return ""
     return host if isinstance(host, str) else ""
 

@@ -52,7 +52,7 @@ from typing import Any
 from hermes_cli.plugin_sdk import publish_profiles
 from hermes_cli.plugins import get_bundled_plugins_dir
 from home_retirement import on_retire
-from providers.base import ProviderProfile
+from providers.base import ProviderProfile, inferred_hostname
 from providers.model import ApiEndpoint, ExternalProcess, ModelProvider
 
 logger = logging.getLogger(__name__)
@@ -401,6 +401,31 @@ def profile_for_host(url: str, *, metadata: bool = False) -> ProviderProfile | N
             break
     _HOST_PROFILE_MEMO[memo_key] = (token, found)
     return found
+
+
+def resolve_host_claim(host: str, profile: ProviderProfile | None, known_hosts: Mapping[str, str], *,
+                       pricing: bool) -> str | None:
+    """Resolve a normalized host against one observation of each plugin's dynamic hostname.
+
+    Profile claims take precedence over static mappings. Only static mappings allow subdomains
+    for pricing; a routing match that cannot prove pricing must not fall through to another owner.
+    """
+    if profile is not None:
+        if not pricing or host in (*profile.hostnames, *profile.metadata_hostnames):
+            return profile.name
+        if any(owner == profile.name and _host_claims(host, domain) for domain, owner in known_hosts.items()):
+            return profile.name
+        return profile.name if host == inferred_hostname(profile) else None
+
+    for domain, owner in known_hosts.items():
+        if _host_claims(host, domain):
+            return owner
+    # Resolve against the currently bound home, never a previous lookup's profile or hostname.
+    for candidate in list_providers():
+        domain = inferred_hostname(candidate)
+        if _host_claims(host, domain):
+            return candidate.name if not pricing or host == domain else None
+    return None
 
 
 def list_providers() -> list[ProviderProfile]:

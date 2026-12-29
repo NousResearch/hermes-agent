@@ -454,27 +454,19 @@ _URL_TO_PROVIDER: dict[str, str] = {
     "ollama.com": "ollama-cloud",
 }
 
-def _infer_provider_from_url(base_url: str, *, metadata: bool = True) -> Optional[str]:
-    """Provider name for a base URL; opt out of catalog-only claims for inference routing."""
+
+def _infer_provider_from_url(base_url: str, *, metadata: bool = True, pricing: bool = False) -> Optional[str]:
+    """Catalog claims are optional for routing. Pricing requires stronger evidence than routing."""
     host = base_url_hostname(base_url)
     if not host:
         return None
-    from providers import profile_for_host
-    if (profile := profile_for_host(base_url, metadata=metadata)) is not None:  # profile claims beat table rows
-        return profile.name
-    for domain, provider in _URL_TO_PROVIDER.items():
-        if base_url_host_matches(host, domain):
-            return provider
-    # The bound home's providers may change between calls. Discover inferred
-    # hostnames only on a miss, after explicit registry claims and static mappings.
-    from providers import list_providers
-    from providers.base import inferred_hostname
+    from providers import profile_for_host, resolve_host_claim
 
-    for candidate in list_providers():
-        domain = inferred_hostname(candidate)
-        if domain and base_url_host_matches(host, domain):
-            return candidate.name
-    return "vertex" if host.endswith("-aiplatform.googleapis.com") else None
+    profile = profile_for_host(base_url, metadata=metadata)
+    name = resolve_host_claim(host, profile, _URL_TO_PROVIDER, pricing=pricing)
+    if name is None and not pricing and host.endswith("-aiplatform.googleapis.com"):
+        return "vertex"
+    return name
 
 
 def _strip_openrouter_routing_variant(

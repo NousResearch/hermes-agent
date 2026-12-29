@@ -615,6 +615,29 @@ def test_failing_hostname_hook_preserves_exact_pricing_claims(monkeypatch):
     assert resolve("custom:alias", base_url="https://proxy.explicit.example/v1") == ""
 
 
+def test_pricing_uses_one_hostname_observation_per_lookup(monkeypatch):
+    import providers
+    from providers.base import ProviderProfile
+
+    observed = []
+
+    class RotatingProfile(ProviderProfile):
+        def get_hostname(self) -> str:
+            host = f"endpoint-{len(observed)}.example"
+            observed.append(host)
+            return host
+
+    profile = RotatingProfile(name="rotating")
+    monkeypatch.setattr(providers, "list_providers", lambda: [profile])
+    monkeypatch.setattr(providers, "get_provider_profile", lambda name: profile if name == profile.name else None)
+
+    resolve = models_pricing.resolve_pricing_provider
+    assert resolve("custom:alias", base_url="https://endpoint-0.example/v1") == "rotating"
+    assert resolve("custom:alias", base_url="https://endpoint-1.example/v1") == "rotating"
+    assert resolve("custom:alias", base_url="https://proxy.endpoint-2.example/v1") == ""
+    assert observed == ["endpoint-0.example", "endpoint-1.example", "endpoint-2.example"]
+
+
 def test_custom_alias_requires_exact_profile_base_hostname():
     for host in ("proxy.ai-gateway.vercel.sh", "ai-gateway.vercel.sh.example.org"):
         assert models_pricing.resolve_pricing_provider("custom:vercel", base_url=f"https://{host}/v1") == ""

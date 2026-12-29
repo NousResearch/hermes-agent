@@ -423,6 +423,17 @@ it('preserves cached advertised icons on status failure and resets stale settle 
             tools: 1,
             transport: 'http'
           },
+          {
+            connected: true,
+            disabled: false,
+            icon_url: 'data:image/png;base64,PLUGIN',
+            name: 'edge-plugin',
+            needs_auth: false,
+            source: 'plugin',
+            status: 'connected',
+            tools: 1,
+            transport: 'http'
+          },
           { connected: false, disabled: false, name: 'booting', needs_auth: false, source: 'plugin', status: 'connecting', tools: 0, transport: 'http' }
         ]
       })
@@ -432,19 +443,22 @@ it('preserves cached advertised icons on status failure and resets stale settle 
     mocks.gatewayState.set('open')
     await vi.advanceTimersByTimeAsync(0)
     expect(getMcpServerLogosForOwner('default')).toEqual({
-      alpha: { iconUrl: 'data:image/png;base64,iVBOR', url: 'https://alpha.example/mcp' }
+      alpha: { iconUrl: 'data:image/png;base64,iVBOR', url: 'https://alpha.example/mcp' },
+      edge_plugin: { iconUrl: 'data:image/png;base64,PLUGIN' }
     })
 
-    // Config save invalidates the old epoch + clears the stale settle timer while keeping alpha's icon.
+    // Config save invalidates the old epoch + clears the stale settle timer while keeping alpha + plugin icons.
     syncMcpServerConfigLogos({ alpha: { url: 'https://alpha.example/mcp' } })
     expect(getMcpServerLogosForOwner('default')).toEqual({
-      alpha: { iconUrl: 'data:image/png;base64,iVBOR', url: 'https://alpha.example/mcp' }
+      alpha: { iconUrl: 'data:image/png;base64,iVBOR', url: 'https://alpha.example/mcp' },
+      edge_plugin: { iconUrl: 'data:image/png;base64,PLUGIN' }
     })
 
-    // Trigger a fresh sweep where status times out: alpha's accepted icon survives.
+    // Trigger a fresh sweep where status times out: both native and plugin-only accepted icons survive.
     await vi.advanceTimersByTimeAsync(30 * 60_000)
     expect(getMcpServerLogosForOwner('default')).toEqual({
-      alpha: { iconUrl: 'data:image/png;base64,iVBOR', url: 'https://alpha.example/mcp' }
+      alpha: { iconUrl: 'data:image/png;base64,iVBOR', url: 'https://alpha.example/mcp' },
+      edge_plugin: { iconUrl: 'data:image/png;base64,PLUGIN' }
     })
   } finally {
     vi.useRealTimers()

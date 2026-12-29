@@ -10,6 +10,7 @@ stand-in, as in the other admission tests.
 """
 import asyncio
 import dataclasses
+import time
 
 import pytest
 
@@ -627,6 +628,72 @@ async def test_fenced_command_turn_drops_instead_of_retrying(monkeypatch):
         turn = MessageEvent(text='/queue hello', source=source, message_id='f1')
         await adapter.handle_message(turn)
         assert (turn.gateway_status, turn.gateway_drop_reason) == ('DROP', 'stale_generation')
+        assert _rows(authority) == [], _rows(authority)
+    finally:
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_command_in_the_core_busy_lane_acks_after_it_ran(tmp_path, monkeypatch):
+    """Review finding E: the adapter's guard is free while the core still runs a turn (a drained
+    row, a pending sentinel). An idle-routed /mute then lands in the runner's busy slash lane; the
+    effect ran and its reply is the answer, so the opt-in wait must settle ACK — RETRY would make
+    a poller replay the GUID and toggle the mute back off."""
+    monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', SOURCE_USER)
+    monkeypatch.setattr(chat_mute, 'get_process_hermes_home', lambda: tmp_path)
+
+    runner = GatewayRunner(GatewayConfig())
+    adapter = Adapter()
+    adapter.wait_for_gateway_admission = True
+    adapter.gateway_runner = runner
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    authority = await initialize_session_authority(runner, profile_id='default', instance_id='busy-lane')
+    runner._wire_adapter_handlers(adapter)
+    source = adapter.build_source(chat_id='busy-lane-chat', chat_type='dm', user_id=SOURCE_USER)
+    key = runner._session_key_for_source(source)
+    state = runner._session_state(key)
+    state.turn.agent = object()  # the core runs a turn; no adapter guard holds this session
+    state.turn.started_ts = time.time()
+    try:
+        assert key not in adapter._active_sessions
+        mute = MessageEvent(text='/mute', source=source, message_id='m1')
+        await adapter.handle_message(mute)
+        assert (mute.gateway_status, mute.gateway_drop_reason) == ('ACK', None)
+        assert chat_mute.is_muted(runner._voice_key_for_source(source))
+        await async_wait_until(lambda: len([text for text in adapter.sent if text]) == 1, timeout=10,
+                               what='the mute confirmation')
+    finally:
+        state.turn.agent = None
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_new_turn_gates_refusing_an_in_process_turn_stay_retry(monkeypatch):
+    """Review finding G: the external-drain gate and max_concurrent_sessions sit before the
+    in-process turn is claimed. Their refusal notices mean "nothing ran, try later": the opt-in
+    transport must see RETRY, not an ACK recorded before the gates."""
+    monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', SOURCE_USER)
+
+    runner = GatewayRunner(GatewayConfig())
+    adapter = Adapter()
+    adapter.wait_for_gateway_admission = True
+    adapter.gateway_runner = runner
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    authority = await initialize_session_authority(runner, profile_id='default', instance_id='turn-gates')
+    runner._wire_adapter_handlers(adapter)
+    source = adapter.build_source(chat_id='turn-gates-chat', chat_type='dm', user_id=SOURCE_USER)
+    try:
+        monkeypatch.setattr(runner, '_external_drain_active', True)
+        drained = MessageEvent(text='/queue /x', source=source, message_id='g1')
+        await adapter.handle_message(drained)
+        assert (drained.gateway_status, drained.gateway_drop_reason) == ('RETRY', None)
+        monkeypatch.setattr(runner, '_external_drain_active', False)
+        monkeypatch.setattr(runner, '_claim_active_session_slot', lambda key, src: (None, 'session limit reached'))
+        limited = MessageEvent(text='/queue /x', source=source, message_id='g2')
+        await adapter.handle_message(limited)
+        assert (limited.gateway_status, limited.gateway_drop_reason) == ('RETRY', None)
         assert _rows(authority) == [], _rows(authority)
     finally:
         await adapter.cancel_background_tasks()

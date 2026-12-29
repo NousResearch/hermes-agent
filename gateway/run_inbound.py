@@ -845,8 +845,11 @@ class GatewayInboundMixin(
             self._queue_or_replace_pending_event(_quick_key, event)
             return None
         _handled, _result = await self._hm_busy_slash_or_photo(event, source, _quick_key)
-        if not _handled:
-            _handled, _result = await self._busy_skill_turn(event, source, _quick_key)
+        if _handled:
+            from gateway.session_ingress import ack_idle_effect
+            ack_idle_effect(event)  # busy lane answered inline: consumed effect (an idle wait settles)
+            return _result
+        _handled, _result = await self._busy_skill_turn(event, source, _quick_key)
         if _handled:
             return _result
 
@@ -1419,8 +1422,6 @@ class GatewayInboundMixin(
         _handled, _result = await self._hm_dispatch_idle_commands(event, source, _quick_key)
         if _handled:
             return _result
-        from gateway.session_ingress import ack_idle_effect
-        ack_idle_effect(event)  # in-process turn (no FIFO row): owned from here, answer or refusal
 
         # Pending exec approvals go through /approve and /deny only — no bare-text matching, or a
         # conversational "yes" would execute a dangerous command.
@@ -1444,6 +1445,8 @@ class GatewayInboundMixin(
         if _limit_message is not None:
             logger.info("Rejecting new active session %s: max_concurrent_sessions reached", _quick_key)
             return _limit_message
+        from gateway.session_ingress import ack_idle_effect
+        ack_idle_effect(event)  # in-process turn (no FIFO row): the new-turn gates passed, owned from here
 
         event, source, is_internal = self._hm_rescue_orphaned_fifo(event, source, is_internal, _quick_key)
 

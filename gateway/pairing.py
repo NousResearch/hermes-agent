@@ -133,16 +133,19 @@ def _read_allowlist_env(env_var: str) -> str:
     Writes (``save_env_value``/``remove_env_value``) target the active profile's
     ``.env`` / installed scope, not ``os.environ``.
 
-    Called under the store lock: a bound scope is refreshed first, because it was built before
-    the wait for that lock and may predate another request's change.
-
     See #88441.
     """
-    from agent.secret_scope import refresh_installed_secret_scope
     from gateway.platforms._shared import get_scoped_secret
 
-    refresh_installed_secret_scope(get_hermes_home())  # no-op without a scope
     return (get_scoped_secret(env_var, "") or "").strip()
+
+
+def _refresh_bound_scope() -> None:
+    """Reload a bound scope before an allowlist is changed under the store lock: it was built before the
+    wait for that lock and may predate another request's change. No-op without a scope."""
+    from agent.secret_scope import refresh_installed_secret_scope
+
+    refresh_installed_secret_scope(get_hermes_home())
 
 
 def _read_saved_launch_allowlist(env_var: str) -> str:
@@ -188,6 +191,7 @@ def _write_allowlist_env(env_var: str, ids: list) -> None:
 
 def _sync_allowlist_add(platform: str, user_id: str) -> None:
     """Add ``user_id`` to the platform allowlist env var IF one is configured."""
+    _refresh_bound_scope()
     configured = _configured_allowlist(platform)
     if configured is None:
         return
@@ -278,6 +282,7 @@ def _sync_allowlist_remove(platform: str, user_id: str) -> None:
     env_var = _allowlist_env_for_platform(platform)
     if not env_var:
         return
+    _refresh_bound_scope()
     # The file's list first: the process env may still hold entries the operator took out of the file.
     for read in (_read_saved_launch_allowlist, _read_allowlist_env):
         ids = _split_allowlist(read(env_var))

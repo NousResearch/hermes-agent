@@ -569,6 +569,25 @@ class TestPairingEndpoints:
         self._approve("444", "work")
         assert self._allowed(work) == "222,444"
 
+    def test_overlapping_changes_of_a_named_profile_keep_the_approval(self, monkeypatch):
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        work = get_hermes_home() / "profiles" / "work"
+        work.mkdir(parents=True)
+        (work / "config.yaml").write_text("{}\n")
+        (work / ".env").write_text("TELEGRAM_ALLOWED_USERS=222\n")
+        self._approve("333", "work")
+        revoke = PairingStore.revoke
+
+        def revoke_after_an_approval(store, platform, user_id):
+            self._approve("444", "work")  # lands after this request entered its scope
+            return revoke(store, platform, user_id)
+
+        monkeypatch.setattr(PairingStore, "revoke", revoke_after_an_approval)
+        self._revoke("333", "work")
+        assert self._allowed(work) == "222,444"
+
     @pytest.mark.platforms("posix")  # creating a symlink needs a privilege on Windows
     @pytest.mark.parametrize("launched", [False, True])
     def test_revoke_reaches_the_bot_of_a_linked_profile_folder(self, monkeypatch, tmp_path, launched):

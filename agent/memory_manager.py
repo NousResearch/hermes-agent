@@ -114,6 +114,28 @@ def _scrub(text: str, *, urls: bool = True) -> str:
 
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_\-./+]{16,}")
+# The header of inline media: a base64 data URL with a real MIME type. A turn string that merely starts
+# with ``data:`` (``data: export OPENAI_API_KEY=...``) is prose and is scrubbed like any other egress.
+_DATA_MEDIA_HEADER_RE = re.compile(
+    r"data:[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+(?:;[A-Za-z0-9!#$&^_.+-]+=[^;,]*)*;base64,", re.IGNORECASE)
+_BASE64_CHARS = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
+
+
+def _inline_media_payload_start(value: str) -> int:
+    """Index where a base64 media data URL's payload begins, or -1 when ``value`` is not one.
+
+    Only the encoded payload is exempt from scrubbing: the header before it carries free-text MIME
+    parameters (``data:image/png;note=<anything>;base64,...``) and is scrubbed like any other text. Any
+    other character after the header, a space included, makes the whole string text: words can follow it.
+    """
+    header = _DATA_MEDIA_HEADER_RE.match(value)
+    if header is None:
+        return -1
+    payload = value[header.end():]
+    # Not a regex: this runs over every image of the chat on every turn, holding the interpreter lock.
+    if not payload.isascii() or payload.encode("ascii").translate(None, _BASE64_CHARS):
+        return -1
+    return header.end()
 
 
 def _copy_containers(value: Any) -> Any:
@@ -196,7 +218,7 @@ def _redact_for_provider(*values: Any, urls: bool = True, secrets: tuple[tuple[s
     Providers archive whatever they are handed (#115104), so each manager fan-out (turn sync, recall
     queries, session-end and pre-compress transcripts, memory-tool mirrors, delegation results, provider
     tool args) goes through ``_scrub``; tool args pass ``urls=False`` because the provider may act on them. Walks dicts/lists/tuples so tool-call arguments and multimodal text
-    parts are covered; ``data:`` URLs (inline media) pass through. A value the scrub masked anywhere in the
+    parts are covered; well-formed inline media data URLs pass through. A value the scrub masked anywhere in the
     hand-off is then masked everywhere in it, so a key detected in a tool result is also caught where the
     model repeats it bare in prose. Never mutates the caller's objects: unchanged values come back as-is,
     changed containers as shallow copies. One value in → one value out; several → a tuple.
@@ -207,7 +229,13 @@ def _redact_for_provider(*values: Any, urls: bool = True, secrets: tuple[tuple[s
 
     def walk(value: Any, fix) -> Any:
         if isinstance(value, str):
-            return value if not value or value.startswith("data:") else fix(value)
+            if not value:
+                return value
+            cut = _inline_media_payload_start(value)
+            if cut < 0:
+                return fix(value)
+            header = fix(value[:cut])
+            return value if header == value[:cut] else header + value[cut:]
         if isinstance(value, dict):
             out = {k: walk(v, fix) for k, v in value.items()}
             return value if all(out[k] is value[k] for k in value) else out

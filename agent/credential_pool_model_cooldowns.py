@@ -69,10 +69,12 @@ def first_429_rotates(
     error_context: Optional[dict[str, Any]], pool: Any, failed: Any, model: Optional[str], base_url: Optional[str],
 ) -> bool:
     """Rotate on the first 429 instead of retrying the same credential: the allowance is spent, or the
-    provider's reset outlasts a live wait AND an idle sibling can take over. A sole credential keeps its
-    one retry for the long wait: benching it first would leave the next selection with nothing (#147070)."""
+    provider's reset outlasts a live wait (or its credit is held, however briefly) AND an idle sibling can
+    take over. A sole credential keeps its one retry for the wait: benching it first would leave the next
+    selection with nothing (#147070)."""
     return usage_allowance_spent(error_context) or (
-        _reset_outlasts_live_wait(error_context) and _idle_sibling(pool, failed, model, base_url))
+        (bool((error_context or {}).get("credit_hold")) or _reset_outlasts_live_wait(error_context))
+        and _idle_sibling(pool, failed, model, base_url))
 
 
 def _idle_sibling(pool: Any, failed: Any, model: Optional[str], base_url: Optional[str]) -> bool:

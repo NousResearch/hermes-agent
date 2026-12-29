@@ -112,7 +112,7 @@ export function DeleteProfileDialog({
         if (route) {
           dropTilesForProfile(profile.name, route)
         } else {
-          dropTilesForProfile(profile.name)
+          dropTilesForProfile(profile.name, undefined, ambient)
         }
 
         await onDeleted?.()

@@ -37,6 +37,7 @@ import { MESSAGE_PARTS_COMPONENTS } from '@/components/assistant-ui/thread/messa
 import { ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
 import { answersDeliveredResult, ResponseMessageIds } from '@/components/assistant-ui/thread/response-group'
 import { useResponseHover } from '@/components/assistant-ui/thread/response-hover'
+import { SavedMessageButton } from '@/components/assistant-ui/thread/saved-message'
 import { PendingReplyIndicator, TurnActivityIndicator } from '@/components/assistant-ui/thread/status'
 import { threadMessageIndex } from '@/components/assistant-ui/thread/thread-message-index'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
@@ -1676,6 +1677,7 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
         data-slot="aui_msg-actions"
       >
         <div className="aui-message-actions-desktop flex items-center justify-end gap-1.5">
+          <SavedMessageButton role="assistant" text={getMessageText()} />
           {canReply && (
             <TooltipIconButton onClick={startReply} tooltip={copy.reply}>
               <Codicon name="reply" size="0.875rem" />
@@ -1700,6 +1702,7 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
             listener, and the CSS already hides this cluster everywhere else. */}
         {touch && (
           <div className="aui-message-actions-touch items-center justify-end gap-1">
+            <SavedMessageButton role="assistant" text={getMessageText()} />
             {copyButton}
             <ActionsMenu
               ariaLabel={copy.moreActions}

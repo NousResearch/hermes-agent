@@ -8,6 +8,7 @@ import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/u
 import { sessionShouldHaveTranscript } from '@/app/session/hooks/use-session-actions/utils'
 import { Thread } from '@/components/assistant-ui/thread'
 import { BranchTipProvider } from '@/components/assistant-ui/thread/branch-tip'
+import { SavedMessageProvider } from '@/components/assistant-ui/thread/saved-message'
 import { TranscriptWindowProvider } from '@/components/assistant-ui/thread/transcript-window'
 import { FreePlanLimitProvider, useFreePlanLimitOwner } from '@/components/assistant-ui/thread/use-free-plan-limit'
 import { Backdrop } from '@/components/Backdrop'
@@ -40,6 +41,11 @@ import {
   sessionMatchesStoredId
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import {
+  isSessionOwnerRoute,
+  profileScopeForSessionOwner,
+  sessionOwnerMatchesRoute
+} from '@/store/session-request-router'
 import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 import { $transcriptTailBySessionId, transcriptTailState } from '@/store/transcript-tail'
@@ -286,10 +292,23 @@ export function ChatRuntimeBoundary({
     [chatScope, sessionKey]
   )
 
+  // A composer's display profile may be the backend override and its connection
+  // may be a placeholder. Only the bound runtime can authorize a bookmark.
+  const transcriptOwner =
+    !suppressMessages &&
+    isSessionOwnerRoute(resumedOwner) &&
+    sessionOwnerMatchesRoute(resumedOwner, routeOwner ?? undefined)
+      ? resumedOwner
+      : undefined
+  const historyScope = profileScopeForSessionOwner(transcriptOwner) ??
+    tailProfile ?? {
+      connectionId: connectionId || undefined,
+      profile: activeProfile
+    }
   const history = useHistoryWindow({
-    scopeKey: JSON.stringify([runtimeId, storedId, tailProfile, connectionId, activeProfile, suppressMessages]),
+    scopeKey: JSON.stringify([runtimeId, storedId, historyScope, connectionId, activeProfile, suppressMessages]),
     storedId,
-    scope: tailProfile ?? { connectionId: connectionId || undefined, profile: activeProfile },
+    scope: historyScope,
     isCurrent: () => !suppressMessages && view.$storedId.get() === storedId && view.$runtimeId.get() === runtimeId
   })
 
@@ -493,7 +512,9 @@ export function ChatRuntimeBoundary({
       <TranscriptWindowProvider value={transcriptWindow}>
         <FreePlanLimitProvider value={freeLimit}>
           <BranchTipProvider value={branchTip}>
-            <AssistantRuntimeProvider runtime={runtime}>{children}</AssistantRuntimeProvider>
+            <SavedMessageProvider owner={transcriptOwner}>
+              <AssistantRuntimeProvider runtime={runtime}>{children}</AssistantRuntimeProvider>
+            </SavedMessageProvider>
           </BranchTipProvider>
         </FreePlanLimitProvider>
       </TranscriptWindowProvider>

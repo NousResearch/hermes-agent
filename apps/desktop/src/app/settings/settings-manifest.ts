@@ -328,6 +328,11 @@ export const SETTINGS_MANIFEST = {
       'hideThreadTimeline',
       'timeline'
     ),
+    savedMessages: {
+      subpage: 'chat-display',
+      keywords: ['bookmarks', 'saved messages', 'chat', 'artifacts', 'library'],
+      copy: t => ({ label: t.artifacts.savedMessages, description: t.artifacts.savedMessagesDesc })
+    },
     reactions: redesignedAppearanceSetting(
       'chat-display',
       ['emoji', 'tapback', 'react', 'reactions'],

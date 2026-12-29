@@ -2978,6 +2978,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     refreshing: string
     indexing: string
     tabAll: string
+    savedMessages: string
+    savedMessagesDesc: string
+    saveMessage: string
+    removeBookmark: string
+    noSavedMessages: string
+    bookmarkFailed: string
+    bookmarkMissing: string
     tabImages: string
     tabFiles: string
     tabLinks: string

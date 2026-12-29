@@ -7,6 +7,7 @@ import { deleteProfile } from '@/hermes'
 import type * as GatewayStore from '@/store/gateway'
 import { activeGatewayConnectionId, retireLocalProfileGateways } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
+import { readSavedMessages, setMessageSaved } from '@/store/saved-messages'
 import { setConnection } from '@/store/session'
 import { $sessionTiles, openSessionTile } from '@/store/session-states'
 
@@ -29,6 +30,7 @@ vi.mock('@/components/ui/confirm-dialog', () => ({
 }))
 afterEach(() => {
   cleanup()
+  localStorage.clear()
   vi.clearAllMocks()
 })
 
@@ -74,6 +76,34 @@ it('retires no local gateway for an unscoped delete while a remote machine is ac
     expect($activeGatewayProfile.get()).toBe('default')
   } finally {
     setConnection(local('default'))
+  }
+})
+
+it('drops only local bookmarks on a fleet delete while a remote gateway is active', async () => {
+  const scope = { connectionId: 'local', profile: 'selena' }
+  const remote = { connectionId: 'studio', profile: 'selena' }
+  const row = { sessionId: 'same', rowId: 1, role: 'user' as const, timestamp: 1, title: 'title', preview: 'local' }
+  const other = { ...row, preview: 'remote' }
+  setMessageSaved(scope, row, true)
+  setMessageSaved(remote, other, true)
+  setConnection({
+    connectionId: 'studio',
+    mode: 'remote',
+    profile: 'selena',
+    baseUrl: 'https://remote.example'
+  } as HermesConnection)
+  $activeGatewayProfile.set('selena')
+  try {
+    await confirmDelete(
+      <DeleteProfileDialog onClose={vi.fn()} open profile={{ name: 'selena', path: '/agent' }} scope={scope} />
+    )
+    expect(deleteProfile).toHaveBeenCalledWith('selena', scope)
+    expect(readSavedMessages(scope)).toEqual([])
+    expect(readSavedMessages(remote)).toEqual([other])
+    expect($activeGatewayProfile.get()).toBe('selena')
+  } finally {
+    setConnection(local('default'))
+    $activeGatewayProfile.set('default')
   }
 })
 
@@ -151,4 +181,21 @@ it('deletes only the captured gateway owner when a same-named agent is foregroun
   expect($sessionTiles.get()).toEqual([])
   setConnection(local)
   expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['keep-local'])
+})
+
+it.each(['owner', 'scope', 'ambient'])('isolates remote bookmark delete on name reuse (%s)', async kind => {
+  const remote = { connectionId: 'studio', profile: 'selena' }
+  const local = { connectionId: 'local', profile: 'selena' }
+  const row = { sessionId: 'same', rowId: 1, role: 'user' as const, timestamp: 1, title: 'title', preview: 'private' }
+  setMessageSaved(local, row, true)
+  setMessageSaved(remote, row, true)
+  if (kind === 'ambient') {
+    vi.mocked(activeGatewayConnectionId).mockReturnValueOnce(remote.connectionId)
+  }
+  const props = kind === 'owner' ? { owner: remote } : kind === 'scope' ? { scope: remote } : {}
+  await confirmDelete(
+    <DeleteProfileDialog onClose={vi.fn()} open profile={{ name: 'selena', path: '/agent' }} {...props} />
+  )
+  expect(readSavedMessages(remote)).toEqual([])
+  expect(readSavedMessages(local)).toEqual([row])
 })

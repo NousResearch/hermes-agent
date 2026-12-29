@@ -207,7 +207,7 @@ def begin_turn_steering(agent) -> None:
 
 def turn_steering_over(agent) -> bool:
     """The turn already handed back its leftover steers: one buffered now waits for whatever turn comes next."""
-    return getattr(agent, "_turn_steering_over", False) is True
+    return vars(agent).get("_turn_steering_over") is True
 
 
 def _redirect_text(parts: list[SteerPart]) -> Optional[str]:

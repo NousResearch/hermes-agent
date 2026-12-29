@@ -318,10 +318,19 @@ def test_data_of_one_script_is_not_a_reason_to_refuse_the_next(refusal):
 
 
 def test_data_with_too_many_lines_to_check_is_refused(refusal):
-    files = {"/srv/tool": b"echo \x00\n" + b"# hermes\n" * 17_000}
-    answer = refusal("bash /srv/tool", files)
+    files = {"/srv/tool": b"echo ok\n\x00\n" + b"# hermes\n" * 17_000}
+    for tool in (files["/srv/tool"], b"echo \x00\n" + files["/srv/tool"]):  # with and without a line before the NUL
+        answer = refusal("bash /srv/tool", {"/srv/tool": tool})
+        assert answer is not None and "scan budget was exhausted" in answer
+    mention = "cat <<'EOF'\nbash /srv/tool\nEOF"
+    assert refusal(mention, files) is None
+    # A run that follows the mention, in a script read later or by the code of a program, is still a run.
+    answer = refusal("bash /srv/m.sh && bash /srv/r.sh", {
+        "/srv/m.sh": mention.encode(), **files, "/srv/r.sh": b"bash /srv/tool\n"})
     assert answer is not None and "scan budget was exhausted" in answer
-    assert refusal("cat <<'EOF'\nbash /srv/tool\nEOF", files) is None
+    code = b'#!/usr/bin/env python3\nos.system("/srv/tool.sh")\n'
+    answer = refusal("/srv/run", {"/srv/run": code, "/srv/tool.sh": files["/srv/tool"]})
+    assert answer is not None and "scan budget was exhausted" in answer
 
 
 def test_script_before_a_nul_keeps_the_scan_limits(refusal):

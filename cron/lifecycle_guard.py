@@ -511,6 +511,7 @@ class _LifecycleScanBudget:
         "remote_dirs",
         "remote_reads_remaining",
         "scanned_bodies",
+        "unchecked_data",
     )
 
     def __init__(self) -> None:
@@ -533,6 +534,8 @@ class _LifecycleScanBudget:
         self.remote_dirs: dict[Path, str] = {}
         # The budget of the data behind one remote script (see _scan_appended_data).
         self.for_data = False
+        # Remote scripts whose data was too much to check: a run is refused, also after a mention read them.
+        self.unchecked_data: set[Path] = set()
         # (path, heredoc body) -> strongest check level it was scanned at.
         self.body_levels: dict[tuple[Path, str], int] = {}
 
@@ -1515,8 +1518,12 @@ def _launchctl_parts(text: str) -> tuple[bool, bool]:
     return bool(_LAUNCHCTL_LIFECYCLE_VERBS_RE.search(run)), bool(_HERMES_GATEWAY_LABEL_RE.search(run))
 
 
+def _unchecked_data_refuses(budget: _LifecycleScanBudget, path: Path, executed: bool, depth: int) -> bool:
+    return executed and path in budget.unchecked_data and _budget_exhausted(budget, "text behind a NUL", depth)
+
+
 def _scan_appended_data(
-    script: str, data: str, *, cwd: str, depth: int, budget: _LifecycleScanBudget,
+    script: str, data: str, *, path: Path, depth: int, budget: _LifecycleScanBudget,
     read_remote_script: Optional[_ReadRemoteScriptFn], executed: bool,
 ) -> bool:
     """Whether the text behind a remote *script*'s first NUL holds a lifecycle command. Mostly that is the
@@ -1531,7 +1538,9 @@ def _scan_appended_data(
     files = [strip_inert_heredoc_bodies(piece, mask_code_consumers=False) for piece in data.split("\x00")]
     suspects = _lines_with_lifecycle_words("".join(files))
     if not _LifecycleScanBudget().charge_text("\n".join(suspects)):
-        return executed and _budget_exhausted(budget, "text behind a NUL", depth)
+        resolved = _resolve_lenient(path)
+        budget.unchecked_data.add(resolved)
+        return _unchecked_data_refuses(budget, resolved, executed, depth)
     if any(map(_direct_lifecycle_scan, suspects)):
         return True
     verb, label = _launchctl_parts(strip_inert_heredoc_bodies(script, mask_code_consumers=False))
@@ -1544,7 +1553,7 @@ def _scan_appended_data(
         own.remote_reads_remaining = _MAX_APPENDED_DATA_REMOTE_READS
     text = "\n".join(line for line in _LOGICAL_LINE_END_RE.split(data.replace("\x00", "")) if "\ufffd" not in line)
     return len(text) <= _MAX_APPENDED_DATA_WALK_CHARS and _contains_unsafe_gateway_action(
-        text, cwd=cwd, depth=depth, visited={}, budget=own, read_remote_script=read_remote_script,
+        text, cwd=str(path.parent), depth=depth, visited={}, budget=own, read_remote_script=read_remote_script,
         executed=False) and own.refusal is None
 
 
@@ -1613,7 +1622,7 @@ def _read_walk_candidate(
             return None, False
         remote_text, data = _split_appended_data(read_remote_script(str(script_path)) or "")
         if data and _scan_appended_data(
-            remote_text, data, cwd=str(script_path.parent), depth=depth + 1, budget=budget,
+            remote_text, data, path=script_path, depth=depth + 1, budget=budget,
             read_remote_script=read_remote_script, executed=candidate_executed,
         ):
             return None, True
@@ -1768,7 +1777,8 @@ def _contains_unsafe_gateway_action(
         if run and as_shell:
             visited[resolved] = _CHECKED_AS_SHELL
         script_dir = budget.remote_dirs.get(resolved) or _resolve_script_directory(str(resolved)) or cwd
-        if recurse(script_text, script_dir, run, rescan=rescan, soft_refs=(candidate_executed or soft) and not as_shell):
+        if _unchecked_data_refuses(budget, resolved, run, depth) or recurse(
+                script_text, script_dir, run, rescan=rescan, soft_refs=(candidate_executed or soft) and not as_shell):
             return True
     return False
 

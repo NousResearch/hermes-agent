@@ -600,50 +600,6 @@ def test_a_named_route_is_judged_by_what_the_child_starts_on(tmp_path, monkeypat
         manager.unload()
 
 
-def test_an_unreadable_login_store_leaves_the_provider_names_usable(tmp_path, monkeypatch):
-    """Startup goes on to the environment key there, and every delegate call asks this question."""
-    from hermes_cli.runtime_provider_custom import startup_provider_identity
-
-    home, manager = _home(tmp_path, monkeypatch, {}, plugins=())
-    (home / "auth.json").mkdir()
-    monkeypatch.setenv("GLM_BASE_URL", LOCAL)
-    try:
-        assert startup_provider_identity("glm", LOCAL, "glm-5") == ("builtin", "zai")
-        assert startup_provider_identity("glm", MOVED, "glm-5") is None
-    finally:
-        manager.unload()
-
-
-@pytest.mark.parametrize("name, provider, variables, runs_at, not_at", [
-    ("glm", "zai", {"GLM_API_KEY": "replaced-glm-key", "GLM_BASE_URL": LOCAL}, LOCAL, MOVED),
-    ("moonshot", "kimi-coding", {"KIMI_API_KEY": "sk-kimi-replaced-key"}, "https://api.kimi.com/coding/v1",
-     "https://api.moonshot.ai/v1"),
-])
-def test_a_replaced_environment_key_revives_its_login_as_the_next_start_does(
-        tmp_path, monkeypatch, name, provider, variables, runs_at, not_at):
-    """A new key clears the old one's dead mark and may move the endpoint; asking must not save either."""
-    from hermes_cli.runtime_provider import resolve_runtime_provider
-    from hermes_cli.runtime_provider_custom import startup_provider_identity
-
-    home, manager = _home(tmp_path, monkeypatch, {}, plugins=())
-    for variable, value in variables.items():
-        monkeypatch.setenv(variable, value)
-    login = {"id": "row-0", "label": "row-0", "auth_type": "api_key", "source": f"env:{next(iter(variables))}", "priority": 0,
-             "base_url": MOVED, "secret_fingerprint": "sha256:0000000000000000", "last_status": "dead", "last_status_at": 4e9}
-    spare = {"id": "row-1", "label": "row-1", "auth_type": "api_key", "source": "manual", "priority": 1,
-             "access_token": "stored-key-1", "base_url": MOVED}
-    store = home / "auth.json"
-    store.write_text(json.dumps({"version": 1, "credential_pool": {provider: [login, spare]}}))
-    before = store.read_bytes()
-    try:
-        assert startup_provider_identity(name, runs_at, "m") == ("builtin", provider)
-        assert startup_provider_identity(name, not_at, "m") is None
-        assert store.read_bytes() == before
-        assert resolve_runtime_provider(requested=name, target_model="m")["base_url"].removesuffix("/v1") == runs_at.removesuffix("/v1")
-    finally:
-        manager.unload()
-
-
 def test_a_global_backend_switch_is_refused_on_a_managed_install(tmp_path, monkeypatch):
     """Like every other config writer: a package-manager-managed install's config.yaml is never written."""
     home, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options"})

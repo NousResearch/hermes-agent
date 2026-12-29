@@ -518,44 +518,24 @@ def _login_url(rp, route: str, model: str, model_cfg: dict[str, Any], entry: Any
     return str(rp._runtime(route, api_mode, rp._finalize_base_url(route, api_mode, url), "")["base_url"] or "").rstrip("/")
 
 
-def _env_login_url(rp, route: str, saved: Any, token: str) -> str:
-    """The URL the pool seeder (``_seed_from_env``) gives an environment key. Z.AI's own derivation probes the network, so
-    there the *saved* answer stands until the next start."""
-    from agent.credential_pool import AUTH_TYPE_API_KEY
-    from agent.credential_pool.seeding import _ENV_SEED_PROFILE_BASE_URL, _profile_seeds_pool, get_env_prefer_dotenv
-    from hermes_cli.auth_declared_providers import resolve_provider_base_url
-    from hermes_cli.route_identity import provider_owns_route
-
-    registered = rp.PROVIDER_REGISTRY.get(route)
-    if registered is None or registered.auth_type != AUTH_TYPE_API_KEY or _profile_seeds_pool(route):
-        return str(saved or "")
-    if registered.base_url_env_var and (url := get_env_prefer_dotenv(registered.base_url_env_var).rstrip("/")):
-        return url
-    if route == "zai":
-        return str(saved) if provider_owns_route(route, saved, {}) is True else registered.inference_base_url
-    if route in _ENV_SEED_PROFILE_BASE_URL:
-        return resolve_provider_base_url(route, token, registered.inference_base_url, "", bundled_only=True)
-    return registered.inference_base_url
-
-
 def pickable_login_urls(rp, route: str, model: Optional[str], model_cfg: dict[str, Any]) -> set[Optional[str]]:
     """The endpoints of the stored logins ``_resolve_from_pool`` may pick for *route* now; empty when it can pick none, and
     None among them for a login with a placeholder key, which startup picks and then leaves for the configured URL.
     Under ``fill_first`` that is one login. The other strategies move on with every start, the one that made a running
-    child included, so any eligible login counts. The saved rows are brought up to date in memory only: none is saved,
-    probed, refreshed or counted."""
+    child included, so any eligible login counts. The rows are the ones startup hydrates (``hydrate_pool_rows``), made in
+    memory only: none is saved, probed, refreshed or counted. A login whose saved URL cannot be read is skipped."""
     from agent.credential_pool import STRATEGY_FILL_FIRST, PooledCredential, get_pool_strategy
-    from agent.credential_pool.seeding import _env_payload, _normalize_pool_priorities, _upsert_entry, get_env_prefer_dotenv
+    from agent.credential_pool.seeding import _profile_seeds_pool, hydrate_pool_rows
     from agent.credential_pool_selection import eligible_pool_entries
+    from hermes_cli.config_store import without_config_backups
 
+    if _profile_seeds_pool(route):
+        return set()  # the profile may validate or exchange keys over the network; the configured URL decides
     try:
-        entries = [PooledCredential.from_dict(route, row) for row in rp.auth_mod.read_credential_pool(route) if isinstance(row, dict)]
-        for source, saved in [(entry.source, entry.base_url) for entry in entries if entry.source.startswith("env:")]:
-            variable = source.removeprefix("env:")  # these rows are saved without their key
-            if (token := get_env_prefer_dotenv(variable)) and not rp.auth_mod.is_source_suppressed(route, source):
-                payload = _env_payload(env_var=variable, token=token, base_url=_env_login_url(rp, route, saved, token))
-                _upsert_entry(entries, route, source, {"source": source, **payload})
-        _normalize_pool_priorities(route, entries)
+        rows = [row for row in rp.auth_mod.read_credential_pool(route) if isinstance(row, dict)]
+        entries = [PooledCredential.from_dict(route, row) for row in rows]
+        with without_config_backups():
+            hydrate_pool_rows(route, entries, {entry.id for entry in entries}, offline=True)
         eligible = eligible_pool_entries(sorted(entries, key=lambda entry: entry.priority), model=model or None)
     except Exception as exc:  # health: allow BLE001 -- startup goes on without a pool it cannot load (_optional_runtime_pool)
         logger.debug("Stored %s logins unreadable: %s", route, type(exc).__name__)
@@ -563,5 +543,13 @@ def pickable_login_urls(rp, route: str, model: Optional[str], model_cfg: dict[st
     if get_pool_strategy(route) == STRATEGY_FILL_FIRST:
         eligible = eligible[:1]
     effective_model = rp._effective_model(model_cfg, model)
-    return {_login_url(rp, route, effective_model, model_cfg, entry) if rp.has_usable_secret(rp._pool_entry_api_key(entry)) else None
-            for entry in eligible}
+    urls: set[Optional[str]] = set()
+    for entry in eligible:
+        if not rp.has_usable_secret(rp._pool_entry_api_key(entry)):
+            urls.add(None)
+            continue
+        try:
+            urls.add(_login_url(rp, route, effective_model, model_cfg, entry))
+        except (AttributeError, TypeError, ValueError) as exc:  # a hand-edited base_url startup cannot use either
+            logger.debug("Stored %s login %s has an unusable URL: %s", route, entry.id, type(exc).__name__)
+    return urls

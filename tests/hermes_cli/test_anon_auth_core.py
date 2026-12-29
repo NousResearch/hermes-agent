@@ -271,6 +271,26 @@ class TestLogout:
         assert _shared_store(tmp_path) == {}
         assert "nous" not in _load_auth_store().get("providers", {})
 
+    def test_logout_names_a_shared_login_it_could_not_remove(self, portal, tmp_path, monkeypatch, capsys):
+        """The next start signs in from that file again, so the command must not report a finished logout."""
+        from types import SimpleNamespace
+        from hermes_cli import auth_nous
+        from hermes_cli.auth import logout_command
+        auth_nous.persist_nous_credentials({"access_token": _jwt(client_id="hermes-cli", account_tier="free"),
+                                            "refresh_token": "rt-1", "expires_at": "2030-01-01T00:00:00+00:00",
+                                            "auth_method": "oauth_device_code"})
+
+        def _locked_by_another_process(*_args, **_kwargs):
+            raise TimeoutError("lock busy")
+
+        monkeypatch.setattr(auth_nous, "_nous_shared_store_lock", _locked_by_another_process)
+        with pytest.raises(SystemExit) as stopped:
+            logout_command(SimpleNamespace(provider="nous"))
+        assert str(tmp_path / "shared-store" / "nous_auth.json") in str(stopped.value)
+        assert "Logged out" not in capsys.readouterr().out
+        assert _shared_store(tmp_path)["refresh_token"] == "rt-1"
+        assert "nous" not in _load_auth_store().get("providers", {})  # this profile is signed out all the same
+
 
 class TestModelSwitchCopy:
     def test_switching_away_from_welcome_names_the_account_path_not_another_provider(self, portal, monkeypatch):

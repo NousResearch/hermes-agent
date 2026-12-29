@@ -53,6 +53,8 @@ _STATE_PATHS = (
     "*", "inputs/.project-root", "locks/*", "leases/*", "leases/*/*", "leases/*/*/*",
     "environments/*", "environments/*/.leases", "environments/*/.leases/*", "pm-runtime/*",
     "pm-runtime/generations/*", "pm-runtime/generations/*/.leases", "pm-runtime/generations/*/.leases/*")
+# Trees already renamed for removal; PM never takes them for a tool or an environment.
+_SET_ASIDE = (".reclaim-", ".trash-")
 _STORE_LOCK_SECONDS = 5.0
 # A background installer the last launch started exits soon after its checkout is gone.
 _LEASE_WAIT_SECONDS = 15.0
@@ -281,11 +283,14 @@ def _remove_entry(entry: Path) -> str | None:
     try:
         if _GENERATION.fullmatch(entry.name):
             _reclaim(entry)  # leaves one a running process holds
-            return "a running process still uses it" if entry.exists() else None
+            if entry.exists():
+                return "a running process still uses it"
+            left = next(entry.parent.glob(f".trash-{entry.name}-*"), None)
+            return f"still in use; you can delete {left} once Hermes has exited" if left else None
         if not entry.is_dir():
             entry.unlink(missing_ok=True)
             return None
-        aside = entry if entry.name.startswith(".reclaim-") else entry.with_name(f".reclaim-{uuid.uuid4().hex}")
+        aside = entry if entry.name.startswith(_SET_ASIDE) else entry.with_name(f".reclaim-{uuid.uuid4().hex}")
         if aside != entry:
             entry.rename(aside)
     except OSError as exc:
@@ -303,27 +308,15 @@ def _remove_folder(folder: _Folder) -> list[str]:
     ours, _ = folder.entries()
     trees = [entry for entry in ours if entry.is_dir()]
     kept = [f"{entry}: {reason}" for entry in trees if (reason := _remove_entry(entry))]
-    if not any(entry.exists() for entry in trees if not entry.name.startswith(".reclaim-")):
-        # The records go only once nothing they describe is left. Listed again: reclaiming an
-        # environment leaves a lease file. The store lock is still held; see ``_drop_store_lock``.
+    if not any(entry.exists() for entry in trees if not entry.name.startswith(_SET_ASIDE)):
+        # The records go only once nothing they describe is left. The empty lock file stays: installers
+        # wait on the file they opened (``Store.install_lock``), and a new one would let two run at once.
+        # Listed again: reclaiming an environment leaves a lease file.
         records = [entry for entry in folder.entries()[0] if not entry.is_dir() and entry.name != ".install.lock"]
         kept += [f"{entry}: {reason}" for entry in records if (reason := _remove_entry(entry))]
-    return kept
-
-
-def _drop_store_lock(folder: _Folder) -> None:
-    """Remove a cleared folder's lock file, then the folder if nothing is left in it.
-
-    On POSIX this runs while the lock is held, so a waiter sees the file go and retries (``lock_path``).
-    Windows cannot unlink an open file: there it runs after the release, and an install that already
-    waits for the lock keeps it.
-    """
-    lock = folder.path / ".install.lock"
     with contextlib.suppress(OSError):
-        ours, _ = folder.entries()
-        if lock in ours and all(entry.name == ".install.lock" or entry.name.startswith(".reclaim-") for entry in ours):
-            lock.unlink()
         folder.path.rmdir()
+    return kept
 
 
 @contextlib.contextmanager
@@ -344,7 +337,6 @@ def _remove_shared(plan: RuntimeRemoval, cleared: set[Path], held: bool) -> tupl
     folders = [folder for folder in _shared_folders(plan.root) if folder.path in plan.shared]
     removed: list[Path] = []
     kept: list[str] = []
-    done: list[_Folder] = []
     store = plan.root / "tools"
     with _store_lock(store) if store in plan.shared else contextlib.nullcontext(True) as locked:
         going, others, unclear = _states(plan.root, plan.project_root, checkout_removed=True)
@@ -360,12 +352,6 @@ def _remove_shared(plan: RuntimeRemoval, cleared: set[Path], held: bool) -> tupl
             stuck = _remove_folder(folder)
             kept += stuck
             removed += [] if stuck else [folder.path]
-            done.append(folder)
-            if os.name != "nt":
-                _drop_store_lock(folder)
-    if os.name == "nt":
-        for folder in done:
-            _drop_store_lock(folder)
     return removed, kept
 
 

@@ -74,7 +74,7 @@ def install(tmp_path, monkeypatch):
         monkeypatch.setattr(uninstall, name, lambda *args, **kwargs: [])
     monkeypatch.setattr(gui_uninstall, "uninstall_gui", lambda *args, **kwargs: False)
     monkeypatch.setattr(gui_uninstall, "desktop_userdata_dir", lambda: tmp_path / "userdata")
-    return SimpleNamespace(home=home, checkout=checkout, state=_state(home, checkout), data=data)
+    return SimpleNamespace(home=home, checkout=checkout, lock=home / "tools" / ".install.lock", state=_state(home, checkout), data=data)
 
 
 def _run(*, dry_run: bool = False) -> None:
@@ -86,7 +86,8 @@ def _files(root: Path) -> dict[str, bytes]:
 
 
 def _present(home: Path) -> list[str]:
-    return [name for name in SHARED if (home / name).exists()]
+    """The shared folders that still hold something besides the empty lock file installers wait on."""
+    return [name for name in SHARED if (home / name).is_dir() and os.listdir(home / name) != [".install.lock"]]
 
 
 def test_only_install_takes_its_runtime_and_the_dry_run_says_so(install, capsys):
@@ -100,7 +101,7 @@ def test_only_install_takes_its_runtime_and_the_dry_run_says_so(install, capsys)
     assert not install.checkout.exists() and not (install.home / "installs").exists()
     assert _present(install.home) == []
     assert all(str(path) in preview for path in (install.state, *(install.home / name for name in SHARED)))
-    assert set(_files(install.home)) == {str(path.relative_to(install.home)) for path in install.data}
+    assert set(_files(install.home)) == {str(path.relative_to(install.home)) for path in (*install.data, install.lock)}
 
 
 def test_files_the_user_put_there_stay(install, capsys):
@@ -112,7 +113,7 @@ def test_files_the_user_put_there_stay(install, capsys):
         "environments/mine/pyvenv.cfg")]
     _run()
     assert all(path.is_file() for path in mine)
-    assert set(os.listdir(install.home / "tools")) == {
+    assert set(os.listdir(install.home / "tools")) - {".install.lock"} == {
         path.relative_to(install.home / "tools").parts[0] for path in mine if path.is_relative_to(install.home / "tools")}
     assert not install.state.exists()
     assert f"{install.home / 'tools' / 'box-cli'}: not recognised as created by Hermes" in capsys.readouterr().out
@@ -312,7 +313,7 @@ def test_a_link_named_like_a_tool_is_the_users(install, tmp_path):
     link = install.home / "tools" / "node-26.15.1-linux-arm64"
     link.symlink_to(target, target_is_directory=True)
     _run()
-    assert os.listdir(install.home / "tools") == [link.name] and (target / "bin" / "node").is_file()
+    assert set(os.listdir(install.home / "tools")) == {link.name, ".install.lock"} and (target / "bin" / "node").is_file()
 
 
 def test_a_tool_that_cannot_be_deleted_is_not_left_half_installed(install, monkeypatch, capsys):
@@ -329,9 +330,27 @@ def test_a_tool_that_cannot_be_deleted_is_not_left_half_installed(install, monke
     monkeypatch.setattr(pm.uninstall, "remove_tree", locked)
     monkeypatch.setattr(pm.uninstall.shutil, "rmtree", locked)
     _run()
-    [left] = os.listdir(install.home / "tools")
+    [left] = set(os.listdir(install.home / "tools")) - {".install.lock"}
     assert left.startswith(".reclaim-") and str(install.home / "tools" / left) in capsys.readouterr().out
     assert not (install.home / "cache" / "uv").exists()
+
+
+def test_an_environment_that_cannot_be_deleted_is_named(install, monkeypatch, capsys):
+    rmtree = shutil.rmtree
+    monkeypatch.setattr(shutil, "rmtree", lambda path, **kwargs: None if ".trash-" in str(path) else rmtree(path, **kwargs))
+    _run()
+    [left] = (install.home / "environments" / "documents").glob(".trash-*")
+    assert f"you can delete {left}" in capsys.readouterr().out
+
+
+def test_installers_already_waiting_for_the_store_still_share_one_lock(install):
+    """They wait on the file they opened: a second file would let two of them write at once."""
+    waiting = os.open(install.lock, os.O_RDWR)
+    try:
+        _run()
+        assert os.path.samestat(os.fstat(waiting), install.lock.stat())
+    finally:
+        os.close(waiting)
 
 
 def test_files_the_uninstaller_itself_has_open_do_not_keep_the_tools(install, monkeypatch, capsys):

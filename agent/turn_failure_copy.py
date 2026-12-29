@@ -725,9 +725,13 @@ def without_provider_text(response: str, result: Mapping[str, Any]) -> str:
     detail = str(result.get("error") or "").removeprefix("content_policy_blocked: ")
     if not (response and detail and result.get("failed")):
         return response
-    response = response.replace(f"\n\nProvider said: {detail}", "")
-    if result.get("failure_reason") == FailoverReason.billing.value:
-        response = response.replace(f": {detail}", ".", 1)  # "Billing or credits exhausted: <error>"
+    # A billing reply quotes the error after its label ("Billing or credits exhausted: <error>").
+    billing = result.get("failure_reason") == FailoverReason.billing.value
+    # Hermes' copy closes the reply, with at most its own guidance after the quote: the last match is
+    # the quote, and the same words earlier in the reply are the model's.
+    head, quote, tail = response.rpartition(f": {detail}" if billing else f"\n\nProvider said: {detail}")
+    if quote and (not tail or tail.startswith("\n\n")):
+        return head + ("." if billing else "") + tail
     return response
 
 

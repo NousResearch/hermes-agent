@@ -7,11 +7,13 @@ reply. See #156287 and #81222.
 """
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from openai.types.chat import ChatCompletion
 
 from agent import retry_utils
+from gateway.response_filters import strip_trailing_silence_marker
 from gateway.run_turn import GatewayTurnMixin
 from run_agent import AIAgent
 
@@ -27,12 +29,21 @@ class _Refused(RuntimeError):
         self.status_code = status_code
 
 
+def _refusal_in_the_answer(text):
+    """An HTTP 200 whose answer is a safety refusal (``finish_reason: content_filter``)."""
+    return ChatCompletion(id="test", created=1, model="test-model", object="chat.completion", choices=[
+        {"index": 0, "finish_reason": "content_filter", "message": {"role": "assistant", "content": text}}])
+
+
 REFUSALS = {
     "auth": _Refused(401, f"Incorrect API key, {PROVIDER_TEXT}"),
     "model_missing": _Refused(404, f"The model does not exist, {PROVIDER_TEXT}"),
     "billing": _Refused(402, f"Insufficient credits, {PROVIDER_TEXT}"),
     "exhausted": _Refused(503, f"Service unavailable, {PROVIDER_TEXT}"),
     "content_policy": _Refused(400, f"Content Exists Risk, {PROVIDER_TEXT}"),
+    "refusal_in_the_answer": lambda *_a, **_k: _refusal_in_the_answer(f"I can't help: {PROVIDER_TEXT}"),
+    # The refusal closes with a line the gateway strips from every reply before it is sent.
+    "refusal_ending_in_a_silence_marker": lambda *_a, **_k: _refusal_in_the_answer(f"I can't help: {PROVIDER_TEXT}\nNO_REPLY"),
 }
 
 
@@ -50,8 +61,9 @@ class _Runner(GatewayTurnMixin):
         return SimpleNamespace(turn=SimpleNamespace(agent=SimpleNamespace(provider="custom")))
 
 
-def _failed_turn(kind):
-    """The result of a real turn whose every model call got the refusal ``kind``."""
+def _failed_turn(kind, streamed_first=""):
+    """The result of a real turn whose every model call got the refusal ``kind``, after the model had
+    already streamed ``streamed_first`` to the user."""
     with (
         patch("tools.schemas.get_tool_definitions", return_value=[]),
         patch("tools.schemas.check_toolset_requirements", return_value={}),
@@ -61,12 +73,20 @@ def _failed_turn(kind):
         agent = AIAgent(api_key="test-" + "key-12345678", base_url="http://127.0.0.1:9/v1", provider="custom",
                         model="test-model", quiet_mode=True, skip_context_files=True, skip_memory=True)
     agent.client = MagicMock()
+
+    def call(*_a, **_k):
+        agent._current_streamed_assistant_text = streamed_first
+        if isinstance(REFUSALS[kind], Exception):
+            raise REFUSALS[kind]
+        return REFUSALS[kind]()
+
     with (
-        patch.object(agent, "_interruptible_api_call", side_effect=REFUSALS[kind]),
+        patch.object(agent, "_interruptible_api_call", side_effect=call),
         patch.object(agent, "_try_activate_fallback", return_value=False),
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
+        patch.object(agent, "_dump_api_request_debug"),
         patch.object(retry_utils, "jittered_backoff", lambda *a, **k: 0.0),
     ):
         result = agent.run_conversation("hello")
@@ -103,7 +123,8 @@ async def test_chat_reply_keeps_the_sentence_and_drops_the_provider_text(failed,
 @pytest.mark.asyncio
 @pytest.mark.parametrize("platform", RAW_SURFACES)
 async def test_local_and_programmatic_surfaces_keep_the_full_reply(failed, platform):
-    assert await _chat_reply(dict(failed), platform) == failed["final_response"]
+    # Every surface drops a closing silence-marker line; nothing else changes.
+    assert await _chat_reply(dict(failed), platform) == strip_trailing_silence_marker(failed["final_response"])
 
 
 @pytest.mark.asyncio
@@ -113,18 +134,42 @@ async def test_billing_reply_ends_the_label_instead_of_quoting_the_error():
 
 
 @pytest.mark.asyncio
-async def test_an_answer_delivered_before_the_failure_stays_whole():
-    result = _failed_turn("auth")
-    answer = "Here is the first half.\n\nProvider said: this is the model quoting somebody else"
-    result["final_response"] = f"{answer}\n\n{result['final_response']}"
+async def test_an_answer_streamed_before_the_failure_stays_whole():
+    """Even when the model had written the very words the provider then answered with."""
+    error = _failed_turn("auth")["error"]
+    answer = f"The log shows this line:\n\nProvider said: {error}\n\nI will look into it."
+    result = _failed_turn("auth", streamed_first=answer)
+    assert result.get("partial") and result["final_response"].startswith(answer), result
     reply = await _chat_reply(result, "telegram")
-    assert reply.startswith(answer + "\n\n") and not any(part in reply for part in PROVIDER_ONLY), reply
+    assert reply.startswith(answer + "\n\n") and reply.count("Provider said") == 1, reply
+    assert "rejected your API key" in reply
 
 
 @pytest.mark.asyncio
-async def test_a_finished_answer_that_quotes_the_same_words_is_not_cut():
-    answer = f"The log shows this line.\n\nProvider said: {PROVIDER_TEXT}"
-    result = {"final_response": answer, "messages": [], "api_calls": 1, "completed": True, "failed": False,
+@pytest.mark.parametrize("platform, quoted", [("telegram", False), ("api_server", True)])
+async def test_the_reply_sent_before_a_queued_follow_up_follows_the_same_rule(platform, quoted):
+    result = _failed_turn("model_missing")
+    runner = _Runner()
+    runner._record_room_silence_decision = AsyncMock()
+    runner._deliver_queued_first_response = AsyncMock(return_value=True)
+    turn = MagicMock(mute_notification_reply=False, stream_consumer_holder=[None], session_key="k",
+                     source=SimpleNamespace(chat_id="c1", platform=SimpleNamespace(value=platform)))
+    await runner._run_agent_deliver_first_response(turn, MagicMock(), result, result, None)
+    sent = runner._deliver_queued_first_response.call_args.args[0]
+    assert "isn't available on custom" in sent
+    assert ("Provider said" in sent) is quoted and all((part in sent) is quoted for part in PROVIDER_ONLY), sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed, answer", [
+    # A finished answer that quotes the words.
+    (False, f"The log shows this line.\n\nProvider said: {PROVIDER_TEXT}"),
+    # A failure whose own sentence has no quote (the provider worded it for display), after an
+    # answer that runs on past the same words.
+    (True, f"The log shows this line.\n\nProvider said: {PROVIDER_TEXT}, twice.\n\nSign in again with `example login`."),
+])
+async def test_the_same_words_in_the_models_answer_are_not_cut(failed, answer):
+    result = {"final_response": answer, "messages": [], "api_calls": 1, "completed": not failed, "failed": failed,
               "error": PROVIDER_TEXT}
     assert await _chat_reply(result, "telegram") == answer
 

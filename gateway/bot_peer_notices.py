@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from agent.turn_failure_copy import without_provider_text
+
 
 def automatic_notices_allowed(source: Any) -> bool:
     """False when the message came from a known bot (``SessionSource.is_bot``, a bool: the platform's
@@ -41,6 +43,16 @@ def runtime_copy_withheld(source: Any, result: dict, text: str) -> bool:
         bool(result.get("failed")) or text == "(empty)" or is_exhausted_empty_terminal(result, text))
 
 
+def without_provider_text_in_chat(source: Any, result: dict, text: str) -> str:
+    """``text`` as a chat shows a failed turn: everybody in the chat reads it, so the provider's own
+    error text is left out (``without_provider_text``). Local and programmatic surfaces keep it."""
+    from gateway.run import _gateway_surface_passes_raw_text
+
+    if _gateway_surface_passes_raw_text(getattr(source, "platform", None)):
+        return text
+    return without_provider_text(text, result)
+
+
 def present_reply(source: Any, result: dict, text: str) -> tuple[str, str]:
     """What ``source`` (the author this reply answers) is shown for ``text``: ``(words, media)``.
 
@@ -59,6 +71,7 @@ def present_reply(source: Any, result: dict, text: str) -> tuple[str, str]:
         media = ""
     if runtime_copy_withheld(source, result, text):
         return "", "" if result.get("failed") else media
+    text = without_provider_text_in_chat(source, result, text)
     if media:
         from gateway.response_filters import is_intentional_silence_agent_result
 

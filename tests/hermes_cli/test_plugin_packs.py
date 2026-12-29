@@ -12,6 +12,7 @@ from unittest import mock
 import pytest
 import hermes_yaml as yaml
 
+from hermes_constants import get_hermes_home
 from hermes_cli.plugin_packs import (
     PackError,
     ResolvedPackPlugin,
@@ -184,7 +185,7 @@ def test_sanitized_entry_config_redacts_credential_bearing_values():
     with mock.patch("hermes_cli.config.read_raw_config_readonly", return_value=fake_cfg):
         result = real_sanitized_entry_config("demo")
     assert "hunter2" not in result["dsn"]
-    assert result["dsn"] == "postgres://admin:***@db.example.com/app"
+    assert result["dsn"] == "postgres://***:***@db.example.com/app"
 
 
 def test_sanitized_entry_config_redacts_even_when_redaction_is_disabled(monkeypatch):
@@ -196,7 +197,7 @@ def test_sanitized_entry_config_redacts_even_when_redaction_is_disabled(monkeypa
     }}}}
     with mock.patch("hermes_cli.config.read_raw_config_readonly", return_value=fake_cfg):
         result = real_sanitized_entry_config("demo")
-    assert result["dsn"] == "postgres://admin:***@db.example.com/app"
+    assert result["dsn"] == "postgres://***:***@db.example.com/app"
 
 
 def test_parse_pack_validates_config_section():
@@ -560,6 +561,42 @@ def test_export_strips_secret_and_capability_config_keys(tmp_path, monkeypatch):
     assert "granted_capabilities" not in text
     assert "allow_tool_override" not in text
     assert "voice: nova" in text
+
+
+def test_export_of_a_real_install_carries_no_credential(tmp_path, monkeypatch):
+    """The real config.yaml, environment and install metadata through ``export_pack``: a ``${VAR}``
+    stays a reference, and credentials typed into config values or a clone URL are left out."""
+    secret, typed = "tok" + "-TEST-0123456789", "typed" + "-pass-4711"
+    monkeypatch.setenv("MY_SVC_TOKEN", secret)
+    home = get_hermes_home()
+    metadata = {
+        "demo": {"pinned": True, "revision": SHA_A, "source": f"https://bob:{typed}@git.example.com/o/demo.git#sub/dir"},
+        "hub": {"pinned": True, "revision": SHA_B, "source": f"https://{typed}@github.com/owner/hub.git"},
+        "ssh": {"pinned": True, "revision": SHA_B, "source": "ssh://git@git.example.com/o/ssh.git"},
+    }
+    for name in metadata:
+        (home / "plugins" / name).mkdir(parents=True)
+    (home / "plugins" / ".install-metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+    (home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"entries": {"demo": {
+        "endpoint": "https://svc.example.com/hook?t=${MY_SVC_TOKEN}",
+        "headers": {"X-Service": "${MY_SVC_TOKEN}"},
+        "mirrors": [f"https://bob:{typed}@svc.example.com/x", f"https://svc.example.com/x?token={typed}&room=a"],
+        "model": "flux-3",
+    }}}}), encoding="utf-8")
+
+    text, warnings = export_pack()
+
+    assert warnings == []
+    assert secret not in text
+    assert typed not in text
+    pack = parse_pack(text)
+    assert [(p.repo, p.subdir) for p in pack.plugins] == [
+        ("https://git.example.com/o/demo.git", "sub/dir"), ("owner/hub", None),
+        ("ssh://git@git.example.com/o/ssh.git", None)]
+    seed = pack.config["demo"]
+    assert seed["endpoint"] == "https://svc.example.com/hook?t=${MY_SVC_TOKEN}"
+    assert seed["headers"] == {"X-Service": "${MY_SVC_TOKEN}"}
+    assert seed["model"] == "flux-3"
 
 
 def test_export_enabled_only_filters(tmp_path, monkeypatch):

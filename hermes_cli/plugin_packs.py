@@ -12,6 +12,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, List, Optional
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -429,21 +430,25 @@ _GITHUB_HTTPS_RE = re.compile(r"^https://github\.com/(?P<owner>[^/\s]+)/(?P<repo
 
 
 def _source_to_repo_subdir(source: str) -> tuple[Optional[str], Optional[str]]:
-    """Turn recorded install-metadata source into (repo-or-url, subdir)."""
+    """Turn recorded install-metadata source into (repo-or-url, subdir). An http(s) URL loses its
+    login: a private-repo token in the clone URL must not travel in a shared pack."""
     if not source:
         return None, None
     base, _, subdir = source.partition("#")
-    subdir = subdir.strip("/") or None
-    m = _GITHUB_HTTPS_RE.match(base.strip())
+    base, subdir = base.strip(), subdir.strip("/") or None
+    if base.lower().startswith(("https://", "http://")):
+        parts = urlsplit(base)
+        base = parts._replace(netloc=parts.netloc.rpartition("@")[2]).geturl()
+    m = _GITHUB_HTTPS_RE.match(base)
     if m:
         return f"{m.group('owner')}/{m.group('repo')}", subdir
-    return base.strip() or None, subdir
+    return base or None, subdir
 
 
 def _redact_string_leaves(value: Any) -> Any:
-    """Force-redact string leaves at every depth with the same pass profile export uses
-    (agent.redact.redact_sensitive_text(force=True)) — belt-and-braces for a secret hardcoded
-    directly in config.yaml rather than referenced via ``${VAR}``."""
+    """Force-redact string leaves at every depth: belt-and-braces for a secret hardcoded directly in
+    config.yaml rather than referenced via ``${VAR}``. URL logins and credential query params are
+    masked too: a pack is shared, so no URL in it has to keep working with the exporter's login."""
     from agent.redact import redact_sensitive_text
 
     if isinstance(value, dict):
@@ -451,7 +456,7 @@ def _redact_string_leaves(value: Any) -> Any:
     if isinstance(value, list):
         return [_redact_string_leaves(child) for child in value]
     if isinstance(value, str):
-        return redact_sensitive_text(value, force=True)
+        return redact_sensitive_text(value, force=True, redact_url_credentials=True)
     return value
 
 

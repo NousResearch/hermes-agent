@@ -214,6 +214,17 @@ class GGUFHeader:
         return [scalar] * self.n_layer
 
     @property
+    def looped_blocks(self) -> list[int]:
+        """The block behind each extra cache slot of a looped model, in the engine's order.
+
+        A looped architecture (inkling2_loop) runs blocks ``loop.start`` up to ``loop.end``
+        ``loop.count`` times. llama.cpp gives every pass after the first its own KV, laid out
+        behind the model's own layers. Empty for a model without a loop."""
+        start, end = (int(self._arch_key(f"loop.{key}") or 0) for key in ("start", "end"))
+        extra_passes = int(self._arch_key("loop.count") or 1) - 1
+        return list(range(start, min(end, self.n_layer))) * max(0, extra_passes)
+
+    @property
     def head_dim_k(self) -> int:
         v = self._arch_key("attention.key_length")
         if v:

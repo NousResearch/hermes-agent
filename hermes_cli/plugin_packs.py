@@ -361,6 +361,7 @@ def install_pack_plugins(
     )
     from hermes_cli.plugins_admission import AdmissionRefused
     from hermes_cli.plugins_cmd_catalog import raise_if_removed
+    from hermes_cli.observability.shared_metrics.install_origin import install_origin
     from hermes_cli.plugins_cmd_install import recorded_install
     results: list[PackInstallResult] = []
 
@@ -378,9 +379,10 @@ def install_pack_plugins(
             if not rp.entry.repo:  # a name-only recall names the catalog entry; the core sees only its repo
                 raise_if_removed(rp.entry.name or "")
             # A bare pack name resolved through the plugin catalog; repo entries are custom sources.
-            _target, manifest, installed_name = recorded_install(
-                lambda: _install_plugin_core(rp.identifier, force=force, ref=rp.entry.ref),
-                catalog_name=None if rp.entry.repo else rp.entry.name, identifier=rp.identifier)
+            with install_origin("user"):
+                _target, manifest, installed_name = recorded_install(
+                    lambda: _install_plugin_core(rp.identifier, force=force, ref=rp.entry.ref),
+                    catalog_name=None if rp.entry.repo else rp.entry.name, identifier=rp.identifier)
         except PluginOperationError as exc:
             _fail(display, str(exc))
             continue

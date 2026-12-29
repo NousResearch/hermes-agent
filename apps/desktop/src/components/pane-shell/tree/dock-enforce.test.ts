@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Enforced dock invariants: a pane whose dock hint carries `enforce: true`
@@ -44,6 +45,8 @@ describe('enforced dock (stacked Bots pane → sessions-zone tab, every boot)', 
 
   beforeEach(() => {
     window.localStorage.clear()
+    // Pins the classic shell, whose layout keeps the keys asserted here.
+    window.localStorage.setItem('hermes.desktop.agentShell.v1', 'false')
     vi.resetModules()
   })
 

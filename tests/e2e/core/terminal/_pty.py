@@ -27,6 +27,7 @@ from typing import Callable
 
 from tests.e2e.core.terminal._vt import Screen
 from tests.fakes.fake_llm_provider import FakeLLMServer, write_hermes_home
+from tests.fixtures.child_env import hermes_child_env, prebuilt_tui_env
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -126,19 +127,30 @@ class PtyHermes:
         assert operator not in (self.hermes_home.resolve(), *self.hermes_home.resolve().parents), (
             f"sandbox {self.hermes_home} sits inside the operator's Hermes home")
         if llm is not None:
-            write_hermes_home(self.hermes_home, llm.base_url, extra_config=extra_config)
+            # No passive update check (the tui_pty sandbox's rule): on an official checkout the
+            # CLI and its attached gateway both resolve the stable release against real GitHub,
+            # and the gateway, which outlives /exit, is mid `git ls-remote` whenever GitHub is slow.
+            write_hermes_home(self.hermes_home, llm.base_url,
+                              extra_config="updates:\n  check: false\n" + extra_config)
         self.llm = llm
         self.screen = Screen(rows, cols)
         self.raw = bytearray()
         self._lock = threading.Lock()
         (root / "tmp").mkdir(parents=True, exist_ok=True)
         (root / "work").mkdir(parents=True, exist_ok=True)
-        env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL") if k in os.environ}
+        env = hermes_child_env(("PATH", "LANG", "LC_ALL"))
         env.update(
             HOME=str(self.home), HERMES_HOME=str(self.hermes_home), PYTHONPATH=str(REPO_ROOT),
             TMPDIR=str(root / "tmp"), TERM="xterm-256color", COLORTERM="truecolor",
             PYTHONUNBUFFERED="1", HERMES_STATE_DB_GUARD_BYPASS="1",
         )
+        if "--tui" in argv_tail:
+            # The prebuilt-bundle launch, as tui_pty does. A checkout launch first asks whether
+            # ui-tui/dist is current, which only PM's node may answer; the sandbox home has no PM
+            # store, so it rebuilds from source and lazily downloads python/node/pnpm before the UI
+            # can take the terminal (on CI that download stalled past wait_ready's 120s).
+            from tests.e2e.core.tui_pty._helpers import private_tui_dir
+            env.update(prebuilt_tui_env(private_tui_dir(root)))
         master, slave = os.openpty()
         self._set_winsize(master, rows, cols)
         self.master = master

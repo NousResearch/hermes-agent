@@ -240,7 +240,6 @@ export function SidebarRowLabel({ className, ...props }: React.ComponentProps<'s
 
 /** What a group's sessions add up to, for the Show options that count something. */
 export interface SidebarGroupTotals {
-  costUsd: number
   tokens: number
 }
 
@@ -268,25 +267,20 @@ export function SidebarGroupRow({
 }) {
   const rowMeta = useStore($sidebarRowMeta)
 
-  const facts = [
-    totals && rowMeta.includes('tokens') && totals.tokens > 0 ? compactNumber(totals.tokens) : null,
-    // Sub-cent spend rounds to "$0.00", which reads as a bug rather than as a
-    // cheap group — below a cent the header says nothing at all.
-    totals && rowMeta.includes('cost') && totals.costUsd >= 0.01 ? `$${totals.costUsd.toFixed(2)}` : null
-  ].filter(Boolean) as string[]
+  const tokenTotal = totals && rowMeta.includes('tokens') && totals.tokens > 0 ? compactNumber(totals.tokens) : null
 
   return (
     <SidebarRowShell
       actions={
-        // The controls overlay the figures rather than sitting beside them: in
+        // The controls overlay the figure rather than sitting beside them: in
         // flow they hold their width open at all times, which reads as a gap
         // torn between the total and the row's edge. Same trade the session row
         // makes with its kebab and age — you read the number or you act on the
         // group, never both at once.
-        facts.length ? (
-          <div className="group/group-actions relative flex items-center">
-            <span className="min-w-9 whitespace-nowrap text-right text-[0.625rem] leading-none text-(--ui-text-tertiary) transition-opacity group-hover/workspace:opacity-0 group-has-[:focus-visible]/group-actions:opacity-0 group-has-[[data-state=open]]/group-actions:opacity-0">
-              {facts.join(' · ')}
+        tokenTotal ? (
+          <div className="sidebar-group-actions relative flex items-center">
+            <span className="sidebar-group-totals min-w-9 whitespace-nowrap text-right text-[0.625rem] leading-none text-(--ui-text-tertiary) transition-opacity group-hover/workspace:opacity-0">
+              {tokenTotal}
             </span>
             {actions ? <div className="absolute right-0 flex items-center">{actions}</div> : null}
           </div>

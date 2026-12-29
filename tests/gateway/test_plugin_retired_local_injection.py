@@ -159,7 +159,7 @@ def test_retired_injection_preserves_profile_isolation_across_a_b_a(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("damage", ["missing", "malformed", "profile", "route", "suspended", "policy"])
 async def test_invalid_stored_identity_is_refused_without_restoring(tmp_path, monkeypatch, damage):
-    from hermes_state_local import POLICY_PREFIX, local_receipt
+    from tests.fixtures.storage_holder import policy_key, raw_holder
     from tests.gateway.test_local_closed_retirement import _close, _create, _owner
     from tests.gateway.test_plugin_origin_injection_authority import _context, _plugin_rows, _publish
     from tests.waiting import async_wait_until
@@ -171,21 +171,21 @@ async def test_invalid_stored_identity_is_refused_without_restoring(tmp_path, mo
         await _close(authority, ref)
         await async_wait_until(lambda: ref.session_id not in authority.sessions, timeout=10,
                                what="the closed conversation leaving memory")
-        receipt = local_receipt(db, ref.session_id)
+        meta_key = policy_key(ref.session_id)
+        receipt = json.loads(db.state_meta.get(meta_key))
         if damage == "profile":
             receipt["profile_id"] = str(tmp_path / "other-profile")
         elif damage == "route":
             receipt["route"] += ":wrong"
         elif damage == "policy":
             receipt["policy"]["cwd"] = "relative/path"
-        meta_key = POLICY_PREFIX + ref.session_id
         if damage == "suspended":
             assert runner.session_store.suspend_session(key)
         elif damage == "missing":
-            db._execute_write(lambda conn: conn.execute("DELETE FROM state_meta WHERE key=?", (meta_key,)))
+            raw_holder(db)._write_sql("DELETE FROM state_meta WHERE key=?", (meta_key,))
         else:
             value = "{}" if damage == "malformed" else json.dumps(receipt)
-            db._execute_write(lambda conn: conn.execute("UPDATE state_meta SET value=? WHERE key=?", (value, meta_key)))
+            db.state_meta.set(meta_key, value)
         ctx, manager = _context(tmp_path)
         _publish(runner, manager)
         assert await asyncio.to_thread(ctx.inject_message, "REFUSED", session_key=key) is False

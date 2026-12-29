@@ -1,0 +1,22 @@
+name: spacefast
+title: Spacefast
+repo: https://github.com/spacefast/plugins
+sha: 8b531049e7ab354241f5190d6c76c1aa7915e7b6
+subdir: hermes
+description: "Build and publish websites, apps, reports, and other artifacts with Spacefast. Includes 13 skills for publishing, source edits, sharing, domains, deployment recovery, design systems, and Show & Tell through hosted MCP. Requires a Spacefast account and Hermes-owned OAuth setup. Disclosure — requested content and account operations go to mcp.spacefast.com, and publishing, sharing, domain and Show & Tell actions can make content public or register domains on your Spacefast account (each write-capable MCP call goes through the Hermes approval prompt); project work may read local source and run the project's build commands with your approval. Credentials stay with Hermes OAuth; no bundled executable, background process, telemetry or self-updater."
+maintainer: f
+tier: community
+category: web
+requires_hermes: ">=0.23.5"
+version: "0.10.0"
+docs_url: https://github.com/spacefast/plugins/tree/8b531049e7ab354241f5190d6c76c1aa7915e7b6/hermes
+readme: true
+platforms: [linux, macos, windows]
+known_issues:
+  - Hosted MCP needs a native Hermes OAuth server entry, as documented in the README.
+  - Interactive forms, previews, and file transfers depend on host support.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

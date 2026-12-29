@@ -138,8 +138,12 @@ def _resolve_attachment_path(raw_path: str) -> Path | None:
 
 
 def _file_drop_result(path: Path, remainder: str) -> dict:
+    """``{path, is_image, media_kind, remainder}``; ``media_kind`` is ``audio``/``video`` for a clip."""
+    from agent.media_input import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, media_kind
     from cli import _IMAGE_EXTENSIONS
-    return {"path": path, "is_image": path.suffix.lower() in _IMAGE_EXTENSIONS, "remainder": remainder}
+    suffix = path.suffix.lower()
+    kind = media_kind(path) if suffix in AUDIO_EXTENSIONS | VIDEO_EXTENSIONS else None
+    return {"path": path, "is_image": suffix in _IMAGE_EXTENSIONS, "media_kind": kind, "remainder": remainder}
 
 
 def _detect_file_drop(user_input: str) -> dict | None:
@@ -254,33 +258,33 @@ def _apply_bracketed_paste_timeout_patch() -> None:
 
         _BP_TIMEOUT_S = 2.0
 
-        def _patched_vt100_feed(self_parser, data: str) -> None:
-            if self_parser._in_bracketed_paste:
-                self_parser._paste_buffer += data
+        def _patched_vt100_feed(self, data: str) -> None:
+            if self._in_bracketed_paste:
+                self._paste_buffer += data
                 end_mark = "\x1b[201~"
 
-                if end_mark in self_parser._paste_buffer:
-                    end_index = self_parser._paste_buffer.index(end_mark)
-                    paste_content = self_parser._paste_buffer[:end_index]
-                    self_parser.feed_key_callback(_PtKeyPress(_PtKeys.BracketedPaste, paste_content))
-                    self_parser._in_bracketed_paste = False
-                    remaining = self_parser._paste_buffer[end_index + len(end_mark):]
-                    self_parser._paste_buffer = ""
-                    self_parser._hermes_bp_start = None
+                if end_mark in self._paste_buffer:
+                    end_index = self._paste_buffer.index(end_mark)
+                    paste_content = self._paste_buffer[:end_index]
+                    self.feed_key_callback(_PtKeyPress(_PtKeys.BracketedPaste, paste_content))
+                    self._in_bracketed_paste = False
+                    remaining = self._paste_buffer[end_index + len(end_mark):]
+                    self._paste_buffer = ""
+                    self._hermes_bp_start = None
                     if remaining:
-                        _patched_vt100_feed(self_parser, remaining)
+                        _patched_vt100_feed(self, remaining)
                 else:
-                    bp_start = getattr(self_parser, "_hermes_bp_start", None)
+                    bp_start = getattr(self, "_hermes_bp_start", None)
                     now = time.monotonic()
                     if bp_start is None:
-                        self_parser._hermes_bp_start = now
+                        self._hermes_bp_start = now
                     elif now - bp_start > _BP_TIMEOUT_S:
-                        paste_content = self_parser._paste_buffer
-                        self_parser._in_bracketed_paste = False
-                        self_parser._paste_buffer = ""
-                        self_parser._hermes_bp_start = None
+                        paste_content = self._paste_buffer
+                        self._in_bracketed_paste = False
+                        self._paste_buffer = ""
+                        self._hermes_bp_start = None
                         if paste_content:
-                            self_parser.feed_key_callback(_PtKeyPress(_PtKeys.BracketedPaste, paste_content))
+                            self.feed_key_callback(_PtKeyPress(_PtKeys.BracketedPaste, paste_content))
                             logger.warning(
                                 "Bracketed-paste timeout (%.1fs) — flushed %d bytes "
                                 "without end mark. Terminal may have dropped ESC[201~ "
@@ -290,10 +294,10 @@ def _apply_bracketed_paste_timeout_patch() -> None:
             else:
                 # Re-inlined: calling the original would double-buffer after entering paste mode.
                 for i, c in enumerate(data):
-                    if self_parser._in_bracketed_paste:
-                        _patched_vt100_feed(self_parser, data[i:])
+                    if self._in_bracketed_paste:
+                        _patched_vt100_feed(self, data[i:])
                         break
-                    self_parser._input_parser.send(c)
+                    self._input_parser.send(c)
 
         _vt100_mod.Vt100Parser.feed = _patched_vt100_feed
         _vt100_mod._hermes_bp_timeout_patched = True
@@ -587,9 +591,10 @@ def _collect_query_images(query: str | None, image_arg: str | None = None) -> tu
 
     if isinstance(message, str):
         dropped = _detect_file_drop(message)
-        if dropped and dropped.get("is_image"):
-            images.append(dropped["path"])
-            message = dropped["remainder"] or f"[User attached image: {dropped['path'].name}]"
+        if dropped and (dropped.get("is_image") or dropped.get("media_kind")):
+            images.append(dropped["path"])  # audio/video ride along; the turn splits them by kind
+            label = dropped.get("media_kind") or "image"
+            message = dropped["remainder"] or f"[User attached {label}: {dropped['path'].name}]"
 
     if image_arg:
         explicit_path = _resolve_attachment_path(image_arg)

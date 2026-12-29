@@ -76,9 +76,7 @@ def make_startup_runner(tmp_path):
     runner._restart_drain_timeout = DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT
     runner._stop_task = None
     runner._running_agents = {}
-    runner._running_agents_ts = {}
     runner._pending_messages = {}
-    runner._pending_approvals = {}
     runner._background_tasks = set()
     runner._failed_platforms = {}
     runner._voice_mode = {}
@@ -125,7 +123,7 @@ def patch_startup_side_effects(monkeypatch, tmp_path):
     monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
     monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
     monkeypatch.setattr("agent.shell_hooks.register_from_config", lambda *args, **kwargs: None)
-    monkeypatch.setattr("tools.process_registry.process_registry.recover_from_checkpoint", lambda: 0)
+    monkeypatch.setattr("terminal_backends.process_registry.process_registry.recover_from_checkpoint", lambda: 0)
 
 
 @pytest.mark.asyncio
@@ -192,11 +190,10 @@ async def test_start_gateway_does_not_start_cron_after_aborted_startup(tmp_path,
     class AbortedStartupRunner:
         def __init__(self, config):
             from gateway.session import SessionStore
-            from hermes_state import SessionDB
             from hermes_constants import get_hermes_home
             self.session_store = SessionStore(get_hermes_home() / 'sessions', config)
-            self._session_db = SessionDB(get_hermes_home() / 'state.db')
-            self.session_store._db = self._session_db
+            self.persistence = self.session_store.persistence
+            self._session_db = self.persistence
             self._draining = False
             self.config = config
             self.adapters = {}
@@ -213,9 +210,10 @@ async def test_start_gateway_does_not_start_cron_after_aborted_startup(tmp_path,
         async def wait_for_shutdown(self):
             return None
 
-        async def stop(self):
+        async def stop(
+            self, *, restart: bool = False, detached_restart: bool = False, service_restart: bool = False
+        ):
             self.session_store.close_all_db_handles()
-            self._session_db.close()
 
     def fail_if_cron_starts(*args, **kwargs):
         nonlocal cron_started
@@ -223,7 +221,7 @@ async def test_start_gateway_does_not_start_cron_after_aborted_startup(tmp_path,
 
     _patch_aborted_startup(monkeypatch, AbortedStartupRunner)
     monkeypatch.setattr("gateway.run._start_cron_ticker", fail_if_cron_starts)
-    monkeypatch.setattr("tools.mcp_tool_lifecycle.shutdown_mcp_servers", lambda: None)
+    monkeypatch.setattr("tools.mcp.runtime.shutdown_mcp_servers", lambda: None)
 
     with pytest.raises(SystemExit) as exc:
         await gateway_run.start_gateway(config=GatewayConfig(), replace=False, verbosity=None)
@@ -244,11 +242,10 @@ async def test_start_gateway_preserves_service_restart_fallback_after_aborted_st
     class AbortedStartupRunner:
         def __init__(self, config):
             from gateway.session import SessionStore
-            from hermes_state import SessionDB
             from hermes_constants import get_hermes_home
             self.session_store = SessionStore(get_hermes_home() / 'sessions', config)
-            self._session_db = SessionDB(get_hermes_home() / 'state.db')
-            self.session_store._db = self._session_db
+            self.persistence = self.session_store.persistence
+            self._session_db = self.persistence
             self._draining = False
             self.config = config
             self.adapters = {}
@@ -266,9 +263,10 @@ async def test_start_gateway_preserves_service_restart_fallback_after_aborted_st
         async def wait_for_shutdown(self):
             return None
 
-        async def stop(self):
+        async def stop(
+            self, *, restart: bool = False, detached_restart: bool = False, service_restart: bool = False
+        ):
             self.session_store.close_all_db_handles()
-            self._session_db.close()
 
     def fail_if_cron_starts(*args, **kwargs):
         nonlocal cron_started
@@ -276,7 +274,7 @@ async def test_start_gateway_preserves_service_restart_fallback_after_aborted_st
 
     _patch_aborted_startup(monkeypatch, AbortedStartupRunner)
     monkeypatch.setattr("gateway.run._start_cron_ticker", fail_if_cron_starts)
-    monkeypatch.setattr("tools.mcp_tool_lifecycle.shutdown_mcp_servers", lambda: None)
+    monkeypatch.setattr("tools.mcp.runtime.shutdown_mcp_servers", lambda: None)
 
     with pytest.raises(SystemExit) as exc:
         await gateway_run.start_gateway(
@@ -304,11 +302,10 @@ async def test_start_gateway_classifies_startup_signal_exit(
     class AbortedStartupRunner:
         def __init__(self, config):
             from gateway.session import SessionStore
-            from hermes_state import SessionDB
             from hermes_constants import get_hermes_home
             self.session_store = SessionStore(get_hermes_home() / 'sessions', config)
-            self._session_db = SessionDB(get_hermes_home() / 'state.db')
-            self.session_store._db = self._session_db
+            self.persistence = self.session_store.persistence
+            self._session_db = self.persistence
             self._draining = False
             self.config = config
             self.adapters = {}
@@ -328,9 +325,10 @@ async def test_start_gateway_classifies_startup_signal_exit(
         async def wait_for_shutdown(self):
             return None
 
-        async def stop(self):
+        async def stop(
+            self, *, restart: bool = False, detached_restart: bool = False, service_restart: bool = False
+        ):
             self.session_store.close_all_db_handles()
-            self._session_db.close()
 
     def capture_signal_state(runner, state):
         nonlocal signal_state
@@ -346,7 +344,7 @@ async def test_start_gateway_classifies_startup_signal_exit(
         "gateway.run_bootstrap._start_gateway_make_shutdown_signal_handler", capture_signal_state
     )
     monkeypatch.setattr("gateway.run._start_cron_ticker", fail_if_cron_starts)
-    monkeypatch.setattr("tools.mcp_tool_lifecycle.shutdown_mcp_servers", lambda: None)
+    monkeypatch.setattr("tools.mcp.runtime.shutdown_mcp_servers", lambda: None)
 
     result = await gateway_run.start_gateway(
         config=GatewayConfig(), replace=False, verbosity=None
@@ -357,12 +355,13 @@ async def test_start_gateway_classifies_startup_signal_exit(
 
 
 @pytest.mark.asyncio
-async def test_failure_exit_still_stops_cron_housekeeping_and_mcp(monkeypatch):
+@pytest.mark.parametrize("swapped", [False, True])  # True: a warm-pool claim replaced the scheduler while running
+async def test_failure_exit_still_stops_cron_housekeeping_and_mcp(monkeypatch, swapped):
     """``should_exit_with_failure`` used to return before the cooperative teardown, leaking the
     cron ticker / housekeeping threads and open MCP connections for embedded callers (#12175)."""
     import threading
 
-    stopped = []
+    stopped, drained = [], []
     cron_stop = threading.Event()
     threads = [threading.Thread(target=cron_stop.wait, name=n, daemon=True) for n in ("cron", "housekeeping")]
     for thread in threads:
@@ -375,17 +374,27 @@ async def test_failure_exit_still_stops_cron_housekeeping_and_mcp(monkeypatch):
         stopped.append("mcp")
 
     monkeypatch.setattr(gateway_run, "_shutdown_mcp_servers_nonblocking", fake_mcp_shutdown)
-    monkeypatch.setattr(gateway_run, "_stop_cron_provider", lambda provider: stopped.append("provider"))
+    drain = gateway_run._await_thread_exit
+
+    async def observe_drain(thread, **kwargs):
+        drained.append(thread)
+        return await drain(thread, **kwargs)
+
+    monkeypatch.setattr(gateway_run, "_await_thread_exit", observe_drain)
+    monkeypatch.setattr(gateway_run, "_stop_cron_provider", stopped.append)
     monkeypatch.setattr("hermes_cli.nous_auth_keepalive.stop_nous_auth_keepalive", lambda: None)
-    runner = MagicMock(should_exit_with_failure=True, exit_reason="boom", exit_code=None)
+    boot = object()
+    live_provider, live_thread = (object(), threading.Thread()) if swapped else (boot, threads[0])
+    runner = MagicMock(should_exit_with_failure=True, exit_reason="boom", exit_code=None,
+                       _cron_provider=live_provider, _cron_thread=live_thread)
 
     from gateway.run_bootstrap import _start_gateway_shutdown_tail
     result = await _start_gateway_shutdown_tail(
-        runner, None, cron_stop, object(), threads[0], threads[1], watcher_stop, watcher, [False])
+        runner, None, cron_stop, boot, threads[0], threads[1], watcher_stop, watcher, [False])
 
     assert result is False
     assert cron_stop.is_set() and watcher_stop.is_set()
-    assert stopped == ["provider", "mcp"]
+    assert stopped == [live_provider, "mcp"] and drained == [live_thread, threads[1]]
     for thread in threads + [watcher]:
         thread.join(timeout=2)
         assert not thread.is_alive()

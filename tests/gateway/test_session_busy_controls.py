@@ -26,7 +26,7 @@ class CorrectionModel(BaseHTTPRequestHandler):
         text = next((m['content'] for m in reversed(messages) if m['role'] == 'user'), '')
         message = {'role': 'assistant', 'content': 'CONTROL_ACK'}
         finish = 'stop'
-        if text in {'BLOCK_STEER', 'BLOCK_REDIRECT'}:
+        if isinstance(text, str) and text in {'BLOCK_STEER', 'BLOCK_REDIRECT'}:
             self.server.blocked.set()
             self.server.release.wait(30)
             if text == 'BLOCK_STEER':
@@ -55,7 +55,7 @@ class CorrectionModel(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def owner(tmp_path, config=None):
+def owner(tmp_path, config=None, env_extra=None):
     root = Path(__file__).resolve().parents[2]
     home, user = tmp_path / 'state', tmp_path / 'user'
     home.mkdir(mode=0o700)
@@ -80,7 +80,7 @@ def owner(tmp_path, config=None):
     env = child_env()
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
         OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1',
-        HERMES_DASHBOARD_SESSION_TOKEN='other-controls-actor')
+        HERMES_DASHBOARD_SESSION_TOKEN='other-controls-actor', **(env_extra or {}))
     try:
         with daemon(root, home, env, barrier=False) as (_, desc):
             yield home, peer, desc

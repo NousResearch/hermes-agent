@@ -27,7 +27,8 @@ import shlex
 import unicodedata
 from typing import Any, Optional
 
-from agent.redact import SECRET_HEADER_NAME_LIST, sanitize_command_for_display
+from agent.redact import sanitize_command_for_display
+from agent.redact_headers import SECRET_HEADER_NAME_LIST
 
 # A flag or query name that says its value is secret, after camelCase/snake_case fold to kebab. The
 # word ends its segment (``--access-token``, ``--apikey``; not ``--tokenizer``, ``--max-tokens``),
@@ -285,18 +286,11 @@ def launch_target(url: Any, command: Any, args: Any, env: Any = None, cwd: Any =
 
 
 def launch_for(action: str, name: str) -> Optional[dict[str, Any]]:
-    """The line for one MCP row; None when the name resolves to nothing readable."""
-    if action == "install":
-        from hermes_cli.mcp_catalog import get_entry
+    """The line for one configured MCP row; None when the name resolves to nothing readable."""
+    from hermes_cli.mcp_config import _get_mcp_servers  # health: allow PLC0415 -- keeps mcp_launch import light when no card is built
 
-        entry = get_entry(name)
-        if entry is None:
-            return None
-        transport = entry.transport
-        return launch_target(transport.url, transport.command, transport.args, transport.env)
-    from hermes_cli.mcp_catalog import installed_servers
-
-    cfg = installed_servers().get(name)
+    del action
+    cfg = _get_mcp_servers().get(name)
     if not isinstance(cfg, dict):
         return None
     return launch_target(cfg.get("url"), cfg.get("command"), cfg.get("args"), cfg.get("env"), cfg.get("cwd"))

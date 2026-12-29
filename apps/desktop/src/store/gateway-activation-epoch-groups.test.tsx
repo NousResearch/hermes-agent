@@ -13,7 +13,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { groupCreationSource, useGroupCapability } from '@/plugins/hermes-bots/canonical-group-capabilities'
 import { CreateGroupChatDialog } from '@/plugins/hermes-bots/create-dialog'
 import { GroupChatWorkspace } from '@/plugins/hermes-bots/group-chat-view'
-import { ensureGatewayForProfile, gatewayActivationEpoch } from '@/store/gateway'
+import { ensureGatewayForProfile } from '@/store/gateway'
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }))
 
@@ -69,7 +69,7 @@ const roster = [
 const route = { connectionId: 'remote-1', profile: 'default' }
 const state = host.state as any
 const capCalls = () => request.mock.calls.filter(call => call[1] === 'groups.capabilities').length
-const createButton = () => screen.getByRole('button', { name: 'Create Group (2)' }) as HTMLButtonElement
+const createButton = () => screen.getByRole('button', { name: /\(2\)$/ }) as HTMLButtonElement
 
 let latest: any
 
@@ -116,16 +116,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   localStorage.clear()
-})
-
-it('a primary-route activation moves only the epoch, not the atoms the hooks watch', async () => {
-  const epoch = gatewayActivationEpoch()
-  const before = [state.connectionId.get(), state.profile.get(), state.gateway.get()]
-
-  await activate()
-
-  expect(gatewayActivationEpoch()).toBe(epoch + 1)
-  expect([state.connectionId.get(), state.profile.get(), state.gateway.get()]).toEqual(before)
 })
 
 it('an activation while the capability probe is in flight does not strand the hook in checking', async () => {

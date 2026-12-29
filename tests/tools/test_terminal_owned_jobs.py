@@ -20,25 +20,30 @@ from tests.waiting import wait_until
 pytestmark = pytest.mark.platforms("posix")
 
 _OWNER = r'''
-import json, os, sys, threading, time
+import json, os, shlex, sys, threading, time
 from pathlib import Path
 root, role = Path(sys.argv[1]), sys.argv[2]
-from tools.process_registry import process_registry
-from tools.environments.local import LocalEnvironment
+from terminal_backends.process_registry import process_registry
+from terminal_backends.local import LocalEnvironment
 if role.startswith("recovering"):
     process_registry.recover_from_checkpoint()
+def child_command(marker):
+    # The reader treats marker existence as readiness: redirect to a sibling until the PID is complete.
+    pending = shlex.quote(str(marker.with_suffix(marker.suffix + ".tmp")))
+    return f"sleep 120 & echo $! > {pending} && mv {pending} {shlex.quote(str(marker))}; wait"
+
 ids = {}
 for name, kwargs in (("job", {}), ("pty_job", {"use_pty": True}), ("persisted_job", {"persist_on_release": True})):
     marker = root / f"{role}.{name}"
     # A job that ignores SIGHUP (nohup'd servers): a PTY hangup alone does not stop it.
-    s = process_registry.spawn_local(f"trap '' HUP; sleep 120 & echo $! > {marker}; wait", cwd=str(root), **kwargs)
+    s = process_registry.spawn_local("trap '' HUP; " + child_command(marker), cwd=str(root), **kwargs)
     wait_until = time.time() + 30
     while not marker.exists() and time.time() < wait_until:
         time.sleep(0.05)
     ids[name] = [s.pid, int(marker.read_text().strip())]
 env = LocalEnvironment(cwd=str(root), timeout=600)
 fg = root / f"{role}.fg"
-threading.Thread(target=env.execute, args=(f"sleep 120 & echo $! > {fg}; wait",), daemon=True).start()
+threading.Thread(target=env.execute, args=(child_command(fg),), daemon=True).start()
 wait_until = time.time() + 30
 while not fg.exists() and time.time() < wait_until:
     time.sleep(0.05)
@@ -70,7 +75,9 @@ def _read(path):
 def _run_owners(tmp_path, roles):
     script = tmp_path / "disposable owner.py"
     script.write_text(_OWNER, encoding="utf-8")
-    env = dict(os.environ, HOME=str(tmp_path), HERMES_HOME=str(tmp_path / "home"),
+    # The owner starts a real interactive PTY. zsh on a new HOME can stop at
+    # its first-run configuration prompt instead of executing the marker command.
+    env = dict(os.environ, SHELL="/bin/bash", HOME=str(tmp_path), HERMES_HOME=str(tmp_path / "home"),
                PYTHONPATH=str(Path(__file__).resolve().parents[2]))
     env.pop("_HERMES_GATEWAY", None)
     log = (tmp_path / "owners.log").open("w", encoding="utf-8")
@@ -132,8 +139,8 @@ def test_a_checkpoint_recovering_hosts_jobs_outlive_its_crash(tmp_path):
 
 
 def _record_calls(monkeypatch):
-    from tools import process_registry_ownership as registry_mod
-    from tools.environments import local as local_mod
+    from terminal_backends import process_registry_ownership as registry_mod
+    from terminal_backends import local as local_mod
 
     calls = []
     for mod in (registry_mod, local_mod):
@@ -146,8 +153,8 @@ def _record_calls(monkeypatch):
 
 
 def test_a_finished_job_and_a_returned_command_release_their_group(monkeypatch, tmp_path):
-    from tools.environments.local import LocalEnvironment
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.local import LocalEnvironment
+    from terminal_backends.process_registry import ProcessRegistry
 
     calls = _record_calls(monkeypatch)
     registry = ProcessRegistry()
@@ -166,9 +173,9 @@ def test_a_finished_job_and_a_returned_command_release_their_group(monkeypatch, 
 def test_a_command_yielded_to_background_keeps_its_group_until_the_job_ends(monkeypatch, tmp_path):
     import threading
 
-    from tools.environments.local import LocalEnvironment
-    from tools.interrupt import request_yield
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.local import LocalEnvironment
+    from tools.context import request_yield
+    from terminal_backends.process_registry import ProcessRegistry
 
     calls = _record_calls(monkeypatch)
     env = LocalEnvironment(cwd=str(tmp_path), timeout=60)
@@ -176,7 +183,7 @@ def test_a_command_yielded_to_background_keeps_its_group_until_the_job_ends(monk
     gate, started = tmp_path / "gate", tmp_path / "started"
     adopted = []
 
-    def handler(proc, output_so_far):
+    def handler(proc, output_so_far, held_back):
         adopted.append(registry.adopt_local(proc, command="wait for gate", cwd=str(tmp_path)))
         return {"output": output_so_far, "returncode": None}
 
@@ -204,7 +211,7 @@ def test_a_failed_handoff_leaves_the_foreground_owner_its_group(monkeypatch, tmp
     it (a gateway had already released it; elsewhere the dead session kept it)."""
     import types
 
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     calls = _record_calls(monkeypatch)
     registry = ProcessRegistry()
@@ -225,7 +232,7 @@ def test_a_failed_handoff_leaves_the_foreground_owner_its_group(monkeypatch, tmp
 
 
 def test_unowned_jobs_are_never_handed_to_the_supervisor(monkeypatch, tmp_path):
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     calls = _record_calls(monkeypatch)
     registry = ProcessRegistry()
@@ -240,7 +247,7 @@ def test_a_managed_workers_jobs_are_never_handed_to_the_supervisor(monkeypatch, 
     """A managed worker is a per-turn interpreter: the next turn's worker adopts its jobs from the
     checkpoint and reads their output log, so the jobs must outlive the worker that started them."""
     from agent import runtime_session_store
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     calls = _record_calls(monkeypatch)
     monkeypatch.setattr(runtime_session_store, "_worker_process", True)

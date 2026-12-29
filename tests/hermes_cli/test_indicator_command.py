@@ -49,7 +49,7 @@ class TestIndicatorDispatch(unittest.TestCase):
             patch("cli._cprint") as mock_cprint,
             patch("cli.save_config_value", return_value=True),
         ):
-            result = cli_obj.process_command("/indicator emoji")
+            result = cli_obj.process_command("/statusbar indicator emoji")
 
         printed = " ".join(str(c) for c in mock_cprint.call_args_list)
         self.assertNotIn("Unknown command", printed)
@@ -75,19 +75,6 @@ class TestHandleIndicatorCommand(unittest.TestCase):
         mock_save.assert_not_called()
         printed = " ".join(str(c) for c in mock_cprint.call_args_list)
         self.assertIn("emoji", printed)
-
-    def test_status_argument_shows_status(self):
-        cli_mod = _import_cli()
-        stub = self._stub()  # no display config -> default kaomoji
-        with (
-            patch.object(cli_mod, "_cprint") as mock_cprint,
-            patch.object(cli_mod, "save_config_value") as mock_save,
-        ):
-            cli_mod.HermesCLI._handle_indicator_command(stub, "/indicator status")
-
-        mock_save.assert_not_called()
-        printed = " ".join(str(c) for c in mock_cprint.call_args_list)
-        self.assertIn("kaomoji", printed)
 
     def test_valid_style_saves_to_config_key(self):
         cli_mod = _import_cli()
@@ -115,20 +102,7 @@ class TestHandleIndicatorCommand(unittest.TestCase):
         # The stored value must be untouched.
         self.assertEqual(stub.config["display"]["tui_status_indicator"], "kaomoji")
         printed = " ".join(str(c) for c in mock_cprint.call_args_list)
-        self.assertIn("Usage: /indicator", printed)
-
-
-class TestIndicatorRegistry(unittest.TestCase):
-
-    def test_indicator_subcommands_match_handler(self):
-        from hermes_cli.commands import COMMAND_REGISTRY
-        from hermes_constants import INDICATOR_STYLES
-
-        indicator = next(c for c in COMMAND_REGISTRY if c.name == "indicator")
-        # The registered styles are what the handler accepts — single source of truth.
-        self.assertEqual(
-            set(indicator.subcommands), set(INDICATOR_STYLES)
-        )
+        self.assertIn("Usage: /statusbar indicator", printed)
 
 
 if __name__ == "__main__":

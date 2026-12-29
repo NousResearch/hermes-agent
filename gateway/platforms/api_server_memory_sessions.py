@@ -37,6 +37,8 @@ class ApiServerMemorySessions:
         self._lock = threading.Lock()
         self._max_size = max_size
         self._idle_ttl_secs = idle_ttl_secs
+        self._closed = False  # sealed by ``close_all``: a later check-in shuts its manager down
+        self._evictions: set[threading.Event] = set()  # completion events for live ``_shutdown_async`` threads
 
     # -- bounds (same knobs as the gateway agent cache, resolved lazily) -------------------------
 
@@ -72,10 +74,12 @@ class ApiServerMemorySessions:
             return None
         home_key, _home = self._owner_home()
         with self._lock:
+            if self._closed:
+                return None
             entry = self._entries.pop((home_key, session_id), None)
         if entry is None:
             return None
-        from hermes_state_mutation_retirement import RETRY_HORIZON_S
+        from persistence.authority.vocabulary import RETRY_HORIZON_S
         if time.time() - entry[3] > RETRY_HORIZON_S:
             self._shutdown_async(entry[0], entry[1])
             return None
@@ -93,33 +97,75 @@ class ApiServerMemorySessions:
         now = time.monotonic()
         doomed: list[tuple[Any, Optional[Path]]] = []
         with self._lock:
-            displaced = self._entries.pop((home_key, session_id), None)
+            sealed = self._closed
+            displaced = None if sealed else self._entries.pop((home_key, session_id), None)
             if displaced is not None and displaced[0] is not manager:
                 doomed.append((displaced[0], displaced[1]))
-            self._entries[(home_key, session_id)] = (manager, home, now, time.time())
+            if not sealed:
+                self._entries[(home_key, session_id)] = (manager, home, now, time.time())
             for key, (mgr, owner, last_used, _wall) in list(self._entries.items()):
                 if mgr is manager:
                     continue
                 if now - last_used > idle_ttl or len(self._entries) > max_size:
                     del self._entries[key]
                     doomed.append((mgr, owner))
+        if sealed:
+            # Adapter shutdown already drained the registry and no later close would reach a parked
+            # manager: shut it down here, on the worker that still owns it (#165801).
+            self._shutdown(manager, home)
+            return
         for mgr, owner in doomed:
             self._shutdown_async(mgr, owner)
 
-    def close_all(self) -> None:
-        """Adapter shutdown: drain and shut down every parked manager (inline: the process is ending)."""
+    def close_all(self, timeout: Optional[float] = 30.0) -> bool:
+        """Adapter shutdown: seal the registry, shut down every parked manager (inline: the process is
+        ending), then wait up to ``timeout`` seconds for evictions already draining. True when none is
+        left running."""
         with self._lock:
+            self._closed = True
             entries = list(self._entries.values())
             self._entries.clear()
         for mgr, owner, *_ in entries:
             self._shutdown(mgr, owner)
+        with self._lock:
+            evictions = list(self._evictions)
+        deadline = None if timeout is None else time.monotonic() + timeout
+        for done in evictions:
+            done.wait(None if deadline is None else max(0.0, deadline - time.monotonic()))
+        return all(done.is_set() for done in evictions)
 
     # -- teardown -------------------------------------------------------------------------------
 
     def _shutdown_async(self, manager: Any, owner: Optional[Path]) -> None:
         """Eviction runs inside a request's own turn: never make that reply wait on a provider drain."""
         from agent.memory_provider import spawn_context_thread
-        spawn_context_thread(self._shutdown, args=(manager, owner), name="api-server-memory-evict").start()
+        done = threading.Event()
+        with self._lock:
+            if self._closed:
+                sealed = True
+            else:
+                sealed = False
+                self._evictions.add(done)  # before start(): ``close_all`` waits on this even pre-start
+        if sealed:
+            self._shutdown(manager, owner)
+            return
+        try:
+            thread = spawn_context_thread(
+                self._evict, args=(manager, owner, done), name="api-server-memory-evict")
+            thread.start()
+        except BaseException:
+            with self._lock:
+                self._evictions.discard(done)
+            done.set()
+            raise
+
+    def _evict(self, manager: Any, owner: Optional[Path], done: threading.Event) -> None:
+        try:
+            self._shutdown(manager, owner)
+        finally:
+            with self._lock:
+                self._evictions.discard(done)
+            done.set()
 
     @staticmethod
     def _shutdown(manager: Any, owner: Optional[Path]) -> None:

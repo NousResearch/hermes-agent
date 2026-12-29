@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import socket
 import subprocess
 import textwrap
 import time
 import urllib.request
 from pathlib import Path
+from tests.loopback_ports import listen_port as _free_port
 
 
 _PATCHER = Path("plugins/platforms/photon/sidecar/patch-spectrum-mixed-attachments.mjs")
@@ -24,12 +24,6 @@ def _sidecar_env(port: int) -> dict[str, str]:
         "PHOTON_SIDECAR_PORT": str(port),
         "PHOTON_SIDECAR_TOKEN": "test-token",
     }
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 def _write_sidecar_fixture(tmp_path: Path, *, sdk_available: bool) -> Path:

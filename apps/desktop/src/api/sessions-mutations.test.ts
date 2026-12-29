@@ -7,10 +7,39 @@ vi.mock('@/store/transcript-tail', () => ({ recordTranscriptTail: vi.fn() }))
 vi.mock('./client', async importOriginal => ({
   ...await importOriginal<typeof ClientApi>(), hermesApi: vi.fn()
 }))
-import { hermesApi, setApiRequestConnection, setApiRequestProfile } from './client'
-import { deleteSession, renameSession, setSessionArchived, setSessionPinnedRemote, setSessionUnreadRemote } from './sessions'
+import { isSessionMutationSuperseded } from '../../../shared/src/session-http-mutations'
+
+import { hermesApi, setApiRequestConnection, setApiRequestProfile, setSessionOwnerResolver } from './client'
+import {
+  deleteSession,
+  getSessionMutationSnapshot,
+  renameSession,
+  setSessionArchived,
+  setSessionPinnedRemote,
+  setSessionUnreadRemote
+} from './sessions'
 
 beforeEach(() => { vi.mocked(hermesApi).mockReset(); setApiRequestConnection('owner'); setApiRequestProfile('work') })
+
+it.each([null, 'machine-a'])('keeps queued untagged unread writes on the clicked route %s', async connectionId => {
+  const { markSessionUnread } = await import('@/store/session-unread-remote')
+  const { makeSessionInfo } = await import('@/test/session-info')
+  const row = makeSessionInfo({ id: 'queued', profile: 'work', unread: false })
+  const gate = Promise.withResolvers<void>()
+  setApiRequestConnection(connectionId)
+  setSessionOwnerResolver(null)
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    await gate.promise
+
+    return (request.method === 'PATCH' ? { ok: true } : { exists: true, runtime_revision: 2, runtime_generation: 1 }) as never
+  })
+  const first = markSessionUnread(row, true)
+  const second = markSessionUnread(row, false)
+  setApiRequestConnection('machine-b')
+  gate.resolve()
+  await Promise.all([first, second])
+  expect(vi.mocked(hermesApi).mock.calls.map(([r]) => r.connectionId)).toEqual(Array(4).fill(connectionId))
+})
 
 it('concurrent equal sidebar edits share the missing-snapshot verdict on older standalone servers', async () => {
   vi.mocked(hermesApi).mockImplementation(async request => {
@@ -96,6 +125,63 @@ it('all sidebar mutations use real counters and surface conflicts without a blin
   expect(hermesApi).toHaveBeenCalledTimes(1)
 })
 
+// The pin write is the one mutation whose failure nobody can show the user: the sidebar
+// repaints the row and pin-sync swallows the rejection, so a fence that moved between the
+// snapshot and the PATCH silently reverted the toggle and the next list page re-adopted the
+// server's stale flag. It therefore re-reads the snapshot and re-fences; every other edit
+// still surfaces its conflict after the single attempt above.
+it('pin writes re-fence after a revision conflict; other edits still surface theirs', async () => {
+  const snapshots = [
+    { exists: true, runtime_revision: 12, runtime_generation: 8 },
+    { exists: true, runtime_revision: 13, runtime_generation: 8 }
+  ]
+  const pins: unknown[] = []
+  let reads = 0
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    if (!request.method || request.method === 'GET') {
+      return snapshots[Math.min(reads, snapshots.length - 1)] as never
+    }
+    reads += 1
+    pins.push(request.body)
+    if (pins.length === 1) { throw new Error('revision_conflict') }
+    return { ok: true } as never
+  })
+
+  await expect(setSessionPinnedRemote('pinned-race', false, 'work')).resolves.toEqual({ ok: true })
+  expect(pins).toHaveLength(2)
+  expect(pins[0]).toMatchObject({ pinned: false, expected_revision: 12, expected_generation: 8 })
+  expect(pins[1]).toMatchObject({ pinned: false, expected_revision: 13, expected_generation: 8 })
+
+  // A non-pin edit keeps one attempt: snapshot, one write, the conflict.
+  reads = 0
+  pins.length = 0
+  vi.mocked(hermesApi).mockClear().mockImplementation(async request => {
+    if (!request.method || request.method === 'GET') {
+      return snapshots[0] as never
+    }
+    pins.push(request.body)
+    throw new Error('revision_conflict')
+  })
+  await expect(renameSession('conflict-surface', 'name', 'work')).rejects.toThrow('revision_conflict')
+  expect(pins).toHaveLength(1)
+})
+
+// The retry gate is the payload shape, not the presence of a `pinned` key: an archive carries
+// `pinned: false` too, and re-fencing it would apply a destructive edit to a row that moved.
+it('an archive payload (which also carries pinned) never re-fences on a conflict', async () => {
+  const writes: unknown[] = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_revision: 3, runtime_generation: 1 } as never
+    }
+    writes.push(request.body)
+    throw new Error('revision_conflict')
+  })
+
+  await expect(setSessionArchived('archive-race', true, 'work')).rejects.toThrow('revision_conflict')
+  expect(writes).toEqual([expect.objectContaining({ archived: true, pinned: false, expected_revision: 3 })])
+})
+
 // R12: an older standalone runtime has no fencing route (its SPA catch-all answers the exact
 // marker below); sidebar edits there keep the base write. Any other refusal of the snapshot read
 // (a profile 404, permission, timeout, an unavailable authority) is never a downgrade.
@@ -164,4 +250,373 @@ it('sidebar edits on an older headless serve fall back to the base write', async
   })
   await expect(renameSession('ssh', 'name', 'work')).rejects.toThrow('Not Found')
   expect(writes).toEqual([])
+})
+
+it('routes setSessionPinnedRemote and renameSession with a ProfileScope connectionId onto the owning gateway', async () => {
+  const seen: Array<{ connectionId?: null | string; method?: string; path: string; profile?: null | string }> = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    seen.push({
+      connectionId: request.connectionId,
+      method: request.method,
+      path: request.path,
+      profile: request.profile
+    })
+
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_generation: 4, runtime_revision: 1 } as never
+    }
+
+    return { ok: true, pinned: true, title: 'New' } as never
+  })
+
+  await setSessionPinnedRemote('remote-1', true, { connectionId: 'remote-b', profile: 'agent-a' })
+  await renameSession('remote-1', 'New', { connectionId: 'remote-b', profile: 'agent-a' })
+
+  expect(seen).toEqual([
+    {
+      connectionId: 'remote-b',
+      method: undefined,
+      path: '/api/sessions/remote-1/mutation-snapshot?profile=agent-a',
+      profile: 'agent-a'
+    },
+    {
+      connectionId: 'remote-b',
+      method: 'PATCH',
+      path: '/api/sessions/remote-1',
+      profile: 'agent-a'
+    },
+    {
+      connectionId: 'remote-b',
+      method: undefined,
+      path: '/api/sessions/remote-1/mutation-snapshot?profile=agent-a',
+      profile: 'agent-a'
+    },
+    {
+      connectionId: 'remote-b',
+      method: 'PATCH',
+      path: '/api/sessions/remote-1',
+      profile: 'agent-a'
+    }
+  ])
+})
+
+it('pins mutation-snapshot and mutateSessionHttp to the known remote owner when caller passes only a bare profile', async () => {
+  const seen: Array<{ connectionId?: null | string; method?: string; path: string; profile?: null | string }> = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    seen.push({
+      connectionId: request.connectionId,
+      method: request.method,
+      path: request.path,
+      profile: request.profile
+    })
+
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_generation: 4, runtime_revision: 2 } as never
+    }
+
+    return { ok: true } as never
+  })
+
+  setSessionOwnerResolver(id =>
+    id === 'remote-owned-1' ? { connectionId: 'remote-b', profile: 'agent-a' } : undefined
+  )
+
+  try {
+    await getSessionMutationSnapshot('remote-owned-1', 'agent-a')
+    await setSessionArchived('remote-owned-1', true, 'agent-a')
+  } finally {
+    setSessionOwnerResolver(null)
+  }
+
+  expect(seen).toEqual([
+    {
+      connectionId: 'remote-b',
+      method: undefined,
+      path: '/api/sessions/remote-owned-1/mutation-snapshot?profile=agent-a',
+      profile: 'agent-a'
+    },
+    {
+      connectionId: 'remote-b',
+      method: undefined,
+      path: '/api/sessions/remote-owned-1/mutation-snapshot?profile=agent-a',
+      profile: 'agent-a'
+    },
+    {
+      connectionId: 'remote-b',
+      method: 'PATCH',
+      path: '/api/sessions/remote-owned-1',
+      profile: 'agent-a'
+    }
+  ])
+})
+
+it('does not redirect a bare-profile edit onto another profile owner sharing the same session id', async () => {
+  const seen: Array<{ connectionId?: null | string; method?: string; path: string; profile?: null | string }> = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    seen.push({
+      connectionId: request.connectionId,
+      method: request.method,
+      path: request.path,
+      profile: request.profile
+    })
+
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_generation: 4, runtime_revision: 2 } as never
+    }
+
+    return { ok: true } as never
+  })
+
+  // Cached owner holds `shared-id` on `remote-b` under `agent-a`, while caller explicitly edits `work`.
+  setSessionOwnerResolver(id =>
+    id === 'shared-id' ? { connectionId: 'remote-b', profile: 'agent-a' } : undefined
+  )
+
+  try {
+    await getSessionMutationSnapshot('shared-id', 'work')
+    await setSessionArchived('shared-id', true, 'work')
+  } finally {
+    setSessionOwnerResolver(null)
+  }
+
+  expect(seen).toEqual([
+    {
+      connectionId: 'owner',
+      method: undefined,
+      path: '/api/sessions/shared-id/mutation-snapshot?profile=work',
+      profile: 'work'
+    },
+    {
+      connectionId: 'owner',
+      method: undefined,
+      path: '/api/sessions/shared-id/mutation-snapshot?profile=work',
+      profile: 'work'
+    },
+    {
+      connectionId: 'owner',
+      method: 'PATCH',
+      path: '/api/sessions/shared-id',
+      profile: 'work'
+    }
+  ])
+})
+
+it('uses the cached owner targetProfile on snapshot query and PATCH body when profile and targetProfile differ', async () => {
+  const seen: Array<{
+    body?: unknown
+    connectionId?: null | string
+    method?: string
+    path: string
+    profile?: null | string
+  }> = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    seen.push({
+      body: request.body,
+      connectionId: request.connectionId,
+      method: request.method,
+      path: request.path,
+      profile: request.profile
+    })
+
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_generation: 4, runtime_revision: 3 } as never
+    }
+
+    return { ok: true } as never
+  })
+
+  setSessionOwnerResolver(id =>
+    id === 'aliased-1'
+      ? { connectionId: 'remote-b', profile: 'office', targetProfile: 'research' }
+      : undefined
+  )
+
+  try {
+    await setSessionArchived('aliased-1', true, 'office')
+  } finally {
+    setSessionOwnerResolver(null)
+  }
+
+  expect(seen).toHaveLength(2)
+  expect(seen[0]).toMatchObject({
+    connectionId: 'remote-b',
+    path: '/api/sessions/aliased-1/mutation-snapshot?profile=research',
+    profile: 'research'
+  })
+  expect(seen[1]).toMatchObject({
+    body: expect.objectContaining({ archived: true, profile: 'research' }),
+    connectionId: 'remote-b',
+    method: 'PATCH',
+    path: '/api/sessions/aliased-1',
+    profile: 'research'
+  })
+})
+
+it('translates bare profile to targetProfile even when the owning connection is already ambient', async () => {
+  const seen: Array<{
+    body?: unknown
+    connectionId?: null | string
+    method?: string
+    path: string
+    profile?: null | string
+  }> = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    seen.push({
+      body: request.body,
+      connectionId: request.connectionId,
+      method: request.method,
+      path: request.path,
+      profile: request.profile
+    })
+
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_generation: 5, runtime_revision: 4 } as never
+    }
+
+    return { ok: true } as never
+  })
+
+  // Ambient connection in this suite is 'owner'; owner is also on 'owner'
+  // with desktop profile 'office' mapped to backend targetProfile 'research'.
+  setSessionOwnerResolver(id =>
+    id === 'ambient-aliased-1'
+      ? { connectionId: 'owner', profile: 'office', targetProfile: 'research' }
+      : undefined
+  )
+
+  try {
+    await setSessionArchived('ambient-aliased-1', true, 'office')
+  } finally {
+    setSessionOwnerResolver(null)
+  }
+
+  expect(seen).toHaveLength(2)
+  expect(seen[0]).toMatchObject({
+    path: '/api/sessions/ambient-aliased-1/mutation-snapshot?profile=research',
+    profile: 'research'
+  })
+  expect(seen[1]).toMatchObject({
+    body: expect.objectContaining({ archived: true, profile: 'research' }),
+    method: 'PATCH',
+    path: '/api/sessions/ambient-aliased-1',
+    profile: 'research'
+  })
+})
+
+it('still pins a known local owner when the ambient connection is unknown (untagged remote primary)', async () => {
+  const seen: Array<{ connectionId?: null | string; method?: string; path: string; profile?: null | string }> = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    seen.push({
+      connectionId: request.connectionId,
+      method: request.method,
+      path: request.path,
+      profile: request.profile
+    })
+
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_generation: 6, runtime_revision: 5 } as never
+    }
+
+    return { ok: true } as never
+  })
+
+  setApiRequestConnection(null)
+  setSessionOwnerResolver(id => (id === 'local-row-1' ? { connectionId: 'local', profile: 'laptop' } : undefined))
+
+  try {
+    await setSessionArchived('local-row-1', true, 'laptop')
+  } finally {
+    setSessionOwnerResolver(null)
+  }
+
+  expect(seen).toEqual([
+    {
+      connectionId: 'local',
+      method: undefined,
+      path: '/api/sessions/local-row-1/mutation-snapshot?profile=laptop',
+      profile: 'laptop'
+    },
+    {
+      connectionId: 'local',
+      method: 'PATCH',
+      path: '/api/sessions/local-row-1',
+      profile: 'laptop'
+    }
+  ])
+})
+
+it('keeps a pinnedRoute primary pin write on connectionId null despite ambient connection and matching owner hint', async () => {
+  const seen: Array<{
+    body?: unknown
+    connectionId?: null | string
+    method?: string
+    path: string
+    profile?: null | string
+  }> = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    seen.push({
+      body: request.body,
+      connectionId: request.connectionId,
+      method: request.method,
+      path: request.path,
+      profile: request.profile
+    })
+
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_generation: 7, runtime_revision: 1 } as never
+    }
+
+    return { ok: true } as never
+  })
+
+  setApiRequestConnection('owner')
+  setSessionOwnerResolver(id =>
+    id === 'primary-1' ? { connectionId: 'remote-b', profile: 'default', targetProfile: 'remote-work' } : undefined
+  )
+
+  try {
+    await setSessionPinnedRemote('primary-1', true, { connectionId: null, pinnedRoute: true, profile: 'default' })
+  } finally {
+    setSessionOwnerResolver(null)
+  }
+
+  expect(seen).toEqual([
+    {
+      body: undefined,
+      connectionId: null,
+      method: undefined,
+      path: '/api/sessions/primary-1/mutation-snapshot?profile=default',
+      profile: 'default'
+    },
+    {
+      body: expect.objectContaining({ pinned: true, profile: 'default' }),
+      connectionId: null,
+      method: 'PATCH',
+      path: '/api/sessions/primary-1',
+      profile: 'default'
+    }
+  ])
+})
+
+// A pin followed by an unpin uses a different mutation key, so both can be out at once. The newer
+// unpin commits first, the older pin gets a stale-precondition refusal, and pin-sync passes a
+// `shouldRetry` gate that sees its intent is no longer current: the retry must end there instead
+// of re-reading the fence and re-sending `pinned: true` over the unpin.
+it('a pin whose newer unpin superseded it never re-fences its stale value', async () => {
+  const writes: unknown[] = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_revision: 12, runtime_generation: 8 } as never
+    }
+
+    writes.push(request.body)
+    throw new Error('409: {"detail":"revision_conflict"}')
+  })
+
+  const error = await setSessionPinnedRemote('race', true, 'work', { shouldRetry: () => false })
+    .catch((cause: unknown) => cause)
+
+  expect(isSessionMutationSuperseded(error)).toBe(true)
+  // One snapshot, one write: the stale `pinned: true` was never replayed.
+  expect(writes).toEqual([expect.objectContaining({ pinned: true, expected_revision: 12 })])
 })

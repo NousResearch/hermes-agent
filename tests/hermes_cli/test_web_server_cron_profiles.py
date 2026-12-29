@@ -1270,6 +1270,19 @@ class TestCronRunHistoryFallback:
         assert runs[1]["title"] == "older output"
         assert all(run["is_active"] is False for run in runs)
 
+    def test_a_job_id_that_is_no_path_component_lists_no_output_docs(
+        self, isolated_profiles, monkeypatch, no_session_rows
+    ):
+        """A hand-edited or restored store can hold such an id: its run history is empty, not the
+        documents of the directory the id points at."""
+        job_id = "../elsewhere"
+        self._write_output_doc(monkeypatch, isolated_profiles["default"], job_id, "2026-07-08_09-00-00.md", "not a run")
+        monkeypatch.setattr(_rt_cron, "_job_owner_profile", lambda _job_id, _profile: "default")
+        monkeypatch.setattr(
+            _rt_cron, "_call_cron_for_profile",
+            lambda _profile, cmd, *_args, **_kwargs: self._script_only_job(job_id) if cmd == "get_job" else None)
+        assert _rt_cron._list_cron_job_runs_sync(job_id, limit=2)["runs"] == []
+
     def test_output_doc_timestamps_honor_configured_timezone(
         self, isolated_profiles, monkeypatch, no_session_rows
     ):

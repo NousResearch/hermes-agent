@@ -354,6 +354,19 @@ class TestJobCRUD:
         assert remove_job(job["id"]) is True
         assert get_job(job["id"]) is None
 
+    def test_a_record_whose_id_is_no_path_component_can_still_be_removed(self, hermes_home):
+        """Such an id comes from a hand-edited or restored jobs.json. Its record goes; the directory
+        its id points at is not the job's and stays."""
+        neighbour = hermes_home / "cron" / "keep"
+        neighbour.mkdir(parents=True)
+        job = create_job(prompt="Temp job", schedule="30m", name="restored")
+        save_jobs([{**job, "id": "../keep"}], removed_ids={job["id"]})
+        with pytest.raises(ValueError, match="Invalid cron job id"):
+            save_job_output("../keep", "content")
+        assert remove_job("restored") is True
+        assert get_job("../keep") is None
+        assert neighbour.is_dir()
+
 
     def test_repeat_string_forms_coerced(self, hermes_home):
         """Agents pass 'forever'/'once' as repeat — must coerce, not TypeError.

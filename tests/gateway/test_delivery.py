@@ -359,3 +359,38 @@ def test_local_delivery_writes_non_ascii_on_windows_codepage(tmp_path, monkeypat
     written = Path(result["path"]).read_text(encoding="utf-8")
     assert "完了 ✅ café" in written
     assert "日次レポート" in written
+
+
+NOT_ONE_COMPONENT = ["../escape", "..", ".", "a/b", "a\\b", ".. .", "a\x00b", "a\nb", "a" * 300]
+
+
+@pytest.mark.parametrize("job_id", NOT_ONE_COMPONENT)
+def test_local_delivery_refuses_a_job_id_that_is_not_one_path_component(tmp_path, monkeypatch, job_id):
+    monkeypatch.setattr("gateway.delivery.get_hermes_home", lambda: tmp_path / "home")
+    router = DeliveryRouter(GatewayConfig())
+    with pytest.raises(ValueError, match="Invalid delivery job id"):
+        router._deliver_local("x", job_id=job_id, job_name=None, metadata=None)
+    assert list(tmp_path.rglob("*.md")) == []
+
+
+@pytest.mark.parametrize("job_id", ["", "  ", None])
+def test_local_delivery_without_a_job_id_uses_the_shared_folder(tmp_path, monkeypatch, job_id):
+    monkeypatch.setattr("gateway.delivery.get_hermes_home", lambda: tmp_path)
+    result = DeliveryRouter(GatewayConfig())._deliver_local("x", job_id=job_id, job_name=None, metadata=None)
+    assert Path(result["path"]).parent == tmp_path / "cron" / "output" / "misc"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("splits", [True, False])
+async def test_oversized_output_of_an_unsafe_job_id_writes_no_audit_copy(tmp_path, monkeypatch, splits):
+    """An adapter that splits long messages still gets the whole text; one that needs the saved copy
+    for its footer reports a failed delivery."""
+    monkeypatch.setattr("gateway.delivery.get_hermes_home", lambda: tmp_path / "home")
+    adapter = NonChunkingAdapter()
+    adapter.splits_long_messages = splits
+    router = DeliveryRouter(GatewayConfig(), adapters={Platform.DISCORD: adapter})
+    results = await router.deliver("x" * 5000, [DeliveryTarget.parse("discord:123")],
+                                   metadata={"job_id": "../../escape"})
+    assert results["discord:123"]["success"] is splits
+    assert [len(call["content"]) for call in adapter.calls] == ([5000] if splits else [])
+    assert list(tmp_path.rglob("*.txt")) == []

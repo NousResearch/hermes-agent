@@ -149,11 +149,10 @@ async def _react_triggers(authority, ws, reader, sid, marker, receipt):
     assert [(turn.payload['text'], turn.outcome) for turn in turns()[1:]] == [('👍', 'cancelled'), ('👎', None)]
     await react(other, None)
     assert [(turn.payload['text'], turn.outcome) for turn in turns()[1:]] == [('👍', 'cancelled'), ('👎', 'cancelled')]
-    # A Stop that lands while a reaction is being stored outranks it, as it does a typed reply: the queue stays held.
+    # A Stop that lands while a reaction is being stored outranks it, as it does a typed reply.
     from gateway import session_reactions
     ref, stored = SessionRef(authority.profile_id, sid), session_reactions._write
     live, loop = authority.sessions[sid], asyncio.get_running_loop()
-    assert 'result' in await rpc(ws, 'prompt.submit', session_id=sid, submission_id='waiting', text='WAITING')
 
     def stop_meanwhile(*args):
         written, stopped = stored(*args), threading.Event()
@@ -161,12 +160,24 @@ async def _react_triggers(authority, ws, reader, sid, marker, receipt):
         assert stopped.wait(10)
         return written
 
-    session_reactions._write = stop_meanwhile
-    try:
-        await react(other, '👍')
-    finally:
-        session_reactions._write = stored
+    async def react_then_stop():
+        session_reactions._write = stop_meanwhile
+        try:
+            await react(other, '👍')
+        finally:
+            session_reactions._write = stored
+        turn = turns()[-1]
+        assert (turn.payload['text'], turn.status) == ('👍', 'queued')
+        assert is_held(live, turn.request_id)
+
+    await react_then_stop()  # nothing else is queued: the reaction's own turn is what the Stop holds
+    await react(other, None)
+    assert turns()[-1].outcome == 'cancelled'
+    assert 'result' in await rpc(ws, 'prompt.submit', session_id=sid, submission_id='waiting', text='WAITING')
+    assert not is_held(live, 'waiting')
+    await react_then_stop()  # nor does the reaction lift the hold of what was queued before it
     assert is_held(live, 'waiting')
+    assert live.hold_successors == {}
     receipt['triggered'] = True
 
 

@@ -950,9 +950,11 @@ Read the plugin source (`strike-freedom-cockpit/dashboard/dist/index.js` in the 
 
 ### Plugin endpoints
 
+The `/api/` routes below need the dashboard's credential; a request without one gets a `401`.
+
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/api/dashboard/plugins` | GET | List discovered plugins (with manifests, minus internal fields). Needs the dashboard's credential. |
+| `/api/dashboard/plugins` | GET | List discovered plugins (with manifests, minus internal fields). |
 | `/api/dashboard/plugins/rescan` | GET | Force re-scan the plugin directories without restarting. |
 | `/dashboard-plugins/<name>/<path>` | GET | Serve static assets from a plugin's `dashboard/` directory. Path traversal is blocked. |
 | `/api/plugins/<name>/*` | * | Plugin-registered backend routes. |

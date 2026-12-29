@@ -1266,7 +1266,7 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         # Public endpoints should still work
         resp = unauth_client.get("/api/status")
         assert resp.status_code == 200
-        for path in ("/api/dashboard/plugins", "/api/model/info"):  # this install's own setup
+        for path in ("/api/dashboard/plugins", "/api/model/info"):  # this install's setup: token only
             assert (unauth_client.get(path).status_code, self.client.get(path).status_code) == (401, 200), path
         resp = unauth_client.get("/api/dashboard/plugins/rescan")
         assert resp.status_code == 401

@@ -41,6 +41,7 @@ def blocked(monkeypatch):
     b"printf ok\n\x00\nhermes gateway restart\n",
     b"#!/usr/bin/env bash\n\x00hermes gate\x00way restart\n",
     b"\xe9\x00\nhermes gateway restart\n",
+    b"\xe9\xe8\xe9\xe8\nhermes gateway restart\n",
 ])
 def test_remote_script_is_scanned_past_a_nul(blocked, data):
     assert blocked("bash /srv/nightly-task.sh", {"/srv/nightly-task.sh": data})
@@ -50,7 +51,7 @@ def test_remote_script_is_scanned_past_a_nul(blocked, data):
     b"\x7fELF\x02\x01", b"MZ\x90", b"\xcf\xfa\xed\xfe\x07", b"\xca\xfe\xba\xbe", b"\x1f\x8b\x08", b"PK\x03\x04", b"!<arch>",
 ])
 def test_remote_binary_is_not_read_as_a_script(blocked, magic):
-    for filler in (b"\x00\x00", b""):
+    for filler in (b"\x00\x00", b"") if magic.isascii() else (b"\x00\x00",):
         data = magic + filler + b"\n/dev/zero --run\nhermes gateway restart\n"
         assert not blocked("/srv/bin/tool --version", {"/srv/bin/tool": data})
 

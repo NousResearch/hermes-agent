@@ -1476,7 +1476,8 @@ def _sanitize_remote_script_text(
     inside each callback so the guarantee holds for every callback, not just the ones we hardened. See
     #76762, #77703.
     """
-    if not text or text.startswith(_DECODED_BINARY_MAGICS):
+    # U+FFFD also stands for text in another encoding, so there a NUL has to confirm it.
+    if not text or (text.startswith(_DECODED_BINARY_MAGICS) and ("\x00" in text or "\ufffd" not in text[:4])):
         return None, False
     byte_limit = _capped_read_limit(max_bytes)
     if len(text) > byte_limit:

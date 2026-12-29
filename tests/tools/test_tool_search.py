@@ -1054,6 +1054,19 @@ class TestDeferredCallSchemaProbe:
 
         assert validate_deferred_call_args(name, {"payload": {"anything": True}}) is None
 
+    def test_external_dynamic_ref_fails_open_without_fetch(self, schema_server):
+        from tools.deferral import validate_deferred_call_args
+
+        url, requests = schema_server
+        name = "mcp_probe_external_dynamic_ref_validation"
+        self._register_schema(name, "mcp-probe-external-dynamic-ref", {
+            "type": "object",
+            "properties": {"payload": {"$dynamicRef": f"{url}/schema.json"}},
+        }, [])
+
+        assert validate_deferred_call_args(name, {"payload": 42}) is None
+        assert requests == []
+
 
 class TestRegression_OpenClaw143729_FlatArgumentsBesideEmptyWrapper:
     """Local models sometimes emit an empty ``arguments`` wrapper while flattening the real

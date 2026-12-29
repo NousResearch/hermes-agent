@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { chatMayChangeSetting, fitsChat, settingHref, settingPlace } from './chat-setting-policy'
+import { chatMayChangeSetting, fitsChat, settingFromReply, settingHref, settingPlace } from './chat-setting-policy'
 import { FREE_INPUT_KEYS, SECTIONS } from './constants'
 
 const allKeys = SECTIONS.flatMap(section => section.keys)
@@ -43,7 +43,15 @@ describe('chat setting policy', () => {
       '__proto__'
     ]) {
       expect(chatMayChangeSetting(key), key).toBe(false)
+      expect(chatMayChangeSetting(settingFromReply(key).key), key).toBe(false)
     }
+
+    // A half-remembered name finds the one key it can mean, or that group's page; never a control by guess.
+    expect(settingFromReply('auto_tts').key).toBe('voice.auto_tts')
+    expect(settingFromReply('voice.short_replies')).toEqual({ key: 'voice.short_replies', place: { section: 'voice' } })
+    expect(['mode', 'model.api_key', 'terminal.sudo', 'voice.'].map(key => settingFromReply(key).place)).toEqual(
+      Array(4).fill(null)
+    )
   })
 
   it('links a switch whose value is quoted text, which would draw "off" as on', () => {

@@ -22,6 +22,11 @@ from hermes_cli.config import load_env, save_env_value
     [
         "pw" + "$" + "Qr123",  # `$NAME` is expanded by a sourcing shell; fatal under `set -u`
         "run" + chr(96) + "id" + chr(96),  # backtick runs the inner command — silent corruption
+        "sp ace $(id)",  # whitespace alone took the double-quote form, where `$(...)` still runs
+        "abc;id",  # the rest of the value is a second command
+        "https://hooks.example/x?a=1&b=2",  # `&` backgrounds the assignment, so the name stays unset
+        "a|b<c>d(e)f",
+        "a\\$b",  # a lone backslash is literal in both readers
     ],
 )
 def test_save_env_value_quotes_shell_special_characters(tmp_path, token):
@@ -53,3 +58,24 @@ def test_save_env_value_quotes_shell_special_characters(tmp_path, token):
         )
         assert sourced.returncode == 0, sourced.stderr
         assert sourced.stdout == token
+
+
+@pytest.mark.parametrize(
+    ("value", "line"),
+    [
+        # Hermes and a sourcing shell both expand a template; quoting would hide it from the shell.
+        ("${SOME_BASE}/v1", "SOME_SECRET=${SOME_BASE}/v1"),
+        ("${SOME_BASE:-http://localhost:1}/v1", "SOME_SECRET=${SOME_BASE:-http://localhost:1}/v1"),
+        # python-dotenv unescapes these inside single quotes, so they would not read back.
+        ("a\\\\b$c", "SOME_SECRET=a\\\\b$c"),
+        ("a$b\\", "SOME_SECRET=a$b\\"),
+        ("a$b'c", "SOME_SECRET=\"a$b'c\""),
+        ("plain-token_1.2", "SOME_SECRET=plain-token_1.2"),
+    ],
+)
+def test_values_single_quotes_would_change_keep_their_form(tmp_path, value, line):
+    env_path = tmp_path / ".env"
+    with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}, clear=False):
+        save_env_value("SOME_SECRET", value)
+        assert env_path.read_text(encoding="utf-8").splitlines() == [line]
+        assert load_env()["SOME_SECRET"] == value

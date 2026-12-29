@@ -112,7 +112,27 @@ const MIME = {
   '.wasm': 'application/wasm',
 };
 
+// `gitnexus serve` lets any request without an Origin header delete repos and index new
+// paths, so only a request made on this machine may reach those routes. A tunneled request
+// carries the public host name and the tunnel's forwarding headers; it may only read.
+const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const READ_POSTS = new Set(['/api/query', '/api/search']);
+
+function mayForward(req) {
+  const host = (req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
+  const local = LOCAL_HOSTS.has(host)
+    && req.headers['x-forwarded-for'] === undefined && req.headers['cf-connecting-ip'] === undefined;
+  if (local || req.method === 'GET' || req.method === 'HEAD') return true;
+  return req.method === 'POST' && READ_POSTS.has(req.url.split('?')[0]);
+}
+
 function proxyToApi(req, res) {
+  if (!mayForward(req)) {
+    req.resume();
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end('{"error":"This shared link is read-only"}');
+    return;
+  }
   const opts = {
     hostname: '127.0.0.1', port: API_PORT,
     path: req.url, method: req.method, headers: req.headers,
@@ -172,10 +192,16 @@ Verify: `curl -s http://127.0.0.1:8888/api/repos` should return the indexed repo
 
 ### 6. Tunnel with Cloudflare (optional — for remote access)
 
-**Ask the user before starting the tunnel.** It publishes the graph (file paths, symbols, call
-chains) of every repo indexed on this machine, not only the one just analyzed, at a public URL with
-no authentication. Start it only when the user has asked to share the explorer remotely, and tell
-them the URL is public and which repos it covers (`curl -s http://127.0.0.1:8888/api/repos`).
+**Ask the user before starting the tunnel.** It publishes every repo indexed on this machine, not
+only the one just analyzed, at a public URL with no authentication. Anyone with the link can read
+the full source code of those repos (file contents and text search), not only the graph of file
+paths, symbols and call chains. Start it only when the user has asked to share the explorer
+remotely, and tell them the URL is public, that it exposes the source code, and which repos it
+covers (`curl -s http://127.0.0.1:8888/api/repos`).
+
+The proxy from step 4 answers requests that arrive through this tunnel read-only: they cannot
+delete a repo or index new paths. A `proxy.mjs` written from an older copy of this skill forwards
+those requests too, so rewrite it from step 4 and restart it before opening the tunnel.
 
 ```bash
 # Install cloudflared if needed (no sudo): pick the build for this OS and CPU
@@ -206,8 +232,8 @@ cloudflared tunnel --config /dev/null --url http://127.0.0.1:8888 --no-autoupdat
 ```
 
 The tunnel URL (e.g., `https://random-words.trycloudflare.com`) is printed to stderr.
-Anyone with the link can explore the graph, so share it only with the people the user names, and
-stop the tunnel (step 7) when they are done.
+Anyone with the link can read the source code of every indexed repo, so share it only with the
+people the user names, and stop the tunnel (step 7) when they are done.
 
 ### 7. Cleanup
 

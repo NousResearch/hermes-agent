@@ -37,7 +37,7 @@ TRUSTED_REPOS = {
 
 INSTALL_POLICY = {
     #                  safe      caution    dangerous
-    "builtin":       ("allow",  "allow",   "allow"),
+    "builtin":       ("allow",  "allow",   "allow"),  # dangerous: skills.guard_dangerous_official can tighten it
     "trusted":       ("allow",  "allow",   "block"),
     "community":     ("allow",  "block",   "block"),
     # "ask" = error to the agent (retry without the flagged content); when guard_agent_created is on or for background review.
@@ -1239,10 +1239,21 @@ def scan_skill_cached(skill_path: Path, source: str = "community", *, source_url
     return result, provenance
 
 
+def _official_dangerous_decision() -> str:
+    """``skills.guard_dangerous_official`` of the active profile. Unset (or YAML ``off``) keeps the builtin row's
+    "allow"; a value that is none of the three was meant to restrict something, so it asks."""
+    # health: allow PLC0415 -- only this verdict needs the config module; scanning must not load it
+    from hermes_cli.config import cfg_get, load_config_readonly
+    value = str(cfg_get(load_config_readonly(), "skills", "guard_dangerous_official") or "allow").strip().lower()
+    return value if value in ("allow", "ask", "block") else "ask"
+
+
 def should_allow_install(result: ScanResult, force: bool = False) -> tuple[bool | None, str]:
     """``(allowed, reason)`` from verdict + trust; *force* overrides every block except a dangerous verdict on
     community/trusted sources. ``allowed`` is None when policy says "ask"."""
     decision = INSTALL_POLICY.get(result.trust_level, INSTALL_POLICY["community"])[VERDICT_INDEX.get(result.verdict, 2)]
+    if result.trust_level == "builtin" and result.verdict == "dangerous":
+        decision = _official_dangerous_decision()
     n = len(result.findings)
     hard_block = result.verdict == "dangerous" and result.trust_level in ("community", "trusted")
     if decision == "allow":

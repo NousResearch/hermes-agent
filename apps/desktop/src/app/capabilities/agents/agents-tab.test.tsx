@@ -401,7 +401,9 @@ it('uses the first three unranked entries and lets a category narrow the gallery
   const hero = container.querySelector('[data-catalog-section="featured"]')!
   expect(Array.from(hero.querySelectorAll('article'), card => card.dataset.entryId)).toEqual(rows.map(row => row.name))
   const grid = within(container.querySelector<HTMLElement>('[data-catalog-section="agents"]')!)
-  fireEvent.click(grid.getByRole('button', { name: 'Learning' }))
+  expect(grid.queryByRole('button', { name: 'Learning' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+  fireEvent.click(await screen.findByRole('button', { name: /^Learning/ }))
   expect(grid.getAllByRole('article')).toHaveLength(1)
   expect(grid.getByText(tutor.title)).toBeTruthy()
 })
@@ -449,10 +451,49 @@ it('orders featured agents by rank and filters by the actual tier without openin
   const grid = within(container.querySelector<HTMLElement>('[data-catalog-section="agents"]')!)
   expect(grid.getByText('Official')).toBeTruthy()
   expect(grid.getByText('Verified')).toBeTruthy()
-  fireEvent.click(grid.getByRole('button', { name: 'Community' }))
+  const tier = grid.getByRole('button', { name: 'Community' })
+  expect(tier.closest('.catalog-card-footer')).toBeTruthy()
+  fireEvent.click(tier)
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(grid.getAllByRole('article')).toHaveLength(1)
   expect(grid.getByText(tutor.title)).toBeTruthy()
+})
+it('puts the author, action, tier and version of an agent where plugin cards have them', async () => {
+  fetchCatalog.mockResolvedValueOnce(Response.json([{ ...paper, version: '1.0.0' }]))
+  api.names = []
+  const container = gallery()
+  await screen.findAllByText(paper.title)
+  const slot = (section: string, name: string) =>
+    within(container.querySelector<HTMLElement>(`[data-catalog-section="${section}"] article .${name}`)!)
+  const check = (action: string) => {
+    for (const section of ['featured', 'agents']) {
+      expect(slot(section, 'catalog-card-topline').getByText('@NousResearch')).toBeTruthy()
+      const footer = slot(section, 'catalog-card-footer')
+      expect(footer.getByRole('button', { name: 'Official' }).getAttribute('data-variant')).toBe('default')
+      expect(footer.getByText('v1.0.0')).toBeTruthy()
+    }
+    const name = `${action}: ${paper.title}`
+    expect(slot('agents', 'catalog-card-topline').getByRole('button', { name })).toBeTruthy()
+    expect(slot('agents', 'catalog-card-footer').queryByRole('button', { name })).toBeNull()
+    expect(slot('featured', 'catalog-hero-action').getByRole('button', { name })).toBeTruthy()
+    expect(slot('featured', 'catalog-card-topline').queryByRole('button', { name })).toBeNull()
+  }
+  check('Add agent')
+  api.installed = [{ id: paper.name, name: 'morning' }]
+  // Any filter change renders the gallery again with the new copy.
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'x' } })
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '' } })
+  await waitFor(() => check('Start chat'))
+  expect(slot('agents', 'catalog-card-topline').getByText('Added')).toBeTruthy()
+})
+it('draws the card of a removed agent without an author or version', async () => {
+  api.installed = [{ id: 'gone', name: 'my-copy', display_name: 'Old Friend', recalled: 'Security problem' }]
+  gallery()
+  const card = (await screen.findByRole('button', { name: 'Old Friend' })).closest('article')!
+  const topline = card.querySelector<HTMLElement>('.catalog-card-topline')!
+  expect(topline.firstElementChild?.textContent).toBe('')
+  expect(within(topline).getByRole('button', { name: 'Start chat: Old Friend' })).toBeTruthy()
+  expect(card.querySelector('.catalog-card-footer')?.textContent).toBe('Community')
 })
 it('uses a friendly name for a separate copy and routes chat and settings to that copy', async () => {
   api.installed = [{ id: paper.name, name: 'daily-newspaper', display_name: 'The Gazette' }]

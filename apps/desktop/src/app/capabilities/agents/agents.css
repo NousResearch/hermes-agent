@@ -222,8 +222,7 @@
   outline: 2px solid var(--portal-text-brand, var(--primary));
 }
 .market-credit,
-.market-byline,
-.agent-market .catalog-card-footer {
+.market-byline {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -231,42 +230,14 @@
 }
 .market-credit {
   overflow-wrap: anywhere;
-  width: 100%;
-  justify-content: space-between;
 }
-.market-byline .market-credit {
-  width: auto;
+/* A handle such as @name keeps its order in a right-to-left interface. */
+.agent-market .catalog-card-topline > :first-child {
+  unicode-bidi: plaintext;
 }
-.agent-market [data-catalog-variant='hero'] .market-credit {
-  justify-content: flex-start;
-}
-.market-credit button,
-.market-category {
-  cursor: pointer;
-}
-.market-category {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  padding-block: 0.25rem;
-  color: var(--ui-text-secondary);
-  font-size: var(--portal-type-meta-size);
-}
-.market-category:is(:hover, :focus-visible) {
-  color: var(--portal-text-brand);
-  text-decoration: underline;
-  text-underline-offset: 0.2em;
-}
-.agent-market .catalog-card-footer > [data-slot='button'] {
-  margin-inline-start: auto;
-}
-.agent-market .catalog-bento .market-category {
-  text-decoration: underline;
-  text-decoration-color: var(--portal-stroke-divider);
-  text-underline-offset: 0.2em;
-}
-.agent-market .catalog-bento .market-category:is(:hover, :focus-visible) {
-  text-decoration-color: currentColor;
+/* Added and its button wrap in a narrow card before they squeeze the author out. */
+.agent-market .catalog-card-topline > :not(:first-child) {
+  max-width: 75%;
 }
 .market-starters button {
   scroll-margin-block: 1.25rem;
@@ -365,20 +336,6 @@
 }
 .market-receipt svg {
   flex-shrink: 0;
-}
-/* Float Added over artwork only; without a cover it would overlap the tier badge. */
-.agent-market
-  .catalog-bento
-  [data-catalog-card]:has(.catalog-card-image)
-  .catalog-card-footer
-  > [data-variant='success'] {
-  position: absolute;
-  inset-block-start: 0.625rem;
-  inset-inline-end: 0.625rem;
-  color: var(--ui-text-primary);
-  padding: 0.1875rem 0.375rem;
-  background: var(--portal-surface-elevated, var(--ui-chat-bubble-background));
-  pointer-events: none;
 }
 .market-scroll {
   scroll-padding-block: 1.25rem;

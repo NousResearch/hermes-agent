@@ -598,6 +598,47 @@ def _refused_recovery(st: _Recovery, decision: GuardDecision) -> Optional[Overfl
     )
 
 
+def _prune_before_summary(st: _Recovery) -> bool:
+    """Commit, alone, the tool-result prune the summary pass would make when the pruned request fits (#170560).
+
+    Built-in engine only (``ProactivePruneMixin.prune_for_overflow``: the pass's own plan, archived originals,
+    the fenced commit), never under ``compression.checkpoint_required`` (the summary pass checkpoints first).
+    The fit is the post-overflow re-check the rebuilt request faces (``overflow_needs_pass``), measured from the
+    provider's proof: the rejected request was at least the session's window, so the prune must free the gap
+    down to the threshold. Updates ``st.messages`` and ``st.approx_tokens`` and returns True once committed."""
+    from agent.compaction.stubs import ProactivePruneMixin
+    from agent.compaction.turn.admission import compaction_config, decision_session, overflow_needs_pass
+    from agent.compaction.turn.preflight_flow import publish_committed_prune
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    agent, messages = st.agent, st.messages
+    engine = agent.context_compressor
+    if not isinstance(engine, ProactivePruneMixin) or compaction_config(agent).compression_checkpoint_required:
+        return False
+    session = decision_session(agent)
+    rejected = max(st.request_tokens(), session.policy.context_length)
+    before = estimate_messages_tokens_rough(messages)
+
+    def fits(rows: list[dict[str, Any]]) -> bool:
+        return not overflow_needs_pass(session, rejected - (before - estimate_messages_tokens_rough(rows)))
+
+    try:
+        pruned, count = engine.prune_for_overflow(messages, accept=fits)
+    except Exception:  # health: allow BLE001 -- the prune is optional; the summary pass still recovers
+        # Also an engine class loaded before ``hermes update`` (the compressor loads with the agent, this module
+        # on the first turn): it has no ``prune_for_overflow``, and the summary pass runs as it did then.
+        logger.debug("%sOverflow prune unavailable; summarizing instead", agent.log_prefix, exc_info=True)
+        return False
+    if not count or pruned is messages:
+        return False
+    st.messages = publish_committed_prune(
+        agent, messages, pruned, count, st.effective_task_id, overflow_reason=st.overflow_reason,
+    )
+    st.approx_tokens = estimate_messages_tokens_rough(st.messages)
+    agent._buffer_diagnostic_status(COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE.format(before=before, after=st.approx_tokens))
+    return True
+
+
 def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: str) -> OverflowVerdict:
     """Context-length error. Two shapes: "prompt too long" = INPUT overflows the window
     (shrink context_length + compress); "max_tokens too large" = input fits but
@@ -673,6 +714,17 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
     # The session's verdict decides whether a recovery pass may run at all.
     if st.recovery_verdict is not None and (refused := _refused_recovery(st, st.recovery_verdict)) is not None:
         return refused
+    # Its first stage needs no summary: when the deterministic prune the pass would make fits on its own, commit
+    # it and resend (#170560). No attempt is spent; the resend counts toward the retry limit.
+    if _prune_before_summary(st):
+        stopped = restart_after_compression(
+            agent, _retry, messages=st.messages, conversation_history=st.conversation_history,
+            api_call_count=st.api_call_count,
+        )
+        if stopped is not None:
+            return st.done("return", stopped)
+        st.provider_overflow_recovery_pending = True
+        return st.done("break")
     exhausted = st.count_attempt("context_overflow", compression_exhausted=True)
     if exhausted is not None:
         return exhausted

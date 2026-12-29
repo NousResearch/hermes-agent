@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from agent.redact_command_segments import _command_segments
+from agent.redact_command_segments import _piped_command_segments
 
 # Commands that read file contents to stdout, plus the filter readers (``grep``/``awk``/``sed``)
 # the model reaches for on config files. A secret-bearing target (``.env`` per AGENTS.md,
@@ -28,12 +28,12 @@ _PATTERN_FIRST_COMMANDS = frozenset({"grep", "awk", "sed"})
 _OUTPUT_OR_HEREDOC_RE = re.compile(r"\d*(?:>|<<)")
 
 
-def file_read_operands(command: str | None) -> list[list[str]]:
-    """The file operands of each reader segment in ``command``, one list per reader, in order."""
+def _readers(command: str | None) -> list[tuple[bool, str, list[str]]]:
+    """Each reader segment in ``command``: whether a pipe feeds it, its name, its positional operands."""
     if not command or not isinstance(command, str):
         return []
     readers = []
-    for seg in _command_segments(command):
+    for piped, seg in _piped_command_segments(command):
         tokens = seg.split()  # not shlex: it mangles Windows paths (``C:\Users\...\.env``)
         if not tokens:
             continue
@@ -46,12 +46,20 @@ def file_read_operands(command: str | None) -> list[list[str]]:
             if not arg.startswith("-")
             or (reader not in _PATTERN_FIRST_COMMANDS and (m := _PS_COLON_PARAM_RE.fullmatch(arg)))
         ]
-        readers.append(positional[1:] if reader in _PATTERN_FIRST_COMMANDS else positional)
+        readers.append((piped, reader, positional))
     return readers
 
 
+def file_read_operands(command: str | None) -> list[list[str]]:
+    """The file operands of each reader segment in ``command``, one list per reader, in order."""
+    return [positional[1:] if reader in _PATTERN_FIRST_COMMANDS else positional
+            for _, reader, positional in _readers(command)]
+
+
 def prints_a_file(command: str | None) -> bool:
-    """True when a reader in ``command`` names a file to print. A reader that only filters a pipe
-    (``env | grep KEY``) names none, and one whose first operand is a redirection or a here-document
-    (``cat > app.py <<EOF``) writes or echoes its input, so what follows it is not known to be a file."""
-    return any(operands and not _OUTPUT_OR_HEREDOC_RE.match(operands[0]) for operands in file_read_operands(command))
+    """True when a reader in ``command`` prints a file. A reader a pipe feeds (``env | grep -m 1 KEY``)
+    filters that pipe, whatever its options look like. One whose first operand is a redirection or a
+    here-document (``cat > app.py <<EOF``) writes or echoes its input, so what follows it is not known
+    to be a file. Any other operand counts, a filter's pattern too: ``grep -rn KEY`` prints files."""
+    return any(not piped and positional and not _OUTPUT_OR_HEREDOC_RE.match(positional[0])
+               for piped, _, positional in _readers(command))

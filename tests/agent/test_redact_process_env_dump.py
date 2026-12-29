@@ -45,6 +45,11 @@ def test_one_line_ps_environment_masks_secret_named_values():
     assert SECRET not in out
 
 
+def test_combined_macos_flags_print_the_environment():
+    line = f"/usr/bin/python3 -m app serve HOME=/srv/app APP_BASIC_AUTH_PASSWORD={PASSWORD} XPC_SERVICE_NAME=0\n"
+    assert PASSWORD not in redact_terminal_output(line, "ps -Eww -o command= -p 34048")
+
+
 def test_process_environment_is_redacted_exactly_like_env():
     mixed = ENV_LINES + "MAX_TOKENS=100\nAPP_AUTH_MODE=password\n"
     expected = redact_terminal_output(mixed, "env")

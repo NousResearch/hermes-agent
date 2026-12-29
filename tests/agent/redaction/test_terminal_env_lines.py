@@ -49,7 +49,7 @@ def test_whole_line_secret_forms_mask(line):
     ],
 )
 def test_whole_line_pass_preserves_non_secret_and_code(line):
-    assert redact_terminal_output(line, "cat config.py", force=True) == line
+    assert redact_terminal_output(line, "python3 show_config.py", force=True) == line
 
 
 @pytest.mark.parametrize(
@@ -65,6 +65,11 @@ def test_whole_line_pass_preserves_non_secret_and_code(line):
         # A reader that only filters a pipe names no file.
         "python3 dump_env.py | grep -i password",
         "./run.sh | sed -n '1,5p'",
+        "./run.sh | head -n 5",
+        "./run.sh | grep -m 1 PASSWORD",
+        "./run.sh 2>&1 | awk '{print $0}'",
+        # A reader behind a wrapper is not known to print a file that may stay readable.
+        "sudo cat /etc/app/.env",
         # A reader that writes a file or echoes a here-document prints no file either.
         "cat > app.py <<'EOF'\nprint(1)\nEOF\npython3 app.py",
         "cat <<EOF\nit's\nEOF\nsudo env | grep PASSWORD",
@@ -86,6 +91,11 @@ def test_program_output_masks_whole_line_secret(command):
         "grep -n PASSWORD deploy/template.env",
         "sed -n '1,20p' template.yaml",
         "cd src && tail -5 config.py",
+        "grep -ePASSWORD settings.py",
+        "grep -rhn PASSWORD",
+        "awk '/PASSWORD/ {print $0}' settings.py",
+        "make build || cat build/settings.env",
+        "cat /tmp/proc/self/environ.example",
     ],
 )
 def test_file_a_reader_prints_stays_readable(command):

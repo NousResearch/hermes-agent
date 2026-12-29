@@ -242,3 +242,20 @@ async def test_line_button_tap_reads_no_profile_file_on_the_loop(profile_home, m
 
     bot._client.reply.assert_awaited_once()
     assert opens == [], f"the event loop read the profile's files: {opens}"
+
+@pytest.mark.asyncio
+async def test_an_invalidated_preparation_falls_back_to_an_uncached_off_loop_bind(profile_home, monkeypatch):
+    """#178522: two concurrent config/env writes can invalidate prepare_profile_scope(); the admitted
+    turn must still run on a fresh uncached off-loop preparation and record nothing for later bodies."""
+    from gateway import profile_scope_prefetch as prefetch
+    from agent.prepared_scopes import prepared_for
+
+    async def invalidated(_home, *, fresh=False):
+        raise prefetch._ScopeInvalidatedError("profile scope generation changed during preparation")
+
+    monkeypatch.setattr(prefetch, "prepare_profile_scope", invalidated)
+
+    async with _async_profile_runtime_scope(profile_home):
+        assert _reenter(profile_home) == "coder-secret"
+
+    assert prepared_for(profile_home) is None

@@ -8,9 +8,9 @@
  * Hover is not tracked here — the reader treats the pointer as a live look.
  */
 
-import { findGroupOfPane } from '@/components/pane-shell/tree/model'
-import { $activeTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
-import type { RightRailTabId } from '@/store/layout'
+import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
+import { $activeTreeGroup, $layoutTree, revealTreePane } from '@/components/pane-shell/tree/store'
+import { type RightRailTabId, selectRightRailTab } from '@/store/layout'
 
 /** Pane id prefix for a preview tab. Must match `preview-tile.tsx`. */
 export const PREVIEW_TILE_PREFIX = 'preview-tile'
@@ -28,6 +28,33 @@ let explicit: ExplicitOpen | null = null
  *  follow from that select already sees the guard. */
 export function noteExplicitPreviewOpen(tabId: RightRailTabId): void {
   explicit = { activeGroupAtSelect: $activeTreeGroup.get(), tabId }
+}
+
+/** Select an opened tab. Return true for a global reveal. A delayed link
+ *  can finish after a different group has taken focus in the classic shell. */
+export function selectOpenedPreview(tabId: RightRailTabId, sourceGroupId?: string): boolean {
+  if (sourceGroupId) {
+    revealTreePane(`${PREVIEW_TILE_PREFIX}:${tabId}`, sourceGroupId)
+    const focused = $activeTreeGroup.get()
+
+    if (focused && focused !== sourceGroupId) {
+      // Keep the focused preview for quoting and tools. If the user chose
+      // Files, the linked tab can lead the rail without fronting a tab there.
+      const tree = $layoutTree.get()
+      const active = tree && findGroup(tree, focused)?.active
+
+      if (!active?.startsWith(`${PREVIEW_TILE_PREFIX}:`)) {
+        selectRightRailTab(tabId)
+      }
+
+      return false
+    }
+  }
+
+  noteExplicitPreviewOpen(tabId)
+  selectRightRailTab(tabId)
+
+  return true
 }
 
 export function clearExplicitPreviewOpen(): void {

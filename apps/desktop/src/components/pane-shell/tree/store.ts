@@ -1078,18 +1078,22 @@ export function treeSideOfPane(paneId: string): TreeSide | null {
  * App intent "show pane X" (a preview target landed, ⌘G opened review, …):
  * open its side, unhide it, and bring it to the front of its group.
  */
-export function revealTreePane(paneId: string) {
-  // Reveal beats a Close: un-dismiss and let adoption put the pane back.
-  if ($dismissedPanes.get().has(paneId)) {
-    setDismissed(paneId, false)
+export function revealTreePane(paneId: string, preferredGroupId?: string) {
+  // A close or a layout replacement can leave a registered pane out of the tree.
+  setDismissed(paneId, false)
+  if ($layoutTree.get() && !paneGroup(paneId)) {
+    adoptContributedPanes()
   }
 
-  // A layout replacement can omit a still-registered pane without dismissing
-  // it. Reconcile that saved contribution before claiming to reveal it.
-  const currentTree = $layoutTree.get()
+  // Adoption may have stacked a linked tab elsewhere. Keep an already
+  // displayed destination in place. Automatic placement isn't a user drag.
+  const current = $layoutTree.get()
+  if (preferredGroupId && current) {
+    const from = findGroupOfPane(current, paneId)
 
-  if (currentTree && !findGroupOfPane(currentTree, paneId)) {
-    adoptContributedPanes()
+    if (from && from.id !== preferredGroupId && from.active !== paneId) {
+      commit(movePaneOp(current, paneId, { groupId: preferredGroupId, pos: 'center' }))
+    }
   }
 
   // Reveal beats a hide too: clear the persisted hide-only record, or the
@@ -1109,9 +1113,7 @@ export function revealTreePane(paneId: string) {
     setTreeSideCollapsed(side, false)
   }
 
-  const hiddenNow = $hiddenTreePanes.get()
-
-  if (hiddenNow.has(paneId)) {
+  if ($hiddenTreePanes.get().has(paneId)) {
     setTreePaneHidden(paneId, false)
     // Reactive unhide preserves a visible sibling. Explicit reveal must also
     // front this pane and restore its group below.
@@ -1127,11 +1129,7 @@ export function revealTreePane(paneId: string) {
     // it: setPaneCollapsed's shared-zone branch calls revealTreePane instead
     // of setTreeGroupMinimized, so the zone never un-minimizes and the
     // pane appears to "close but not open" on ctrl-` / tab click.
-    let next = tree
-
-    if (group.minimized) {
-      next = setGroupMinimized(next, group.id, false)
-    }
+    let next = group.minimized ? setGroupMinimized(tree, group.id, false) : tree
 
     if (group.active !== paneId) {
       next = setActivePaneOp(next, group.id, paneId)

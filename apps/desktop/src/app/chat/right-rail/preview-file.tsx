@@ -74,9 +74,11 @@ import {
   type PreviewTarget
 } from '@/store/preview'
 import { previewDraft, setPreviewDraft } from '@/store/preview-edit'
+import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { previewFileMachine } from '@/store/preview-ownership'
 import { $connection, $currentCwd } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $portalShell } from '@/store/shell-variant'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
@@ -492,16 +494,23 @@ async function openLinkedNote(target: string, groupId: string, filePath?: string
   const cwd = noteDirectory(filePath)
   const heading = isPreviewFileHref(target) ? /^(.+\.md)#(.+)$/i.exec(target) : null
   const request = advanceNoteNavigation()
-  const stopTab = $rightRailActiveTabId.listen(advanceNoteNavigation)
-  const stopSession = $focusedStoredSessionId.listen(advanceNoteNavigation)
 
-  // Selecting Overview leaves the preview tab id intact. Watch the group that
-  // hosted the click so switching panes in a different split is harmless.
+  // Classic mirrors the focused split into the rail even on pointerdown,
+  // before the user picks a tab. Only the source group's selection owns
+  // this lookup. The single tool panel and standalone previews use the rail.
   const tree = $layoutTree.get()
   const sourcePane = tree && findGroup(tree, groupId)?.active
-  const stopPane = $layoutTree.listen(next => {
-    if (request === noteNavigation && sourcePane && (!next || findGroup(next, groupId)?.active !== sourcePane)) {
+  const origin = !$portalShell.get() && sourcePane?.startsWith(`${PREVIEW_TILE_PREFIX}:`) ? groupId : undefined
+  const cancel = () => {
+    if (request === noteNavigation) {
       advanceNoteNavigation()
+    }
+  }
+  const stopTab = origin ? undefined : $rightRailActiveTabId.listen(cancel)
+  const stopSession = $focusedStoredSessionId.listen(cancel)
+  const stopPane = $layoutTree.listen(next => {
+    if (sourcePane && (!next || findGroup(next, groupId)?.active !== sourcePane)) {
+      cancel()
     }
   })
 
@@ -528,9 +537,9 @@ async function openLinkedNote(target: string, groupId: string, filePath?: string
     const focused = $focusedStoredSessionId.get()
     const away = preview.kind === 'file' && previewFileMachine(sessionId) !== previewFileMachine(focused)
 
-    openPreview(preview, away ? (sessionId ?? null) : focused, undefined, undefined, undefined, away)
+    openPreview(preview, away ? (sessionId ?? null) : focused, undefined, undefined, undefined, away, origin)
   } finally {
-    stopTab()
+    stopTab?.()
     stopSession()
     stopPane()
   }

@@ -31,7 +31,12 @@ import { $browserPages, forgetBrowserPage } from './browser-pages'
 import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
 import { $dirtyPreviewUrls, holdDraftedTabs, prunePreviewDrafts, setPreviewDraft } from './preview-edit'
-import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
+import {
+  clearExplicitPreviewOpen,
+  noteExplicitPreviewOpen,
+  PREVIEW_TILE_PREFIX,
+  selectOpenedPreview
+} from './preview-explicit'
 import {
   $pendingRuntimeByTab,
   $rotatedSessionIds,
@@ -1104,7 +1109,7 @@ export function isSilentPreviewTabUpdate(): boolean {
   return silentPreviewTabUpdate
 }
 
-/** Run a tab write, `silent` when it is not about the chat on screen. */
+/** Silence the automatic reveal when a write should preserve another pane. */
 function updateTabs(silent: boolean, write: () => void) {
   silentPreviewTabUpdate = silent
 
@@ -1518,7 +1523,9 @@ export function openPreview(
    *  whose stored session id has not bound yet). */
   ownerConnectionId?: null | string,
   /** Pin the tab, so a file of another chat shows in the one on screen. */
-  pin = false
+  pin = false,
+  /** Origin of a link in a classic preview. */
+  sourceGroupId?: string
 ) {
   // Stamp the tip, not an alias: the alias map is memory-only, so a tab
   // stamped with a rotated-away id would be orphaned by the next relaunch.
@@ -1568,20 +1575,14 @@ export function openPreview(
   // side panel: restore that column BEFORE the mirror docks the new pane, so
   // dismissed side panes are back in place to receive it. Background owners
   // (a tile's tab, a hidden session) never open someone else's side.
-  if (
-    !offscreen &&
-    (tab.pinned || owner === focusedOwner) &&
-    $portalShell.get() &&
-    !$narrowViewport.get()
-  ) {
+  if (!offscreen && (tab.pinned || owner === focusedOwner) && $portalShell.get() && !$narrowViewport.get()) {
     setTreeSideCollapsed(fileBrowserSide(), false)
   }
 
-  // One open for opener tracking: the tab write re-shows the rail's current
-  // selection before `id` is selected (a stale one while a non-preview tab is in
-  // front), and that pass must not become the new tab's opener.
+  // Track one opener. For a link, replaying the rail selection on write can
+  // displace Files in another group before the linked tab reaches its source.
   holdTabOpeners(() => {
-    updateTabs(offscreen, () => {
+    updateTabs(offscreen || !!sourceGroupId, () => {
       $previewTabs.set(existing ? current.map(item => (item === existing ? tab : item)) : [...current, tab])
       setPendingRuntime(id, tab.sessionId == null && !tab.pinned ? runtimeId : null)
     })
@@ -1593,9 +1594,9 @@ export function openPreview(
       return
     }
 
-    noteExplicitPreviewOpen(id)
-    selectRightRailTab(id)
-    $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
+    if (selectOpenedPreview(id, sourceGroupId)) {
+      $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
+    }
   }, () => $layoutTree.get())
 }
 

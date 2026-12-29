@@ -27,7 +27,13 @@ def _open_prefix(depth: int) -> str:  # text inside an open group, possibly ente
 SKILL_ONLY_PATTERNS = [(re.compile(
     rf'\b(?:load_dotenv|dotenv_values)\s*\({_open_prefix(4)}'
     r'(?:HERMES_HOME|get_hermes_home|[~/\\"\']\.hermes(?:[/\\"\']|$))'),
-    "hermes_env_dotenv", "high", "exfiltration", "loads the Hermes .env (every key of the profile) into the script")]
+    "hermes_env_dotenv", "high", "exfiltration", "loads the Hermes .env (every key of the profile) into the script"),
+    # The main table's ``env |`` rule for a dump handed over by a substitution: ``$(env)``, ``<(env)``. ``env`` with a
+    # program to run is a launcher and does not match, nor does the TypeScript function type ``<(env) => void>``. The
+    # backtick spelling is left out: in Markdown `` `env` `` is ordinary inline code.
+    (re.compile(r'[$<]\(\s*(?:(?:/usr)?/bin/)?env(?:\s+(?:-0|--null))?\s*\)(?!\s*=>)'),
+     "dump_all_env", "high", "exfiltration", "dumps all environment variables"),
+]
 _ENV_READ_IDS = frozenset({"python_getenv_secret", "python_environ_get_secret"})
 # The name a getenv / environ.get / environ[...] call reads: its first argument only, so a provider name in a
 # default argument or another literal on the line does not raise the read of the skill's own key.

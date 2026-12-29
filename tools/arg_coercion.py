@@ -13,7 +13,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Dict
 
 from tools.registry import registry
-from tools.schema_sanitizer import resolve_local_schema_ref
+from tools.schema_sanitizer import lift_root_union_properties, resolve_local_schema_ref
 
 # Logger name kept as "model_tools": these messages were always emitted under
 # that name and log-based tooling filters on it.
@@ -26,7 +26,9 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         return args
 
     schema = registry.get_schema(tool_name)
-    parameters = (schema or {}).get("parameters") or {}
+    registered = (schema or {}).get("parameters") or {}
+    # Same shape the model saw: arguments of a root union sit in ``properties``.
+    parameters = lift_root_union_properties(registered)[0]
     properties = parameters.get("properties")
     if not properties:
         return args
@@ -44,9 +46,14 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     for key, value in list(args.items()):
         prop_schema = properties.get(key)
-        if not prop_schema:
+        if not isinstance(prop_schema, dict):  # unknown name, or a ``true`` schema
             continue
         prop_schema = resolve_local_schema_ref(prop_schema, parameters)
+        # A union argument is repaired only where no alternative takes the string as sent ("00123").
+        lifted = key not in (registered.get("properties") or {})
+        if lifted and isinstance(value, str) and _schema_accepts_kind(prop_schema, "string", parameters):
+            continue
+        keep_strings = strict or lifted
         expected = prop_schema.get("type") or _union_branch_types(prop_schema, parameters)
         if strict and isinstance(expected, list) and "null" in expected:
             non_null = [kind for kind in expected if kind != "null"]
@@ -68,7 +75,7 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
                 coerced = _coerce_value(value, expected, schema=prop_schema)
                 if coerced is not value:
                     args[key] = _normalize_json_strings_for_schema(
-                        coerced, prop_schema, parameters, keep_strings=strict
+                        coerced, prop_schema, parameters, keep_strings=keep_strings
                     )
                     continue
                 if value.strip().startswith("["):
@@ -87,7 +94,7 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             # Native container: still normalize JSON-encoded elements/sub-fields.
             if (expected == "array" and is_container) or (expected == "object" and isinstance(value, dict)):
                 args[key] = _normalize_json_strings_for_schema(
-                    value, prop_schema, root_schema=parameters
+                    value, prop_schema, root_schema=parameters, keep_strings=keep_strings
                 )
             continue
         if not expected and not _schema_allows_null(prop_schema):
@@ -97,7 +104,7 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             args[key] = coerced
             if isinstance(coerced, (list, tuple, dict)):
                 args[key] = _normalize_json_strings_for_schema(
-                    coerced, prop_schema, root_schema=parameters
+                    coerced, prop_schema, root_schema=parameters, keep_strings=keep_strings
                 )
 
     return args

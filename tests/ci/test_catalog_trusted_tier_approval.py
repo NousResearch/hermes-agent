@@ -223,6 +223,50 @@ def test_a_reviewed_entry_needs_approval_for_any_change_beyond_display_keys(chan
     assert (gate._grant(reviewed, {**reviewed, **change}) is not None) is gated
 
 
+_AUTO = {"sha": "a" * 40, "reason": "Security bump"}
+_AUTO_ENTRY = {"name": "p", "repo": "https://github.com/o/p", "sha": "a" * 40, "subdir": "plugins/p"}
+
+
+@pytest.mark.parametrize("value", [_AUTO, True, False, 0, "", "yes", [], {}])
+def test_setting_reviewed_auto_apply_to_anything_needs_a_named_approval(value):
+    """Malformed and falsy values too: what counts as harmless is not the PR author's call."""
+    assert gate._grant(_AUTO_ENTRY, {**_AUTO_ENTRY, "reviewed_auto_apply": value}) is not None
+    assert gate._grant(None, {**_AUTO_ENTRY, "reviewed_auto_apply": value}) is not None
+
+
+@pytest.mark.parametrize(("change", "gated"), [
+    ({"sha": "b" * 40}, True),
+    ({"repo": "https://github.com/someone-else/p"}, True),
+    ({"subdir": "plugins/other"}, True),
+    ({"tier": "verified"}, True),
+    ({"reviewed_auto_apply": {**_AUTO, "reason": "reworded"}}, True),
+    ({"some_future_key": "x"}, True),
+    ({"description": "reworded", "known_issues": ["x"]}, False),
+    ({"reviewed_auto_apply": None}, False),
+    ({"reviewed_auto_apply": None, "sha": "b" * 40}, False),
+])
+def test_an_entry_carrying_reviewed_auto_apply_needs_approval_beyond_display_keys(change, gated):
+    """The review covers one pin of one plugin; withdrawing it, alone or with an ordinary bump, grants nothing."""
+    reviewed = {**_AUTO_ENTRY, "reviewed_auto_apply": _AUTO}
+    assert (gate._grant(reviewed, {**reviewed, **change}) is not None) is gated
+    without = {key: value for key, value in reviewed.items() if key != "reviewed_auto_apply"}
+    assert gate._grant(reviewed, {**without, "sha": "b" * 40}) is None
+
+
+def test_only_an_approver_greens_a_pr_that_sets_reviewed_auto_apply(monkeypatch):
+    path = "plugin-catalog/p.yaml"
+    plain = ENTRY.format(name="p", sha="b" * 40)
+    head = plain + f'reviewed_auto_apply:\n  sha: "{"b" * 40}"\n  reason: Security bump\n'
+    for reviewer, expected in ((OTHER, "failure"), (MARK, "success")):
+        review = {"user": reviewer, "state": "APPROVED", "commit_id": "h"}
+        fetch, posted = _github({path: ENTRY.format(name="p", sha="a" * 40)}, {path: head},
+                                [_pr(7, [{"filename": path, "status": "modified"}], [review])])
+        assert _status(monkeypatch, fetch, posted) == expected
+    fetch, posted = _github({path: head}, {path: plain}, [_pr(7, [{"filename": path, "status": "modified"}], [])])
+    assert _status(monkeypatch, fetch, posted) == "success"
+    assert len(posted[-1]["description"]) < 140  # posted whole, not cut at GitHub's limit
+
+
 @pytest.mark.parametrize(("was", "now", "gated"), [
     (None, '">=0.24.0"', True),  # a default from that Hermes on; an unknown version passes it
     (None, "yes", True),  # Hermes reads YAML 1.1, where these are true

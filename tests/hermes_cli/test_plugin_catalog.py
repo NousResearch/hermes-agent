@@ -43,6 +43,34 @@ def test_verified_tier_survives_load_and_unknown_tier_is_rejected(tmp_path):
     (tmp_path / "b.yaml").write_text(yaml.safe_dump(_entry("bogus", tier="platinum")))
     assert {e.name: e.tier for e in pc.load_catalog(tmp_path)} == {"vendor": "verified"}
 
+_AUTO_APPLY = {"sha": SHA, "reason": "Security bump"}
+
+
+@pytest.mark.parametrize("raw, tier, kept", [
+    (_AUTO_APPLY, "verified", True),
+    (_AUTO_APPLY, "community", True),
+    (_AUTO_APPLY, "official", False),  # active official installs re-pin by tier; the field is not for them
+    ({**_AUTO_APPLY, "sha": "b" * 40}, "community", False),  # a review of another pin
+    ({**_AUTO_APPLY, "sha": SHA[:12]}, "community", False),
+    ({**_AUTO_APPLY, "sha": 38}, "community", False),
+    ({**_AUTO_APPLY, "extra": 1}, "community", False),
+    ({"sha": SHA}, "community", False),
+    ({**_AUTO_APPLY, "reason": " "}, "community", False),
+    ({**_AUTO_APPLY, "reason": True}, "community", False),
+    ({**_AUTO_APPLY, "reason": "one\ntwo"}, "community", False),
+    ({**_AUTO_APPLY, "reason": "one\rtwo"}, "community", False),
+    (True, "community", False),
+    ([_AUTO_APPLY], "community", False),
+    ({}, "community", False),
+])
+def test_reviewed_auto_apply_is_dropped_unless_it_names_this_pin(caplog, raw, tier, kept):
+    """A malformed or mismatched review only costs the exemption (with a warning), never the entry."""
+    entry = pc.entry_from_mapping(_entry(tier=tier, reviewed_auto_apply=raw), "t")
+    assert entry is not None
+    assert entry.reviewed_auto_apply == (pc.ReviewedAutoApply(SHA, "Security bump") if kept else None)
+    assert ("ignoring reviewed_auto_apply" in caplog.text) is not kept
+
+
 def test_category_defaults_to_other_and_unknown_category_is_rejected(tmp_path):
     """``category`` is the browse shelf: absent → ``desktop``; a value outside CATALOG_CATEGORIES is an
     invalid entry (skipped with a warning) so a typo cannot create a phantom shelf on the site."""
@@ -247,6 +275,18 @@ def test_curated_fields_the_published_doc_lacks_come_from_the_checkout(tmp_path,
     assert (by_name["same"].onboarding, by_name["same"].title) == (True, "T")
     assert by_name["says-no"].onboarding is False and by_name["says-no"].title == "T"
     assert by_name["repinned"].onboarding is False and by_name["repinned"].sha == "b" * 40
+
+
+def test_reviewed_auto_apply_comes_from_the_live_doc_alone_at_the_same_pin(tmp_path, monkeypatch):
+    """At one pin the live doc decides: a review it carries reaches the entry, and one only the checkout
+    still has (withdrawn since) is not revived."""
+    live = [_entry("granted", reviewed_auto_apply=_AUTO_APPLY), _entry("withdrawn")]
+    _fresh_cache(tmp_path, monkeypatch, {"generated_at": "2026-09-22T10:00:00Z", "entries": live, "removed": []})
+    tree = [pc.entry_from_mapping(_entry("granted"), "t"),
+            pc.entry_from_mapping(_entry("withdrawn", reviewed_auto_apply=_AUTO_APPLY), "t")]
+    monkeypatch.setattr(pc, "load_catalog", lambda catalog_dir=None: tree)
+    by_name = {e.name: e.reviewed_auto_apply for e in pc.load_catalog_live()}
+    assert by_name == {"granted": pc.ReviewedAutoApply(SHA, "Security bump"), "withdrawn": None}
 
 
 def test_in_tree_catalog_time_does_not_lazy_fetch_on_treeless_clones(tmp_path, monkeypatch):

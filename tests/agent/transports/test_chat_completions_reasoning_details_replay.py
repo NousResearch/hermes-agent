@@ -51,6 +51,37 @@ def test_auxiliary_wire_pads_must_echo_routes_without_touching_the_caller(base_u
     assert history == before
 
 
+_GATEWAY, _FALLBACK, _NAMED = "https://gw.example/v1", "https://fb.example/v1", "https://named.example/v1"
+
+
+@pytest.mark.parametrize("base_url, query, model, padded", [
+    (_GATEWAY, None, "my-reasoner", True),
+    (_GATEWAY + "/", None, "another-model", True),  # the main loop pads this endpoint after /model too
+    (_GATEWAY, None, "plain", False),  # custom/plain on the wire: a fallback on this endpoint has its own value
+    (_FALLBACK, {"tenant": "a"}, "fb-reasoner", True),  # the client keeps the URL's query apart
+    (_FALLBACK, {"tenant": "b"}, "fb-reasoner", False),
+    (_NAMED, None, "named-reasoner", True),  # the endpoint comes from the named entry
+    ("https://aux.example/v1", None, "my-reasoner", False),  # another endpoint inherits nothing
+    ("https://api.groq.com/openai/v1", None, "strict", False),  # a strict route never gets the field
+])
+def test_auxiliary_wire_honors_reasoning_echo_of_the_route(hermes_home, base_url, query, model, padded):
+    hermes_home.write_config({
+        "model": {"provider": "custom", "base_url": _GATEWAY, "default": "my-reasoner", "reasoning_echo": True},
+        "fallback_providers": [
+            {"provider": "broken", "model": "x"},
+            {"provider": "custom", "base_url": _GATEWAY, "model": "custom/plain"},
+            {"provider": "custom", "base_url": _FALLBACK + "?tenant=a", "model": "fb-reasoner", "reasoning_echo": True},
+            {"provider": "my-gw", "model": "named-reasoner", "reasoning_echo": True},
+            {"provider": "groq", "base_url": "https://api.groq.com/openai/v1", "model": "strict", "reasoning_echo": True},
+        ],
+        "providers": {"broken": {"base_url": 123}, "my-gw": {"base_url": _NAMED, "key_env": "MY_GW_KEY"}},
+    }, merge=False)
+    with OpenAI(api_key="k", base_url=base_url, default_query=query) as client:
+        request = {"model": model, "messages": [{"role": "assistant", "content": "ok"}]}
+        wire = prepare_chat_messages(client, request, provider="custom")["messages"]
+    assert (wire[0].get("reasoning_content") == " ") is padded
+
+
 def test_auxiliary_retry_uses_the_attempt_provider_for_both_signatures():
     from agent.auxiliary_client import _LadderStep, _PreparedAuxRequest, _ladder_step_call, _relay_sync_completion
     from agent.reasoning_carriers import CARRIER_TYPE

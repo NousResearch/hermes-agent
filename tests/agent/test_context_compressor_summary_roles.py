@@ -84,6 +84,16 @@ class TestSummaryRequestRoles:
         assert [m["tool_call_id"] for m in request["messages"] if m["role"] == "tool"] == ["c1", "c2"]
         assert turns[3]["tool_calls"][0]["function"]["name"] == "multi_tool_use.parallel"
 
+    @pytest.mark.parametrize("tail_mode", ["lean", "legacy"])
+    def test_summary_request_honors_the_reasoning_echo_opt_in(self, fake_llm, hermes_home, tail_mode):
+        """``model.reasoning_echo`` pads the summary request like the main turns on the same gateway."""
+        hermes_home.write_config({"model": {"reasoning_echo": True}})
+        fake_llm.push_aux(Text("## Historical Task Snapshot\nDone."))
+        turns = [{"role": "user", "content": "Go"}, {"role": "assistant", "content": "Gone."}]
+        assert self._compressor(fake_llm, tail_mode=tail_mode)._generate_summary(turns) is not None
+        sent = [m for m in fake_llm.aux_requests()[0]["messages"] if m["role"] == "assistant"]
+        assert sent and all(m.get("reasoning_content") == " " for m in sent)
+
     def test_iterative_update_keeps_previous_summary_in_user_slot(self, fake_llm):
         compressor = self._compressor(fake_llm)
         compressor._previous_summary = "PREV_CHECKPOINT body"

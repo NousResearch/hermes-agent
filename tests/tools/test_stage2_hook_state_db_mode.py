@@ -51,8 +51,9 @@ def test_loose_stores_are_owner_only_at_root_and_in_every_profile(tmp_path: Path
     stores = [_loose(d / name) for d in (home, home / "profiles" / "idle") for name in STORE_FILES]
     unrelated = _loose(home / "notes.txt")
 
-    _boot_permission_steps(home, tmp_path)
+    out = _boot_permission_steps(home, tmp_path, chown='echo "CHOWN $*"')
 
+    assert [line for line in out.splitlines() if line.startswith("CHOWN")] == [f"CHOWN hermes:hermes {p}" for p in stores]
     assert {str(p.relative_to(home)): oct(_mode(p)) for p in stores} == {
         str(p.relative_to(home)): "0o600" for p in stores
     }

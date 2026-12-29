@@ -387,6 +387,7 @@ discord:
     limit: 100                    # Global scan cap per reconnect
     max_dispatches: 10            # Recovery dispatch cap per reconnect
     max_attempts: 3               # Lifetime re-dispatch cap per message
+  resolve_message_links: false    # Read the message a pasted Discord message link points at
   channel_prompts: {}             # Per-channel ephemeral system prompts
   dm_role_auth_guild: ""          # Optional trusted guild ID for role authorization in DMs
   voice_channel_inactivity_timeout_seconds: 300  # Set 0 to stay in VC until explicit /voice leave
@@ -566,6 +567,26 @@ discord:
 ```
 
 > **Note:** Messages that arrive *while* the bot is processing (between a trigger and its response) are not captured. This is an accepted simplification — the user can re-send or tag again.
+
+#### `discord.resolve_message_links`
+
+**Type:** boolean — **Default:** `false` — **Env:** `DISCORD_RESOLVE_MESSAGE_LINKS`
+
+When someone pastes a Discord message link (`https://discord.com/channels/<server>/<channel>/<message>`) and asks "what do you think of this?", the agent normally sees only the URL. With this on, Hermes reads each linked message (up to 3 per message, 8 s total) and attaches it below the user's text as quoted, untrusted data: channel, time, author and text, plus attachment file names.
+
+A link never shows anyone more than they could already see. The message is read only when:
+
+- the link points into the same server (or, for a DM link, the same DM),
+- `allowed_channels` / `ignored_channels` admit the source channel,
+- both the bot and the person who pasted it can read the source channel, and
+- everyone who will see the reply can already see the source: the same channel, the poster's own DM with the bot, or a channel every server member can read.
+
+Anything else (a staff-only channel pasted into a public one, a private thread, another server) attaches a one-line `Unable to read linked Discord message …` note with the reason and no content. Links in bot messages and slash commands are never read.
+
+```yaml
+discord:
+  resolve_message_links: true
+```
 
 #### `discord.history_backfill_limit`
 

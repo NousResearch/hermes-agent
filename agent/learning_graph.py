@@ -17,9 +17,10 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.skill_utils import EXCLUDED_SKILL_DIRS
 from hermes_constants import get_hermes_home
+from utils.files import read_regular_text
 
-_SKIP_PARTS = {".archive", ".hub", ".locks", "node_modules", ".git"}
 _USAGE_TS_KEYS = ("last_activity_at", "last_used_at", "last_viewed_at", "last_patched_at", "created_at")
 
 
@@ -87,15 +88,18 @@ def build_skill_nodes(skill_roots: list[tuple[str, Path]]) -> dict[str, SkillNod
     # symlink into the profile tree resolves to the external root), so a local copy of the same
     # name still classifies as its own source.
     try:
-        from agent.skill_utils import is_external_skill_path
+        from agent.skill_utils import external_skill_roots, is_external_skill_path
     except Exception:
         is_external_skill_path = None  # type: ignore[assignment]
+    external_roots = external_skill_roots() if is_external_skill_path is not None else []
     for source, root in skill_roots:
         for skill_md in root.rglob("SKILL.md") if root.exists() else ():
-            if _SKIP_PARTS.intersection(skill_md.parts):
+            if EXCLUDED_SKILL_DIRS.intersection(skill_md.relative_to(root).parts):
                 continue
             try:
-                text = skill_md.read_text(encoding="utf-8-sig")[:4000]
+                # errors="replace": the skill readers accept stray non-UTF-8 bytes, and a strict read
+                # raises UnicodeDecodeError (a ValueError), losing the whole graph over one file.
+                text = read_regular_text(skill_md, errors="replace")[:4000]
             except OSError:
                 continue
             try:
@@ -112,7 +116,7 @@ def build_skill_nodes(skill_roots: list[tuple[str, Path]]) -> dict[str, SkillNod
             # per-root value for the NEXT skill in the same root, or every skill yielded
             # after the first external mount inherits "external" (ext4 hash order can
             # interleave a symlinked mount before a local skill in one root).
-            node_source = "external" if (is_external_skill_path is not None and is_external_skill_path(skill_md)) else source
+            node_source = "external" if (is_external_skill_path is not None and is_external_skill_path(skill_md, external_roots)) else source
             nodes[name] = SkillNode(
                 name=name, category=str(cat) if cat else parts[-3] if len(parts) >= 3 else "general", source=node_source,
                 timestamp=usage_ts or _to_int_ts(skill_md.stat().st_mtime),
@@ -218,7 +222,8 @@ def _has_learning_signal(node: SkillNode) -> bool:
 def build_learning_graph() -> dict[str, Any]:
     """Full payload for the desktop learning panel: non-base skills with real
     learning signal (agent-created or used) plus memory chunks as graph nodes."""
-    roots = [("base", Path(__file__).resolve().parent.parent / "skills"), ("profile", get_hermes_home() / "skills")]
+    from hermes_cli._startup_fast import project_root_str
+    roots = [("base", Path(project_root_str()) / "skills"), ("profile", get_hermes_home() / "skills")]
     learned_skills = {
         name: node for name, node in build_skill_nodes(roots).items()
         if node.source != "base" and _has_learning_signal(node)

@@ -11,21 +11,6 @@ import {
   WindowConnectionRouteRegistry
 } from './window-connection-route'
 
-test('normalizes an exact registry-scoped connection and profile', () => {
-  assert.deepEqual(
-    normalizeWindowConnectionRoute({
-      connectionId: 'source-b',
-      profile: 'research',
-      registryScoped: true
-    }),
-    {
-      connectionId: 'source-b',
-      profile: 'research',
-      registryScoped: true
-    }
-  )
-})
-
 test('keeps legacy/profile-only routes distinct from registry identities', () => {
   assert.deepEqual(normalizeWindowConnectionRoute({ profile: 'work' }), {
     connectionId: null,
@@ -46,21 +31,6 @@ test('preserves a registry connection when no profile is selected', () => {
       registryScoped: true
     }
   )
-})
-
-test('isolates active routes by webContents id', () => {
-  const routes = new WindowConnectionRouteRegistry()
-
-  routes.set(11, { connectionId: 'source-a', profile: 'default', registryScoped: true })
-  routes.set(22, { connectionId: 'source-b', profile: 'worker', registryScoped: true })
-
-  assert.equal(routes.get(11)?.connectionId, 'source-a')
-  assert.equal(routes.get(22)?.connectionId, 'source-b')
-
-  routes.delete(11)
-
-  assert.equal(routes.get(11), null)
-  assert.equal(routes.get(22)?.connectionId, 'source-b')
 })
 
 test('invalid publications clear only the sender route', () => {

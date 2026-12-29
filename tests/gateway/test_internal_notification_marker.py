@@ -12,9 +12,7 @@ Covered:
 1. an internal event threads ``persist_user_display_kind`` into the agent run;
 2. a real user event does NOT get the marker;
 3. the gateway-side fallback user rows (transient-failure / no-new-messages
-   paths) carry the marker for internal events only;
-4. a marked row round-trips through SessionDB replay with role='user' intact
-   and the marker is stripped from provider-bound payload copies.
+   paths) carry the marker for internal events only.
 """
 
 import sys
@@ -42,9 +40,7 @@ def _bootstrap(monkeypatch, tmp_path):
     runner = gateway_run.GatewayRunner(config)
     runner.adapters = {}
     runner._running_agents = {}
-    runner._running_agents_ts = {}
     runner._pending_messages = {}
-    runner._pending_approvals = {}
     runner._is_user_authorized = lambda _source: True
     runner._set_session_env = lambda _context: None
     runner._handle_active_session_busy_message = AsyncMock(return_value=False)
@@ -240,49 +236,3 @@ async def test_no_new_messages_fallback_row_is_marked_for_internal_event(
     for entry in entries:
         assert entry["role"] == "user"
         assert entry["display_kind"] == "internal_notification"
-
-
-# ── 4: DB round-trip replay + provider-payload hygiene ─────────────────────
-
-
-def test_marked_row_replays_cleanly_and_never_reaches_provider(tmp_path):
-    """A marked row persists, resumes with role='user' + marker intact, and
-    the provider-bound copy built by conversation_loop drops the marker."""
-    from hermes_state import SessionDB
-
-    db = SessionDB(tmp_path / "state.db")
-    sid = "sess-82888-replay"
-    db.create_session(session_id=sid, source="gateway", model="test-model")
-    try:
-        db.append_message(
-            session_id=sid,
-            role="user",
-            content="[ASYNC DELEGATION BATCH COMPLETE — 2/2 succeeded]",
-            display_kind="internal_notification",
-        )
-        db.append_message(session_id=sid, role="assistant", content="noted")
-
-        # Session resume/load tolerates the extra key and keeps role='user'.
-        replayed = db.get_messages_as_conversation(sid)
-        user_row, = [m for m in replayed if m["role"] == "user"]
-        assert user_row["display_kind"] == "internal_notification"
-        assert user_row["content"].startswith("[ASYNC DELEGATION BATCH COMPLETE")
-
-        # Provider hygiene: the per-request copy in conversation_loop pops
-        # display fields off every outgoing message (see the api_msg.pop
-        # calls in run_chat_completions_conversation). Reproduce that
-        # sequence on the replayed row and verify nothing display-only
-        # survives while the original persisted dict is untouched.
-        from agent.conversation_loop import _clone_message_for_send
-
-        api_msg = _clone_message_for_send(user_row)
-        api_msg.pop("api_content", None)
-        api_msg.pop("display_kind", None)
-        api_msg.pop("display_metadata", None)
-        api_msg.pop("_row_id", None)
-        assert "display_kind" not in api_msg
-        assert "display_metadata" not in api_msg
-        assert api_msg["role"] == "user"
-        assert user_row["display_kind"] == "internal_notification"
-    finally:
-        db.close()

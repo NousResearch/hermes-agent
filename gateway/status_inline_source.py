@@ -8,9 +8,11 @@ Hermes' own bootstraps, which run an entry point in-process and are mapped back 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from functools import lru_cache
 
 
-def inline_source_flag_index(tokens: list[str]) -> int | None:
+def inline_source_flag_index(tokens: Sequence[str]) -> int | None:
     """Index of the ``-c`` token when *tokens* is an interpreter running INLINE SOURCE, else None.
 
     Everything after ``-c`` is data the inline program receives, not this process's own identity.
@@ -26,12 +28,12 @@ def inline_source_flag_index(tokens: list[str]) -> int | None:
     SEPARATE operand, so a naive "first non-option token ends the block" walk mistakes that operand
     for the end of the block and never reaches the ``-c`` behind it (``python -X utf8 -c <src> …``
     was still read as a live gateway). The operand sets are the canonical ones in
-    ``hermes_state_holders``, not a second hand-rolled copy.
+    ``process_identity``, not a second hand-rolled copy.
 
     *tokens* must be CASE-PRESERVING: the operand-taking ``-Q``/``-W``/``-X`` differ from the
     operand-less ``-q``/``-b``, so a lowercased argv would skip the token after a plain ``-q``.
     """
-    from hermes_state_holders import (
+    from process_identity import (
         _PYTHON_LONG_OPTIONS_WITH_OPERANDS,
         _PYTHON_SHORT_OPTIONS_WITH_OPERANDS,
     )
@@ -89,6 +91,13 @@ _BOOTSTRAPS = (
     ("exec", re.compile(r"import sys, runpy; sys\.path\.insert\(.*?;\s*exec\((?P<target>.+)\)", re.DOTALL)),
     # hermes_cli._launchers._launcher_script (the published POSIX shell / Windows .cmd launcher)
     ("entry", re.compile(r"import os, re, sys\s.*\bfrom\s+(?P<target>[\w.]+)\s+import\s+(?P<func>\w+)\b.*\bsys\.exit\(\s*(?P=func)\(\)\s*\)", re.DOTALL)),
+    # scripts/build/launchers.py::posix_launcher (the bundled/Docker payload's bin/hermes). Spelled out
+    # statement by statement: a ``.*`` would span a carrier's source plus the launcher argv it carries.
+    # Only the ``hermes`` entry: the same shape importing any other module is someone else's program.
+    ("module", re.compile(
+        rf"import os, site, sys;\s*sys\.argv\[0\]\s*=\s*{_Q}[\w.-]+{_Q};\s*"
+        rf"site\.addsitedir\(os\.environ\[{_Q}HERMES_SITE{_Q}\]\);"
+        r"\s*from\s+(?P<target>hermes_cli\.main)\s+import\s+main\s*;\s*sys\.exit\(\s*main\(\)\s*\)")),
     # hermes_cli._launchers._write_cmd_launcher: the launcher script, base64-encoded
     ("base64", re.compile(rf"import base64; exec\(base64\.b64decode\({_Q}(?P<target>[A-Za-z0-9+/=]+){_Q}\)\)")),
 )
@@ -142,14 +151,21 @@ def inline_bootstrap_argv(tokens: list[str]) -> list[str] | None:
 
     Command lines usually arrive space-joined (``/proc``, psutil, ``ps``), which splits the source
     across tokens; the shortest token run that ends in a recognised tail is the source, whatever
-    joined it, and the tokens after it are the entry point's argv.
+    joined it, and the tokens after it are the entry point's argv. Parsing is memoized to avoid
+    re-scanning the same source on repeated process checks.
     """
+    entry = _inline_bootstrap_argv_cached(tuple(tokens))
+    return list(entry) if entry is not None else None
+
+
+@lru_cache(maxsize=1024)
+def _inline_bootstrap_argv_cached(tokens: tuple[str, ...]) -> tuple[str, ...] | None:
     index = inline_source_flag_index(tokens)
     if index is None:
         return None
     for end in range(index + 1, len(tokens)):
         if tokens[end].rstrip().endswith(")"):
-            entry = _bootstrap_entry(" ".join(tokens[index + 1 : end + 1]), tokens[end + 1 :])
+            entry = _bootstrap_entry(" ".join(tokens[index + 1 : end + 1]), list(tokens[end + 1 :]))
             if entry is not None:
-                return [tokens[0], *entry]
+                return (tokens[0], *entry)
     return None

@@ -1,0 +1,24 @@
+name: gedcom-family-tree
+title: GEDCOM Family Tree
+repo: https://github.com/nftpoetrist/hermes-gedcom-family-tree
+sha: e71dda3bfcc9df9072b1b8d7229c82ffc5649511
+description: "Lets the agent read the user's family trees from GEDCOM files (.ged, as Gramps, Ancestry, MyHeritage, RootsMagic, webtrees and most genealogy programs export), offline and read-only. family_search finds people by name, year of birth and place; family_person shows one person's events, notes, sources, parents, siblings and partnerships; family_chart lists ancestors or descendants by generation; family_relationship works out how two people are related, such as half-first cousin once removed, with the common ancestors and the line down to each, or a relation through a partner. Reads GEDCOM 5.5, 5.5.1 and 7.0 in UTF-8, UTF-16, ANSEL and Windows-1252. Names and parents of 7,352 people in sample trees agree with ged4py. Standard library only. Not affiliated with FamilySearch or any genealogy program. Disclosure — family data, which often includes living people, is returned to the model; the values of SSN and IDNO records are withheld; reads only the .ged files in plugins.entries.gedcom-family-tree.settings.paths (folders are listed to find them; hidden folders and symbolic links are skipped); writes nothing, keeps nothing between calls, makes no network calls, needs no credentials and runs no commands."
+maintainer: nftpoetrist
+tier: community
+category: tools
+requires_hermes: ">=0.23.4"
+version: "0.1.0"
+docs_url: https://github.com/nftpoetrist/hermes-gedcom-family-tree#readme
+readme: true
+known_issues:
+  - "What a tool returns about living people reaches the model provider in use; export a tree without living people if that matters."
+  - "GEDZIP (.gdz) archives and Gramps's own .gramps files are not read; export GEDCOM instead."
+capabilities:
+  provides_tools:
+    - family_search
+    - family_person
+    - family_chart
+    - family_relationship
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

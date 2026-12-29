@@ -12,6 +12,7 @@ import pytest
 
 import cron.scheduler as sched
 from cron import unreachable_retry as ur
+from cron.scheduler_bookkeeping import finish_completed_run
 from cron.jobs import create_job, get_due_jobs, get_job, load_jobs, mark_job_run, save_jobs
 
 
@@ -149,10 +150,13 @@ def test_ladder_reruns_do_not_spend_extra_repeat_budget(tmp_cron_home, monkeypat
     job_id = create_job("digest", "every 24h", repeat=2)["id"]
 
     held = []
-    for _ in range(1 + len(ur.RETRY_DELAYS_SECONDS)):  # the occurrence, then every rung
+    # Every fire (the occurrence and each rung) carries its own execution id, as in production:
+    # completions are deduplicated per execution, so a reused id would make later rungs no-ops.
+    for rung in range(1 + len(ur.RETRY_DELAYS_SECONDS)):  # the occurrence, then every rung
+        execution_id = f"exec-{rung}"
         clock[0] = datetime.fromisoformat(get_job(job_id)["next_run_at"]) + timedelta(seconds=1)
         due = next(d for d in get_due_jobs() if d["id"] == job_id)
-        assert sched._process_due_job(dict(due, execution_id="exec"), None, None, False)
+        assert sched._process_due_job(dict(due, execution_id=execution_id), None, None, False)
         run = runs[-1]
         if rung_tail == "crash" and held:
             assert sched._run_one_job_body(run) is False
@@ -179,9 +183,9 @@ def test_ladder_reruns_do_not_spend_extra_repeat_budget(tmp_cron_home, monkeypat
             return
         run["_model_unreachable"] = True
         held.append(ur.will_retry(run))
-        assert sched._finish_completed_run(
+        assert finish_completed_run(
             sched._RunDelivery(job=run, success=False, error="ConnectError: dns"),
-            run["fire_claim"]["by"], "exec")
+            run["fire_claim"]["by"], execution_id)
         assert get_job(job_id)["repeat"]["completed"] == 1, "only the occurrence itself counts"
 
     j = get_job(job_id)
@@ -191,3 +195,22 @@ def test_ladder_reruns_do_not_spend_extra_repeat_budget(tmp_cron_home, monkeypat
     assert held == [True, True, True, False]
     # But a rung whose limit was edited down to the count does retire the job: send its notice.
     assert not ur.will_retry(dict(runs[1], repeat={"times": 1, "completed": 1}))
+
+
+@pytest.mark.parametrize("reason,calls,expected", [
+    ("server_error", 0, True), ("overloaded", 0, True), ("timeout", 0, True),
+    ("rate_limit", 0, False), ("auth", 0, False), ("billing", 0, False),
+    ("server_error", 1, False),  # a reply already came back: the run may have acted
+])
+def test_failed_turn_with_transient_provider_verdict_enters_ladder(reason, calls, expected):
+    """Cowork v5.1231.0: a provider 500/529 before any reply re-runs like a DNS failure. The
+    scheduler turns the agent's failed-turn result into the exception the classifier sees."""
+    from types import SimpleNamespace
+
+    with pytest.raises(RuntimeError) as raised:
+        sched._final_response_from_result(
+            {"failed": True, "completed": False, "error": "HTTP 500: boom", "failure_reason": reason},
+            "jid", "job", object)
+    assert str(raised.value) == "HTTP 500: boom"  # user-visible error text unchanged
+    agent = SimpleNamespace(session_api_calls=calls)
+    assert ur.is_model_unreachable_failure(raised.value, agent) is expected

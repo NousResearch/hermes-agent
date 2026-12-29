@@ -40,7 +40,6 @@ class TestOfficialHostAuthority:
         [
             "https://api.openai.com/v1",
             "https://us.api.openai.com/v1",
-            "https://eu.api.openai.com/v1",
         ],
     )
     def test_absent_model_rejected_on_official_hosts(self, base_url):

@@ -55,6 +55,9 @@ export interface ModelSelection {
 }
 
 export interface ModelMenuHostProps {
+  /** The menu changes the open chat and nothing else (`useModelControls`' `chatOnly`): it applies a model's
+   *  remembered effort and speed but never records them, for every chat shares those. */
+  chatOnly?: boolean
   gateway?: HermesGateway
   ownerConnectionId?: string
   onSelectModel: (selection: ModelSelection) => Promise<boolean> | void
@@ -70,6 +73,7 @@ export interface ModelMenuHostProps {
  * pills edit the same session through one code path.
  */
 export function useModelMenuController({
+  chatOnly = false,
   gateway,
   onSelectModel,
   ownerConnectionId,
@@ -91,7 +95,7 @@ export function useModelMenuController({
   const currentReasoningEffortPending = useStore(view.$reasoningEffortPending)
   const modelPresets = useStore($modelPresets)
   const defaultEffort = useStore($defaultReasoningEffort) || DEFAULT_REASONING_EFFORT
-  const touchesPrimary = view.kind === 'primary'
+  const touchesPrimary = view.kind === 'primary' && !chatOnly
 
   // Subscribe to the SAME query the menu runs (identical key ⇒ React Query
   // dedupes, no second fetch). It must be a live subscription, not a cache
@@ -161,16 +165,18 @@ export function useModelMenuController({
     { inheritEffort = false, inheritSpeed = false }: { inheritEffort?: boolean; inheritSpeed?: boolean } = {}
   ) => {
     const isNewest = {
-      effort: patch.effort === undefined ? undefined : nextPresetEdit(row, 'effort'),
-      speed: modelPresetServiceTier(patch) === undefined ? undefined : nextPresetEdit(row, 'speed')
+      effort: chatOnly || patch.effort === undefined ? undefined : nextPresetEdit(row, 'effort'),
+      speed: chatOnly || modelPresetServiceTier(patch) === undefined ? undefined : nextPresetEdit(row, 'speed')
     }
 
     // Selecting a model's fallback must not turn that default into a remembered pick.
-    setModelPreset(row.provider, row.model, {
-      ...patch,
-      ...(inheritEffort ? { effort: undefined } : {}),
-      ...(inheritSpeed ? { fast: undefined, serviceTier: undefined } : {})
-    })
+    if (!chatOnly) {
+      setModelPreset(row.provider, row.model, {
+        ...patch,
+        ...(inheritEffort ? { effort: undefined } : {}),
+        ...(inheritSpeed ? { fast: undefined, serviceTier: undefined } : {})
+      })
+    }
 
     if (touchesPrimary) {
       markComposerSelectionManual()
@@ -181,6 +187,7 @@ export function useModelMenuController({
     }
 
     void applyModelPreset(patch, {
+      chatOnly,
       failMessage: t.shell.modelOptions.updateFailed,
       scope: hostScope,
       primary: touchesPrimary,
@@ -224,6 +231,7 @@ export function useModelMenuController({
     },
 
     beginSelect: () => ++nextSelectCallId,
+    chatOnly,
 
     current: {
       effort: currentReasoningEffort,
@@ -293,6 +301,10 @@ export function useModelMenuController({
       // everywhere); the active model also gets it pushed onto its OWN session.
       // Non-active edits stay preset-only — no model switch, no session write.
       if (!row.isActive) {
+        if (chatOnly) {
+          return
+        }
+
         setModelPreset(row.provider, row.model, patch)
 
         // Invalidate a pending rollback for the same globally remembered dimension.

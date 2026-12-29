@@ -204,7 +204,8 @@ def _tree(root):
     return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
 
 
-@pytest.mark.parametrize("sid", ["../outside", "/{root}/outside", "./s1", "agent:main:legacy/session id"])
+@pytest.mark.parametrize("sid", ["../outside", "/{root}/outside", "./s1", "agent:main:legacy/session id",
+                                 "./" + "\u6f22" * 96])
 def test_a_rescued_transcript_of_a_path_shaped_id_stays_in_the_directory(tmp_path, sid):
     root = tmp_path / "root"  # the harness keeps its HERMES_HOME in tmp_path itself
     sid = sid.replace("/{root}", root.as_posix())

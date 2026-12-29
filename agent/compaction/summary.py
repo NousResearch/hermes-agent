@@ -32,7 +32,7 @@ from agent.auxiliary_client import (
     aux_interrupt_protection,
     extract_content_or_reasoning,
 )
-from agent.compaction.anchors import _LEAN_ANCHOR_HEADING, gate_anchor_trailer
+from agent.compaction.anchors import gate_anchor_trailer
 from agent.compaction.attempt import (
     _bullets, _collect_path_mentions, _collect_paths_from_jsonish, _compact_fallback_turn,
     _extract_tool_call_name_and_args, _last_index_with_role, _memory_provider_section, _redact_compaction_text,
@@ -47,7 +47,6 @@ from agent.compaction.assembly import (
     is_before_summary,
 )
 from agent.compaction.skills import (
-    _LEAN_RECOVERY_HEADING,
     _LEAN_SESSION_LOG_SECTION,
     _LEAN_USER_MESSAGES_HEADING,
     _PRUNED_SKILLS_SECTION_HEADING,
@@ -57,7 +56,9 @@ from agent.compaction.skills import (
     _collect_ghosted_skill_names,
     _reinject_pruned_skill_markers,
     _strip_recovery_footer,
+    carried_sections,
     regate_recovery_text,
+    without_code_built_sections,
 )
 from agent.compaction.stubs import (
     _MAX_PRUNED_SKILL_MARKERS,
@@ -1075,9 +1076,12 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
     def _carried_previous_summary(self) -> str:
         """The previous summary as this compaction reuses it (iterative prompt, fallback snapshot): without its
         recovery footer, which names the earlier region's count and is rebuilt for this one, and with its anchor
-        trailer naming ``session_search`` only when the session can call it now."""
+        trailer naming ``session_search`` only when the session can call it now. Lean mode drops every code-built
+        section: code carries them into this compaction's rebuild, so the summarizer neither rewrites nor copies them."""
         if not self._previous_summary:
             return ""
+        if self.tail_mode == "lean":
+            return without_code_built_sections(self._previous_summary)
         text, _ = _strip_recovery_footer(self._previous_summary)
         return gate_anchor_trailer(text, self._session_search_available())
 
@@ -1108,20 +1112,14 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             if _LEAN_USER_MESSAGES_HEADING in summary or self._transcript_has_real_user_turn([m for m in turns_to_summarize if not is_before_summary(m)]):
                 return summary
             return summary + _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, opening_only=True))
-        # A summarizer that repeats the previous summary's sections repeats its footer (the earlier region's
-        # count) and anchor trailer: drop the footer so this region's is built, and gate the trailer.
-        summary, _ = _strip_recovery_footer(summary)
-        summary = gate_anchor_trailer(summary, searchable)
-        for heading, build in (
-            (_LEAN_ANCHOR_HEADING, lambda: _redact_compaction_text(_build_anchor_index(
-                turns_to_summarize, searchable=searchable))),
-            (_LEAN_USER_MESSAGES_HEADING, lambda: _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize))),
-            (_LEAN_RECOVERY_HEADING, lambda: _build_recovery_footer(
-                self._session_id, len(turns_to_summarize), searchable=searchable)),
-        ):
-            if heading not in summary:
-                summary += build()
-        return summary
+        # Lean: the code-built sections are rebuilt every time. A copy in *summary* (a summarizer echo, a fallback
+        # snapshot) is dropped; the previous summary's quotes and anchors are carried by code under the same budgets.
+        carried = carried_sections(self._previous_summary or "")
+        return without_code_built_sections(summary).rstrip() + "".join((
+            _redact_compaction_text(_build_anchor_index(turns_to_summarize, searchable=searchable, carried=carried.anchors)),
+            _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, carried=carried.quotes)),
+            _build_recovery_footer(self._session_id, len(turns_to_summarize), searchable=searchable),
+        ))
 
     def _record_summary_input_coverage(self, coverage: dict[str, int]) -> None:
         """Expose lean sampling coverage without including transcript content in telemetry."""
@@ -1398,11 +1396,16 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             # Iterative update. Bound the previous summary to its share: a rehydrated handoff can be huge,
             # and the turns were bounded to what it leaves of the one input cap.
             _bounded_previous_summary = self._bounded_previous_summary()
+            # Lean mode: the code re-attaches its sections after the reply; a copy would only spend the output.
+            _code_built_note = (
+                " The anchor index, the quoted user messages and the context-recovery note are attached by code after "
+                "your reply, carried over from the previous summary: do not write them."
+            ) if self.tail_mode == "lean" else ""
             instructions = f"""{_summarizer_preamble}
 
 You are updating a context compaction summary. A previous compaction produced the summary below. New conversation turns have occurred since then and need to be incorporated.
 
-Update the summary using this exact structure. PRESERVE all existing information that is still relevant. ADD new completed actions to the numbered list (continue numbering). Move items from "In Progress" to "Completed Actions" when done. Move answered questions to "Resolved Questions". Update "Active State" to reflect current state. Remove information only if it is clearly obsolete. CRITICAL: Update "{HISTORICAL_TASK_HEADING}" to reflect the user's most recent unfulfilled input — this includes any question, decision request, or discussion turn that the assistant has not yet answered. Only write "None" if the last exchange was fully resolved.
+Update the summary using this exact structure. Keep the information that is still relevant and condense older detail instead of copying it: the updated summary, previous content included, should stay near the target below, and the previous summary is not a floor. ADD new completed actions to the numbered list (continue numbering). Move items from "In Progress" to "Completed Actions" when done. Move answered questions to "Resolved Questions". Update "Active State" to reflect current state. Drop information that is obsolete. CRITICAL: Update "{HISTORICAL_TASK_HEADING}" to reflect the user's most recent unfulfilled input — this includes any question, decision request, or discussion turn that the assistant has not yet answered. Only write "None" if the last exchange was fully resolved.{_code_built_note}
 
 {_template_sections}"""
             source_material = f"""PREVIOUS SUMMARY:

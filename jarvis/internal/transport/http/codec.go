@@ -13,6 +13,7 @@ import (
 
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/api"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/apperr"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/devices"
 )
 
 // decode builds a Req from the JSON body and from fields tagged `path:"x"`, `query:"x"` or `header:"x"`. Unknown
@@ -106,6 +107,14 @@ func encode(status int) func(context.Context, http.ResponseWriter, any) error {
 		}
 		return writeJSON(w, status, response)
 	}
+}
+
+// encodeLease answers 204 when the gateway has nothing to do.
+func encodeLease(ctx context.Context, w http.ResponseWriter, response any) error {
+	if l, ok := response.(*devices.Lease); !ok || l == nil {
+		return encode(http.StatusNoContent)(ctx, w, api.Empty{})
+	}
+	return encode(http.StatusOK)(ctx, w, response)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) error {

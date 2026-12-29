@@ -16,6 +16,7 @@ import (
 
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/api"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/apperr"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/devices"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/identity"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/scheduler"
 )
@@ -25,10 +26,16 @@ type Authenticator interface {
 	Authenticate(ctx context.Context, secret string) (identity.Caller, error)
 }
 
+// GatewayAuthenticator resolves the tokens of device gateways.
+type GatewayAuthenticator interface {
+	Authenticate(ctx context.Context, secret string) (devices.Gateway, error)
+}
+
 // Options configure the handler.
 type Options struct {
 	Endpoints api.Endpoints
 	Auth      Authenticator
+	Gateways  GatewayAuthenticator
 	// Ready reports why the process cannot serve, or nil.
 	Ready        func(context.Context) error
 	Log          *slog.Logger
@@ -104,9 +111,27 @@ var autonomyRoutes = []route{
 	{"DELETE /v1/skills/{id}", api.OpRetireSkill, decode[api.ByID], encode(204)},
 }
 
+var deviceRoutes = []route{
+	{"POST /v1/gateways", api.OpCreateGateway, decode[api.CreateGatewayRequest], encode(201)},
+	{"GET /v1/gateways", api.OpListGateways, decode[api.Empty], encode(200)},
+	{"DELETE /v1/gateways/{id}", api.OpRevokeGateway, decode[api.ByID], encode(204)},
+	{"GET /v1/devices", api.OpListDevices, decode[api.Empty], encode(200)},
+	{"POST /v1/devices/commands", api.OpSendCommand, decode[api.CommandRequest], encode(202)},
+	{"GET /v1/devices/commands", api.OpListCommands, decode[api.CommandQuery], encode(200)},
+	{"GET /v1/devices/commands/{id}", api.OpGetCommand, decode[api.ByID], encode(200)},
+}
+
+// gatewayRoutes accept only the token of a device gateway.
+var gatewayRoutes = []route{
+	{"PUT /v1/gateway", api.OpAnnounce, decode[devices.Announcement], encode(204)},
+	{"POST /v1/gateway/lease", api.OpLease, decode[api.LeaseRequest], encodeLease},
+	{"POST /v1/gateway/commands/{id}/start", api.OpStartCommand, decode[api.StartRequest], encode(204)},
+	{"POST /v1/gateway/commands/{id}/result", api.OpFinishCommand, decode[api.FinishRequest], encode(204)},
+}
+
 func routes() []route {
 	var all []route
-	for _, group := range [][]route{accountRoutes, conversationRoutes, permissionRoutes, memoryRoutes, autonomyRoutes} {
+	for _, group := range [][]route{accountRoutes, conversationRoutes, permissionRoutes, memoryRoutes, autonomyRoutes, deviceRoutes} {
 		all = append(all, group...)
 	}
 	return all
@@ -114,17 +139,9 @@ func routes() []route {
 
 // NewHandler builds the whole HTTP surface.
 func NewHandler(o Options) http.Handler {
-	private := http.NewServeMux()
-	for _, r := range routes() {
-		e, ok := o.Endpoints[r.op]
-		if !ok {
-			panic("no endpoint for operation " + string(r.op)) // a wiring mistake, caught by any test
-		}
-		private.Handle(r.pattern, kithttp.NewServer(e, r.decode, r.encode, kithttp.ServerErrorEncoder(encodeError)))
-	}
-	private.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		encodeError(r.Context(), apperr.NotFoundf("no such route"), w)
-	})
+	failures := api.NewLimiter(60)
+	users := authenticate(o, failures, o.Auth.Authenticate, api.WithCaller, mux(o.Endpoints, routes()))
+	gateways := authenticate(o, failures, o.Gateways.Authenticate, api.WithGateway, mux(o.Endpoints, gatewayRoutes))
 
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -140,21 +157,38 @@ func NewHandler(o Options) http.Handler {
 		}
 		_ = writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 	})
-	root.Handle("/v1/", authenticate(o, private))
+	root.Handle("/v1/", users)
+	root.Handle("/v1/gateway", gateways)
+	root.Handle("/v1/gateway/", gateways)
 	return otelhttp.NewHandler(recoverPanics(o.Log, harden(o.MaxBodyBytes, root)), "http",
 		otelhttp.WithFilter(func(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/v1/") }))
 }
 
+func mux(endpoints api.Endpoints, routes []route) http.Handler {
+	m := http.NewServeMux()
+	for _, r := range routes {
+		e, ok := endpoints[r.op]
+		if !ok {
+			panic("no endpoint for operation " + string(r.op)) // a wiring mistake, caught by any test
+		}
+		m.Handle(r.pattern, kithttp.NewServer(e, r.decode, r.encode, kithttp.ServerErrorEncoder(encodeError)))
+	}
+	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		encodeError(r.Context(), apperr.NotFoundf("no such route"), w)
+	})
+	return m
+}
+
 // authenticate resolves the bearer token before anything reads the body.
-func authenticate(o Options, next http.Handler) http.Handler {
-	failures := api.NewLimiter(60)
+func authenticate[T any](o Options, failures *api.Limiter, resolve func(context.Context, string) (T, error),
+	with func(context.Context, T) context.Context, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		secret, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok {
 			encodeError(r.Context(), apperr.ErrUnauthorized, w)
 			return
 		}
-		caller, err := o.Auth.Authenticate(r.Context(), strings.TrimSpace(secret))
+		who, err := resolve(r.Context(), strings.TrimSpace(secret))
 		if err != nil {
 			if api.Code(err) == "unauthorized" && !failures.Allow(clientIP(r, o.ProxyHeader)) {
 				err = apperr.ErrRateLimited
@@ -164,7 +198,7 @@ func authenticate(o Options, next http.Handler) http.Handler {
 			encodeError(r.Context(), err, w)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(api.WithCaller(r.Context(), caller)))
+		next.ServeHTTP(w, r.WithContext(with(r.Context(), who)))
 	})
 }
 

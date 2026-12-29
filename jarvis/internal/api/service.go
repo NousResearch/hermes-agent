@@ -9,6 +9,7 @@ import (
 
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/agent"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/apperr"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/devices"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/identity"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/memory"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/observability"
@@ -34,6 +35,7 @@ type Deps struct {
 	Tasks         TaskStore
 	Schedules     *scheduler.Service
 	Skills        *skills.Service
+	Devices       *devices.Service
 	Sessions      *agent.SessionFactory
 	Runner        *agent.Runner
 	Broker        *agent.Broker
@@ -88,7 +90,7 @@ func (s *Service) accountOperations() map[Operation]binding {
 func (s *Service) Endpoints() Endpoints {
 	out := Endpoints{}
 	for _, group := range []map[Operation]binding{
-		s.accountOperations(), s.conversationOperations(), s.permissionOperations(), s.memoryOperations(), s.autonomyOperations(),
+		s.accountOperations(), s.conversationOperations(), s.permissionOperations(), s.memoryOperations(), s.autonomyOperations(), s.deviceOperations(),
 	} {
 		for name, b := range group {
 			out[name] = endpoint.Chain(
@@ -97,6 +99,9 @@ func (s *Service) Endpoints() Endpoints {
 				requireScope(b.scope),
 			)(b.fn)
 		}
+	}
+	for name, fn := range s.gatewayOperations() {
+		out[name] = endpoint.Chain(instrument(string(name), s.Log, s.Metrics), limitPerGateway(s.Limiter))(fn)
 	}
 	return out
 }

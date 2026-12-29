@@ -666,15 +666,24 @@ def _gate_stt_scope(adapter: Any, source: Any) -> Any:
     return enter(source)
 
 
-async def authorization_ready(adapter: Any) -> bool:
+def join_authorization(adapter: Any) -> Any:
+    """Start, or join, the wait :func:`authorization_ready` makes, for an entry that queues before it
+    awaits: messages that queue together then share one pull. None when there is nothing to wait for."""
+    join = getattr(getattr(adapter, "_authorization_check", None), "join", None)
+    return join() if callable(join) else None
+
+
+async def authorization_ready(adapter: Any, joined: Any = None) -> bool:
     """Wait, off the loop, for the runner-registered authorization check's transport policy
     (``check.prepare``: a cold or reloading secret-source pull) before an async adapter entry calls
     the synchronous predicate, so a button tap or inline query is judged on the loaded policy
-    (#152902). Always True: it only waits; a failed pull leaves the predicate to answer as before."""
+    (#152902). Always True: it only waits. Call the predicate right after it, with no ``await`` between:
+    after a failed pull it is answered from that pull instead of pulling again on the loop. *joined* is
+    :func:`join_authorization`'s result."""
     prepare = getattr(getattr(adapter, "_authorization_check", None), "prepare", None)
     if callable(prepare):
         with contextlib.suppress(Exception):  # health: allow BLE001 -- the predicate meets it
-            await prepare()
+            await (prepare() if joined is None else prepare(joined))
     return True
 
 

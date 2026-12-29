@@ -133,7 +133,7 @@ from gateway.config import Platform, PlatformConfig
 # Register the dynamic enum member at import time so ``Platform.GOOGLE_CHAT``
 # resolves before any adapter instance exists.
 Platform("google_chat")
-from gateway.platforms.helpers import MessageDeduplicator, numbered_clarify_choices, authorization_ready
+from gateway.platforms.helpers import MessageDeduplicator, numbered_clarify_choices, authorization_ready, join_authorization
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, SendResult, describe_proxy_error, env_proxy_for_redaction,
     cache_audio_from_bytes_async, cache_document_from_bytes_async, cache_image_from_bytes_async,
@@ -1064,8 +1064,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
         media_urls: list[str] = []
         media_types: list[str] = []
         message_type = MessageType.TEXT
+        policy = join_authorization(self)  # before the lock: messages that queue here share one pull
         async with self._sender_check_lock:
-            await authorization_ready(self)
+            await authorization_ready(self, policy)
             authorized = self._is_sender_authorized(sender_email or sender_name, chat_type, space_name,
                                                     thread_id=session_thread_id)
             # Cache the asker's email per space so _send_file picks the right per-user OAuth token outside

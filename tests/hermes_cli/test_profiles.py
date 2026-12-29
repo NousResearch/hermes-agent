@@ -563,6 +563,21 @@ class TestBackfillProfileEnvs:
 class TestDeleteProfile:
     """Tests for delete_profile()."""
 
+    @pytest.mark.parametrize("platform", ["darwin", "win32"])
+    def test_removes_only_aliases_targeting_deleted_profile(self, profile_env, monkeypatch, platform):
+        monkeypatch.setattr("sys.platform", platform)
+        create_profile("coder", no_alias=True)
+        aliases = [create_wrapper_script(name, target="coder") for name in ("work", "prod")]
+        unrelated = create_wrapper_script("coder", target="other")
+        original = unrelated.read_bytes()
+
+        with patch("hermes_cli.profiles._cleanup_gateway_service"):
+            delete_profile("coder", yes=True)
+
+        for alias in aliases:
+            assert not alias.exists()
+        assert unrelated.read_bytes() == original
+
     def test_removes_directory(self, profile_env):
         profile_dir = create_profile("coder", no_alias=True)
         assert profile_dir.is_dir()

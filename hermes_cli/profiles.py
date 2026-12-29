@@ -1545,11 +1545,9 @@ def delete_profile(name: str, yes: bool = False) -> Path:
         "All config, API keys, memories, sessions, skills, cron jobs",
     ]
 
-    # Check for service
-    wrapper_path = _get_wrapper_dir() / canon
-    has_wrapper = wrapper_path.exists()
-    if has_wrapper:
-        items.append(f"Command alias ({wrapper_path})")
+    aliases = [alias for alias, target in _iter_wrapper_alias_targets() if target == canon]
+    for alias in aliases:
+        items.append(f"Command alias ({alias})")
 
     print("\nThis will permanently delete:")
     for item in items:
@@ -1587,10 +1585,10 @@ def delete_profile(name: str, yes: bool = False) -> Path:
     # guard — resurrected the deleted tree.
     _stop_profile_backends(canon, profile_dir)
 
-    # 3. Remove wrapper script
-    if has_wrapper:
-        if remove_wrapper_script(canon):
-            print(f"✓ Removed {wrapper_path}")
+    # 3. Recheck each target in case an alias changed during confirmation.
+    for alias in aliases:
+        if remove_wrapper_script(alias, target=canon):
+            print(f"✓ Removed command alias {alias}")
 
     # 4. Remove profile directory
     remove_error: Exception | None = None

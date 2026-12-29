@@ -106,6 +106,8 @@ export interface DesktopTheme {
   terminal?: DesktopTerminalPalette
   /** Dark-variant terminal ANSI palette. Falls back to `terminal`. */
   darkTerminal?: DesktopTerminalPalette
+  /** Redesign rail badge only. A filled 24×24 SVG path, or the built-in app icon. */
+  railMark?: 'app-icon' | { path: string }
   /** Raw CSS injected as a scoped <style> tag on theme apply.
    *  Persists across updates because it lives in ~/.hermes/skins/,
    *  not inside app.asar. */

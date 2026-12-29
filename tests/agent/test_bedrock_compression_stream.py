@@ -25,7 +25,10 @@ from hypothesis import strategies as st
 
 boto3 = pytest.importorskip("boto3")
 from botocore.awsrequest import AWSResponse
+from botocore.eventstream import ChecksumMismatch
 from botocore.exceptions import ClientError, EventStreamError
+from urllib3.exceptions import IncompleteRead, ProtocolError, ReadTimeoutError
+from urllib3.exceptions import SSLError as Urllib3SSLError
 
 from agent import auxiliary_client as aux
 from agent import bedrock_adapter
@@ -34,6 +37,7 @@ from hermes_cli.config_store import ConfigStore
 from tests.fakes.fake_llm_provider import FakeLLMServer
 
 REGION = "us-east-1"
+RUNTIME_URL = f"https://bedrock-runtime.{REGION}.amazonaws.com"
 NOVA = "us.amazon.nova-pro-v1:0"
 LLAMA = "us.meta.llama4-maverick-17b-instruct-v1:0"  # the configured fallback model
 BOTOCORE_DEFAULT_READ_TIMEOUT = 60
@@ -55,6 +59,7 @@ class Wire:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, float, dict, str]] = []
+        self.clients: list[object] = []  # the serving client's config per call, kept alive (a new one = a new client)
         self.responder = _complete
         self.on_call = None  # runs after each recorded call, before the answer (a host giving up mid-dispatch)
 
@@ -62,6 +67,7 @@ class Wire:
         model_id = unquote(params["url"].split("/model/", 1)[1].split("/", 1)[0])
         self.calls.append((model.name, context["client_config"].read_timeout, json.loads(params["body"] or b"{}"),
                            model_id))
+        self.clients.append(context["client_config"])
         if self.on_call is not None:
             self.on_call()
         status, parsed = self.responder(model.name, model_id)
@@ -69,6 +75,7 @@ class Wire:
 
     def reset(self, responder=None) -> None:
         self.calls.clear()
+        self.clients.clear()
         self.responder = responder or _complete
         self.on_call = None
         bedrock_adapter.reset_client_cache()
@@ -184,7 +191,7 @@ class Ticks:
 def test_stream_progress_ticks_only_for_content_and_before_completion(wire, frames):
     """Each frame is reported as it is read: forward progress for a nonempty delta only (framing and
     empty deltas count toward timing), the summary text is the joined deltas, a stream without
-    messageStop never becomes a summary, and the stream is closed on every exit."""
+    messageStop never becomes a summary (it is an interrupted transfer), and the stream is closed on every exit."""
     events, content, text, complete = frames
     ticks = Ticks()
     seen_at_pull: list[int] = []
@@ -196,9 +203,10 @@ def test_stream_progress_ticks_only_for_content_and_before_completion(wire, fram
                                                   on_progress=aux._bedrock_aux_progress)
             assert (reply.choices[0].message.content or "") == text
         else:
-            with pytest.raises(EmptyStreamError):
+            with pytest.raises(ConnectionError) as interrupted:  # an interrupted transfer the ladder recovers
                 bedrock_adapter.call_converse(REGION, NOVA, MESSAGES, read_timeout=300,
                                               on_progress=aux._bedrock_aux_progress)
+            assert isinstance(interrupted.value.__cause__, EmptyStreamError)
     assert wire.ops() == [("ConverseStream", 300)]
     assert seen_at_pull == [sum(content[:i]) for i in range(len(events))]  # progress precedes completion
     assert len(ticks.progress) == sum(content)
@@ -440,14 +448,16 @@ def test_expired_host_deadline_sends_no_retry_or_fallback(bedrock_aux, mode):
 
 def test_deadline_passing_during_retry_backoff_sends_no_retry(bedrock_aux):
     """A fault frame before the host's deadline earns a same-provider retry, but a deadline that passes
-    during its backoff (1 s) stops the walk: no second Bedrock request and no fallback."""
+    during its backoff (1 s) stops the walk: no second Bedrock request and no fallback. The deadline is
+    anchored at the first request (0.3 s after it), so client setup time cannot spend it early."""
     _fallback_config(1)
     bedrock_aux.reset(lambda op, _model: (200, COMPLETE) if op == "Converse" else (200, {"stream": Stream(
         [SUMMARY[0], fault_frame("serviceUnavailableException")])}))
-    deadline = time.monotonic() + 0.5
-    with aux.aux_stream_deadline(deadline), pytest.raises(EventStreamError):
+    sent_at: list[float] = []
+    bedrock_aux.on_call = lambda: sent_at.append(time.monotonic())
+    with aux.aux_stream_deadline(lambda: sent_at[0] + 0.3 if sent_at else None), pytest.raises(EventStreamError):
         aux.call_llm("compression", messages=MESSAGES)
-    assert time.monotonic() >= deadline
+    assert time.monotonic() >= sent_at[0] + 0.3
     assert [(op, model_id) for op, _t, _b, model_id in bedrock_aux.calls] == [("ConverseStream", NOVA)]
 
 
@@ -525,6 +535,59 @@ def test_ladder_driver_sends_no_step_after_the_host_deadline(kinds, expire_after
         expected = errors[[i for i, k in enumerate(kinds) if k != "wait"][len(performed) - 1]] if performed else None
         assert outcome is expected if expected else isinstance(outcome, TimeoutError)
         assert closed.is_set()
+
+
+INTERRUPTIONS = {
+    # kind: (what the stream raises mid-summary, stale connection to evict, read timeout = no same-provider retry)
+    "dropped": (lambda: ProtocolError("Connection broken: IncompleteRead(10 bytes read)", IncompleteRead(10, 5)),
+                True, False),
+    "read_timeout": (lambda: ReadTimeoutError(None, RUNTIME_URL, "Read timed out."), True, True),
+    "tls": (lambda: Urllib3SSLError("EOF occurred in violation of protocol"), True, False),
+    "corrupt_frame": (lambda: ChecksumMismatch(1, 2), False, False),
+    "no_message_stop": (None, False, False),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(INTERRUPTIONS))
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_interrupted_summary_stream_recovers_like_an_interrupted_converse(bedrock_aux, kind, mode):
+    """A summary stream cut mid-transfer (dropped connection, read timeout, TLS failure, corrupt frame, or
+    no messageStop) gets the recovery an interrupted blocking Converse got: a same-provider retry (except
+    after a full read timeout on the critical path), then the configured fallback, and a stale connection
+    evicts the cached client. The partial summary is never returned."""
+    make_error, stale, timed_out = INTERRUPTIONS[kind]
+    _fallback_config(1)
+    tail = [make_error()] if make_error else [SUMMARY[2]]  # the stream just ends, before messageStop
+    bedrock_aux.reset(lambda op, model_id: (200, COMPLETE) if op == "Converse" else (200, {"stream": Stream(
+        SUMMARY if model_id == LLAMA else SUMMARY[:2] + tail)}))
+    call = aux.call_llm("compression", messages=MESSAGES) if mode == "sync" else asyncio.run(
+        aux.async_call_llm("compression", messages=MESSAGES))
+    assert call.choices[0].message.content == "summary"  # the fallback's whole summary, not the partial one
+    streams = [(model_id, client) for (op, _t, _b, model_id), client in zip(bedrock_aux.calls, bedrock_aux.clients)
+               if op == "ConverseStream"]
+    assert [model_id for model_id, _client in streams] == [NOVA] * (1 if timed_out else 2) + [LLAMA]
+    first_client = streams[0][1]
+    bedrock_aux.clients.clear()  # keep the client cache: only the recovery above may have dropped the client
+    bedrock_aux.responder = lambda *_: (200, {"stream": Stream(SUMMARY)})
+    aux.call_llm("compression", messages=MESSAGES)
+    rebuilt = bedrock_aux.clients[-1] is not first_client
+    assert rebuilt == stale  # only a stale connection drops the cached client
+
+
+@pytest.mark.parametrize("caller", [None, 450])
+def test_credentialless_primary_fallback_entry_timeout_yields_to_a_caller_timeout(bedrock_aux, monkeypatch, caller):
+    """A fallback entry standing in for a credential-less primary keeps its own timeout (810 s) only when the
+    caller passed none: an explicit per-call timeout (450 s) wins."""
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    path = Path(os.environ["HERMES_HOME"]) / "config.yaml"
+    path.write_text(
+        f"bedrock:\n  region: {REGION}\nauxiliary:\n  compression:\n    provider: deepseek\n    model: deepseek-chat\n"
+        f"    fallback_chain:\n      - provider: bedrock\n        model: {LLAMA}\n        timeout: 810\n",
+        encoding="utf-8")
+    ConfigStore.clear_all_caches()
+    bedrock_aux.reset(lambda op, _model: (200, COMPLETE) if op == "Converse" else (200, {"stream": Stream(SUMMARY)}))
+    assert aux.call_llm("compression", messages=MESSAGES, timeout=caller).choices[0].message.content == "summary"
+    assert [timeout for op, timeout, *_ in bedrock_aux.calls if op == "ConverseStream"] == [caller or 810]
 
 
 def test_credentialless_primary_uses_the_fallback_entry_timeout(bedrock_aux, monkeypatch):

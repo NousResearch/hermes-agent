@@ -427,7 +427,8 @@ def _stale_error_types() -> tuple:
     types: list = []
     for module, names in (
         ("botocore.exceptions", ("ConnectionError", "HTTPClientError")),
-        ("urllib3.exceptions", ("ProtocolError", "NewConnectionError", "ConnectionError")),
+        # ReadTimeoutError / SSLError: a ConverseStream read mid-summary meets them raw, not botocore-wrapped.
+        ("urllib3.exceptions", ("ProtocolError", "NewConnectionError", "ConnectionError", "ReadTimeoutError", "SSLError")),
     ):
         # AttributeError too: ``from mod import Name`` raised ImportError for a missing name.
         with suppress(ImportError, AttributeError):  # pragma: no cover — both present with boto3
@@ -1558,14 +1559,22 @@ def _aux_delta_has_content(event: dict) -> bool:
 
 def _consume_aux_stream(stream: Any, on_progress: Callable[[bool], None]) -> SimpleNamespace:
     """Report each frame before normalizing it: the parser's ``on_event`` swallows hook errors, so a
-    deadline or cancellation raised here would never stop the stream. The stream is closed on every exit."""
+    deadline or cancellation raised here would never stop the stream. The stream is closed on every exit.
+    A stream cut before ``messageStop`` or a corrupt frame (botocore ``ParserError``, e.g. ``ChecksumMismatch``)
+    is an interrupted transfer, as the same failure under blocking ``Converse`` would be: it surfaces as a
+    ``ConnectionError`` the recovery ladder retries or sends to a fallback, and the partial summary is dropped."""
+    from botocore.eventstream import ParserError
+
     def events():
         for event in stream:
             on_progress(_aux_delta_has_content(event))
             yield event
 
     with closing(stream):
-        return normalize_converse_stream_events({"stream": events()})
+        try:
+            return normalize_converse_stream_events({"stream": events()})
+        except (EmptyStreamError, ParserError) as exc:
+            raise ConnectionError(f"Bedrock summary stream interrupted: {exc}") from exc
 
 
 # --- Model discovery ---

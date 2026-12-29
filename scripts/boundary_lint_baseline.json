@@ -65,6 +65,7 @@
     "plugins/dashboard_auth/self_hosted/__init__.py plugins.dashboard_auth._shared.JwtOAuthProvider": 1,
     "plugins/dashboard_auth/self_hosted/__init__.py plugins.dashboard_auth._shared.SkipRegistration": 1,
     "plugins/dashboard_auth/self_hosted/__init__.py plugins.dashboard_auth._shared.TOKEN_ENDPOINT_TIMEOUT_SEC": 1,
+    "plugins/dashboard_auth/self_hosted/__init__.py plugins.dashboard_auth._shared.config_file_hiding": 1,
     "plugins/dashboard_auth/self_hosted/__init__.py plugins.dashboard_auth._shared.exchange_token": 1,
     "plugins/dashboard_auth/self_hosted/__init__.py plugins.dashboard_auth._shared.load_config_section": 1,
     "plugins/dashboard_auth/self_hosted/__init__.py plugins.dashboard_auth._shared.parse_json_body": 1,

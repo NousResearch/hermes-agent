@@ -23,7 +23,6 @@ from typing import Any, Dict, Optional, Sequence
 
 import httpx
 
-from hermes_cli.config import FailedConfigRead, get_config_path
 from hermes_cli.dashboard_auth import InvalidCodeError, LoginStart, ProviderError, Session
 from plugins.dashboard_auth._shared import (
     DEFAULT_TOKEN_LEEWAY_SECONDS,
@@ -31,6 +30,7 @@ from plugins.dashboard_auth._shared import (
     TOKEN_ENDPOINT_TIMEOUT_SEC as _TOKEN_ENDPOINT_TIMEOUT_SEC,
     JwtOAuthProvider,
     SkipRegistration,
+    config_file_hiding,
     exchange_token,
     load_config_section,
     parse_json_body,
@@ -45,6 +45,7 @@ from plugins.dashboard_auth._shared import (
 
 logger = logging.getLogger(__name__)
 _TAG = "dashboard-auth-self-hosted"
+_CONFIG_PATH = ("dashboard", "oauth", "self_hosted")
 
 # ``openid`` is mandatory (no ID token without it); profile/email populate display_name/email.
 _DEFAULT_SCOPES = "openid profile email"
@@ -96,21 +97,6 @@ def _parse_allowed_emails(raw: Any) -> frozenset[str]:
             "dashboard.oauth.self_hosted.allowed_emails is set but names no email address. List at "
             "least one, or remove the key to let in every account your identity provider admits")
     return emails
-
-
-def _allowlist_may_be_lost(section: dict) -> bool:
-    """Whether *section* stands in for a config.yaml that could not be read and may set
-    ``allowed_emails`` (comments count: only the raw text is left). The issuer and client id can come
-    from the environment or from an earlier good copy, so the provider would start without the list."""
-    if not isinstance(section, FailedConfigRead) or "allowed_emails" in section:
-        return False
-    try:
-        text = get_config_path().read_text(encoding="utf-8-sig", errors="replace")  # config-reader: ok — only raw text survives a failed parse
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return section.fallback == "defaults"  # an earlier good copy says there was no list
-    return "\x00" in text or "allowed_emails" in text  # NUL: UTF-16, which hides the key
 
 
 def _origin(url: str) -> tuple:
@@ -357,7 +343,7 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
 # ---- Plugin entry point ----
 
 def _load_config_oauth_section() -> dict:
-    return load_config_section(logger, _TAG, "dashboard", "oauth", "self_hosted")
+    return load_config_section(logger, _TAG, *_CONFIG_PATH)
 
 
 def _settings() -> dict:
@@ -376,9 +362,12 @@ def _settings() -> dict:
             "HERMES_DASHBOARD_OIDC_CLIENT_ID) or under "
             "dashboard.oauth.self_hosted.{issuer,client_id} in config.yaml. "
             f"(issuer set: {bool(issuer)}; client_id set: {bool(client_id)})")
-    if _allowlist_may_be_lost(oidc_cfg):
+    # The issuer and client id can come from the environment or from an earlier good copy, so the
+    # provider would start without the list.
+    hiding = config_file_hiding(oidc_cfg, "allowed_emails", *_CONFIG_PATH)
+    if hiding is not None:
         raise SkipRegistration(
-            "config.yaml could not be read and may limit who can sign in "
+            f"{hiding} could not be read and may limit who can sign in "
             "(dashboard.oauth.self_hosted.allowed_emails). Fix the file, then restart.", level="warning")
     return {
         "issuer": issuer, "client_id": client_id,

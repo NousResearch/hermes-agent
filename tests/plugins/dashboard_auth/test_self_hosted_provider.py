@@ -992,21 +992,29 @@ class TestPluginRegister:
     @pytest.fixture
     def register_from_file(self, tmp_path, monkeypatch):
         """Register through the real loader: issuer and client id from the environment, the rest
-        from config.yaml. ``good`` is a config that loaded before the file became *text*."""
+        from config.yaml. ``good`` is a config that loaded before the file became *text*;
+        ``managed`` is the administrator's file. ``None`` as a text makes a file that cannot be
+        opened. Returns ``(allowed emails or None when the provider stayed off, skip reason)``."""
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(tmp_path / "managed"))
         monkeypatch.setenv("HERMES_DASHBOARD_OIDC_ISSUER", _ISSUER)
         monkeypatch.setenv("HERMES_DASHBOARD_OIDC_CLIENT_ID", _CLIENT_ID)
 
-        def _register(text, good=None):
+        def _write(path, text):
+            path.write_bytes(text) if text is not None else (path.unlink(missing_ok=True), path.mkdir())
+
+        def _register(text, good=None, managed=b""):
+            (tmp_path / "managed").mkdir(exist_ok=True)
+            _write(tmp_path / "managed" / "config.yaml", managed)
             path = tmp_path / "config.yaml"
             if good is not None:
                 path.write_text(good, encoding="utf-8")
                 load_config()
-            path.write_bytes(text) if text is not None else (path.unlink(missing_ok=True), path.mkdir())
+            _write(path, text)
             ctx = MagicMock()
             oidc_plugin.register(ctx)
             call = ctx.register_dashboard_auth_provider.call_args
-            return call.args[0]._allowed_emails if call else oidc_plugin.LAST_SKIP_REASON
+            return call.args[0]._allowed_emails if call else None, oidc_plugin.LAST_SKIP_REASON
 
         return _register
 
@@ -1018,18 +1026,37 @@ class TestPluginRegister:
         (None, None),  # cannot be opened as a file
         (_LIST.encode() + b" bad: [\n", "model: {default: x}\n")])  # the good copy predates the list
     def test_unreadable_config_does_not_drop_the_list(self, register_from_file, text, good):
-        assert "config.yaml could not be read" in register_from_file(text, good)
+        emails, reason = register_from_file(text, good)
+        assert emails is None
+        assert f"{get_config_path()} could not be read" in reason
 
     @pytest.mark.parametrize("text, good, emails", [
         (b"model: [\n", None, set()),
         (None, "model: {default: x}\n", set()),  # the good copy says there is no list
         (b"allowed_emails: [\n", _LIST, {"me@example.org"})])
     def test_unreadable_config_keeps_a_known_answer(self, register_from_file, text, good, emails):
-        assert register_from_file(text, good) == emails
+        assert register_from_file(text, good) == (emails, "")
+
+    @pytest.mark.parametrize("user", [b"", _LIST.encode()])  # the administrator's list outranks the user's
+    @pytest.mark.parametrize("managed", [_LIST.encode() + b" bad: [\n", None])
+    def test_unreadable_managed_config_does_not_drop_the_list(self, register_from_file, tmp_path, user, managed):
+        emails, reason = register_from_file(user, managed=managed)
+        assert emails is None
+        assert f"{tmp_path / 'managed' / 'config.yaml'} could not be read" in reason
+
+    @pytest.mark.parametrize("managed, emails", [
+        (b"model: [\n", set()), (b"model: {default: x}\n", set()), (_LIST.encode(), {"me@example.org"})])
+    def test_managed_config_keeps_a_known_answer(self, register_from_file, managed, emails):
+        assert register_from_file(b"", managed=managed) == (emails, "")
+
+    def test_managed_list_missed_by_the_config_load_is_not_dropped(self, register_from_file, monkeypatch):
+        # The administrator's file was broken for load_config() and is repaired by the time it is checked.
+        monkeypatch.setattr("hermes_cli.config.load_config", dict)
+        assert register_from_file(b"", managed=self._LIST.encode())[0] is None
 
     def test_config_loader_error_does_not_drop_the_list(self, register_from_file, monkeypatch):
         monkeypatch.setattr("hermes_cli.config.load_config", MagicMock(side_effect=RuntimeError("boom")))
-        assert "config.yaml could not be read" in register_from_file(self._LIST.encode())
+        assert register_from_file(self._LIST.encode())[0] is None
         get_config_path().unlink()  # no file, so no list to lose
         ctx = MagicMock()
         oidc_plugin.register(ctx)

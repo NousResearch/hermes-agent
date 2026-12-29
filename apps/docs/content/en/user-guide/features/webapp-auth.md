@@ -346,7 +346,7 @@ The access token is treated as opaque. Endpoint URLs must be HTTPS (loopback `ht
 
 - Upper and lower case do not matter, and dots before `@gmail.com` are ignored, as Google does.
 - The ID token must carry `email`, at refresh too, so keep the `email` scope. An account whose `email_verified` claim is present but not `true` is refused. Some IdPs send `false` until you map or verify the address there.
-- A list that is set but names no address turns the provider off instead of letting everyone in. So does a `config.yaml` that cannot be read, when Hermes cannot rule out that it sets a list. Leave the key out to let in every account your IdP admits.
+- A list that is set but names no address turns the provider off instead of letting everyone in. So does a `config.yaml` that cannot be read, yours or the administrator's managed one, when Hermes cannot rule out that it sets a list. Leave the key out to let in every account your IdP admits.
 
 ### Worked example: Keycloak
 

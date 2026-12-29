@@ -1,7 +1,7 @@
 name: ellie
 title: Ellie
 repo: https://github.com/Guts444/Ellie
-sha: 3b1672c23dc717a894d4a00036cd08deab570943
+sha: 0267056ba01c1255d15261f5327b71e010f04864
 subdir: ellie
 version: "0.2.0"
 description: >-
@@ -27,7 +27,7 @@ maintainer: Guts444
 tier: community
 category: memory
 requires_hermes: ">=1.1.0"
-docs_url: https://github.com/Guts444/Ellie/blob/3b1672c23dc717a894d4a00036cd08deab570943/README.md
+docs_url: https://github.com/Guts444/Ellie/blob/0267056ba01c1255d15261f5327b71e010f04864/README.md
 readme: true
 platforms: []
 capabilities:

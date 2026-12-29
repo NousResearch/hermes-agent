@@ -103,3 +103,26 @@ async def test_a_config_outage_in_the_sender_check_does_not_leave_the_message_ta
     await adapter._dispatch_message(*_group_message(GUEST))
 
     adapter.handle_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_config_outage_in_the_activity_check_ends_the_turn_not_the_loop(tmp_path):
+    """The typing indicator asks the runner before the turn's own containment starts. An outage there
+    shows no activity, and the turn still runs (and is refused) where the outage is contained."""
+    from types import SimpleNamespace
+
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    adapter = _adapter(tmp_path)
+    adapter.send_typing = AsyncMock()
+    outage = ConfigBackendUnavailable("refused")
+    event = await adapter._build_message_event(*_group_message(GUEST))
+    adapter.gateway_runner = SimpleNamespace(_is_user_authorized_for_source=MagicMock(side_effect=outage))
+    adapter._message_handler = AsyncMock(side_effect=outage)
+    adapter._session_tasks["session"] = asyncio.current_task()  # as handle_message registers the turn's task
+
+    await adapter._process_message_background(event, "session")
+
+    adapter._message_handler.assert_awaited_once()
+    adapter.send_typing.assert_not_awaited()
+    assert "session" not in adapter._active_sessions

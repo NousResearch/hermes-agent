@@ -21,6 +21,7 @@ from typing import Any, Iterator, MutableMapping, Optional
 from urllib.parse import urljoin, urlsplit
 from agent.async_utils import consume_detached_task_result
 from gateway.platforms.event import MessageEvent
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.sizefmt import format_bytes
 from utils import atomic_json_write, publish_new_file
 
@@ -319,7 +320,8 @@ def sender_may_see_activity(adapter: Any, event: Any) -> bool:
     linked as a secondary device on the owner's own number — ``sendTyping`` went to an unauthorized
     contact as the owner, and only then was the message dropped (#149024). Internal events are
     admitted without an allowlist, and a missing runner or a raising verdict keeps the activity:
-    this probe must never be the reason a conversation loses its status bubble."""
+    this probe must never be the reason a conversation loses its status bubble. A config outage does
+    not keep it: the runner refuses that turn."""
     if not isinstance(event, MessageEvent) or getattr(event, "internal", False):
         return True
     runner = getattr(adapter, "gateway_runner", None)
@@ -341,6 +343,9 @@ def sender_may_see_activity(adapter: Any, event: Any) -> bool:
         with launch_scope() if callable(launch_scope) else contextlib.nullcontext():
             # A /mute'd chat sees no typing or 👀 either: its message will be dropped too.
             verdict = bool(check(source)) and not (callable(muted) and muted(event) is True)
+    except ConfigBackendUnavailable:  # a SystemExit: it would end the gateway loop; the runner refuses the turn
+        logger.debug("Activity authorization probe met a config outage; no typing/reactions", exc_info=True)
+        verdict = False
     except Exception:
         logger.debug("Activity authorization probe failed; keeping typing/reactions", exc_info=True)
         verdict = True

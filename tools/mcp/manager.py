@@ -258,7 +258,9 @@ def _note_connect_failure(name: str, exc: BaseException, config: Optional[Mappin
     failure_class = tagged_failure_class(exc)
     with _store.lock:
         key = _server_key(name)
-        _store.connecting.discard(key)
+        if _models._attempt_retired(key):
+            return message
+        _store.end_connect(key)
         _store.clear_connect_error(key)
         _store.connect_errors[key] = message
         if failure_class:
@@ -286,19 +288,26 @@ def _note_connect_success(name: str) -> None:
     """Clear connecting/error/cooldown state after a successful connect (under ``_lock``)."""
     with _store.lock:
         key = _server_key(name)
-        _store.connecting.discard(key)
+        if _models._attempt_retired(key):
+            return
+        _store.end_connect(key)
         _store.clear_connect_error(key)
         _clear_connect_failure(name)
 
 
-def _adopt_server(name: str, server: _conn.MCPServerTask) -> None:
-    """Publish *server* into ``_servers`` under the connecting scope's key (under ``_lock``)."""
+def _adopt_server(name: str, server: _conn.MCPServerTask) -> bool:
+    """Publish *server* into ``_servers`` under the connecting scope's key (under ``_lock``). False when a
+    shutdown retired this connect attempt: the caller still owns *server* and must close it."""
     with _store.lock:
         key = _server_key(name)
+        if _models._attempt_retired(key):
+            return False
         _store.servers[key] = server
         _store.scope_keys[key] = _models._mcp_registry_scope()
+        return True
 
 
+@_models.connect_attempt()
 def _ensure_lazy_server_connected(server_name: str) -> bool:
     """Connect a lazily-registered server on demand (sync; blocks). Honours the cooldown and the
     ``_server_connecting`` dedup set; routes through ``_discover_and_register_server`` so
@@ -328,7 +337,7 @@ def _ensure_lazy_server_connected(server_name: str) -> bool:
         if (not config or _connect_cooldown_active(server_name, config)
                 or key in _store.connecting):
             return False
-        _store.connecting.add(key)
+        _store.begin_connect(key)
         _store.clear_connect_error(key)
     logger.info("MCP server '%s': lazy start on first use", server_name)
     _loop._ensure_mcp_loop()
@@ -395,8 +404,8 @@ async def _discover_and_register_server(name: str, config: dict) -> list[str]:
         task = server._task if server is not None else None
         task_cancelling = task.cancelling() if task is not None and hasattr(task, "cancelling") else 0
         if (server is not None and server._error is not None and task is not None
-                and not task.done() and not task_cancelling):
-            _adopt_server(name, server)
+                and not task.done() and not task_cancelling and _adopt_server(name, server)):
+            pass  # parked: it keeps retrying as the published server
         elif server is not None:
             try:
                 await server.shutdown()
@@ -409,11 +418,13 @@ async def _discover_and_register_server(name: str, config: dict) -> list[str]:
         raise
     finally:
         _models._connect_server_claim.reset(claim_token)
+    if not _adopt_server(name, server):
+        await server.shutdown()
+        raise ConnectionError(f"MCP server '{name}' was shut down while it was connecting")
     with _store.lock:
         key = _server_key(name)
         _store.connecting.discard(key)
         _store.clear_connect_error(key)
-    _adopt_server(name, server)
     registered_names = _registration._register_server_tools(name, server, config)
     server._registered_tool_names = list(registered_names)
     logger.info("MCP server '%s' (%s): registered %d tool(s): %s", name,
@@ -437,7 +448,7 @@ def _select_new_servers(servers: dict[str, dict]) -> dict[str, dict]:
                         if keys[k] in _store.servers and mcp_server_enabled(v)
                         and getattr(_store.servers[keys[k]], "session", None) is None]
         for srv_name in new_servers:
-            _store.connecting.add(keys[srv_name])
+            _store.begin_connect(keys[srv_name])
             _store.scope_keys[keys[srv_name]] = current_scope
             _store.clear_connect_error(keys[srv_name])
         for srv_name, srv_cfg in servers.items():
@@ -484,7 +495,8 @@ def _register_lazy_from_cache(new_servers: dict[str, dict]) -> tuple[dict[str, d
         except Exception as exc:
             logger.warning("Failed lazy MCP registration for '%s': %s", name, exc)
             with _store.lock:
-                _store.connecting.add(_server_key(name))
+                if not _models._attempt_retired(_server_key(name)):
+                    _store.connecting.add(_server_key(name))
             continue
         eager_servers.pop(name, None)
         lazy_registered += len(names)
@@ -549,15 +561,16 @@ def _run_discovery_pass(new_servers: dict[str, dict]) -> None:
     except (TimeoutError, InterruptedError) as _e:
         how = "timed out" if isinstance(_e, TimeoutError) else "interrupted"
         with _store.lock:
-            stale = [n for n in new_servers if _server_key(n) in _store.connecting]
+            stale = [n for n in new_servers if (key := _server_key(n)) in _store.connecting
+                     and not _models._attempt_retired(key)]
             if stale and mcp_startup.discovery_stopped():  # not a failure: no error, no retry cooldown
                 for _sn in stale:
-                    _store.connecting.discard(_server_key(_sn))
+                    _store.end_connect(_server_key(_sn))
             elif stale:
                 logger.warning("MCP discovery %s while %d server(s) were still connecting; clearing stale "
                                "connecting set: %s", how, len(stale), ", ".join(stale))
                 for _sn in stale:
-                    _store.connecting.discard(_server_key(_sn))
+                    _store.end_connect(_server_key(_sn))
                     _store.connect_errors.setdefault(
                         _server_key(_sn), f"Connection attempt {how} during discovery")
                     _record_connect_failure(_sn)
@@ -610,7 +623,7 @@ def register_mcp_servers(servers: dict[str, dict]) -> list[str]:
     servers = _config._filter_suspicious_mcp_servers(servers)
     # Inside an editor turn only the session's own servers register under its scope; config,
     # plugin and connector servers are the profile's (``profile_registration_scope``).
-    with _models.profile_registration_scope():
+    with _models.profile_registration_scope(), _models.connect_attempt():
         try:
             return _register_mcp_servers(servers)
         finally:

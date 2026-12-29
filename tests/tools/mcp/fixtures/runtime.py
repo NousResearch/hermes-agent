@@ -49,6 +49,7 @@ def _clear_all() -> None:
             "tool_scopes",
             "adopted_identities",
             "connecting",
+            "connect_attempts",
             "connect_errors",
             "connect_error_classes",
             "orphaned_adopters",

@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Iterator
 
 import pytest
 
@@ -1012,3 +1017,128 @@ def test_named_shutdown_clears_a_failed_server_only_in_its_own_profile(tmp_path,
     assert cleared["state"] == "not_connected"
     assert "error" not in cleared and "failure_class" not in cleared
     assert list(ledgers) == kept
+
+
+@contextmanager
+def _pending_connect_beside_live_peer(tmp_path: Path, monkeypatch, *, fails: bool = False,
+                                      lazy: bool = False) -> Iterator[SimpleNamespace]:
+    """Profile A's connect to ``same`` has its outcome but is held before it can report it; profile B has
+    a live server of the same name, which keeps the shared loop running."""
+    from tools.mcp import manager
+
+    monkeypatch.delenv("MCP_TEST_UNSET_TOKEN", raising=False)
+    reached, release, claimed = threading.Event(), threading.Event(), []
+    connect = manager._connect_server
+
+    async def held_connect(name: str, cfg: dict) -> Any:
+        if cfg["url"] != old.url:
+            return await connect(name, cfg)
+        try:
+            server = await connect(name, cfg)
+            claimed.append(server)
+            return server
+        finally:
+            reached.set()
+            await asyncio.to_thread(release.wait, 30.0)
+
+    monkeypatch.setattr(manager, "_connect_server", held_connect)
+    home_a, home_b = tmp_path / "a", tmp_path / "b"
+    with (multiplex_profiles(), RunningFakeHttpMcpServer() as old, RunningFakeHttpMcpServer() as peer,
+          ThreadPoolExecutor(1) as pool):
+        old_cfg = {"url": old.url, "trust": "full"}
+        if fails:
+            old_cfg["headers"] = {"Authorization": "Bearer ${MCP_TEST_UNSET_TOKEN}"}
+        for home, cfg in ((home_a, old_cfg), (home_b, {"url": peer.url, "trust": "full"})):
+            home.mkdir()
+            (home / "config.yaml").write_text(json.dumps({"mcp_servers": {"same": cfg}}), encoding="utf-8")
+        with scoped_home(home_b):
+            discover_mcp_tools()
+
+        def connect_old() -> None:
+            with scoped_home(home_a):
+                if lazy:
+                    get_runtime_store().lazy_configs[_server_key("same")] = old_cfg
+                    assert not manager._ensure_lazy_server_connected("same")
+                else:
+                    register_mcp_servers({"same": old_cfg})
+
+        pending: Future[None] = pool.submit(connect_old)
+        try:
+            assert reached.wait(15.0)
+            yield SimpleNamespace(home_a=home_a, home_b=home_b, old=old, peer=peer, pending=pending,
+                                  release=release, claimed=claimed)
+        finally:
+            release.set()
+
+
+def _ledger_entries(home: Path) -> dict[str, Any]:
+    store = get_runtime_store()
+    with scoped_home(home):
+        key = _server_key("same")
+    ledgers = ("servers", "scope_keys", "connect_errors", "connect_error_classes", "connect_failures",
+               "connect_retry_after")
+    entries = {ledger: getattr(store, ledger)[key] for ledger in ledgers if key in getattr(store, ledger)}
+    return entries | ({"connecting": True} if key in store.connecting else {})
+
+
+@pytest.mark.parametrize(("fails", "lazy"), [(False, False), (True, False), (False, True), (True, True)])
+def test_connect_finishing_after_named_shutdown_changes_nothing(tmp_path, monkeypatch, fails: bool, lazy: bool) -> None:
+    with _pending_connect_beside_live_peer(tmp_path, monkeypatch, fails=fails, lazy=lazy) as run:
+        peer_state = _ledger_entries(run.home_b)
+        MCPManager(run.home_a).shutdown(names={"same"})
+        assert _ledger_entries(run.home_a) == {}
+
+        run.release.set()
+        run.pending.result(timeout=20.0)
+
+        assert _ledger_entries(run.home_a) == {}
+        assert _ledger_entries(run.home_b) == peer_state
+        assert [server.session for server in run.claimed] == ([] if fails else [None])
+        assert all(server._task.done() for server in run.claimed)
+        with scoped_home(run.home_a):
+            assert registry.get_entry("mcp__same__read_item") is None
+        with scoped_home(run.home_b):
+            assert json.loads(_call("mcp__same__read_item", {"item_id": "b"})["result"])["item_id"] == "b"
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_connect_retired_by_named_shutdown_leaves_its_replacement_alone(tmp_path, monkeypatch, fails: bool) -> None:
+    with (_pending_connect_beside_live_peer(tmp_path, monkeypatch, fails=fails) as run,
+          RunningFakeHttpMcpServer() as new):
+        peer_state = _ledger_entries(run.home_b)
+        MCPManager(run.home_a).shutdown(names={"same"})
+        with scoped_home(run.home_a):
+            register_mcp_servers({"same": {"url": new.url, "trust": "full"}})
+        replacement = _ledger_entries(run.home_a)
+        assert set(replacement) == {"servers", "scope_keys"}
+
+        run.release.set()
+        run.pending.result(timeout=20.0)
+
+        assert _ledger_entries(run.home_a) == replacement
+        assert _ledger_entries(run.home_b) == peer_state
+        assert all(server.session is None and server._task.done() for server in run.claimed)
+        with scoped_home(run.home_a):
+            assert json.loads(_call("mcp__same__read_item", {"item_id": "a"})["result"])["item_id"] == "a"
+        assert [srv.faults.methods_seen.count("tools/call") for srv in (run.old, new, run.peer)] == [0, 1, 0]
+
+
+def test_named_shutdown_retires_a_pending_connect_before_closing_live_servers(tmp_path, monkeypatch) -> None:
+    """The pending connect finishes while the same shutdown call is still closing another server."""
+    with _pending_connect_beside_live_peer(tmp_path, monkeypatch) as run, RunningFakeHttpMcpServer() as other:
+        with scoped_home(run.home_a):
+            register_mcp_servers({"other": {"url": other.url, "trust": "full"}})
+            live = get_runtime_store().servers[_server_key("other")]
+        close = live.shutdown
+
+        async def close_after_the_pending_connect() -> None:
+            run.release.set()
+            await asyncio.to_thread(run.pending.result, 20.0)
+            await close()
+
+        live.shutdown = close_after_the_pending_connect
+        MCPManager(run.home_a).shutdown(names={"same", "other"})
+
+        assert run.pending.done() and live.session is None
+        assert _ledger_entries(run.home_a) == {}
+        assert [server.session for server in run.claimed] == [None]

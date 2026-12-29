@@ -579,6 +579,9 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
             )
         else:
             selected_status = {key for key, owner in _store.scope_keys.items() if owner == scope}
+        # Retire pending connects now: one that finishes while the servers below close must not be adopted.
+        for key in selected_status:
+            _store.retire_connect(key)
         if not wildcard:
             for key in selected:
                 for adopter in _store.tool_scopes.get(key, ()):

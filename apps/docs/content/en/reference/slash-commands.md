@@ -28,7 +28,7 @@ See the per-platform docs for examples — the structure is identical across pla
 - [Mattermost](../user-guide/messaging/mattermost.md)
 - [Signal](../user-guide/messaging/signal.md)
 
-If `allow_admin_from` is unset for a scope, that scope stays in unrestricted backward-compat mode — every allowed user can run every command.
+If `allow_admin_from` is unset for a scope, that scope stays in unrestricted backward-compat mode — every allowed user can run every command. Bots are the exception: a peer bot always needs one of these lists, see [Other bots in a chat](../user-guide/messaging/index.md#other-bots-in-a-chat).
 
 ## Interactive CLI slash commands
 

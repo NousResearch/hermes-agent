@@ -1,7 +1,11 @@
 """Literal-PID kills of the supervised gateway itself are refused before execution (#149944)."""
 
 import os
+import subprocess
+import sys
+import time
 
+import psutil
 import pytest
 
 from cron.lifecycle_guard import scan_gateway_lifecycle
@@ -69,7 +73,7 @@ def test_referenced_script_killing_gateway_pid_is_blocked(run, tmp_path):
     # A leading `-N` with no signal before it is a signal number, not a target.
     "kill -{pid} {other}", "kill +{other}", "kill -9 -{other}", "kill -- -{other}", "kill {other} -{other}",
     "kill 2>/dev/null -s 0 {pid}", "kill > /dev/null -0 {pid}", "kill <<<x -0 {pid}",
-    "Stop-Process {other} -Force", "Stop-Process -Id:{other}", "Stop-Process -Id 1, {other}",
+    "Stop-Process {other} -Force", "Stop-Process -Id:{other}", "Stop-Process -Id 999999999, {other}",
     "Stop-Process -Name {pid}", "Stop-Process -Name:{pid} -Force", "taskkill /PID:{other}",
     "eval echo {pid}", "echo `date` {pid}", "powershell -c 'Get-Process -Id {pid}'",
     "cmd /c echo {pid}", "sleep {pid}", ">kill {pid}", "grep -F '$(bash /dev/null)' notes.txt",
@@ -199,3 +203,55 @@ def test_stop_process_whatif_only_previews_its_own_statement(run, command):
 ])
 def test_stop_process_whatif_exempts_only_a_single_plain_statement(run, command):
     assert run(command.format(pid=PID)) is not None
+
+
+@pytest.mark.parametrize("command", [
+    "kill {pid}", "kill -9 {pid}", "bash -c 'kill -TERM {pid}'", "taskkill /F /T /PID {pid}", "Stop-Process -Id {pid}",
+])
+def test_kill_of_a_parent_of_the_gateway_is_blocked_but_not_of_a_child(run, command):
+    grandparent = psutil.Process(os.getppid()).ppid()
+    for pid in filter(None, (os.getppid(), grandparent)):
+        assert "proc_" in (run(command.format(pid=pid)) or ""), pid
+    child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    try:
+        assert run(command.format(pid=child.pid)) is None
+    finally:
+        child.communicate(b"\n")
+    # Another PID namespace: the number names some other process there.
+    assert run(command.format(pid=os.getppid()), env_type="docker") is None
+
+
+@pytest.mark.parametrize("command", [
+    "ps aux | grep 'hermes gateway run' | awk '{print $2}' | xargs kill",
+    "ps aux | grep '[h]ermes gateway' | grep -v grep | awk '{print $2}' | xargs -r sudo kill -9",
+    "ps -eo pid,args 2>&1 | grep -F 'hermes_cli.main gateway run' | cut -d' ' -f1 | while read p; do kill $p; done",
+    "for p in $(ps ax | grep 'hermes gateway' | awk '{print $1}'); do kill $p; done",
+    "kill $(ps aux | grep 'hermes gateway run' | awk '{print $2}')",
+    "kill -9 `ps aux | grep hermes | grep gateway | awk '{print $2}'`",
+    "pgrep -af 'hermes_cli.main gateway run' | awk '{print $1}' | xargs kill",
+    "Get-Process | Where-Object CommandLine -like '*hermes gateway run*' | Stop-Process",
+    "Get-CimInstance Win32_Process | ? CommandLine -like '*hermes gateway*' | % { Stop-Process -Id $_.ProcessId }",
+])
+def test_process_listing_of_the_gateway_fed_to_a_killer_is_blocked(run, command):
+    assert run(command) is not None
+
+
+@pytest.mark.parametrize("command", [
+    "ps aux | grep 'hermes gateway run'",
+    "ps aux | grep 'hermes gateway run' | grep -v kill",
+    "ps aux | grep 'hermes gateway run'; kill {other}",
+    "ps aux | grep my-worker | awk '{{print $2}}' | xargs kill",
+    "echo 'look at ps: if the hermes gateway hangs, do not kill it'",
+    "grep 'hermes gateway restart' gateway.log | grep kill",
+    "grep 'hermes gateway restart' gateway.log | head; kill {other}",
+])
+def test_listing_the_gateway_or_killing_something_else_stays_allowed(run, command):
+    assert run(command.format(other=OTHER)) is None
+
+
+@pytest.mark.parametrize("words", ["ps ", "ps hermes ", "ps hermes gateway ", "xargs ", "| xargs ", "kill $(", "do ", ">& "])
+def test_long_line_is_scanned_quickly(run, words):
+    """The scan holds the GIL, so a line within the 64 KiB budget must not take cubic time."""
+    started = time.monotonic()
+    run(words * (60_000 // len(words)))
+    assert time.monotonic() - started < 15

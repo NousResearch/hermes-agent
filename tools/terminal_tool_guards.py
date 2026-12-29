@@ -20,6 +20,8 @@ import subprocess
 from pathlib import Path
 from typing import Any, Optional
 
+import psutil
+
 from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -683,6 +685,17 @@ def _read_script_for_guard(env: Any, guard_cwd: str, script_path: str, max_bytes
     return None
 
 
+@functools.lru_cache(maxsize=1)
+def _ancestor_pids(parent_pid: int) -> tuple[int, ...]:
+    """*parent_pid* and the processes above it: the gateway's supervisor chain. Read once per parent:
+    the walk is a process-table probe, and this runs before every command."""
+    try:
+        parent = psutil.Process(parent_pid)
+        return (parent_pid, *(process.pid for process in parent.parents() if process.pid))
+    except (psutil.Error, OSError):
+        return (parent_pid,)
+
+
 def gateway_lifecycle_block(
     *,
     command: str,
@@ -748,6 +761,7 @@ def gateway_lifecycle_block(
         # Local backend only: the command shares this process's PID namespace, and the probe above
         # proved this process IS the supervised gateway (#149944).
         gateway_pid=os.getpid() if env_type == "local" else None,
+        gateway_ancestor_pids=_ancestor_pids(os.getppid()) if env_type == "local" else (),
         read_remote_script=lambda p: _read_script_for_guard(env, guard_cwd, p, _MAX_REFERENCED_SCRIPT_BYTES),
     )
     if unsafe and refusal:
@@ -770,8 +784,9 @@ def gateway_lifecycle_block(
             "Blocked: command or referenced script cannot restart, stop, or "
             "uninstall the gateway from inside the gateway process. The gateway would "
             "kill this command before it could complete (SIGTERM propagates "
-            "to child processes). Run `hermes gateway restart` from a "
-            "separate shell outside the running gateway.",
+            "to child processes). The same goes for the processes that started the gateway. To stop a "
+            "background job of yours, use its own PID or process(action=\"kill\", session_id=\"proc_…\"). "
+            "Run `hermes gateway restart` from a separate shell outside the running gateway.",
             "error",
         )
     return None

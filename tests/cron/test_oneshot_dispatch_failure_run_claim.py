@@ -46,7 +46,6 @@ def _make_oneshot(claimed: bool = True) -> dict:
     return job
 
 
-@pytest.mark.usefixtures("cleanup_cron_pools")
 class TestDispatchFailurePathsClearClaim:
     """Each _submit_with_guard early-exit must clear the one-shot claim so the
     next healthy tick re-dispatches instead of waiting out the 30-min TTL."""

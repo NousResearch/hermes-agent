@@ -73,7 +73,6 @@ def _fired(witness) -> int:
     return len(witness.read_text().splitlines()) if witness.exists() else 0
 
 
-@pytest.mark.usefixtures("cleanup_cron_pools")
 def test_a_transfer_paused_copy_with_an_old_failed_run_waits_for_its_next_run(hermes_home, tmp_path):
     """The old failure happened on the other computer: the stale-error re-arm counts from the
     resume, so the first tick does not run the copy, and its error history stays visible."""
@@ -92,7 +91,6 @@ def test_a_transfer_paused_copy_with_an_old_failed_run_waits_for_its_next_run(he
     assert stored["last_status"] == "error"
 
 
-@pytest.mark.usefixtures("cleanup_cron_pools")
 def test_a_later_stale_error_on_the_resumed_copy_is_still_re_armed(hermes_home, tmp_path):
     """The recovery keeps working: a run after the resume that failed and then sat for longer than
     its cadence is re-armed and runs, as for any job."""
@@ -114,7 +112,6 @@ def test_a_later_stale_error_on_the_resumed_copy_is_still_re_armed(hermes_home, 
     assert _fired(witness) == 1
 
 
-@pytest.mark.usefixtures("cleanup_cron_pools")
 def test_a_fresh_error_long_after_the_resume_waits_for_its_next_run(hermes_home, tmp_path):
     """Staleness counts from the LATER of the resume and the last run: a copy resumed long ago
     whose own run just failed is retrying on schedule, not stuck, so it is not re-armed early."""

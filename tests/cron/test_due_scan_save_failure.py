@@ -98,7 +98,6 @@ def test_due_jobs_are_returned_when_the_store_cannot_be_saved(cron_store, full_d
     assert str(cron_store / "cron") in warnings[0] and str(cron_store / "other-profile") in warnings[1]
 
 
-@pytest.mark.usefixtures("cleanup_cron_pools")
 @pytest.mark.parametrize("with_once,junk", [(True, False), (False, False), (False, True)],
                          ids=["one-shot-due", "recurring-only", "load-repair"])
 def test_tick_on_unwritable_store_returns_cleanly_without_dispatch(cron_store, monkeypatch, caplog, with_once, junk):
@@ -137,7 +136,6 @@ def test_tick_on_unwritable_store_returns_cleanly_without_dispatch(cron_store, m
         assert row is None
 
 
-@pytest.mark.usefixtures("cleanup_cron_pools")
 @pytest.mark.parametrize("site,exc,ledger_fails", [
     ("claim_job_for_fire", RuntimeError, False),
     ("note_cron_execution", RuntimeError, False),
@@ -175,7 +173,6 @@ def test_dispatch_failure_after_receipt_never_leaves_it_claimed(
         assert "dispatch preparation failed" in caplog.text
 
 
-@pytest.mark.usefixtures("cleanup_cron_pools")
 def test_unwritable_store_degrades_once_throttles_and_catches_up_once(cron_store, monkeypatch):
     """One degraded state per outage: entered once, advance/claim skipped while the scan's save
     keeps failing (one write attempt per tick), cleared by the first save that lands; then the recurring job and the one-shot that

@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-from tests.cron.conftest import cleanup_cron_pools
 from .helpers import _backup, _import, _write
 
 
@@ -121,7 +120,6 @@ def _fired(witness: Path) -> int:
     return len(witness.read_text().splitlines()) if witness.exists() else 0
 
 
-@pytest.mark.usefixtures("cleanup_cron_pools")
 @pytest.mark.parametrize("transfer", [True, False])
 def test_a_tick_at_any_point_of_a_transfer_never_runs_a_copied_routine(homes, monkeypatch, transfer):
     """A tick from outside the gateway between any two restored files, and at the end, finds no
@@ -186,7 +184,6 @@ def test_a_recurring_job_left_in_state_error_arrives_paused(homes, monkeypatch):
     assert not cron_jobs.is_job_runnable(_jobs(dst)["Stuck"])
 
 
-@pytest.mark.usefixtures("cleanup_cron_pools")
 def test_moving_a_transferred_routine_over_runs_each_occurrence_once(homes, monkeypatch):
     """Pause there, resume here: the receiver's copy starts at its next future run, so the occurrence
     the sender already ran is not run again. A job the user had paused keeps its own resume."""

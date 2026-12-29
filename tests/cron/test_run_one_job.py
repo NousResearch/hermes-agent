@@ -35,7 +35,6 @@ def _patch_pipeline(monkeypatch, *, success=True, output="out", final="final res
 
 
 
-@pytest.mark.usefixtures("cleanup_cron_pools")
 def test_tick_skips_job_when_durable_fire_claim_is_lost(monkeypatch):
     """A manual/external fire that wins the shared CAS must exclude ticker."""
     calls = _patch_pipeline(monkeypatch)

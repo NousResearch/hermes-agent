@@ -79,7 +79,6 @@ class TestStaleInflightSelfHeal:
         monkeypatch.setattr(S, "_hermes_home", env["home"])
         return S, E, env
 
-    @pytest.mark.usefixtures("cleanup_cron_pools")
     def test_stale_claim_self_heals_and_redispatches(self, cron_env, monkeypatch):
         """GREEN contract: a leaked in-flight claim is force-released by the
         next tick and the wedged job re-fires without a force-run."""
@@ -116,7 +115,6 @@ class TestEAGAINCreateExecutionLeak:
     in-flight claim and execution creation (create_execution / pool.submit).
     The claim must be released immediately so the next tick re-dispatches."""
 
-    @pytest.mark.usefixtures("cleanup_cron_pools")
     def test_pool_submit_eagain_releases_claim_and_redispatches(self, cron_env, monkeypatch, tmp_path):
         from cron import scheduler as S
         from cron import executions as E

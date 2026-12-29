@@ -47,7 +47,6 @@ import pytest
 
 croniter_mod = pytest.importorskip("croniter")
 
-from tests.cron.conftest import cleanup_cron_pools
 from tests.e2e.core.delivery import _cron_clock as H
 from tests.e2e.core.delivery._pending_fixes import gap_open
 
@@ -616,7 +615,6 @@ def _run_scenario(sc: Scenario, soak_env) -> dict[str, int]:
     return soak.final_checks(), soak.gap_hits
 
 
-@pytest.mark.usefixtures("cleanup_cron_pools")
 @pytest.mark.parametrize("sc", [pytest.param(s, id=s.id) for s in SCENARIOS])
 def test_cron_virtual_clock_soak(sc, soak_env):
     stats, gap_hits = _run_scenario(sc, soak_env)

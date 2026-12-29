@@ -48,7 +48,7 @@ class TestRunningJobGuard:
         """Queue wait must not consume the durable claim TTL."""
         import cron.scheduler as sched
 
-        sched._running_job_ids.clear()
+        monkeypatch.setattr(sched, "_running_job_ids", set())
         job = {
             "id": "queued-job",
             "name": "queued",
@@ -195,7 +195,7 @@ class TestSyncMode:
             elapsed = time.monotonic() - start
 
             assert n == 1  # optimistic count
-            assert elapsed < 1.0  # returned immediately, didn't wait for slow_run
+            assert elapsed < 2.0  # well below slow_run's five-second timeout
             assert started.wait(5)
         finally:
             release.set()

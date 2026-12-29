@@ -8,6 +8,7 @@ import { runAppInstallerChecker } from '../appinstaller-checker'
 import { closeGatewayTicketBridges } from '../local-gateway-python'
 
 import { packageGatewayPauseRecord } from './relaunch-waiter'
+import { UpdateFailure } from './update-failure'
 
 export const PACKAGE_UPDATE_GATEWAYS_MODULE = 'hermes_cli.windows_package_update_gateways'
 // A Store update installs while the app still runs, so before the relaunch waiter can release the
@@ -108,25 +109,35 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
       const stdout = await call('pause', ['--owner-pid', String(deps.ownerPid), '--wait-seconds', String(wait)], wait * 1000)
       let released: unknown
       let refusal: unknown
+      let unidentified = false
 
       try {
         const parsed = JSON.parse(stdout)
         released = parsed?.all_exited
         refusal = parsed?.error
+        unidentified = parsed?.package === null
       } catch {
         released = undefined
       }
 
       if (refusal === 'update_marker_unavailable') {
-        throw new Error('Another Hermes update is in progress. Retry the update once it has finished.')
+        // The helper answers this for an unwritable marker too, so it is no proof of a second update.
+        throw new UpdateFailure('gateway_pause_failed', 'Another Hermes update is in progress. Retry the update once it has finished.')
       }
 
       if (released === false) {
-        throw new Error('Hermes is still finishing background work. Retry the update once it is done.')
+        // Without its package name the helper looked at no process: nothing was seen running.
+        throw new UpdateFailure(
+          unidentified ? 'gateway_pause_failed' : 'background_work_running',
+          'Hermes is still finishing background work. Retry the update once it is done.'
+        )
       }
 
       if (released !== true) {
-        throw new Error('Hermes could not confirm its background work had stopped, so the update was not installed. Retry the update.')
+        throw new UpdateFailure(
+          'gateway_pause_failed',
+          'Hermes could not confirm its background work had stopped, so the update was not installed. Retry the update.'
+        )
       }
     },
     restore: async () => {

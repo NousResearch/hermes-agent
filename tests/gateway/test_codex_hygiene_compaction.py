@@ -24,6 +24,7 @@ import pytest
 
 from agent.compaction.context_compressor import ContextCompressor
 from agent.compaction.conversation_compression import compress_context
+from agent.compaction.host_defaults import CompactionHostDefaults
 from agent.transports.codex_app_server_session import TurnResult
 from gateway.run import run_codex_hygiene_compaction
 from tests.fixtures.storage_seed import seed_session
@@ -47,7 +48,7 @@ class FakeCodexSession:
         self.closed = True
 
 
-class LiveCodexAgent:
+class LiveCodexAgent(CompactionHostDefaults):
     """Minimal live cached agent whose _compress_context is the REAL routing.
 
     The forwarder mirrors run_agent.AIAgent._compress_context: it calls the
@@ -58,6 +59,7 @@ class LiveCodexAgent:
 
     def __init__(self, mode="hermes", session=None):
         self.api_mode = "codex_app_server"
+        self.compression_checkpoint_required = False  # always set on a real AIAgent (agent_init)
         self.codex_app_server_auto_compaction = mode
         self.session_id = "sess-1"
         self.platform = "telegram"

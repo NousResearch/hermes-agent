@@ -88,7 +88,8 @@ def test_windowless_gate_is_gateway_only_so_in_process_surfaces_still_reach_comp
     and the phase-1 tool-result prune inside ``_compress_context`` do useful work without one, so CLI/TUI/
     ACP (the default) must not short-circuit on it. The gateway keeps its historical early answer."""
     agent, history = _agent(), _history()
-    agent.context_compressor = MagicMock()
+    from agent.context_engine import ContextEngine
+    agent.context_compressor = MagicMock(spec=ContextEngine)
     agent.context_compressor.has_content_to_compress.return_value = False
     agent._compress_context.return_value = (history[:-1], "")  # e.g. a pruned tool result, no summary
 
@@ -255,7 +256,8 @@ def test_here_n_on_a_client_without_a_session_id_rejoins_the_tail():
     """A thin client exposes only ``_compress_context``: the kept tail must still follow what it returns."""
     from types import SimpleNamespace
     history = _history()
-    client = SimpleNamespace(_compress_context=lambda messages, *_a, **_kw: (messages, ""))
+    client = SimpleNamespace(_compress_context=lambda messages, *_a, **_kw: (messages, ""), context_compressor=None,
+                             tools=None, compression_summary=None)
     result = compress_now(client, history, parse_compress_args("here 1"))
     assert result.status == "compressed" and result.after_messages == history
 

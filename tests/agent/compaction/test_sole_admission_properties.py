@@ -258,6 +258,7 @@ def _overflow_host(compressor: Any) -> Any:
     host = SimpleNamespace(
         context_compressor=compressor, compression_enabled=True, model="m", provider="openrouter",
         base_url="https://openrouter.ai/api/v1", _compression_feasibility_checked=True, max_tokens=None,
+        _compression_feasibility_route=None, _last_compression_timed_out=None,
         _emit_status=lambda _m: None, _compress_context=compact, session_id="s1", log_prefix="",
         iteration_budget=SimpleNamespace(refund=lambda: None), _interrupt_requested=False,
         _persist_session=lambda *a, **_k: persisted.append(a), _flush_status_buffer=lambda: None,

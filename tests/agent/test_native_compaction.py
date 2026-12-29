@@ -33,8 +33,11 @@ def _agent(
 ):
     return SimpleNamespace(
         model=model,
+        provider=None,
         base_url=base_url,
+        runtime_capabilities=None,
         codex_responses_native_compaction=enabled,
+        _native_compaction_rejected=False,
         compression_enabled=compression_enabled,
         codex_responses_compact_threshold=threshold,
         context_compressor=compressor,

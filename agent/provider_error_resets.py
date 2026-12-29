@@ -15,6 +15,29 @@ from agent.credential_pool_timestamps import _parse_absolute_timestamp
 from agent.retry_utils import http_date_timestamp, parse_retry_after_seconds
 
 
+# "tpm"/"rpm" (tokens/requests per minute) as the thing that ran out. A plan or credit wall that only quotes its
+# allowance ("plan quota is exhausted; the plan TPM is 1000") must not match (port of can1357/oh-my-pi#13256).
+_SPENT_MINUTE_WINDOW_RE = re.compile(
+    r"\b[tr]pm (?:(?:rate )?limit |quota )?(?:is |was |has been )?(?:exhausted|exceeded|reached)\b"
+    r"|\bexceed(?:s|ed|ing)? (?:the |your )?(?:[tr]pm/)?[tr]pm\b")
+
+
+def names_spent_minute_window(message: str) -> bool:
+    """Whether lowercased provider error text says a per-minute token or request window is spent: it reopens
+    within a minute even when the body is typed as a quota error ("tpm exhausted (type=quota_exceeded_error)")."""
+    return _SPENT_MINUTE_WINDOW_RE.search(message) is not None
+
+
+def responses_reset_fields(error: Any) -> dict[str, Any]:
+    """Keep structured reset hints across raw Responses frames and SDK error objects."""
+    fields = {}
+    for key in ("resets_at", "reset_at", "resets_in_seconds", "retry_after"):
+        value = error.get(key) if isinstance(error, dict) else getattr(error, key, None)
+        if isinstance(value, (str, int, float)) and not isinstance(value, bool) and value != "":
+            fields[key] = value
+    return fields
+
+
 def body_reset(payload: dict[str, Any], *, keep_expired: bool = False) -> Optional[tuple[Any, float]]:
     """Return the pool's original instant and the classifier's remaining seconds, in that order."""
     for key in ("resets_at", "reset_at"):

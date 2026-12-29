@@ -21,7 +21,7 @@ import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 
 if TYPE_CHECKING:
     from agent.compaction.policy import CompactionPolicy
@@ -50,11 +50,18 @@ class RouteCompactionPlan:
     summary_model: str | None  # the configured summariser override; None follows the auxiliary route
     input_window: int  # the window minus the output reservation
     native_requested: bool  # config asks for server-side compaction on this route (even when suppressed)
+    threshold_percent: float = 0.0  # the engine's effective trigger ratio (0.0 when it reports none)
+    threshold_cap: int | None = None  # the configured token cap, only when it is what set the trigger
 
     @property
     def compacts_locally(self) -> bool:
         """Hermes' own compressor may run: the whole job (``local``) or the safety net (``native_api``)."""
         return self.strategy in ("local", "native_api")
+
+    @property
+    def threshold_cap_applied(self) -> bool:
+        """The configured ``compression.threshold_tokens`` cap, not the ratio, set the trigger."""
+        return self.threshold_cap is not None
 
 
 def codex_app_server_mode(value: Any) -> str:
@@ -90,6 +97,8 @@ def resolve_route_compaction_plan(
     native_requested: bool = False,
     checkpoint_required: bool = False,
     summary_model: str | None = None,
+    threshold_percent: float = 0.0,
+    threshold_cap: int | None = None,
 ) -> RouteCompactionPlan:
     """The one decision of strategy, budgets and mode eligibility for a route, from its parsed
     *policy* and the route facts. Pure: the same inputs always give the same plan.
@@ -103,6 +112,9 @@ def resolve_route_compaction_plan(
     A prepared pass runs only where Hermes owns compaction outright: never on a Codex app-server route
     (whatever its mode) or where server-side compaction was asked for, even when the checkpoint gate
     suppresses it.
+
+    *threshold_cap* is the engine's effective token cap; the plan keeps it only when it equals the
+    trigger (the cap, not the ratio, decided it), so the banner never names a cap that did not apply.
     """
     window = max(0, int(policy.context_length))
     threshold = max(0, int(policy.threshold))
@@ -133,7 +145,37 @@ def resolve_route_compaction_plan(
         summary_model=summary_model or None,
         input_window=input_window,
         native_requested=native,
+        threshold_percent=float(threshold_percent) if _finite(threshold_percent) and threshold_percent > 0 else 0.0,
+        threshold_cap=threshold_cap if isinstance(threshold_cap, int) and 0 < threshold_cap == threshold else None,
     )
+
+
+def hypothetical_route_plan(
+    *, context_window: int, threshold_percent: float, threshold_tokens: int | None = None,
+    compression_enabled: bool = True, protect_first_n: int = 3, protect_last_n: int = 20,
+    output_reservation: int | None = None,
+) -> RouteCompactionPlan:
+    """The plan a route *would* have before (or without) an engine bound to it: gateway hygiene before
+    its agent is built, and the ``/model`` switch preview. ``threshold_tokens`` is the trigger an engine
+    already previewed for that window (the built-in compressor's ``preview_threshold_tokens``: model
+    thresholds, small-window floor and cap included); without one the plain ratio of the window stands.
+    ``output_reservation`` is the output cap that route's requests carry (``switched_route_output_reservation``
+    for a switch): the input window is the window minus it, or the whole window when it would leave nothing,
+    as the built-in compressor's policy computes it. The same resolver decides strategy and budgets, so a
+    preview and the live plan cannot disagree on how the trigger is capped by the window."""
+    from agent.compaction.policy import CompactionPolicy, compute_tail_budget
+
+    window = max(0, _count(context_window))
+    ratio = float(threshold_percent) if _finite(threshold_percent) and threshold_percent > 0 else 0.0
+    trigger = _count(threshold_tokens, -1) if threshold_tokens is not None else int(window * ratio)
+    trigger = max(0, trigger)
+    left = window - max(0, _count(output_reservation))
+    policy = CompactionPolicy(
+        enabled=True, context_length=window, threshold=trigger, tail_budget=compute_tail_budget(window, trigger),
+        protect_first_n=max(0, protect_first_n), protect_last_n=max(0, protect_last_n), max_attempts=3,
+        abort_on_failure=False, input_window=left if left > 0 else window,
+    )
+    return resolve_route_compaction_plan(policy, compression_enabled=compression_enabled, threshold_percent=ratio)
 
 
 def confirmed_window_budget(*, context_window: int, input_window: int, threshold: int, confirmed: int) -> tuple[int, int]:
@@ -156,26 +198,50 @@ def _count(value: Any, default: int = 0) -> int:
     return int(value)
 
 
+def _finite(value: Any) -> TypeGuard[float]:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def summary_floor_tokens(engine: Any) -> int:
+    """``threshold_tokens x summary_target_ratio``: the post-compaction size below which a chat is not
+    summarised again (the idle gate, the cache-edge growth guard). The single reader of that ratio.
+
+    ``summary_target_ratio`` is a knob of the built-in compressor, not part of the ``ContextEngine``
+    contract, so an engine that does not publish a finite numeric ratio (a plugin engine, a hosted proxy
+    whose plugin lacks it) has no theoretical floor: 0, never an error that aborts the turn (#161578)."""
+    from agent.compaction.host_views import summary_target_ratio
+    from agent.context_engine.contract import ContextEngine
+
+    ratio = summary_target_ratio(engine)
+    threshold = engine.threshold_tokens if isinstance(engine, ContextEngine) else None
+    if not (_finite(ratio) and _finite(threshold)):
+        return 0
+    return max(0, int(threshold * ratio))
+
+
 def engine_policy(engine: Any) -> CompactionPolicy:
     """The ``CompactionPolicy`` an engine compacts by: the built-in compressor's live snapshot (its
     window and trigger after every correction and summariser ceiling), else one built from the
     ``ContextEngine`` contract fields a plugin engine reports."""
+    from agent.compaction.host_views import abort_on_summary_failure, policy_snapshot
     from agent.compaction.policy import CompactionPolicy, compute_tail_budget
+    from agent.context_engine.contract import ContextEngine
 
-    snapshot = getattr(engine, "policy", None)
+    snapshot = policy_snapshot(engine)
     if isinstance(snapshot, CompactionPolicy):
         return snapshot
-    window = max(0, _count(getattr(engine, "context_length", 0)))
-    threshold = max(0, _count(getattr(engine, "threshold_tokens", 0)))
+    contract = isinstance(engine, ContextEngine)
+    window = max(0, _count(engine.context_length)) if contract else 0
+    threshold = max(0, _count(engine.threshold_tokens)) if contract else 0
     return CompactionPolicy(
         enabled=True,
         context_length=window,
         threshold=threshold,
         tail_budget=compute_tail_budget(window, threshold),
-        protect_first_n=max(0, _count(getattr(engine, "protect_first_n", 3), 3)),
-        protect_last_n=max(0, _count(getattr(engine, "protect_last_n", 20), 20)),
+        protect_first_n=max(0, _count(engine.protect_first_n, 3)) if contract else 3,
+        protect_last_n=max(0, _count(engine.protect_last_n, 20)) if contract else 20,
         max_attempts=3,
-        abort_on_failure=getattr(engine, "abort_on_summary_failure", False) is True,
+        abort_on_failure=abort_on_summary_failure(engine),
         input_window=window,
     )
 
@@ -186,16 +252,25 @@ def adopt_plan_trigger(engine: Any, plan: RouteCompactionPlan) -> None:
     The engine's ``should_compress`` and ``compress`` compare against its own ``threshold_tokens``, so a
     capped plan trigger is not the trigger compaction fires at until the engine holds it too. The
     built-in compressor's trigger is always reachable (its policy snapshot) and is never written."""
+    from agent.compaction.host_views import policy_snapshot
     from agent.compaction.policy import CompactionPolicy
+    from agent.context_engine.contract import ContextEngine
 
-    if isinstance(getattr(engine, "policy", None), CompactionPolicy) or plan.context_window <= 0:
+    if not isinstance(engine, ContextEngine) or plan.context_window <= 0:
         return
-    if _count(getattr(engine, "threshold_tokens", 0)) <= plan.context_window:
+    if isinstance(policy_snapshot(engine), CompactionPolicy):
+        return
+    if _count(engine.threshold_tokens) <= plan.context_window:
         return
     try:
         engine.threshold_tokens = plan.threshold_tokens
-    except (AttributeError, TypeError):  # a read-only trigger: the engine keeps deciding by its own
-        logger.debug("context engine trigger above its window is read-only; left at its own value")
+    except Exception:  # best effort: a read-only or hosted trigger keeps deciding by its own value
+        # A hosted plugin proxy reports a refused write as its own host error (a RuntimeError),
+        # not AttributeError; no refusal may fail the turn that resolves the plan.
+        logger.debug(
+            "context engine trigger above its window could not be lowered; left at its own value",
+            exc_info=True,
+        )
 
 
 def route_plan_for_agent(agent: Any, *, compressor: Any = None) -> RouteCompactionPlan:
@@ -205,18 +280,22 @@ def route_plan_for_agent(agent: Any, *, compressor: Any = None) -> RouteCompacti
     A plugin engine that reports a trigger above its window adopts the plan's capped trigger here
     (:func:`adopt_plan_trigger`), so every gate that resolves the plan and then asks the engine's
     ``should_compress`` decides at the same trigger."""
+    from agent.compaction import host_views
     from agent.compaction.modes import native
 
-    engine = compressor if compressor is not None else getattr(agent, "context_compressor", None)
-    summary_model = getattr(engine, "summary_model", None)
+    engine = compressor if compressor is not None else host_views.agent_engine(agent)
+    config = host_views.compaction_config_of(agent)
+    policy = engine_policy(engine)
     plan = resolve_route_compaction_plan(
-        engine_policy(engine),
-        compression_enabled=bool(getattr(agent, "compression_enabled", True)),
-        api_mode=str(getattr(agent, "api_mode", "") or ""),
-        codex_app_server_auto=getattr(agent, "codex_app_server_auto_compaction", "native"),
+        policy,
+        compression_enabled=config.compression_enabled,
+        api_mode=host_views.agent_api_mode(agent),
+        codex_app_server_auto=config.codex_app_server_auto_compaction,
         native_requested=native.native_compaction_enabled(agent),
-        checkpoint_required=getattr(agent, "compression_checkpoint_required", False) is True,
-        summary_model=summary_model if isinstance(summary_model, str) else None,
+        checkpoint_required=config.compression_checkpoint_required,
+        summary_model=host_views.summary_model(engine),
+        threshold_percent=host_views.engine_threshold_percent(engine),
+        threshold_cap=host_views.effective_threshold_cap(engine, int(policy.context_length)),
     )
     adopt_plan_trigger(engine, plan)
     return plan

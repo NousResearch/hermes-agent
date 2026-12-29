@@ -88,7 +88,8 @@ def test_windowless_gate_is_gateway_only_so_in_process_surfaces_still_reach_comp
     and the phase-1 tool-result prune inside ``_compress_context`` do useful work without one, so CLI/TUI/
     ACP (the default) must not short-circuit on it. The gateway keeps its historical early answer."""
     agent, history = _agent(), _history()
-    agent.context_compressor = MagicMock()
+    from agent.context_engine import ContextEngine
+    agent.context_compressor = MagicMock(spec=ContextEngine)
     agent.context_compressor.has_content_to_compress.return_value = False
     agent._compress_context.return_value = (history[:-1], "")  # e.g. a pruned tool result, no summary
 
@@ -153,7 +154,7 @@ def _compress(agent, history, raw):
     response = MagicMock()
     response.choices = [MagicMock()]
     response.choices[0].message.content = "## Goal\nNumbered fruit questions.\n## Progress\nEarly ones answered."
-    with patch("agent.context_compressor.call_llm", lambda **_kw: response):
+    with patch("agent.compaction.context_compressor.call_llm", lambda **_kw: response):
         return compress_now(agent, history, parse_compress_args(raw), system_message="", skip_without_window=True)
 
 
@@ -255,7 +256,8 @@ def test_here_n_on_a_client_without_a_session_id_rejoins_the_tail():
     """A thin client exposes only ``_compress_context``: the kept tail must still follow what it returns."""
     from types import SimpleNamespace
     history = _history()
-    client = SimpleNamespace(_compress_context=lambda messages, *_a, **_kw: (messages, ""))
+    client = SimpleNamespace(_compress_context=lambda messages, *_a, **_kw: (messages, ""), context_compressor=None,
+                             tools=None, compression_summary=None)
     result = compress_now(client, history, parse_compress_args("here 1"))
     assert result.status == "compressed" and result.after_messages == history
 
@@ -352,7 +354,7 @@ def test_in_place_compress_keeps_a_gap_below_the_newest_held_row(session_db):
     """A surface can hold rows 1–N, miss another surface's rows, then persist its own later rows.
     The newest held id is then the lease watermark, so a cap at that id archives the unseen gap.
     Those rows were never summarized; they must stay live, once each."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     agent, _ = _stored_agent(session_db, _exchanges(10))
     held = _resume(session_db, "sid")[0]

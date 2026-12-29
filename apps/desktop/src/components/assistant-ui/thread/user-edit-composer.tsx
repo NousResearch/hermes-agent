@@ -89,7 +89,7 @@ import { notify, notifyError, readableError } from '@/store/notifications'
 import { $terminalBackend } from '@/store/session'
 import { ambientRequestFor } from '@/store/session-gone-latch'
 import { isSessionRemote, requestForOwnedSession } from '@/store/session-states'
-import { useForcedTextDirection } from '@/store/text-direction'
+import { useEditorTextDirection } from '@/store/text-direction'
 import { notifyThreadEditClose } from '@/store/thread-scroll'
 import { trackUnsentInput } from '@/store/unsent-input'
 import { isSecondaryWindow } from '@/store/windows'
@@ -105,7 +105,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
   const copy = t.assistant.thread
   const aui = useAui()
   const draft = useAuiState(s => s.composer.text)
-  const textDirection = useForcedTextDirection()
+  const textDirection = useEditorTextDirection()
   const rootRef = useRef<HTMLDivElement | null>(null)
   useLayoutEffect(() => (rootRef.current ? registerInlineEditor(rootRef.current) : undefined), [])
   const editorRef = useRef<HTMLDivElement | null>(null)
@@ -125,7 +125,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
   const [dragActive, setDragActive] = useState(false)
   const [trigger, setTrigger] = useState<TriggerState | null>(null)
   const [triggerActive, setTriggerActive] = useState(0)
-  // True once the user arrowed to a row, so a refreshed list follows that row (followTriggerPick).
+  // True once the user arrowed or pointed to a row, so a refreshed list follows that row (followTriggerPick).
   const [triggerActiveExplicit, setTriggerActiveExplicit] = useState(false)
   const [triggerItems, setTriggerItems] = useState<readonly Unstable_TriggerItem[]>([])
   // See index.tsx: set in keydown when the open popover consumes a nav/control
@@ -916,7 +916,10 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
               items={triggerItems}
               kind={trigger.kind}
               loading={triggerLoading}
-              onHover={setTriggerActive}
+              onHover={(index, moved) => {
+                setTriggerActive(index)
+                setTriggerActiveExplicit(explicit => explicit || Boolean(moved))
+              }}
               onPick={replaceTriggerWithChip}
               placement={triggerPlacement}
             />

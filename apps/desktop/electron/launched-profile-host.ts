@@ -9,6 +9,7 @@ import {
 } from './connection-config'
 import { DEFAULT_FETCH_TIMEOUT_MS, resolveTimeoutMs } from './hardening'
 import { assertLocalBackendAllowed } from './install-stamp'
+import { assertBackendProfileArg } from './profile-id-guard'
 import { assertProfileMayRunLocally, readRunElsewhereMarker } from './profile-runs-elsewhere'
 
 // What this host still does for a profile a plugin runs elsewhere (a launched
@@ -164,7 +165,9 @@ export function createLaunchedProfileHost<Backend>(deps: LaunchedProfileHostDeps
     /**
      * Start (or attach to) `profile`'s backend on this computer through
      * `start`. A profile core marks as run elsewhere is refused first: `start`
-     * is never called, and the rejection names the profile and the plugin.
+     * is never called, and the rejection names the profile and the plugin. So
+     * is a name that is not a profile id: `start` puts it after `--profile`,
+     * and the folder check before it also passes for `<anything>/..`.
      */
     async startLocally<Args extends unknown[], Result>(
       profile: null | string | undefined,
@@ -172,6 +175,7 @@ export function createLaunchedProfileHost<Backend>(deps: LaunchedProfileHostDeps
       ...args: Args
     ): Promise<Result> {
       assertLocalBackendAllowed()
+      assertBackendProfileArg(profile)
       assertProfileMayRunLocally(deps.hermesHome, profile)
 
       return start(...args)

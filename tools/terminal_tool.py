@@ -41,12 +41,12 @@ def _redact_terminal_error_text(value: Any) -> str:
 
 from agent.deadline import run_bounded_sync
 from agent.delegation_context import is_delegated_child_context
-from tools.context import acting_for_tid
+from tools.context import acting_for_tid, hard_stop_pending
 from tools.registry import tool_error
 from tools.user_device.routes import machine_shell_chain
 from terminal_backends.lifecycle import (
     _call_in_flight, _cleanup_inactive_envs, _create_configured_env,
-    _evict_environment_for_task, cleanup_all_environments, drain_teardown_workers, ensure_task_env,
+    _evict_environment_for_task, _retired_envs, cleanup_all_environments, drain_teardown_workers, ensure_task_env,
 )
 from terminal_backends.config import (
     _is_container_backend, _is_host_cwd, _is_mounted_host_cwd, _is_unusable_container_cwd,
@@ -57,7 +57,7 @@ from terminal_backends.config import (
 from terminal_backends.docker_mount_guard import is_within_host_dir
 from terminal_backends.backends import (
     _REQUIREMENT_CHECKERS, _VERCEL_SANDBOX_DEFAULT_CWD, _check_plugin_requirements,
-    _record_unavailable_reason, bound_env_type, task_env_type, terminal_backend_unavailable_reason,
+    _record_unavailable_reason, bound_env_type, is_retired_env, task_env_type, terminal_backend_unavailable_reason,
 )
 # display_hermes_home imported lazily at call site (stale-module safety during hermes update)
 from tools.tool_backend_helpers import coerce_modal_mode, managed_nous_tools_enabled
@@ -768,6 +768,8 @@ def _cached_env_on_backend(key: Optional[str], backends: frozenset[str]) -> Any:
         logger.info("Not reusing the %s environment cached under %s: this call resolves to %s",
                     tag, key[:16], "/".join(sorted(backends)))
         return None
+    if env is not None and is_retired_env(env):  # the next env created here replaces it (``retire_env``)
+        return None
     return env
 
 
@@ -1089,8 +1091,8 @@ def _stop_cleanup_thread():
 def _atexit_cleanup():
     """Stop the cleanup thread and shut down all remaining sandboxes on exit."""
     _stop_cleanup_thread()
-    if _active_environments:
-        logger.info("Shutting down %d remaining sandbox(es)...", len(_active_environments))
+    if _active_environments or _retired_envs:
+        logger.info("Shutting down %d remaining sandbox(es)...", len(_active_environments) + len(_retired_envs))
         # Snapshot BEFORE cleanup_all_environments empties the dict, then
         # block briefly so docker stop/rm completes before the interpreter
         # exits — otherwise daemon cleanup threads die mid-`docker stop` and
@@ -1117,10 +1119,13 @@ def _command_requires_pipe_stdin(command: str) -> bool:
 
 from tools.terminal_tool_guards import (
     _foreground_background_guidance, _safe_command_preview, _validate_workdir,
-    gateway_lifecycle_block, locked_skill_block, self_repo_block, trailing_amp_background_command,
+    gateway_lifecycle_block, locked_skill_block, malformed_command_error, self_repo_block,
+    trailing_amp_background_command,
 )
 from tools.terminal_tool_background import _YIELDED_NOTE, spawn_background_process, yield_to_background_handler
-from tools.terminal_tool_result import _cwd_fallback_note, finalize_foreground_result, yielded_output
+from tools.terminal_tool_result import (
+    _cwd_fallback_note, _error_json, _stopped_before_start, finalize_foreground_result, yielded_output,
+)
 
 
 def _resolve_notification_flag_conflict(*, notify_on_complete: bool, watch_patterns, background: bool) -> tuple:
@@ -1243,15 +1248,6 @@ def _resolve_command_cwd(
     return coerce_ssh_remote_cwd(recorded or _container_visible_default(default_cwd, env_type, env), env_type)
 
 
-def _error_json(error: str, *, exit_code: int = -1, status: Optional[str] = None, **extra) -> str:
-    """The terminal error envelope: ``output``/``exit_code``/``error`` (+ ``status``, extras)."""
-    body: dict[str, Any] = {"output": "", "exit_code": exit_code, "error": error}
-    if status is not None:
-        body["status"] = status
-    body.update(extra)
-    return json.dumps(body, ensure_ascii=False)
-
-
 def _fatal_error_json(e: BaseException) -> str:
     """Log the traceback and return the redacted error+traceback envelope (no traceback in a hosted scope).
 
@@ -1326,7 +1322,7 @@ def _run_approval_guards(command: str, env_type: str, config: dict[str, Any], *,
             "Use the approval prompt to allow it, or rephrase the command."
         )
         raise _Rejected(_error_json(approval.get("message", fallback_msg), status="blocked",
-                                    **({"user_summary": approval["user_summary"]} if approval.get("user_summary") else {})))
+                                    **{key: approval[key] for key in ("user_summary", "policy_stop") if approval.get(key)}))
     desc = approval.get("description", "flagged as dangerous")
     if approval.get("user_approved"):
         return _ApprovalVerdict(
@@ -1379,11 +1375,9 @@ def _plan_execution(
     command, non-positive or over-cap timeout, a foreground command that must
     run in the background).
     """
-    if not isinstance(command, str):
-        logger.warning("Rejected invalid terminal command value: %s", type(command).__name__)
-        raise _Rejected(_error_json(
-            f"Invalid command: expected string, got {type(command).__name__}", status="error",
-        ))
+    if malformed := malformed_command_error(command):
+        logger.warning("Rejected terminal call: %s", malformed)
+        raise _Rejected(_error_json(malformed, status="error"))
 
     config = _get_env_config()
     # Per-task overrides (RL/benchmark envs, ACP workspace cwd, a device task's bound backend) win
@@ -1576,10 +1570,12 @@ def _run_foreground(
     # loop: drop a stale bit that landed during the approval-wait so it
     # can't SIGINT the just-approved run. Do NOT re-clear inside the loop —
     # a genuine interrupt during the backoff sleep must survive and abort
-    # the next attempt (rc 130).
+    # the next attempt (rc 130). An explicit stop is not stale: do not start.
     if clear_interrupt:
         from tools.context import clear_current_thread_interrupt
         clear_current_thread_interrupt()
+    if hard_stop_pending():
+        return _stopped_before_start()
 
     for retry_count in range(max_retries + 1):
         try:
@@ -1786,6 +1782,9 @@ def terminal_tool(
                 # caller could not have meant for a foreground call, and the two are exclusive anyway.
                 background, notify_on_complete, watch_patterns = True, True, None
             if background:
+                # A detached process never polls the interrupt, so this is its last check.
+                if hard_stop_pending():
+                    raise _Rejected(_stopped_before_start())
                 result = spawn_background_process(
                     command=command, env=env, env_type=env_type, effective_task_id=effective_task_id,
                     task_id=task_id, session_key=session_key, cwd_key=cwd_key, workdir=workdir, cwd=cwd,

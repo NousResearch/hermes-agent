@@ -520,8 +520,8 @@ async function stopLinuxInstalledForUpgrade(
       }
 }
 
-async function swapPreviousAppImage(
-  deps: LinuxAppImageGuardDeps,
+export async function swapPreviousAppImage(
+  deps: Pick<LinuxAppImageGuardDeps, 'appName' | 'dialog' | 'log' | 'replaceAppImageFile'>,
   runningAppImage: string,
   existingAppImagePath: string | null,
   runningVersion: string

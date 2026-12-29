@@ -753,8 +753,9 @@ class PromptCacheWarmer:
         refresh = getattr(self.agent, "_refresh_request_credentials", None)
         if callable(refresh):
             refresh()
-        client = self._follow_credential(run)
-        issued = self._credential_identity()
+        from agent.client_lifecycle import credential_refresh_lock
+        with credential_refresh_lock(self.agent):  # never the new key beside the client a refresh still replaces
+            client, issued = self._follow_credential(run), self._credential_identity()
         try:
             return self._send_with(run, client)
         except Exception as exc:
@@ -762,7 +763,9 @@ class PromptCacheWarmer:
             # to answer: the keep-alive neither renews the credential nor resends.
             if not (self._still_admitted(run) and self._renewed_after_401(exc, issued) and self._still_admitted(run)):
                 raise
-        return self._send_with(run, self._follow_credential(run))
+        with credential_refresh_lock(self.agent):
+            client = self._follow_credential(run)
+        return self._send_with(run, client)
 
     def _still_admitted(self, run: _Run) -> bool:
         with self._lock:

@@ -6,8 +6,9 @@ Behaviour contracts, with the summariser stubbed at its model boundary:
 * a pass never changes the live transcript or compressor, and runs under the caller's profile scope;
 * one pass per compaction: the candidate splices at its own boundary and every message after it, however
   many, stays verbatim in the tail, wherever the fresh plan would cut;
-* in-place text rewrites (plugins, the no-LLM prune, blank-echo drop) keep the candidate; a changed message
-  structure, a rewound transcript, a moved head or another session's transcript never splices;
+* the no-LLM prune and the blank-echo drop keep the candidate; a user or assistant message edited in place
+  (even under its uid), a changed message structure, a rewound transcript, a moved head or another session's
+  transcript never splices;
 * without a completed candidate, compaction waits for a running pass whose window fits (forwarding its
   progress to the host) until the host's deadline, and a pass overtaken by compaction or a session boundary
   cannot publish (a same-session rebind keeps the candidate);
@@ -27,7 +28,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.compaction.modes import prepared as pc
-from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
+from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.compaction.modes.prepared import PreparedCompaction
 from hermes_cli.cli_session_mixin import CLISessionMixin
@@ -75,7 +76,7 @@ class _StubCompressor(ContextCompressor):
 
 
 def _compressor(*, enabled: bool = True, session_id: str = "S1") -> _StubCompressor:
-    with patch("agent.context_compressor.get_model_context_length", return_value=40960):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=40960):
         cc = _StubCompressor(model="test/model", protect_first_n=3, protect_last_n=5, quiet_mode=True)
         cc.context_length = 40960
     cc.threshold_tokens = 20000
@@ -100,7 +101,11 @@ def _grow(msgs: list, n: int, size: int = 1200, tag: str = "new") -> list:
 
 def _agent(cc, tokens: int = 19500):
     cc.last_prompt_tokens = tokens
-    return SimpleNamespace(context_compressor=cc, compression_enabled=True, api_mode="chat_completions")
+    # platform / _delegate_depth / _persist_disabled / _native_compaction_rejected: defaults the real AIAgent
+    # always carries (init, or ``CompactionHostDefaults``).
+    return SimpleNamespace(context_compressor=cc, compression_enabled=True, api_mode="chat_completions",
+                           platform=None, _delegate_depth=0, _persist_disabled=False,
+                           _native_compaction_rejected=False)
 
 
 def _prepare(cc, msgs, tokens: int = 19500):
@@ -321,21 +326,6 @@ def test_a_fresh_cut_before_the_candidate_boundary_still_splices_and_the_boundar
     assert cc.prepared_compaction._entry is None
 
 
-def test_in_place_text_rewrite_of_summarised_messages_keeps_the_candidate():
-    """Plugins rewrite message text in place (redaction, pre-compaction notes): still the same messages."""
-    cc = _compressor()
-    msgs = _messages(30)
-    for i, msg in enumerate(msgs):
-        msg["message_uid"] = f"uid-{i}"
-    entry = _prepare(cc, msgs)
-    live = copy.deepcopy(msgs)
-    live[entry.compress_start + 1]["content"] = "rewritten by a plugin"
-    live[entry.compress_start + 2]["content"] = [{"type": "input_text", "text": "structured rewrite"}]
-    compressed = cc.compress(live, current_tokens=cc.threshold_tokens + 1)
-    assert [c["worker"] for c in cc.calls] == [True]
-    assert entry.summary in _summary_row(compressed)["content"]
-
-
 def _drop_pair_and_regrow(cc, live, start):
     # Caller-supplied history is never persisted, so no uid vouches for it; after regrowth the roles
     # still alternate and line up, but the summarized messages are not the same messages.
@@ -352,6 +342,10 @@ _PREFIX_CHANGES = {  # name -> (history persisted with uids?, change applied bef
     "message dropped": (True, _drop_and_reshape),
     # A rewind into the window that regrew the same shape: the rows are new messages.
     "rewound": (True, lambda cc, live, start: live[start + 1].update(message_uid="uid-after-rewind")),
+    # The uid names the row, not its text: the summary would describe what the message no longer says.
+    "edited under the same uid": (True, lambda cc, live, start: live[start + 1].update(content="rewritten in place")),
+    "structured edit under the same uid": (
+        True, lambda cc, live, start: live[start + 2].update(content=[{"type": "input_text", "text": "rewrite"}])),
     "pair dropped from history without uids": (False, _drop_pair_and_regrow),
     "head moved": (True, lambda cc, live, start: setattr(cc, "compression_count", 1)),  # head protection decays
     "other session": (True, lambda cc, live, start: setattr(cc, "_session_id", "S2")),
@@ -782,7 +776,7 @@ def test_undo_that_cuts_only_the_tail_keeps_the_candidate_and_later_hooks_do_not
 
 
 def test_failed_pass_backs_off_without_touching_live_failure_state(tmp_path, monkeypatch):
-    import agent.context_compressor as module
+    import agent.compaction.context_compressor as module
 
     db = storage_handle(tmp_path)
     seed_session(db, "S1", "cli")
@@ -808,7 +802,7 @@ def test_splice_carries_the_passs_main_model_fallback_and_call_telemetry(monkeyp
     """The summary model failed inside the pass and the main model answered: the live compressor ends up
     as the inline call would leave it (sticky main-model route, the user warning's source, the call's
     telemetry), not as if the broken summary model had worked."""
-    import agent.context_compressor as module
+    import agent.compaction.context_compressor as module
 
     cc = _compressor()
     cc.summary_model = "broken/summary-model"
@@ -821,11 +815,13 @@ def test_splice_carries_the_passs_main_model_fallback_and_call_telemetry(monkeyp
         calls.append(threading.current_thread().name)
         if len(calls) == 1:
             raise RuntimeError("model not found")  # the configured summary model is broken
-        message = SimpleNamespace(content="Recovered summary.", reasoning_content=None, reasoning=None)
+        content = "Recovered summary." if len(calls) <= 3 else "A much longer replacement summary for the next turn."
+        message = SimpleNamespace(content=content, reasoning_content=None, reasoning=None)
         return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")])
 
     monkeypatch.setattr(module, "call_llm", call_llm)
-    _prepare(cc, msgs)
+    entry = _prepare(cc, msgs)
+    assert cc._last_compression_telemetry is None
     cc.compress(msgs, current_tokens=cc.threshold_tokens + 1)
 
     assert calls == ["compaction-prepare"] * 2, "summary model failed, main model answered, both in the pass"
@@ -835,6 +831,15 @@ def test_splice_carries_the_passs_main_model_fallback_and_call_telemetry(monkeyp
     assert telemetry["prepared_summary"] is True and telemetry["fallback_used"] is True
     assert telemetry["aux_model"] and telemetry["aux_call_duration_ms"] is not None
     assert telemetry["method"] == "aux_fallback_main"
+    assert telemetry["summary_output_chars"] == len(entry.body)
+
+    # A later fresh request must discard the pending body and measure its own inline result.
+    pending = _prepare(cc, msgs)
+    cc.compress(msgs, current_tokens=cc.threshold_tokens + 1, fresh_summary=True)
+    assert not cc._last_compression_telemetry["prepared_summary"]
+    assert cc._last_compression_telemetry["summary_output_chars"] == len(cc._previous_summary)
+    assert len(cc._previous_summary) != len(pending.body)
+
 
 
 # --------------------------------------------------------------------------- the real turn loop

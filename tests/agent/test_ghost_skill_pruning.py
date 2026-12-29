@@ -24,7 +24,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     SKILL_PRUNED_MARKER_PREFIX,
     SUMMARY_PREFIX,
     ContextCompressor,
@@ -48,7 +48,7 @@ def _make_compressor(**overrides):
     )
     kwargs.update(overrides)
     with patch(
-        "agent.context_compressor.get_model_context_length", return_value=100000
+        "agent.compaction.context_compressor.get_model_context_length", return_value=100000
     ):
         return ContextCompressor(**kwargs)
 
@@ -238,7 +238,7 @@ class TestMarkerSurvivesRealCompress:
         with (
             patch.object(c, "_find_tail_cut_by_tokens", return_value=9),
             patch(
-                "agent.context_compressor.call_llm", return_value=drop_response
+                "agent.compaction.context_compressor.call_llm", return_value=drop_response
             ) as mock_call,
         ):
             result = c.compress(msgs, force=True)
@@ -269,7 +269,7 @@ class TestMarkerSurvivesRealCompress:
         msgs[4:4] = odd + failed
         with (
             patch.object(c, "_find_tail_cut_by_tokens", return_value=len(msgs)),
-            patch("agent.context_compressor.call_llm", return_value=self._mock_response("## Goal\nReport.")),
+            patch("agent.compaction.context_compressor.call_llm", return_value=self._mock_response("## Goal\nReport.")),
         ):
             result = c.compress(msgs, force=True)
         summary_text = self._summary_text_of(result)
@@ -306,7 +306,7 @@ class TestMarkerSurvivesRealCompress:
         msgs[2:2] = odd
         with (
             patch.object(c, "_find_tail_cut_by_tokens", return_value=len(msgs)),
-            patch("agent.context_compressor.call_llm", side_effect=RuntimeError("summary outage")),
+            patch("agent.compaction.context_compressor.call_llm", side_effect=RuntimeError("summary outage")),
         ):
             result = c.compress(msgs, force=True)
         files = self._summary_text_of(result).split("## Relevant Files\n")[1].split("\n\n")[0]
@@ -335,7 +335,7 @@ class TestMarkerSurvivesRealCompress:
         drop_response = self._mock_response("## Goal\nNext task in flight.")
         with (
             patch.object(c, "_find_tail_cut_by_tokens", return_value=8),
-            patch("agent.context_compressor.call_llm", return_value=drop_response),
+            patch("agent.compaction.context_compressor.call_llm", return_value=drop_response),
         ):
             result = c.compress(msgs, force=True)
         summary_text = self._summary_text_of(result)
@@ -373,7 +373,7 @@ class TestMarkerSurvivesRealCompress:
         ]
         with (
             patch.object(c, "_find_tail_cut_by_tokens", return_value=9),
-            patch("agent.context_compressor.call_llm", return_value=self._mock_response("## Goal\nWork.")),
+            patch("agent.compaction.context_compressor.call_llm", return_value=self._mock_response("## Goal\nWork.")),
         ):
             result = c.compress(msgs, force=True)
         summary_text = self._summary_text_of(result)

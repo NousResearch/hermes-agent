@@ -244,7 +244,7 @@ export async function disbandGroupChat(group: string, members: RosterRow[]) {
   // ui_meta (the write-fence in mergeServerMeta keeps it from resurrecting
   // the membership, but a fresh snapshot is what makes every surface agree).
   if (typeof queryClient !== 'undefined' && queryClient?.invalidateQueries) {
-    queryClient.invalidateQueries({
+    void queryClient.invalidateQueries({
       queryKey: ROSTER_KEY
     })
   }
@@ -364,7 +364,7 @@ export async function renameGroupChat(oldName: string, newName: string, members:
   // Same convergence as disband: drop the pre-rename roster snapshot so the
   // old name can't linger anywhere the fence doesn't cover.
   if (typeof queryClient !== 'undefined' && queryClient?.invalidateQueries) {
-    queryClient.invalidateQueries({
+    void queryClient.invalidateQueries({
       queryKey: ROSTER_KEY
     })
   }
@@ -1542,6 +1542,7 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
         avatar={isUser ? undefined : speakerFace(entry.from.name, meta)}
         isUser={isUser}
         key={entryKey}
+        text={entry.text}
         timestampMs={entry.at}
       >
           <div

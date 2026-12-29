@@ -167,7 +167,8 @@ SESSION_ROW_COLUMNS: tuple[str, ...] = (
     "pricing_version", "title", "title_source", "last_activity_at", "last_activity_description",
     "last_activity_provenance", "turn_started_at", "api_call_count", "handoff_state", "handoff_platform", "handoff_error",
     "compression_failure_cooldown_until", "compression_failure_error", "compression_fallback_streak",
-    "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "profile_name",
+    "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "compression_count",
+    "profile_name",
     "transport_profile", "rewind_count", "archived", "auto_archived", "pinned", "hidden", "last_read_at",
     "tool_names", "transcript_revision", "prompt_cache_clock", "project_id",
 )
@@ -458,6 +459,7 @@ class SessionRecord:
     compression_ineffective_count: int
     compression_recovery_deadline: Optional[float]
     compression_overload_streak: int
+    compression_count: int
     profile_name: Optional[str]
     transport_profile: Optional[str]
     rewind_count: int
@@ -726,7 +728,7 @@ class BotChatHead:
 
 @dataclass(frozen=True, slots=True)
 class RosterSession:
-    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), and the tip's stamps and message count."""
+    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), the tip's stamps and message count, and for the Bot Chat every other id it was stored under, oldest first."""
 
     id: SessionId
     resolved_id: SessionId
@@ -736,6 +738,7 @@ class RosterSession:
     started_at: float
     last_active: float
     message_count: int
+    earlier_ids: tuple[SessionId, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -907,12 +910,14 @@ class PickerRoot:
 
 @dataclass(frozen=True, slots=True)
 class PickerSegment:
-    """A current segment's picker columns: its shaped first-prompt ``preview`` (``""`` when none), branch, pin and ``last_active`` (the listing's recency)."""
+    """A current segment's picker columns: its shaped first-prompt ``preview`` (``""`` when none), branch, pin, ``last_active`` (the listing's recency) and read state (the listing's ``unread``, and its watermark)."""
 
     preview: str
     git_branch: Optional[str]
     pinned: bool
     last_active: Optional[float]
+    unread: bool
+    last_read_at: Optional[float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1103,7 +1108,8 @@ class SessionRepository(Protocol):
         ...
 
     def set_read(self, session_id: SessionId, read: bool = True) -> bool:
-        """Set the ``last_read_at`` watermark across the lineage: now when read, 0 when unread."""
+        """Set the lineage's read watermark to now, or zero for explicit unread. Only a newer
+        message makes a read entry unread again. Activity heartbeats still affect ordering."""
         ...
 
     def unarchive_recoverable(self, session_id: SessionId) -> bool:

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.codex_runtime import _record_codex_app_server_compaction
+from agent.session_activity import ActivityProvenance
 from agent.compaction.conversation_compression import COMPACTION_DONE_STATUS, COMPACTION_STATUS, compress_context
 from agent.transports.codex_app_server_session import TurnResult
 
@@ -50,6 +51,7 @@ class DummyAgent:
         auto_compaction="native",
     ):
         self.api_mode = "codex_app_server"
+        self.compression_checkpoint_required = False  # always set on a real AIAgent (agent_init)
         self.codex_app_server_auto_compaction = auto_compaction
         self.session_id = "hermes-session-1"
         self.platform = "cli"
@@ -72,6 +74,7 @@ class DummyAgent:
         self.touch_provenances = []
         self.touch_persists = []
         self._compression_activity_heartbeat_interval = 0.1
+        self._last_activity_provenance = ActivityProvenance.UNKNOWN  # agent_init default
 
     def _touch_activity(self, desc, *, provenance=None, force_persist=False, persist: bool = True):
         self.touch_calls.append(desc)
@@ -184,10 +187,10 @@ def test_codex_app_server_compression_failure_preserves_bookkeeping():
 def test_codex_native_boundary_clears_stale_hermes_fallback_streak():
     from unittest.mock import patch
 
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     with patch(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         return_value=100_000,
     ):
         compressor = ContextCompressor(model="test-model", quiet_mode=True)
@@ -232,11 +235,33 @@ class RecordingCooldownCompressor(SimpleNamespace):
         self.recorded.append((seconds, error))
         self.remaining = float(seconds)
 
+    # The rest of the ``CooldownEngine`` role the codex path checks the engine for.
+    _consecutive_timeout_failures = 0
+    _fallback_compression_streak = 0
+
+    def _clear_compression_failure_cooldown(self):
+        self.remaining = 0.0
+
+    def lift_structural_backoff_if_grown(self, n_messages):
+        pass
+
+    def record_timeout_failure(self, error, failure_kind="timeout"):
+        pass
+
+    def _record_structural_no_op(self, reason, n_messages=0):
+        pass
+
+    def _automatic_compression_blocked(self, *, ignore_cooldown=False):
+        return False
+
+    def _compression_block_reason(self, *, ignore_cooldown=False):
+        return None
+
 
 def test_interrupted_codex_compaction_arms_the_failure_cooldown():
     """Regression: the codex path returned unchanged with no brake, so the
     session stayed above threshold and the next turn retried immediately."""
-    from agent.context_compressor import _SUMMARY_FAILURE_COOLDOWN_SECONDS
+    from agent.compaction.context_compressor import _SUMMARY_FAILURE_COOLDOWN_SECONDS
 
     agent = DummyAgent(
         TurnResult(
@@ -342,9 +367,9 @@ def test_forced_codex_compaction_defers_preflight_until_the_next_real_reading():
     consume the post-compaction verdict, or the follow-up preflight re-compacts on the mirror's rough figure."""
     from unittest.mock import patch
 
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100_000):
         compressor = ContextCompressor(model="test-model", quiet_mode=True)
     compressor.update_from_response({"prompt_tokens": 90_000, "completion_tokens": 10})
     estimate = {"inputTokens": 0, "cachedInputTokens": 0, "outputTokens": 0, "reasoningOutputTokens": 0,

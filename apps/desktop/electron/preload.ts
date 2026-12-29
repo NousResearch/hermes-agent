@@ -533,6 +533,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   } satisfies GatewayServiceBridge,
   setDisableF12: blocked => ipcRenderer.send('hermes:devtools:disable-f12', blocked),
   setF12ShortcutActive: active => ipcRenderer.send('hermes:f12ShortcutActive', Boolean(active)),
+  setF11ShortcutActive: active => ipcRenderer.send('hermes:f11ShortcutActive', Boolean(active)),
   onF12Shortcut: callback => {
     const listener = (_event, input) => callback(input)
     ipcRenderer.on('hermes:f12-shortcut', listener)

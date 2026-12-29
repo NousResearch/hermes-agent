@@ -634,6 +634,38 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   }, [])
 
   useEffect(() => {
+    // Main claims plain F11 for fullscreen on Windows/Linux. The renderer owns
+    // it instead whenever a saved binding wants it, a recording is in flight,
+    // or the focused terminal is typing — otherwise F11 would be stolen from
+    // all three. Focus moves are the only way the terminal case changes.
+    const updateF11Ownership = () => {
+      const hasF11Binding = $comboIndex.get().has('f11')
+      const terminalFocused = isFocusWithin('[data-interactive-terminal]')
+
+      window.hermesDesktop?.setF11ShortcutActive?.(hasF11Binding || $capture.get() !== null || terminalFocused)
+    }
+
+    const stopBindings = $comboIndex.subscribe(updateF11Ownership)
+    const stopCapture = $capture.subscribe(updateF11Ownership)
+
+    document.addEventListener('focusin', updateF11Ownership)
+    document.addEventListener('focusout', updateF11Ownership)
+    window.addEventListener('focus', updateF11Ownership)
+    window.addEventListener('blur', updateF11Ownership)
+    updateF11Ownership()
+
+    return () => {
+      stopBindings()
+      stopCapture()
+      document.removeEventListener('focusin', updateF11Ownership)
+      document.removeEventListener('focusout', updateF11Ownership)
+      window.removeEventListener('focus', updateF11Ownership)
+      window.removeEventListener('blur', updateF11Ownership)
+      window.hermesDesktop?.setF11ShortcutActive?.(false)
+    }
+  }, [])
+
+  useEffect(() => {
     // The Linux main process forwards Ctrl/Cmd+F because some compositors grab
     // it before the renderer sees the keydown (#81727). Run the registered
     // action, so the IPC path and the chord share one Settings-aware handler.

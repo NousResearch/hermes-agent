@@ -48,6 +48,10 @@ export interface PreviewGuestInput {
  * - Plain F11 on Windows/Linux: toggle the host window fullscreen, so a guest
  *   that took the screen can always hand it back through the platform chord.
  *   macOS keeps Ctrl+Cmd+F; F11 is never a fullscreen key there.
+ *   When the host window's renderer owns F11 (a saved keybind, recording, or
+ *   the focused terminal) the keydown and its repeats are left for that owner
+ *   — except while the window IS fullscreen, where plain F11 must still be
+ *   able to hand the screen back.
  * - Ctrl/Cmd+Shift+W on any platform: the original #97213 escape-hatch
  *   alias, kept so the fullscreen exit path never changes under the user.
  *   It is never grace-swallowed — an escape hatch must always answer.
@@ -58,7 +62,8 @@ export function previewGuestInputAction(
   input: PreviewGuestInput,
   hostIsFullscreen: boolean,
   isMac: boolean,
-  msSinceFocus = Number.POSITIVE_INFINITY
+  msSinceFocus = Number.POSITIVE_INFINITY,
+  hostOwnsF11 = false
 ): PreviewGuestInputAction | null {
   if (input.type !== 'keyDown') {
     return null
@@ -67,6 +72,10 @@ export function previewGuestInputAction(
   const fullscreen = f11FullscreenAction(input, isMac)
 
   if (fullscreen !== null) {
+    if (hostOwnsF11 && !hostIsFullscreen) {
+      return null
+    }
+
     return fullscreen
   }
 

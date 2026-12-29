@@ -112,6 +112,23 @@ test('swallows an auto-repeating F11 instead of toggling repeatedly', () => {
   assert.equal(windowAcceleratorAction(chord({ key: 'F11', isAutoRepeat: true }), false), 'swallow')
 })
 
+test('leaves a renderer-claimed F11, and its auto-repeats, untouched', () => {
+  // The renderer owns F11 when a saved binding, keybind recording, or the
+  // focused integrated terminal claims it, so nothing may swallow the key.
+  assert.equal(windowAcceleratorAction(chord({ key: 'F11' }), false, 0, true), 'ignore')
+  assert.equal(windowAcceleratorAction(chord({ key: 'F11', isAutoRepeat: true }), false, 0, true), 'ignore')
+})
+
+test('still claims Ctrl+W and Ctrl+R while F11 belongs to the renderer', () => {
+  assert.equal(windowAcceleratorAction(chord({ key: 'w', control: true }), false, 0, true), 'swallow')
+  assert.equal(windowAcceleratorAction(chord({ key: 'w', control: true }), false, FOCUS_GRACE_MS, true), 'close-tab')
+  assert.equal(
+    windowAcceleratorAction(chord({ key: 'r', control: true, isAutoRepeat: true }), false, 0, true),
+    'swallow'
+  )
+  assert.equal(windowAcceleratorAction(chord({ key: 'r', control: true }), false, FOCUS_GRACE_MS + 1, true), 'reload')
+})
+
 test('ignores F11 keyUp', () => {
   assert.equal(windowAcceleratorAction(chord({ key: 'F11', type: 'keyUp' }), false), 'ignore')
 })

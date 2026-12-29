@@ -54,6 +54,8 @@ export function toggleDevTools(window: DevToolsWindow | null | undefined): void 
   if (!window || window.isDestroyed?.() || !window.webContents) {
     return
   }
+
+  // DevTools is enabled in packaged builds so users can diagnose renderer
   // issues without needing a dev build. Trade-off: tiny attack surface
   // increase versus a much better support story when WS connection or
   // CSP issues surface in the field.

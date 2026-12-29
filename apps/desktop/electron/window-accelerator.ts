@@ -23,12 +23,23 @@ export interface WindowAcceleratorInput {
  * (the View menu's togglefullscreen item) — F11 never maps to fullscreen
  * there. Auto-repeats are claimed ('swallow') but not acted on, the same
  * hold-safe policy as Close Tab.
+ *
+ * `rendererOwned` is the F11 shortcut-ownership bridge: when the caller's
+ * window renderer owns the key (a saved binding, keybind recording, or the
+ * focused integrated terminal) neither the keydown nor its auto-repeats are
+ * claimed, so the renderer's own handler receives them. Preview guests leave
+ * it false and decide host ownership themselves.
  */
 export function f11FullscreenAction(
   input: WindowAcceleratorInput,
-  isMac: boolean
+  isMac: boolean,
+  rendererOwned = false
 ): 'toggle-fullscreen' | 'swallow' | null {
   if (isMac || input.key !== 'F11' || input.control || input.alt || input.meta || input.shift) {
+    return null
+  }
+
+  if (rendererOwned) {
     return null
   }
 
@@ -63,17 +74,22 @@ export function toggleWindowFullscreen(window: FullscreenWindow | null | undefin
  * Ctrl+W keeps repeating once this window is foreground) and anything within
  * FOCUS_GRACE_MS of focus arriving (a keydown synthesized on activation).
  * They are still claimed so the renderer's `mod+w` keybind can't act on them.
+ *
+ * `f11RendererOwned` only affects F11: when the renderer reported it owns the
+ * key, F11 (and its repeats) is 'ignore'd — no preventDefault — and Close Tab
+ * / Reload claiming is unchanged.
  */
 export function windowAcceleratorAction(
   input: WindowAcceleratorInput,
   isMac: boolean,
-  msSinceFocus = Number.POSITIVE_INFINITY
+  msSinceFocus = Number.POSITIVE_INFINITY,
+  f11RendererOwned = false
 ): WindowAcceleratorAction {
   if (input.type !== 'keyDown') {
     return 'ignore'
   }
 
-  const fullscreen = f11FullscreenAction(input, isMac)
+  const fullscreen = f11FullscreenAction(input, isMac, f11RendererOwned)
 
   if (fullscreen !== null) {
     return fullscreen

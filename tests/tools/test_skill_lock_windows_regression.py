@@ -59,6 +59,7 @@ def test_windows_write_verbs_refused(locked_home, command):
     'rd /s /q {skills}',
     'rmdir /s /q {skills}',
     'rmdir -Recurse {skills}',
+    'rmdir //s //q {skills}',
     'del /s {skills}', 'erase /s {skills}',
     'Move-Item {skills} elsewhere', 'move {skills} elsewhere',
     'Rename-Item {skills} elsewhere', 'ren {skills} elsewhere',
@@ -69,6 +70,9 @@ def test_windows_write_verbs_refused(locked_home, command):
     'Copy-Item outside {target} -Filter *.md -Force',
     'Copy-Item outside -Destination:{target}',
     'Copy-Item -Force outside {target}',
+    'Copy-Item -Recurse outside -Dest {target}',
+    'Copy-Item -LiteralPath outside {target}',
+    'copy outside {target} /Y',
     'robocopy outside {skill} /E',
     'robocopy outside {skill} notes.txt /S',
     'xcopy outside {skill} /E /I /Y',
@@ -79,10 +83,14 @@ def test_windows_write_verbs_refused(locked_home, command):
     'powershell.exe -NoProfile -Command "Remove-Item -Recurse {skill}"',
     'cmd.exe /c "del {target}"',
     'cmd /c del {target}',
+    'powershell -Command "Remove-Item -Recurse {skill}" 2>&1',
+    'cmd /c "del {target}" 2>/dev/null',
+    'powershell.exe -NoProfile -Command "Set-Content -Path {target} -Value x" 2>&1 | tail -5',
     # in that shell's text a backslash ends a path, it does not join the next word to it
     "powershell -Command 'Remove-Item outside\\ {target}'",
     # a directory change in that shell's own spelling
     'cmd /c "cd /d {skill} && del SKILL.md"',
+    'cmd //c "chdir //d {skill} && del SKILL.md"',
     'powershell -Command "Set-Location {skill}; Remove-Item SKILL.md"',
     'powershell -Command "Push-Location -Path {skill}; Remove-Item SKILL.md"',
 ])
@@ -107,13 +115,27 @@ def test_windows_reads_and_non_recursive_forms_allowed(locked_home, command):
     assert _refusal(command, locked_home) is None
 
 
-@pytest.mark.parametrize('command', [
-    'cd {skill} && rm SKILL.md',
-    'cd -P {skill} && rm SKILL.md',
-    'pushd {skill}; touch new.md',
+@pytest.mark.parametrize(('command', 'refused'), [
+    ('cd {skill} && rm SKILL.md', True),
+    ('pushd {skill}; touch new.md', True),
+    # as before: `cd -` and `cd /d` (a folder named /d) do not move the tracked directory above the skill
+    ('cd {skills} && ls && cd - && git pull', False),
+    ('cd /d && touch x', False),
 ])
-def test_posix_directory_changes_still_followed(locked_home, command):
-    assert _refusal(command, locked_home)
+def test_posix_directory_changes_read_as_before(locked_home, command, refused):
+    assert bool(_refusal(command, locked_home, cwd=locked_home.parent)) is refused
+
+
+def test_separately_quoted_operand_with_a_space_stays_one_word(tmp_path, monkeypatch):
+    home = tmp_path / 'with space' / 'home'
+    skill = home / 'skills' / 'locked'
+    skill.mkdir(parents=True)
+    (skill / 'SKILL.md').write_text('locked', encoding='utf-8')
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    from tools.skill_usage import set_locked
+    assert set_locked('locked', True)
+    assert command_refusal(f'cmd /c del "{skill / "SKILL.md"}"', str(tmp_path))
+    assert command_refusal(f'cmd /c type "{skill / "SKILL.md"}"', str(tmp_path)) is None
 
 
 def test_backslash_escapes_on_the_command_line_split_as_before(locked_home, tmp_path):

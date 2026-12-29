@@ -45,7 +45,6 @@ _RECURSIVE = frozenset({
 # cmd copy verbs take /switches anywhere, often after the destination.
 _CMD_COPIES = frozenset({"copy", "xcopy", "robocopy"})
 _CMD_SWITCH = re.compile(r"^//?[A-Za-z0-9]+(?::.*)?$")
-_CD_VERBS = frozenset({"cd", "pushd", "chdir", "set-location", "push-location"})
 # `rmdir` empties a tree only when told to (cmd `/s`, PowerShell `-Recurse`).
 _RMDIR_TREE_FLAGS = frozenset({"/s", "//s", "-recurse", "-r"})
 # Copy-Item parameters that take no value; any other parameter is followed by its value.
@@ -500,7 +499,9 @@ def _check_windows_shell(verb: str, args: list[str], scope: _Scope) -> str | Non
     for i, arg in enumerate(args):
         if arg.lower() in ("-c", "-command", "/c", "//c"):
             inner = args[i + 1:]
-            if len(inner) == 1:  # one quoted string: split it the way that shell does
+            # One quoted string is split the way that shell does, whatever follows it (the digits of
+            # a trailing `2>&1` stay behind as words); unquoted words are that command's arguments.
+            if inner and (len(inner) == 1 or any(ch.isspace() for ch in inner[0])):
                 return _command_refusal(inner[0], scope.cwd, scope.locked, scope.record, scope.depth + 1, native=True)
             return _argv_refusal(inner, scope.cwd, scope.locked, scope.record, scope.depth + 1, scope.env) if inner else None
     return None
@@ -548,6 +549,19 @@ def _code_refusal(code: str, locked, record, cwd: str = "") -> str | None:
 _ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 
 
+def _cd_target(argv: list[str]) -> str | None:
+    """Where a directory change goes: ``cd DIR`` / ``pushd DIR`` as before, plus cmd's ``cd /d DIR`` and
+    PowerShell's ``Set-Location [-Path] DIR`` / ``Push-Location DIR``."""
+    verb, rest = argv[0].lower(), argv[1:]
+    if verb in ("cd", "pushd", "chdir") and len(rest) > 1 and rest[0].lower() in ("/d", "//d"):
+        return rest[1]
+    if argv[0] in ("cd", "pushd"):
+        return rest[0] if rest else None
+    if verb in ("chdir", "set-location", "push-location"):
+        return next((a for a in rest if not a.startswith("-")), None)
+    return None
+
+
 def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0, native: bool = False) -> str | None:
     if "<<" in command and (reason := _code_refusal(command, locked, record, cwd)):
         return reason  # heredoc-fed interpreter body
@@ -568,10 +582,8 @@ def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0, nat
                                if (r := _hit(path, locked, record))), None):
                 return reason
         argv = _strip_wrappers(argv)
-        # `cd DIR` / `pushd DIR`, cmd's `cd /d DIR`, PowerShell's `Set-Location [-Path] DIR`
-        if argv and argv[0].lower() in _CD_VERBS and (
-                dirs := [a for a in argv[1:] if not a.startswith("-") and a.lower() not in ("/d", "//d")]):
-            cwd = _expand(dirs[0], cwd, env)[0]
+        if argv and (directory := _cd_target(argv)) is not None:
+            cwd = _expand(directory, cwd, env)[0]
         elif argv and (reason := _argv_refusal(argv, cwd, locked, record, depth, env)):
             return reason
         for ch in separator:

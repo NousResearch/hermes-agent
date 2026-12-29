@@ -33,9 +33,9 @@ from agent.file_safety import get_write_denied_error
 from agent.redaction.cut import CONTEXT_CHARS, CUT_LINE_MARK
 from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
-    _UTF8_BOM, _decode_utf16_bom, _detect_line_ending, _has_bom, _normalize_line_endings,
-    _strip_bom, _strip_terminal_fence_leaks, _utf16_bom_encoding, filename_match_key, normalize_read_pagination,
-    page_chunks, settle_tail, skip_dense_prefix, tail_offset, tail_start)
+    _UTF8_BOM, EOL_SCAN_BYTES, _decode_utf16_bom, _has_bom, _strip_bom, _strip_terminal_fence_leaks,
+    _utf16_bom_encoding, filename_match_key, normalize_read_pagination, page_chunks, settle_tail,
+    skip_dense_prefix, tail_offset, tail_start, with_file_line_endings)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.utf16 import read_page_snippet
@@ -1647,13 +1647,13 @@ class ShellFileOperations(FileOperations):
         a UTF-32LE mark is not taken for UTF-16LE; BOM detection at the byte layer, same
         on-disk truth as ``_file_has_bom``), then
         ``body``: ``"cat"`` for the full text when pre-content is wanted, ``"sample"``
-        for the 4 KB line-ending sample, or None for nothing. Gated on ``[ -f ]`` so a
+        for the start of it, read for its line endings, or None for nothing. Gated on ``[ -f ]`` so a
         FIFO/device never reaches ``head``/``cat``; a missing path echoes ``MISSING_SENTINEL``."""
         arg = self._escape_shell_arg(path)
         if body == "cat":
             body_cmd = f"cat {arg} 2>/dev/null"
         elif body == "sample":
-            body_cmd = f"head -c 4096 {arg} 2>/dev/null"
+            body_cmd = f"head -c {EOL_SCAN_BYTES} {arg} 2>/dev/null"
         else:
             body_cmd = ":"
         return (
@@ -1674,15 +1674,15 @@ class ShellFileOperations(FileOperations):
         if decoded is None:
             return None
         text, encoding = decoded
-        return False, text if want_text else pre_content, _detect_line_ending(pre_content or text), encoding
+        return False, text if want_text else pre_content, pre_content or text, encoding
 
     def _probe_write_target(self, path: str, pre_content: Optional[str], want_pre: bool,
                             ) -> tuple[bool, Optional[str], Optional[str], Optional[str]]:
-        """``(has_bom, pre_content, original_line_ending, utf16_encoding)`` for ``path`` in ONE
-        round-trip (replaces ``cat`` when pre-content is wanted, a ``head -c 4096``
-        line-ending sample and a ``head -c 3`` BOM check). Semantics unchanged:
-        pre-content is read only when wanted and not supplied; the line ending comes
-        from pre-content when there is any, else from the sample; the BOM always comes
+        """``(has_bom, pre_content, text on disk, utf16_encoding)`` for ``path`` in ONE
+        round-trip (replaces ``cat`` when pre-content is wanted, a ``head -c``
+        for the line endings and a ``head -c 3`` BOM check). Semantics unchanged:
+        pre-content is read only when wanted and not supplied; the text on disk is
+        pre-content when there is any, else the first ``EOL_SCAN_BYTES``; the BOM always comes
         from disk, and so does ``utf16_encoding``: ``utf-16-le``/``-be`` when the file starts
         with that mark and decodes, ``_UTF16_UNREADABLE`` when the exact read failed, else None.
         An unparseable reply falls back to the separate probes."""
@@ -1693,7 +1693,7 @@ class ShellFileOperations(FileOperations):
         else:
             body_mode = None
 
-        native = _native_io.probe(self._native_path(path), body_mode == "cat") if self._native_read_enabled() else None
+        native = _native_io.probe(self._native_path(path), -1 if body_mode == "cat" else EOL_SCAN_BYTES if body_mode else 4) if self._native_read_enabled() else None
         if native is not None:
             has_bom, raw = native
             if raw and _utf16_bom_encoding(raw):
@@ -1704,16 +1704,14 @@ class ShellFileOperations(FileOperations):
             body = raw.decode("utf-8", "replace") if raw else ""
             if body_mode == "cat" and body:
                 pre_content = body
-            sample = pre_content or (body if body_mode == "sample" else "")
-            return has_bom, pre_content, _detect_line_ending(sample) if sample else None, None
+            return has_bom, pre_content, pre_content or body, None
 
         sentinel = _new_sentinel(_WRITE_SENTINEL_PREFIX)
         probe = self._exec(self._write_probe_cmd(path, sentinel, body_mode))
         output = probe.stdout or ""
         if sentinel not in output:
             if _strip_terminal_fence_leaks(output).strip() == MISSING_SENTINEL:
-                ending = _detect_line_ending(pre_content) if pre_content else None
-                return False, pre_content, ending, None
+                return False, pre_content, pre_content, None
             logger.debug(
                 "write_file: pre-write probe reply for %s has no sentinel "
                 "(exit %s, %d chars); falling back to sequential probes",
@@ -1745,13 +1743,7 @@ class ShellFileOperations(FileOperations):
 
         if body_mode == "cat" and body:
             pre_content = body
-        if pre_content:
-            ending = _detect_line_ending(pre_content)
-        elif body_mode == "sample" and body:
-            ending = _detect_line_ending(body)
-        else:
-            ending = None
-        return has_bom, pre_content, ending, None
+        return has_bom, pre_content, pre_content or body, None
 
     def _probe_write_target_sequential(self, path: str, pre_content: Optional[str], want_pre: bool,
                                        ) -> tuple[bool, Optional[str], Optional[str], Optional[str]]:
@@ -1762,12 +1754,11 @@ class ShellFileOperations(FileOperations):
             read_result = self._cat(path)
             if read_result.exit_code == 0 and read_result.stdout:
                 pre_content = read_result.stdout
-        if pre_content:
-            ending = _detect_line_ending(pre_content)
-        else:
-            head = self._head(path, 4096)
-            ending = _detect_line_ending(head.stdout) if head.exit_code == 0 and head.stdout else None
-        return self._file_has_bom(path, pre_content), pre_content, ending, None
+        on_disk = pre_content
+        if not on_disk:
+            head = self._head(path, EOL_SCAN_BYTES)
+            on_disk = head.stdout if head.exit_code == 0 else None
+        return self._file_has_bom(path, pre_content), pre_content, on_disk, None
 
     def _verify_written_hash(self, path: str, content_bytes: bytes) -> tuple[Optional[bool], Optional[WriteResult]]:
         """Compare the on-disk sha256 to the intended bytes: ``(verified, error)``.
@@ -1795,7 +1786,7 @@ class ShellFileOperations(FileOperations):
 
         Order: deny list → lone-surrogate refusal → fail-closed syntax gate on the
         CANDIDATE content (JSON/YAML/TOML) → one compound on-disk probe
-        (pre-content when wanted, CRLF, BOM; see ``_probe_write_target``) →
+        (pre-content when wanted, line endings, BOM; see ``_probe_write_target``) →
         JSON NaN/Infinity refusal when the write introduces one → CRLF/BOM
         preservation → atomic write (content rides stdin: no ARG_MAX limit) →
         sha256 verification → lint delta → LSP check when syntax is clean
@@ -1820,7 +1811,7 @@ class ShellFileOperations(FileOperations):
         # LSP coverage (keeps the hot path fast for binaries).
         want_pre = ext in LINTERS_INPROC or self.linter.handles_extension(ext)
         edited_from = pre_content
-        has_bom, pre_content, original_ending, utf16 = self._probe_write_target(path, pre_content, want_pre)
+        has_bom, pre_content, on_disk, utf16 = self._probe_write_target(path, pre_content, want_pre)
         if utf16 == _UTF16_UNREADABLE:
             return WriteResult(error=(
                 f"Refusing to write '{path}': it starts with a UTF-16 byte-order mark but its "
@@ -1833,8 +1824,8 @@ class ShellFileOperations(FileOperations):
         # otherwise normalize CRLF files and drop the BOM (prepend only when absent).
         # The patch modes (which pass pre_content) splice each replacement with the
         # endings of the lines it replaces, so their text is written as is.
-        if edited_from is None and original_ending == "\r\n":
-            content = _normalize_line_endings(content, "\r\n")
+        if edited_from is None and on_disk:
+            content = with_file_line_endings(content, on_disk)
         if has_bom and not _has_bom(content):
             content = _UTF8_BOM + content
         # ``dirs_created`` means "parent dirs ensured" (mkdir -p is folded into

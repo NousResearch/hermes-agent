@@ -50,6 +50,11 @@ def _trailing_guard(pattern: str) -> str:
 # A backslash + letter is also how a Windows path reads (``C:\\projects\\tsk-build-scripts``), so there
 # only a random-looking body is masked, the rule for a key glued to other text. No capture group is
 # added: a plugin pattern may name or number its own.
+# Random-looking also covers what the long-run test of that rule cannot see: a UUID body (Langfuse
+# ``sk-lf-<uuid>``, Context7) and the prefixes whose random bodies are cut into short parts by ``-``/``_``.
+# None of them reads as a path component after one of ``n r t b f v``.
+_UUID_RE = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+_SEGMENTED_PREFIXES = ("GOCSPX-", "ya29.", "1//0", "glpat-")
 _ESCAPED_SEP = r"(?:[01][0-9a-fA-F]|2[0-9a-cA-CeEfF]|3[a-fA-F]|40|5[b-eB-E]|60|7[b-fB-F])"
 _ESCAPED_BOUNDARY = (rf"(?:\\[nrtbfv]|%{_ESCAPED_SEP}|\\x{_ESCAPED_SEP}|\\u(?:00{_ESCAPED_SEP}|20[0-6][0-9a-fA-F])"
                      rf"|\\U0000(?:00{_ESCAPED_SEP}|20[0-6][0-9a-fA-F]))")
@@ -90,13 +95,16 @@ def _after_escape_matcher(sub_re: re.Pattern[str]) -> re.Pattern[str]:
 
 def mask_keys_after_escapes(text: str, mask_fn, sub_re: re.Pattern[str], is_opaque) -> str:
     """Mask every *sub_re* key that directly follows an escaped separator; the escape itself is kept. After a
-    backslash + letter the key is masked only when ``is_opaque(key)``."""
+    backslash + letter the key is masked only when it looks random: ``is_opaque(key)``, a UUID body or a
+    segmented prefix."""
     if "\\" not in text and "%" not in text:
         return text
 
     def mask(m: re.Match[str]) -> str:
         key = m.group(1)
         escape = m.group()[:m.start(1) - m.start()]
-        return m.group() if len(escape) == 2 and not is_opaque(key) else escape + mask_fn(key)  # 2: backslash + letter
+        if len(escape) == 2 and not (is_opaque(key) or key.startswith(_SEGMENTED_PREFIXES) or _UUID_RE.search(key)):
+            return m.group()  # 2: backslash + letter
+        return escape + mask_fn(key)
 
     return _after_escape_matcher(sub_re).sub(mask, text)

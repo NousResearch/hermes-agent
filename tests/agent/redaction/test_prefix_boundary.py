@@ -80,3 +80,19 @@ def test_plugin_pattern_with_a_named_group_still_compiles_and_masks():
         assert key not in redact_sensitive_text("%22" + key, force=True)
     finally:
         redact._reset_plugin_redaction_patterns()
+
+
+UUID = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+
+@pytest.mark.parametrize("ch", ["\n", "\t", "\r", "\b", "\f"])
+@pytest.mark.parametrize("key", [
+    "sk-lf-" + UUID, "pk-lf-" + UUID, "ctx7sk-" + UUID,  # UUID bodies have no long run of letters and digits
+    "glpat-AbCd_EfGh-IjKl_MnOp", "GOCSPX-AbCd_EfGh-IjKl_MnOp-QrSt", "ya29.a0AbCd_EfGh-IjKl_MnOp-QrSt_UvWx",
+    "1//0AbCd_EfGh-IjKl_MnOp-QrSt_UvWx",
+])
+def test_segmented_key_after_a_json_escaped_control_char_is_masked(ch, key):
+    text = json.dumps({"output": "first line" + ch + key + ch + "last line"})
+    for out in (redact_sensitive_text(text, force=True), redact_terminal_output(text, "cat out.json"), redact_code_output(text)):
+        assert key not in out and key[8:] not in out
+        assert json.loads(out)["output"].startswith("first line" + ch) and json.loads(out)["output"].endswith(ch + "last line")

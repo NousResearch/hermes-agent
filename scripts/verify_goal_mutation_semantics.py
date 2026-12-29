@@ -89,6 +89,7 @@ def _run_regression(repo: Path, python: str, label: str) -> tuple[bool, str]:
             env=env,
             capture_output=True,
             text=True,
+            check=False,
             timeout=900,
         )
         return proc.returncode == 0, (proc.stdout or "") + (proc.stderr or "")
@@ -153,7 +154,7 @@ def main() -> int:
     try:
         prep = subprocess.run(
             ["git", "worktree", "add", "--detach", str(worktree), args.against],
-            cwd=str(repo), capture_output=True, text=True,
+            cwd=str(repo), capture_output=True, text=True, check=False, timeout=300,
         )
         if prep.returncode != 0:
             print(f"  error: cannot check out {args.against}: {prep.stderr.strip()}", file=sys.stderr)
@@ -177,7 +178,8 @@ def main() -> int:
     finally:
         if added:
             subprocess.run(["git", "worktree", "remove", "--force", str(worktree)],
-                           cwd=str(repo), capture_output=True, text=True)
+                           cwd=str(repo), capture_output=True, text=True,
+                           check=False, timeout=120)
         shutil.rmtree(worktree, ignore_errors=True)
 
 

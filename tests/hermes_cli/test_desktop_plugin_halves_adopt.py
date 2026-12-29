@@ -13,6 +13,7 @@ import pytest
 from hermes_cli.desktop_plugin_halves import (
     PACKAGE_MARKER,
     adopt_desktop_half,
+    materialize_desktop_half,
     reconcile_desktop_halves,
     reconcile_desktop_halves_report,
 )
@@ -133,6 +134,8 @@ def test_a_page_that_follows_an_agent_on_another_machine_is_not_swapped_for_a_pa
     copy = _git_page(app_root, "reviewed", follows='["spark","default"]')
 
     assert reconcile_desktop_halves_report(root, app_root) == {"touched": [], "refused": []}
+    # Decided on the marker the copy step itself reads: native Desktop may install the page while a pass runs.
+    assert materialize_desktop_half(root / "plugins" / "xpanel", app_root, "xpanel") is None
     assert (copy / "plugin.js").read_text(encoding="utf-8") == "reviewed"
     assert json.loads((copy / PACKAGE_MARKER).read_text(encoding="utf-8"))["follows"] == '["spark","default"]'
 

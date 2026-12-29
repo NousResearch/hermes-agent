@@ -232,18 +232,12 @@ async function cloneDesktopHalf(
   copy: InstallModalCopy,
   report: Report,
   deps: InstallDeps,
-  agentInstalled = false
+  follower: null | string = null
 ): Promise<void> {
   // Native Desktop clones it in Electron; a browser-hosted tab asks the host that serves it, and the
   // plugin lands in the folder this Webapp already loads. A tab installing a package's agent half never
   // clones the desktop half here: the host copies it out of that one checkout (`desktopHalfFromPackage`).
   const installFn = window.hermesDesktop?.installDesktopPlugin
-
-  // A page cloned beside the agent half this install just put on another machine follows that agent from
-  // the start (the name the inventory refresh below asks under), so no scan in between replaces it with a
-  // same-named package on this computer. A page installed alone names nobody.
-  const follower =
-    agentInstalled && plan.remote && deps.onMachine() ? followerFor(deps.requestGateway.ownerKey, plan.profile) : null
 
   const result: DesktopHalfInstallResult = installFn
     ? await installFn({
@@ -324,7 +318,8 @@ async function installDesktopHalf(
   components: InstallComponents,
   deps: InstallDeps,
   report: Report,
-  agentResult?: AgentPluginInstallResult
+  agentResult?: AgentPluginInstallResult,
+  follower: null | string = null
 ): Promise<void> {
   if (desktopHalfFromPackage(components, plan.remote)) {
     // The desktop half ships inside the package folder: materialise it from there (one source of truth,
@@ -348,7 +343,10 @@ async function installDesktopHalf(
       await discoverRuntimePlugins()
     }
   } else {
-    await cloneDesktopHalf(plan, deps.copy, report, deps, Boolean(agentResult?.ok))
+    // A page cloned beside the agent half this install just put on another machine follows that agent from
+    // the start, so no scan in between replaces it with a same-named package on this computer. A page
+    // installed alone names nobody.
+    await cloneDesktopHalf(plan, deps.copy, report, deps, agentResult?.ok ? follower : null)
   }
 
   // The desktop half of a unified package lands opt-in; an install that enabled the agent half turns it on too.
@@ -409,6 +407,9 @@ export async function runPluginInstall(plan: InstallPlan, unguarded: InstallDeps
   }
 
   const report: Report = { errors: [], exists: false, successes: [], sourceMoved: false }
+  // Named before anything is awaited, as the inventory refresh after the install asks: the window may be
+  // on another machine by the time the agent half is in.
+  const follower = plan.remote ? followerFor(deps.requestGateway.ownerKey, plan.profile) : null
   const agentResult = components.agent ? await installAgentHalf(plan, deps, report) : undefined
   const stopped = agentResult && agentStopsInstall(agentResult, plan, deps, report)
 
@@ -417,7 +418,7 @@ export async function runPluginInstall(plan: InstallPlan, unguarded: InstallDeps
   }
 
   if (components.desktop) {
-    await installDesktopHalf(plan, components, deps, report, agentResult)
+    await installDesktopHalf(plan, components, deps, report, agentResult, follower)
   }
 
   await refreshInventory(plan, deps)

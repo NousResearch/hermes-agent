@@ -600,6 +600,33 @@ describe('Unified package desktop half on a local backend', () => {
     })
   })
 
+  it('names the machine the install started on when the window moves to another one meanwhile', async () => {
+    const reply = deferred<unknown>()
+    $connection.set({ mode: 'remote', connectionId: 'spark' } as NonNullable<ReturnType<typeof $connection.get>>)
+    probePluginRepo.mockResolvedValue({ ok: true, agent: true, agentName: 'pkg', desktop: true, warnings: [] })
+    requestGateway.mockImplementation(async (method, params) =>
+      method === 'plugins.manage' && params?.action === 'install' ? reply.promise : { plugins: [] }
+    )
+    installDesktopPlugin.mockResolvedValue({ ok: true, pluginName: 'pkg' })
+    vi.stubGlobal('hermesDesktop', { installDesktopPlugin, probePluginRepo, reconcileDesktopPlugins })
+    renderFlow()
+    act(() => openPluginInstallRequest({ repo: 'https://github.com/example/pkg' }))
+    expect(await screen.findByText('This package includes')).toBeTruthy()
+    await waitFor(() => expect(installButton().disabled).toBe(false))
+    fireEvent.click(installButton())
+    await waitFor(() => expect(installCalls()).toHaveLength(1))
+
+    act(() =>
+      $connection.set({ mode: 'remote', connectionId: 'other' } as NonNullable<ReturnType<typeof $connection.get>>)
+    )
+    reply.resolve({ ok: true, plugin_name: 'pkg' })
+
+    await waitFor(() => expect(installDesktopPlugin).toHaveBeenCalled())
+    expect(installDesktopPlugin).toHaveBeenCalledWith(
+      expect.objectContaining({ follower: JSON.stringify(['spark', 'default']) })
+    )
+  })
+
   it('still clones the desktop half for a remote backend', async () => {
     // A remote backend's plugins/ folder is unreadable from this machine, so
     // the separate clone remains the only door for its desktop half.

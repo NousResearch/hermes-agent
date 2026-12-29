@@ -599,6 +599,39 @@ def test_export_of_a_real_install_carries_no_credential(tmp_path, monkeypatch):
     assert seed["model"] == "flux-3"
 
 
+def _export_real_install(entry, sources=("https://github.com/owner/demo.git",)):
+    """``export_pack`` over a real config.yaml and install metadata; returns (text, parsed pack)."""
+    home = get_hermes_home()
+    names = ["demo"] + [f"extra{i}" for i in range(1, len(sources))]
+    for name in names:
+        (home / "plugins" / name).mkdir(parents=True)
+    (home / "plugins" / ".install-metadata.json").write_text(json.dumps({
+        name: {"pinned": True, "revision": SHA_A, "source": source} for name, source in zip(names, sources)
+    }), encoding="utf-8")
+    (home / "config.yaml").write_text(
+        yaml.safe_dump({"plugins": {"entries": {"demo": entry}}}), encoding="utf-8")
+    text, warnings = export_pack()
+    assert warnings == []
+    return text, parse_pack(text)
+
+
+def test_export_drops_clone_url_passwords_and_queries():
+    """A password in a non-http clone URL and a query on an http(s) one stay out of the pack; the
+    user name an ssh clone needs, the port and the subfolder are kept."""
+    typed = "typed" + "-pass-4711"
+    text, pack = _export_real_install({}, sources=(
+        f"ssh://deploy:{typed}@git.example.com:2222/o/demo.git#sub/dir",
+        f"https://git.example.com/o/one.git?access_token={typed}",
+        "ssh://git@git.example.com/o/two.git",
+        f"git+https://bob:{typed}@git.example.com/o/three.git",
+    ))
+    assert typed not in text
+    assert [(p.repo, p.subdir) for p in pack.plugins] == [
+        ("ssh://deploy@git.example.com:2222/o/demo.git", "sub/dir"),
+        ("https://git.example.com/o/one.git", None), ("ssh://git@git.example.com/o/two.git", None),
+        ("git+https://git.example.com/o/three.git", None)]
+
+
 def test_exported_seed_keeps_the_managed_values_unexpanded(tmp_path, monkeypatch):
     """The managed config still wins over the user's file, and its ``${VAR}`` stays a reference."""
     secret = "tok" + "-TEST-0123456789"

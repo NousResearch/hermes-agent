@@ -865,8 +865,8 @@ Plugins that need secrets declare them in their own `requires_env`, which
 prompts during install as usual. Existing user values in
 `plugins.entries.<id>` always win over pack seeds. An export keeps a
 `${VAR}` reference as written instead of its value, masks credentials it
-recognizes inside other values (`***`), and drops a login from a plugin's
-clone URL. Unusual secrets can still slip through, so read the file before
+recognizes inside other values (`***`), and drops a login,
+password or query from a plugin's clone URL. Unusual secrets can still slip through, so read the file before
 you share it.
 
 **Partial failure.** Each plugin installs independently; failures are

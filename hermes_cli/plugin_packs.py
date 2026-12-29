@@ -430,15 +430,23 @@ _GITHUB_HTTPS_RE = re.compile(r"^https://github\.com/(?P<owner>[^/\s]+)/(?P<repo
 
 
 def _source_to_repo_subdir(source: str) -> tuple[Optional[str], Optional[str]]:
-    """Turn recorded install-metadata source into (repo-or-url, subdir). An http(s) URL loses its
-    login: a private-repo token in the clone URL must not travel in a shared pack."""
+    """Turn recorded install-metadata source into (repo-or-url, subdir). Strip clone-URL
+    credentials (http(s)/git+http(s) userinfo and query, or ``user:pass`` on other schemes such as
+    ``ssh://``) while keeping username-only ``ssh://git@host/...`` URLs intact."""
     if not source:
         return None, None
     base, _, subdir = source.partition("#")
     base, subdir = base.strip(), subdir.strip("/") or None
-    if base.lower().startswith(("https://", "http://")):
+    if "://" in base:
         parts = urlsplit(base)
-        base = parts._replace(netloc=parts.netloc.rpartition("@")[2]).geturl()
+        scheme = parts.scheme.lower()
+        userinfo, sep, hostport = parts.netloc.rpartition("@")
+        if scheme in {"http", "https", "git+http", "git+https"}:
+            base = parts._replace(netloc=hostport, query="").geturl()
+        elif sep and ":" in userinfo:
+            user = userinfo.split(":", 1)[0]
+            netloc = f"{user}@{hostport}" if user else hostport
+            base = parts._replace(netloc=netloc).geturl()
     m = _GITHUB_HTTPS_RE.match(base)
     if m:
         return f"{m.group('owner')}/{m.group('repo')}", subdir

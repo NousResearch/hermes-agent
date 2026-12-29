@@ -147,6 +147,31 @@ def test_managed_value_decides_when_the_user_config_is_broken(
     assert ("save me" in json.dumps(store._entries_for("memory"))) is not memory_held
     assert wa.write_approval_enabled("skills") is skills_held
 
+
+@pytest.mark.parametrize("copy_kept_in", ["memory", "backup file"])
+@pytest.mark.parametrize("pinned", [True, False])
+def test_managed_value_survives_a_save_before_the_config_breaks(
+        hermes_home, tmp_path, monkeypatch, pinned, copy_kept_in):
+    """A save drops the managed keys from the last good copy it keeps; serving that copy must restore them."""
+    import hermes_cli.config as cfg
+    from tools.memory_tool import memory_tool, MemoryStore
+    path = os.path.join(hermes_home, "config.yaml")
+    (tmp_path / "config.yaml").write_text(f"memory:\n  write_approval: {str(pinned).lower()}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(tmp_path))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"memory:\n  write_approval: {str(not pinned).lower()}\nskills:\n  write_approval: true\n")
+    cfg.save_config(cfg.load_config())
+    if copy_kept_in == "backup file":  # what a fresh process finds
+        cfg._LAST_EXPANDED_CONFIG_BY_PATH.pop(path)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(_BROKEN_YAML)
+    assert cfg.load_config()["memory"].get("write_approval") is pinned  # a lost False also reads as off
+    store = MemoryStore(); store.load_from_disk()
+    r = json.loads(memory_tool("add", "memory", "save me", store=store))
+    assert bool(r.get("staged")) is pinned
+    assert ("save me" in json.dumps(store._entries_for("memory"))) is not pinned
+    assert wa.write_approval_enabled("skills") is True  # the user's own value still comes from the copy
+
 # ---------------------------------------------------------------------------
 # Memory gate
 # ---------------------------------------------------------------------------

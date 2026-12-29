@@ -1949,7 +1949,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       <WorkFoldAnchor reader={foldReader} running={isRunning} session={sessionKey} />
       {secondaryWindow && <SecondaryTitlebarStrip />}
       <div
-        className="size-full overflow-x-hidden overflow-y-auto overscroll-contain"
+        className="aui-thread-scroller size-full overflow-x-hidden overflow-y-auto overscroll-contain"
         data-following={followingBottom ? 'true' : 'false'}
         data-slot="aui_thread-viewport"
         ref={scrollRef as React.RefCallback<HTMLDivElement>}

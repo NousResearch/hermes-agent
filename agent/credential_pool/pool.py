@@ -1342,11 +1342,16 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 }
                 store_refresh = str(state.get("refresh_token") or "").strip()
                 if not store_refresh or store_refresh == str(entry.refresh_token or "").strip():
+                    # An empty store was already quarantined, with the message masked by the tokens it held then;
+                    # they can be newer than the row's, so keep that message instead of masking *exc* again.
+                    prior = state.get("last_auth_error") if not store_refresh else None
                     auth_mod._quarantine_nous_oauth_state(state, exc, reason="credential_pool_refresh_failure")
                     # The store may hold none of the row's tokens, so the quarantine could not know them.
                     marker = state["last_auth_error"]
+                    kept = prior.get("message") if isinstance(prior, dict) else None
                     marker["message"] = redact_error_text(
-                        marker["message"], (entry.access_token, entry.refresh_token, entry.agent_key))
+                        kept if isinstance(kept, str) else marker["message"],
+                        (entry.access_token, entry.refresh_token, entry.agent_key))
                     auth_mod._quarantine_nous_pool_entries(auth_store, exc, reason="credential_pool_refresh_failure")
                     _save_provider_state(auth_store, "nous", state)
                     _save_auth_store(auth_store)

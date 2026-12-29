@@ -9,7 +9,9 @@ import json
 from agent.credential_pool import load_pool
 from agent.credential_pool import pool as pool_mod
 from hermes_cli import auth as auth_mod
+from hermes_cli import auth_nous
 from hermes_cli.auth import AuthError
+from tests.hermes_cli.test_nous_shared_store_freshness import _state as _nous_state
 
 # Opaque on purpose: no known prefix, so only the caller's knowledge of the token can mask it.
 _ACCESS = "opaqueaccess5511aa77"
@@ -86,3 +88,27 @@ def test_nous_pool_record_masks_tokens_only_the_row_still_holds(tmp_path, monkey
     assert pool._recover_failed_refresh(row, _error("nous")) is None
 
     _assert_masked(_saved(tmp_path, "nous"))
+
+
+def test_nous_pool_keeps_a_rotated_token_masked(tmp_path, monkeypatch):
+    """The refresh sent a newer token from the shared store, which the pool row never held."""
+    row_state = _nous_state("K1", "opaquerowrefresh11", issued=-1000)
+    monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(tmp_path / "shared-login"))
+    _home(tmp_path, monkeypatch, {"active_provider": "nous", "providers": {"nous": row_state}})
+    pool = load_pool("nous")
+    auth_nous._write_shared_nous_state(_nous_state("K2", _REFRESH, issued=-500, ttl=400), renewal=False)
+    sent = []
+
+    def refuse(*, refresh_token, **_kwargs):
+        sent.append(refresh_token)
+        raise _error("nous")
+
+    monkeypatch.setattr(auth_mod, "_refresh_access_token", refuse)
+
+    assert pool._refresh_entry(pool.entries()[0], force=True) is None
+
+    assert sent == [_REFRESH]
+    record = _saved(tmp_path, "nous")
+    assert record["reason"] == "credential_pool_refresh_failure"
+    assert record["message"].startswith("Refresh failed. Response: token *** for ")
+    assert _REFRESH not in (tmp_path / "auth.json").read_text(encoding="utf-8")

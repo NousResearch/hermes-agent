@@ -36,8 +36,6 @@ export interface ServiceToolLabels {
 }
 
 const NATIVE_TOOL_TITLE_KEY: Readonly<Record<string, string>> = {
-  cronjob: 'cronjob',
-  cronjob_manage: 'cronjob',
   delegate_task: 'delegate_task',
   desktop_project: 'desktop_project',
   kanban_attach: 'kanban_attach',
@@ -64,6 +62,13 @@ const NATIVE_TOOL_TITLE_KEY: Readonly<Record<string, string>> = {
 }
 
 export function hermesNativeToolLabels(name: string): ServiceToolLabels | null {
+  if (name === 'cronjob' || name === 'cronjob_manage') {
+    return {
+      done: translateNow('assistant.tool.titles.cronjob.done'),
+      pending: translateNow('assistant.tool.titles.cronjob.pending')
+    }
+  }
+
   const key = NATIVE_TOOL_TITLE_KEY[name]
 
   if (!key) {

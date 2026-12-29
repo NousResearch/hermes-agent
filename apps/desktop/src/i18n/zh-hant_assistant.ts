@@ -523,7 +523,6 @@ export const zhHantAssistant = {
       usedIntegrationsTwo: (first, second) => `已使用 ${first} 和 ${second}`,
       usedIntegrationsMore: (first, second, extra) => `已使用 ${first}、${second} 及另外 ${extra} 項`,
       nativeTitles: {
-        cronjob: { done: '已更新排程工作', pending: '正在更新排程工作' },
         delegate_task: { done: '已委派任務', pending: '正在委派任務' },
         desktop_project: { done: '已更新工作區', pending: '正在更新工作區' },
         kanban_attach: { done: '已將檔案附加至任務', pending: '正在將檔案附加至任務' },

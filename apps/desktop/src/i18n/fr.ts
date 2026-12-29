@@ -5871,7 +5871,6 @@ export const frOverrides = {
       usedIntegrationsTwo: (first, second) => `${first} et ${second} utilisés`,
       usedIntegrationsMore: (first, second, extra) => `${first}, ${second} et ${extra} de plus utilisés`,
       nativeTitles: {
-        cronjob: { done: 'Tâches planifiées mises à jour', pending: 'Mise à jour des tâches planifiées' },
         delegate_task: { done: 'Tâche déléguée', pending: 'Délégation d’une tâche' },
         desktop_project: { done: 'Espace de travail mis à jour', pending: 'Mise à jour de l’espace de travail' },
         kanban_attach: { done: 'Fichier joint à une tâche', pending: 'Ajout d’un fichier à une tâche' },

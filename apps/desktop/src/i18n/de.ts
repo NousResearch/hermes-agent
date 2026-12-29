@@ -5864,7 +5864,6 @@ export const deOverrides = {
       usedIntegrationsTwo: (first, second) => `${first} und ${second} verwendet`,
       usedIntegrationsMore: (first, second, extra) => `${first}, ${second} und ${extra} weitere verwendet`,
       nativeTitles: {
-        cronjob: { done: 'Geplante Aufgaben aktualisiert', pending: 'Aktualisiert geplante Aufgaben' },
         delegate_task: { done: 'Aufgabe delegiert', pending: 'Delegiert eine Aufgabe' },
         desktop_project: { done: 'Arbeitsbereich aktualisiert', pending: 'Aktualisiert Arbeitsbereich' },
         kanban_attach: { done: 'Datei an Aufgabe angehängt', pending: 'Hängt Datei an Aufgabe an' },

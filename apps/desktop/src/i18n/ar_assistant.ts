@@ -516,7 +516,6 @@ export const arAssistant = {
       usedIntegrationsTwo: (first, second) => `تم استخدام ${first} و${second}`,
       usedIntegrationsMore: (first, second, extra) => `تم استخدام ${first} و${second} و${extra} غيرها`,
       nativeTitles: {
-        cronjob: { done: 'تم تحديث المهام المجدولة', pending: 'جارٍ تحديث المهام المجدولة' },
         delegate_task: { done: 'تم تفويض مهمة', pending: 'جارٍ تفويض مهمة' },
         desktop_project: { done: 'تم تحديث مساحة العمل', pending: 'جارٍ تحديث مساحة العمل' },
         kanban_attach: { done: 'تم إرفاق ملف بمهمة', pending: 'جارٍ إرفاق ملف بمهمة' },

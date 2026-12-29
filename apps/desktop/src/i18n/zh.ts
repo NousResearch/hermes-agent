@@ -5142,7 +5142,6 @@ export const zhOverrides = {
       usedIntegrationsTwo: (first, second) => `已使用 ${first} 和 ${second}`,
       usedIntegrationsMore: (first, second, extra) => `已使用 ${first}、${second} 及另外 ${extra} 项`,
       nativeTitles: {
-        cronjob: { done: '已更新定时任务', pending: '正在更新定时任务' },
         delegate_task: { done: '已委派任务', pending: '正在委派任务' },
         desktop_project: { done: '已更新工作区', pending: '正在更新工作区' },
         kanban_attach: { done: '已将文件附加到任务', pending: '正在将文件附加到任务' },

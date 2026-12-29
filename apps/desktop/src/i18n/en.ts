@@ -5196,7 +5196,6 @@ export const en: Translations = {
       usedIntegrationsTwo: (first, second) => `Used ${first} and ${second}`,
       usedIntegrationsMore: (first, second, extra) => `Used ${first}, ${second}, and ${extra} more`,
       nativeTitles: {
-        cronjob: { done: 'Updated scheduled jobs', pending: 'Updating scheduled jobs' },
         delegate_task: { done: 'Delegated a task', pending: 'Delegating a task' },
         desktop_project: { done: 'Updated workspace', pending: 'Updating workspace' },
         kanban_attach: { done: 'Attached a file to a task', pending: 'Attaching a file to a task' },

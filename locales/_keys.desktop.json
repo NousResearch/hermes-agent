@@ -587,8 +587,6 @@
     "assistant.tool.loadFullOutputFailed",
     "assistant.tool.loadingFullOutput",
     "assistant.tool.memoryWriteNoted",
-    "assistant.tool.nativeTitles.cronjob.done",
-    "assistant.tool.nativeTitles.cronjob.pending",
     "assistant.tool.nativeTitles.delegate_task.done",
     "assistant.tool.nativeTitles.delegate_task.pending",
     "assistant.tool.nativeTitles.desktop_project.done",

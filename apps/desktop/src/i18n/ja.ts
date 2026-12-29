@@ -4183,7 +4183,6 @@ export const jaOverrides = {
       usedIntegrationsTwo: (first, second) => `${first} と ${second} を使用`,
       usedIntegrationsMore: (first, second, extra) => `${first}、${second}、他 ${extra} 件を使用`,
       nativeTitles: {
-        cronjob: { done: 'スケジュールジョブを更新', pending: 'スケジュールジョブを更新中' },
         delegate_task: { done: 'タスクを委任', pending: 'タスクを委任中' },
         desktop_project: { done: 'ワークスペースを更新', pending: 'ワークスペースを更新中' },
         kanban_attach: { done: 'タスクにファイルを添付', pending: 'タスクにファイルを添付中' },

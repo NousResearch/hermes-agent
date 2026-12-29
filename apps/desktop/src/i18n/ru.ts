@@ -4333,7 +4333,6 @@ export const ruOverrides = {
       usedIntegrationsTwo: (first, second) => `Использовал ${first} и ${second}`,
       usedIntegrationsMore: (first, second, extra) => `Использовал ${first}, ${second} и ещё ${extra}`,
       nativeTitles: {
-        cronjob: { done: 'Обновил расписание задач', pending: 'Обновляет расписание задач' },
         delegate_task: { done: 'Делегировал задачу', pending: 'Делегирует задачу' },
         desktop_project: { done: 'Обновил рабочую область', pending: 'Обновляет рабочую область' },
         kanban_attach: { done: 'Прикрепил файл к задаче', pending: 'Прикрепляет файл к задаче' },

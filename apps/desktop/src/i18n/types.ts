@@ -4695,7 +4695,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       usedIntegrationsTwo: (first: string, second: string) => string
       usedIntegrationsMore: (first: string, second: string, extra: number) => string
       nativeTitles: Record<
-        | 'cronjob'
         | 'delegate_task'
         | 'desktop_project'
         | 'kanban_attach'

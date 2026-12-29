@@ -24,8 +24,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { api } from "@/lib/api";
-import type { AuthMeResponse } from "@/lib/api-types";
+import { api, type AuthMeResponse } from "@/lib/api";
 import { ApiError } from "@/lib/api-error";
 import { shouldHideAuthWidget } from "./auth-widget-visibility";
 import { cn } from "@/lib/utils";
@@ -143,6 +142,7 @@ export function AuthWidget({ className }: AuthWidgetProps) {
         onClick={handleLogout}
         className={cn(
           "shrink-0 rounded p-1.5 text-muted-foreground/70",
+          "min-h-[24px] min-w-[24px]",
           "transition-colors hover:bg-current/10 hover:text-foreground",
           "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-current/40",
         )}

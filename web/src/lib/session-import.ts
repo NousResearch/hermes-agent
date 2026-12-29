@@ -1,4 +1,4 @@
-import type { SessionImportResponse } from "@/lib/api-types";
+import type { SessionImportResponse } from "@/lib/api";
 
 export type ImportableSession = Record<string, unknown>;
 

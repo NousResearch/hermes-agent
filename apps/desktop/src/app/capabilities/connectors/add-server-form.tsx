@@ -46,10 +46,11 @@ export function AddServerForm({ draft, nameTaken, onChange }: AddServerFormProps
 
       <Fieldset label={copy.type}>
         <SegmentedControl
-          onChange={(next: AddServerTransport) => set({ transport: next })}
+          onChange={(next: AddServerTransport) => set({ transport: next, network: next === 'stdio' ? undefined : draft.network })}
           options={[
             { id: 'stdio', label: copy.typeStdio },
-            { id: 'http', label: copy.typeHttp }
+            { id: 'http', label: copy.typeHttp },
+            { id: 'sse', label: 'SSE' }
           ]}
           value={draft.transport}
         />
@@ -113,6 +114,18 @@ function HttpFields({ copy, draft, set }: { copy: AddCopy; draft: AddServerDraft
       <Field label={copy.url}>
         <Input onChange={event => set({ url: event.currentTarget.value })} size="sm" value={draft.url} />
       </Field>
+
+      <Fieldset label="Network">
+        <SegmentedControl
+          onChange={(network: 'auto' | 'local' | 'windows') => set({ network })}
+          options={[
+            { id: 'local', label: 'Backend' },
+            { id: 'windows', label: 'Windows' },
+            { id: 'auto', label: 'Auto' }
+          ]}
+          value={draft.network === 'windows' || draft.network === 'auto' ? draft.network : 'local'}
+        />
+      </Fieldset>
 
       <PairRows
         addLabel={copy.addHeader}

@@ -2,7 +2,7 @@ import { type McpServerEntry, normalizeEntry } from '@/lib/mcp-servers'
 
 export type AddServerAuth = 'bearer' | 'none' | 'oauth'
 
-export type AddServerTransport = 'http' | 'stdio'
+export type AddServerTransport = 'http' | 'sse' | 'stdio'
 
 export interface DraftValue {
   id: number
@@ -24,6 +24,7 @@ export interface AddServerDraft {
   env: DraftPair[]
   headers: DraftPair[]
   name: string
+  network?: unknown
   passthrough: DraftValue[]
   transport: AddServerTransport
   url: string
@@ -66,6 +67,8 @@ function httpEntry(draft: AddServerDraft): McpServerEntry {
   const headers = filledPairs(draft.headers)
   const entry: McpServerEntry = { url: draft.url.trim() }
 
+  if (draft.transport === 'sse') entry.transport = 'sse'
+
   if (Object.keys(headers).length > 0) {
     entry.headers = headers
   }
@@ -103,7 +106,10 @@ function stdioEntry(draft: AddServerDraft): McpServerEntry {
 }
 
 export const entryOfDraft = (draft: AddServerDraft): McpServerEntry =>
-  draft.transport === 'http' ? httpEntry(draft) : stdioEntry(draft)
+  ({
+    ...(draft.transport === 'stdio' ? stdioEntry(draft) : httpEntry(draft)),
+    ...(draft.network !== undefined ? { network: draft.network } : {})
+  })
 
 type EntryValue = McpServerEntry[string]
 
@@ -131,7 +137,8 @@ export function draftFromEntry(name: string, raw: McpServerEntry, previous: AddS
       bearer: previous.bearer,
       headers: Object.entries(asRecord(entry.headers)).map(([key, value]) => emptyPair(key, asString(value))),
       name: named,
-      transport: 'http',
+      network: entry.network,
+      transport: entry.transport === 'sse' ? 'sse' : 'http',
       url
     }
   }
@@ -145,6 +152,7 @@ export function draftFromEntry(name: string, raw: McpServerEntry, previous: AddS
     cwd: asString(entry.cwd),
     env: env.filter(([key, value]) => !forwarded(key, value)).map(([key, value]) => emptyPair(key, asString(value))),
     name: named,
+    network: entry.network,
     passthrough: env.filter(([key, value]) => forwarded(key, value)).map(([key]) => emptyValue(key)),
     transport: 'stdio'
   }

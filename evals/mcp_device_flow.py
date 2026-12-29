@@ -16,12 +16,14 @@ import tempfile
 import threading
 import time
 from urllib.parse import parse_qs
+sys.path.append(str(Path(__file__).resolve().parents[1]))  # this checkout's tests.fixtures
+from tests.fixtures.child_env import hermes_child_env
 
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 
 
 @contextmanager
-def oauth_fixture(mode="success", *, advertised_base: str | None = None):
+def oauth_fixture(mode="success"):
     wire = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -103,12 +105,11 @@ def oauth_fixture(mode="success", *, advertised_base: str | None = None):
             self.reply(404, {})
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    direct_base = f"http://127.0.0.1:{server.server_port}"
-    base = advertised_base or direct_base
+    base = f"http://127.0.0.1:{server.server_port}"
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        yield direct_base, wire
+        yield base, wire
     finally:
         server.shutdown()
         server.server_close()
@@ -132,15 +133,15 @@ def run_cli(repo, mode):
                         "fixture.meta.json": '{"issuer":"https://old.example"}'}
             for filename, value in previous.items():
                 (token_dir / filename).write_text(value)
-        env = {key: value for key, value in os.environ.items()
-               if not key.startswith("HERMES_") and not any(part in key for part in ("API_KEY", "TOKEN", "SECRET"))}
+        env = hermes_child_env(lambda key: not key.startswith("HERMES_")
+                               and not any(part in key for part in ("API_KEY", "TOKEN", "SECRET")))
         env.update(HOME=str(home), HERMES_HOME=str(home), PYTHONPATH=str(repo), PYTHONDONTWRITEBYTECODE="1")
         command = ["reauth", "fixture"] if mode == "preregistered" else ["login", "fixture", "--flow", "device"]
         argv = [sys.executable, "-m", "hermes_cli.main", "mcp", *command]
         if mode == "persistence":
             # Inject a filesystem write error after real registration/metadata writes.
             argv = [sys.executable, "-c", '''
-from tools import mcp_oauth
+from tools.mcp.auth import storage as mcp_oauth
 write = mcp_oauth._write_json
 def fail_token(path, data):
     if path.name == "fixture.json":

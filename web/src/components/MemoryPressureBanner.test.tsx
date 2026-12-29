@@ -13,7 +13,7 @@ import type {
   StatusResponse,
   MemoryPressureStatus,
   DiskPressureStatus,
-} from "@/lib/api-types";
+} from "@/lib/api";
 
 let container: HTMLDivElement;
 let root: Root;

@@ -1,4 +1,4 @@
-import type { EnvVarInfo } from "./api-types";
+import type { EnvVarInfo } from "./api";
 
 /** Reconcile a successful DELETE /api/env response with the Keys page state. */
 export function removeDeletedEnvVarFromState(

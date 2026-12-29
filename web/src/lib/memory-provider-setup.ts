@@ -1,4 +1,4 @@
-import type { MemoryProviderSetupInfo } from "@/lib/api-types";
+import type { MemoryProviderSetupInfo } from "@/lib/api";
 
 export function setupHasDetails(setup?: MemoryProviderSetupInfo): boolean {
   return Boolean(

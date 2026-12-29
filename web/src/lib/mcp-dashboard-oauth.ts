@@ -1,4 +1,4 @@
-import type { McpOAuthFlow } from "./api-types";
+import type { McpOAuthFlow } from "./api";
 
 type CompleteOptions = {
   serverName: string;

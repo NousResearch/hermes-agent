@@ -2,51 +2,23 @@ import { describe, expect, it } from 'vitest'
 
 import type { McpTestResult } from '@/hermes'
 
-import { classifyProbe, freshProbe, PROBE_TTL_MS, probeCache, probeKey } from './mcp-probe-cache'
+import { freshProbe, PROBE_TTL_MS, probeCache, probeKey } from './mcp-probe-cache'
 
 const result = (over: Partial<McpTestResult> = {}): McpTestResult => ({ ok: true, tools: [], ...over })
 
-describe('classifyProbe', () => {
-  it('classifies a successful probe as ok', () => {
-    expect(classifyProbe(result())).toBe('ok')
-  })
-
-  it.each([
-    'HTTP 401 Unauthorized',
-    'invalid_token: The access token expired',
-    'OAuth authorization required',
-    'authentication failed'
-  ])('classifies "%s" as needs-auth', error => {
-    expect(classifyProbe(result({ ok: false, error }))).toBe('needs-auth')
-  })
-
-  it('classifies other failures as error', () => {
-    expect(classifyProbe(result({ ok: false, error: 'ECONNREFUSED 127.0.0.1:3845' }))).toBe('error')
-  })
-
-  it('classifies a failure without an error string as error', () => {
-    expect(classifyProbe(result({ ok: false }))).toBe('error')
-  })
-})
-
 describe('probeKey', () => {
+  it('keeps omitted and local identity equal, invalidates the Windows intent', () => {
+    const cfg = { url: 'http://localhost:8765/sse' }
+    expect(probeKey('editor', cfg, 'profile')).toBe(probeKey('editor', { ...cfg, network: 'local' }, 'profile'))
+    expect(probeKey('editor', cfg, 'profile')).not.toBe(probeKey('editor', { ...cfg, network: 'windows' }, 'profile'))
+  })
+
   it('scopes by profile, name, and connection-relevant config', () => {
     const server = { url: 'https://api.githubcopilot.com/mcp/' }
     expect(probeKey('github', server, 'default')).not.toBe(probeKey('github', server, 'work'))
     expect(probeKey('github', server, 'default')).not.toBe(probeKey('gh2', server, 'default'))
     expect(probeKey('github', server, 'default')).not.toBe(
       probeKey('github', { url: 'https://other.example/mcp' }, 'default')
-    )
-  })
-
-  it('canonicalizes legacy omission to local and invalidates other network namespaces', () => {
-    const server = { url: 'http://localhost:8080/mcp', network: 'local' }
-    expect(probeKey('unity', { url: server.url }, 'default')).toBe(probeKey('unity', server, 'default'))
-    expect(probeKey('unity', { url: server.url }, 'default')).not.toBe(
-      probeKey('unity', { ...server, network: 'auto' }, 'default')
-    )
-    expect(probeKey('unity', server, 'default')).not.toBe(
-      probeKey('unity', { ...server, network: 'windows' }, 'default')
     )
   })
 

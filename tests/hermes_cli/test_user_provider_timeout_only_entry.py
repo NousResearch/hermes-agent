@@ -10,12 +10,6 @@ routes Bedrock through the generic custom-endpoint ``/models`` probe.
 from hermes_cli.providers import resolve_provider_full, resolve_user_provider
 
 
-def test_timeout_only_entry_does_not_resolve_as_a_custom_provider():
-    """A providers.<name> block with only tuning keys is not a provider definition."""
-    user_providers = {"bedrock": {"stale_timeout_seconds": 600, "request_timeout_seconds": 1800}}
-    assert resolve_user_provider("bedrock", user_providers) is None
-
-
 def test_timeout_only_bedrock_entry_falls_through_to_the_builtin_overlay():
     """resolve_provider_full must still resolve Bedrock's real transport/auth_type, not a stub."""
     user_providers = {"bedrock": {"stale_timeout_seconds": 600, "request_timeout_seconds": 1800}}

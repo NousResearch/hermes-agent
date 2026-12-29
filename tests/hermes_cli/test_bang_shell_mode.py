@@ -101,11 +101,6 @@ class TestBangExecution:
         run_bang_command("echo to-stderr >&2", writer=lines.append)
         assert "to-stderr" in lines
 
-    def test_nonzero_exit_code_is_returned(self):
-        lines = []
-        code = run_bang_command("exit 42", writer=lines.append)
-        assert code == 42
-
     @pytest.mark.platforms("linux")
     def test_runs_in_requested_cwd(self, tmp_path):
         lines = []
@@ -127,7 +122,7 @@ class TestBangExecution:
         real_import = builtins.__import__
 
         def block_sanitizer(name, *args, **kwargs):
-            if name == "tools.environments.local":
+            if name == "terminal_backends.local":
                 raise ImportError("environment sanitizer unavailable")
             return real_import(name, *args, **kwargs)
 

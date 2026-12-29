@@ -1,14 +1,10 @@
-"""Test: the context engine is notified of a compression-boundary rollover.
+"""Test: the context engine is notified of a compression boundary.
 
-When _compress_context rotates session_id (compression split), the active
-context engine receives on_session_start(new_sid, boundary_reason="compression",
-old_session_id=<old>). This lets plugin engines (e.g. hermes-lcm) preserve
-DAG lineage across the split instead of treating it as a fresh /new.
-
-See hermes-lcm#68: after Hermes compresses and mints a new physical session,
-LCM was losing continuity (compression_count: 1, store_messages: 0,
-dag_nodes: 0). With boundary_reason="compression" plugins can distinguish
-this from a real user-initiated /new.
+Compaction runs in place (same session id), and the active context engine
+receives on_session_start(sid, boundary_reason="compression",
+old_session_id=sid). This lets plugin engines (e.g. hermes-lcm) keep DAG
+lineage/checkpoint state across the compaction instead of treating it as a
+fresh /new (hermes-lcm#68).
 """
 
 import os
@@ -18,8 +14,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.fixtures.storage_seed import seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+
 class TestCompressionBoundaryHook:
     def _make_agent(self, session_db):
+        seed_session(session_db, "original-session", "cli")
         with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
             from run_agent import AIAgent
             agent = AIAgent(
@@ -27,20 +27,16 @@ class TestCompressionBoundaryHook:
                 base_url="https://openrouter.ai/api/v1",
                 model="test/model",
                 quiet_mode=True,
-                session_db=session_db,
+                persistence=session_db,
                 session_id="original-session",
                 skip_context_files=True,
                 skip_memory=True,
             )
-            # ROTATION fallback — pin in_place=False regardless of default (#38763).
-            agent.compression_in_place = False
             return agent
 
     def test_on_session_start_called_with_compression_boundary(self):
-        from hermes_state import SessionDB
-
         with tempfile.TemporaryDirectory() as tmpdir:
-            db = SessionDB(db_path=Path(tmpdir) / "test.db")
+            db = storage_handle(Path(tmpdir))
             agent = self._make_agent(db)
 
             # Stub the context compressor: we only need to observe the hook.
@@ -57,7 +53,7 @@ class TestCompressionBoundaryHook:
             # MagicMock auto-creates truthy attrs; explicitly clear the abort
             # flag so the post-compress abort branch in
             # conversation_compression.py does not short-circuit before the
-            # session-id rotation we are asserting on.
+            # compaction commit we are asserting on.
             compressor._last_compress_aborted = False
             agent.context_compressor = compressor
 
@@ -68,9 +64,9 @@ class TestCompressionBoundaryHook:
 
             agent._compress_context(messages, "sys", approx_tokens=10_000)
 
-            # Session_id rotated
-            assert agent.session_id != original_sid, \
-                "compression should rotate session_id when session_db is set"
+            # Compaction runs in place: the session id is kept.
+            assert agent.session_id == original_sid
+            assert agent._last_compaction_in_place is True
 
             # Hook fired with boundary_reason="compression" and old_session_id
             calls = [
@@ -87,19 +83,17 @@ class TestCompressionBoundaryHook:
                 f"boundary_reason='compression', got {calls!r}"
             )
             call = comp_calls[-1]
-            # Positional new session_id
-            assert call.args and call.args[0] == agent.session_id, \
-                f"Expected new session_id as first positional arg, got {call!r}"
+            # Positional session_id (unchanged by in-place compaction)
+            assert call.args and call.args[0] == original_sid, \
+                f"Expected session_id as first positional arg, got {call!r}"
             assert call.kwargs.get("old_session_id") == original_sid, \
                 f"Expected old_session_id={original_sid!r}, got {call.kwargs!r}"
             assert len(comp_calls) == 1
 
     def test_automatic_notification_follows_core_persistence(self):
-        from hermes_state import SessionDB
-
         events = []
         with tempfile.TemporaryDirectory() as tmpdir:
-            db = SessionDB(db_path=Path(tmpdir) / "test.db")
+            db = storage_handle(Path(tmpdir))
             agent = self._make_agent(db)
             compressor = MagicMock()
             compressor.compress.return_value = [
@@ -116,18 +110,19 @@ class TestCompressionBoundaryHook:
                 )
             )
             agent.context_compressor = compressor
-            original_publish = db.publish_compression_child
+            import agent.compaction.persistence.store as archive
+            original_commit = archive.commit_compaction
 
-            def _record_publish(*args, **kwargs):
-                result = original_publish(*args, **kwargs)
+            def _record_commit(*args, **kwargs):
+                result = original_commit(*args, **kwargs)
                 events.append("persist")
                 return result
 
             with patch.object(
-                db, "publish_compression_child", side_effect=_record_publish
+                archive, "commit_compaction", side_effect=_record_commit
             ):
                 agent._compress_context(
-                    [{"role": "user", "content": "request"}],
+                    [{"role": "user", "content": "request " * 100}],
                     "sys",
                     approx_tokens=100,
                 )
@@ -135,10 +130,8 @@ class TestCompressionBoundaryHook:
             assert events == ["persist", "compression"]
 
     def test_failure_before_persistence_does_not_notify(self):
-        from hermes_state import SessionDB
-
         with tempfile.TemporaryDirectory() as tmpdir:
-            db = SessionDB(db_path=Path(tmpdir) / "test.db")
+            db = storage_handle(Path(tmpdir))
             agent = self._make_agent(db)
             compressor = MagicMock()
             compressor.compress.side_effect = RuntimeError("synthetic compression failure")
@@ -154,10 +147,8 @@ class TestCompressionBoundaryHook:
             compressor.on_session_start.assert_not_called()
 
     def test_no_progress_does_not_notify(self):
-        from hermes_state import SessionDB
-
         with tempfile.TemporaryDirectory() as tmpdir:
-            db = SessionDB(db_path=Path(tmpdir) / "test.db")
+            db = storage_handle(Path(tmpdir))
             agent = self._make_agent(db)
             compressor = MagicMock()
             compressor.compress.side_effect = lambda messages, **_kwargs: messages
@@ -175,7 +166,7 @@ class TestCompressionBoundaryHook:
             compressor.on_session_start.assert_not_called()
 
     def test_no_hook_when_no_session_db(self):
-        """Without session_db, session_id does not rotate and the hook is not fired."""
+        """Without session_db nothing is committed and the hook is not fired."""
         from run_agent import AIAgent
         with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
             agent = AIAgent(
@@ -200,23 +191,21 @@ class TestCompressionBoundaryHook:
         original_sid = agent.session_id
         agent._compress_context([{"role": "user", "content": "m"}], "sys", approx_tokens=100)
 
-        # No DB => no rotation => no compression-boundary hook
+        # No DB => no commit => no compression-boundary hook
         assert agent.session_id == original_sid
         comp_calls = [
             c for c in compressor.on_session_start.call_args_list
             if c.kwargs.get("boundary_reason") == "compression"
         ]
         assert not comp_calls, (
-            f"No compression hook should fire without session_db rotation, "
+            f"No compression hook should fire without a session_db commit, "
             f"got {comp_calls!r}"
         )
 
     def test_hook_failure_does_not_break_compression(self):
         """If the context engine raises from on_session_start, compression still completes."""
-        from hermes_state import SessionDB
-
         with tempfile.TemporaryDirectory() as tmpdir:
-            db = SessionDB(db_path=Path(tmpdir) / "test.db")
+            db = storage_handle(Path(tmpdir))
             agent = self._make_agent(db)
 
             compressor = MagicMock()
@@ -238,17 +227,19 @@ class TestCompressionBoundaryHook:
 
             # Must not raise. Input must be large enough that the fake
             # compressor's one-message summary is a genuine shrink — the
-            # no-growth commit guard refuses to rotate on transcript growth.
+            # no-growth commit guard refuses to commit on transcript growth.
             compressed, _prompt = agent._compress_context(
                 [{"role": "user", "content": "m" * 400}], "sys", approx_tokens=100
             )
             assert compressed
-            assert agent.session_id != original_sid
+            assert agent.session_id == original_sid
+            assert agent._last_compaction_in_place is True
 
 class TestSessionCompressEvent:
-    """The session:compress event_callback fires after a compression split."""
+    """The session:compress event_callback fires after an in-place compaction."""
 
     def _make_agent(self, session_db, event_callback=None):
+        seed_session(session_db, "original-session", "cli")
         with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
             from run_agent import AIAgent
             agent = AIAgent(
@@ -256,14 +247,12 @@ class TestSessionCompressEvent:
                 base_url="https://openrouter.ai/api/v1",
                 model="test/model",
                 quiet_mode=True,
-                session_db=session_db,
+                persistence=session_db,
                 session_id="original-session",
                 skip_context_files=True,
                 skip_memory=True,
                 event_callback=event_callback,
             )
-            # ROTATION fallback — pin in_place=False regardless of default (#38763).
-            agent.compression_in_place = False
             return agent
 
     def _stub_compressor(self):
@@ -280,11 +269,9 @@ class TestSessionCompressEvent:
         return compressor
 
     def test_event_emitted_on_compression(self):
-        from hermes_state import SessionDB
-
         events = []
         with tempfile.TemporaryDirectory() as tmpdir:
-            db = SessionDB(db_path=Path(tmpdir) / "test.db")
+            db = storage_handle(Path(tmpdir))
             agent = self._make_agent(
                 db, event_callback=lambda et, ctx: events.append((et, ctx))
             )
@@ -300,6 +287,7 @@ class TestSessionCompressEvent:
             compress_events = [e for e in events if e[0] == "session:compress"]
             assert compress_events, f"session:compress not emitted, got {events!r}"
             _, ctx = compress_events[-1]
-            assert ctx["session_id"] == agent.session_id
-            assert ctx["old_session_id"] == original_sid
+            assert ctx["session_id"] == agent.session_id == original_sid
+            assert ctx["old_session_id"] == ""
+            assert ctx["in_place"] is True
             assert ctx["compression_count"] == 1

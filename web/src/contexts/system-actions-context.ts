@@ -1,5 +1,5 @@
 import { createContext } from "react";
-import type { ActionStatusResponse } from "@/lib/api-types";
+import type { ActionStatusResponse } from "@/lib/api";
 
 export const SystemActionsContext = createContext<SystemActionsState | null>(
   null,

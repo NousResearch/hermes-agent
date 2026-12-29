@@ -4,7 +4,7 @@
  * a phone remembers the repo it drives.
  */
 
-import type { ChatWorkspacesResponse } from "@/lib/api-types";
+import type { ChatWorkspacesResponse } from "@/lib/api";
 
 export interface WorkspaceOption {
   value: string;

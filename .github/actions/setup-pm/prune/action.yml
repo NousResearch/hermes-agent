@@ -10,6 +10,9 @@ inputs:
   lock-source:
     description: Repository checkout whose uv.lock selects the kept entries.
     required: true
+  contents:
+    description: lock keeps every wheel the lock resolves; built keeps only wheels built from source.
+    default: lock
 runs:
   using: node24
   main: index.mjs

@@ -67,19 +67,27 @@ export function useClarifyKeys({
     [formRef, onOtherFocus]
   )
 
+  // A multi-select is never "open": zero picks is a valid answer ("pick any"). Counting it
+  // open would let plain Enter jump onto its first row, where Enter only toggles a choice,
+  // so mashing Enter would flip that choice on and off forever and never send the set.
+  const isOpen = useCallback(
+    (question: ClarifyQuestion | undefined) => Boolean(question && !question.multiSelect && !isStaged(question)),
+    [isStaged]
+  )
+
   const nextUnstaged = useCallback(
     (index: number): null | number => {
       for (let offset = 1; offset < questions.length; offset += 1) {
         const candidate = (index + offset) % questions.length
 
-        if (!isStaged(questions[candidate])) {
+        if (isOpen(questions[candidate])) {
           return candidate
         }
       }
 
       return null
     },
-    [isStaged, questions]
+    [isOpen, questions]
   )
 
   const pick = useCallback(
@@ -123,6 +131,42 @@ export function useClarifyKeys({
     [active, choices.length, onClear, otherRows, questionIndex, row]
   )
 
+  // Plain Enter submits the set only once no question is open, from any question (the last one
+  // included); otherwise it moves to the first open one, so a set is never sent half answered by
+  // accident (Cmd/Ctrl+Enter still submits from anywhere).
+  const advance = useCallback(() => {
+    const next = questions.findIndex(isOpen)
+
+    if (next < 0) {
+      onConfirm()
+    } else if (questions[next]?.choices?.length) {
+      setCursor({ question: next, row: 0 })
+    } else {
+      focusOther(next)
+    }
+  }, [focusOther, isOpen, onConfirm, questions])
+
+  /** Enter in a question's Other field: once it holds an answer, the same as Enter on a staged row. */
+  const submitOther = useCallback(
+    (index: number) => {
+      const question = questions[index]
+
+      if (!question || !isStaged(question)) {
+        return
+      }
+
+      // The field gives the card its keys back, or the next question's rows could not take them.
+      const field = formRef.current?.ownerDocument.activeElement
+
+      if (field instanceof HTMLElement) {
+        field.blur()
+      }
+
+      advance()
+    },
+    [advance, formRef, isStaged, questions]
+  )
+
   const activate = useCallback(() => {
     if (!active) {
       return
@@ -137,7 +181,7 @@ export function useClarifyKeys({
     }
 
     if (isStaged(active, row)) {
-      onConfirm()
+      advance()
 
       return
     }
@@ -149,7 +193,7 @@ export function useClarifyKeys({
     }
 
     focusOther(questionIndex)
-  }, [active, focusOther, isStaged, onConfirm, pick, questionIndex, row])
+  }, [active, advance, focusOther, isStaged, pick, questionIndex, row])
 
   useEffect(() => {
     if (!enabled || !active) {
@@ -214,5 +258,14 @@ export function useClarifyKeys({
     shortcuts
   ])
 
-  return { activeQuestion: questionIndex, cursorRow: row, focusQuestion, focusRow, onOtherFocus, pick }
+  return {
+    activeQuestion: questionIndex,
+    cursorRow: row,
+    focusOther,
+    focusQuestion,
+    focusRow,
+    onOtherFocus,
+    pick,
+    submitOther
+  }
 }

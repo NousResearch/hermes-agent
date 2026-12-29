@@ -1362,7 +1362,7 @@ export interface HermesConnection {
   nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
   // 'profile': the profile's own saved override, which wins over the window's saved connection.
-  source?: 'env' | 'local' | 'profile' | 'settings'
+  source?: 'env' | 'local' | 'profile' | 'registry' | 'settings'
   token: string
   wsUrl: string
   logs: string[]

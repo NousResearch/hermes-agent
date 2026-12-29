@@ -258,6 +258,32 @@ def test_onepassword_multi_url_item_binds_every_saved_web_origin():
     assert _web_origins(["androidapp://com.x"]) == ("androidapp://com.x",)
 
 
+@pytest.mark.parametrize("key", ["OP_SERVICE_ACCOUNT_TOKEN", "CUSTOM_OP_TOKEN"])
+def test_routed_onepassword_uses_own_bootstrap_only(tmp_path, monkeypatch, key):
+    from agent.runtime_scope import bind_profile_scope
+    from agent.secret_scope import get_secret
+    from agent.vault_backends.onepassword import OnePasswordLoginBackend
+
+    monkeypatch.setenv(key, "launch-token")
+    cfg = {"service_account_token_env": key}
+    home = tmp_path / "secondary"
+    home.mkdir()
+    (home / ".op.env").write_text(f"{key}=profile-token\n", encoding="utf-8")
+    with bind_profile_scope(home):
+        backend = OnePasswordLoginBackend(cfg)
+        assert backend.is_unlocked()
+        assert backend._env(None)["OP_SERVICE_ACCOUNT_TOKEN"] == "profile-token"
+        assert get_secret(key) is None  # bootstrap is not a general-purpose secret source
+        assert os.environ[key] == "launch-token"
+
+    with bind_profile_scope(tmp_path):
+        assert not OnePasswordLoginBackend(cfg).is_unlocked()
+
+    (home / ".env").write_text(f"{key}=override\n", encoding="utf-8")
+    with bind_profile_scope(home):
+        assert OnePasswordLoginBackend(cfg)._env(None)["OP_SERVICE_ACCOUNT_TOKEN"] == "override"
+
+
 def test_onepassword_backend_env_forwards_config_directory(monkeypatch):
     """Vault reads use the same explicit 1Password CLI config location."""
     from agent.vault_backends.onepassword import OnePasswordLoginBackend

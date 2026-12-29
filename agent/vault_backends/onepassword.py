@@ -36,9 +36,17 @@ class OnePasswordLoginBackend(LoginBackend):
 
     def __init__(self, cfg: Optional[dict] = None):
         self.cfg = cfg or {}
-        from agent.secret_scope import get_secret
+        from agent.secret_scope import current_secret_scope_home, get_secret
         env_name = str(self.cfg.get("service_account_token_env") or "OP_SERVICE_ACCOUNT_TOKEN")
-        self._service_token = get_secret(env_name, "") or ""
+        token = get_secret(env_name)
+        if token is None and (home := current_secret_scope_home()):
+            # Routed scopes omit .op.env. Read only this backend's bootstrap key
+            # from the bound local profile, never from the launch environment.
+            from agent.runtime_scope import owns_bound_scope
+            from hermes_cli.profile_env import load_env_file
+            if owns_bound_scope(home):
+                token = load_env_file(Path(home) / ".op.env").get(env_name)
+        self._service_token = token or ""
         self._item_vaults: dict[str, str] = {}  # item id -> vault id from the latest ``item list``
 
     # ── auth ────────────────────────────────────────────────────────────────

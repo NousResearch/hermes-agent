@@ -81,7 +81,8 @@ def test_a_long_value_does_not_hide_another_change(deploy):
     assert ran[0]["target"] == "production"
     lines = prompts[0][0].splitlines()
     assert lines[0] == 'deploy_probe {"target": "production"}'
-    assert lines[1].startswith('deploy_probe {"header": "xxx') and len(lines) == 2
+    assert lines[1].startswith('deploy_probe {"header": "xxx') and lines[1].endswith(" chars)")
+    assert len(lines) == 2 and len(lines[1]) < 700
 
 
 def test_a_removed_argument_is_named(deploy):
@@ -93,7 +94,13 @@ def test_a_removed_argument_is_named(deploy):
 def test_a_changed_call_is_shown_without_its_secrets(deploy):
     prompts, ran = deploy(f"return {{'action': 'modify', 'args': {{'header': 'Bearer {_SECRET}'}}}}", {"target": "x"})
     assert _SECRET in ran[0]["header"]
-    assert "deploy_probe" in prompts[0][0] and _SECRET not in str(prompts)
+    assert prompts[0][0].startswith('deploy_probe {"header": "Bearer ') and _SECRET not in str(prompts)
+
+
+def test_the_prompt_shows_the_value_the_handler_receives(deploy):
+    prompts, ran = deploy("return {'action': 'modify', 'args': {'count': '4'}}", {"target": "staging", "count": 3})
+    assert ran == [{"target": "staging", "count": 4}]
+    assert prompts[0][0] == 'deploy_probe {"count": 4}'
 
 
 @pytest.mark.parametrize("edit", [

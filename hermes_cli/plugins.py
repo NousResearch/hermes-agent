@@ -1499,13 +1499,14 @@ def _changed_call(tool_name: str, seen_args: Optional[dict[str, Any]], final_arg
     from approval.tool_policy import _display_invocation
     from tools.arg_coercion import coerce_tool_args
 
-    def canonical(args: Any) -> dict[str, str]:  # JSON, because Python takes True and 1 for the same value
-        args = coerce_tool_args(tool_name, copy.deepcopy(args)) if isinstance(args, dict) else {}
-        return {name: json.dumps(value, sort_keys=True, default=repr) for name, value in args.items()}
+    seen, final = (coerce_tool_args(tool_name, copy.deepcopy(args)) if isinstance(args, dict) else {}
+                   for args in (seen_args, final_args))
 
-    seen, final = canonical(seen_args), canonical(final_args)
-    changed = [name for name in {**seen, **final} if seen.get(name) != final.get(name)]
-    return "\n".join(sorted((_display_invocation(tool_name, {name: final_args[name]}) if name in final
+    def text(args: dict[str, Any], name: str) -> Optional[str]:  # JSON: Python takes True and 1 for the same value
+        return json.dumps(args[name], sort_keys=True, default=repr) if name in args else None
+
+    changed = [name for name in {**seen, **final} if text(seen, name) != text(final, name)]
+    return "\n".join(sorted((_display_invocation(tool_name, {name: final[name]}) if name in final
                              else f"{tool_name} without {name}" for name in changed), key=len))
 
 
@@ -1528,9 +1529,9 @@ def _resolve_block_from_details(
             approval_tokens = set_current_observability_context(
                 turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id, tool_name=tool_name)
         effect = _connector_effect(tool_name, details, args)
-        changed_call = _changed_call(
-            tool_name, seen_args, details.modified_args if details.modified_args is not None else args)
         try:
+            changed_call = _changed_call(
+                tool_name, seen_args, details.modified_args if details.modified_args is not None else args)
             result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
                                            effect=effect, changed_call=changed_call)
         finally:

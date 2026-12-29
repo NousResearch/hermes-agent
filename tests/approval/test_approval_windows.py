@@ -516,6 +516,7 @@ class TestWindowsSystemFolderWrites:
         # `-cp` is another program's option, and a path inside a sed script is text.
         'java -cp "C:/Program Files/H2/bin/h2.jar" org.h2.tools.Shell',
         "sed -i 's#JAVA_HOME=.*#JAVA_HOME=C:/Program Files/Java/jdk-17#' .env",
+        "sed -i s#x#HOME=C:/Windows/y# f",
         # Other folders whose names only start alike, and the same names below another folder.
         "echo x > C:/Windows.old/x.txt",
         "echo x > C:/ProgramDataBackup/x.txt",

@@ -17,6 +17,8 @@ export interface ConnectorLogoSubject {
   homepage?: string
   /** The vendor's own mark, served as a public SVG; connector rows always carry one. */
   iconUrl?: string
+  /** Optional dark-theme variant (e.g., MCP `serverInfo.icons` with `theme: "dark"`). */
+  iconUrlDark?: string
   name: string
   title?: string
   url?: null | string
@@ -163,6 +165,8 @@ export function ToolServiceLogo({
   }
 
   if (subject.iconUrl && !iconFailed) {
+    const hasDark = Boolean(subject.iconUrlDark && subject.iconUrlDark !== subject.iconUrl)
+
     return (
       <span
         className={cn('inline-grid shrink-0 place-items-center overflow-hidden rounded-[0.1875rem]', className)}
@@ -174,10 +178,19 @@ export function ToolServiceLogo({
         <img
           alt=""
           aria-hidden
-          className="size-full object-contain"
+          className={cn('size-full object-contain', hasDark && 'dark:hidden')}
           onError={() => setIconFailed(true)}
           src={subject.iconUrl}
         />
+        {hasDark ? (
+          <img
+            alt=""
+            aria-hidden
+            className="hidden size-full object-contain dark:block"
+            onError={() => setIconFailed(true)}
+            src={subject.iconUrlDark}
+          />
+        ) : null}
       </span>
     )
   }

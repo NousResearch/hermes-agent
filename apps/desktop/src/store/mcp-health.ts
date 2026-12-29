@@ -217,9 +217,22 @@ async function sweep(): Promise<void> {
   // getServers drops non-object entries (a bare `name:` in config.yaml parses
   // as `null`), so the lookups below never read off a null entry.
   const servers = getServers(configResult.value)
+  const logoMap = buildConfigLogoMap(servers)
 
-  setMcpServerLogosForOwner(sourceKey, buildConfigLogoMap(servers))
+  if (statusResult.status === 'fulfilled') {
+    for (const row of statusResult.value.servers) {
+      const key = mcpServerLogoKey(row.name)
+      const iconUrl = typeof row.icon_url === 'string' && row.icon_url.trim() ? row.icon_url.trim() : undefined
+      const iconUrlDark =
+        typeof row.icon_url_dark === 'string' && row.icon_url_dark.trim() ? row.icon_url_dark.trim() : undefined
 
+      if (key && (iconUrl || iconUrlDark)) {
+        logoMap[key] = { ...logoMap[key], iconUrl, iconUrlDark }
+      }
+    }
+  }
+
+  setMcpServerLogosForOwner(sourceKey, logoMap)
   if (statusResult.status !== 'fulfilled') {
     // Backend too old to report MCP runtime state, or status RPC timed out —
     // configured URLs are still published above; health checks retry next tick.

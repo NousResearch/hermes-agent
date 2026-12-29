@@ -143,6 +143,39 @@ def test_a_declined_job_is_an_answer_not_a_tool_failure(cron_store, monkeypatch)
     assert "dangerous" not in json.loads(raw)["error"]
 
 
+@pytest.mark.parametrize("outcome, cause, said", [
+    ("denied", None, "The user declined this on the schedule card"),
+    ("timeout", None, "The user did not answer the schedule card in time"),
+    ("cancelled", None, "Nobody could answer the schedule card"),
+    ("cancelled", "dismissed", "The user sent a new message instead of answering the schedule card"),
+    ("cancelled", "input_first", "The user's next message was already waiting"),
+    ("notify_failed", None, "The schedule card was not approved"),
+])
+def test_a_card_that_did_not_approve_forbids_only_the_unprompted_retry(cron_store, monkeypatch, outcome, cause, said):
+    """#178680: the result bans re-asking on the model's own, and says a later user request is a new one, so
+    a model that read "do not retry it" as permanent still calls the tool again when the person asks."""
+    from approval import schedule_card
+    _asking(monkeypatch, "once")
+    result = {"approved": False, "outcome": outcome}
+    if cause == "dismissed":
+        result["message"] = schedule_card.DISMISSED_BY_INPUT
+    elif cause == "input_first":
+        result["message"] = schedule_card.INPUT_CAME_FIRST
+    monkeypatch.setattr(schedule_card, "ask_schedule_card", lambda **_k: result)
+    out = json.loads(registry.dispatch("cronjob_manage", dict(_CREATE)))
+    assert out["declined"] is True and said in out["error"], out
+    assert "Do not retry it on your own" in out["error"]
+    assert "if the user asks for it, that is a new request, so call this again" in out["error"]
+    assert cron_store.load_jobs() == []
+
+
+def test_the_tool_description_says_a_later_user_request_is_a_new_one():
+    """#178680: a model that only read the schema treated the declined-card ban as standing."""
+    description = registry.get_schema("cronjob_manage")["description"]
+    assert "never retry it on your own" in description
+    assert "if the user then asks for it, that is a new request, so call this again" in description
+
+
 @pytest.mark.parametrize("how", ["no_ui", "api_server", "kanban"])
 def test_where_no_card_is_shown_the_job_saves_and_no_line_urges_one(cron_store, monkeypatch, how, caplog):
     """The gate and the proactive prompt line read one predicate (GottZ 3.1/3.2, salch-cred 3): wherever

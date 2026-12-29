@@ -196,7 +196,7 @@ def _native_payload_needs_post_admission_enrichment(native: dict) -> bool:
     event: dict[str, object] = raw_event if isinstance(raw_event, dict) else {}
     if event.get('reply_to_text') and event.get('reply_to_message_id'):
         return True
-    if event.get('channel_context'):
+    if event.get('channel_context') or event.get('attachment_note'):
         return True
     if (native.get('message_type') or event.get('message_type')) in ('voice', 'audio', 'video'):
         return True

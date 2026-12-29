@@ -143,6 +143,19 @@ def test_ordinary_files_in_docker_volumes_still_deliver(home, monkeypatch):
     assert validate_media_delivery_path("/project/.npmrc") == str((project / ".npmrc").resolve())
 
 
+def test_own_home_mounted_as_a_private_container_folder_is_refused(home, monkeypatch):
+    """The user's own home is exempt as a system prefix (``/root``), not as the host side of a store."""
+    (home / ".credentials.json").write_text("AUTH_TOKEN=placeholder", encoding="utf-8")
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{home}:/root/.claude"]))
+    monkeypatch.setattr("gateway.platforms.base._MEDIA_DELIVERY_DENIED_PREFIXES", (str(home),))  # as run by root
+    assert validate_media_delivery_path("/root/.claude/.credentials.json") is None
+    assert validate_media_delivery_path(str(home / ".credentials.json")) is None
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", "[]")
+    assert validate_media_delivery_path(str(home / "report.pdf")) == str((home / "report.pdf").resolve())
+    assert validate_media_delivery_path(str(home / ".netrc")) is None
+
+
 def test_refused_terminal_policy_keeps_a_named_credential_in_the_reply(home):
     """No container runs under a refused policy, so its volumes are not consulted and the reply survives."""
     token = set_terminal_scope(TerminalPolicyRefusal("unreadable config"))

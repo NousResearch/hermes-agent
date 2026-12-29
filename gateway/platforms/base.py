@@ -839,14 +839,17 @@ def _media_delivery_recency_seconds() -> float:
 
 
 def _media_delivery_denied_paths() -> list[Path]:
-    """Paths never delivered; homes are ~, $HOME, HERMES_REAL_HOME, {home}/home and all profiles' Docker homes."""
+    """Paths never delivered; homes are ~, $HOME, HERMES_REAL_HOME, {home}/home and all profiles' Docker homes.
+    A system prefix that IS the running user's own home is left out: ``/root`` is listed so a non-root gateway can't
+    deliver another user's home, but a root-run gateway's own deliverables live under ``$HOME=/root``."""
+    own_home = _resolve_path(Path(os.path.expanduser("~")))
     real_home = _or_default(get_real_home, "", exc=(OSError, RuntimeError, ValueError))
     homes = dict.fromkeys(Path(h) for h in (os.path.expanduser("~"), os.environ.get("HOME"), real_home) if h)
     active = _or_default(lambda: [get_sandbox_dir()], [], exc=(OSError,))
     homes.update(dict.fromkeys([*(r / "home" for r in _credential_home_roots()), *(
         h for d in (*active, *(r / "sandboxes" for r in _credential_home_roots()))
         for h in _or_default(lambda d=d: list(d.glob("docker/*/home")), [], exc=(OSError,)))]))
-    return [*map(Path, _MEDIA_DELIVERY_DENIED_PREFIXES),
+    return [*(p for p in map(Path, _MEDIA_DELIVERY_DENIED_PREFIXES) if _resolve_path(p) != own_home),
             *(home / sub for home in homes for sub in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS),
             *(r / rel for r in _credential_home_roots() for rel in _ROOT_CREDENTIAL_PATHS),
             *docker_volume_credential_paths(), *relocated_cli_login_files(), *_kanban_board_db_paths()]
@@ -862,16 +865,11 @@ def _resolve_path(path: Path, *, strict: bool = False, expand: bool = False) -> 
 
 
 def _path_under_denied_prefix(resolved: Path) -> bool:
-    """True if ``resolved`` lives under a deny-listed system path — except a denied prefix that
-    IS the running user's own home: ``/root`` is listed so a non-root gateway can't deliver
-    another user's home, but a root-run gateway's own deliverables live under ``$HOME=/root``.
-    Credential sub-dirs (``~/.ssh``, ``~/.hermes/.env``) stay blocked (more-specific entries)."""
-    home = _resolve_path(Path(os.path.expanduser("~")))
+    """True if ``resolved`` lives under a deny-listed path. Under ``$HOME`` the credential sub-dirs
+    (``~/.ssh``, ``~/.hermes/.env``) are entries of their own."""
     for denied in _media_delivery_denied_paths():
         resolved_denied = _resolve_path(denied, expand=True)
-        if resolved_denied is None:
-            continue
-        if deny_path_under(resolved, resolved_denied) and resolved_denied != home:
+        if resolved_denied is not None and deny_path_under(resolved, resolved_denied):
             return True
     return False
 

@@ -90,6 +90,13 @@ export function freezeQueuedDraftText(
 const queueDrainTarget = (queueKey: string, runtimeSessionId: null | string) =>
   isFreshDraftScope(queueKey) ? {} : { sessionId: runtimeSessionId, storedSessionId: queueKey }
 
+// Images join the running turn only in steer mode; elsewhere a second Enter keeps sending them now.
+const enterSteersEntry = (entry: QueuedPromptEntry, mode?: BusyInputMode | null) =>
+  !entry.displayKind &&
+  !entry.displayText &&
+  isSteerableEntry(entry) &&
+  (!entry.attachments.length || mode === 'steer')
+
 interface UseComposerQueueArgs {
   activeQueueSessionKey: string | null
   attachments: ComposerAttachment[]
@@ -890,10 +897,7 @@ export function useComposerQueue({
         )
       }
 
-      // Images join the running turn only in steer mode; elsewhere this Enter keeps sending them now.
-      const steers = entry && isSteerableEntry(entry) && (!entry.attachments.length || busyInputMode === 'steer')
-
-      if (!busy || !entry || entry.displayKind || entry.displayText || !steers) {
+      if (!busy || !entry || !enterSteersEntry(entry, busyInputMode)) {
         return sendQueuedUnlessPaused(id)
       }
 

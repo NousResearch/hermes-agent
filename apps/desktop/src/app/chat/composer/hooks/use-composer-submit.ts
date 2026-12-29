@@ -35,7 +35,7 @@ import type { ReplyTarget } from '@/store/reply-target'
 import { clearReplyTarget, replyTargetFor, setReplyTarget } from '@/store/reply-target'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 
-import { interruptAttachment } from '../busy-submit-state'
+import { interruptAttachment, steersImages } from '../busy-submit-state'
 import { cloneAttachments, liveComposerDraft, type QueueEditState } from '../composer-utils'
 import { onComposerSubmitRequest } from '../focus'
 import { pathifyRefs } from '../path-refs'
@@ -586,14 +586,7 @@ export function useComposerSubmit({
       } else {
         heldEnterRef.current = { scope: draftKey(draftScopeRef.current), text }
       }
-    } else if (
-      busyInputMode === 'steer' &&
-      !blockingPrompt &&
-      attachments.length &&
-      steerCarries(attachments) &&
-      !SLASH_COMMAND_RE.test(text.trim())
-    ) {
-      // Images join the running turn with the words. Every other file kind queues below.
+    } else if (steersImages(busyInputMode, attachments, text, blockingPrompt)) {
       steerDraft('steer')
     } else if (interruptAttachment(busyInputMode, attachments.length, blockingPrompt, compacting)) {
       if (serverOwnsComposerQueue(sessionId ?? activeQueueSessionKey) && !backendTransition) {

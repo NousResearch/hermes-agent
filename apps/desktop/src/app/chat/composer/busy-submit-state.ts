@@ -1,4 +1,8 @@
+import { SLASH_COMMAND_RE } from '@hermes/shared'
+
 import type { BusyInputMode } from '@/store/busy-input-mode'
+import type { ComposerAttachment } from '@/store/composer'
+import { steerCarries } from '@/store/composer-queue'
 
 export type ComposerBusyAction = 'interrupt' | 'steer' | 'queue' | 'stop'
 
@@ -29,6 +33,11 @@ export interface BusySubmitState {
 export function interruptAttachment(mode: BusyInputMode | null, count: number, blocked: boolean, compacting: boolean) {
   return mode === 'interrupt' && count > 0 && !blocked && !compacting
 }
+
+/** Whether a busy Enter takes a draft with files into the running turn: steer mode, images only. Every
+ *  other file kind queues, and a slash command executes. */
+export const steersImages = (mode: BusyInputMode | null, files: ComposerAttachment[], text: string, blocked: boolean) =>
+  mode === 'steer' && !blocked && files.length > 0 && steerCarries(files) && !SLASH_COMMAND_RE.test(text.trim())
 
 /** The Send button's gate plus the busy-turn routing (steer / queue / stop). */
 export function deriveBusySubmitState({

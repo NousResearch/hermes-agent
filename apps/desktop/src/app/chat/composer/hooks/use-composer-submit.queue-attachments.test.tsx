@@ -3,6 +3,7 @@ import type { PropsWithChildren } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
+import type { BusyInputMode } from '@/store/busy-input-mode'
 import type { ComposerAttachment } from '@/store/composer'
 import { $queuedPromptsBySession, getQueuedPrompts } from '@/store/composer-queue'
 import { $notifications, clearNotifications } from '@/store/notifications'
@@ -23,12 +24,21 @@ import { useComposerSubmit } from './use-composer-submit'
 const SESSION_KEY = 'stored-session-queue-attachments'
 const image: ComposerAttachment = { id: 'shot', kind: 'image', label: 'shot.png', path: '/tmp/shot.png' }
 
-function renderComposer(text: string, { attachments = [image], busy = true, disabled = false } = {}) {
+function renderComposer(
+  text: string,
+  {
+    attachments = [image],
+    busy = true,
+    busyInputMode = 'interrupt' as BusyInputMode,
+    disabled = false,
+    steered = true
+  } = {}
+) {
   const draftRef = { current: text }
   const editor = window.document.createElement('div')
   editor.textContent = text
   const onSubmit = vi.fn<ChatBarProps['onSubmit']>(async () => true)
-  const onSteer = vi.fn(async () => true)
+  const onSteer = vi.fn<NonNullable<ChatBarProps['onSteer']>>(async () => steered)
 
   const clearDraft = () => {
     draftRef.current = ''
@@ -62,7 +72,7 @@ function renderComposer(text: string, { attachments = [image], busy = true, disa
       return useComposerSubmit({
         ...shared,
         activeQueueSessionKeyRef: { current: SESSION_KEY },
-        busyInputMode: 'interrupt',
+        busyInputMode,
         disabled,
         draftScopeRef: { current: SESSION_KEY },
         drainNextQueued: async () => false,
@@ -94,6 +104,18 @@ describe('a typed /queue or /steer with an attachment while a turn runs', () => 
     cleanup()
     $queuedPromptsBySession.set({})
     clearNotifications()
+  })
+
+  it.each([true, false])('steer mode sends an image into the running turn; refused, it queues once (taken: %s)', async taken => {
+    const { editor, hook, onSteer, onSubmit } = renderComposer('match this', { busyInputMode: 'steer', steered: taken })
+
+    await act(async () => hook.result.current.submitDraft())
+
+    expect(onSteer).toHaveBeenCalledExactlyOnceWith('match this', 'steer', undefined, [expect.objectContaining(image)])
+    expect(editor.textContent).toBe('')
+    expect(onSubmit.mock.calls.map(([text, options]) => [text, options?.fromQueue, options?.attachments])).toEqual(
+      taken ? [] : [['match this', true, [expect.objectContaining(image)]]]
+    )
   })
 
   it('queues the words after /queue with the image, as the queue action would', async () => {

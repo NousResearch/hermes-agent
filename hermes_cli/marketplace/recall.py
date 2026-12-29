@@ -31,7 +31,15 @@ def _package_routines(home: Path) -> set[str] | None:
         baseline = ownership.read_baseline(home)
     except (OSError, ownership.LifecycleError):
         return None
-    return set(baseline.shipped_routines) if baseline else None
+    if baseline is None:
+        return None
+    ours = set(baseline.shipped_routines)
+    try:
+        # An unfinished update has not recorded the routines it added yet.
+        marker = ownership.read_bytes(home, ownership._PENDING)
+        return ours | ownership.added_routines(marker)
+    except (OSError, ValueError):
+        return ours
 
 
 def known_recalls(

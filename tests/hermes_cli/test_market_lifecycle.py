@@ -1035,3 +1035,65 @@ def test_a_recall_pauses_an_edited_routine_of_a_copy_with_an_older_receipt_or_no
     review_apply(home, release(tmp_path, "2.0.0", prompt="theirs"))
     assert enabled(home) == {PULSE} and rows(home)[0]["prompt"] == "mine"
     assert recall_pauses(home) == {PULSE}
+
+
+def interrupted(home, stage, monkeypatch):
+    """Update to *stage*, but stop before the receipt, as a killed process does."""
+    publish = market._publish
+
+    def stop_before_receipt(home, write):
+        if write.key == RECEIPT:
+            raise InterruptedError
+        publish(home, write)
+
+    with monkeypatch.context() as m:
+        m.setattr(market, "_publish", stop_before_receipt)
+        m.setattr(market, "_restore", lambda *_: None)
+        with pytest.raises(InterruptedError):
+            review_apply(home, stage)
+
+
+@pytest.mark.parametrize("stops", [1, 2])
+def test_recovering_onto_a_newer_release_keeps_what_the_interrupted_update_added(
+    tmp_path, monkeypatch, stops
+):
+    added, mine = "skills/added/SKILL.md", "skills/mine/SKILL.md"
+    home = install_shipping(tmp_path, SKILL, OTHER)
+    put(home, mine, "personal")
+    schedule = {"kind": "interval", "minutes": 60}
+    edit_jobs(home, {"id": "mine", "prompt": "Mine", "schedule": schedule})
+    v2 = shipping(tmp_path, "2.0.0", SKILL, OTHER, added, mine)
+    interrupted(home, with_routines(v2, PULSE, "mine", "fresh"), monkeypatch)
+    shutil.rmtree((home / OTHER).parent)
+    release_skill(home, (home / OTHER).parent)
+    put(home, OTHER, "personal")
+    if stops == 2:
+        v3 = shipping(tmp_path, "3.0.0", SKILL, OTHER)
+        interrupted(home, with_routines(v3, PULSE), monkeypatch)
+    v4 = shipping(tmp_path, "4.0.0", SKILL, OTHER, added, mine)
+    v4 = with_routines(v4, PULSE, "mine", "fresh")
+    assert review_apply(home, v4).recovering
+    assert not (home / market._PENDING).exists()
+    with profile_config_scope(home), jobs.use_cron_store(home):
+        for key in ("mine", "fresh"):
+            jobs.resume_job(key)
+    assert recall_pauses(home) == {"fresh"} and enabled(home) == {"mine"}
+    assert blocked_after_recall(home, SKILL, OTHER, added, mine) == {SKILL, added}
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_recall_during_an_interrupted_update_pauses_the_routine_it_added(
+    tmp_path, monkeypatch, damaged
+):
+    home = install(tmp_path, release(tmp_path, "1.0.0"))
+    turn_on(home)
+    edit_jobs(home, {"id": "mine", "prompt": "Mine", "enabled": True})
+    new = with_routines(release(tmp_path, "2.0.0"), PULSE, "mine", "fresh")
+    interrupted(home, new, monkeypatch)
+    with profile_config_scope(home), jobs.use_cron_store(home):
+        jobs.resume_job("fresh")
+    if damaged:
+        put(home, market._PENDING, "{")
+    # Without a readable marker only the receipt says what the package put here.
+    assert recall_pauses(home) == ({PULSE} if damaged else {PULSE, "fresh"})
+    assert "mine" in enabled(home)

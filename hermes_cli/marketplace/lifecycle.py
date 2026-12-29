@@ -37,6 +37,7 @@ from hermes_cli.marketplace.ownership import (
     LifecycleError,
     Prints,
     Stage,
+    added_routines,
     checked_path,
     digest,
     encoded,
@@ -50,6 +51,7 @@ from hermes_cli.marketplace.ownership import (
     released_skills,
     skill_dirs,
     unreleased,
+    written_items,
 )
 from hermes_cli.plugin_catalog import _normalize_repo
 from hermes_cli.profile_distribution import MANIFEST_FILENAME
@@ -210,11 +212,11 @@ def _merge_files(home: Path, old: Baseline, stage: Stage, merge: _Merge) -> Prin
 
 
 def _shipped_skills(
-    home: Path, old: Baseline, files: Prints, resume: frozenset[str], released: set[str]
+    home: Path, old: Baseline, files: Prints, written: set[str], released: set[str]
 ) -> tuple[str, ...]:
     """The skills a recall covers: those the package put here, edited and retired ones too. A folder that is
     gone was deleted, so whatever is made in its place later is the user's."""
-    ours = {*old.shipped_skills, *skill_dirs(dict.fromkeys(resume, ""))}
+    ours = {*old.shipped_skills, *skill_dirs(dict.fromkeys(written, ""))}
     left = {k for k in ours if (home / k / "SKILL.md").is_file()}
     return tuple(sorted({*unreleased(left, released), *skill_dirs(files)}))
 
@@ -359,16 +361,12 @@ def _merge_jobs(live: dict[str, Job], old: Baseline, stage: Stage, merge: _Merge
 
 
 def _shipped_routines(
-    old: Baseline, routines: dict[str, Prints | None], merge: _Merge
+    old: Baseline, routines: dict[str, Prints | None], legacy: bool, added: set[str]
 ) -> tuple[str, ...]:
     """The routines a recall or a new source pauses. One kept out because the user already had a job with its ID
     is not the package's. A copy without a receipt cannot tell, so there it counts."""
-    ours = {
-        k
-        for k, prints in routines.items()
-        if prints or merge.legacy or f"routine:{k}:add-paused" in merge.resume
-    }
-    return tuple(sorted(ours.union(old.shipped_routines)))
+    ours = {k for k, prints in routines.items() if prints or legacy}
+    return tuple(sorted(ours.union(old.shipped_routines, added)))
 
 
 def _live_routines(home: Path, stage: Stage) -> dict[str, Job]:
@@ -561,7 +559,10 @@ def _plan(
             for k in running - known
             if used.get(k)
         ]
-    shipped = _shipped_routines(old, routines, merge)
+    # Also when that update was to another release: this one takes over what it already put here.
+    written = written_items(marker)
+    added = added_routines(marker) & live.keys()
+    shipped = _shipped_routines(old, routines, merge.legacy, added)
     if moved:
         stops = {row.id for row in changes if row.pauses}
         changes = _pause_all(changes, running.intersection(shipped) | stops, live)
@@ -582,7 +583,7 @@ def _plan(
         new,
         files=files,
         routines=routines,
-        shipped_skills=_shipped_skills(home, old, files, merge.resume, released),
+        shipped_skills=_shipped_skills(home, old, files, written, released),
         shipped_routines=shipped,
     ).serialize()
     retired = [k for k, v in old.files.items() if v and k not in new.files]
@@ -631,6 +632,7 @@ def _plan(
         {
             "fingerprint": fingerprint,
             "changes": sorted(merge.resume.union(merge.changes)),
+            "earlier": sorted(written - merge.resume),
             "released": sorted(released),
         }
     )

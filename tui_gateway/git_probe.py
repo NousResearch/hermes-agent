@@ -32,11 +32,13 @@ def run_git(cwd: str, *args: str) -> str:
     # session history's cwds, so the stat pays off.
     if not cwd or not os.path.isdir(cwd):
         return ""
-    # A workspace refresh can visit thousands of scratch directories. Only ask Git
-    # for a worktree root when the physical ancestry has a .git directory or file.
+    # A workspace refresh can visit thousands of scratch directories. A Git
+    # directory with core.worktree may have HEAD but no .git entry. Either
+    # marker is just a hint: let Git validate it and resolve the worktree.
     if args == _SHOW_TOPLEVEL:
         directory = os.path.realpath(cwd)
-        while not os.path.exists(os.path.join(directory, ".git")):
+        while not (os.path.exists(os.path.join(directory, ".git"))
+                   or os.path.lexists(os.path.join(directory, "HEAD"))):
             parent = os.path.dirname(directory)
             if parent == directory:
                 return ""

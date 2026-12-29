@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Commit, branch or tag to build
+        description: Commit (SHA), branch or tag of this repository to build
         required: true
         default: main
       pin_branch:
@@ -24,7 +24,7 @@ on:
         required: true
         default: main
       pin_commit:
-        description: Optional commit pin baked in instead (HERMES_BUILD_PIN_COMMIT)
+        description: Optional commit pin baked in instead, as a SHA, branch or tag name (HERMES_BUILD_PIN_COMMIT)
         required: false
         default: ''
 
@@ -68,11 +68,20 @@ jobs:
           # checks out, and GitHub serves a commit that exists only in a fork's pull request by
           # SHA from this repository too. Same rule as the desktop commit builds (require_pushed
           # in scripts/releases/commit_build.py): an unmerged branch here is still buildable.
-          git fetch --quiet --prune --force origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'
+          git fetch --quiet --prune origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'
           pushed_commit() {
-            sha="$(git rev-parse --quiet --verify "refs/remotes/origin/$2^{commit}" \
-              || git rev-parse --quiet --verify "refs/tags/$2^{commit}" \
-              || { [[ "$2" =~ ^[a-f0-9]{7,40}$ ]] && git rev-parse --quiet --verify "$2^{commit}"; })" || sha=''
+            local name
+            case "$2" in
+              refs/heads/*) set -- "$1" "$2" "refs/remotes/origin/${2#refs/heads/}" ;;
+              refs/tags/*) set -- "$1" "$2" "$2" ;;
+              *) set -- "$1" "$2" "refs/remotes/origin/$2" "refs/tags/$2" ;;
+            esac
+            [[ "$2" =~ ^[a-fA-F0-9]{7,40}$ ]] && set -- "$@" "$2"
+            for name in "${@:3}"; do
+              # stderr repeats the input; keep it out of the log, where a line may be a command.
+              sha="$(git rev-parse --quiet --verify "$name^{commit}" 2>/dev/null)" && break
+              sha=''
+            done
             if [ -z "$sha" ] || [ -z "$(git for-each-ref --count=1 --contains="$sha" refs/remotes/origin/ refs/tags/)" ]; then
               echo "::error::$1 is not a commit on a branch or tag of $GITHUB_REPOSITORY"
               exit 1

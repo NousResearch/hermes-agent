@@ -46,7 +46,7 @@ def repos(tmp_path):
     _git("checkout", "-q", "main", cwd=origin)
     _git("branch", "-qD", "elsewhere", cwd=origin)
     # The runner's checkout can already hold the object (a mirror, a pull ref fetched earlier).
-    _git("fetch", "-q", "origin", "refs/pull/7/head", cwd=clone)
+    _git("fetch", "-q", "origin", "refs/pull/7/head:refs/remotes/pull/7/head", cwd=clone)
     return {"clone": clone, "main": main, "feature": feature, "foreign": foreign}
 
 
@@ -68,7 +68,9 @@ def _admit(clone: Path, *, ref: str = "main", pin_branch: str = "main", pin_comm
 def test_branch_tag_and_commit_of_this_repository_are_admitted_as_full_shas(repos):
     clone = repos["clone"]
     for ref, expected in (("main", "main"), ("feature", "feature"), ("v1", "main"),
-                          (repos["feature"], "feature"), (repos["main"][:12], "main")):
+                          ("refs/heads/feature", "feature"), ("refs/tags/v1", "main"),
+                          (repos["feature"], "feature"), (repos["feature"].upper(), "feature"),
+                          (repos["main"][:12], "main")):
         result, written = _admit(clone, ref=ref)
         assert result.returncode == 0, (ref, result.stdout + result.stderr)
         assert written == {"sha": repos[expected], "pin-commit": ""}, ref
@@ -86,11 +88,13 @@ def test_pins_on_a_branch_or_tag_are_admitted_and_the_commit_pin_is_resolved(rep
 @pytest.mark.parametrize("name", ["ref", "pin_commit"])
 def test_a_commit_on_no_branch_or_tag_is_refused(repos, name):
     clone, foreign = repos["clone"], repos["foreign"]
-    for value in (foreign, foreign[:12], "refs/pull/7/head", "pull/7/head", "FETCH_HEAD", "0" * 40, "nope"):
+    for value in (foreign, foreign[:12], "refs/pull/7/head", "pull/7/head", "refs/heads/v1",
+                  "refs/tags/feature", "refs/remotes/pull/7/head", "main^{tree}", "FETCH_HEAD", "0" * 40, "nope"):
         result, written = _admit(clone, **{name: value})
         assert result.returncode != 0, (value, result.stdout + result.stderr)
         assert written == {}, value
         assert f"{name} is not a commit on a branch or tag" in result.stdout
+        assert result.stderr == "", value
 
 
 def test_a_pin_branch_that_is_no_branch_or_tag_is_refused(repos):
@@ -121,7 +125,14 @@ def test_signing_jobs_build_and_pin_only_what_admit_resolved():
         refs = [step["with"]["ref"] for step in job["steps"] if "checkout" in step.get("uses", "")]
         assert refs == ["${{ needs.admit.outputs.sha }}"], name
         assert job["env"]["HERMES_BUILD_PIN_COMMIT"] == "${{ needs.admit.outputs.pin-commit }}", name
-        assert "inputs." not in json.dumps(job), f"{name} reads a dispatch input the admit job did not resolve"
+        assert "inputs." not in json.dumps(job), f"{name} reads a dispatch input in its own steps or env"
+        assert "if" not in job, f"{name} could run after admit failed"
     admit = jobs["admit"]
     assert "environment" not in admit and admit["permissions"] == {"contents": "read"}
     assert ["ref" in step.get("with", {}) for step in admit["steps"] if "uses" in step] == [False]
+    step = next(step for step in admit["steps"] if step.get("id") == "revisions")
+    assert not step.get("continue-on-error") and "if" not in step
+    assert admit["outputs"] == {"sha": "${{ steps.revisions.outputs.sha }}",
+                                "pin-commit": "${{ steps.revisions.outputs.pin-commit }}"}
+    assert step["env"] == {"BUILD_REF": "${{ inputs.ref }}", "PIN_BRANCH": "${{ inputs.pin_branch }}",
+                           "PIN_COMMIT": "${{ inputs.pin_commit }}"}

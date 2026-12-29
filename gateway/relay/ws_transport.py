@@ -1295,6 +1295,8 @@ class WebSocketRelayTransport:
             if self._refuses_platform(fwd.platform):
                 logger.warning("relay passthrough refused (permission_denied) for %r: this connection never "
                                "announced that platform", fwd.platform)
+                if buffer_id := frame.get("bufferId"):
+                    await self._send_inbound_ack(str(buffer_id))
                 return
             # Same authenticated-reader proof as _on_inbound, bound to the forward; the
             # adapter moves it onto the event it decodes from this forward.

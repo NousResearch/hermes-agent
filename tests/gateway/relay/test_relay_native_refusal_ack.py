@@ -93,8 +93,9 @@ async def test_refused_relay_frame_is_acked_and_the_reader_keeps_serving(tmp_pat
             for platform in ('discord', 'telegram'):
                 await ws.send(json.dumps({'type': 'passthrough_forward', 'forward': {
                     'platform': platform, 'botId': 'fixture-bot', 'method': 'POST', 'path': '/', 'headers': [],
-                    'bodyB64': ''}}) + '\n')
-            await async_wait_until(lambda: forwarded, timeout=20, what='the valid forward handled')
+                    'bodyB64': ''}, 'bufferId': f'buf-forward-{platform}'}) + '\n')
+            await async_wait_until(lambda: forwarded and 'buf-forward-discord' in acked(), timeout=20,
+                                   what='the valid forward handled and the refused one acknowledged')
             assert forwarded == ['telegram']
             assert set(adapter._platform_by_chat.values()) == {'telegram'}, 'a refused frame re-labelled the chat'
         finally:

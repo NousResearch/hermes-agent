@@ -427,3 +427,36 @@ def test_a_refused_attempt_still_never_reaches_the_row_after_a_failed_write(tmp_
         _commit(cc)  # the next committed compaction
         assert cc.compression_count == store.lineage.compression_count("s1") == 2
         assert cc._unsaved_committed_compactions == 0
+
+
+def test_a_rebind_that_stores_an_unsaved_commit_is_not_counted_again(tmp_path):
+    """A count write fails; the boundary's rebind of the same session then stores memory's higher count. The next
+    committed compaction must store 2, not add the already-stored commit a second time."""
+    from types import SimpleNamespace
+
+    from agent.codex_runtime import _record_codex_app_server_compaction
+    from agent.runtime_session_store import RuntimeSessionStore
+
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, "s", "cli")
+        scope = dict(epoch=db.runtime.begin_epoch(instance_id="owner"), execution_id="worker", session_id="s",
+                     generation=0)
+        db.worker_executions.register(**scope, kind="compute", adoption_secret="private")
+
+        def owner(_method, *, _attachment=None, **params):
+            return db.worker_executions.persist_operation(**params)
+
+        store = RuntimeSessionStore(owner, scope, tmp_path / "outbox", {"turn_clock": True})
+        try:
+            cc = ContextCompressor(model="test/model", config_context_length=200_000, quiet_mode=True)
+            cc.bind_session_state(store, "s")
+            host = SimpleNamespace(session_id="s", context_compressor=cc, _emit_status=lambda *_: None)
+            turn = SimpleNamespace(thread_id="t", turn_id="u", compacted=True)
+            assert _record_codex_app_server_compaction(host, turn)  # its count write is refused
+            store.adopt({"owner_epoch": scope["epoch"], "turn_clock": True, "compression_count": True})
+            cc.on_session_start("s", session_db=store)  # the boundary's rebind stores memory's 1
+            assert db.lineage.compression_count("s") == 1
+            assert _record_codex_app_server_compaction(host, turn)
+            assert cc.compression_count == db.lineage.compression_count("s") == 2
+        finally:
+            store._outbox_owner.close()

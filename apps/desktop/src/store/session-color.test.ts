@@ -5,7 +5,7 @@ import type { ProjectInfo } from '@/types/hermes'
 import { makeCwdSession } from '../test/session-info'
 
 import { agentSidebarKey } from './agent-sidebar-preferences'
-import { $portalAgentProjects, $portalProjectBackendSupport } from './portal-projects'
+import { $portalAgentProjects, $portalProjectBackendSupport, $portalProjectSessions } from './portal-projects'
 import { $projects } from './projects'
 import { $sessions } from './session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor, setSessionColorOverride } from './session-color'
@@ -32,6 +32,7 @@ afterEach(() => {
   $sessionColorOverrides.set({})
   $portalAgentProjects.set({})
   $portalProjectBackendSupport.set({})
+  $portalProjectSessions.set({})
 })
 
 /** A colored project as the owning agent's own `projects.list` reports it. */
@@ -124,6 +125,42 @@ describe('a chat on a machine that is not the active gateway', () => {
     $sessions.set([moved])
 
     expect($sessionColorById.get()[moved.id]).toBe('#ff7a45')
+  })
+
+  it('keeps the remote agent’s own color when the active gateway has a different color on the same folder', () => {
+    const remote = makeCwdSession('/srv/design', { connection_id: 'studio', profile: 'default' })
+
+    $projects.set([makeProject('p_local', ['/srv/design'], '#4a9eff')])
+    setAgentProject({ connectionId: 'studio', profile: 'default' }, '#ff7a45')
+    $sessions.set([remote])
+
+    expect($sessionColorById.get()[remote.id]).toBe('#ff7a45')
+    expect(sessionColorFor(remote)).toBe('#ff7a45')
+  })
+
+  it('colors a sibling-worktree chat whose membership comes only from projects.project_sessions', () => {
+    const owner = { connectionId: 'studio', profile: 'default' }
+    const worktree = makeCwdSession('/srv/worktree-elsewhere', {
+      connection_id: 'studio',
+      id: 's-wt',
+      profile: 'default'
+    })
+
+    setAgentProject(owner, '#ff7a45')
+    $portalProjectSessions.set({
+      [`${agentSidebarKey(owner)}::p_design`]: {
+        hasMore: false,
+        loadedAt: Date.now(),
+        nextCursor: null,
+        sessionIds: ['s-wt'],
+        sessions: [worktree],
+        status: 'ready'
+      }
+    })
+    $sessions.set([worktree])
+
+    expect($sessionColorById.get()['s-wt']).toBe('#ff7a45')
+    expect(sessionColorFor(worktree)).toBe('#ff7a45')
   })
 })
 

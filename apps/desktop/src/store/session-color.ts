@@ -3,13 +3,17 @@ import { computed } from 'nanostores'
 import { sessionProjectColor } from '@/app/chat/sidebar/projects/workspace-groups'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { $activeConnectionId } from '@/store/connections'
+import { backendProjectOwnerMapForAgent } from '@/store/portal-project-owner-map'
 import {
   $portalAgentProjects,
   $portalProjectBackendSupport,
+  $portalProjectSessions,
   agentPortalProjectsFor,
   ownerSupportsProjectMembership,
+  type PortalProjectBackendSessions,
   resolvePortalProjectForSession
 } from '@/store/portal-projects'
+import { $activeGatewayProfile } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
 import { $sessions, sessionPinId } from '@/store/session'
 import type { ProjectInfo, SessionInfo } from '@/types/hermes'
@@ -53,15 +57,40 @@ export function setSessionColorOverride(durableId: string, color: null | string)
 // resolve the inherited color there through the same membership the Portal sidebar
 // groups the row by, using the row's OWN owner. Without this, a launch or machine
 // switch showed no dots until a project mutation refreshed `$projects` (#176223).
-function portalProjectColor(session: SessionInfo): undefined | string {
+function sessionOwnerOf(
+  session: SessionInfo,
+  activeConnectionId: null | string
+): { connectionId: null | string; profile: string } {
   // A row without a connection id was served by the active gateway, the same rule
   // `sessionAgentKey` attributes untagged sidebar rows by.
-  const owner = {
-    connectionId: session.connection_id?.trim() || $activeConnectionId.get(),
+  return {
+    connectionId: session.connection_id?.trim() || activeConnectionId,
     profile: session.profile?.trim() || 'default'
   }
+}
+
+function portalProjectColor(
+  session: SessionInfo,
+  owner: { connectionId: null | string; profile: string },
+  projectSessionsCache: Readonly<Record<string, PortalProjectBackendSessions>>,
+  ownerMapCache?: Map<string, ReadonlyMap<string, string>>
+): undefined | string {
   const entry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
-  const projectId = resolvePortalProjectForSession(entry, session, undefined, {
+
+  if (entry.projects.length === 0) {
+    return undefined
+  }
+
+  const cacheKey = `${owner.connectionId ?? ''}\0${owner.profile}`
+  let backendOwnerMap = ownerMapCache?.get(cacheKey)
+
+  if (!backendOwnerMap) {
+    const validProjectIds = new Set(entry.projects.map(project => project.id))
+    backendOwnerMap = backendProjectOwnerMapForAgent(projectSessionsCache, owner, validProjectIds)
+    ownerMapCache?.set(cacheKey, backendOwnerMap)
+  }
+
+  const projectId = resolvePortalProjectForSession(entry, session, backendOwnerMap, {
     backendSupportsProjectId: ownerSupportsProjectMembership(owner, [session])
   })
 
@@ -72,10 +101,28 @@ function resolveSessionColor(
   session: SessionInfo,
   projects: ProjectInfo[],
   overrides: Record<string, string>,
-  owners: ReadonlyMap<string, string>
+  owners: ReadonlyMap<string, string>,
+  projectSessionsCache: Readonly<Record<string, PortalProjectBackendSessions>>,
+  activeConnectionId: null | string,
+  activeProfile: string,
+  ownerMapCache?: Map<string, ReadonlyMap<string, string>>
 ): string | undefined {
+  const override = overrides[sessionPinId(session)]
+
+  if (override) {
+    return override
+  }
+
+  const owner = sessionOwnerOf(session, activeConnectionId)
+  const isActiveOwner = owner.connectionId === activeConnectionId && owner.profile === activeProfile
+
+  if (!isActiveOwner) {
+    return portalProjectColor(session, owner, projectSessionsCache, ownerMapCache)
+  }
+
   return (
-    overrides[sessionPinId(session)] ?? sessionProjectColor(session, projects, owners) ?? portalProjectColor(session)
+    sessionProjectColor(session, projects, owners) ??
+    portalProjectColor(session, owner, projectSessionsCache, ownerMapCache)
   )
 }
 
@@ -86,14 +133,37 @@ export const $sessionColorById = computed(
     $sessionColorOverrides,
     $projectOwnerBySessionId,
     $portalAgentProjects,
+    $portalProjectSessions,
     $portalProjectBackendSupport,
-    $activeConnectionId
+    $activeConnectionId,
+    $activeGatewayProfile
   ],
-  (sessions, projects, overrides, owners) => {
+  (
+    sessions,
+    projects,
+    overrides,
+    owners,
+    _portalProjects,
+    projectSessionsCache,
+    _backendSupport,
+    activeConnectionId,
+    activeGatewayProfile
+  ) => {
     const map: Record<string, string> = {}
+    const activeProfile = activeGatewayProfile || 'default'
+    const ownerMapCache = new Map<string, ReadonlyMap<string, string>>()
 
     for (const session of sessions) {
-      const color = resolveSessionColor(session, projects, overrides, owners)
+      const color = resolveSessionColor(
+        session,
+        projects,
+        overrides,
+        owners,
+        projectSessionsCache,
+        activeConnectionId,
+        activeProfile,
+        ownerMapCache
+      )
 
       if (color) {
         map[session.id] = color
@@ -116,6 +186,14 @@ export function sessionColorFor(session: null | SessionInfo | undefined): string
 
   return (
     $sessionColorById.get()[session.id] ??
-    resolveSessionColor(session, $projects.get(), $sessionColorOverrides.get(), $projectOwnerBySessionId.get())
+    resolveSessionColor(
+      session,
+      $projects.get(),
+      $sessionColorOverrides.get(),
+      $projectOwnerBySessionId.get(),
+      $portalProjectSessions.get(),
+      $activeConnectionId.get(),
+      $activeGatewayProfile.get() || 'default'
+    )
   )
 }

@@ -72,9 +72,11 @@ from hermes_cli.auth import (
     _load_auth_store,
     _load_provider_state,
     _load_provider_state_with_source,
+    _provider_state_transaction,
     _same_path,
     _save_auth_store,
     _save_provider_state,
+    _save_provider_state_to_source,
     _store_provider_state,
     read_credential_pool,
     write_credential_pool,
@@ -1292,12 +1294,16 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             )
 
     def _clear_terminal_tokens_state(self, entry: PooledCredential, exc: Exception) -> bool:
-        """Clear a proven-dead Codex/xAI singleton and report whether it matched the failed grant."""
+        """Clear a proven-dead Codex/xAI singleton and report whether it matched the failed grant.
+
+        A cleared Codex state goes back to the store it was read from: a profile that borrowed root's login and
+        saved a token-less copy of it would hide root's next sign-in. xAI is saved as before, because its
+        sign-in picks the target store from where the state resolves.
+        """
         display = _TOKENS_SINGLETON_PROVIDERS[self.provider][1]
         try:
-            with _auth_store_lock():
-                auth_store = _load_auth_store()
-                state = _load_provider_state(auth_store, self.provider) or {}
+            with _provider_state_transaction(self.provider) as (auth_store, state, source_path):
+                state = state or {}
                 tokens = (state.get("tokens") or {}) if isinstance(state, dict) else None
                 if isinstance(tokens, dict):
                     store_refresh = str(tokens.get("refresh_token") or "").strip()
@@ -1316,8 +1322,11 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                             "relogin_required": True,
                             "at": datetime.now(UTC).isoformat(),
                         }
-                        _save_provider_state(auth_store, self.provider, state)
-                        _save_auth_store(auth_store)
+                        if self.provider == "openai-codex":
+                            _save_provider_state_to_source(auth_store, self.provider, state, source_path)
+                        else:
+                            _save_provider_state(auth_store, self.provider, state)
+                            _save_auth_store(auth_store)
                         return True
         except Exception as clear_exc:
             logger.debug("Failed to clear terminal %s OAuth state: %s", display, clear_exc)

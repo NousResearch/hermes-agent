@@ -11,6 +11,7 @@ authenticated only at the global root.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import time
@@ -459,3 +460,119 @@ def test_write_pool_never_merges_cooldown_onto_reauthed_entry(classic_env):
     assert persisted["access_token"] == "sk-new"
     assert persisted.get("last_status") != "exhausted"
     assert persisted.get("last_error_code") is None
+
+
+# ---------------------------------------------------------------------------
+# A borrowed Codex login that dies must not leave the profile cut off from root
+# ---------------------------------------------------------------------------
+
+
+def _codex_jwt(tag: str, ttl: int) -> str:
+    payload = {"exp": int(time.time()) + ttl, "tag": tag}
+    return f"h.{base64.urlsafe_b64encode(json.dumps(payload).encode()).rstrip(b'=').decode()}.s"
+
+
+def _codex_block(access_token: str, refresh_token: str) -> dict:
+    return {"tokens": {"access_token": access_token, "refresh_token": refresh_token}, "auth_mode": "chatgpt"}
+
+
+def _providers(home: Path) -> dict:
+    return json.loads((home / "auth.json").read_text()).get("providers") or {}
+
+
+def test_dead_borrowed_codex_grant_is_cleared_in_root_not_copied_into_the_profile(
+    profile_env, tmp_path, monkeypatch,
+):
+    """A profile with no login of its own refreshes root's. When OpenAI refuses the token, the
+    cleared state belongs to root: a token-less copy in the profile hides root's next sign-in."""
+    from hermes_cli import auth
+    from agent.credential_pool import load_pool
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+    _write(profile_env["global"] / "auth.json", _make_auth_store(
+        providers={"openai-codex": _codex_block(_codex_jwt("old", -10), "rt-dead")}))
+    _write(profile_env["profile"] / "auth.json", _make_auth_store())
+
+    def refused(access_token, refresh_token, **_):
+        raise auth.AuthError("reused", provider="openai-codex", code="refresh_token_reused",
+                             relogin_required=True)
+
+    monkeypatch.setattr(auth, "refresh_codex_oauth_pure", refused)
+
+    assert load_pool("openai-codex").select() is None
+
+    assert "openai-codex" not in _providers(profile_env["profile"])
+    root_state = _providers(profile_env["global"])["openai-codex"]
+    assert not root_state["tokens"].get("refresh_token")
+    assert root_state["last_auth_error"]["code"] == "refresh_token_reused"
+
+    fresh = _codex_jwt("new", 864000)
+    root_store = json.loads((profile_env["global"] / "auth.json").read_text())
+    root_store["providers"]["openai-codex"] = _codex_block(fresh, "rt-new")  # what signing in again writes
+    _write(profile_env["global"] / "auth.json", root_store)
+
+    assert auth.resolve_codex_runtime_credentials()["api_key"] == fresh
+
+
+def test_leftover_empty_codex_block_neither_hides_root_nor_takes_over_its_rotation(
+    profile_env, tmp_path, monkeypatch,
+):
+    """Profiles already holding the token-less block must recover: the rotated pair goes back to
+    root, which owns the grant, not into the profile."""
+    from hermes_cli import auth
+    from agent.credential_pool import load_pool
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+    old = _codex_jwt("old", -10)
+    _write(profile_env["global"] / "auth.json", _make_auth_store(
+        providers={"openai-codex": _codex_block(old, "rt-root")},
+        pool={"openai-codex": [{"id": "seeded", "auth_type": "oauth", "priority": 0, "source": "device_code",
+                                "access_token": old, "refresh_token": "rt-root"}]}))
+    shell = {"tokens": {}, "auth_mode": "chatgpt", "last_auth_error": {"code": "refresh_token_reused"}}
+    _write(profile_env["profile"] / "auth.json", _make_auth_store(providers={"openai-codex": shell}))
+    fresh = _codex_jwt("new", 864000)
+    monkeypatch.setattr(auth, "refresh_codex_oauth_pure", lambda *a, **k: {
+        "access_token": fresh, "refresh_token": "rt-next", "last_refresh": "2030-01-01T00:00:00Z"})
+
+    assert load_pool("openai-codex").select().access_token == fresh
+
+    assert _providers(profile_env["global"])["openai-codex"]["tokens"]["refresh_token"] == "rt-next"
+    assert _providers(profile_env["profile"])["openai-codex"] == shell
+
+
+def test_empty_codex_block_is_still_read_when_root_has_no_login_either(profile_env):
+    """Without a root login to borrow, the profile's own error record stays visible."""
+    from hermes_cli.auth import _load_auth_store, _load_provider_state
+
+    shell = {"tokens": {}, "last_auth_error": {"code": "refresh_token_reused"}}
+    _write(profile_env["global"] / "auth.json", _make_auth_store(providers={"openai-codex": {"tokens": {}}}))
+    _write(profile_env["profile"] / "auth.json", _make_auth_store(providers={"openai-codex": shell}))
+
+    assert _load_provider_state(_load_auth_store(), "openai-codex") == shell
+
+
+def test_empty_codex_block_still_counts_when_the_profile_has_its_own_pool_login(profile_env):
+    """A profile signed in with its own account must not be moved to root's by a quarantined block."""
+    from hermes_cli.auth import _load_auth_store, _load_provider_state
+
+    shell = {"tokens": {}, "last_auth_error": {"code": "refresh_token_reused"}}
+    _write(profile_env["global"] / "auth.json", _make_auth_store(
+        providers={"openai-codex": _codex_block("root-access", "root-refresh")}))
+    _write(profile_env["profile"] / "auth.json", _make_auth_store(
+        providers={"openai-codex": shell},
+        pool={"openai-codex": [{"id": "own", "auth_type": "oauth", "priority": 0, "source": "manual:device_code",
+                                "access_token": "own-access", "refresh_token": "own-refresh"}]}))
+
+    assert _load_provider_state(_load_auth_store(), "openai-codex") == shell
+
+
+def test_empty_xai_block_shadows_root_as_before(profile_env):
+    """Only Codex changes: an xAI sign-in picks its target store from this lookup."""
+    from hermes_cli.auth import _load_auth_store, _load_provider_state
+
+    shell = {"tokens": {}, "last_auth_error": {"code": "invalid_grant"}}
+    _write(profile_env["global"] / "auth.json", _make_auth_store(
+        providers={"xai-oauth": {"tokens": {"access_token": "root-access", "refresh_token": "root-refresh"}}}))
+    _write(profile_env["profile"] / "auth.json", _make_auth_store(providers={"xai-oauth": shell}))
+
+    assert _load_provider_state(_load_auth_store(), "xai-oauth") == shell

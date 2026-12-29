@@ -31,7 +31,7 @@ from hermes_cli.config_effective import _effective
 from hermes_cli.config_read_errors import FailedConfigRead
 from hermes_cli.config_worker_save import ABSENT as _ABSENT
 from hermes_cli.config_strict_read import require_readable_strict_config
-from approval import context as approval_context, preapproved
+from approval import context as approval_context, deny_hold, preapproved
 from approval.allowlist_file import allowlist_of, roll_back_allowlist
 from approval.boundary import card_boundary
 from approval.context import (
@@ -1397,6 +1397,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                                            session_key, human_present=is_cli or is_gateway or is_ask)
         if result is not None:
             return result
+    # From here on a person is asked: not again for a background subagent one already said Deny to.
+    if (held := deny_hold.held(spec.noun, pattern_key, description, session_key)) is not None:
+        return held
     pending_body = pending_body() if pending_body else None
     # A command the scanners could not read to the end is approved one run at a time: a session or
     # always grant on its key would wave through every later command that trips the scan budget.
@@ -1452,13 +1455,14 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             session_key=session_key, allow_session=not one_shot, allow_permanent=allow_permanent,
             surface=approval_context.gateway_approval_surface() if (is_gateway or is_ask) else "cli",
         )
+        deny_hold.card_goes_up(session_key)  # a Stop sweeps the chat's queue, never the transport's own card
         choice, denied = _transport_choice(attempt, pattern_key=pattern_key, description=description)
         if denied is not None:
             return denied
         if choice is not None:
             if choice == "deny":
                 _record_denial(session_key)
-                return deny(spec.transport_denied, "denied")
+                return deny_hold.noted(deny(spec.transport_denied, "denied"), session_key)
             return grant(choice)
 
     # Gateway/async approval: block the agent thread until /approve or /deny, mirroring the CLI's synchronous input()
@@ -1504,9 +1508,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                             reason_addendum="", timeout_addendum=" Silence is not consent.",
                             deny_reason=deny_reason)
             if choice is None or choice == "deny":
-                return deny(spec.gateway_refused, "denied", reason="denied by user",
-                            reason_addendum=(f' Reason given by the user: "{deny_reason}".' if deny_reason else ""),
-                            timeout_addendum="", deny_reason=deny_reason)
+                return deny_hold.noted(deny(spec.gateway_refused, "denied", reason="denied by user",
+                    reason_addendum=(f' Reason given by the user: "{deny_reason}".' if deny_reason else ""),
+                    timeout_addendum="", deny_reason=deny_reason), session_key, choice)
             return grant(choice, decision.get("include"))
 
         # No gateway callback (cron, batch, or ask-mode leaked into an interactive CLI, historically via `import

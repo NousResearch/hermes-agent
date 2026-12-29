@@ -945,7 +945,9 @@ def _interrupt_session_turn(
         # Announce BEFORE the queue is drained, or there is nothing left to name.
         reason = "ws_orphan_reap" if orphan else "interrupt"
         _announce_cancelled_gateway_approvals(session, reason, session_id=sid)
+        from approval import deny_hold
         from approval.gate import resolve_gateway_approval
+        deny_hold.swept(session["session_key"])  # nobody answered these cards
         resolve_gateway_approval(session["session_key"], "deny", resolve_all=True)
     return use_compute_host
 

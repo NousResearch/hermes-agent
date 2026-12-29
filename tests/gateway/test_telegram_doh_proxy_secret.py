@@ -1,5 +1,5 @@
 """Telegram connect builds httpx clients that read the proxy environment themselves: fallback-IP
-discovery (before TELEGRAM_PROXY is resolved) and the plain PTB requests when no proxy is resolved
+discovery (when no proxy is resolved) and the plain PTB requests when no proxy is resolved
 (NO_PROXY bypass, fallback IPs disabled). A malformed secret-bearing HTTPS_PROXY must not reach the
 connect logs or the fatal status through either."""
 
@@ -44,7 +44,7 @@ def _connect(monkeypatch, caplog, proxy, **env):
 
 @pytest.mark.parametrize("proxy", SHAPES)
 def test_fallback_ip_discovery_error_hides_the_env_proxy_secret(monkeypatch, caplog, proxy):
-    adapter = _connect(monkeypatch, caplog, proxy)
+    adapter = _connect(monkeypatch, caplog, proxy, NO_PROXY="api.telegram.org")
     assert any("fallback-IP discovery failed" in r.getMessage() for r in caplog.records)
     assert SECRET not in caplog.text
     assert SECRET not in (adapter.fatal_error_message or "")

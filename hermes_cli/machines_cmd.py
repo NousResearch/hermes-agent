@@ -145,6 +145,8 @@ def probe_ssh_machine(entry: dict[str, Any], *, timeout_s: float = 15.0) -> dict
     except _SshTimeout as exc:
         kind = exc.stderr_kind if exc.stderr_kind != "unknown" else "timeout"
         return {**base, "ok": False, "error_kind": kind, "error": ssh_error_message(kind, endpoint)}
+    except SshReachError as exc:
+        return {**base, "ok": False, "error_kind": exc.kind, "error": str(exc)}
     if not result.ok:
         kind = classify_ssh_error(result.stderr)
         return {**base, "ok": False, "error_kind": kind, "error": ssh_error_message(kind, endpoint, result.stderr)}

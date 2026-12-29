@@ -318,6 +318,8 @@ def run_ssh(ssh_binary: str, args: list[str], *, timeout_s: float, stdin_data: s
             timeout=timeout_s, check=False)
     except subprocess.TimeoutExpired as exc:
         raise _SshTimeout((exc.stderr or b"").decode(errors="replace")) from exc
+    except OSError as exc:
+        raise SshReachError("unknown", f"Could not start the SSH client {ssh_binary}: {exc}") from exc
     return SshResult(proc.returncode, proc.stdout.decode(errors="replace"), proc.stderr.decode(errors="replace"))
 
 

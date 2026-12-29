@@ -599,3 +599,14 @@ def test_windows_inbox_ssh_uses_an_explicit_root_then_systemroot(monkeypatch, tm
     monkeypatch.setenv("SystemRoot", str(tmp_path))
     assert transport.windows_inbox_ssh() == os.path.join(str(tmp_path), "System32", "OpenSSH", "ssh.exe")
     assert transport.windows_inbox_ssh(r"D:\Win") == os.path.join(r"D:\Win", "System32", "OpenSSH", "ssh.exe")
+
+
+@pytest.mark.parametrize("kind", ["missing", "directory"])
+def test_run_ssh_reports_an_unlaunchable_client_as_ssh_reach_error(tmp_path, kind):
+    binary = tmp_path / "missing-ssh.exe" if kind == "missing" else tmp_path
+    with pytest.raises(SshReachError) as exc:
+        transport.run_ssh(str(binary), [], timeout_s=1)
+    assert exc.value.kind == "unknown"
+    assert "Could not start the SSH client" in str(exc.value)
+    assert str(binary) in str(exc.value)
+    assert isinstance(exc.value.__cause__, OSError)

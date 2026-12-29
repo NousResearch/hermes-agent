@@ -45,21 +45,33 @@ def _headers():
     return {"Authorization": f"Bearer {CANVAS_API_TOKEN}"}
 
 
-def _origin(url: str):
-    """(scheme, host, port) of ``url`` with the scheme's default port filled in; None if unparsable."""
-    parts = urlsplit(url)
-    try:
-        port = parts.port
-    except ValueError:
-        return None
-    scheme = parts.scheme.lower()
-    return scheme, parts.hostname or "", port or {"http": 80, "https": 443}.get(scheme)
+def _origin(prepared_url: str):
+    """(scheme, host, port) a request URL prepared by ``requests`` goes to, default port filled in.
+
+    Only for prepared URLs: the token is judged by the address ``requests`` connects to, which
+    can differ from what the link text reads as before ``requests`` normalizes it."""
+    parts = urlsplit(prepared_url)
+    return parts.scheme, parts.hostname, parts.port or {"http": 80, "https": 443}.get(parts.scheme)
 
 
-def _same_origin(url: str) -> bool:
-    """True when ``url`` shares the configured Canvas origin (scheme + host + port)."""
-    base = _origin(CANVAS_BASE_URL)
-    return bool(base and base[1]) and _origin(url) == base
+def _prepare(session, url, params=None):
+    """The request for ``url`` exactly as ``session`` sends it, and the origin it goes to."""
+    request = session.prepare_request(requests.Request("GET", url, headers=_headers(), params=params))
+    return request, _origin(request.url)
+
+
+def _send(session, request):
+    """Send ``request`` unchanged, with the environment's proxy and TLS settings (as ``requests.get``)."""
+    settings = session.merge_environment_settings(request.url, {}, None, None, None)
+    return session.send(request, timeout=30, **settings)
+
+
+def _next_link(resp):
+    found = None
+    for part in resp.headers.get("Link", "").split(","):
+        if 'rel="next"' in part:
+            found = part.split(";")[0].strip().strip("<>")
+    return found
 
 
 def _paginated_get(url, params=None, max_items=200):
@@ -69,27 +81,31 @@ def _paginated_get(url, params=None, max_items=200):
     origin, so a compromised/misconfigured base can never point pagination at an
     attacker host and receive the bearer token."""
     results = []
-    while url and len(results) < max_items:
-        resp = requests.get(url, headers=_headers(), params=params, timeout=30)
+    with requests.Session() as session:
+        request, origin = _prepare(session, url, params)
+        resp = _send(session, request)
+    while True:
         resp.raise_for_status()
         results.extend(resp.json())
-        params = None  # params are included in the Link URL for subsequent pages
-        url = None
-        link = resp.headers.get("Link", "")
-        for part in link.split(","):
-            if 'rel="next"' in part:
-                candidate = part.split(";")[0].strip().strip("<>")
-                if _same_origin(candidate):
-                    url = candidate
+        candidate = _next_link(resp)
+        if candidate is None or len(results) >= max_items:
+            break
+        with requests.Session() as session:  # one per page, as requests.get() does
+            try:
+                request, target = _prepare(session, candidate)  # params are in the Link URL
+            except ValueError:  # includes the URL errors of requests
+                target = None
+            if target != origin:
+                # Say so: a silently shorter list reads as "that is everything".
+                if target and target[1]:
+                    port = f":{target[2]}" if target[2] else ""
+                    where = f"is on {target[0]}://{target[1]}{port}, not on {CANVAS_BASE_URL}"
+                    advice = "; set CANVAS_BASE_URL to the address Canvas itself uses."
                 else:
-                    # Say so: a silently shorter list reads as "that is everything".
-                    other = _origin(candidate) or ("", urlsplit(candidate).hostname, None)
-                    print(
-                        f"Stopped paging: the next page is on {other[0]}://{other[1]}:{other[2]}, "
-                        f"not on {CANVAS_BASE_URL}. Results are incomplete; set CANVAS_BASE_URL "
-                        "to the address Canvas itself uses.",
-                        file=sys.stderr,
-                    )
+                    where, advice = "has an address that cannot be requested", "."
+                print(f"Stopped paging: the next page {where}. Results are incomplete{advice}", file=sys.stderr)
+                break
+            resp = _send(session, request)
     return results[:max_items]
 
 

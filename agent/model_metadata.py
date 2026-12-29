@@ -2091,8 +2091,8 @@ def _resolve_provider_aware_context_length(model: str, base_url: str, api_key: s
                 save_context_length(model, base_url, ctx)
             return ctx
     if effective_provider in {"gmi", "commandcode", "commandcode-anthropic"} and base_url:
-        # GMI and CommandCode expose authoritative context_length via /models (e.g. muse-spark 1M) but are
-        # not in models.dev, and as known providers they skip step 2's probe — else they fell to 256K.
+        # GMI and CommandCode expose authoritative context_length via /models (e.g. muse-spark 1M), and as
+        # known providers they skip step 2's probe — else they fell to models.dev (GMI only) or 256K.
         ctx = _resolve_endpoint_context_length(model, base_url, api_key=api_key)
         if ctx is not None:
             return ctx

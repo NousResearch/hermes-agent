@@ -74,9 +74,12 @@ def _broken_config_may_opt_out(*, on_unreadable: bool) -> bool:
     from utils import is_truthy_value
     try:
         # The parsed config is lost: only the text can still say the key was set.
-        text = get_config_path().read_text(encoding="utf-8-sig", errors="replace")  # config-reader: ok — text of a broken file
+        raw = get_config_path().read_bytes()  # config-reader: ok — text of a broken file
     except OSError:
         return on_unreadable
+    # The loader reads UTF-8 only, so a file a Windows editor saved as UTF-16 ends up here even when its YAML is valid.
+    encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    text = raw.decode(encoding, errors="replace").replace("\r", "\n")
     values = re.findall(r"""^[^#\n]*\binherit_default_logins["']?[ \t]*:[ \t]*["']?([^\s"',}#]+)""", text, re.MULTILINE)
     return any(not is_truthy_value(value) for value in values)
 

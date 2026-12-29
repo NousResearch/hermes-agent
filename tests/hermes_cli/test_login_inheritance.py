@@ -362,6 +362,25 @@ def test_an_opt_out_saved_with_a_typo_counts_over_the_last_good_config(root, wor
     assert replaced_by(None) is True
 
 
+@pytest.mark.parametrize("text, encoding, inherits", [
+    (OPT_OUT, "utf-16", False),
+    ("auth:\n  inherit_default_logins: true\n", "utf-16", True),
+    ("model: [\r# mine\rauth:\r  inherit_default_logins: false\r", "utf-8", False),
+], ids=["utf-16", "utf-16-true", "cr-only"])
+def test_an_opt_out_is_found_in_a_broken_config_however_it_was_saved(root, work, text, encoding, inherits):
+    """Windows editors save UTF-16, which the config loader cannot read."""
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.config_read_errors import FailedConfigRead
+    from hermes_cli.login_inheritance import inherits_default_logins
+
+    (work / "config.yaml").write_text("display:\n  skin: mono\n", encoding="utf-8")
+    assert inherits_default_logins() is True
+    (work / "config.yaml").write_bytes(text.encode(encoding))
+
+    assert isinstance(load_config_readonly(), FailedConfigRead)
+    assert inherits_default_logins() is inherits
+
+
 def test_an_own_login_is_not_moved_into_the_default_profile(root, work):
     """With the key on, the default profile's pool row can carry this profile's tokens for a while, so equal
     tokens do not prove a copy: consolidating would sign this profile out and the default one in to its account."""

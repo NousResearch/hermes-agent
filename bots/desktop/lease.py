@@ -20,6 +20,7 @@ waiters. Readers take no lock: every admission checks the applicable records in 
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import logging
 import os
@@ -30,11 +31,11 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from hermes_constants import get_hermes_home, hermes_home_key, secure_parent_dir
+from pm.filesystem import lock_fd, retry_held, unlock_fd
 
-try:
-    import fcntl
-except ImportError:  # Windows/macOS without fcntl: computer_use imports this module on every call, and no
-    fcntl = None     # multi-process Bot Desktop exists there, so the cross-process lock degrades to a no-op.
+# ``lock_fd`` locks with fcntl on POSIX and msvcrt on Windows. A Python with neither still imports this module on
+# every computer_use call: its private leases work unlocked, and ``bind_screen`` refuses shared screens there.
+_FILE_LOCKS = any(importlib.util.find_spec(name) is not None for name in ("fcntl", "msvcrt"))
 
 logger = logging.getLogger(__name__)
 
@@ -140,28 +141,32 @@ def _write(path: Path, lease: Lease) -> None:
     tmp = path.with_suffix(".json.tmp")
     with open(tmp, "w", encoding="utf-8", opener=_open_private) as fh:
         fh.write(json.dumps(lease.as_dict()))
-    os.replace(tmp, path)
+    retry_held(lambda: os.replace(tmp, path))  # Windows refuses it while a reader has the file open
 
 
 class _locked:
-    """Cross-process critical section over the lease file (fcntl on a sibling lock file)."""
+    """Cross-process critical section over the lease file (a lock on a sibling file)."""
 
     def __init__(self, path: Path):
         self._lockfile = path.with_suffix(".lock")
         self._fh = None
 
     def __enter__(self):
-        if fcntl is None:
+        if not _FILE_LOCKS:
             return self
         _private_dir(self._lockfile)
         self._fh = open(self._lockfile, "a+", encoding="utf-8", opener=_open_private)
-        fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
+        try:
+            lock_fd(self._fh.fileno(), wait=True)
+        except BaseException:
+            self._fh.close()
+            raise
         return self
 
     def __exit__(self, *exc):
         if self._fh is None:
             return
-        fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+        unlock_fd(self._fh.fileno())
         self._fh.close()
 
 
@@ -235,6 +240,9 @@ def bind_screen(provider: str, screen: Optional[str], *, profile_key: Optional[s
     if not provider or not isinstance(provider, str) or (
             screen is not None and (not screen or not isinstance(screen, str))):
         raise ValueError("provider and screen must be non-empty strings (screen may be None)")
+    if screen is not None and not _FILE_LOCKS:
+        raise RuntimeError("this system's Python has no file locks, so Hermes processes cannot share one "
+                           "takeover on a shared screen")
     new = ScreenBinding(provider, screen)
     private = _path(profile_key)
     key = hermes_home_key(profile_key) if profile_key else hermes_home_key()
@@ -280,7 +288,11 @@ def _write_binding(profile_key: Optional[str], current: ScreenBinding) -> None:
     tmp = path.with_suffix(".json.tmp")
     with open(tmp, "w", encoding="utf-8", opener=_open_private) as fh:
         fh.write(json.dumps({"provider": current.provider, "screen": current.screen}))
-    os.replace(tmp, path)
+    retry_held(lambda: os.replace(tmp, path))  # Windows refuses it while a reader has the file open
+
+
+def _remove_binding(profile_key: Optional[str]) -> None:
+    retry_held(lambda: _binding_path(profile_key).unlink(missing_ok=True))
 
 
 def unbind_screen(*, profile_key: Optional[str] = None) -> None:
@@ -296,9 +308,9 @@ def unbind_screen(*, profile_key: Optional[str] = None) -> None:
             with _locked(shared):
                 if _read(shared).holder == HUMAN:
                     raise RuntimeError("hand control back first before leaving a shared screen")
-                _binding_path(profile_key).unlink(missing_ok=True)
+                _remove_binding(profile_key)
         else:
-            _binding_path(profile_key).unlink(missing_ok=True)
+            _remove_binding(profile_key)
     with _lock:
         _lock.notify_all()
     _notify(key, get(profile_key))

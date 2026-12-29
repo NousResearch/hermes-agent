@@ -156,7 +156,8 @@ def test_unreadable_lease_file_fails_closed_and_takeover_keeps_the_agents_reason
 def test_lease_works_without_fcntl(tmp_path):
     """Windows and fcntl-less hosts: ``computer_use`` imports the lease on EVERY call, so a module-level
     fcntl dependency turns every desktop action into ModuleNotFoundError there. The file semantics must
-    still work; only the cross-process lock degrades. Subprocess so the module cache is clean."""
+    still work; only the cross-process lock degrades (a shared screen is refused then). Subprocess so
+    the module cache is clean."""
     import os
     import subprocess
     import sys

@@ -43,6 +43,11 @@ class HostScreen(BotScreenProvider):
         # The per-profile opt-in, asked on every display.* call (HERMES_HOME is the served profile's).
         return bool((load_config_readonly() or {}).get("host_screen", {}).get("enabled"))
 
+    def screen_id(self, profile_key):
+        # The machine Hermes runs on: every profile that drives this desktop shares one takeover. Without
+        # this method the screen counts as private to the profile.
+        return "host"
+
     def status(self, profile_key):
         sock = self.socket_path()
         return {"running": sock is not None, "display": "Host desktop", "geometry": "1280x800",
@@ -79,7 +84,9 @@ one takeover and one lease, including across Hermes processes. Keep `screen_id` 
 
 The shared record lives in the gateway lock directory, which belongs to one OS user. Processes that run
 as different users, or with a different `HERMES_GATEWAY_LOCK_DIR` or `XDG_STATE_HOME`, do not see each
-other's takeovers.
+other's takeovers. Writers are serialized with a file lock on Linux, macOS and Windows. On a system whose
+Python has no file locks, core refuses a shared `screen_id` and the profile gets that error; private
+screens still work.
 
 | Profile | `screen_id` | Effective screen | Effect of Take Over |
 |---|---|---|---|
@@ -91,6 +98,15 @@ There is no provider fallback for a profile it serves or owns. If `screen_id`, `
 `stop`, `socket_path`, `thumbnail`, or `open_rfb` fails, that profile gets the provider's error (or
 unavailable status); core never shows or drives its own or another screen instead. A provider that
 raises from `serves()` without owning the profile is different: the registry logs and skips it.
+
+### Profiles with a sandboxed terminal
+
+A provider supplies what people see and control, not the display that tools run on. When the profile's
+terminal backend is a sandbox that can host a screen (`docker`, `ssh`), the agent's browser and
+`computer_use` run inside that sandbox on its own headless screen. Core starts that screen when a tool first
+needs it, without calling your `start()`, and stops it when it has been idle. The Screen pane, Start and Stop
+stay yours, and Take Over on your screen pauses the sandboxed tools too. A sign-in made on your screen does
+not reach the sandbox's browser: the two are separate desktops.
 
 ## The contract
 

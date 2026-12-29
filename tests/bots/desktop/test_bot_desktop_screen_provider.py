@@ -1004,6 +1004,93 @@ def test_sandbox_start_ends_an_unregistered_owners_binding_once_it_may_start(hom
     assert lease.binding() is None
 
 
+class AttachOnlyScreen(FakeScreen):
+    """Shows a machine somebody else runs: start() only attaches, so it never publishes a DISPLAY."""
+
+
+def _cold_sandbox(monkeypatch):
+    """A docker placement whose screen is down until ``sandbox_host.start`` really runs."""
+    from bots.desktop import placement, sandbox_host
+
+    started: list[str] = []
+    env = object()
+    monkeypatch.setattr(placement, "resolve", lambda: placement.Placement(placement.TERMINAL, "docker"))
+    monkeypatch.setattr(runtime, "_sandbox_env", lambda *, create: env)
+    monkeypatch.setattr(sandbox_host, "chromium_executable", lambda _env: None)
+    monkeypatch.setattr(sandbox_host, "_user_for", lambda _env: "pn")
+    monkeypatch.setattr(runtime, "sandbox_screen_running", lambda: bool(started))
+    monkeypatch.setattr(runtime, "published_env", lambda: {"DISPLAY": ":20"} if started else {})
+
+    def start(*_args, **_kwargs):
+        started.append("sandbox")
+        return {"DISPLAY": ":20"}
+
+    monkeypatch.setattr(sandbox_host, "start", start)
+    return started
+
+
+@pytest.mark.parametrize("sid", [None, "vm1"])
+def test_a_tool_in_a_cold_sandbox_gets_the_sandboxs_own_display(home, monkeypatch, sid):
+    """The provider's start() is not what the browser and cua-driver wait for: they need the DISPLAY inside
+    the terminal sandbox. The profile stays on the provider's screen, whose takeover still pauses them."""
+    from browser import session_sandbox
+    from bots.desktop import placement
+    from terminal_backends import streams
+    from tools.computer_use import cua_backend
+
+    started = _cold_sandbox(monkeypatch)
+    monkeypatch.setattr(streams, "exec_prefix", lambda _env, *, user=None, interactive=True: ["docker", "exec", "c0"])
+    with registered(AttachOnlyScreen(serves=(home,), sid=sid)) as fake:
+        assert runtime.tool_placement() == placement.TERMINAL
+        assert started == ["sandbox"]
+        assert not [call for call in fake.calls if call[0] == "start"]
+        (command, args), _env = cua_backend.sandbox_mcp_invocation()
+        assert command == "docker" and "export DISPLAY=:20" in args[-1]
+        assert session_sandbox._sandbox()[1]["DISPLAY"] == ":20"
+
+        assert lease.binding().provider == fake.name
+        runtime.agent_admission()
+        lease.acquire("human")
+        with pytest.raises(lease.HumanHasControl):
+            runtime.agent_admission()
+        lease.release("human")
+
+
+def test_a_tool_start_keeps_the_binding_of_a_screen_a_human_holds(home, monkeypatch):
+    """Dropping it, even for a moment, would let another profile's agent back onto a screen in human hands."""
+    started = _cold_sandbox(monkeypatch)
+    with registered(AttachOnlyScreen(serves=(home,), sid="vm1")):
+        runtime.status()
+        lease.acquire("human")
+        runtime.ensure_started_for_tool()
+        assert started == ["sandbox"]
+        assert lease.binding().screen == "fake-screen:vm1" and lease.human_holds()
+        lease.release("human")
+
+
+def test_the_idle_stop_ends_a_tools_sandbox_screen_beside_a_provider(home, monkeypatch):
+    """Nothing in the pane shows that screen, so the idle stop is what ends it; the provider's is left alone."""
+    from bots.desktop import sandbox_host
+
+    started = _cold_sandbox(monkeypatch)
+    monkeypatch.setattr(runtime, "_owned_sandbox_env", object)
+    monkeypatch.setattr(sandbox_host, "stop", lambda _env, _profile: bool(started.clear() or True))
+    monkeypatch.setattr(runtime, "idle_stop_seconds", lambda: 60.0)
+    with registered(AttachOnlyScreen(serves=(home,), sid="vm1")) as fake:
+        runtime.tool_placement()
+        assert runtime.stop_if_idle() is False, "it was just used"
+        monkeypatch.setattr(runtime, "idle_seconds", lambda: 61.0)
+        assert runtime.stop_if_idle() is True and started == []
+        assert ("stop",) not in fake.calls and lease.binding().screen == "fake-screen:vm1"
+
+
+def test_start_from_the_screen_pane_is_still_the_providers_with_a_sandbox_backend(home, monkeypatch):
+    started = _cold_sandbox(monkeypatch)
+    with registered(AttachOnlyScreen(serves=(home,))) as fake:
+        assert runtime.start(wait_seconds=3).running is True
+        assert ("start", 3) in fake.calls and started == []
+
+
 def test_screen_available_is_false_when_the_provider_cannot_say_even_if_core_has_a_screen(home, monkeypatch):
     """Core's own leftover socket must not answer for a screen the provider owns."""
     monkeypatch.setattr(runtime, "rfb_socket_path", lambda: Path("/tmp/core-leftover.sock"))

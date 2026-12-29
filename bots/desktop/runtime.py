@@ -393,7 +393,7 @@ def ensure_started_for_tool() -> None:
         return  # tool_placement() raises the reason at the spawn site
     if where.where == placement.TERMINAL:
         try:
-            start()
+            start(for_tool=True)
         except Exception as exc:
             logger.info("Bot Desktop sandbox start deferred to the tool: %s", exc)
         return
@@ -417,7 +417,7 @@ def tool_placement() -> str:
     if where.where == placement.GATEWAY:
         return placement.GATEWAY
     if not sandbox_screen_running() or not published_env().get("DISPLAY"):
-        start()
+        start(for_tool=True)
     return placement.TERMINAL
 
 
@@ -965,7 +965,7 @@ def _binding_blocker(exc: Exception) -> str:
 # desktop that caused the pressure.
 
 
-def start(*, wait_seconds: float = 15.0) -> DesktopStatus:
+def start(*, wait_seconds: float = 15.0, for_tool: bool = False) -> DesktopStatus:
     """Start this profile's desktop (idempotent). Blocks until the launcher publishes its env file or
     ``wait_seconds`` pass; raises ``RuntimeError`` naming the blocker.
 
@@ -973,18 +973,26 @@ def start(*, wait_seconds: float = 15.0) -> DesktopStatus:
     ``sandbox_host``), or on the gateway host (the rest of this function). A sandbox backend that cannot host
     a screen refuses rather than silently falling back to the host beside it.
 
+    A provider that serves the profile starts its own screen instead. ``for_tool`` is a browser or cua-driver
+    about to run inside the terminal sandbox: it needs the sandbox's own DISPLAY, which no provider publishes,
+    so that screen is started beside the provider's. The profile stays bound to the provider's screen, whose
+    takeover pauses those tools too.
+
     Two locks: the per-profile ``start.lock``, held from the running-check to the launcher's publish so two
     start() calls for one profile spawn one launcher (the loser sees it running), and the host-wide
     display-allocation lock, held only until this Xvnc has written ``/tmp/.X<n>-lock`` (a second profile
     picking the same number before that would fail and its stale-lock cleanup could remove our socket).
     Holding it for the whole Xfce bring-up serialized every profile's start behind one desktop launch."""
-    if (screen := screen_provider()) is not None:
+    screen = screen_provider()
+    if screen is not None and not for_tool:
         return _provider_start(screen, wait_seconds)
     where = placement.resolve()
+    if screen is not None and where.where != placement.TERMINAL:
+        return _provider_start(screen, wait_seconds)
     if where.where == placement.REFUSED:
         raise RuntimeError(where.reason)
     if where.where == placement.TERMINAL:
-        return _start_in_sandbox(wait_seconds)
+        return _start_in_sandbox(wait_seconds, keep_binding=screen is not None)
     if not is_supported_host():
         raise RuntimeError("Bot Desktop runs on Linux gateway hosts only")
     missing = missing_binaries()
@@ -1117,12 +1125,14 @@ def _sandbox_env(*, create: bool):
     return placement.terminal_environment(create=create)
 
 
-def _start_in_sandbox(wait_seconds: float) -> DesktopStatus:
+def _start_in_sandbox(wait_seconds: float, *, keep_binding: bool = False) -> DesktopStatus:
+    """``keep_binding``: a registered provider serves this profile, so its binding is not a leftover."""
     from bots.desktop import sandbox_host
     env = _sandbox_env(create=True)
     if env is None:
         raise RuntimeError("the terminal backend's sandbox could not be started, so there is nowhere to put the screen")
-    _leave_unregistered_owner()
+    if not keep_binding:
+        _leave_unregistered_owner()
     sd = state_dir()
     sd.mkdir(parents=True, exist_ok=True)
     os.chmod(sd, 0o700)

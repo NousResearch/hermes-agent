@@ -372,8 +372,8 @@ def test_bind_with_an_unchanged_binding_carries_a_private_takeover(tmp_path):
 
 
 def test_admission_reads_the_private_record_before_the_shared_one(tmp_path, monkeypatch):
-    # A healing carry landing between the two reads must not turn into an admission. Locks are off so the
-    # nested bind can run inside the hook; admission itself takes none (see the read-only test).
+    # A healing carry landing between the two reads must not turn into an admission. The nested bind can take
+    # its locks inside the hook because admission itself takes none (see the read-only test).
     home = str(tmp_path / "home")
     lease.bind_screen("vm", "screen", profile_key=home)
     _legacy_takeover(home)
@@ -386,7 +386,6 @@ def test_admission_reads_the_private_record_before_the_shared_one(tmp_path, monk
             lease.bind_screen("vm", "screen", profile_key=home)
         return value
 
-    monkeypatch.setattr(lease, "fcntl", None)
     monkeypatch.setattr(lease, "_read", carry_after_first_read)
     with pytest.raises(lease.HumanHasControl):
         lease.agent_admission(home, drives_host=False)
@@ -394,15 +393,56 @@ def test_admission_reads_the_private_record_before_the_shared_one(tmp_path, monk
     assert real(lease._shared_path("screen")).holder == lease.HUMAN
 
 
-def test_lease_works_without_fcntl(tmp_path, monkeypatch):
+def test_a_private_lease_works_without_file_locks(tmp_path, monkeypatch):
     home = str(tmp_path / "home")
-    monkeypatch.setattr(lease, "fcntl", None)
-    lease.bind_screen("vm", "screen", profile_key=home)
+    monkeypatch.setattr(lease, "_FILE_LOCKS", False)
+    lease.bind_screen("vm", None, profile_key=home)
     lease.acquire("h", profile_key=home)
     with pytest.raises(lease.HumanHasControl):
         lease.agent_admission(home, drives_host=False)
     assert lease.release("h", profile_key=home).holder == lease.AGENT
     assert lease.agent_admission(home, drives_host=False)
+
+
+def test_a_shared_screen_is_refused_where_files_cannot_be_locked(tmp_path, monkeypatch):
+    """One takeover for several processes needs the lock, so without it the binding is refused, even one
+    already on disk, instead of being coordinated by luck."""
+    home = str(tmp_path / "home")
+    lease.bind_screen("vm", "screen", profile_key=home)
+    monkeypatch.setattr(lease, "_FILE_LOCKS", False)
+    for screen in ("screen", "other", lease.HOST_SCREEN):
+        with pytest.raises(RuntimeError, match="no file locks"):
+            lease.bind_screen("vm", screen, profile_key=home)
+    assert lease.binding(home) == lease.ScreenBinding("vm", "screen")
+
+
+_TAKEOVERS = 40
+
+
+def _takeover_worker(home: str, worker: int, ready) -> None:
+    lease.bind_screen("vm", "contended", profile_key=home)
+    ready.wait(30)
+    for i in range(_TAKEOVERS):
+        lease.acquire(f"{worker}-{i}", profile_key=home)
+
+
+def test_competing_processes_lose_no_takeover(tmp_path):
+    """Every takeover by a new viewer raises the shared epoch by one, so a write lost between processes (or a
+    clash on the temporary file) shows as a wrong total or a failed worker. Runs on every platform: the lock
+    is fcntl's on POSIX and msvcrt's on Windows."""
+    import multiprocessing
+
+    context = multiprocessing.get_context("spawn")
+    workers = 4
+    ready = context.Barrier(workers)
+    processes = [context.Process(target=_takeover_worker, args=(str(tmp_path / f"p{n}"), n, ready))
+                 for n in range(workers)]
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(60)
+        assert process.exitcode == 0
+    assert lease._read(_shared_lease("contended")).epoch == workers * _TAKEOVERS
 
 
 def test_same_screen_normalizes_symlinked_homes(tmp_path):

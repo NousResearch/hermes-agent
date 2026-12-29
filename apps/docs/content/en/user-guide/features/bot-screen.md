@@ -159,6 +159,8 @@ Every agent's computer is one click away in three places of Hermes Desktop:
    headed browser use (`browser.headed: true`) — off so that installing
    TigerVNC never yields a screen nobody asked for. A headed browser opens on
    the screen once it is running.
+   The exception is a profile whose terminal runs in a sandbox: its tools
+   start the sandbox's own screen when they first need one.
 2. The pane streams the agent's desktop. The chip in the header says who is in
    control: **Agent is in control** by default.
 3. Click **Take over**. The border turns red, your keyboard and mouse now drive
@@ -204,10 +206,14 @@ must return exactly `"host"`. A takeover of the host screen also pauses every
 other profile whose agent drives that desktop (`computer_use`, or a browser
 window visible on it), even one with no provider. Without such a provider,
 Bot Screen is core's own headless desktop, not a takeover path to the host's
-real desktop. If a provider shows a VM but you want the agent's computer use to
-run inside that VM too, choose the `ssh` or `docker` terminal backend for the profile. Otherwise
-`computer_use` still works where the profile's terminal is placed, not
-magically inside the screen provider's VM.
+real desktop.
+
+A provider changes the screen you see, not where the agent's tools run.
+`computer_use` and the browser follow the profile's terminal backend. With `ssh`
+or `docker` they run inside that machine or container, on a separate headless
+screen that Hermes starts there, not on the desktop the provider shows. **Take
+over** on the provider's screen still pauses them, but a sign-in you make there
+does not reach the agent's browser in the sandbox.
 
 **Stop** is refused while a person holds the shared screen. When allowed, Stop
 ends that screen for every profile using it, so providers should detach a

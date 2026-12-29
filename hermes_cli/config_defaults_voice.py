@@ -125,4 +125,32 @@ VOICE_DEFAULTS = {
     # Saying EXACTLY one of these (case-insensitive, punctuation ignored) ends the voice chat
     # instead of going to the agent. [] disables.
     "stop_phrases": ["stop"],
+    # Desktop Voice Chat (chained mode) spoken filler lines: the short acknowledgement said while
+    # the model is quiet, and the progress lines said while a tool keeps running
+    # (apps/desktop/src/lib/voice-acknowledgement.ts). The renderer ships English defaults; a
+    # non-empty line list replaces its localized copy for that slot.
+    "acks": {
+        "enabled": True,
+        # How long a turn may stay quiet (or a tool run) before the acknowledgement line.
+        "delay_ms": 700,
+        # One tool running this long without reply text gets a progress line.
+        "progress_tool_ms": 4000,
+        # At most one progress line per this interval.
+        "progress_every_ms": 10000,
+        # Or a turn this long with no spoken line at all (short tools, model thinking).
+        "progress_quiet_ms": 12000,
+        # Line overrides per slot. Empty = the renderer's built-in copy. The acknowledgement slots
+        # say one line; progress slots alternate the first line and the second one (repeat the same
+        # line to stop alternating).
+        "lines": {
+            "ack": [],              # quiet turn, no tool ("One moment.")
+            "ack_code": [],         # local/shell tool running ("Working on it.")
+            "ack_web": [],          # web tool running ("Checking that now.")
+            "steer": [],            # words joined the running turn ("Got it, adding that.")
+            "progress_code": [],    # code/default/read/search progress lines (first, then alternate)
+            "progress_default": [],
+            "progress_read": [],
+            "progress_search": [],
+        },
+    },
 }

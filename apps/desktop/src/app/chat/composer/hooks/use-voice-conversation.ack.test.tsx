@@ -3,6 +3,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $voiceAcks } from '@/lib/voice-acks'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
 
 import type { MicRecording } from './use-mic-recorder'
@@ -94,6 +95,7 @@ beforeEach(() => {
 
 afterEach(() => {
   $autoSpeakReplies.set(false)
+  $voiceAcks.set(undefined)
   cleanup()
 })
 
@@ -110,6 +112,15 @@ describe('useVoiceConversation spoken acknowledgement', () => {
     })
     expect(ackCalls()).toEqual(['Checking that now.'])
     expect(mocks.startThinkingSound).not.toHaveBeenCalled()
+  })
+
+  it('speaks the line configured in voice.acks instead of the localized copy', async () => {
+    await thinkingTurn()
+    // The config lands with the call's voice-config fetch, after start() reset the atom.
+    $voiceAcks.set({ lines: { ack_web: ['Right, looking that up.'] } })
+    tool = 'web_search'
+
+    await waitFor(() => expect(ackCalls()).toEqual(['Right, looking that up.']))
   })
 
   it('stays quiet when the model already produced text', async () => {

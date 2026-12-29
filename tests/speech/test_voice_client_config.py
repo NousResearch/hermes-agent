@@ -263,3 +263,54 @@ def test_elevenlabs_stt_direct_honors_configured_model_id(voice_home, monkeypatc
     assert stt["mode"] == "direct"
     assert stt["wire"] == "elevenlabs-stt"
     assert stt["model"] == "scribe_v1"
+
+
+def test_acks_defaults_match_the_renderer_copy(voice_home):
+    """No voice.acks in config: the renderer's built-in wording and cadence stand."""
+    from speech.voice.client_config import ACK_LINE_KEYS
+
+    voice_home({})
+    acks = _resolve()["acks"]
+    assert acks["enabled"] is True
+    assert acks["delay_ms"] == 700
+    assert acks["progress_tool_ms"] == 4000
+    assert acks["progress_every_ms"] == 10000
+    assert acks["progress_quiet_ms"] == 12000
+    assert acks["lines"] == {key: [] for key in ACK_LINE_KEYS}
+
+
+def test_acks_lines_and_cadence_come_from_config(voice_home):
+    voice_home({"voice": {"acks": {
+        "delay_ms": 1200,
+        "progress_every_ms": 15000,
+        "lines": {"ack": [" Right, sir. ", ""], "progress_code": "Compiling now."},
+    }}})
+    acks = _resolve()["acks"]
+    assert acks["delay_ms"] == 1200
+    assert acks["progress_every_ms"] == 15000
+    assert acks["lines"]["ack"] == ["Right, sir."]
+    assert acks["lines"]["progress_code"] == ["Compiling now."]
+    assert acks["lines"]["ack_web"] == []
+
+
+def test_acks_clamps_and_ignores_junk(voice_home):
+    voice_home({"voice": {"acks": {
+        "enabled": "off",
+        "delay_ms": 1,
+        "progress_tool_ms": 10 ** 9,
+        "lines": {"ack": ["x" * 400, 7, None], "bogus": ["nope"]},
+    }}})
+    acks = _resolve()["acks"]
+    assert acks["enabled"] is False
+    assert acks["delay_ms"] == 100
+    assert acks["progress_tool_ms"] == 120_000
+    assert acks["lines"]["ack"] == ["x" * 160]
+    assert "bogus" not in acks["lines"]
+
+
+def test_acks_ship_even_when_client_direct_is_disabled(voice_home):
+    """A relay voice (command provider, browser surface) still gets the filler-line settings."""
+    voice_home({"voice": {"client_direct": False, "acks": {"lines": {"ack": ["One sec."]}}}})
+    result = _resolve()
+    assert result["tts"]["mode"] == "relay"
+    assert result["acks"]["lines"]["ack"] == ["One sec."]

@@ -200,7 +200,7 @@ voice:
 
 This does not change speech recognition, language hints, editable transcription, TTS, tool use, the `auxiliary.voice_chat` model route, or conversation history.
 
-In a Desktop voice conversation, if the model goes quiet before saying anything (a tool starts, or about 0.7 seconds pass), Hermes says one short line itself ("Checking that now.", "Working on it." or "One moment.") so you know it heard you. The lines are synthesized with your TTS voice when the conversation starts (and again after a TTS provider or voice change), so the line plays the moment it is due instead of waiting on synthesis. It does this at most once per turn and never after the model has started talking. After that line, a tool that keeps running for more than 4 seconds with no reply yet gets a short progress line for what it is doing ("Searching the web.", "Reading that page.", "Running a command.", "Still working on it."), at most one every 10 seconds; talking over it cuts it like any reply. A long answer is not read out whole: Voice Chat speaks about the first 60 words (of a list, the intro and the first item; of a table or code, the intro) and then says "The full answer is in the chat."; the live engines do the same and let the voice close it in a sentence or two ("there are three more; the full comparison is in the chat"). Speaking while a turn is still running does not throw that work away: a side question ("what's twelve squared?") or "how's it going?" is handed to the running turn as a note, and the agent answers it in one short sentence and carries on. Only a cancel ("stop", "cancel that", "never mind") interrupts the turn. The agent runtime's own status lines ("Operation interrupted: …") are never read aloud. When speech fails (for example the TTS provider rejects your key), the voice strip says so ("Can't speak replies: ElevenLabs rejected the key.") and the reply stays in the chat as text.
+In a Desktop voice conversation, if the model goes quiet before saying anything (a tool starts, or about 0.7 seconds pass), Hermes says one short line itself ("Checking that now.", "Working on it." or "One moment.") so you know it heard you. The lines are synthesized with your TTS voice when the conversation starts (and again after a TTS provider or voice change), so the line plays the moment it is due instead of waiting on synthesis. It does this at most once per turn and never after the model has started talking. After that line, a tool that keeps running for more than 4 seconds with no reply yet gets a short progress line for what it is doing ("Searching the web.", "Reading that page.", "Running a command.", "Still working on it."), at most one every 10 seconds (the wording and all four timings are configurable: see [Spoken filler lines](#spoken-filler-lines)); talking over it cuts it like any reply. A long answer is not read out whole: Voice Chat speaks about the first 60 words (of a list, the intro and the first item; of a table or code, the intro) and then says "The full answer is in the chat."; the live engines do the same and let the voice close it in a sentence or two ("there are three more; the full comparison is in the chat"). Speaking while a turn is still running does not throw that work away: a side question ("what's twelve squared?") or "how's it going?" is handed to the running turn as a note, and the agent answers it in one short sentence and carries on. Only a cancel ("stop", "cancel that", "never mind") interrupts the turn. The agent runtime's own status lines ("Operation interrupted: …") are never read aloud. When speech fails (for example the TTS provider rejects your key), the voice strip says so ("Can't speak replies: ElevenLabs rejected the key.") and the reply stays in the chat as text.
 
 ### Voice instructions
 
@@ -212,6 +212,31 @@ voice:
 ```
 
 Use them for the language to answer in, how much detail you want read aloud, or how to pronounce names. `voice.instructions` still applies with `concise_responses: false`. `voice.gpt_live.instructions`, `voice.grok_live.instructions`, `voice.gemini_live.instructions` and `voice.elevenlabs_live.instructions` stay as per-engine additions. In the Desktop app both settings are under **Settings → Voice → Conversation**.
+
+### Spoken filler lines
+
+In a Desktop chained Voice Chat the filler lines Hermes speaks while it waits — the acknowledgement ("One moment.") and the progress lines for a long tool run — are replaceable, and so is their timing, with `voice.acks`:
+
+```yaml
+voice:
+  acks:
+    enabled: true             # false: never speak an acknowledgement or progress line
+    delay_ms: 700             # quiet before the acknowledgement
+    progress_tool_ms: 4000    # a tool running this long gets a progress line
+    progress_every_ms: 10000  # at most one progress line per this interval
+    progress_quiet_ms: 12000  # or a turn this long with no spoken line at all
+    lines:
+      ack: ["Right, sir."]                 # quiet turn, no tool yet
+      ack_code: ["On it, sir."]            # local/shell tool running
+      ack_web: ["Checking that now, sir."] # web tool running
+      steer: ["Got it, adding that."]      # words joined the running turn
+      progress_code: ["Still running it.", "Almost there."]  # first, then alternate
+      progress_default: []
+      progress_read: []
+      progress_search: []
+```
+
+An empty list keeps the built-in (localized) wording for that slot. A progress slot's first two lines alternate; repeat one line to stop alternating. The lines are synthesized with the profile's TTS voice when the call starts, so a custom line never delays the first sound. Live engines (GPT-Live, Grok Voice, Gemini Live, ElevenLabs Realtime) keep their own acknowledgements; this setting is for the chained loop.
 
 ### Silence Detection
 

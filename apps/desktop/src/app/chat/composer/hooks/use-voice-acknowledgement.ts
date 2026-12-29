@@ -5,7 +5,8 @@ import {
   createVoiceAckGate,
   type VoiceAckGate,
   type VoiceAckKind,
-  type VoiceAckPhase
+  type VoiceAckPhase,
+  type VoiceAckTiming
 } from '@/lib/voice-acknowledgement'
 import type { VoiceProgressKind } from '@/lib/voice-progress'
 
@@ -19,6 +20,8 @@ interface VoiceAcknowledgementOptions {
   /** The line confirming words that joined the running turn ("Got it, adding that."). */
   steerCopy: () => string
   speak: (text: string) => Promise<unknown>
+  /** Cadence overrides (`voice.acks`); read at each check so late-arriving config applies. */
+  timing?: () => Partial<VoiceAckTiming> | undefined
 }
 
 interface VoiceAcknowledgement {
@@ -44,7 +47,8 @@ export function useVoiceAcknowledgement(options: VoiceAcknowledgementOptions): V
       onPhase: phase => $phase.set(phase),
       speak: kind => optionsRef.current.speak(optionsRef.current.copy()[kind]),
       speakProgress: (kind, later) => optionsRef.current.speak(optionsRef.current.progressCopy()[kind][later ? 1 : 0]),
-      speakSteer: () => optionsRef.current.speak(optionsRef.current.steerCopy())
+      speakSteer: () => optionsRef.current.speak(optionsRef.current.steerCopy()),
+      timing: () => optionsRef.current.timing?.()
     })
 
     ackRef.current = { $phase, gate }

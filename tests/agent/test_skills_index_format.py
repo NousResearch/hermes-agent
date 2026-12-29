@@ -2,6 +2,7 @@
 import contextlib
 import importlib
 import re
+import shutil
 import sys
 from types import ModuleType
 
@@ -197,6 +198,54 @@ def test_a_listed_path_loads_the_skill_its_row_describes(monkeypatch, tmp_path, 
     assert path not in index_entries(build_skills_system_prompt())
     flat.unlink()
     assert set(index_entries(build_skills_system_prompt())) == {"good", path}
+
+
+def test_a_path_a_quarantined_project_skill_wins_is_not_offered(monkeypatch, tmp_path):
+    from tools.skills_tool import skill_view
+
+    home, ext, repo = tmp_path / "home", tmp_path / "ext", tmp_path / "repo"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    _skill(home / "skills", "tools/good", "Search the web safely.")
+    _odd_skill(ext, "tools/odd")
+    (repo / ".git").mkdir(parents=True)
+    project = repo / ".hermes" / "skills"
+    _skill(project, "tools/odd", "Project copy.")
+    (home / "config.yaml").write_text(
+        f"skills:\n  external_dirs: ['{ext.as_posix()}']\n  trusted_project_dirs: ['{repo.as_posix()}']\n", encoding="utf-8")
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr("agent.skill_utils.is_quarantined_project_skill", lambda _path: True)
+
+    assert "is quarantined" in skill_view("tools/odd")
+    assert set(index_entries(build_skills_system_prompt())) == {"good"}
+    shutil.rmtree(project)
+    assert "Odd body." in skill_view("tools/odd")
+    assert set(index_entries(build_skills_system_prompt())) == {"good", "tools/odd"}
+
+
+def test_a_path_shared_with_an_identical_copy_is_still_offered(monkeypatch, tmp_path):
+    from tools.skills_tool import skill_view
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for folder in ("odd", "tools/odd"):
+        _odd_skill(tmp_path / "skills", folder)
+    assert "Odd body." in skill_view("odd")
+    assert set(index_entries(build_skills_system_prompt())) == {"odd"}
+
+
+@pytest.mark.platforms("posix")
+def test_a_path_an_external_folder_links_to_is_still_offered(monkeypatch, tmp_path):
+    from tools.skills_tool import skill_view
+
+    home, linked, other = tmp_path / "home", tmp_path / "linked", tmp_path / "other"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    _odd_skill(home / "skills", "tools/odd")
+    (linked / "tools").mkdir(parents=True)
+    (linked / "tools" / "odd").symlink_to(home / "skills" / "tools" / "odd")
+    _skill(other, "tools/odd", "Another skill.")
+    (home / "config.yaml").write_text(f"skills:\n  external_dirs: ['{linked}', '{other}']\n", encoding="utf-8")
+
+    assert "Odd body." in skill_view("tools/odd")
+    assert "tools/odd" in index_entries(build_skills_system_prompt())
 
 
 @pytest.mark.platforms("posix")

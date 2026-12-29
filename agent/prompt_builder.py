@@ -1328,10 +1328,10 @@ def _fallback_path(entry: dict, roots: list[tuple[int, Path]]) -> Optional[str]:
     # skill_view reads any ":" as plugin:skill, before it looks at the disk.
     if not path or "," in path or ":" in path or path != path.strip():
         return None
-    # The catalog lists SKILL.md files only; skill_view also takes a flat <path>.md.
-    from tools.skills_tool import _collect_skill_candidates  # health: allow PLC0415 -- skills_tool registers tools at import; needed only for a flagged name
-    found = _collect_skill_candidates(path, None, [d for tier, d in roots if tier <= entry["tier"]])
-    return path if all(skill_dir for skill_dir, _ in found) else None
+    # The catalog has neither flat <path>.md files nor quarantined project skills, and both can win the path.
+    from tools.skills_tool import locate_skill  # health: allow PLC0415 -- skills_tool registers tools at import; needed only for a flagged name
+    _error, _skill_dir, found = locate_skill(path, None, roots)
+    return path if found is not None and found.resolve() == entry["path"].resolve() else None
 
 
 def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict[str, list[tuple[str, str]]],
@@ -1600,7 +1600,9 @@ def _build_skills_system_prompt_inner(
         for entry, ok in rows], skills_dir.parent)
     visible_entries = [e for e in resolve_skill_catalog(loadable)
                        if e["visible"] and e["status"] != "shadowed" and not is_disabled_entry(e, disabled)]
-    used_fallback = _label_visible_entries(visible_entries, skills_by_category, [*extra_roots, (TIER_LOCAL, skills_dir)])
+    # skill_view's root order: its lookup keeps the first path that reaches a file.
+    roots = sorted([*extra_roots, (TIER_LOCAL, skills_dir)], key=lambda root: root[0])
+    used_fallback = _label_visible_entries(visible_entries, skills_by_category, roots)
     # Qualified names (gateway:guide, plugin:skill) cannot collide with on-disk load_names. Gateway rows go
     # first because skill_view resolves a managed gateway name before a plugin skill of the same name.
     listed = {name for entries in skills_by_category.values() for name, _ in entries}

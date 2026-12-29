@@ -3,7 +3,7 @@
 import functools
 import re
 
-from agent.redact_control_split import mask_prefix_matches
+from agent.redact_control_split import _iter_with_swallowed
 
 
 def _last_char_class(pattern: str) -> "str | None":
@@ -100,19 +100,33 @@ def _after_escape_matcher(sub_re: re.Pattern[str]) -> re.Pattern[str]:
     return re.compile(_ESCAPED_BOUNDARY + sub_re.pattern.removeprefix(_SUB_LEFT_EDGE))
 
 
-def mask_keys_after_escapes(text: str, mask_fn, sub_re: re.Pattern[str], is_opaque) -> str:
-    """Mask every *sub_re* key that directly follows an escaped separator; the escape itself is kept. After a
-    backslash + letter the key is masked only when it looks random: ``is_opaque(key)``, a UUID body or a
-    segmented prefix. Runs before the plain pass, which would mask only a part of ``%22glpat-a-fc-…`` (the ``fc-``
-    key glued inside it) or run an ``xoxd-`` key into the next escape, and so hide the rest from this one."""
+def key_spans_after_escapes(text: str, sub_re: re.Pattern[str], is_opaque) -> list:
+    """``(start, end, True)`` of every *sub_re* key that directly follows an escaped separator; the escape is not
+    in the span. After a backslash + letter only a key that looks random counts: ``is_opaque(key)``, a UUID body
+    or a segmented prefix.
+
+    The caller masks these together with the keys at plain boundaries (mask_prefix_matches), all found on the
+    same text. Masking one kind first cuts keys of the other: the plain pass takes only the ``fc-`` part of
+    ``%22glpat-a-fc-…``, and a key masked here inside an ``xoxd-`` cookie (its body admits ``%``) ends that
+    cookie's match at the mask and leaves its tail readable."""
     if "\\" not in text and "%" not in text:
-        return text
+        return []
+    pattern = _after_escape_matcher(sub_re)
 
     def is_path_word(m: re.Match[str]) -> bool:
         key = m.group(1)
         return (m.start(1) - m.start() == 2  # 2: backslash + letter
                 and not (is_opaque(key) or key.startswith(_SEGMENTED_PREFIXES) or _UUID_RE.search(key)))
 
-    # mask_prefix_matches also takes a key that starts inside another match and runs past its end (a body
-    # class with ``%`` runs into the next escape: ``xoxd-…%22ghp_…``), and masks overlapping keys as one.
-    return mask_prefix_matches(text, mask_fn, _after_escape_matcher(sub_re), is_path_word)
+    spans = []
+    for m in _iter_with_swallowed(pattern, text):
+        if not is_path_word(m):
+            spans.append((m.start(1), m.end(1), True))
+            continue
+        # A word-like match can run on through keys after a percent escape (``\\nxoxd-learn-foo%22<key>``).
+        pos = m.start(1) + 1
+        while ((inner := pattern.search(text, pos)) is not None and inner.start(1) < m.end(1)
+               and not is_path_word(inner)):
+            spans.append((inner.start(1), inner.end(1), True))
+            pos = inner.end(1)
+    return spans

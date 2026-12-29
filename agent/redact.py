@@ -34,7 +34,7 @@ from agent.redaction.gates import (
     PHONE_GATE_RE, SECRET_HEADER_LITERALS, TELEGRAM_GATE_RE, URL_BARE_TOKEN_GATE_RE, WEBHOOK_LITERALS,
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
-from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher, mask_keys_after_escapes
+from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher, key_spans_after_escapes
 from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
@@ -1531,9 +1531,9 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
         # original (the stripped copy and the original are aligned 1:1 for non-control chars).
         text = mask_control_split_tokens(text, _prefix_sub, _PREFIX_RE, _PREFIX_SUB_RE, _is_glued_identifier,
                                          may_match=_may_start_prefixed_token)
-        text = mask_keys_after_escapes(text, _prefix_sub, _PREFIX_SUB_RE, _is_opaque_prefixed_token)  # ``%22ghp_…``, first
-        if _may_start_prefixed_token(text):
-            text = mask_prefix_matches(text, _prefix_sub, _PREFIX_SUB_RE, _is_glued_identifier)
+        escaped = key_spans_after_escapes(text, _PREFIX_SUB_RE, _is_opaque_prefixed_token)  # ``%22ghp_…``
+        if escaped or _may_start_prefixed_token(text):
+            text = mask_prefix_matches(text, _prefix_sub, _PREFIX_SUB_RE, _is_glued_identifier, escaped)
 
     if "." in text:
         _mask = _mask_token_nonreusable if file_read else _mask_token

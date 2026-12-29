@@ -2,6 +2,7 @@
 
 from openai import AsyncOpenAI, OpenAI
 
+from agent.message_sanitization import RC, reapply_reasoning_echo, reasoning_replay_route
 from agent.transports.chat_completions import ChatCompletionsTransport
 
 
@@ -18,6 +19,13 @@ def prepare_chat_messages(client, kwargs: dict, *, provider: str | None = None) 
 
     route = dict(model=kwargs.get("model"), base_url=str(getattr(client, "base_url", "") or ""), provider=provider)
     shaped = shape_wire_carriers(kwargs["messages"], **route)
+    replay = reasoning_replay_route("chat_completions", provider, kwargs.get("model"), route["base_url"])
+    if replay.pad:
+        # A must-echo route answers 400 to an assistant turn without reasoning_content; the main loop pads its own
+        # turns. Pad copies (shaping hands back the caller's dicts for rows it did not change), before conversion
+        # drops the ``reasoning`` text the field is filled from.
+        shaped = [dict(m) if m.get("role") == "assistant" and not m.get(RC) else m for m in shaped]
+        reapply_reasoning_echo([m for m in shaped if not m.get(RC)], replay.pad, replay.carriers)
     messages = ChatCompletionsTransport().convert_messages(shaped, **route)
     return {**kwargs, "messages": messages}
 

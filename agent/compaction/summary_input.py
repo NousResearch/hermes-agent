@@ -29,6 +29,7 @@ import time
 from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence
 
 from agent.compaction.stubs import _elision_marker, elide_middle
+from agent.message_sanitization import coerce_tool_name
 from agent.model_metadata import estimate_messages_tokens_rough
 from persistence.workers.vocabulary import FALLBACK_PROBE_AT_MODEL_CONFIG_KEY
 from session_rules.turns import tool_call_id_variants, tool_result_id_variants
@@ -451,7 +452,7 @@ def typed_summary_messages(
                 for key, cid, tc in _rebuilt_calls(msg, index):
                     fn = tc.get("function") or {}
                     calls.append({"id": cid, "type": "function", "function": {
-                        "name": fn.get("name") or "tool", "arguments": call_arguments(render_args(fn.get("arguments") or ""))}})
+                        "name": coerce_tool_name(fn.get("name"), fallback="tool"), "arguments": call_arguments(render_args(fn.get("arguments") or ""))}})
                     open_calls[key] = cid
                 out.append({"role": "assistant", "content": text, "tool_calls": calls})
             else:

@@ -3,6 +3,8 @@ Vercel AI Gateway, Nous Portal) and vendors documenting it read it; strict schem
 Mistral, Cerebras, Fireworks direct) 400/422 on the field and never receive it (#70233).
 The Portal "replay budget" behind #118182 does not reproduce; it is back on the list."""
 
+import copy
+
 import pytest
 from openai import OpenAI
 
@@ -24,6 +26,29 @@ def test_auxiliary_wire_drops_reasoning_details_only_for_non_replaying_routes():
     with OpenAI(api_key="k", base_url="https://openrouter.ai/api/v1") as client:
         kwargs = prepare_chat_messages(client, {"model": "m", "messages": _HISTORY})
     assert any("reasoning_details" in m for m in kwargs["messages"])
+
+
+@pytest.mark.parametrize("base_url, model, padded", [
+    ("https://api.deepseek.com/v1", "deepseek-chat", True),
+    ("https://api.moonshot.ai/v1", "kimi-k2", True),
+    ("https://api.xiaomimimo.com/v1", "mimo-v2", True),
+    ("https://openrouter.ai/api/v1", "deepseek/deepseek-chat", True),
+    ("https://api.groq.com/openai/v1", "deepseek-r1", False),
+    ("https://api.mistral.ai/v1", "mistral-large", False),
+])
+def test_auxiliary_wire_pads_must_echo_routes_without_touching_the_caller(base_url, model, padded):
+    history = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "plain"},
+        {"role": "assistant", "content": "thought", "reasoning": "why"},
+        {"role": "assistant", "content": "own", "reasoning_content": "kept"},
+    ]
+    before = copy.deepcopy(history)
+    with OpenAI(api_key="k", base_url=base_url) as client:
+        wire = prepare_chat_messages(client, {"model": model, "messages": history})["messages"]
+    assert [m.get("reasoning_content") for m in wire] == ([None, " ", "why", "kept"] if padded else [None] * 4)
+    assert "reasoning" not in wire[3]  # a row that has the field gets no second carrier
+    assert history == before
 
 
 def test_auxiliary_retry_uses_the_attempt_provider_for_both_signatures():

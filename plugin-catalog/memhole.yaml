@@ -1,0 +1,58 @@
+name: memhole
+title: memhole
+repo: https://github.com/nanafy/memhole
+sha: b85e77065ccbae487227fd52551aa3cd0509cc40
+subdir: integrations/hermes
+version: "1.24.0"
+description: >-
+  Local hybrid search over this Hermes profile's chats (isolated by default, with an opt-in shared index across
+  profiles and other coding agents: Claude Code, Codex, pi, opencode and Antigravity). memhole keeps the turns word
+  for word in SQLite and searches them by meaning and keyword on the CPU, with no API key and no cloud. Adds all 13
+  memhole tools (memory_search, memory_timeline, memory_about, memory_zoom, memory_rerank, memory_repeats,
+  memory_repeats_mark, memory_private, memory_forget, memory_stats, memory_setup, memory_refresh and memory_config)
+  and indexes Hermes's state.db after every primary reply. Disclosure: runs the separately installed memhole command
+  (npm install -g memhole, version 1.24.0 or newer, Node 22+) with no shell and an explicit allowlisted environment
+  (Hermes provider API keys, bot tokens and other secrets are stripped): one `memhole mcp` tool server per active
+  profile configuration over stdio, and `memhole index` once per primary turn. By default each Hermes profile keeps
+  its own isolated index and config under `<hermes_home>/memhole-data` (`hermesProfileOnly` on, reading only
+  `<hermes_home>/state.db`, `index.agents` defaulting to `["hermes"]`) while sharing downloaded models via
+  `MEMHOLE_CACHE_DIR`; owners can opt in to the shared machine-wide index in `hermes memory setup` (stored in
+  `<hermes_home>/memhole.json`). A `pre_tool_call` hook escalates destructive `memory_forget` calls and settings
+  writes in `memory_setup` or `memory_config` to Hermes's human approval gate with a per-action `rule_key`; previews
+  and read-only calls stay automatic. A `pre_llm_call` hook reads the active profile's `config.json` directly from
+  disk to block prompts in forgotten chats. The first search downloads search models from Hugging Face into the shared
+  model cache, and with default GPU `auto` the first index downloads a pinned `llama.cpp` build from GitHub; searches
+  and indexing send nothing anywhere unless `memhole sync` is configured. Tools are off in messaging-gateway sessions.
+  The plugin reads no secret, has no telemetry or self-updater, and writes only its per-profile scope/store files
+  under `<hermes_home>` (plus opt-in or mirrored Hermes forget IDs in an existing shared `config.json`).
+maintainer: nanafy
+tier: community
+category: memory
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/nanafy/memhole/blob/b85e77065ccbae487227fd52551aa3cd0509cc40/integrations/hermes/README.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - memory_search
+    - memory_timeline
+    - memory_about
+    - memory_zoom
+    - memory_rerank
+    - memory_repeats
+    - memory_repeats_mark
+    - memory_private
+    - memory_forget
+    - memory_stats
+    - memory_setup
+    - memory_refresh
+    - memory_config
+  provides_hooks:
+    - pre_llm_call
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - Install memhole 1.24.0 or newer with npm install -g memhole (Node 22 or newer), then pick memhole in hermes memory setup.
+  - The first search can take about a minute while memhole downloads its search models into the shared model cache.
+  - Each Hermes profile is isolated by default; run hermes memory setup memhole to opt a profile into a shared index across profiles and other coding agents.

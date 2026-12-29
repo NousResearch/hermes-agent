@@ -15,10 +15,11 @@ CHAT = '15551234567@s.whatsapp.net'
 class _RunningAgent:
     def __init__(self):
         self.steers, self.interrupts = [], []
+        self.valid_tool_names, self.takes = {'vision_analyze'}, True
 
     def steer(self, text):
         self.steers.append(text)
-        return True
+        return self.takes
 
     def interrupt(self, *args):
         self.interrupts.append(args)
@@ -102,5 +103,53 @@ async def test_busy_voice_note_interrupts_at_once_in_interrupt_mode(tmp_path, mo
         task.cancel()
         assert agent.interrupts == [(f'[User sent audio: {voice}]',)], agent.interrupts
         assert sent, 'no busy ack'
+    finally:
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('command', ['', '/steer '])
+async def test_busy_photos_join_the_running_turn_or_queue_whole(tmp_path, monkeypatch, command):
+    """Every photo reaches the running turn once, with its quote and a file that outlives the adapter's
+    copy; a turn that refuses the steer leaves the same message, photos included, for the next one."""
+    import re
+    from pathlib import Path
+    from tests.waiting import async_wait_until
+    runner, authority, source, agent, sent, _turn = await _setup(tmp_path, monkeypatch, 'steer')
+    monkeypatch.setattr(runner, '_handle_message_with_agent', lambda *a, **k: None)
+
+    def album(message_id):
+        photos = [tmp_path / f'{message_id}-{n}.png' for n in range(2)]
+        for n, photo in enumerate(photos):
+            photo.write_bytes(b'\x89PNG\r\n\x1a\n' + message_id.encode() + bytes([n]))
+        return photos, MessageEvent(
+            text=f'{command}use this layout', message_type=MessageType.PHOTO, source=source, message_id=message_id,
+            reply_to_message_id='q1', reply_to_text='which layout?',
+            media_urls=[str(photo) for photo in photos], media_types=['image/png'] * 2)
+
+    try:
+        photos, event = album('p1')
+        contents = [photo.read_bytes() for photo in photos]
+        handled = asyncio.ensure_future(runner._handle_message(event))
+        done, _ = await asyncio.wait({handled}, timeout=10)
+        handled.cancel()
+        assert done and len(agent.steers) == 1, 'the photos waited for the next turn'
+        for photo in photos:
+            photo.unlink()
+        named = re.findall(r'image_url: (\S+)', agent.steers[0])
+        assert [Path(path).read_bytes() for path in named] == contents
+        assert 'which layout?' in agent.steers[0] and agent.steers[0].endswith('use this layout')
+        assert _admitted(authority) == []
+        assert 'Steer' in (handled.result() or sent[-1])
+
+        agent.takes = False
+        photos, event = album('p2')
+        task = asyncio.ensure_future(runner._handle_message(event))
+        await async_wait_until(lambda: _admitted(authority), timeout=10, what='the refused photos admitted')
+        task.cancel()
+        payload, = [row.payload for row in _admitted(authority)]
+        assert payload['text'] == 'use this layout'
+        assert [Path(ref['path']).read_bytes() for ref in payload['native_text_v1']['media']] == [
+            photo.read_bytes() for photo in photos]
     finally:
         runner.session_store.close_all_db_handles()

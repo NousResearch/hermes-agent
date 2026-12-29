@@ -21,7 +21,7 @@ from pathlib import Path
 
 from agent.i18n import t
 from gateway.config import Platform
-from gateway.run_busy_photos import steer_photos
+from gateway.run_busy_photos import steer_priority_photos
 from gateway.run_compression_hold import compression_active_for_decision
 from gateway.run_topics import telegram_dm_io
 from gateway.inbound_reply_context import reply_pointer
@@ -665,7 +665,7 @@ class GatewayInboundMixin(
         _handled, _result = await self._hm_busy_plugin_command(event, source, _evt_cmd)
         if _handled:  # a plugin command registered to run mid-turn (register_command busy_policy)
             return True, _result
-        if self._effective_busy_input_mode(source) == "steer" and not self._draining and await steer_photos(self, event, _quick_key):
+        if await steer_priority_photos(self, event, source, _quick_key):
             return True, None
         # Telegram photo bursts arrive near-simultaneously: never interrupt, adapter batching absorbs them.
         if event.message_type == MessageType.PHOTO:

@@ -20,7 +20,7 @@ from agent.i18n import t
 from agent.session_activity import format_iteration_progress
 from approval.slash_confirm import approval_input_words  # catalog plugins import it from here (scripts/ci/catalog_core_imports)
 from gateway.config import Platform
-from gateway.run_busy_photos import photos_only, steer_photos
+from gateway.run_busy_photos import photos_only, steer_command_photos, steer_photos, with_photo_context
 from gateway.run_compression_hold import CompressionLockRead, compression_active_for_decision
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
@@ -841,6 +841,7 @@ class GatewayBusySessionMixin:
         text = label_shared_sender(
             source, text, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
             thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False))
+        text = with_photo_context(event, text)
         origin = {
             "platform": source.platform.value,
             **{key: getattr(source, key) for key in (
@@ -984,9 +985,8 @@ class GatewayBusySessionMixin:
     ) -> GatewayRunner._BusySteerOutcome:
         """Apply interrupt->queue demotions, then attempt steer (steer mode) or redirect (interrupt mode)."""
         from gateway.run import _AGENT_PENDING_SENTINEL
-        # Steer injects mid-run via running_agent.steer(), falling back to queue (nothing lost) when
-        # the agent isn't running yet, lacks steer(), or the payload is empty. Interrupt is demoted
-        # to queue while subagents run (interrupt() would abort them); /stop and /new still cancel all.
+        # Steer injects mid-run, falling back to queue (nothing lost). Interrupt is demoted to queue
+        # while subagents run (interrupt() would abort them); /stop and /new still cancel all.
         demoted_for_subagents = (
             effective_mode == "interrupt" and self._agent_has_active_subagents(running_agent)
         )
@@ -1503,11 +1503,11 @@ class GatewayBusySessionMixin:
         # result) — no interrupt, no new user turn, no role-alternation violation.
         from gateway.run import _AGENT_PENDING_SENTINEL
 
-        # A steer carries text only; media cannot ride one. The plain-message busy gate already
-        # demotes non-text input to queue for exactly this reason (#70253) — a /steer caption must
-        # not be the one path that still drops the photo: queue the whole event instead (#132371).
+        # Photos ride a steer as notes naming their files. Other media, or a turn that did not take
+        # them, queues the whole event: a /steer caption never loses its attachment (#132371).
         if getattr(event, "media_urls", None) or getattr(event, "media_types", None):
-            return await self._busy_queue_command(event, quick_key, source)
+            return (await steer_command_photos(self, event, quick_key, source)
+                    or await self._busy_queue_command(event, quick_key, source))
         steer_text = event.get_command_args().strip()
         if not steer_text:
             return t("gateway.steer.usage")

@@ -17,35 +17,37 @@ from html.parser import HTMLParser
 # Markdown conversion (protecting TeX from escaping) and expanded back to math
 # markup by the sanitizer, in text nodes only: a token in an attribute value
 # (a link URL) reverts to its $source$, since markup there would break out of
-# the quoted value. Tokens are plain printable text with no special
-# HTML/Markdown meaning, so the Markdown converter passes them through verbatim.
-_TEX_TOKEN_RE = re.compile(r"HERMESTEX(?:DISPLAY|INLINE)(\d+)HERMESTEXEND")
-_TEX_DISPLAY_TOKEN = "HERMESTEXDISPLAY%dHERMESTEXEND"
-_TEX_INLINE_TOKEN = "HERMESTEXINLINE%dHERMESTEXEND"
+# the quoted value, and so does one in code, where dollars are never math.
+# Tokens are plain printable text with no special HTML/Markdown meaning, so the
+# Markdown converter passes them through verbatim. The commas keep one right
+# after a code fence from being taken for its language.
+_TEX_TOKEN_RE = re.compile(r"HERMESTEX(?:DISPLAY|INLINE),(\d+),HERMESTEXEND")
+_TEX_DISPLAY_TOKEN = "HERMESTEXDISPLAY,%d,HERMESTEXEND"
+_TEX_INLINE_TOKEN = "HERMESTEXINLINE,%d,HERMESTEXEND"
+# Never across a backtick or a code tag, or the token would swallow the start or end of code.
+_TEX_SOURCE = r"((?:(?!</?(?:code|pre)\b)[^\n$`])+)"
+# One pattern, so that inline math cannot wrap the token of display math.
+_TEX_RE = re.compile(rf"\$\${_TEX_SOURCE}\$\$|(?<![\\$\w])\${_TEX_SOURCE}\$(?![\w$])", re.IGNORECASE)
 
 
 def _latex_to_tokens(text: str) -> tuple[str, list[tuple[str, str]]]:
     """Replace ``$$...$$``/``$...$`` with sentinel tokens.
 
     Returns the tokenized text plus an ordered ``(tag, tex)`` store, where tag
-    is ``div`` for display math and ``span`` for inline math. Dollars that do
-    not form a pair (prices, literals) are left untouched.
+    is ``div`` for display math and ``span`` for inline math, and tex is exactly
+    what was between the dollars. Dollars that do not form a pair (prices,
+    literals) are left untouched.
     """
     if not text or "$" not in text:
         return text, []
     store: list[tuple[str, str]] = []
 
-    def _sub_display(match: re.Match[str]) -> str:
-        store.append(("div", match.group(1).strip()))
-        return _TEX_DISPLAY_TOKEN % (len(store) - 1)
+    def _sub(match: re.Match[str]) -> str:
+        display, inline = match.groups()
+        store.append(("span", inline) if display is None else ("div", display))
+        return (_TEX_INLINE_TOKEN if display is None else _TEX_DISPLAY_TOKEN) % (len(store) - 1)
 
-    def _sub_inline(match: re.Match[str]) -> str:
-        store.append(("span", match.group(1).strip()))
-        return _TEX_INLINE_TOKEN % (len(store) - 1)
-
-    text = re.sub(r"\$\$([^\n$]+?)\$\$", _sub_display, text)
-    text = re.sub(r"(?<![\\$\w])\$([^\n$]+?)\$(?!\w)", _sub_inline, text)
-    return text, store
+    return _TEX_RE.sub(_sub, text), store
 
 
 def _tokens_to_mx_maths(html: str, store: list[tuple[str, str]]) -> str:
@@ -58,14 +60,14 @@ def _tokens_to_mx_maths(html: str, store: list[tuple[str, str]]) -> str:
             # sentinel format) — leave it verbatim.
             return match.group(0)
         tag, tex = store[idx]
-        escaped = _html_escape(tex, quote=True)
+        escaped = _html_escape(tex.strip(), quote=True)
         return f'<{tag} data-mx-maths="{escaped}">{escaped}</{tag}>'
 
     return _TEX_TOKEN_RE.sub(_expand, html)
 
 
 def _tokens_to_tex_source(text: str, store: list[tuple[str, str]]) -> str:
-    """Turn sentinel tokens back into their ``$tex$``/``$$tex$$`` source text."""
+    """Turn sentinel tokens back into exactly the ``$tex$``/``$$tex$$`` they replaced."""
 
     def _restore(match: re.Match[str]) -> str:
         idx = int(match.group(1))
@@ -78,7 +80,7 @@ def _tokens_to_tex_source(text: str, store: list[tuple[str, str]]) -> str:
 
 
 def _sanitize_matrix_html(html: str, tex_store: list[tuple[str, str]] | None = None) -> str:
-    """Allowlist-sanitize ``html``; TeX tokens expand to ``data-mx-maths`` only in text nodes."""
+    """Allowlist-sanitize ``html``; TeX tokens expand to ``data-mx-maths`` only in text nodes outside code."""
     sanitizer = _MatrixHtmlSanitizer(tex_store)
     try:
         sanitizer.feed(html or "")
@@ -100,6 +102,7 @@ class _MatrixHtmlSanitizer(HTMLParser):
         super().__init__(convert_charrefs=False)
         self._parts: list[str] = []
         self._skip_depth = 0
+        self._code_depth = 0
         self._tex_store = tex_store or []
 
     @staticmethod
@@ -129,6 +132,7 @@ class _MatrixHtmlSanitizer(HTMLParser):
         if tag in {"script", "style"}:
             self._skip_depth += 1
         elif not self._skip_depth and tag in self._ALLOWED_TAGS:
+            self._code_depth += tag in {"code", "pre"}
             self._parts.append(f"<{tag}>" if tag in self._VOID_TAGS else f"<{tag}{self._safe_attrs(tag, attrs)}>")
 
     def handle_endtag(self, tag: str) -> None:
@@ -138,6 +142,8 @@ class _MatrixHtmlSanitizer(HTMLParser):
             return
         if self._skip_depth or tag not in self._ALLOWED_TAGS or tag in self._VOID_TAGS:
             return
+        if tag in {"code", "pre"} and self._code_depth:
+            self._code_depth -= 1
         self._parts.append(f"</{tag}>")
 
     def _emit(self, text: str) -> None:
@@ -145,7 +151,10 @@ class _MatrixHtmlSanitizer(HTMLParser):
             self._parts.append(text)
 
     def handle_data(self, data: str) -> None:
-        self._emit(_tokens_to_mx_maths(_html_escape(data), self._tex_store))
+        if self._code_depth:
+            self._emit(_html_escape(_tokens_to_tex_source(data, self._tex_store)))
+        else:
+            self._emit(_tokens_to_mx_maths(_html_escape(data), self._tex_store))
 
     def handle_entityref(self, name: str) -> None:
         self._emit(f"&{name};")
@@ -155,6 +164,15 @@ class _MatrixHtmlSanitizer(HTMLParser):
 
     def get_html(self) -> str:
         return "".join(self._parts)
+
+
+# The ``(1/2)`` that ``truncate_message`` puts after a chunk; two if the chunk was split again.
+_COUNTER_ON_FENCE_RE = re.compile(r"(?m)^(`{3,}|~{3,}) +(?=(?:\(\d+/\d+\) ?)+\Z)")
+
+
+def _counter_off_fence(text: str) -> str:
+    """Move a chunk's counter off its closing fence, which Markdown would otherwise not see as one."""
+    return _COUNTER_ON_FENCE_RE.sub(r"\1\n", text)
 
 
 def _pre_sanitize_matrix_markdown(text: str) -> str:

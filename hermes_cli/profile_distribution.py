@@ -251,7 +251,9 @@ class DistributionManifest:
         name = _str(data, "name").strip()
         if not name:
             raise DistributionManifestError(f"{MANIFEST_FILENAME} missing 'name'")
-        if any(key in data for key in ("catalog_id", "revision", "subdir")):
+        # Without a catalog id, ``revision`` and ``subdir`` are an author's own notes, not our provenance.
+        catalog = catalog or "catalog_id" in data
+        if catalog and any(key in data for key in ("catalog_id", "revision", "subdir")):
             _validate_origin(data.get("catalog_id", ""), data.get("source", ""),
                              data.get("revision", ""), data.get("subdir", ""))
         env_raw = data.get("env_requires") or []
@@ -260,7 +262,7 @@ class DistributionManifest:
         dist_owned_raw = data.get("distribution_owned") or []
         if dist_owned_raw and not isinstance(dist_owned_raw, list):
             raise DistributionManifestError("distribution_owned must be a list")
-        groups = _declarations(data, catalog=catalog or "catalog_id" in data)
+        groups = _declarations(data, catalog=catalog)
         return cls(
             name=name, version=_str(data, "version", "0.1.0"), description=_str(data, "description"),
             hermes_requires=_str(data, "hermes_requires"), author=_str(data, "author"),
@@ -268,7 +270,8 @@ class DistributionManifest:
             distribution_owned=[text.strip("/") for p in dist_owned_raw
                                 if (text := str(_scalar(p, "distribution_owned entry")).strip())],
             source=_str(data, "source"), installed_at=_str(data, "installed_at"),
-            catalog_id=_str(data, "catalog_id"), revision=_str(data, "revision"), subdir=_str(data, "subdir"),
+            catalog_id=_str(data, "catalog_id"), revision=_str(data, "revision") if catalog else "",
+            subdir=_str(data, "subdir") if catalog else "",
             # Free-form notes parse to nothing: do not rewrite them as an explicit [].
             _declared=frozenset(key for key in _DECLARATIONS if key in data and (groups.get(key) or not data[key])),
             **groups,

@@ -21,6 +21,8 @@ from gateway.config import Platform
 from gateway.delivery import prime_revived_egress
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
+from gateway.session_authorities import authority_for_home, require_serving
+from gateway.session_retirement import touch_restored
 
 logger = logging.getLogger("gateway.run")
 
@@ -301,7 +303,6 @@ class GatewayPluginInjectionMixin:
         Admission can run on a plugin worker thread: inspect receipts here, but restore only on
         the gateway loop at dispatch. Never resolve ownership through the ambient profile scope.
         """
-        from gateway.session_authorities import authority_for_home
         authority = authority_for_home(self, plugin_home) if plugin_home is not None else None
         live = authority.sessions.get(source.chat_id) if authority is not None else None
         if live is not None and live.route == session_key:
@@ -394,9 +395,15 @@ class GatewayPluginInjectionMixin:
                 from persistence.core.errors import AuthorityRefusal
                 try:
                     await adopt_before_restore(authority, source.chat_id)
-                    if entry.suspended:
+                    # The profile may have changed owners while the receipt was read off-loop.
+                    # Check before publishing live state, even if admission would later refuse.
+                    if (entry.suspended or not self._plugin_injection_accepting()
+                            or authority_for_home(self, plugin_home) is not authority):
                         return False
+                    require_serving(authority)
+                    authority._require_admission_open()
                     restore_local_session(authority, source.chat_id)
+                    touch_restored(authority, source.chat_id)
                 except AuthorityRefusal as exc:
                     logger.warning("Plugin message injection could not restore local session: plugin=%s "
                                    "session=%s (%s)", plugin_id, entry.session_key, exc.reason)
@@ -470,7 +477,6 @@ class GatewayPluginInjectionMixin:
         message already committed in that chat, and the gateway never mints it for a chat the
         platform did not deliver: refuse such an origin here, so the plugin gets ``False`` instead of
         a ``True`` for a turn the dispatch then drops. Dispatch rechecks."""
-        from gateway.session_authorities import authority_for_home
         from gateway.session_automation import committed_route_envelope
         authority = authority_for_home(self, plugin_home) if plugin_home is not None else None
         if authority is None:

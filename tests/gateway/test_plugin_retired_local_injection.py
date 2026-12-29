@@ -13,12 +13,14 @@ import sqlite3
 import threading
 
 import pytest
+import pytest_asyncio
 
 from tests.gateway.fixtures.local_recovery_probe import Model, child_env, daemon
 from tests.gateway.test_cli_plugin_command_in_gateway import _Wire
 from tests.gateway.test_plugin_keyless_inject import _probe_plugin, admissions, keyless_gateway, landed_once, noted
+from tests.gateway.test_plugin_origin_injection_authority import _context, _plugin_rows, _publish
 from tests.gateway.test_pre_command_in_gateway import _ProfileWire
-from tests.waiting import wait_until
+from tests.waiting import async_wait_until, wait_until
 
 
 def _stored(home, session_id):
@@ -156,13 +158,9 @@ def test_retired_injection_preserves_profile_isolation_across_a_b_a(tmp_path):
             beta.close()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("damage", ["missing", "malformed", "profile", "route", "suspended", "policy"])
-async def test_invalid_stored_identity_is_refused_without_restoring(tmp_path, monkeypatch, damage):
-    from tests.fixtures.storage_holder import policy_key, raw_holder
+@pytest_asyncio.fixture
+async def retired_target(tmp_path, monkeypatch):
     from tests.gateway.test_local_closed_retirement import _close, _create, _owner
-    from tests.gateway.test_plugin_origin_injection_authority import _context, _plugin_rows, _publish
-    from tests.waiting import async_wait_until
 
     runner, authority, db = await _owner(tmp_path, monkeypatch)
     try:
@@ -171,27 +169,94 @@ async def test_invalid_stored_identity_is_refused_without_restoring(tmp_path, mo
         await _close(authority, ref)
         await async_wait_until(lambda: ref.session_id not in authority.sessions, timeout=10,
                                what="the closed conversation leaving memory")
-        meta_key = policy_key(ref.session_id)
-        receipt = json.loads(db.state_meta.get(meta_key))
-        if damage == "profile":
-            receipt["profile_id"] = str(tmp_path / "other-profile")
-        elif damage == "route":
-            receipt["route"] += ":wrong"
-        elif damage == "policy":
-            receipt["policy"]["cwd"] = "relative/path"
-        if damage == "suspended":
-            assert runner.session_store.suspend_session(key)
-        elif damage == "missing":
-            raw_holder(db)._write_sql("DELETE FROM state_meta WHERE key=?", (meta_key,))
-        else:
-            value = "{}" if damage == "malformed" else json.dumps(receipt)
-            db.state_meta.set(meta_key, value)
         ctx, manager = _context(tmp_path)
         _publish(runner, manager)
-        assert await asyncio.to_thread(ctx.inject_message, "REFUSED", session_key=key) is False
-        assert await runner._dispatch_plugin_message_injection(
-            session_key=key, content="REFUSED", plugin_id="desk", plugin_home=tmp_path) is False
-        assert ref.session_id not in authority.sessions
-        assert _plugin_rows(authority, ref.session_id, "REFUSED") == []
+        yield runner, authority, ref.session_id, key, ctx
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["missing", "malformed", "profile", "route", "suspended", "policy"])
+async def test_invalid_stored_identity_is_refused_without_restoring(tmp_path, retired_target, damage):
+    from tests.fixtures.storage_holder import policy_key, raw_holder
+
+    runner, authority, sid, key, ctx = retired_target
+    db = authority.persistence
+    meta_key = policy_key(sid)
+    receipt = json.loads(db.state_meta.get(meta_key))
+    if damage == "profile":
+        receipt["profile_id"] = str(tmp_path / "other-profile")
+    elif damage == "route":
+        receipt["route"] += ":wrong"
+    elif damage == "policy":
+        receipt["policy"]["cwd"] = "relative/path"
+    if damage == "suspended":
+        assert runner.session_store.suspend_session(key)
+    elif damage == "missing":
+        raw_holder(db)._write_sql("DELETE FROM state_meta WHERE key=?", (meta_key,))
+    else:
+        value = "{}" if damage == "malformed" else json.dumps(receipt)
+        db.state_meta.set(meta_key, value)
+    assert await asyncio.to_thread(ctx.inject_message, "REFUSED", session_key=key) is False
+    assert await runner._dispatch_plugin_message_injection(
+        session_key=key, content="REFUSED", plugin_id="desk", plugin_home=tmp_path) is False
+    assert sid not in authority.sessions
+    assert _plugin_rows(authority, sid, "REFUSED") == []
+
+
+@pytest.mark.asyncio
+async def test_plugin_wake_retires_again_without_a_viewer(retired_target, monkeypatch):
+    from gateway import session_retirement
+
+    runner, authority, sid, key, ctx = retired_target
+    replies = []
+
+    async def turn(event):
+        replies.append(event.text)
+        return "ok"
+
+    monkeypatch.setattr(runner, "_handle_message", turn)
+    monkeypatch.setattr(session_retirement, "RESTORED_IDLE_S", 0.05)
+    assert await asyncio.to_thread(ctx.inject_message, "FOLLOW_UP", session_key=key) is True
+    # A resume or read RPC would arm the timer itself and mask a missed retirement.
+    await async_wait_until(lambda: replies, timeout=10, what="the viewerless plugin turn to run")
+    await async_wait_until(lambda: sid not in authority.sessions, timeout=5,
+                           what="the restored conversation to retire after the turn")
+    assert replies == ["FOLLOW_UP"]
+    assert [row.status for row in _plugin_rows(authority, sid, "FOLLOW_UP")] == ["terminal"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["drain", "retire", "unserve", "suspend"])
+async def test_plugin_wake_rechecks_owner_after_adoption(tmp_path, retired_target, monkeypatch, change):
+    from gateway import session_local_adoption
+
+    runner, authority, sid, key, _ctx = retired_target
+    read, release = threading.Event(), threading.Event()
+    due = session_local_adoption._due
+
+    def hold_result(owner, session_id):
+        result = due(owner, session_id)
+        read.set()
+        assert release.wait(10)
+        return result
+
+    monkeypatch.setattr(session_local_adoption, "_due", hold_result)
+    dispatch = asyncio.create_task(runner._dispatch_plugin_message_injection(
+        session_key=key, content="REFUSED", plugin_id="desk", plugin_home=tmp_path))
+    try:
+        await async_wait_until(read.is_set, timeout=5, what="the off-loop adoption read")
+        if change == "drain":
+            runner._draining = True
+        elif change == "retire":
+            authority.retiring = True
+        elif change == "unserve":
+            runner.session_authority = None
+        else:
+            assert runner.session_store.suspend_session(key)
+    finally:
+        release.set()
+    assert await asyncio.wait_for(dispatch, 10) is False
+    assert _plugin_rows(authority, sid, "REFUSED") == []
+    assert sid not in authority.sessions

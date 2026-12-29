@@ -81,8 +81,8 @@ def _security_scan_skill(skill_dir: Path, baseline: Optional[Counter] = None,
         return None
     try:
         result = scan_skill(skill_dir, source="agent-created", files=files)
-        if baseline is not None:
-            result = _introduced_findings(skill_dir, result, baseline)
+        if baseline is not None and files is not None:
+            result = _introduced_findings(skill_dir, result, baseline, files)
         allowed, reason = should_allow_install(result)
         if allowed is None:
             logger.warning("Agent-created skill blocked (dangerous findings): %s", reason)

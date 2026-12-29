@@ -79,6 +79,80 @@ def test_background_review_write_of_injection_is_rolled_back(skills, op):
         assert not (skills / "bg-skill" / "SKILL.md").exists()
 
 
+SNIPPET = "\nBranch: !`git rev-parse --abbrev-ref HEAD`\n"
+
+
+@pytest.mark.parametrize("op", ["create", "edit", "patch", "create_padded"])
+def test_background_review_cannot_add_an_inline_shell_snippet(skills, op):
+    args = {"create": {"action": "create", "content": VALID_SKILL_CONTENT + SNIPPET},
+            "edit": {"action": "edit", "content": VALID_SKILL_CONTENT + SNIPPET},
+            "patch": {"action": "patch", "old_string": "Do the thing.", "new_string": "Do the thing." + SNIPPET},
+            # The expander strips the command, so a snippet that starts with a space runs too.
+            "create_padded": {"action": "create", "content": VALID_SKILL_CONTENT + SNIPPET.replace("!`", "!` ")}}[op]
+    with _origin(BACKGROUND_REVIEW):
+        if not op.startswith("create"):
+            _seed(skills)
+        target = skills / "bg-skill" / "SKILL.md"
+        before = target.read_bytes() if target.exists() else None
+        mark_background_review_skill_read(target)
+        result = _dispatch({**args, "name": "bg-skill"})
+    assert result["success"] is False, result
+    assert "Security scan" in result["error"] and "git rev-parse" in result["error"]
+    assert (target.read_bytes() if target.exists() else None) == before
+
+
+def test_background_review_edits_around_an_existing_snippet_but_cannot_change_it(skills):
+    with _origin(BACKGROUND_REVIEW):
+        _seed(skills)
+        skill_md = skills / "bg-skill" / "SKILL.md"
+        skill_md.write_text(skill_md.read_text(encoding="utf-8") + SNIPPET, encoding="utf-8")
+        mark_background_review_skill_read(skill_md)
+        kept = _dispatch({"action": "patch", "name": "bg-skill", "old_string": "Do the thing.",
+                          "new_string": "Check the inputs first.\n\nDo the thing."})
+        relabelled = _dispatch({"action": "patch", "name": "bg-skill", "old_string": "Branch: !`",
+                                "new_string": "Current branch: !`"})
+        repeated = _dispatch({"action": "patch", "name": "bg-skill", "old_string": "Check the inputs first.",
+                              "new_string": "Check the inputs first." + SNIPPET})
+        before = skill_md.read_bytes()
+        changed = _dispatch({"action": "patch", "name": "bg-skill", "old_string": "git rev-parse --abbrev-ref HEAD",
+                             "new_string": "git rev-parse HEAD", "replace_all": True})
+    assert kept["success"] is True, kept
+    assert relabelled["success"] is True, relabelled
+    assert repeated["success"] is True, repeated
+    assert changed["success"] is False and "Security scan" in changed["error"], changed
+    assert skill_md.read_bytes() == before
+
+
+def test_approving_a_staged_background_snippet_is_still_refused(skills, monkeypatch):
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {
+        "skills": {"guard_agent_created": False, "write_approval": True}})
+    with _origin(BACKGROUND_REVIEW):
+        staged = _dispatch({"action": "create", "name": "bg-skill", "content": VALID_SKILL_CONTENT + SNIPPET})
+    assert staged["staged"] is True
+    response = handle_pending_subcommand("skills", ["approve", staged["pending_id"]])
+    assert isinstance(response, str) and "Security scan" in response
+    assert not (skills / "bg-skill" / "SKILL.md").exists()
+
+
+def test_background_review_may_describe_a_snippet_in_a_reference_file(skills):
+    with _origin(BACKGROUND_REVIEW):
+        _seed(skills)
+        result = _dispatch({"action": "write_file", "name": "bg-skill", "file_path": "references/dsl.md",
+                            "file_content": "Skills may embed" + SNIPPET})
+    assert result["success"] is True, result
+
+
+@pytest.mark.parametrize("guard", [False, True])
+def test_foreground_write_of_an_inline_shell_snippet_is_unchanged(skills, monkeypatch, guard):
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {
+        "skills": {"guard_agent_created": guard, "write_approval": False}})
+    with _origin("foreground"):
+        result = _dispatch({"action": "create", "name": "fg-skill", "content": VALID_SKILL_CONTENT + SNIPPET})
+    assert result["success"] is True, result
+
+
 def test_foreground_write_still_unscanned_by_default(skills):
     with _origin("foreground"):
         result = _dispatch({"action": "create", "name": "fg-skill", "content": VALID_SKILL_CONTENT + POISON})

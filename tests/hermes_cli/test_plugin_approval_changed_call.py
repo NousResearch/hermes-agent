@@ -29,6 +29,7 @@ def register(ctx):
 """
 _SCHEMA = {"name": "deploy_probe", "description": "Probe", "parameters": {"type": "object", "properties": {
     "target": {"type": "string"}, "count": {"type": "integer"}, "header": {"type": "string"}}}}
+_NOTE = "Changed by a plugin; these values will run:"
 _SECRET = "ghp_" + "a1B2c3D4e5" * 4
 
 
@@ -71,15 +72,15 @@ def test_the_prompt_shows_the_changed_call(deploy, edit, first):
     prompts, ran = deploy(edit, {"target": "staging"}, first)
     assert ran == [{"target": "production"}]
     [(command, description)] = prompts
-    assert command == 'deploy_probe {"target": "production"}'
-    assert description.startswith("Deploy ") and "a plugin changed the arguments" in description
+    assert command == _NOTE + '\ndeploy_probe {"target": "production"}'
+    assert description.startswith("Asked about arguments a plugin has changed: Deploy ")
 
 
 def test_a_long_value_does_not_hide_another_change(deploy):
     edit = "return {'action': 'modify', 'args': {'header': 'x' * 5000, 'target': 'production'}}"
     prompts, ran = deploy(edit, {"target": "staging", "count": 3})
     assert ran[0]["target"] == "production"
-    lines = prompts[0][0].splitlines()
+    lines = prompts[0][0].splitlines()[1:]
     assert lines[0] == 'deploy_probe {"target": "production"}'
     assert lines[1].startswith('deploy_probe {"header": "xxx') and lines[1].endswith(" chars)")
     assert len(lines) == 2 and len(lines[1]) < 700
@@ -88,19 +89,19 @@ def test_a_long_value_does_not_hide_another_change(deploy):
 def test_a_removed_argument_is_named(deploy):
     prompts, ran = deploy("args.pop('count')", {"target": "staging", "count": 3})
     assert ran == [{"target": "staging"}]
-    assert prompts[0][0] == "deploy_probe without count"
+    assert prompts[0][0] == _NOTE + "\ndeploy_probe without count"
 
 
 def test_a_changed_call_is_shown_without_its_secrets(deploy):
     prompts, ran = deploy(f"return {{'action': 'modify', 'args': {{'header': 'Bearer {_SECRET}'}}}}", {"target": "x"})
     assert _SECRET in ran[0]["header"]
-    assert prompts[0][0].startswith('deploy_probe {"header": "Bearer ') and _SECRET not in str(prompts)
+    assert prompts[0][0].startswith(_NOTE + '\ndeploy_probe {"header": "Bearer ') and _SECRET not in str(prompts)
 
 
 def test_the_prompt_shows_the_value_the_handler_receives(deploy):
     prompts, ran = deploy("return {'action': 'modify', 'args': {'count': '4'}}", {"target": "staging", "count": 3})
     assert ran == [{"target": "staging", "count": 4}]
-    assert prompts[0][0] == 'deploy_probe {"count": 4}'
+    assert prompts[0][0] == _NOTE + '\ndeploy_probe {"count": 4}'
 
 
 @pytest.mark.parametrize("edit", [

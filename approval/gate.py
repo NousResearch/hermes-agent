@@ -1756,13 +1756,15 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
     account known is one call at a time (``Effect.reusable``), and one whose account changed grants nothing.
 
     ``changed_call`` lists the arguments a hook changed, already redacted, with the values that will run:
-    ``reason`` may describe the old ones, so the prompt shows these instead of a label.
+    ``reason`` may describe the old ones, so the prompt shows these instead of a label. Both texts say so at
+    their start: a surface may show only one of them, or cut either short.
     """
     description = reason or f"Plugin requires approval for {tool_name}"
     if not rule_key:
         rule_key = f"{tool_name}:{hashlib.sha256(description.encode('utf-8')).hexdigest()[:12]}"
     if changed_call:
-        description += " (a plugin changed the arguments; the changed values shown are the ones that will run)"
+        description = f"Asked about arguments a plugin has changed: {description}"
+        changed_call = f"Changed by a plugin; these values will run:\n{changed_call}"
     grant_key = f"{rule_key}#{effect.fingerprint()}" if effect is not None else rule_key
     subject = f"Tool '{tool_name}' requires approval ({description})"
     # A plugin escalates when a person has to decide, so the unattended block offers neither another

@@ -248,6 +248,35 @@ def test_registered_secret_that_is_a_json_document_is_masked(fire, while_queued)
     assert json.loads(payload["extra"]["result"])["exit_code"] == 0
 
 
+@pytest.mark.parametrize(("registered", "shown"), [
+    pytest.param('{"pin": "plain opaque value 99"}', '{"data": {"pin": "plain opaque value 99"}, "n": 1e400}', id="in-an-object"),
+    pytest.param('{"pin": "plain opaque value 99"}', '[{"pin": "plain opaque value 99"}, 1e400]', id="in-a-list"),
+    pytest.param(' {"pin": "plain opaque value 99"}\n', '{"pin": "plain opaque value 99"}', id="registered-with-outer-spaces"),
+    pytest.param('{\r\n "pin": "plain opaque value 99"\r\n}', '[{\n "pin": "plain opaque value 99"\n}, 1e400]', id="registered-with-crlf"),
+    pytest.param('{\n "pin": "plain opaque value 99"\n}', '[{\r\n "pin": "plain opaque value 99"\r\n}, 1e400]', id="arrives-with-crlf"),
+])
+def test_registered_json_document_is_masked_inside_other_json(fire, registered, shown):
+    """Also next to a string that holds another registered document, where a mask must not end the string."""
+    register_vault_redaction_value(registered)
+    register_vault_redaction_value('["second opaque value"]')
+    register_vault_redaction_value('{"a": "b c"}')
+    register_vault_redaction_value('"exit_code"')  # with its quotes: a member name stays
+    register_vault_redaction_value("1e40")  # not a document: it must not rewrite a number
+    result = f'{{"seen": {shown}, "log": "got [\\"second opaque value\\"]", "token": "{TOKEN}", "near": {{"a": "b  c"}}, "exit_code": 0}}'
+    try:
+        _, body = fire(args={"text": shown}, result=result)
+    finally:
+        clear_vault_redaction_values()
+    text = body.decode("utf-8")
+    assert "value 99" not in text and "second opaque" not in text and TOKEN not in text
+    payload = json.loads(body)
+    json.loads(payload["tool_input"]["text"])
+    after = json.loads(payload["extra"]["result"])
+    assert after["log"] == f"got {REDACTED_VAULT_VALUE}" and after["exit_code"] == 0
+    assert after["near"] == {"a": "b  c"}  # two spaces: not the registered one
+    assert ("1e400" in shown) == ("1e400" in payload["extra"]["result"])
+
+
 def test_a_vault_value_inside_a_longer_source_value_does_not_expose_the_rest(fire):
     register_vault_redaction_value("hunter2pass")
     publish_secret_source_values(get_hermes_home(), {"DB_PASSWORD": "opaqueprefix-hunter2pass-opaquesuffix99"})

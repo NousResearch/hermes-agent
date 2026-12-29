@@ -315,20 +315,24 @@ def _scrub(text: str, secrets: _Secrets) -> str:
 
 
 def _redact_text(text: str, secrets: _Secrets, key: str) -> str:
-    if text.lstrip()[:1] in ("{", "[", '"'):  # most tool results are a JSON document in a string: keep it parseable
-        try:
-            json.loads(text, parse_int=str)  # str: int() refuses more than 4300 digits
-        except (ValueError, RecursionError):
-            pass
-        else:
-            whole = dict(secrets).get(text.strip())  # a registered value can itself be a JSON document
-            return json.dumps(whole, ensure_ascii=False) if whole else _redact_json_strings(text, secrets, key)
+    if _is_json_document(text):  # most tool results are one in a string: keep it parseable
+        return _redact_json_strings(text, secrets, key)
     if _names_a_secret(key):
         # An opaque value, or the opaque rest of a partly recognised one, only shows next to its field name.
         field_text = json.dumps({key: text}, ensure_ascii=False)
         if _scrub(field_text, secrets) != field_text:
             return "***"
     return _scrub(text, secrets)
+
+
+def _is_json_document(text: str) -> bool:
+    if text.lstrip()[:1] not in ("{", "[", '"'):
+        return False
+    try:
+        json.loads(text, parse_int=str)  # str: int() refuses more than 4300 digits
+    except (ValueError, RecursionError):
+        return False
+    return True
 
 
 def _names_a_secret(key: str) -> bool:
@@ -338,13 +342,26 @@ def _names_a_secret(key: str) -> bool:
     return _OPAQUE_SAMPLE not in redact_credential_shapes(field_text, force=True)
 
 
+def _unix_lines(text: str) -> str:
+    return text.replace("\r\n", "\n")
+
+
 def _redact_json_strings(document: str, secrets: _Secrets, key: str) -> str:
     """Valid JSON text with its strings masked in place, so numbers, layout and repeated keys stay.
-    *key* is the field the document sits under: it names a document that is one bare string."""
+    *key* is the field the document sits under: it names a document that is one bare string.
+    A registered value that is itself a JSON document is masked as one string, whatever its line ends.
+    Strings are matched whole, so it is only found where a JSON value can stand; a member name is never one."""
     value_at = document.find('"')
+    registered = {_unix_lines(value.strip()): mask for value, mask in secrets if _is_json_document(value)}
+    tokens = _JSON_STRING_RE
+    if registered:
+        documents = "|".join(r"\r?\n".join(map(re.escape, value.split("\n"))) for value in registered)
+        tokens = re.compile(f"(?P<document>{documents})(?!\\s*:)|{_JSON_STRING_RE.pattern}")
 
     def mask(token: re.Match) -> str:
         nonlocal key, value_at
+        if registered and token["document"]:
+            return json.dumps(registered[_unix_lines(token["document"])], ensure_ascii=False)
         text = json.loads(token["string"])
         if token["colon"]:
             key, value_at = text, token.end()
@@ -353,7 +370,7 @@ def _redact_json_strings(document: str, secrets: _Secrets, key: str) -> str:
             masked = _redact_text(text, secrets, key if token.start() == value_at else "")
         return token[0] if masked == text else json.dumps(masked) + (token["colon"] or "")
 
-    return _JSON_STRING_RE.sub(mask, document)
+    return tokens.sub(mask, document)
 
 
 def _build_delivery(

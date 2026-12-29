@@ -259,7 +259,8 @@ def test_decompose_returns_false_when_task_not_triage(kanban_home):
 
 
 
-def test_decompose_fanout_over_cap_rejected(kanban_home):
+@pytest.mark.parametrize("count", [decomp._MAX_FANOUT_CHILDREN + 1, 500])
+def test_decompose_fanout_over_cap_rejected(kanban_home, count):
     """A model (or steered task body) emitting >_MAX_FANOUT_CHILDREN tasks must not
     create that many real children — the 'use 2-6' prompt line is advisory only."""
     with kbc.connect() as conn:
@@ -269,14 +270,14 @@ def test_decompose_fanout_over_cap_rejected(kanban_home):
         "fanout": True,
         "rationale": "explode the board",
         "tasks": [{"title": f"t{i}", "body": "x", "parents": []}
-                  for i in range(decomp._MAX_FANOUT_CHILDREN + 1)],
+                  for i in range(count)],
     })
 
     patches = _patch_list_profiles(["orchestrator"])
     for p in patches:
         p.start()
     try:
-        with _patch_aux_client(llm_payload), _patch_extra_body():
+        with _patch_aux_client(llm_payload):
             outcome = decomp.decompose_task(tid, author="me")
     finally:
         for p in patches:
@@ -285,7 +286,9 @@ def test_decompose_fanout_over_cap_rejected(kanban_home):
     assert not outcome.ok
     assert "cap" in outcome.reason
     with kbc.connect() as conn:
+        tasks = kb.list_tasks(conn)
         root = kb.get_task(conn, tid)
+    assert [t.id for t in tasks] == [tid]  # no child rows written
     assert root.status == "triage"  # untouched — no children, no promotion
 
 
@@ -305,7 +308,6 @@ def test_clean_children_cap_boundary(kanban_home):
 
 def test_db_boundary_rejects_over_cap_fanout(kanban_home):
     """decompose_triage_task enforces the cap itself so no caller can bypass it."""
-    import sqlite3
     from hermes_cli.kanban_db_graph import MAX_DECOMPOSE_CHILDREN, decompose_triage_task
 
     with kbc.connect() as conn:
@@ -315,5 +317,7 @@ def test_db_boundary_rejects_over_cap_fanout(kanban_home):
         with pytest.raises(ValueError, match="cap"):
             decompose_triage_task(conn, tid, root_assignee=None, children=children, author="me")
         # atomic: nothing written
+        tasks = kb.list_tasks(conn)
         root = kb.get_task(conn, tid)
+    assert [t.id for t in tasks] == [tid]
     assert root.status == "triage"

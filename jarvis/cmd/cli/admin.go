@@ -36,10 +36,19 @@ func migrate(ctx context.Context, env environment, _ []string) error {
 		for _, name := range applied {
 			fmt.Fprintln(env.out, "applied", name)
 		}
-		if err == nil && len(applied) == 0 {
+		if err != nil {
+			return err
+		}
+		if len(applied) == 0 {
 			fmt.Fprintln(env.out, "the schema is up to date")
 		}
-		return err
+		switch on, err := s.EnsureVector(ctx); {
+		case err != nil:
+			fmt.Fprintln(env.err, "semantic memory search is unavailable:", err)
+		case !on:
+			fmt.Fprintln(env.out, "the server has no pgvector; memory search is textual only")
+		}
+		return nil
 	})
 }
 

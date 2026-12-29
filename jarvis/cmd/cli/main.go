@@ -29,6 +29,7 @@ type environment struct {
 
 func commands() map[string]command {
 	return map[string]command{
+		"chat":         {"[-m MESSAGE] [-session ID]", "talk to the agent (JARVIS_URL, JARVIS_TOKEN)", chat},
 		"migrate":      {"", "apply pending database migrations", migrate},
 		"user create":  {"-name NAME [-permissions a,b]", "create a user", userCreate},
 		"user list":    {"", "list users", userList},

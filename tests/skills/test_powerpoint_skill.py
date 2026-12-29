@@ -6,6 +6,7 @@ hold (warnings fire on known-overflow corpora, stay silent on known-safe
 ones, inherited sizes dominate explicit ones), verified against the
 properties of decks the create script actually writes.
 """
+import importlib.util
 import json
 import os
 import subprocess
@@ -14,9 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from pptx import Presentation
-
-SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+REPO = Path(__file__).resolve().parents[2]
+SCRIPTS = REPO / "skills" / "productivity" / "microsoft-office" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 from pptx_overflow import (
@@ -28,6 +28,11 @@ from pptx_overflow import (
     text_width_pt,
     wrapped_line_count,
 )
+
+
+# CI's test environment has no python-pptx. The estimator doesn't need it.
+needs_pptx = pytest.mark.skipif(
+    importlib.util.find_spec("pptx") is None, reason="needs python-pptx")
 
 
 def run(script, *args):
@@ -49,9 +54,11 @@ def write_spec(tmp_path, spec):
 
 # --- inherited sizing matches the default-template master -------------------
 
+@needs_pptx
 def test_inherited_sizes_match_default_master():
     # Ground truth from the default python-pptx template's slide master
     # bodyStyle (lvl1pPr..lvl5pPr defRPr sz): 3200/2800/2400/2000/2000.
+    from pptx import Presentation
     prs = Presentation()
     ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main",
           "p": "http://schemas.openxmlformats.org/presentationml/2006/main"}
@@ -75,10 +82,12 @@ def test_inherited_sizes_match_default_master():
         )
 
 
+@needs_pptx
 def test_title_content_layout_does_not_override_master_body_levels():
     # The estimator uses master bodyStyle sizes/indents only for this
     # layout. Pin the OOXML cascade assumption: its content placeholder's
     # list style must not introduce per-level overrides.
+    from pptx import Presentation
     prs = Presentation()
     ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main",
           "p": "http://schemas.openxmlformats.org/presentationml/2006/main"}
@@ -243,6 +252,7 @@ def test_none_when_no_bullets():
 
 # --- end-to-end through the create script ------------------------------------
 
+@needs_pptx
 def test_create_reports_overflow_warning(tmp_path):
     spec = {
         "slide_size": "16:9",
@@ -265,6 +275,7 @@ def test_create_reports_overflow_warning(tmp_path):
     assert first["estimated_text_height_pt"] > first["frame_usable_height_pt"]
 
 
+@needs_pptx
 def test_create_clean_deck_reports_empty_warnings(tmp_path):
     spec = {
         "slide_size": "16:9",
@@ -279,6 +290,7 @@ def test_create_clean_deck_reports_empty_warnings(tmp_path):
     assert result["overflow_warnings"] == []
 
 
+@needs_pptx
 def test_blank_layout_textbox_fallback_does_not_warn(tmp_path):
     # Blank layout has no body placeholder -> auto-fitting textbox, which
     # grows instead of clipping; the guardrail must stay out of its way.
@@ -296,6 +308,7 @@ def test_blank_layout_textbox_fallback_does_not_warn(tmp_path):
     assert result["overflow_warnings"] == []
 
 
+@needs_pptx
 def test_non_title_content_layouts_are_not_estimated(tmp_path):
     # Only title_content uses the master-body sizing model; other layouts
     # override level styles in their layout XML, so the guardrail must
@@ -311,6 +324,7 @@ def test_non_title_content_layouts_are_not_estimated(tmp_path):
     assert result["overflow_warnings"] == []
 
 
+@needs_pptx
 def test_unknown_layout_name_resolving_to_title_content_still_warns(tmp_path):
     # Unknown layout names resolve to the Title and Content layout (index
     # 1) — the warning gate must follow the RESOLVED layout, not the raw

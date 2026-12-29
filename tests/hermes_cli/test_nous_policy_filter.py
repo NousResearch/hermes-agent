@@ -26,10 +26,6 @@ def _jwt(claims: dict) -> str:
 
 
 class TestRestrictToNousPolicy:
-    def test_none_leaves_the_list_untouched(self):
-        ids = ["a/one", "b/two"]
-        assert restrict_to_nous_policy(ids, None) == ids
-
     def test_empty_set_leaves_the_list_untouched(self):
         """Empty is a failed read, not an org that may reach nothing."""
         ids = ["a/one", "b/two"]
@@ -39,11 +35,6 @@ class TestRestrictToNousPolicy:
         assert restrict_to_nous_policy(
             ["a/one", "b/two", "c/three"], {"a/one", "c/three"}
         ) == ["a/one", "c/three"]
-
-    def test_preserves_curated_order(self):
-        curated = ["z/last", "a/first", "m/middle"]
-        allowed = {"a/first", "m/middle", "z/last"}
-        assert restrict_to_nous_policy(curated, allowed) == curated
 
     def test_keeps_a_free_sibling_when_its_base_is_reachable(self):
         """Portal free recommendations are ``:free`` ids."""

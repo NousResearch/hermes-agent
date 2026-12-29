@@ -1,7 +1,6 @@
 """``hermes chat -q … --format stream-json`` emits a parseable JSONL event stream and nothing else on stdout."""
 
 import json
-import signal
 
 import pytest
 
@@ -43,97 +42,6 @@ def test_emitter_event_stream_is_valid_jsonl(capsys):
     assert all("timestamp" in e for e in events)
 
 
-def _run_stream_json_chat(monkeypatch, capsys, run_conversation, credentials_ok=True,
-                          argv=None, chat_result=None, resolves_tui=False):
-    """parser → cmd_chat → cli.main → single-query path with a deterministic fake agent/CLI."""
-    import cli
-    import hermes_cli.main as cli_entry
-    from hermes_cli._parser import build_top_level_parser
-
-    class _Console:
-        def print(self, *_a, **_k):
-            pass
-
-    class FakeAgent:
-        model = "test-model"
-        session_id = "session-123"
-
-        def run_conversation(self, **_kwargs):
-            return run_conversation(self)
-
-    class FakeCLI:
-        def __init__(self, **_kwargs):
-            self.session_id = "session-123"
-            self.conversation_history = []
-            self.agent = None
-            self._active_agent_route_signature = None
-            self.tool_progress_mode = None
-            self._last_turn_result = None
-            self.console = _Console()
-
-        def _claim_active_session(self, *_a, **_k):
-            return True
-
-        def _ensure_runtime_credentials(self):
-            return credentials_ok
-
-        def _resolve_turn_agent_config(self, _query):
-            return {"signature": "r", "model": None, "runtime": None, "request_overrides": None}
-
-        def _init_agent(self, **_kwargs):
-            self.agent = FakeAgent()
-            return True
-
-        def _show_security_advisories(self):
-            pass
-
-        def _print_exit_summary(self, **_k):
-            pass
-
-        def chat(self, _query, images=None):
-            print("human output")  # must never reach stdout under stream-json
-            self._last_turn_result = chat_result
-            return (chat_result or {}).get("final_response") or ""
-
-    monkeypatch.setattr(cli, "HermesCLI", FakeCLI)
-    monkeypatch.setattr(cli, "_finalize_single_query", lambda _cli: None)
-    monkeypatch.setattr(cli, "_emit_interrupted_session_end", lambda *_a, **_k: None)
-    monkeypatch.setattr(cli, "_start_worktree_setup", lambda *_a, **_k: None)
-    monkeypatch.setattr(cli.atexit, "register", lambda *_a, **_k: None)
-    monkeypatch.setattr(signal, "signal", lambda *_a, **_k: None)
-    monkeypatch.setattr(cli_entry, "_resolve_use_tui",
-                        (lambda _args: False) if resolves_tui
-                        else (lambda _args: pytest.fail("TUI resolution consulted")))
-    monkeypatch.setattr(cli_entry, "_has_any_provider_configured", lambda: True)
-    monkeypatch.setattr(cli_entry, "_start_chat_background_prefetch", lambda: None)
-    monkeypatch.setattr(cli_entry, "_pin_kanban_board_env", lambda: None)
-    monkeypatch.setattr(cli_entry, "_confirm_startup_expensive_model_override", lambda _a: None)
-    monkeypatch.setattr(cli_entry, "_warn_retired_xai_models", lambda: None)
-    monkeypatch.setattr("hermes_cli.free_tier_bootstrap.run_bootstrap", lambda **_k: None)
-    monkeypatch.setattr("hermes_cli.quiet_single_query.continue_quiet_notify_completions", lambda *_a, **_k: None)
-
-    parser, _, _ = build_top_level_parser()
-    args = parser.parse_args(argv or ["chat", "-q", "hello", "--format", "stream-json"])
-    with pytest.raises(SystemExit) as exc_info:
-        cli_entry.cmd_chat(args)
-    if args.output_format == "stream-json":
-        return exc_info.value.code, _events(capsys)
-    return exc_info.value.code, capsys.readouterr()
-
-
-def _ok_turn(agent):
-    agent.stream_delta_callback("hello")
-    agent.tool_progress_callback("tool.started", "read_file", "p", {"path": "f"})
-    agent.tool_progress_callback("tool.completed", "read_file", None, None, duration=0.01, result="contents")
-    return {"final_response": "hello", "failed": False}
-
-
-def _error_only_turn(_agent):
-    """A turn that carries an ``error`` without a ``failed`` flag: the shape runtimes like the
-    codex app-server report (``result["error"]`` text) before flag normalization."""
-    return {"final_response": "", "error": "provider unavailable"}
-
-
 def test_emit_result_never_reports_success_for_an_errored_result(capsys):
     """The terminal envelope must not carry ``error`` while reporting ``exit_code: 0``;
     CI consumers key success off that field."""
@@ -163,15 +71,75 @@ def test_single_query_exit_code_treats_a_bare_error_as_failure():
     assert _single_query_exit_code({"final_response": "ok", "completed": True}) == 0
 
 
-def _interrupted_turn(_agent):
+def _run_stream_json_chat(monkeypatch, capsys, run_turn, credentials_ok=True, receipt_result=None):
+    """parser → cmd_chat → gateway transport with a deterministic fake authority peer.
+
+    ``run_turn(peer)`` plays the authority: it queues the execution events a turn would publish and
+    returns the terminal ``message.complete`` payload (or raises ``KeyboardInterrupt`` for Ctrl-C).
+    ``receipt_result`` overrides what ``prompt.receipt`` reports as the settled result.
+    """
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    import hermes_cli.main as cli_entry
+    from hermes_cli import gateway_chat, gateway_chat_startup
+    from hermes_cli._parser import build_top_level_parser
+
+    class Peer:
+        def __init__(self):
+            self.events = asyncio.Queue()
+
+        def emit(self, kind, payload, admission="adm-1"):
+            self.events.put_nowait({"method": "event", "params": {
+                "type": kind, "session_id": "session-123", "admission_id": admission, "payload": payload}})
+
+        async def rpc(self, method, **params):
+            if method == "runtime.describe":
+                return {"session_create": {"sources": ["cli"], "parameters": ["cwd", "model", "request_id", "source"]}}
+            if method == "session.create":
+                return {"stored_session_id": "session-123", "info": {"model": "test-model"}}
+            if method == "prompt.receipt":  # the settled result the exit code is judged from
+                result = receipt_result if receipt_result is not None else {
+                    "completed": True, "final_response": "hello"}
+                return {"status": "terminal", "result": result}
+            assert method == "prompt.submit"
+            self.emit("message.complete", {**run_turn(self), "admission_id": "adm-1"})
+            return {"admission_id": "adm-1"}
+
+    @asynccontextmanager
+    async def connected(**_kw):
+        yield Peer()
+
+    monkeypatch.setattr(gateway_chat, "connect_gateway", connected)
+    monkeypatch.setattr(gateway_chat_startup, "ensure_launch_provider", lambda _args: credentials_ok)
+    monkeypatch.setattr(cli_entry, "_resolve_use_tui", lambda _args: pytest.fail("TUI resolution consulted"))
+    monkeypatch.setattr(cli_entry, "_confirm_startup_expensive_model_override", lambda _a: None)
+    monkeypatch.setattr(cli_entry, "_warn_retired_xai_models", lambda: None)
+    monkeypatch.setattr("hermes_cli.quiet_single_query.continue_quiet_notify_completions", lambda *_a, **_k: None)
+
+    parser, _, _ = build_top_level_parser()
+    args = parser.parse_args(["chat", "-q", "hello", "--format", "stream-json"])
+    with pytest.raises(SystemExit) as exc_info:
+        cli_entry.cmd_chat(args)
+    return exc_info.value.code, _events(capsys)
+
+
+def _ok_turn(peer):
+    peer.emit("message.delta", {"text": "hello"})
+    peer.emit("tool.start", {"tool_call_id": "c1", "tool_name": "read_file", "args": {"path": "f"}})
+    peer.emit("tool.complete", {"tool_call_id": "c1", "tool_name": "read_file", "args": {"path": "f"},
+                                "is_error": False, "result": "contents"})
+    return {"text": "hello", "outcome": "completed"}
+
+
+def _interrupted_turn(_peer):
     raise KeyboardInterrupt
 
 
 @pytest.mark.parametrize("turn, credentials_ok, exit_code, types", [
     (_ok_turn, True, 0, ["system", "text", "tool_use", "tool_result", "result"]),
     (_interrupted_turn, True, 130, ["system", "result"]),
-    (_error_only_turn, True, 1, ["system", "result"]),  # error without a failed flag still fails
-    (_ok_turn, False, 1, ["system", "result"]),  # credentials fail before the agent exists
+    (_ok_turn, False, 1, ["system", "result"]),  # credentials fail before any session exists
 ])
 def test_chat_stream_json_implies_quiet_and_closes_with_result(monkeypatch, capsys, turn, credentials_ok, exit_code,
                                                                 types):
@@ -179,28 +147,20 @@ def test_chat_stream_json_implies_quiet_and_closes_with_result(monkeypatch, caps
     code, events = _run_stream_json_chat(monkeypatch, capsys, turn, credentials_ok=credentials_ok)
     assert code == exit_code
     assert [e["type"] for e in events] == types
-    assert events[-1]["exit_code"] == exit_code and events[-1]["session_id"] == "session-123"
+    assert events[-1]["exit_code"] == exit_code
+    # A launch refused before the gateway created a session has none to report.
+    assert events[-1]["session_id"] == ("session-123" if credentials_ok else "")
 
 
-def test_chat_plain_single_query_exits_nonzero_on_an_errored_turn(monkeypatch, capsys):
-    """The plain ``-q`` path maps ``_last_turn_result`` through ``_single_query_exit_code``;
-    a turn carrying ``error`` must not exit 0 (scripts and the Kanban dispatcher read it)."""
-    code, _ = _run_stream_json_chat(
-        monkeypatch, capsys, _ok_turn, argv=["chat", "-q", "hello"],
-        chat_result={"final_response": "", "error": "provider unavailable"}, resolves_tui=True,
-    )
+def test_chat_stream_json_error_only_turn_exits_nonzero(monkeypatch, capsys):
+    """A settled result carrying ``error`` without a ``failed`` flag must not report success
+    (the shape runtimes like the codex app-server report before flag normalization)."""
+    code, events = _run_stream_json_chat(
+        monkeypatch, capsys, lambda _peer: {"text": "", "outcome": "completed"},
+        receipt_result={"final_response": "", "error": "provider unavailable"})
     assert code == 1
-
-
-def test_chat_quiet_single_query_surfaces_an_errored_turn_on_stderr(monkeypatch, capsys):
-    """``-Q`` (no emitter): an ``error``-carrying result with no reply exits nonzero AND prints the
-    error on stderr; without the surfacing the failure would be invisible outside the exit code."""
-    code, captured = _run_stream_json_chat(
-        monkeypatch, capsys, _error_only_turn, argv=["chat", "-q", "hello", "-Q"],
-        resolves_tui=True,
-    )
-    assert code == 1
-    assert "provider unavailable" in captured.err
+    assert [e["type"] for e in events] == ["system", "result"]
+    assert events[-1]["exit_code"] == 1
 
 
 @pytest.mark.parametrize("argv, message", [

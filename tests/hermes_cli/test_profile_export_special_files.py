@@ -17,10 +17,7 @@ import pytest
 
 from hermes_cli.profiles import export_profile
 
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="Unix sockets and FIFOs are not available on Windows",
-)
+pytestmark = pytest.mark.platforms("posix")  # Unix sockets and FIFOs are not available on Windows
 
 
 def _patch_named_profile(monkeypatch, profiles_root, profile_dir):
@@ -45,7 +42,8 @@ def test_named_profile_export_survives_unix_socket(tmp_path, monkeypatch):
     """Sockets and FIFOs in a named profile are skipped, not fatal."""
     profiles_root = tmp_path / "profiles"
     profile_dir = profiles_root / "sockety"
-    browser_dir = profile_dir / "home" / ".agent-browser"
+    # Not home/.agent-browser: a named export never walks home/ (the subprocess HOME's CLI credentials).
+    browser_dir = profile_dir / "workspace" / ".agent-browser"
     browser_dir.mkdir(parents=True)
 
     (profile_dir / "config.yaml").write_text("model: gpt-4\n")
@@ -90,3 +88,28 @@ def test_default_profile_export_survives_unix_socket(tmp_path, monkeypatch):
     assert any("config.yaml" in n for n in names)
     assert any("log.jsonl" in n for n in names)
     assert not any(n.endswith("ipc") for n in names)
+
+
+def test_export_survives_a_file_deleted_while_it_is_staged(tmp_path, monkeypatch):
+    """SQLite drops a ``-wal`` when its last connection closes, between the listing and the copy (#170264)."""
+    profile_dir = tmp_path / "profiles" / "busy"
+    (profile_dir / "cron").mkdir(parents=True)
+    (profile_dir / "config.yaml").write_text("model: gpt-4\n")
+    (profile_dir / "cron" / "executions.db").write_bytes(b"db")
+    wal = profile_dir / "cron" / "executions.db-wal"
+    wal.write_bytes(b"wal")
+    _patch_named_profile(monkeypatch, tmp_path / "profiles", profile_dir)
+    from hermes_cli import profiles
+
+    listed = profiles._non_exportable_entries
+
+    def close_last_connection_after_listing(directory, contents):
+        ignored = listed(directory, contents)
+        if "executions.db-wal" in contents:
+            wal.unlink()
+        return ignored
+
+    monkeypatch.setattr(profiles, "_non_exportable_entries", close_last_connection_after_listing)
+    with tarfile.open(export_profile("busy", str(tmp_path / "busy.tar.gz"))) as tar:
+        names = tar.getnames()
+    assert "busy/cron/executions.db" in names and "busy/cron/executions.db-wal" not in names

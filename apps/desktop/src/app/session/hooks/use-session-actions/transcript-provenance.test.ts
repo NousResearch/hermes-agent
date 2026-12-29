@@ -7,6 +7,7 @@ import {
   hasPersistedDisplayTranscriptProvenance,
   invalidatePersistedDisplayTranscriptAuthority,
   suppressTranscriptForView,
+  transcriptRowContentKey,
   withoutTranscriptProvenance
 } from './transcript-provenance'
 
@@ -48,30 +49,47 @@ describe('transcript provenance', () => {
     expect(withoutTranscriptProvenance(state).transcriptProvenance).toBeUndefined()
   })
 
-  it('hides messages from the view without dropping the cache entry', () => {
+  it('fail-closed still hides history but keeps an answerable clarify row', () => {
     const state = createClientSessionState('stored-1')
-    state.messages = [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'hi' }] }]
+    const history = { id: 'cached-1', role: 'user' as const, parts: [{ type: 'text' as const, text: 'old' }] }
 
-    // No gate held: the state reaches the view verbatim.
-    expect(suppressTranscriptForView(state, null)).toBe(state)
+    const clarify = {
+      id: 'live-clarify',
+      pending: true,
+      role: 'assistant' as const,
+      parts: [
+        {
+          args: { choices: ['safe', 'fast'], question: 'Which path?' },
+          toolCallId: 'req-1',
+          toolName: 'clarify',
+          type: 'tool-call' as const
+        }
+      ]
+    }
 
-    // Gate held with no captured prefix: fail-closed, everything hides.
-    expect(suppressTranscriptForView(state, { cutoffIds: new Set() }).messages).toEqual([])
-    expect(state.messages).toHaveLength(1)
+    state.messages = [history, clarify]
+
+    expect(suppressTranscriptForView(state, { cutoffIds: new Set() }).messages).toEqual([clarify])
   })
 
-  it('drops only the cached prefix and keeps rows appended after the arm (#117867)', () => {
+  it('does not let a content fingerprint hide an answerable clarify row', () => {
+    const clarifyPart = {
+      args: { question: 'Which path?' },
+      toolCallId: 'req-1',
+      toolName: 'clarify',
+      type: 'tool-call' as const
+    }
+
+    const cached = { id: 'cached-clarify', role: 'assistant' as const, parts: [clarifyPart] }
+    const live = { id: 'live-clarify', pending: true, role: 'assistant' as const, parts: [clarifyPart] }
     const state = createClientSessionState('stored-1')
-    state.messages = [
-      { id: 'cached-1', role: 'user', parts: [{ type: 'text', text: 'old' }] },
-      { id: 'live-1', role: 'assistant', parts: [{ type: 'text', text: 'streaming' }] }
-    ]
+    state.messages = [cached, live]
 
-    const suppressed = suppressTranscriptForView(state, { cutoffIds: new Set(['cached-1']) })
+    const suppressed = suppressTranscriptForView(state, {
+      cutoffIds: new Set(['cached-clarify']),
+      cutoffKeys: new Set([transcriptRowContentKey(cached)])
+    })
 
-    expect(suppressed.messages.map(message => message.id)).toEqual(['live-1'])
-
-    // Nothing else in the state is touched, and the input is not mutated.
-    expect(state.messages).toHaveLength(2)
+    expect(suppressed.messages.map(message => message.id)).toEqual(['live-clarify'])
   })
 })

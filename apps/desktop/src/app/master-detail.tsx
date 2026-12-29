@@ -16,6 +16,7 @@ import { RowButton } from '@/components/ui/row-button'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { browserUiScale } from '@/lib/browser-zoom'
 import { cn } from '@/lib/utils'
 import {
   $paneHeightOverride,
@@ -88,15 +89,17 @@ export function MasterDetail({
     }
 
     event.preventDefault()
+    const gridRect = grid.getBoundingClientRect()
+    const scale = browserUiScale(grid, gridRect)
     const startX = event.clientX
-    const startWidth = (grid.children[0] as HTMLElement).getBoundingClientRect().width
-    const max = Math.max(SPLIT_MIN_LEFT_PX, grid.getBoundingClientRect().width - SPLIT_MIN_RIGHT_PX)
+    const startWidth = (grid.children[0] as HTMLElement).getBoundingClientRect().width / scale
+    const max = Math.max(SPLIT_MIN_LEFT_PX, gridRect.width / scale - SPLIT_MIN_RIGHT_PX)
     setDragging(true)
 
     const onMove = (move: globalThis.PointerEvent) => {
       setPaneWidthOverride(
         resizeId,
-        Math.round(Math.min(max, Math.max(SPLIT_MIN_LEFT_PX, startWidth + (move.clientX - startX))))
+        Math.round(Math.min(max, Math.max(SPLIT_MIN_LEFT_PX, startWidth + (move.clientX - startX) / scale)))
       )
     }
 
@@ -114,7 +117,7 @@ export function MasterDetail({
   const [list, ...rest] = Children.toArray(children)
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="master-detail flex h-full min-h-0 flex-col">
       <div
         className={cn(
           'grid min-h-0 flex-1 grid-cols-1',
@@ -206,8 +209,12 @@ const DETAIL_PANE_COLLAPSED_PX = 4
 // strip <Button size="icon">'s larger built-in size — a custom utility class
 // isn't size-merge-aware, so Button's icon size would leak and blow it up.
 // Compose extra state (data-[state=open], hover:text-destructive) with cn().
+// The visible box stays 20px; a transparent 2px ::before ring grows the pointer
+// target to 24px, the WCAG 2.5.8 Target Size (Minimum) floor (audit #38072,
+// finding 6), without changing how the button looks or lays out. The 2.5.5
+// enhanced 44px target is deliberately not met here.
 export const ICON_BUTTON =
-  'size-5 cursor-pointer rounded-[4px] text-muted-foreground/70 hover:bg-(--ui-control-active-background) hover:text-foreground'
+  "size-5 relative cursor-pointer rounded-[4px] text-muted-foreground/70 before:absolute before:-inset-0.5 before:content-[''] hover:bg-(--ui-control-active-background) hover:text-foreground"
 
 export function DetailPane({
   actions,
@@ -249,13 +256,17 @@ export function DetailPane({
 
   const startDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault()
+    const scale = browserUiScale(event.currentTarget)
     const startY = event.clientY
     const startHeight = height
-    const max = Math.round(window.innerHeight * DETAIL_PANE_MAX_VH)
+    const max = Math.round((window.innerHeight / scale) * DETAIL_PANE_MAX_VH)
     setDragging(true)
 
     const onMove = (move: globalThis.PointerEvent) => {
-      setPaneHeightOverride(id, Math.min(max, Math.max(0, Math.round(startHeight + (startY - move.clientY)))))
+      setPaneHeightOverride(
+        id,
+        Math.min(max, Math.max(0, Math.round(startHeight + (startY - move.clientY) / scale)))
+      )
     }
 
     const onUp = () => {

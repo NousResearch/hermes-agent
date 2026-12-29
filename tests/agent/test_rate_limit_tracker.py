@@ -4,9 +4,9 @@ import time
 import pytest
 from agent.rate_limit_tracker import (
     RateLimitBucket,
+    _fmt_count,
     parse_rate_limit_headers,
 )
-
 
 # ── Sample headers from Nous inference API ──────────────────────────────
 
@@ -24,7 +24,6 @@ NOUS_HEADERS = {
     "x-ratelimit-reset-tokens": "42.3",
     "x-ratelimit-reset-tokens-1h": "3490.0",
 }
-
 
 class TestParseHeaders:
     def test_basic_parsing(self):
@@ -51,16 +50,11 @@ class TestParseHeaders:
         state = parse_rate_limit_headers({})
         assert state is None
 
-
-
-
-
 class TestBucket:
 
     def test_usage_pct(self):
         b = RateLimitBucket(limit=100, remaining=20, reset_seconds=30.0, captured_at=time.time())
         assert b.usage_pct == pytest.approx(80.0)
-
 
     def test_remaining_seconds_now(self):
         now = time.time()
@@ -69,7 +63,7 @@ class TestBucket:
         assert 49 <= b.remaining_seconds_now <= 51
 
 
-
-
-
-
+def test_fmt_count_rolls_rounded_thousands_into_millions():
+    assert _fmt_count(999_949) == "999.9K"
+    assert _fmt_count(999_950) == "1.0M"
+    assert _fmt_count(999_999) == "1.0M"

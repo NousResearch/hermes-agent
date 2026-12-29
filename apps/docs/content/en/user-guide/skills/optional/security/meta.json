@@ -1,0 +1,11 @@
+{
+  "title": "security",
+  "pages": [
+    "security-1password",
+    "security-godmode",
+    "security-oss-forensics",
+    "security-sherlock",
+    "security-unbroker",
+    "security-web-pentest"
+  ]
+}

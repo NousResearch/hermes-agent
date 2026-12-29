@@ -8,11 +8,10 @@ import pytest
 from agent.error_classifier import FailoverReason
 from run_agent import AIAgent
 
-
 def _agent_with_one_fallback():
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(
@@ -23,12 +22,10 @@ def _agent_with_one_fallback():
     agent.client = None
     return agent
 
-
 def _fallback_client():
     client = SimpleNamespace(base_url="https://chatgpt.com/backend-api/codex", api_key="fb-key")
     client.chat = SimpleNamespace(completions=SimpleNamespace(create=lambda *a, **k: None))
     return client
-
 
 @pytest.mark.parametrize(
     ("reset_at", "expected_seconds"),
@@ -47,13 +44,12 @@ def test_fallback_switch_benches_primary_until_valid_future_provider_reset(reset
     with (
         patch("agent.auxiliary_client.resolve_provider_client", return_value=(_fallback_client(), "gpt-5.5")),
         patch("agent.fallback_cooldown.time.time", return_value=1_700_000_000),
-        patch("agent.fallback_cooldown.time.monotonic", return_value=500),
+        patch("hermes_time.deadline_clock", return_value=500),
     ):
         assert agent._try_activate_fallback(reason=FailoverReason.rate_limit, reset_at=reset_at) is True
 
     assert agent.model == "gpt-5.5"
     assert agent._rate_limited_until == 500 + expected_seconds
-
 
 @pytest.mark.parametrize(("threshold", "switched"), [(0, True), (120, False)])
 def test_min_switch_reset_seconds_keeps_primary_when_reset_is_imminent(threshold, switched):
@@ -70,5 +66,3 @@ def test_min_switch_reset_seconds_keeps_primary_when_reset_is_imminent(threshold
     assert activated is switched
     assert (agent.model == "gpt-5.5") is switched
     assert (getattr(agent, "_rate_limited_until", None) is not None) is switched
-
-

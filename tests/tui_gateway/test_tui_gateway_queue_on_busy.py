@@ -12,7 +12,7 @@ path retained as a compatibility fallback.
 import threading
 import types
 
-import tools.async_delegation as ad
+import agent.subagents.background as ad
 from tui_gateway import server
 
 
@@ -28,6 +28,12 @@ def _session(agent=None, **extra):
         "attached_images": [],
         **extra,
     }
+
+
+def _visible(envelope):
+    """Queue envelope without the underscore-internal durable fields a busy accept now rides on it
+    (``_submit_user_row``/``_queued_display_kind``): these tests assert the public envelope shape."""
+    return None if envelope is None else {k: v for k, v in envelope.items() if not k.startswith("_")}
 
 
 # ── _enqueue_prompt ────────────────────────────────────────────────────────
@@ -246,7 +252,7 @@ def test_hard_interrupt_queue_path_scrubs_stale_inflight_self_duplicate(monkeypa
     resp = server._handle_busy_submit("r1", "sid", session, "Q", "ws-1")
 
     assert resp["result"]["status"] == "queued"
-    assert session.get("queued_prompt") == {"text": "Q", "transport": "ws-1"}
+    assert _visible(session.get("queued_prompt")) == {"text": "Q", "transport": "ws-1"}
     assert not session.get("queued_prompts")
     # Interrupt is async-threaded; policy still enqueued Q after scrubbing P.
 
@@ -578,7 +584,7 @@ def test_busy_submit_claims_attached_image_for_queued_turn(monkeypatch):
     assert redirected == []
     assert not interrupted.wait(0.1)
     assert session["attached_images"] == []
-    assert session["queued_prompt"] == {
+    assert _visible(session["queued_prompt"]) == {
         "text": "is this B?",
         "image_paths": ["/tmp/b.png"],
         "transport": None,
@@ -607,29 +613,25 @@ def test_busy_image_prompts_keep_b_and_c_attachments_in_submission_order(monkeyp
         server._methods["prompt.submit"]("c", {"session_id": "sid", "text": "C"})
 
         assert session["queued_prompt"]["image_paths"] == ["/tmp/b.png"]
-        assert session["queued_prompts"] == [
+        assert [_visible(e) for e in session["queued_prompts"]] == [
             {"text": "C", "image_paths": ["/tmp/c.png"], "transport": None}
         ]
 
         session["running"] = False
         assert server._drain_queued_prompt("drain-b", "sid", session) is True
         session["running"] = False
-        assert server._drain_queued_prompt("drain-c", "sid", session) is True
+        assert server._drain_queued_prompt("drain-c", "sid", session) is False  # one pop took both
     finally:
         server._sessions.pop("sid", None)
 
+    replies = dispatched[0][3].pop("goal_reply")
+    assert [text for _, text in replies] == ["B", "C"]
     assert dispatched == [
         (
             "drain-b",
             "sid",
-            "B",
-            {"image_paths": ["/tmp/b.png"], "queued_prompt_generation": 0},
-        ),
-        (
-            "drain-c",
-            "sid",
-            "C",
-            {"image_paths": ["/tmp/c.png"], "queued_prompt_generation": 0},
+            "B\n\nC",
+            {"image_paths": ["/tmp/b.png", "/tmp/c.png"], "queued_prompt_generation": 0},
         ),
     ]
 
@@ -791,11 +793,12 @@ def test_drain_continues_with_later_queued_prompt_after_dispatch_failure(monkeyp
     monkeypatch.setattr(server, "_run_prompt_submit", _run)
     session = _session(
         queued_prompt={"text": "broken", "transport": None},
-        queued_prompts=[{"text": "next", "image_paths": ["/tmp/next.png"], "transport": None}],
+        # Another sender's prompt is its own batch (a pop never merges across senders).
+        queued_prompts=[{"text": "next", "image_paths": ["/tmp/next.png"], "transport": None,
+                         "turn_author": {"id": "peer-bot", "is_bot": True}}],
     )
 
     assert server._drain_queued_prompt("r1", "sid", session) is True
     assert calls == ["broken", "next"]
     assert session["queued_prompt"] is None
     assert session.get("queued_prompts") is None
-

@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict
 
-import yaml
+import hermes_yaml as yaml
 
 from hermes_cli.plugins import PluginManager
 
@@ -24,7 +24,7 @@ def _write_plugin(
     root: Path,
     segments: list[str],
     *,
-    manifest_extra: Dict[str, Any] | None = None,
+    manifest_extra: dict[str, Any] | None = None,
     register_body: str = "pass",
 ) -> Path:
     """Create a plugin dir at ``root/<segments...>/`` with plugin.yaml + __init__.py.
@@ -44,7 +44,7 @@ def _write_plugin(
     }
     if manifest_extra:
         manifest.update(manifest_extra)
-    (plugin_dir / "plugin.yaml").write_text(yaml.dump(manifest))
+    (plugin_dir / "plugin.yaml").write_text(yaml.safe_dump(manifest))
     (plugin_dir / "__init__.py").write_text(
         f"def register(ctx):\n    {register_body}\n"
     )
@@ -131,7 +131,7 @@ class TestForeignHarnessManifestDirs:
         sp = hermes_home / "plugins" / "superpowers"
         (sp / ".hermes-plugin").mkdir(parents=True)
         (sp / ".hermes-plugin" / "plugin.yaml").write_text(
-            yaml.dump(
+            yaml.safe_dump(
                 {
                     "name": "superpowers",
                     "version": "6.3.0",
@@ -274,17 +274,8 @@ class TestBundledBackendAutoLoad:
 class TestRegisterImageGenProvider:
     def test_accepts_valid_provider(self, tmp_path, monkeypatch):
         from agent import image_gen_registry
-        from agent.image_gen_provider import ImageGenProvider
 
         image_gen_registry._reset_for_tests()
-
-        class FakeProvider(ImageGenProvider):
-            @property
-            def name(self) -> str:
-                return "fake-test"
-
-            def generate(self, prompt, aspect_ratio="landscape", **kw):
-                return {"success": True, "image": "test://fake"}
 
         import os
         hermes_home = Path(os.environ["HERMES_HOME"])  # set by hermetic conftest fixture

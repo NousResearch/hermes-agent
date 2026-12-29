@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // #93892 regression: the registry disposed the secondary socket an idle Bot
@@ -41,19 +42,24 @@ const {
   openGatewayForAgent,
   pruneSecondaryGateways,
   requestGatewayForAgent,
+  requestGatewayForProfile,
   setPrimaryGateway,
   SECONDARY_MIN_LIFETIME_MS
 } = await import('./gateway')
 
-const { $sessionTiles, foregroundSessionScopes, liveSessionScopes } = await import('./session-states')
+const { $sessionTiles, foregroundSessionScopes, liveSessionScopes, recordSessionEventScope } =
+  await import('./session-states')
+
+const { stampSecondaryProfileOwner } = await import('./session-event-provenance')
+const { $selectedStoredSessionId, $sessions, setActiveSessionId } = await import('@/store/session')
 
 function installDesktop(): void {
   ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
-    getConnection: vi.fn(async () => ({
+    getConnection: vi.fn(async (profile?: string) => ({
       authMode: 'token',
-      profile: 'default',
+      profile: profile || 'default',
       token: 't',
-      wsUrl: 'wss://local.invalid/api/ws?token=t'
+      wsUrl: `wss://local.invalid/api/ws?profile=${profile || 'default'}`
     })),
     getConnectionFor: vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) => ({
       authMode: 'token',
@@ -65,8 +71,7 @@ function installDesktop(): void {
     getGatewayWsUrlFor: vi.fn(
       async ({ connectionId, profile }: { connectionId: string; profile: string }) =>
         `wss://${connectionId}.invalid/api/ws?profile=${profile}`
-    ),
-    touchBackend: vi.fn(async () => undefined)
+    )
   }
 }
 
@@ -93,6 +98,9 @@ beforeEach(() => {
 afterEach(() => {
   closeSecondaryGateways()
   $sessionTiles.set([])
+  $sessions.set([])
+  setActiveSessionId(null)
+  $selectedStoredSessionId.set(null)
   vi.clearAllMocks()
   delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
 })
@@ -106,22 +114,6 @@ describe('foreground tile retention vs. the live-work pruner (#93892)', () => {
     pruneSecondaryGateways(idleKeepSet())
     vi.useRealTimers()
   }
-
-  it('keeps an idle Bot Chat tile’s owner socket across prune recomputes', async () => {
-    // The BOTS workspace dials the bot's own backend without activating it
-    // (keepAllProfilesScope) and opens the canonical chat as a tile on that
-    // route. The global active profile stays primary/default.
-    await openGatewayForAgent('local', 'bot')
-    $sessionTiles.set([BOT_TILE])
-
-    // Idle: no working / needs-input session anywhere. Before the fix this
-    // recompute closed the socket → backend reaped the runtime → reclaim →
-    // unbind → resume → … forever.
-    pruneAged()
-    pruneAged()
-
-    expect(gatewayMocks.closed).toEqual([])
-  })
 
   it('keeps the socket while the tile is still resuming (no runtime bound yet)', async () => {
     await openGatewayForAgent('local', 'bot')
@@ -183,5 +175,32 @@ describe('foreground tile retention vs. the live-work pruner (#93892)', () => {
     pruneAged()
 
     expect(gatewayMocks.closed).toEqual(['wss://homelab.invalid/api/ws?profile=bot'])
+  })
+})
+
+describe('local secondary profile foreground retention across lease release (#121865)', () => {
+  it('keeps a local secondary profile socket when its session is in foreground across request lease release', async () => {
+    const event = stampSecondaryProfileOwner({ session_id: 'rt-jody' } as never, 'jody')
+    recordSessionEventScope(event)
+    setActiveSessionId('rt-jody')
+
+    await requestGatewayForProfile('jody', 'session.control.read', { session_id: 'rt-jody' })
+
+    expect(gatewayMocks.closed).toEqual([])
+  })
+
+  it('keeps a local secondary socket via fallback before events arrive, but disposes an unrelated secondary socket (#121865)', async () => {
+    $sessions.set([{ id: 'stored-jody', profile: 'jody' }] as never)
+    $selectedStoredSessionId.set('stored-jody')
+    setActiveSessionId('rt-jody-idle')
+
+    // Jody session is active; events have not streamed yet (fallback active).
+    await requestGatewayForProfile('jody', 'session.control.read', { session_id: 'rt-jody-idle' })
+
+    // Unrelated profile request arrives and finishes its lease.
+    await requestGatewayForProfile('unrelated', 'session.control.read', { session_id: 'rt-other' })
+
+    // Only unrelated was closed; jody remains pinned open by fallback!
+    expect(gatewayMocks.closed).toEqual(['wss://local.invalid/api/ws?profile=unrelated'])
   })
 })

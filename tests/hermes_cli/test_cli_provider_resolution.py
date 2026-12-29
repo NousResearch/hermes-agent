@@ -1,7 +1,6 @@
 import importlib
 import sys
 import types
-from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -16,7 +15,7 @@ from hermes_cli import model_switch
 # Module isolation: _import_cli() wipes tools.* / cli / run_agent from
 # sys.modules so it can re-import cli fresh.  Without cleanup the wiped
 # modules leak into subsequent tests, breaking
-# mock patches that target "tools.file_tools._get_file_ops" etc.
+# mock patches that target "tools.builtin.files.tool._get_file_ops" etc.
 # ---------------------------------------------------------------------------
 
 def _reset_modules(prefixes: tuple[str, ...]):
@@ -41,75 +40,6 @@ def _restore_cli_and_tool_modules():
         sys.modules.update(original_modules)
 
 
-def _install_prompt_toolkit_stubs():
-    class _Dummy:
-        def __init__(self, *args, **kwargs):
-            pass
-
-    class _Condition:
-        def __init__(self, func):
-            self.func = func
-
-        def __bool__(self):
-            return bool(self.func())
-
-    class _ANSI(str):
-        pass
-
-    root = types.ModuleType("prompt_toolkit")
-    history = types.ModuleType("prompt_toolkit.history")
-    styles = types.ModuleType("prompt_toolkit.styles")
-    patch_stdout = types.ModuleType("prompt_toolkit.patch_stdout")
-    application = types.ModuleType("prompt_toolkit.application")
-    layout = types.ModuleType("prompt_toolkit.layout")
-    processors = types.ModuleType("prompt_toolkit.layout.processors")
-    filters = types.ModuleType("prompt_toolkit.filters")
-    dimension = types.ModuleType("prompt_toolkit.layout.dimension")
-    menus = types.ModuleType("prompt_toolkit.layout.menus")
-    widgets = types.ModuleType("prompt_toolkit.widgets")
-    key_binding = types.ModuleType("prompt_toolkit.key_binding")
-    completion = types.ModuleType("prompt_toolkit.completion")
-    formatted_text = types.ModuleType("prompt_toolkit.formatted_text")
-
-    history.FileHistory = _Dummy
-    styles.Style = _Dummy
-    patch_stdout.patch_stdout = lambda *args, **kwargs: nullcontext()
-    application.Application = _Dummy
-    layout.Layout = _Dummy
-    layout.HSplit = _Dummy
-    layout.Window = _Dummy
-    layout.FormattedTextControl = _Dummy
-    layout.ConditionalContainer = _Dummy
-    processors.Processor = _Dummy
-    processors.Transformation = _Dummy
-    processors.PasswordProcessor = _Dummy
-    processors.ConditionalProcessor = _Dummy
-    filters.Condition = _Condition
-    dimension.Dimension = _Dummy
-    menus.CompletionsMenu = _Dummy
-    widgets.TextArea = _Dummy
-    key_binding.KeyBindings = _Dummy
-    completion.Completer = _Dummy
-    completion.Completion = _Dummy
-    formatted_text.ANSI = _ANSI
-    root.print_formatted_text = lambda *args, **kwargs: None
-
-    sys.modules.setdefault("prompt_toolkit", root)
-    sys.modules.setdefault("prompt_toolkit.history", history)
-    sys.modules.setdefault("prompt_toolkit.styles", styles)
-    sys.modules.setdefault("prompt_toolkit.patch_stdout", patch_stdout)
-    sys.modules.setdefault("prompt_toolkit.application", application)
-    sys.modules.setdefault("prompt_toolkit.layout", layout)
-    sys.modules.setdefault("prompt_toolkit.layout.processors", processors)
-    sys.modules.setdefault("prompt_toolkit.filters", filters)
-    sys.modules.setdefault("prompt_toolkit.layout.dimension", dimension)
-    sys.modules.setdefault("prompt_toolkit.layout.menus", menus)
-    sys.modules.setdefault("prompt_toolkit.widgets", widgets)
-    sys.modules.setdefault("prompt_toolkit.key_binding", key_binding)
-    sys.modules.setdefault("prompt_toolkit.completion", completion)
-    sys.modules.setdefault("prompt_toolkit.formatted_text", formatted_text)
-
-
 def _import_cli():
     for name in list(sys.modules):
         if name == "cli" or name == "run_agent" or name == "tools" or name.startswith("tools."):
@@ -118,10 +48,6 @@ def _import_cli():
     if "firecrawl" not in sys.modules:
         sys.modules["firecrawl"] = types.SimpleNamespace(Firecrawl=object)
 
-    try:
-        importlib.import_module("prompt_toolkit")
-    except ModuleNotFoundError:
-        _install_prompt_toolkit_stubs()
     return importlib.import_module("cli")
 
 
@@ -286,7 +212,8 @@ def test_runtime_resolution_failure_is_not_sticky(monkeypatch):
 
     monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", _runtime_resolve)
     monkeypatch.setattr("hermes_cli.runtime_provider.format_runtime_provider_error", lambda exc: str(exc))
-    monkeypatch.setattr("run_agent.AIAgent", _DummyAgent)
+    monkeypatch.setattr("hermes_cli.gateway_agent.GatewayAgent", _DummyAgent)
+    monkeypatch.setattr("hermes_cli.gateway_session_store.session_store", lambda: None)  # no live gateway
 
     shell = cli.HermesCLI(model="gpt-5", compact=True, max_turns=1)
 
@@ -441,7 +368,7 @@ def test_ensure_runtime_credentials_records_quota_vs_bad_key(monkeypatch, tmp_pa
 
 
 def test_model_flow_nous_does_not_restore_stale_custom_api_key(tmp_path, monkeypatch):
-    import yaml
+    import hermes_yaml as yaml
 
     config_home = tmp_path / "hermes"
     config_home.mkdir()
@@ -508,38 +435,6 @@ def test_model_flow_nous_does_not_restore_stale_custom_api_key(tmp_path, monkeyp
     assert model["base_url"] == "https://inference-api.nousresearch.com/v1"
     assert "api_key" not in model
     assert "api_mode" not in model
-
-
-def _seed_stale_custom_model(tmp_path, monkeypatch):
-    import yaml
-
-    config_home = tmp_path / "hermes"
-    config_home.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(config_home))
-    config_path = config_home / "config.yaml"
-    config_path.write_text(
-        yaml.safe_dump(
-            {
-                "model": {
-                    "provider": "custom",
-                    "default": "glm-5.2",
-                    "base_url": "https://api.neuralwatt.com/v1",
-                    "api_key": "${NEURALWATT_API_KEY}",
-                    "api": "legacy-stale-key",
-                    "api_mode": "anthropic_messages",
-                }
-            },
-            sort_keys=False,
-        )
-    )
-    (config_home / ".env").write_text("")
-    return config_path
-
-
-
-
-
-
 
 
 def test_codex_provider_uses_config_model(monkeypatch):
@@ -646,10 +541,7 @@ def test_custom_entry_model_swap_re_resolves_reasoning(monkeypatch):
 
 
 def test_model_flow_custom_saves_verified_v1_base_url(monkeypatch):
-    monkeypatch.setattr(
-        "hermes_cli.config.get_env_value",
-        lambda key: "" if key in {"OPENAI_BASE_URL", "OPENAI_API_KEY"} else "",
-    )
+    monkeypatch.setattr("hermes_cli.config.get_env_value", lambda key: "")
     saved_env = {}
     monkeypatch.setattr("hermes_cli.config.save_env_value", lambda key, value: saved_env.__setitem__(key, value))
     monkeypatch.setattr("hermes_cli.auth._save_model_choice", lambda model: saved_env.__setitem__("MODEL", model))
@@ -691,10 +583,7 @@ def test_model_flow_custom_persists_selected_api_mode(monkeypatch):
     saved_cfg = {"model": {"default": "", "provider": "custom", "base_url": ""}}
     captured_provider = {}
 
-    monkeypatch.setattr(
-        "hermes_cli.config.get_env_value",
-        lambda key: "" if key in {"OPENAI_BASE_URL", "OPENAI_API_KEY"} else "",
-    )
+    monkeypatch.setattr("hermes_cli.config.get_env_value", lambda key: "")
     monkeypatch.setattr("hermes_cli.auth._save_model_choice", lambda model: None)
     monkeypatch.setattr("hermes_cli.auth.deactivate_provider", lambda: None)
     monkeypatch.setattr(
@@ -819,11 +708,11 @@ def test_cmd_model_forwards_nous_login_tls_options(monkeypatch):
 
 def test_save_custom_provider_uses_provided_name(monkeypatch, tmp_path):
     """When a display name is passed, it should appear in the saved entry."""
-    import yaml
+    import hermes_yaml as yaml
     from hermes_cli.main_provider_setup import _save_custom_provider
 
     cfg_path = tmp_path / "config.yaml"
-    cfg_path.write_text(yaml.dump({}))
+    cfg_path.write_text(yaml.safe_dump({}))
 
     monkeypatch.setattr(
         "hermes_cli.config.load_config", lambda: yaml.safe_load(cfg_path.read_text()) or {},
@@ -841,11 +730,11 @@ def test_save_custom_provider_uses_provided_name(monkeypatch, tmp_path):
 
 def test_save_custom_provider_references_the_key_instead_of_inlining_it(monkeypatch, tmp_path):
     """With key_env set the entry must not carry the secret (#69449)."""
-    import yaml
+    import hermes_yaml as yaml
     from hermes_cli.main_provider_setup import _save_custom_provider
 
     cfg_path = tmp_path / "config.yaml"
-    cfg_path.write_text(yaml.dump({}))
+    cfg_path.write_text(yaml.safe_dump({}))
     monkeypatch.setattr(
         "hermes_cli.config.load_config", lambda: yaml.safe_load(cfg_path.read_text()) or {},
     )
@@ -880,4 +769,3 @@ def test_custom_endpoint_key_env_is_a_valid_posix_name_for_ip_endpoints():
 
     for identity in ("127.0.0.1_8080", "0.0.0.0", "10.0.0.7:11434", "", "-–-"):
         assert _ENV_VAR_NAME_RE.match(custom_endpoint_key_env(identity)), identity
-

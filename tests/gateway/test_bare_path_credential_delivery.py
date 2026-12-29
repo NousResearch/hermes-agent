@@ -300,6 +300,35 @@ def test_credentials_in_a_sessions_own_folder_are_refused_without_its_container(
         assert validate_media_delivery_path(str(own / ".netrc")) == str((own / ".netrc").resolve())
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("folder, container_home, link, secret", [
+    ("session_old/workspace", "/workspace", ".netrc", ".netrc"),
+    ("session_old/workspace", "/workspace", ".ssh", ".ssh/id_rsa"),
+    ("session_old/workspace", "/workspace", ".hermes/auth.json", ".hermes/auth.json"),
+    ("session_old/workspace", "/workspace", ".hermes/profiles/work/home/.netrc", ".hermes/profiles/work/home/.netrc"),
+    ("session_old/workspace", "/workspace/a/b", "a", "a/b/.netrc"),  # a folder on the way to the home
+    ("default/home", "/root/sub", "sub/.netrc", "sub/.netrc"),
+])
+def test_sandbox_credentials_that_are_links_are_refused(
+        home, inferred, sandbox, monkeypatch, folder, container_home, link, secret):
+    """The file a link leads to lies outside the sandbox, and can be mounted a second time."""
+    _volume, attached = sandbox
+    dotfiles, root = home.parent / "dotfiles", home.parent / "sandboxes" / "docker" / folder
+    real = dotfiles / secret
+    real.parent.mkdir(parents=True)
+    for path in (real, dotfiles / "report.pdf"):
+        path.write_text("x", encoding="utf-8")
+    (root / link).parent.mkdir(parents=True)
+    (root / link).symlink_to(dotfiles / link)
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_ENV", json.dumps({"HOME": container_home}))
+    for path in (root / secret, real):
+        assert validate_media_delivery_path(str(path)) is None
+    assert validate_media_delivery_path(str(dotfiles / "report.pdf")) == str((dotfiles / "report.pdf").resolve())
+    kept = attached([f"/data/{secret}", "/data/plot.pdf"], f"{dotfiles}:/data")
+    assert [Path(p).name.split("_")[-1] for p in kept] == ["plot.pdf"]
+
+
 def test_ordinary_files_in_docker_volumes_still_deliver(home, monkeypatch):
     volume, project = home.parent / "volume", home.parent / "project"
     for path in (volume / "report.pdf", volume / ".netrc-notes.txt", project / ".npmrc"):

@@ -15,6 +15,7 @@ import os
 import posixpath
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -336,10 +337,9 @@ def _session_workspaces() -> list[Path]:
     return [root for cwd in cwds for root in _mounted_workspace_cwd(cwd)]
 
 
-def _inferred_docker_mounts(target: Path | None) -> list[tuple[Path, Path]]:
-    """The ``/workspace`` and ``/root`` mounts that come from no ``docker_volumes`` entry. Any session's sandbox
-    counts, since a host path does not say whose container it belongs to; with ``target``, the one that holds it
-    (an old install has hundreds)."""
+def _inferred_docker_mounts() -> list[tuple[Path, Path]]:
+    """The ``/workspace`` and ``/root`` mounts that come from no ``docker_volumes`` entry. Any session's folder and
+    sandbox count, since a host path does not say whose container it belongs to."""
     from gateway.platforms.base import _docker_env_active
     from terminal_backends.environment import get_sandbox_dir
 
@@ -352,8 +352,40 @@ def _inferred_docker_mounts(target: Path | None) -> list[tuple[Path, Path]]:
     with contextlib.suppress(OSError):
         sandboxes = get_sandbox_dir() / "docker"
         mounts += [(root, Path(container)) for leaf, container in (("workspace", "/workspace"), ("home", "/root"))
-                   for root in sandboxes.glob(f"*/{leaf}") if target is None or deny_path_under(target, root.resolve())]
+                   for root in sandboxes.glob(f"*/{leaf}")]
     return mounts
+
+
+def _holds_link(folder: str, tree: dict) -> bool:
+    """True when a path of ``tree`` (nested names) below ``folder`` is, or passes through, a symlink."""
+    for name, below in tree.items():
+        path = os.path.join(folder, name)
+        try:
+            mode = os.lstat(path).st_mode
+        except (OSError, ValueError):  # missing; ValueError: a NUL in the configured home
+            continue
+        if stat.S_ISLNK(mode) or (below and stat.S_ISDIR(mode) and _holds_link(path, below)):
+            return True
+    return False
+
+
+def _mounts_for_target(
+    target: Path, mounts: list[tuple[Path, Path]], homes: list[Path],
+) -> list[tuple[Path, Path]]:
+    """The ``mounts`` whose stores can be ``target``: it lies in the folder, or a store there is a link and so can
+    lead anywhere. An old install has hundreds of sandboxes, and resolving every store in each is slow."""
+    from gateway.platforms.base import _path_is_within
+
+    stores, trees = _credential_stores(homes, []), {}
+    for container in {container for _, container in mounts}:
+        trees[container] = tree = {}
+        for store in stores:
+            node = tree
+            for name in store.relative_to(container).parts if _path_is_within(store, container) else ():
+                node = node.setdefault(name, {})
+    return [(host, container) for host, container in mounts
+            if deny_path_under(target, host.resolve()) or _holds_link(str(host), trees[container])
+            or any(_mounted_profile_homes(home, [(host, container)]) for home in homes)]
 
 
 def _mounted_profile_homes(home: Path, mounts: list[tuple[Path, Path]]) -> set[Path]:
@@ -369,25 +401,33 @@ def _mounted_profile_homes(home: Path, mounts: list[tuple[Path, Path]]) -> set[P
     return homes
 
 
+def _credential_stores(homes: list[Path], mounts: list[tuple[Path, Path]]) -> list[Path]:
+    """Container paths of the credential stores in ``homes`` and in the named profiles ``mounts`` bring in."""
+    from gateway.platforms.base import _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS, _ROOT_CREDENTIAL_PATHS
+
+    hermes_homes = [h for home in homes for h in (home / ".hermes", *_mounted_profile_homes(home, mounts))]
+    stores = [home / rel for home in (*homes, *(h / "home" for h in hermes_homes))
+              for rel in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS]
+    return stores + [home / rel for home in hermes_homes for rel in _ROOT_CREDENTIAL_PATHS]
+
+
 def docker_volume_credential_paths(target: Path | None = None) -> list[Path]:
     """Host side of the container home's credential stores in every mount a container path is looked up in, and in what
     a running container was started with, which stays readable there after the setting is edited; or only those that
     matter for the resolved host path ``target``."""
-    from gateway.platforms.base import _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS, _ROOT_CREDENTIAL_PATHS
-
     try:
-        mounts = list(dict.fromkeys(
-            (host, _container_path(str(container))) for host, container in (
-                *_configured_volume_mounts(), *_running_container_mounts(), *_inferred_docker_mounts(target))))
+        known = (*_configured_volume_mounts(), *_running_container_mounts())
+        inferred = _inferred_docker_mounts()
     except TerminalPolicyUnavailable:  # no container runs under a refused policy
         return []
     homes = _container_homes()
-    hermes_homes = [h for home in homes for h in (home / ".hermes", *_mounted_profile_homes(home, mounts))]
-    stores = [home / rel for home in (*homes, *(h / "home" for h in hermes_homes))
-              for rel in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS]
-    stores += [home / rel for home in hermes_homes for rel in _ROOT_CREDENTIAL_PATHS]
+    if target is not None:
+        inferred = _mounts_for_target(target, inferred, homes)
+    mounts = list(dict.fromkeys(
+        (host, _container_path(str(container))) for host, container in (*known, *inferred)))
     # One path holds the other when the shorter one's parts lead the longer one's.
-    return [host.joinpath(*store.parts[len(container.parts):]) for host, container in mounts for store in stores
+    return [host.joinpath(*store.parts[len(container.parts):])
+            for store in _credential_stores(homes, mounts) for host, container in mounts
             if all(a == b for a, b in zip(container.parts, store.parts))]
 
 

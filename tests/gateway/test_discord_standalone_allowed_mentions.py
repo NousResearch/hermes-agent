@@ -7,7 +7,7 @@ blocked it via ``_build_allowed_mentions``. Driven through ``_standalone_send`` 
 Discord stand-in, which records the JSON body (and multipart ``payload_json``) of every POST.
 
 Also pins the parity claim itself: the REST body is derived from the same resolver
-(``_allow_mentions_flags``) as the live-client object, so the two send paths cannot drift.
+(``allow_mentions_flags``) as the live-client object, so the two send paths cannot drift.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from plugins.platforms.discord import adapter as discord_adapter
+from plugins.platforms.discord import adapter as discord_adapter, mention_policy
 from tests.fakes.platforms.discord_standin import TOKEN, DiscordStandin
 
 _SAFE_DEFAULT = {"parse": ["users"], "replied_user": True}
@@ -109,8 +109,8 @@ def test_env_override_flows_to_the_rest_body(standin, monkeypatch):
 
 def test_rest_body_and_client_object_share_one_policy():
     """Both send paths resolve the same four flags — the parity claim, stated directly."""
-    flags = discord_adapter._allow_mentions_flags()
-    assert discord_adapter._allowed_mentions_payload() == {
+    flags = mention_policy.allow_mentions_flags()
+    assert mention_policy.allowed_mentions_payload() == {
         "parse": [name for name in ("everyone", "users", "roles") if flags[name]],
         "replied_user": flags["replied_user"],
     }

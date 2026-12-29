@@ -14,6 +14,7 @@ import {
   cn,
   Codicon,
   compactNumber,
+  ConfirmDialog,
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
@@ -354,6 +355,7 @@ function Column({
   column,
   columns,
   onAdd,
+  onArchiveDone,
   onDelete,
   onDropTask,
   onMove,
@@ -367,6 +369,8 @@ function Column({
   column: { name: string; tasks: KanbanTask[] }
   columns: string[]
   onAdd: (status: string) => void
+  /** Sweep the lane's cards into the archive (only offered on a non-empty done lane). */
+  onArchiveDone?: () => void
   onDelete: (id: string) => void
   onDropTask: (id: string, status: string) => void
   onMove: (id: string, status: string) => void
@@ -470,14 +474,28 @@ function Column({
           </span>
         </Tip>
         <span className="text-[0.625rem] tabular-nums text-(--ui-text-quaternary)">{column.tasks.length}</span>
-        <button
-          aria-label={k.collapse(label)}
-          className="ml-auto grid size-5 place-items-center rounded text-(--ui-text-tertiary) opacity-0 transition-opacity hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:opacity-100 group-hover/col:opacity-100"
-          onClick={onToggle}
-          type="button"
-        >
-          <Codicon name="chevron-left" size="0.75rem" />
-        </button>
+        <div className="ml-auto flex items-center gap-0.5">
+          {onArchiveDone && (
+            <Tip label={k.archiveDoneTip(column.tasks.length)}>
+              <button
+                aria-label={k.archiveDoneTip(column.tasks.length)}
+                className="grid size-5 place-items-center rounded text-(--ui-text-tertiary) opacity-0 transition-opacity hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:opacity-100 group-hover/col:opacity-100"
+                onClick={onArchiveDone}
+                type="button"
+              >
+                <Codicon name="archive" size="0.75rem" />
+              </button>
+            </Tip>
+          )}
+          <button
+            aria-label={k.collapse(label)}
+            className="grid size-5 place-items-center rounded text-(--ui-text-tertiary) opacity-0 transition-opacity hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:opacity-100 group-hover/col:opacity-100"
+            onClick={onToggle}
+            type="button"
+          >
+            <Codicon name="chevron-left" size="0.75rem" />
+          </button>
+        </div>
       </header>
       <div className="relative flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
         {lanes
@@ -1137,6 +1155,8 @@ export function KanbanBoardPage() {
   const [tenant, setTenant] = useState('')
   const [assignee, setAssignee] = useState('')
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
+  // Done cards waiting on the confirm dialog for a lane-wide archive sweep.
+  const [archiveDoneIds, setArchiveDoneIds] = useState<null | string[]>(null)
 
   // A new-task request raised from outside the page (⌘⌥N, the palette row).
   // The command navigates here and parks the lane; the page picks it up on
@@ -1269,6 +1289,32 @@ export function KanbanBoardPage() {
     }
 
     moveMut.mutate({ id, status })
+  }
+
+  // Sweep every done card on screen into the archive: one bulk call, per-id
+  // outcomes, failures reported and left selected. The lane button only offers
+  // it when the lane has cards, so an empty id list is a no-op guard.
+  const confirmArchiveDone = async () => {
+    const ids = archiveDoneIds ?? []
+
+    if (ids.length === 0) {
+      return
+    }
+
+    const data = await bulkTasks(ids, { archive: true })
+    const done = new Set(data.results.filter(result => result.ok).map(result => result.id))
+    const failed = data.results.filter(result => !result.ok)
+
+    if (failed.length > 0) {
+      host.notify({
+        kind: 'warning',
+        message: k.bulkFailed(failed.length, ids.length, failed[0].error ?? k.refused)
+      })
+    }
+
+    // Cards that left the board must not linger in the selection count.
+    setSelected(prev => (prev.size === 0 ? prev : new Set([...prev].filter(id => !done.has(id)))))
+    void rereadBoards(scope, view)
   }
 
   const errorMessage = error ? errText(error) : null
@@ -1425,6 +1471,11 @@ export function KanbanBoardPage() {
                 columns={columnNames}
                 key={col.name}
                 onAdd={setAddStatus}
+                onArchiveDone={
+                  col.name === 'done' && col.tasks.length > 0
+                    ? () => setArchiveDoneIds(col.tasks.map(task => task.id))
+                    : undefined
+                }
                 onDelete={id => deleteMut.mutate(id)}
                 onDropTask={onMove}
                 onMove={onMove}
@@ -1448,6 +1499,14 @@ export function KanbanBoardPage() {
         />
       )}
 
+      <ConfirmDialog
+        confirmLabel={k.archive}
+        description={k.archiveDoneBody(archiveDoneIds?.length ?? 0)}
+        onClose={() => setArchiveDoneIds(null)}
+        onConfirm={confirmArchiveDone}
+        open={archiveDoneIds !== null}
+        title={k.archiveDoneTitle}
+      />
       <NewTaskDialog onClose={() => setAddStatus(null)} parents={parentOptions} target={addStatus} />
       <TaskDrawer columns={columnNames} id={openId} onClose={() => setOpenId(null)} onOpen={setOpenId} />
     </div>

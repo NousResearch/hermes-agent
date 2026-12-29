@@ -1,0 +1,52 @@
+name: hermes-salespilot
+title: SalesPilot
+repo: https://github.com/ranggaoscar/hermes-salespilot
+sha: a3cec64349fe8044af65bcd9cbac579268f6532b
+version: "1.3.1"
+description: >-
+  An approval-gated sales desk inside Hermes: qualify leads from cited web evidence,
+  review exact email drafts with PDF/JPEG/PNG attachments, and track customers,
+  replies and follow-ups in Desktop. In attended Hermes chat, explicitly confirm
+  one draft or a batch of 2–5 named drafts for one brand. No autonomous sending;
+  research-only, refusals, bounces, do-not-contact and archived leads block sends.
+  Disclosure — fetches public HTTP(S) research pages (blocks private, loopback and
+  metadata addresses); connects only to operator-configured SMTP/IMAP servers for
+  mail, using Hermes mailbox secrets. Lead data, drafts and user-selected attachment
+  bytes are stored under $HERMES_HOME/plugin-data/hermes-salespilot/. Confirmed
+  email includes its reviewed attachments; the cap is 5 per brand per 24 hours.
+  No telemetry.
+maintainer: ranggaoscar
+tier: community
+category: tools
+docs_url: https://github.com/ranggaoscar/hermes-salespilot#readme
+requires_hermes: ">=0.23.0"
+readme: true
+platforms: []
+image: https://raw.githubusercontent.com/ranggaoscar/hermes-salespilot/a3cec64349fe8044af65bcd9cbac579268f6532b/assets/catalog-cover.png
+screenshots:
+  - https://raw.githubusercontent.com/ranggaoscar/hermes-salespilot/a3cec64349fe8044af65bcd9cbac579268f6532b/docs/screenshots/v1.3.1/01-email-preview.png
+known_issues:
+  - >-
+    One mailbox per Hermes profile: several brands share the profile's single
+    SMTP login until Hermes exposes per-instance secrets.
+  - >-
+    Reply intent is keyword-based; a reply it cannot decide opens a review item
+    instead of guessing.
+  - CSV import only (no .xlsx parsing yet).
+capabilities:
+  provides_tools:
+    - salespilot_onboard_business
+    - salespilot_import_customers
+    - salespilot_qualify_lead
+    - salespilot_research_opportunity
+    - salespilot_draft_outreach
+    - salespilot_plan_followups
+    - salespilot_report
+    - salespilot_request_approval
+    - salespilot_configure_mail
+    - salespilot_mission
+    - salespilot_pipeline
+    - salespilot_prepare_batch
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

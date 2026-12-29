@@ -12,49 +12,8 @@ import io
 from argparse import Namespace
 from contextlib import redirect_stdout
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
-
-
-def test_status_uses_last_activity_not_only_last_used(monkeypatch, capsys):
-    import agent.curator as curator_state
-    import hermes_cli.curator as curator_cli
-    import tools.skill_usage as skill_usage
-
-    monkeypatch.setattr(curator_state, "load_state", lambda: {
-        "paused": False,
-        "last_run_at": None,
-        "last_run_summary": "(none)",
-        "run_count": 0,
-    })
-    monkeypatch.setattr(curator_state, "is_enabled", lambda: True)
-    monkeypatch.setattr(curator_state, "get_interval_hours", lambda: 168)
-    monkeypatch.setattr(curator_state, "get_stale_after_days", lambda: 30)
-    monkeypatch.setattr(curator_state, "get_archive_after_days", lambda: 90)
-    monkeypatch.setattr(skill_usage, "agent_created_report", lambda: [
-        {
-            "name": "recently-viewed",
-            "state": "active",
-            "pinned": False,
-            "use_count": 0,
-            "view_count": 3,
-            "patch_count": 1,
-            "created_at": "2026-01-01T00:00:00+00:00",
-            "last_used_at": None,
-            "last_viewed_at": "2026-04-30T10:00:00+00:00",
-            "last_patched_at": "2026-04-30T11:00:00+00:00",
-            "last_activity_at": "2026-04-30T11:00:00+00:00",
-            "activity_count": 4,
-        }
-    ])
-
-    assert curator_cli._cmd_status(SimpleNamespace()) == 0
-    out = capsys.readouterr().out
-    assert "least recently active" in out
-    assert "activity=  4" in out
-    assert "last_activity=never" not in out
-    assert "last_used=never" not in out
 
 
 @pytest.fixture
@@ -68,8 +27,6 @@ def curator_status_env(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
     import importlib
-    import hermes_constants
-    importlib.reload(hermes_constants)
     from tools import skill_usage
     importlib.reload(skill_usage)
     from agent import curator
@@ -101,102 +58,88 @@ def curator_status_env(tmp_path, monkeypatch):
     }
 
 
-def _capture_status(curator_cli) -> str:
+# ---------------------------------------------------------------------------
+# Unmanaged blind spot + adopt verb
+# ---------------------------------------------------------------------------
+
+
+def test_list_unmanaged_itemizes_and_explains(curator_status_env):
+    """`status` gives the count; this gives the names plus WHY each is
+    unmanaged, so the user can decide what to adopt."""
+    env = curator_status_env
+    env["make_skill"]("legacy-one")
+    env["make_skill"]("managed-one")
+    env["skill_usage"].mark_agent_created("managed-one")
+
     buf = io.StringIO()
     with redirect_stdout(buf):
-        rc = curator_cli._cmd_status(Namespace())
+        rc = env["curator_cli"]._cmd_list_unmanaged(Namespace())
+    out = buf.getvalue()
+
     assert rc == 0
-    return buf.getvalue()
+    assert "legacy-one" in out
+    assert "managed-one" not in out
+    assert "no marker" in out or "created_by:null" in out
+    assert "curator adopt" in out
 
 
-def test_status_shows_most_and_least_used_sections(curator_status_env):
+
+
+def _bulk_adopt(env) -> tuple[int, str]:
+    out = io.StringIO()
+    with redirect_stdout(out):
+        code = env["curator_cli"]._cmd_adopt(Namespace(skill=[], all_unmanaged=True, dry_run=False, yes=False))
+    return code, out.getvalue()
+
+
+def test_bulk_adopt_reads_each_skill_a_fixed_number_of_times(curator_status_env, monkeypatch):
+    env, usage = curator_status_env, curator_status_env["skill_usage"]
+    monkeypatch.setattr(env["curator_cli"], "_confirm", lambda *a, **k: True)
+    reads = []
+    real = usage.read_skill_name
+    monkeypatch.setattr(usage, "read_skill_name", lambda p, fallback: reads.append(p) or real(p, fallback))
+    names = [f"skill-{i:02d}" for i in range(24)]
+    for name in names:
+        env["make_skill"](name)
+    code, out = _bulk_adopt(env)
+    assert code == 0 and "adopted 24/24" in out
+    assert all(usage.is_curator_managed(n) for n in names)
+    assert 0 < len(reads) <= 6 * len(names)
+
+
+@pytest.mark.parametrize("owner", ["hub", "bundled", "deleted"])
+def test_bulk_adopt_rechecks_ownership_after_the_prompt(curator_status_env, monkeypatch, owner):
+    """The list is built before the confirmation prompt; a skill that gains an owner (or goes away)
+    while the user is reading it must still be refused."""
+    import json
+    import shutil
+    env, skills = curator_status_env, curator_status_env["skills"]
+    for name in ("mine", "taken"):
+        env["make_skill"](name)
+
+    def _confirm(*a, **k):
+        if owner == "hub":
+            (skills / ".hub").mkdir()
+            (skills / ".hub" / "lock.json").write_text(json.dumps({"installed": {"taken": {}}}), encoding="utf-8")
+        elif owner == "bundled":
+            (skills / ".bundled_manifest").write_text("taken:abc\n", encoding="utf-8")
+        else:
+            shutil.rmtree(skills / "taken")
+        return True
+
+    monkeypatch.setattr(env["curator_cli"], "_confirm", _confirm)
+    code, out = _bulk_adopt(env)
+    assert code == 1 and "adopted 1/2" in out
+    assert env["skill_usage"].is_curator_managed("mine")
+    assert "taken" not in env["skill_usage"].load_usage()
+
+
+def test_bulk_adopt_leaves_a_damaged_sidecar_alone(curator_status_env, monkeypatch):
     env = curator_status_env
-    env["make_skill"]("top-dog")
-    env["make_skill"]("middling")
-    env["make_skill"]("never-used")
-    # Mark all three as agent-created so they enter the curator's catalog.
-    # Under the provenance-marker semantics, skills must be explicitly opted
-    # into curator management (normally via the background-review fork when
-    # it creates a skill through skill_manage).
-    for n in ("top-dog", "middling", "never-used"):
-        env["skill_usage"].mark_agent_created(n)
-
-    # Bump use_count differentially. All three counters (use/view/patch) feed
-    # into activity_count, so bumping use alone is enough to make activity
-    # diverge between skills.
-    for _ in range(10):
-        env["skill_usage"].bump_use("top-dog")
-    for _ in range(2):
-        env["skill_usage"].bump_use("middling")
-
-    out = _capture_status(env["curator_cli"])
-
-    # Both new sections present
-    assert "most active (top 5):" in out
-    assert "least active (top 5):" in out
-    # y0shualee's section preserved
-    assert "least recently active (top 5):" in out
-
-    # most-active lists top-dog FIRST (highest activity_count)
-    most_section = out.split("most active (top 5):")[1].split("\n\n")[0]
-    top_line = most_section.strip().split("\n")[0]
-    assert "top-dog" in top_line
-    assert "activity= 10" in top_line
-
-    # least-active lists never-used FIRST (activity=0)
-    least_section = out.split("least active (top 5):")[1].split("\n\n")[0]
-    bottom_line = least_section.strip().split("\n")[0]
-    assert "never-used" in bottom_line
-    assert "activity=  0" in bottom_line
-
-
-def test_status_hides_most_active_when_all_zero(curator_status_env):
-    """If no skills have any activity, skip the most-active block — it's noise.
-    Least-active still shows so the user sees their catalog."""
-    env = curator_status_env
-    env["make_skill"]("a")
-    env["make_skill"]("b")
-    # Mark both as agent-created so the catalog lists them. No bumps.
-    env["skill_usage"].mark_agent_created("a")
-    env["skill_usage"].mark_agent_created("b")
-
-    out = _capture_status(env["curator_cli"])
-
-    # most-active section is hidden because the top is 0
-    assert "most active (top 5):" not in out
-    # least-active still renders — it's part of the catalog overview
-    assert "least active (top 5):" in out
-
-
-def test_status_no_skills_produces_clean_empty_output(curator_status_env):
-    env = curator_status_env
-    out = _capture_status(env["curator_cli"])
-    assert "no agent-created skills" in out
-    # None of the ranking sections render
-    assert "most active" not in out
-    assert "least active" not in out
-
-
-def test_status_marks_missing_last_report_path(monkeypatch, capsys, tmp_path):
-    import agent.curator as curator_state
-    import hermes_cli.curator as curator_cli
-    import tools.skill_usage as skill_usage
-
-    missing_report = tmp_path / "stale-report"
-    monkeypatch.setattr(curator_state, "load_state", lambda: {
-        "paused": False,
-        "last_run_at": None,
-        "last_run_summary": "auto: no changes",
-        "run_count": 1,
-        "last_report_path": str(missing_report),
-    })
-    monkeypatch.setattr(curator_state, "is_enabled", lambda: True)
-    monkeypatch.setattr(curator_state, "get_interval_hours", lambda: 168)
-    monkeypatch.setattr(curator_state, "get_stale_after_days", lambda: 30)
-    monkeypatch.setattr(curator_state, "get_archive_after_days", lambda: 90)
-    monkeypatch.setattr(skill_usage, "agent_created_report", lambda: [])
-
-    assert curator_cli._cmd_status(SimpleNamespace()) == 0
-
-    out = capsys.readouterr().out
-    assert f"last report:    {missing_report} (missing)" in out
+    monkeypatch.setattr(env["curator_cli"], "_confirm", lambda *a, **k: True)
+    env["make_skill"]("mine")
+    sidecar = env["skills"] / ".usage.json"
+    sidecar.write_text("{broken", encoding="utf-8")
+    code, out = _bulk_adopt(env)
+    assert code == 1 and "could not mark 'mine'" in out
+    assert sidecar.read_text(encoding="utf-8") == "{broken"

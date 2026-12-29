@@ -39,7 +39,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from agent.redact import redact_approval_display
+from agent.redact import (REDACT_WALK_DEPTH_MARKER, REDACT_WALK_MAX_DEPTH, is_secret_field_name,
+                          redact_approval_display)
 from approval.gate import _run_approval_gate
 from approval import context as approval_context
 from hermes_cli.config_read_errors import FailedConfigRead
@@ -260,9 +261,31 @@ def _invocation_digest(tool_name: str, args: Any) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
+def _mask_secret_fields(value: Any, depth: int = 0) -> Any:
+    """A copy of ``value`` whose credential fields read ``***``. A short or quoted header value (``Basic``,
+    ``Digest``) has no shape the text rules know, so the field's name decides, at any nesting depth. Past the
+    walk limit the rest is replaced, not shown raw: a deep value must still produce a prompt."""
+    if depth >= REDACT_WALK_MAX_DEPTH:
+        return REDACT_WALK_DEPTH_MARKER
+    if isinstance(value, dict):
+        return {key: "***" if _holds_secret(key, held) else _mask_secret_fields(held, depth + 1)
+                for key, held in value.items()}
+    return [_mask_secret_fields(item, depth + 1) for item in value] if isinstance(value, (list, tuple)) else value
+
+
+def _holds_secret(name: Any, held: Any) -> bool:
+    """A credential field by its name. An unset or empty value and a switch under it show nothing secret."""
+    if not isinstance(name, str) or held is None or isinstance(held, bool) or (
+            isinstance(held, (str, list, tuple, dict)) and not held):
+        return False
+    name = name.replace("-", "_")  # ``key-material`` is ``key_material``
+    return is_secret_field_name(name) or name.casefold().endswith(("authorization", "cookie", "passphrase"))
+
+
 def _display_invocation(tool_name: str, args: Any) -> str:
     # Redact the whole serialization first: a cut through a secret leaves a fragment the patterns miss.
-    shown = redact_approval_display(json.dumps(args, sort_keys=True, ensure_ascii=False, default=str), force=True)
+    shown = redact_approval_display(json.dumps(_mask_secret_fields(args), sort_keys=True, ensure_ascii=False,
+                                               default=str), force=True)
     if len(shown) > _DISPLAY_ARGS_CHARS:
         shown = shown[:_DISPLAY_ARGS_CHARS] + f"… ({len(shown)} chars)"
     return f"{tool_name} {shown}"

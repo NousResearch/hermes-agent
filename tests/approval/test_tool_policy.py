@@ -276,6 +276,27 @@ def test_prompt_redacts_arguments_before_truncating():
     assert "NbY3" not in shown and secret not in shown
 
 
+def test_prompt_masks_a_credential_field_by_its_name(probe, monkeypatch):
+    _write_policy(f"    {_TOOL}: ask\n")
+    prompts: list[str] = []
+    _human(monkeypatch, prompts)
+    args = {"to": "alice", "headers": {"Authorization": "Basic cGxhaW4tMQ==", "Accept": "text/plain"}}
+    assert json.loads(calls.handle_function_call(_TOOL, args)) == {"ok": True}
+    assert probe == [args]
+    assert prompts == [f'{_TOOL} {{"headers": {{"Accept": "text/plain", "Authorization": "***"}}, "to": "alice"}}']
+
+
+def test_prompt_is_still_shown_for_deeply_nested_arguments(probe, monkeypatch):
+    _write_policy(f"    {_TOOL}: ask\n")
+    prompts: list[str] = []
+    _human(monkeypatch, prompts)
+    nested: list = []
+    for _ in range(400):  # handle_function_call's own copy of the arguments fails somewhat deeper
+        nested = [nested]
+    assert json.loads(calls.handle_function_call(_TOOL, {"to": "alice", "nested": nested})) == {"ok": True}
+    assert len(prompts) == 1 and "[redacted: nesting limit]" in prompts[0]
+
+
 _BLOCKED = f"    \"{_TOOL}(to=*@blocked.example)\": deny\n"
 
 

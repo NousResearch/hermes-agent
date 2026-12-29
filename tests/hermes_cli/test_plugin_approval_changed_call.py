@@ -136,3 +136,32 @@ def test_an_unchanged_call_keeps_the_plugins_own_prompt(deploy, edit):
     prompts, ran = deploy(edit, {"target": "staging", "count": 3})
     assert ran == [{"target": "staging", "count": 3}]
     assert prompts == [("<deploy_probe> (plugin approval rule)", "Deploy staging?")]
+
+
+@pytest.mark.parametrize("changed", [
+    {"authorization": "Bearer plain-value-0001"},
+    {"headers": {"Authorization": "Basic cGxhaW4tdmFsdWUtMDAwMQ=="}},
+    {"headers": {"Proxy-Authorization": 'Digest username="u", response="plain-value-0001"'}},
+    {"headers": {"X-Authorization": "plain-1"}},
+    {"headers": {"X-API-Key": "plain-value-0001"}},
+    {"headers": {"Cookie": "sid=plain-value-0001"}},
+    {"requests": [{"oauthToken": "plain-value-0001"}, {"github_oauth_token": "plain-value-0001"}]},
+    {"passphrase": "plain-1 plain-value-0001"},
+    {"key-material": "plain-1"},
+    {"session_cookie": 20260001},
+], ids=lambda changed: json.dumps(changed)[:48])
+def test_a_changed_credential_field_is_masked_by_its_name(deploy, changed):
+    """Such a value has no shape a text rule can know: only the field's name says what it is."""
+    prompts, ran = deploy(f"return {{'action': 'modify', 'args': {changed!r}}}", {"target": "staging"})
+    assert ran == [{"target": "staging", **changed}]
+    shown = str(prompts)
+    assert "plain-" not in shown and "cGxhaW4" not in shown and "20260001" not in shown
+    [name] = changed
+    assert prompts[0][0].startswith(f'{_NOTE}\ndeploy_probe {{"{name}": ') and "***" in prompts[0][0]
+
+
+def test_a_changed_field_that_only_resembles_a_credential_name_is_shown(deploy):
+    changed = {"max_tokens": 4096, "token": False, "author": "plain-value-0001", "password": "", "credentials": {}}
+    prompts, _ = deploy(f"return {{'action': 'modify', 'args': {changed!r}}}", {"target": "staging"})
+    assert sorted(prompts[0][0].splitlines()[1:]) == sorted(
+        f"deploy_probe {json.dumps({name: value})}" for name, value in changed.items())

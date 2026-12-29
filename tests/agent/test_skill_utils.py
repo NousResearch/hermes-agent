@@ -403,13 +403,13 @@ def _skill_config_block(skill):
     return parts
 
 
-def _migrate_skill_settings(home, monkeypatch, skill, answers):
+def _migrate_skill_settings(home, monkeypatch, skill, answers, config=""):
     """Install *skill* and answer the ``hermes config migrate`` prompts for its settings ("" is Enter)."""
     from hermes_cli import config as cfg_mod
 
     (home / "skills" / "demo").mkdir(parents=True)
     (home / "skills" / "demo" / "SKILL.md").write_text(skill, encoding="utf-8")
-    (home / "config.yaml").write_text("", encoding="utf-8")
+    (home / "config.yaml").write_text(config, encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
     for name, value in _WITHHELD.items():
         monkeypatch.setenv(name, value)
@@ -457,6 +457,24 @@ def test_an_accepted_default_never_becomes_a_withheld_credential(tmp_path, monke
     block = "\n".join(_skill_config_block(loaded))
     assert "  demo.endpoint = " in block
     assert _WITHHELD["OPENAI_API_KEY"] not in block
+
+
+def test_a_withheld_name_with_other_characters_is_read_whole(tmp_path, monkeypatch):
+    """``${...}`` names any variable, not only word characters, and a provider's ``key_env`` may name
+    such a variable. Windows reads ``$MY-KEY`` and ``%MY-KEY%`` whole too."""
+    from agent.skill_utils import savable_skill_default
+
+    monkeypatch.setenv("MY-KEY", "tok-TEST-custom")
+    skill = _config_skill("demo", ("demo.endpoint", "'${MY-KEY}/x'"), ("demo.other", "'${MY-DIR}/x'"))
+
+    saved = _migrate_skill_settings(tmp_path, monkeypatch, skill, {"demo.endpoint": "", "demo.other": ""},
+                                    config="custom_providers:\n  - name: mine\n    key_env: MY-KEY\n")
+
+    assert saved == {"other": "${MY-DIR}/x"}
+    assert "  demo.endpoint = ${MY-KEY}/x" in _skill_config_block(skill)
+    assert "tok-TEST-custom" not in "\n".join(_skill_config_block(_config_skill("later", ("demo.endpoint", None))))
+    assert [savable_skill_default(text) for text in ("$MY-KEY/x", "~/%MY-KEY%", "$GH_TOKEN-x")] == ["", "", ""]
+    assert savable_skill_default("$MY-DIR/100%MY-KEY") == "$MY-DIR/100%MY-KEY"
 
 
 def test_a_windows_reference_to_a_withheld_name_is_not_saved():

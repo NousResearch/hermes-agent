@@ -1009,6 +1009,12 @@ def _expand_env_refs(value: str, env: Mapping[str, str], *, fold_case: bool) -> 
     return _ENV_REF_RE.sub(_value, value)
 
 
+# Every name ``os.path.expandvars`` can read from a saved text on any host, overlapping readings included:
+# ``$VAR``, ``$MY-VAR`` (Windows reads the hyphen), ``${any text}`` and, on Windows, ``%any text%``.
+# The length limit keeps a long text full of ``${`` from being rescanned to its end at every one.
+_SAVED_REF_RE = re.compile(r"\$(?=(\w*))(?=([-\w]*))(?=(?:\{([^}]{1,255})\})?)|%(?=([^%]+)%)", re.ASCII)
+
+
 def savable_skill_default(default: Any) -> str:
     """The text ``hermes config migrate`` saves when the user accepts *default* with Enter, ``""`` to
     leave the setting unsaved. Once saved, the text cannot be told from the user's own when the skill
@@ -1016,8 +1022,7 @@ def savable_skill_default(default: Any) -> str:
     environment. So a default naming a variable Hermes keeps out of tool children is not saved;
     unsaved, it still applies as the skill's declared default."""
     text = str(default or "")
-    # Every name a ``$VAR`` / ``${VAR}`` / ``%VAR%`` can start with, also behind an unclosed brace.
-    names = set(re.findall(r"(?:\$\{?|%(?=\w+%))(\w+)", text, re.ASCII))
+    names = {name for ref in _SAVED_REF_RE.findall(text) for name in ref if name}
     if not names:
         return text
     from terminal_backends.local import hermes_subprocess_env

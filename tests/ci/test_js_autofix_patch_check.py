@@ -29,8 +29,9 @@ def _run_step(job: str, marker: str, repo: Path, temp: Path) -> subprocess.Compl
     return subprocess.run(
         ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]], cwd=repo,
         env={**os.environ, **workflow.get("env", {}), **step.get("env", {}),
-             "RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(temp / "outputs")},
-        capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+             "RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(temp / "outputs"),
+             "LC_ALL": "C.UTF-8"},  # the runner's locale; grep reads file names in it
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False)
 
 
 @pytest.fixture
@@ -109,9 +110,9 @@ def _symlink(repo: Path) -> None:
 @pytest.mark.parametrize("change", [
     _edit("package.json"), _edit("apps/web/package.json"), _edit("oxlint.config.ts"), _edit(".github/hook.js"),
     _edit("run.py"), _edit("src/new.ts"), _edit("src/app.ts", "package.json"), _edit("src/app.ts", "src/new.ts"),
-    _delete, _rename, _make_executable, _symlink,
+    _edit("src/app.ts", "x\udcff.sh"), _delete, _rename, _make_executable, _symlink,
 ], ids=["root-manifest", "nested-manifest", "oxlint-config", "github-dir", "other-type", "new-file",
-        "guarded-beside-source", "new-beside-source", "delete", "rename", "mode", "symlink"])
+        "guarded-beside-source", "new-beside-source", "non-utf8-name", "delete", "rename", "mode", "symlink"])
 def test_a_patch_that_does_more_than_edit_sources_is_not_pushed(repo, tmp_path, change):
     base = _git(repo, "rev-parse", "HEAD")
     result = _apply(repo, tmp_path, change)

@@ -219,10 +219,11 @@ jobs:
           # guarded files, other file types, new, deleted and renamed files, mode
           # changes, symlinks and submodules. git quotes a path that holds a quote
           # or a control character; such a path does not match and is refused.
+          # -a: without it grep hides a line that is not valid UTF-8.
           TAB=$'\t'
           mapfile -t GUARDED <<< "$GUARDED_GLOBS"
           CHANGES=$(git -c core.quotePath=false diff --cached --raw --no-renames --no-abbrev)
-          BAD=$(grep -vE "^:(100644 100644|100755 100755) [0-9a-f]+ [0-9a-f]+ M${TAB}[^\"].*$SOURCE_FILE_RE" <<< "$CHANGES" || true)
+          BAD=$(grep -avE "^:(100644 100644|100755 100755) [0-9a-f]+ [0-9a-f]+ M${TAB}[^\"].*$SOURCE_FILE_RE" <<< "$CHANGES" || true)
           GUARDED_CHANGES=$(git diff --cached --name-only --no-renames -- "${GUARDED[@]/#/:(glob)}")
           if [ -n "$BAD$GUARDED_CHANGES" ]; then
             echo "::error::Refusing the patch: it does more than edit source files:"

@@ -956,7 +956,7 @@ def _resolve_dotpath(config: dict[str, Any], dotted_key: str):
 
 
 _HOME_VAR_RE = re.compile(r"\$(?:\{HOME\}|HOME)(?=$|[/\\])")
-_ENV_REF_RE = re.compile(r"\$(\w+|\{[^}]*\})", re.ASCII)  # the reference shapes posixpath.expandvars reads
+_ENV_REF_RE = re.compile(r"\$(\w+|\{[^}]*\}?)", re.ASCII)  # the reference shapes posixpath.expandvars reads
 
 
 def _expand_skill_config_path(value: str, *, tool_env_only: bool = False) -> str:
@@ -979,8 +979,8 @@ def _expand_skill_config_path(value: str, *, tool_env_only: bool = False) -> str
         # as regex escapes.
         value = _HOME_VAR_RE.sub(lambda _m: subprocess_home, value)
     if tool_env_only:
-        from terminal_backends.local import hermes_subprocess_env, strip_launch_profile_env
-        tool_env = hermes_subprocess_env(base_env=strip_launch_profile_env(dict(os.environ)))
+        from terminal_backends.local import hermes_subprocess_env, routed_terminal_base
+        tool_env = hermes_subprocess_env(base_env=routed_terminal_base())  # the served profile's own names
         value = _expand_env_refs(value, tool_env, fold_case=sys.platform == "win32")
     else:
         value = os.path.expandvars(value)
@@ -995,7 +995,10 @@ def _expand_env_refs(value: str, env: Mapping[str, str], *, fold_case: bool) -> 
 
     def _value(ref: re.Match) -> str:
         name = ref.group(1)
-        name = name[1:-1] if name.startswith("{") else name  # one brace pair: ``${{X}}`` stays as written
+        if name.startswith("{"):
+            if not name.endswith("}"):
+                return ref.group(0)  # never closed: the rest of the text stays as written
+            name = name[1:-1]  # one brace pair: ``${{X}}`` stays as written
         return env.get(name.upper() if fold_case else name, ref.group(0))
 
     return _ENV_REF_RE.sub(_value, value)

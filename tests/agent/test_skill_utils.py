@@ -395,6 +395,25 @@ def test_env_refs_read_only_the_given_environment():
     env = {"APPDATA": "C:/data", "Leaf": "leaf"}
     assert _expand_env_refs("$appdata/${LEAF}/$Missing", env, fold_case=True) == "C:/data/leaf/$Missing"
     assert _expand_env_refs("$appdata/${Leaf}/${APPDATA}", env, fold_case=False) == "$appdata/leaf/C:/data"
+    # A brace that never closes keeps the rest of the text, as ``posixpath.expandvars`` does on 3.14.
+    assert _expand_env_refs("${Leaf/$APPDATA", env, fold_case=False) == "${Leaf/$APPDATA"
+    assert _expand_env_refs("~/${Leaf", env, fold_case=False) == "~/${Leaf"
+
+
+def test_skill_default_reads_the_served_profiles_own_variables(monkeypatch, tmp_path):
+    """A gateway serving several profiles runs a profile's tool commands with that profile's own
+    variables over the process environment (the launch profile's); a declared default reads the same."""
+    (tmp_path / "config.yaml").write_text("", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("PROJECT_ROOT", "/launch-profile")
+    monkeypatch.setattr("agent.secret_scope.is_multiplex_active", lambda: True)
+    monkeypatch.setattr("agent.secret_scope.current_secret_scope",
+                        lambda: {"PROJECT_ROOT": "/served-profile", "OPENAI_API_KEY": _WITHHELD["OPENAI_API_KEY"]})
+
+    resolved = resolve_skill_config_values([
+        {"key": "notes.root", "default": "$PROJECT_ROOT/x"}, {"key": "notes.endpoint", "default": "${OPENAI_API_KEY}"}])
+
+    assert resolved == {"notes.root": "/served-profile/x", "notes.endpoint": "${OPENAI_API_KEY}"}
 
 
 def test_speculative_skill_walk_is_bounded_and_stoppable(tmp_path):

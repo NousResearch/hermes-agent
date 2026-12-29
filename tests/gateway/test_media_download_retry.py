@@ -509,3 +509,39 @@ class TestMattermostSendUrlAsFile:
         text_arg = adapter.send.call_args[0][1]
         assert "http://cdn.example.com/img.png" in text_arg
 
+    @pytest.mark.parametrize("outcome", ["status", "connection", "url_in_error", "redirects", "plain_value_error"])
+    @pytest.mark.parametrize("batch", [False, True])
+    def test_logs_no_query_of_a_presigned_url(self, _mock_safe, caplog, outcome, batch):
+        """A presigned link is a credential; the log names host and file only (#5300)."""
+        import aiohttp
+        from yarl import URL
+
+        url = "https://cdn.example.com/private/bucket/img.png?X-Amz-Signature=presigned-value&sig=v2"
+        adapter = _make_mm_adapter()
+        request_info = aiohttp.RequestInfo(URL(url), "GET", MagicMock(), URL(url))
+        failure = {
+            "status": None,
+            "connection": aiohttp.ClientConnectionError(f"cannot reach {url}"),
+            "url_in_error": aiohttp.InvalidURL(url),  # both a ClientError and a ValueError
+            "redirects": aiohttp.TooManyRedirects(request_info, ()),
+            "plain_value_error": ValueError(f"not allowed: {url}"),
+        }[outcome]
+        resp = _make_aiohttp_resp(503)
+        if failure is not None:
+            resp.__aenter__ = AsyncMock(side_effect=failure)
+        adapter._session.get = MagicMock(return_value=resp)
+
+        async def run():
+            with patch("asyncio.sleep", new_callable=AsyncMock):
+                if batch:
+                    return await adapter._load_batch_image(url, 0)
+                return await adapter._send_url_as_file("C123", url, None, None)
+
+        with caplog.at_level("DEBUG", logger="plugins.platforms.mattermost.adapter"):
+            asyncio.run(run())
+
+        messages = [r.getMessage() for r in caplog.records if r.name == "plugins.platforms.mattermost.adapter"]
+        assert messages and all("https://cdn.example.com/.../img.png" in m for m in messages)
+        assert not [m for m in messages if "presigned-value" in m or "sig=" in m or "bucket" in m]
+        if not batch:  # the chat still gets the working link
+            assert url in adapter.send.call_args[0][1]

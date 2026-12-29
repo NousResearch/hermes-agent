@@ -369,19 +369,24 @@ export function turnDoneNotificationWouldFire(sessionId: string): boolean {
   return nativeNotificationPasses({ kind: 'turnDone', sessionId }) && hostCanNotify()
 }
 
-// Stored chats whose finished turn already sent its own OS notification.
-const announcedTurns = new Set<string>()
+// Stored chats whose finished turn already sent its own OS notification, and when. A roster refresh sees
+// that reply within seconds; a chat read another way never asks, so an older mark is not about its next message.
+const announcedTurns = new Map<string, number>()
+const ANNOUNCED_TURN_MS = 60_000
 
 function noteAnnouncedTurn({ kind, sessionId }: NativeNotificationInput): void {
   if (sessionId && TURN_COMPLETION_KINDS.has(kind)) {
-    announcedTurns.add(storedSessionIdForRuntimeId(sessionId) ?? sessionId)
+    announcedTurns.set(storedSessionIdForRuntimeId(sessionId) ?? sessionId, Date.now())
   }
 }
 
 /** Whether the turn that just finished in this stored chat (any of its *ids*) already sent its own OS
  *  notification. Answers yes once per turn, so a roster poll that sees the same reply later stays quiet. */
 export function takeAnnouncedTurn(ids: (null | string | undefined)[]): boolean {
-  return ids.filter(id => id && announcedTurns.delete(id)).length > 0
+  const sent = ids.map(id => announcedTurns.get(id ?? '') ?? 0)
+  ids.forEach(id => announcedTurns.delete(id ?? ''))
+
+  return Date.now() - Math.max(...sent) < ANNOUNCED_TURN_MS
 }
 
 /** Returns true when the notification passed every guard and was handed to the

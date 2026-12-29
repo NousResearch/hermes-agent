@@ -45,8 +45,8 @@ import { botCanonicalSessionId, hydrateRosterBot } from './row-helpers'
 import { bumpBotOpenGeneration, getBotOpenGeneration, getPluginCtx } from './shared'
 import type { CanonicalSession, RosterRow } from './types'
 
-/** User pref: announce every new bot activity, as a toast and, while Hermes is in the background, as an
- *  OS notification. Default OFF — a busy roster
+/** User pref: a toast on every new bot activity and, while Hermes is in the background, an OS
+ *  notification for each new Bot Chat message. Default OFF — a busy roster
  *  (cron runs, bot-to-bot chatter) turns the toasts into a firehose, and the
  *  unread badge already carries the signal. Persisted via ctx.storage. */
 export const $activityToasts = atom(false)
@@ -410,13 +410,18 @@ function countAdvanced(before: RosterWatermark | undefined, tip: string, count?:
 
 // Idle proves a reply finished, not that the user saw it. Keep the count
 // deliverable on leaving until the focused transcript covers this sample.
-function deferFocusedRefresh(bot: RosterRow, chat: CanonicalSession, before?: RosterWatermark) {
+function deferFocusedRefresh(bot: RosterRow, chat: CanonicalSession, before?: RosterWatermark, finished = true) {
   const tip = chat.resolved_id || chat.id
   if (!before || !bot.route || !tip || !countAdvanced(before, tip, chat.message_count)) {
     return false
   }
   if (reconcilesRead(before, tip, chat.message_count) || !isActivitySessionFocused(bot, chat)) {
     return false
+  }
+
+  // Selected is not seen: Hermes itself may be in the background.
+  if (finished) {
+    announceBotChat(bot, chat)
   }
 
   // Defer only the Bot Chat. A newer side chat in the same remote
@@ -508,7 +513,7 @@ async function confirmActiveTurn(bot: RosterRow, key: string, chat: CanonicalSes
     // reports working. Retry on a regular refresh even if nothing changed.
     observePending(key, { tip, count: latest.message_count })
     advanceRosterRevision()
-  } else if (deferFocusedRefresh(bot, latest, before)) {
+  } else if (deferFocusedRefresh(bot, latest, before, remoteTurn !== 'unknown')) {
     return
   } else if (remoteTurn === 'unknown') {
     advanceRosterRevision()
@@ -567,6 +572,9 @@ function finishedActivity(bot: RosterRow, key: string, lastActive: number, prev:
   }
   if (!visibleAdvance || (pending?.read && activity === chat && pending.tip === activitySessionId(activity))) {
     lastToastedPreview.set(key, (activity?.preview || '').trim())
+    if (chat) {
+      lastAnnounced.set(key, botChatMessage(chat))
+    }
 
     return null
   }
@@ -599,10 +607,51 @@ export function trackInboundActivity(roster: RosterRow[]) {
   }
 }
 
+/** Which message a Bot Chat ends on. The time is no identity: it moves without a new message, and several
+ *  replies can share one. A gateway too old to count messages leaves only the preview. */
+function botChatMessage(chat: CanonicalSession): string {
+  return `${chat.resolved_id || chat.id}:${chat.message_count ?? (chat.preview || '').trim()}`
+}
+
+/** The message each Bot Chat ended on when it was last announced, or first seen. */
+const lastAnnounced = new Map<string, string>()
+
+function activityCopy(label: string, preview: string) {
+  const inbound = /^Message from/i.test(preview)
+
+  return {
+    message: preview.slice(0, 140) || 'Open the chat to see it.',
+    title: inbound ? `\uD83E\uDD16 New message for ${label}` : `${label} has new activity`
+  }
+}
+
+/** The OS notification for a finished Bot Chat message (the host shows it only while Hermes is in the
+ *  background), once, and not after the finished turn already sent its own. */
+function announceBotChat(bot: RosterRow, chat: CanonicalSession) {
+  const key = botUnreadKey(bot)
+  const message = botChatMessage(chat)
+  const repeated = lastAnnounced.get(key) === message
+  lastAnnounced.set(key, message)
+  const meta = botRosterMeta(bot, $botMeta.get())
+  if (repeated || takeAnnouncedTurn([chat.id, chat.resolved_id]) || meta?.hidden || !$activityToasts.get()) {
+    return
+  }
+
+  const copy = activityCopy(displayName(bot, meta), (chat.preview || '').trim())
+  getPluginCtx()?.os?.notify({
+    title: copy.title,
+    body: copy.message,
+    tag: `${key}:${message}`,
+    onActivate: () => void openRosterBot(bot)
+  })
+}
+
 function notifyActivity(bot: RosterRow, key: string, activity: NonNullable<ReturnType<typeof botActivitySession>>) {
   const canonical = activity === bot.canonical_session
-  const id = activitySessionId(activity)
-  const announced = takeAnnouncedTurn([activity.id, id])
+  if (canonical && bot.canonical_session) {
+    announceBotChat(bot, bot.canonical_session)
+  }
+
   if (isActivityOnScreen(bot, activity, canonical)) {
     if (canonical) {
       void refreshOpenBotChat(bot)
@@ -613,6 +662,7 @@ function notifyActivity(bot: RosterRow, key: string, activity: NonNullable<Retur
 
   // Compression rotates Bot Chat's tip. Use the root for its dot, but never
   // attribute an advance in a visible side session to that hidden chat.
+  const id = activitySessionId(activity)
   if (id) {
     const connection = canonical && botUnreadConnection(bot)
     if (connection) {
@@ -631,20 +681,7 @@ function notifyActivity(bot: RosterRow, key: string, activity: NonNullable<Retur
 
   lastToastedPreview.set(key, preview)
   if ($activityToasts.get()) {
-    const label = displayName(bot, meta)
-    const inbound = /^Message from/i.test(preview)
-    const title = inbound ? `\uD83E\uDD16 New message for ${label}` : `${label} has new activity`
-    const message = preview.slice(0, 140) || 'Open the chat to see it.'
-    host.notify({ kind: 'info', title, message })
-    if (!announced) {
-      getPluginCtx()?.os?.notify({
-        title,
-        body: message,
-        tag: `${key}:${activity.last_active ?? ''}`,
-        onActivate: () =>
-          canonical || !id ? void openRosterBot(bot) : host.openSession(id, { profile: botUnreadProfile(bot) })
-      })
-    }
+    host.notify({ kind: 'info', ...activityCopy(displayName(bot, meta), preview) })
   }
 }
 

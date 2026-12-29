@@ -51,13 +51,15 @@ vi.mock('@hermes/plugin-sdk', async () => {
   return {
     ackStoredSessionId: vi.fn(),
     atom,
+    DEFAULT_SESSION_HYDRATION_TIMEOUT_MS: 1000,
     haptic: vi.fn(),
     host: hostMock,
     markSessionUnreadFinished: markUnreadMock,
     queryClient: { invalidateQueries: vi.fn() },
     takeAnnouncedTurn: takeAnnouncedTurnMock,
     useQuery: vi.fn(),
-    useValue: vi.fn()
+    useValue: vi.fn(),
+    waitForBotChatReply: vi.fn(async () => false)
   }
 })
 
@@ -241,25 +243,66 @@ describe('new activity after the seed', () => {
     expect(hostMock.notify.mock.calls[0][0]).toMatchObject({ kind: 'info', message: 'a plain update' })
   })
 
-  it('opted in, sends the OS notification too, unless the finished turn already sent its own', async () => {
-    const { $activityToasts, trackInboundActivity } = await loadActions()
+  const counted = (message_count: number, last_active: number, preview = 'All checks passed') =>
+    ({
+      canonical_session: { id: 'scout-chat', last_active, message_count, preview },
+      last_session: { id: 'side', last_active: last_active - 1 },
+      name: 'scout'
+    }) as RosterRow
 
-    trackInboundActivity([chatting('researcher', 5000)])
-    trackInboundActivity([chatting('researcher', 6000, 'while off')])
-    expect(osNotifyMock).not.toHaveBeenCalled()
+  it('opted in, sends one OS notification per Bot Chat message, also for the selected chat', async () => {
+    const { $activityToasts, trackInboundActivity } = await loadActions()
+    const sent = () => osNotifyMock.mock.calls.length
+
+    trackInboundActivity([counted(2, 5000)])
+    trackInboundActivity([counted(4, 6000)])
+    expect(sent()).toBe(0)
 
     $activityToasts.set(true)
-    trackInboundActivity([chatting('researcher', 7000, 'the nightly report')])
-    expect(osNotifyMock).toHaveBeenCalledTimes(1)
-    expect(osNotifyMock.mock.calls[0][0]).toMatchObject({
-      body: 'the nightly report',
-      title: expect.stringMatching(/researcher/i)
-    })
+    trackInboundActivity([counted(6, 7000)])
+    // The same text again is a new message; a later time alone is not.
+    trackInboundActivity([counted(8, 7500)])
+    trackInboundActivity([counted(8, 8000)])
+    expect(sent()).toBe(2)
+    expect(osNotifyMock.mock.calls[0][0]).toMatchObject({ body: 'All checks passed', title: expect.stringMatching(/scout/i) })
 
+    hostMock.setFocused('scout-chat', { connectionId: 'local', profile: 'scout' })
+    trackInboundActivity([counted(10, 9000)])
+    expect(sent()).toBe(3)
+
+    // The finished turn sent its own.
     takeAnnouncedTurnMock.mockReturnValueOnce(true)
-    trackInboundActivity([chatting('researcher', 8000, 'an answer')])
-    expect(hostMock.notify).toHaveBeenCalledTimes(2)
+    trackInboundActivity([counted(12, 10_000)])
+    expect(sent()).toBe(3)
+  })
+
+  it('announces a remote Bot Chat that stays selected once, and never a side chat', async () => {
+    const { $activityToasts, trackInboundActivity } = await loadActions()
+    const route = { connectionId: 'studio', mode: 'remote', profile: 'scout', targetProfile: 'scout' }
+    const remote = (count: number) =>
+      ({ ...counted(count, 5000), connectionId: 'studio', remoteSource: true, route, sourceScoped: true }) as RosterRow
+
+    $activityToasts.set(true)
+    hostMock.setFocused('scout-chat', { connectionId: 'studio', profile: 'scout' })
+    trackInboundActivity([remote(2)])
+    trackInboundActivity([remote(4)])
+    trackInboundActivity([remote(4)])
     expect(osNotifyMock).toHaveBeenCalledTimes(1)
+
+    // Another reply in the same second is another notification.
+    hostMock.setFocused('')
+    trackInboundActivity([remote(6)])
+    expect(osNotifyMock).toHaveBeenCalledTimes(2)
+    expect(new Set(osNotifyMock.mock.calls.map(([sent]) => sent.tag)).size).toBe(2)
+    hostMock.notify.mockClear()
+
+    const side = (last_active: number) =>
+      ({ last_session: { id: 'side', last_active, preview: `run ${last_active}` }, name: 'worker' }) as RosterRow
+
+    trackInboundActivity([side(5000)])
+    trackInboundActivity([side(6000)])
+    expect(hostMock.notify).toHaveBeenCalledTimes(1)
+    expect(osNotifyMock).toHaveBeenCalledTimes(2)
   })
 
   it('titles a bot-to-bot delivery differently from ordinary activity', async () => {

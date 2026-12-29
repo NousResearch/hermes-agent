@@ -64,6 +64,9 @@ _RUNS_THE_VERB = [
     # An action word that is another primary's operand does not hide the real action after it.
     "find . -name -exec -o -exec reboot \\;",
     "find . -name -exec \\( -exec reboot \\; \\)",
+    "find . -exec reboot \\;>/dev/null",
+    "find . -exec reboot {}>/dev/null +",
+    "find . -exec reboot {} +>/dev/null 2>&1",
     "find . -fprintf -exec %p -exec reboot \\;",
 ]
 

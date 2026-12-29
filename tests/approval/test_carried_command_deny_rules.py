@@ -27,6 +27,7 @@ def test_deny_rule_reads_the_program_behind_a_wrapper(deny_rule, prefix):
 
 @pytest.mark.parametrize("template", [
     "su -c '{}'", "su app -c '{}'", "runuser -l root -c '{}'", "script -c '{}' /dev/null", "flock /tmp/l -c '{}'",
+    "watch 'cd /srv; {}'", "watch 'nice {}'",
     "xargs -n1 su -c '{}'", "su -c 'doas {}'", "find . -maxdepth 0 -exec {} \\;",
 ])
 def test_deny_rule_reads_a_carried_command(deny_rule, template):

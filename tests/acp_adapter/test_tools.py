@@ -189,3 +189,15 @@ class TestExtractLocations:
         assert [(loc.path, loc.line) for loc in done.locations] == [("/repo/f.txt", 5)]
         failed = build_tool_complete("tc-p2", "patch", json.dumps({"error": "old_string not found"}))
         assert failed.locations is None
+
+    def test_added_text_that_looks_like_a_diff_header_is_not_a_file(self):
+        diff = "--- a//repo/f.txt\n+++ b//repo/f.txt\n@@ -1,3 +1,4 @@\n a\n-old\n+++ marker\n+next\n b\n"
+        ok = json.dumps({"success": True, "diff": diff, "resolved_path": "/repo/f.txt"})
+        done = build_tool_complete("tc-h", "patch", ok)
+        assert [(loc.path, loc.line) for loc in done.locations] == [("/repo/f.txt", 2)]
+
+    def test_a_file_added_after_an_update_starts_at_line_one(self):
+        """``_apply_add`` writes no ``@@`` row, so the new file must not keep the updated file's line."""
+        diff = "--- a//repo/f.txt\n+++ b//repo/f.txt\n@@ -80,2 +80,2 @@\n-e\n+E\n f\n--- /dev/null\n+++ b//repo/new.txt\n+one\n+two"
+        done = build_tool_complete("tc-m", "patch", json.dumps({"success": True, "diff": diff}))
+        assert [(loc.path, loc.line) for loc in done.locations] == [("/repo/f.txt", 80), ("/repo/new.txt", 1)]

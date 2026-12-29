@@ -320,6 +320,21 @@ def test_default_entries_keep_the_tier_and_platform_rules(monkeypatch):
     assert [entry.name for entry in default_plugins.default_entries()] == ["here"]
 
 
+def test_default_install_skips_a_bundled_model_provider(tmp_path, monkeypatch):
+    import dataclasses
+
+    import hermes_cli.plugin_catalog as catalog
+    entries = [dataclasses.replace(_entry(name), category="models") for name in ("google", "other")]
+    monkeypatch.setattr(catalog, "load_catalog_live", lambda: entries)
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path))
+    provider = tmp_path / "model-providers" / "google" / "__init__.py"
+    provider.parent.mkdir(parents=True)
+    provider.touch()
+    assert [entry.name for entry in default_plugins.default_entries()] == ["other"]
+    provider.unlink()
+    assert default_plugins.default_entries() == entries
+
+
 def test_a_platform_core_still_bundles_is_not_a_default_until_core_drops_it(tmp_path, monkeypatch):
     """Its plugin stands down on such a core, so a default install would only fetch an inert copy."""
     import dataclasses

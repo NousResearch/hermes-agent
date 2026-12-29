@@ -3,11 +3,14 @@
 The scrub admits names by prefix (``USER``, ``HOME``, ``TERM``...), which also matches an operator's
 own ``USER_PASS`` or ``HOME_DB_URL``. ``terminal.env_passthrough`` remains the opt-in."""
 
+import sys
+
 import pytest
 
+from agent.session_client_env import client_env_rules, client_env_scope, collect_client_env
 from tests.tools._child_env_fixtures import child_env  # the fixture, taken by name below
 from tests.tools._child_env_fixtures import run_code
-from tools.code_execution_env import _scrub_child_env
+from tools.code_execution_env import _build_child_env, _scrub_child_env
 
 WITHHELD = {
     "USER_PASS": "hunter2TEST", "HOME_x_Pass": "hunter2TEST", "HOMELAB_PASS": "hunter2TEST",
@@ -48,3 +51,14 @@ def test_withheld_unless_the_operator_lists_it(name):
 def test_ordinary_values_still_pass(name):
     env = {name: KEPT[name]}
     assert _scrub_child_env(env, is_passthrough=lambda _: False) == env
+
+
+def test_a_clients_toolchain_prefix_carries_no_password(tmp_path):
+    """A CLI session's client sends every ``CONDA_``/``NODE_`` name of its shell; only a name listed in
+    ``terminal.client_env_passthrough`` may hold a password."""
+    shell = {"CONDA_PASS": "hunter2TEST", "NODE_DB_URL": "postgres://u:hunter2TEST@db/app", "NODE_LISTED_PASS": "hunter2TEST",
+             "NODE_OPTIONS": "--max-old-space-size=4096"}
+    config = {"terminal": {"client_env_passthrough": ["NODE_LISTED_PASS"]}}
+    with client_env_scope(collect_client_env(shell, config), rules=client_env_rules(config)):
+        env = _build_child_env(rpc_endpoint="sock", rpc_token="t", tmpdir=str(tmp_path), child_python=sys.executable)
+    assert set(shell) & set(env) == {"NODE_LISTED_PASS", "NODE_OPTIONS"}

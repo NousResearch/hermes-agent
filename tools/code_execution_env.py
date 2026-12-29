@@ -14,7 +14,7 @@ import sys
 from typing import Dict
 
 from agent.runtime_cwd import process_cwd, scope_terminal_cwd
-from agent.session_client_env import tool_env, toolchain_environ
+from agent.session_client_env import listed_tool_names, tool_env, toolchain_environ
 from agent.turn_lineage import mark_turn_child_env
 from hermes_cli.profile_env import is_global_env
 from pm.user_facing import git_path_for_children
@@ -67,9 +67,15 @@ _WINDOWS_ESSENTIAL_ENV_VARS = frozenset({
 })
 
 
-def _is_safe_prefixed(name: str, value: str) -> bool:
-    return (name.startswith(_SAFE_ENV_PREFIXES) and not name.upper().endswith("_PASS")
-            and not _DB_URL_PASSWORD_RE.match(value))
+def _holds_password(name: str, value: str) -> bool:
+    return name.upper().endswith("_PASS") or _DB_URL_PASSWORD_RE.match(value) is not None
+
+
+def _client_toolchain() -> frozenset[str]:
+    """The names a local session's client opts in. Its built-in prefixes (``CONDA_``, ``NODE_``) also collect
+    an operator's own ``CONDA_PASS``; a password passes only under a name its config lists."""
+    listed = listed_tool_names()
+    return frozenset(name for name, value in tool_env().items() if name in listed or not _holds_password(name, value))
 
 
 def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain=frozenset()):
@@ -79,8 +85,8 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
     through the active profile secret scope — an absent scoped value is
     omitted; (2) secret-substring, Tier-1 (``_is_always_strip``) and
     plugin-secret names are blocked; (3) safe prefixes pass
-    unless the variable holds a password (``_is_safe_prefixed``), as do a local
-    session's client ``toolchain`` names (NVM_DIR, GOPATH...);
+    unless the variable holds a password (``_holds_password``), as do a local
+    session's client ``toolchain`` names (``_client_toolchain``: NVM_DIR, GOPATH...);
     (4) operational HERMES_* pass by exact name; (5) on Windows the
     OS-essential allowlist passes by exact name.
     """
@@ -118,7 +124,7 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
         # otherwise ride in as a local session's opted-in toolchain names.
         if is_secret_env_name(k) or _is_always_strip(k) or k.upper() in bootstrap or k.upper() in plugin_secrets:
             continue
-        if (_is_safe_prefixed(k, v) or k in toolchain
+        if ((k.startswith(_SAFE_ENV_PREFIXES) and not _holds_password(k, v)) or k in toolchain
                 or k in _HERMES_CHILD_ALLOWED
                 or (is_windows and k.upper() in _WINDOWS_ESSENTIAL_ENV_VARS)):
             scrubbed[k] = v
@@ -174,7 +180,7 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
     from hermes_constants import apply_scratch_tmp_env, apply_subprocess_home_env, get_hermes_home_override
     # A local session's client toolchain replaces the daemon's PATH / venv, then the whole scrub (secret
     # names, delegated-child restrictions) runs over the merged environment.
-    child_env = _scrub_child_env(_session_environ(), toolchain=frozenset(tool_env()))
+    child_env = _scrub_child_env(_session_environ(), toolchain=_client_toolchain())
     if "PATH" in child_env:
         child_env["PATH"] = git_path_for_children(child_env["PATH"])
     # Its subprocesses are this turn's, like a terminal command's (agent.turn_lineage).
@@ -280,7 +286,7 @@ def _probe_python(python_path: str, code: str, *, text: bool = False):
     project interpreter runs its own startup code (``sitecustomize``, ``.pth`` files) here, before
     the scrubbed kernel does, so it gets the kernel's own scrubbed environment and reports the
     interpreter as the kernel will run it."""
-    probe_env = _scrub_child_env(_session_environ(), toolchain=frozenset(tool_env()))
+    probe_env = _scrub_child_env(_session_environ(), toolchain=_client_toolchain())
     try:
         return subprocess.run(
             [python_path, "-c", code], timeout=5, capture_output=True, text=text,

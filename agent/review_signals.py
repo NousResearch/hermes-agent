@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 from typing import Any, NoReturn
 
-from agent.review_evidence import learnable_evidence
+from agent.review_evidence import learnable_evidence, user_wrote
 
 logger = logging.getLogger(__name__)
 
@@ -64,9 +64,7 @@ _ANSWERED_SHARE = 0.5  # of the interval
 
 
 def _user_followed_up(messages: list[dict[str, Any]]) -> bool:
-    from agent.compaction.row_kinds import is_real_user_message  # health: allow PLC0415 -- import cycle
-
-    return sum(1 for message in messages if is_real_user_message(message)) > 1
+    return sum(1 for message in messages if user_wrote(message)) > 1
 
 
 def skill_review_due(agent: Any, messages: list[dict[str, Any]]) -> bool:

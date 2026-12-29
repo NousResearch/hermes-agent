@@ -80,6 +80,7 @@ agent-browser/
 *.pem
 *.key
 privvy*
+# Local database and coverage artifacts (release gate: must never be tracked)
 *.sqlite
 coverage/
 images/
@@ -87,9 +88,6 @@ images/
 # swallow them (release gate: tracked-but-ignored).
 !apps/desktop/docs/images/
 !apps/desktop/docs/images/**
-# Same class, listed at the END of this file: the broad rules that swallow them
-# (export*, data/, apps/desktop/src/**/*.js, apps/desktop/electron/**/*.d.ts) all sit
-# further down, and the last matching pattern wins.
 
 __pycache__/
 hermes_agent.egg-info/
@@ -378,6 +376,6 @@ apps/desktop/.dist-build*
 !apps/desktop/electron/get-windows.d.ts
 !apps/desktop/src/plugins/hello-runtime/plugin.runtime.js
 !apps/docs/src/data/
-!apps/docs/src/data/userStories.json
+!apps/docs/src/data/**
 !skills/creative/p5js/references/export-pipeline.md
 !skills/creative/p5js/scripts/export-frames.js

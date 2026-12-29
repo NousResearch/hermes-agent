@@ -341,3 +341,89 @@ def test_a_gateway_compress_keeps_the_row_at_the_live_count(live, stored):
         assert session.compression_count == live + 1
         assert store.lineage.compression_count("s1") == max(stored, live + 1)
         assert _compressor(store, "s1").compression_count == max(stored, live + 1)
+
+
+# --- rolling update: a prepared summary from a pass that predates SummaryCallState -------------------------------
+
+
+def _summary_with(call_state):
+    from agent.compaction.modes.prepared import PreparedSummary
+
+    return PreparedSummary("s1", 1, 3, (), "[handoff] summary", "summary body", call_state=call_state)
+
+
+def test_a_pre_update_pass_dict_still_splices_through_the_new_adopt():
+    """A ``PreparedCompaction`` class kept from before an in-place update runs its own pass, which records the call
+    state as a dictionary keyed by compressor attribute (``{name: getattr(worker, name, None) ...}``). The new
+    ``adopt()`` reads it as the record instead of raising, and a missing key keeps the compressor's value."""
+    from agent.compaction.modes.prepared import adopt
+
+    cc = ContextCompressor(model="test/model", config_context_length=200_000, quiet_mode=True)
+    resolved_before = cc._last_aux_resolved_model
+    adopt(cc, _summary_with({"summary_model": "main/fallback", "_last_aux_model_failure_error": "429",
+                             "_last_aux_model_failure_model": "aux/model"}))
+    assert (cc.summary_model, cc._last_aux_model_failure_error, cc._last_aux_model_failure_model) == (
+        "main/fallback", "429", "aux/model")
+    assert cc._last_aux_resolved_model == resolved_before
+    assert cc._previous_summary == "summary body"
+
+
+def test_a_new_record_reads_as_the_dict_a_pre_update_adopt_iterates():
+    """The other direction: a pre-update ``adopt()`` sets each ``(attribute, value)`` of ``call_state.items()``."""
+    from agent.compaction.modes.summary_call_state import SummaryCallState
+
+    worker = ContextCompressor(model="test/model", config_context_length=200_000, quiet_mode=True)
+    worker.summary_model, worker._last_aux_model_failure_error = "main/fallback", "overloaded"
+    live = ContextCompressor(model="test/model", config_context_length=200_000, quiet_mode=True)
+    for name, value in SummaryCallState.of(worker).items():  # the pre-update adopt() loop, verbatim
+        setattr(live, name, value)
+    assert SummaryCallState.of(live) == SummaryCallState.of(worker)
+
+
+# --- a count write that fails, then succeeds -----------------------------------------------------------------------
+
+
+def test_a_failed_count_write_is_stored_by_the_next_one(tmp_path):
+    """Two Codex app-server compactions on a managed worker: the owner did not take the count verb for the first
+    (refused before it left the process), then advertised it. The second write stores both committed compactions."""
+    from types import SimpleNamespace
+
+    from agent.codex_runtime import _record_codex_app_server_compaction
+    from agent.runtime_session_store import RuntimeSessionStore
+
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, "s", "cli")
+        scope = dict(epoch=db.runtime.begin_epoch(instance_id="owner"), execution_id="worker", session_id="s",
+                     generation=0)
+        db.worker_executions.register(**scope, kind="compute", adoption_secret="private")
+
+        def owner(_method, *, _attachment=None, **params):
+            return db.worker_executions.persist_operation(**params)
+
+        store = RuntimeSessionStore(owner, scope, tmp_path / "outbox", {"turn_clock": True})
+        try:
+            cc = ContextCompressor(model="test/model", config_context_length=200_000, quiet_mode=True)
+            cc.bind_session_state(store, "s")
+            host = SimpleNamespace(session_id="s", context_compressor=cc, _emit_status=lambda *_: None)
+            turn = SimpleNamespace(thread_id="t", turn_id="u", compacted=True)
+            assert _record_codex_app_server_compaction(host, turn)
+            assert (cc.compression_count, db.lineage.compression_count("s")) == (1, 0)
+            store.adopt({"owner_epoch": scope["epoch"], "turn_clock": True, "compression_count": True})
+            assert _record_codex_app_server_compaction(host, turn)
+            assert cc.compression_count == db.lineage.compression_count("s") == 2
+            assert store.finish() == {"status": "terminal"}
+        finally:
+            store._outbox_owner.close()
+
+
+def test_a_refused_attempt_still_never_reaches_the_row_after_a_failed_write(tmp_path):
+    """Only committed compactions wait for a later write: an attempt ``compress()`` counted and the caller refused
+    is not stored by the write that recovers the unsaved one."""
+    with _store(tmp_path) as store:
+        seed_session(store, "s1", "cli")
+        cc = _compressor(store, "s1")
+        cc._unsaved_committed_compactions = 1  # one committed compaction whose write failed
+        cc.compression_count += 2  # that compaction, plus one attempt that was refused
+        _commit(cc)  # the next committed compaction
+        assert cc.compression_count == store.lineage.compression_count("s1") == 2
+        assert cc._unsaved_committed_compactions == 0

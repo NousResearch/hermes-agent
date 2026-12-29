@@ -15,7 +15,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-__all__ = ["SummaryCallState", "summary_failure_class"]
+__all__ = ["SummaryCallState", "apply_call_state", "summary_failure_class"]
+
+# The compressor attribute behind each field, in field order: the keys of the dictionary a pass recorded before
+# this record existed, which a process updated in place may still hand over (see ``apply_call_state``).
+_ATTRIBUTES = ("summary_model", "_last_aux_model_failure_error", "_last_aux_model_failure_model",
+               "_last_aux_resolved_model")
 
 
 @dataclass(frozen=True)
@@ -37,6 +42,23 @@ class SummaryCallState:
         compressor._last_aux_model_failure_error = self.aux_model_failure_error
         compressor._last_aux_model_failure_model = self.aux_model_failure_model
         compressor._last_aux_resolved_model = self.aux_resolved_model
+
+    def items(self) -> tuple[tuple[str, Any], ...]:
+        """``(compressor attribute, value)`` pairs: the dictionary view a pre-update ``adopt()`` iterates (it sets
+        each named attribute), so a summary this record rides on still splices in a process updated in place."""
+        return tuple(zip(_ATTRIBUTES, (self.summary_model, self.aux_model_failure_error,
+                                       self.aux_model_failure_model, self.aux_resolved_model)))
+
+
+def apply_call_state(compressor: Any, call_state: Any) -> None:
+    """Carry a pass's call state onto ``compressor``. A ``PreparedCompaction`` class kept from before an in-place
+    update (``prepared._prior_owned``) still runs its own pass, which records a dictionary keyed by compressor
+    attribute: it is read as this record, a missing key keeping the compressor's value. None carries nothing."""
+    if isinstance(call_state, dict):
+        current = SummaryCallState.of(compressor)
+        call_state = SummaryCallState(*(call_state.get(name, value) for name, value in current.items()))
+    if isinstance(call_state, SummaryCallState):
+        call_state.apply_to(compressor)
 
 
 def summary_failure_class(worker: Any) -> str:

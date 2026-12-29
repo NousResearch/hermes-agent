@@ -11,7 +11,7 @@ import {
   useRef,
   useState
 } from 'react'
-import { useLocation } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 
 import catalogWingRetro from '@/assets/catalog-wing-retro.svg'
 import figmaRobot from '@/assets/figma-rail-robot.svg'
@@ -47,7 +47,7 @@ import type { IaAction } from '@/store/ia-metrics-contract'
 import { $inboxAvailable, $inboxUnreadCount } from '@/store/inbox'
 import { $sidebarOpen, toggleSidebarOpen } from '@/store/layout'
 import { $selectedStoredSessionId } from '@/store/session'
-import { $focusedSessionIsTile } from '@/store/session-focus'
+import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
 import { applySidebarNavPrefs, SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 
 import { useConnectionsCopy } from '../../capabilities/connectors/redesign/connections-copy'
@@ -72,9 +72,11 @@ import { $routineJobs } from '../../routines/routine-dismissal'
 import { routineNeedsAttention } from '../../routines/routine-model'
 import { useRoutinesCopy } from '../../routines/routines-copy'
 import { selectRoutine } from '../../routines/routines-store'
+import { navigateToSessionVisit } from '../../shell/session-history'
 import { $openSheet } from '../../shell/shell-sheet'
 import type { SidebarNavItem } from '../../types'
 
+import { type ChatReturn, focusedTile, noteTileFocus, rememberChat, restoreChat } from './chat-return'
 import { INBOX_NAV_ITEM, inboxNavShown } from './inbox-nav-badge'
 import { useIaNavigationMetrics } from './use-ia-navigation-metrics'
 import { useSimplifiedPluginPages } from './use-simplified-plugin-pages'
@@ -786,7 +788,9 @@ function useGlobalNavResize() {
  *  every width so the glyphs and their labels interpolate instead of swapping. */
 export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavProps) {
   const { t } = useI18n()
-  const { pathname, search } = useLocation()
+  const { pathname, search, hash } = useLocation()
+  const navigate = useNavigate()
+  const returnToChat = useRef<null | ChatReturn>(null)
   const focusedSessionIsTile = useStore($focusedSessionIsTile)
   // Chats goes to the main chat's route, never a tile's: the route names the main chat, so a focused
   // tile returns to the layout it sits in instead of being pulled into the main pane.
@@ -953,6 +957,34 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
   const primaryItems = items.slice(0, pluginSplit)
   const pluginItems = items.slice(pluginSplit)
 
+  // Remember the chat the window is working in while the route shows one. A page fronts the
+  // workspace without changing this route, so leaving the route is not when it should be captured.
+  useLayoutEffect(() => {
+    if (routeView === 'chat') {
+      returnToChat.current = rememberChat(pathname, search, hash)
+    }
+  }, [routeView, pathname, search, hash])
+
+  // What is in front can move without this component rendering (a sidebar click, a split drag), and
+  // a deep link can open a page before any main chat was shown. Follow the pane itself: a page
+  // fronting the workspace is not a chat choice, only a `session-tile:` pane is.
+  useEffect(
+    () =>
+      $focusedTreePaneId.listen(pane => {
+        const tile = focusedTile(pane)
+
+        if (!tile) {
+          return
+        }
+
+        const id = $selectedStoredSessionId.get()
+
+        returnToChat.current ??= rememberChat(id ? sessionRoute(id) : NEW_CHAT_ROUTE)
+        noteTileFocus(returnToChat.current, tile)
+      }),
+    []
+  )
+
   const renderRailItem = (item: (typeof items)[number]) => (
     <RailButton
       active={item.active}
@@ -964,9 +996,35 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       metric={item.metric}
       onNavigate={() => {
         RAIL_LANDINGS[item.area]?.()
+
+        if (item.area === 'chat') {
+          const back = restoreChat(returnToChat.current)
+          const route = back.route ?? item.route
+
+          if (route) {
+            // A restored tab rides its visit on the return's own entry, so Back and Forward replay
+            // the tab instead of falling back to the workspace. `onNavigate` cannot carry state.
+            if (back.tile) {
+              navigateToSessionVisit(navigate, route, back.tile)
+
+              return
+            }
+
+            onNavigate({ ...item, route })
+
+            return
+          }
+
+          onNavigate(item)
+
+          return
+        }
+
         onNavigate(item)
       }}
-      panel={panelFor(item.area, item.active)}
+      // A focused split makes the rail follow the chat even while a page covers it. Chats must still
+      // navigate back from that page, so the panel toggle follows the ROUTE, not the highlight.
+      panel={panelFor(item.area, item.area === 'chat' ? routeView === 'chat' : item.active)}
       spot={item.spot}
       unreadCount={item.area === 'inbox' ? inboxUnreadCount : undefined}
     >

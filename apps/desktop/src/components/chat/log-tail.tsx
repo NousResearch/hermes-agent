@@ -5,6 +5,7 @@ import type { LogSearch } from '@/components/chat/log-search'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
 import { Tip } from '@/components/ui/tooltip'
+import { preferredScrollBehavior } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
 import { ArrowBarToDown, ArrowBarToUp } from '@/lib/icons'
 import { logLineSegments, logLineSeverity, type LogSearchHit, type LogSeverity } from '@/lib/log-search'
@@ -90,7 +91,7 @@ export function LogTail({ className, emptyLabel, lines, search }: LogTailProps) 
   const jump = (edge: 'bottom' | 'top') => {
     const el = scrollRef.current
 
-    el?.scrollTo({ behavior: 'smooth', top: edge === 'top' ? 0 : el.scrollHeight })
+    el?.scrollTo({ behavior: preferredScrollBehavior(), top: edge === 'top' ? 0 : el.scrollHeight })
   }
 
   return (

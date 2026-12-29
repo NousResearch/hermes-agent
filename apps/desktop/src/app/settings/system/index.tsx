@@ -10,6 +10,7 @@ import { LogView } from '@/components/ui/log-view'
 import { ResponsiveTabs } from '@/components/ui/tab-dropdown'
 import { getLogs } from '@/hermes'
 import type { SessionInfo, StatusResponse } from '@/hermes'
+import { preferredScrollBehavior } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
 import { platformStatusTone } from '@/lib/platform-status'
 import type { RuntimeReadinessResult } from '@/lib/runtime-readiness'
@@ -351,7 +352,7 @@ export function SystemSettings() {
 
     setLogsOpen(true)
     requestAnimationFrame(() =>
-      document.getElementById(LOGS_ANCHOR)?.scrollIntoView?.({ block: 'start', behavior: 'smooth' })
+      document.getElementById(LOGS_ANCHOR)?.scrollIntoView?.({ block: 'start', behavior: preferredScrollBehavior() })
     )
   }, [hash, key])
 

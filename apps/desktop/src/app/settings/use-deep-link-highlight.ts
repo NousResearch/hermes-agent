@@ -1,6 +1,8 @@
 import { useEffect } from 'react'
 import { useSearchParams } from 'react-router'
 
+import { preferredScrollBehavior } from '@/hooks/use-media-query'
+
 interface DeepLinkHighlightOptions {
   param: string
   ready: (target: string) => boolean
@@ -92,7 +94,7 @@ export function useDeepLinkHighlight({
 
       if (element) {
         openEnclosingDisclosures(element)
-        element.scrollIntoView({ behavior: 'smooth', block })
+        element.scrollIntoView({ behavior: preferredScrollBehavior(), block })
 
         if (!element.hasAttribute('tabindex')) {
           element.tabIndex = -1

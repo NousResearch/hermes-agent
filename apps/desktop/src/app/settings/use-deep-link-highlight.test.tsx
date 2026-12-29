@@ -78,9 +78,29 @@ beforeEach(() => {
   Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
 })
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
 
 describe('useDeepLinkHighlight', () => {
+  it.each([
+    [true, 'auto'],
+    [false, 'smooth'],
+    [undefined, 'smooth']
+  ] as const)('scrolls and focuses with reduced motion set to %s', async (reduced, behavior) => {
+    vi.stubGlobal(
+      'matchMedia',
+      reduced === undefined
+        ? undefined
+        : (query: string) => ({ matches: reduced && query === '(prefers-reduced-motion: reduce)' })
+    )
+    const { container } = renderRoute(<Harness />)
+
+    await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalledWith({ behavior, block: 'center' }))
+    expect(container.ownerDocument.activeElement?.id).toBe(TARGET)
+  })
+
   it('reveals a deep-link target that mounts after the first attempt', async () => {
     const { container } = renderRoute(<Harness delay={240} />)
 

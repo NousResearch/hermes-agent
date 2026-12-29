@@ -4,9 +4,9 @@
 directory, but several identities are derived from the old name or absolute path and do not:
 ``agent:<old>:*`` session-key namespaces (routing index + the profile's own ``sessions`` rows),
 ``sessions.profile_name``, ``gateway_heartbeats.profile``, ``delivery_obligations``, the legacy
-``sessions/sessions.json`` routing mirror, and checkpoint
-project refs/metadata/ledgers keyed by the absolute workdir path. Left alone, routing resolves to a
-profile that no longer exists and profile-local `/rollback` history disappears under the new path.
+``sessions.json`` routing mirror, and checkpoint project refs/metadata/ledgers keyed by the
+absolute workdir path. Left alone, routing resolves to a profile that no longer exists and
+profile-local `/rollback` history disappears under the new path.
 
 The same identity has to be *purged* when a profile is deleted — the mirror image of the rekey,
 and ``delete_profile`` calls :func:`purge_profile_identity` for it.
@@ -256,7 +256,9 @@ def _migrate_profile_identity(old_canon: str, new_canon: str, live_mux: bool) ->
     from persistence_assembly import open_persistence, profile_scope, store_exists, store_location
     root = get_default_hermes_root()
     migrated = checkpoint_migrated
-    for scope in (profile_scope(home=root), profile_scope(home=get_profile_dir(new_canon))):
+    root_scope = profile_scope(home=root)
+    root_routing_settled = True  # No root store leaves only the legacy mirror to migrate.
+    for scope in (root_scope, profile_scope(home=get_profile_dir(new_canon))):
         if not store_exists(scope):
             continue
         store = None
@@ -265,6 +267,8 @@ def _migrate_profile_identity(old_canon: str, new_canon: str, live_mux: bool) ->
             store.profile_identity.rekey_profile(old_canon, new_canon)
         except Exception as exc:
             migrated = False
+            if scope is root_scope:
+                root_routing_settled = False
             print(
                 f"⚠ Profile was renamed, but identity migration failed for {store_location(scope) or scope.profile_dir}: "
                 f"{_store_error_text(exc)}",
@@ -273,16 +277,16 @@ def _migrate_profile_identity(old_canon: str, new_canon: str, live_mux: bool) ->
             if store is not None:
                 with contextlib.suppress(Exception):
                     store.close()
-    if migrated and not _rekey_sessions_json_mirror(root, old_canon, new_canon):
+    if root_routing_settled and not _rekey_sessions_json_mirror(root, old_canon, new_canon):
         migrated = False
     return migrated
 
 
 def _rekey_sessions_json_mirror(root: Path, old_canon: str, new_canon: str) -> bool:
-    """Rekey the legacy ``sessions/sessions.json`` routing mirror on a durable rename (#157580).
+    """Rekey the root gateway's legacy ``sessions.json`` routing mirror on a durable rename (#157580).
 
     The mirror is a second routing copy: at the next gateway boot
-    ``SessionStore._import_legacy_sessions_json`` folds every mirror key the DB lacks back into
+    ``SessionStore._import_legacy_sessions_json_into`` folds every mirror key the DB lacks back into
     the live index, so a durable-only rename that rekeys ``state.db`` but not the mirror leaves
     ``agent:<old>:*`` keys to be re-imported (and warned about) on every boot. A live gateway
     needs no help here — its ``rekey_profile_routing`` save rewrites the mirror from the index.
@@ -295,10 +299,19 @@ def _rekey_sessions_json_mirror(root: Path, old_canon: str, new_canon: str) -> b
     when the mirror could not be read or written, so the rename reports the settlement as pending
     instead of a clean success.
     """
-    sessions_file = root / "sessions" / "sessions.json"
-    if not sessions_file.exists():
+    if old_canon == new_canon:
         return True
+    sessions_file = root / "sessions" / "sessions.json"
     try:
+        # Only gateway.json supplies sessions_dir to GatewayConfig.from_dict. Read the
+        # root layer directly: the full loader targets the caller and activates plugins.
+        from gateway.config_loader import load_legacy_gateway_json
+
+        config = load_legacy_gateway_json(root)
+        if isinstance(config, dict) and "sessions_dir" in config:
+            sessions_file = Path(config["sessions_dir"]) / "sessions.json"
+        if not sessions_file.exists():
+            return True
         data = json.loads(sessions_file.read_text(encoding="utf-8-sig"))
         if not isinstance(data, dict):
             raise ValueError("sessions.json root is not an object")

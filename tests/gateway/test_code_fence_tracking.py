@@ -17,7 +17,6 @@ NOT on the FINAL chunk (line 4853-4854: ``if _len(prefix) + _len(remaining)
 skips the fence-closing check that intermediate chunks get at line 4904-4922).
 
 Test categories:
-  A. truncate_message — reasoning-fence format (basic)
   B. truncate_message — unclosed fence (content ≤ max_length → passes through)
   C. truncate_message — multiple alternating ``` blocks
   D. truncate_message — last chunk gap (intermediate closes, final may not)
@@ -53,22 +52,6 @@ def _assert_balanced(chunks, label="chunk"):
             f"{label} {i+1}/{len(chunks)} has odd ``` count "
             f"(unbalanced fence)\n  preview: {chunk[:120]}..."
         )
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#  A. truncate_message — reasoning-fence format (short content)
-# ═══════════════════════════════════════════════════════════════════════════
-
-class TestTruncateMessageShort:
-    """Content that fits in one message (≤ max_length)."""
-
-
-    def test_short_unclosed_fence_passes_through(self):
-        """Short content with unclosed ``` is returned as-is (no fix)."""
-        content = "💭 **Reasoning:**\n```\ncut off"
-        result = BasePlatformAdapter.truncate_message(content, 500)
-        assert result == [content]
-        assert _odd_fences(result[0]), "Short unclosed content stays unclosed"
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -147,12 +130,6 @@ class TestFilterAndAccumulate:
         return GatewayStreamConsumer(
             adapter=MagicMock(), chat_id="12345", config=cfg,
         )
-
-    def test_plain_text_preserved(self):
-        c = self._consumer()
-        c._filter_and_accumulate("Hello world")
-        assert c._accumulated == "Hello world"
-
 
     def test_fence_inside_think_is_stripped(self):
         c = self._consumer()

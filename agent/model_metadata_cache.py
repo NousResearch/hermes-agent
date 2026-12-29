@@ -8,6 +8,7 @@ other's entry (or resurrects an invalidated, too-large length).
 import contextlib
 import functools
 import logging
+import re
 import threading
 from typing import Optional
 
@@ -71,6 +72,14 @@ def drop_context_cache_rows(stale_keys: set[str], label: str) -> None:
         _write_context_cache(cache, confirmed)
     except Exception:
         logger.debug("Failed to invalidate context length cache entry %s", label, exc_info=True)
+
+
+def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
+    """Identify a cacheable context window, not a throughput or output quota (owner:
+    :func:`agent.compaction.policy.stated_window`)."""
+    from agent.compaction.policy import stated_window
+
+    return stated_window(error_msg)
 
 
 def validate_cached_context_length(model: str, base_url: str, cached: int, *, api_key: str = "") -> Optional[int]:

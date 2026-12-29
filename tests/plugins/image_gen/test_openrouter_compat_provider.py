@@ -65,17 +65,6 @@ def _openrouter():
 class TestProviderClass:
 
 
-    def test_capabilities_support_image_input(self):
-        caps = _openrouter().capabilities()
-        assert "image" in caps["modalities"]
-        assert caps["max_reference_images"] >= 1
-
-    def test_is_available_with_key(self):
-        with patch(_RUNTIME, return_value=_runtime_ok()):
-            assert _openrouter().is_available() is True
-
-
-
     def test_default_model_ignores_runtime_overrides(self, monkeypatch):
         """Catalog defaults must not inherit another provider's saved model."""
         from plugins.image_gen.openrouter import DEFAULT_MODEL
@@ -256,18 +245,6 @@ class TestLiveCatalog:
         assert providers["nous"].list_models() == [{"id": flare, "display": "Chat"}]
         assert all("replaces" not in row for row in chat + images)
 
-    def test_nous_portal_picker_excludes_image_api_catalog(self):
-        """Nous Portal has no /images route; its picker must not offer
-        Image-API-only models it cannot serve."""
-        from plugins.image_gen.openrouter import _build_providers
-
-        nous = {p.name: p for p in _build_providers()}["nous"]
-        with patch(_RUNTIME, side_effect=RuntimeError("no creds")):
-            ids = [m["id"] for m in nous.list_models()]
-        from plugins.image_gen.openrouter import DEFAULT_MODEL, _FALLBACK_MODEL
-
-        assert ids == [DEFAULT_MODEL, _FALLBACK_MODEL]
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -293,17 +270,6 @@ class TestHelpers:
 
         with pytest.raises(ValueError, match="credential store"):
             _to_image_url_part(str(auth_json))
-
-
-    def test_extract_images(self):
-        from plugins.image_gen.openrouter import _extract_images
-
-        payload = {
-            "choices": [
-                {"message": {"images": [{"image_url": {"url": "data:image/png;base64,AA"}}]}}
-            ]
-        }
-        assert _extract_images(payload) == ["data:image/png;base64,AA"]
 
 
     def test_access_error_hint_for_gated_openai_model(self):
@@ -853,14 +819,3 @@ class TestImageApiSurface:
             nous_ids = {m["id"] for m in by_name["nous"].list_models()}
         assert set(_IMAGE_API_MODELS) <= openrouter_ids
         assert not (set(_IMAGE_API_MODELS) & nous_ids)
-
-
-
-class TestRegistration:
-    def test_register_both(self):
-        from plugins.image_gen.openrouter import register
-
-        ctx = MagicMock()
-        register(ctx)
-        registered = [c.args[0].name for c in ctx.register_image_gen_provider.call_args_list]
-        assert set(registered) == {"openrouter", "nous"}

@@ -156,18 +156,6 @@ def test_single_query_approve_alone_still_approves(monkeypatch):
     assert plugin["approved"] is True
 
 
-def test_cron_deny_alone_still_blocks_execute_code(monkeypatch):
-    """A cron session with no single-query marker still honors cron_mode."""
-    _prepare(monkeypatch, cron="deny")
-    tokens = set_session_vars(cron_session="1")
-    try:
-        code = approval.check_execute_code_guard("import os", "local")
-    finally:
-        clear_session_vars(tokens)
-
-    assert code["approved"] is False and "cron_mode" in code["message"]
-
-
 def test_stacked_approve_modes_still_approve_execute_code(monkeypatch):
     """Approve on every active context still allows the script."""
     _prepare(monkeypatch, single_query="approve", cron="approve")

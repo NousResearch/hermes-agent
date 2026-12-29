@@ -159,6 +159,18 @@ Every agent (profile) signed in to your Nous account shares its connected apps. 
 
 An agent with an app turned off does not find its tools in search, and a call to one is refused before it reaches the gateway. This is a setting for your own agents, not a security boundary. An agent can undo it without running any code: it can edit its own `config.yaml` with the file tools, run `hermes connectors enable` from a terminal, or act through another agent (`hermes -p <other> chat`, or a cron job or board task in another profile). An agent that can run code can also call the gateway with your sign-in token directly, as it could any Portal route. Do not rely on it to keep, say, work mail away from an agent you do not trust.
 
+## When a connector call fails
+
+A failed connector call tells the agent whether the app may already have done it, so it does not send a second email or make the same edit twice:
+
+| What happened | What the agent gets | Desktop row |
+|---|---|---|
+| Hermes or the gateway refused the call before the app was asked (connectors off in this session, a hook or policy blocked it, the tool is turned off, the account is not connected, the sign-in was rejected, a file input was not allowed), or the app answered with an error. | The error as the gateway or Hermes wrote it. | Red |
+| The call was sent and no answer showed how it ended (a dropped connection, a timeout, a gateway failure). | Code `OUTCOME_UNKNOWN`: the action may have completed, check it with a read or ask you before sending it again. | Amber, "Outcome unknown" |
+| The app ran the call; only saving its output on this computer failed. | The file error, with a hint that the call already ran and must not be repeated. | Red |
+
+Hermes itself retries a lost reply only once, under the same request key, which the gateway answers with the first attempt's result instead of running the call again. If that retry is refused (for example, the sign-in expired in between), the call stays `OUTCOME_UNKNOWN`: the refusal says nothing about the first attempt. Such a call is also saved in the session with an unknown effect, so resuming or continuing the session never treats it as finished. A read changes nothing, so the Desktop row only asks you to check the app when the call changes something there.
+
 ---
 
 ## Configuration reference

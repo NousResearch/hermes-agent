@@ -105,7 +105,7 @@ def test_audio_too_large_400_retires_and_retries_once():
 
 
 def test_compaction_budget_prices_audio_by_duration():
-    from agent.context_compressor import _estimate_msg_budget_tokens
+    from agent.compaction.context_compressor import _estimate_msg_budget_tokens
 
     # ~600 tokens per minute of audio: an 8-minute clip is thousands of tokens, never ~0.
     assert _estimate_msg_budget_tokens(_clip_turn(1)[0]) >= 4_000

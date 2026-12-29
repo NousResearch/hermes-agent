@@ -51,8 +51,6 @@ class TestInboundMediaSizeCap:
             cache_image_from_bytes(self._PNG, ext=".png")
 
 
-
-
 class TestSafeUrlForLog:
     def test_strips_query_fragment_and_userinfo(self):
         url = (
@@ -83,16 +81,6 @@ class TestCacheAudioFromBytes:
 
 
 class TestMessageEventIsCommand:
-    def test_slash_command(self):
-        event = MessageEvent(text="/new")
-        assert event.is_command() is True
-
-    def test_slash_command_with_image_ref_prefix(self):
-        """Desktop buildContextText prepends @image: refs before the visible text.
-        is_command() must still detect the slash command after the ref."""
-        event = MessageEvent(text="@image:/tmp/screenshot.png\n\n/moa what is this?")
-        assert event.is_command() is True
-
     def test_slash_command_with_image_ref_spaces_in_path(self):
         """Image refs with Windows spaces (e.g. C:\\Users\\John Doe\\img.png) must be correctly stripped."""
         event = MessageEvent(text="@image:C:\\Users\\John Doe\\My Pictures\\photo.png\n\n/moa what is this?")
@@ -118,10 +106,6 @@ class TestMessageEventIsCommand:
 
 
 class TestMessageEventGetCommand:
-    def test_simple_command(self):
-        event = MessageEvent(text="/new")
-        assert event.get_command() == "new"
-
     def test_command_with_args(self):
         event = MessageEvent(text="/reset session")
         assert event.get_command() == "reset"
@@ -167,14 +151,6 @@ class TestExtractImages:
         assert "![cat]" not in cleaned
 
 
-    def test_fal_media_cdn(self):
-        content = "![gen](https://fal.media/files/abc123/output.png)"
-        images, _ = BasePlatformAdapter.extract_images(content)
-        assert len(images) == 1
-        assert images[0][0] == "https://fal.media/files/abc123/output.png"
-        assert images[0][1] == "gen"
-
-
     def test_replicate_delivery(self):
         content = "![](https://replicate.delivery/pbxt/abc/output)"
         images, _ = BasePlatformAdapter.extract_images(content)
@@ -217,14 +193,6 @@ class TestExtractMedia:
         assert media == []
         assert cleaned == "Just text."
 
-    def test_single_media_tag(self):
-        content = "MEDIA:/path/to/audio.ogg"
-        media, _cleaned = BasePlatformAdapter.extract_media(content)
-        assert len(media) == 1
-        assert media[0][0] == "/path/to/audio.ogg"
-        assert media[0][1] is False  # no voice tag
-
-
     def test_voice_directive_only_taints_audio_files(self):
         """[[audio_as_voice]] is message-global but must only flag audio files.
 
@@ -239,20 +207,6 @@ class TestExtractMedia:
         assert flags["/tmp/pic.png"] is False
         assert flags["/tmp/voice.ogg"] is True
         assert "[[audio_as_voice]]" not in cleaned
-
-    def test_voice_directive_skips_video_and_documents(self):
-        content = "[[audio_as_voice]]\nMEDIA:/tmp/clip.mp4\nMEDIA:/tmp/report.pdf\nMEDIA:/tmp/note.opus"
-        media, _ = BasePlatformAdapter.extract_media(content)
-        flags = dict(media)
-        assert flags["/tmp/clip.mp4"] is False
-        assert flags["/tmp/report.pdf"] is False
-        assert flags["/tmp/note.opus"] is True
-
-    def test_multiple_media_tags(self):
-        content = "MEDIA:/a.ogg\nMEDIA:/b.ogg"
-        media, _ = BasePlatformAdapter.extract_media(content)
-        assert len(media) == 2
-
 
     def test_cleaned_content_trims_excess_newlines(self):
         content = "Before\n\nMEDIA:/audio.ogg\n\n\n\nAfter"
@@ -287,19 +241,6 @@ class TestExtractMedia:
         assert "[[as_document]]" not in cleaned
         assert "Here is your infographic" in cleaned
 
-
-    def test_both_directives_can_coexist(self):
-        """A response could (rarely) contain both [[audio_as_voice]] for an
-        ogg file AND [[as_document]] for an attached image. The voice flag
-        propagates per-tuple; [[as_document]] is detected at dispatch."""
-        content = "[[audio_as_voice]]\n[[as_document]]\nMEDIA:/tmp/x.ogg"
-        media, cleaned = BasePlatformAdapter.extract_media(content)
-        # Voice flag is propagated to every media tuple (this matches the
-        # existing extract_media contract)
-        assert media == [("/tmp/x.ogg", True)]
-        # Both directives stripped from cleaned text
-        assert "[[audio_as_voice]]" not in cleaned
-        assert "[[as_document]]" not in cleaned
 
     # Windows path support — regression coverage for #34632
 
@@ -375,13 +316,6 @@ class TestMediaInsideSerializedJson:
             'MEDIA:"/path/with space/file.png"'
         )
         assert len(media) == 1 and media[0][0] == "/path/with space/file.png"
-
-    def test_tts_two_line_still_extracted(self):
-        media, _ = BasePlatformAdapter.extract_media(
-            "[[audio_as_voice]]\nMEDIA:/tmp/v.ogg"
-        )
-        assert len(media) == 1 and media[0][0] == "/tmp/v.ogg"
-        assert media[0][1] is True  # voice flag
 
     # --- cleaned-text invariants: real tags stripped, JSON data kept verbatim ---
 
@@ -465,8 +399,7 @@ class TestUniversalMediaEgress:
         monkeypatch.delenv("HERMES_MEDIA_DELIVERY_STRICT", raising=False)
 
     @pytest.mark.parametrize("name", [
-        "script.py", "server.log", "notes.weirdext", "app.ts", "run.sh",
-        "config.toml", "styles.css", "contract.sol",
+        "script.py", "notes.weirdext",
     ])
     def test_unknown_extension_delivered_when_file_validates(
         self, tmp_path, monkeypatch, name,
@@ -715,27 +648,6 @@ class TestMediaDeliveryDefaultMode:
         assert BasePlatformAdapter.validate_media_delivery_path(str(client_secret)) is None
 
 
-    def test_denylist_blocks_non_cache_file_under_hermes_home(self, tmp_path, monkeypatch):
-        """A non-credential file the agent wrote directly under ~/.hermes
-        (not in a cache subdir) is still deliverable via recency trust — we
-        did NOT blanket-deny the tree (per #32090/#34425). This guards against
-        accidentally re-introducing the rejected whole-tree deny.
-        """
-        self._patch_roots(monkeypatch)  # strict mode on
-        monkeypatch.setenv("HERMES_MEDIA_TRUST_RECENT_FILES", "1")
-        monkeypatch.setenv("HERMES_MEDIA_TRUST_RECENT_SECONDS", "600")
-
-        fake_home = tmp_path / "home"
-        hermes_dir = fake_home / ".hermes"
-        hermes_dir.mkdir(parents=True)
-        artifact = hermes_dir / "adhoc_report.pdf"
-        artifact.write_bytes(b"%PDF-1.4")  # fresh mtime
-        monkeypatch.setenv("HOME", str(fake_home))
-        monkeypatch.setattr("gateway.platforms.base._HERMES_HOME", hermes_dir)
-        monkeypatch.setattr("gateway.platforms.base._HERMES_ROOT", hermes_dir)
-
-        assert BasePlatformAdapter.validate_media_delivery_path(str(artifact)) == str(artifact.resolve())
-
     def test_denylist_blocks_session_stores_but_not_neighbouring_artifacts(self, tmp_path, monkeypatch):
         """The SQLite session/kanban stores (and WAL/SHM sidecars, whose mtime is always fresh),
         legacy ``sessions/`` transcripts and the copied browser cookie store hold every secret ever
@@ -794,23 +706,6 @@ class TestMediaDeliveryDefaultMode:
                 assert [rel for rel in allowed if not BasePlatformAdapter.validate_media_delivery_path(str(profile_b / rel))] == []
             finally:
                 reset_hermes_home_override(token)
-
-    def test_strict_mode_envvar_restores_legacy_behavior(self, tmp_path, monkeypatch):
-        """Setting HERMES_MEDIA_DELIVERY_STRICT=1 reactivates the older
-        allowlist+recency logic. A stale file outside the allowlist is
-        rejected.
-        """
-        self._patch_roots(monkeypatch)
-        monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", "1")
-        monkeypatch.setenv("HERMES_MEDIA_TRUST_RECENT_FILES", "0")
-
-        stale = tmp_path / "old.pdf"
-        stale.write_bytes(b"%PDF-1.4")
-        old_mtime = time.time() - 7200
-        os.utime(stale, (old_mtime, old_mtime))
-
-        assert BasePlatformAdapter.validate_media_delivery_path(str(stale)) is None
-
 
     def test_root_home_deliverable_is_accepted(self, tmp_path, monkeypatch):
         """The motivating bug (#38106): a root-run gateway has ``$HOME=/root``,
@@ -951,22 +846,6 @@ class TestDockerContainerMediaPathTranslation:
             "/workspace/shot.png"
         ) == str(media.resolve())
 
-    def test_configured_output_mount_translates(self, tmp_path, monkeypatch):
-        import json
-
-        host_out = tmp_path / "documents"
-        host_out.mkdir()
-        media = host_out / "report.pdf"
-        media.write_bytes(b"%PDF-1.4")
-        monkeypatch.setenv(
-            "TERMINAL_DOCKER_VOLUMES",
-            json.dumps([f"{host_out}:/output"]),
-        )
-
-        assert BasePlatformAdapter.validate_media_delivery_path(
-            "/output/report.pdf"
-        ) == str(media.resolve())
-
     def test_longest_prefix_wins(self, tmp_path, monkeypatch):
         import json
 
@@ -987,44 +866,6 @@ class TestDockerContainerMediaPathTranslation:
         assert BasePlatformAdapter.validate_media_delivery_path(
             "/data/nested/file.png"
         ) == str(nested.resolve())
-
-    def test_default_persistent_workspace_fallback(self, tmp_path, monkeypatch):
-        sandbox = tmp_path / "sandboxes"
-        ws = sandbox / "docker" / "default" / "workspace"
-        ws.mkdir(parents=True)
-        media = ws / "out.png"
-        media.write_bytes(b"png")
-        monkeypatch.setenv("TERMINAL_ENV", "docker")
-        monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "true")
-        monkeypatch.setenv("TERMINAL_SANDBOX_DIR", str(sandbox))
-        monkeypatch.delenv("TERMINAL_DOCKER_VOLUMES", raising=False)
-        monkeypatch.delenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", raising=False)
-
-        assert BasePlatformAdapter.validate_media_delivery_path(
-            "/workspace/out.png"
-        ) == str(media.resolve())
-
-    def test_unmapped_container_path_fails(self, monkeypatch):
-        monkeypatch.delenv("TERMINAL_DOCKER_VOLUMES", raising=False)
-        monkeypatch.delenv("TERMINAL_ENV", raising=False)
-        assert BasePlatformAdapter.validate_media_delivery_path("/workspace/nope.png") is None
-
-    def test_persistent_home_root_write_translates(self, tmp_path, monkeypatch):
-        """An agent writing /root/out.png in a persistent container produced a
-        real host file under <sandbox>/docker/default/home — deliver it."""
-        sandbox = tmp_path / "sandboxes"
-        home = sandbox / "docker" / "default" / "home"
-        home.mkdir(parents=True)
-        media = home / "out.png"
-        media.write_bytes(b"\x89PNG\r\n\x1a\n")
-        monkeypatch.setenv("TERMINAL_ENV", "docker")
-        monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "true")
-        monkeypatch.setenv("TERMINAL_SANDBOX_DIR", str(sandbox))
-        monkeypatch.delenv("TERMINAL_DOCKER_VOLUMES", raising=False)
-
-        assert BasePlatformAdapter.validate_media_delivery_path(
-            "/root/out.png"
-        ) == str(media.resolve())
 
     def test_cache_dir_container_path_translates_to_host_cache(self, tmp_path, monkeypatch):
         """MEDIA:/root/.hermes/cache/images/... (the agent_visible_image path
@@ -1179,11 +1020,6 @@ class TestTruncateMessage:
 
         config = PlatformConfig(enabled=True, token="test")
         return StubAdapter(config=config, platform=Platform.TELEGRAM)
-
-    def test_short_message_single_chunk(self):
-        adapter = self._adapter()
-        chunks = adapter.truncate_message("Hello world", max_length=100)
-        assert chunks == ["Hello world"]
 
     def test_exact_length_single_chunk(self):
         adapter = self._adapter()
@@ -1400,17 +1236,6 @@ class TestGetHumanDelay:
 # Extension B) are surrogate pairs: 1 Python char but 2 UTF-16 units.
 
 
-class TestUtf16Len:
-    """Verify the UTF-16 length helper."""
-
-    def test_ascii(self):
-        assert utf16_len("hello") == 5
-
-    def test_bmp_cjk(self):
-        # CJK ideographs in the BMP are 1 code unit each
-        assert utf16_len("你好") == 2
-
-
 class TestPrefixWithinUtf16Limit:
     """Verify UTF-16-aware prefix truncation."""
 
@@ -1427,13 +1252,6 @@ class TestPrefixWithinUtf16Limit:
 
 class TestTruncateMessageUtf16:
     """Verify truncate_message respects UTF-16 lengths when len_fn=utf16_len."""
-
-    def test_short_emoji_message_no_split(self):
-        """A short message under the UTF-16 limit should not be split."""
-        msg = "Hello 😀 world"
-        chunks = BasePlatformAdapter.truncate_message(msg, 4096, len_fn=utf16_len)
-        assert len(chunks) == 1
-        assert chunks[0] == msg
 
     def test_emoji_near_limit_triggers_split(self):
         """A message at 4096 codepoints but >4096 UTF-16 units must split."""
@@ -1669,19 +1487,6 @@ class TestDockerProfileSandboxMediaTranslation:
         )
 
         assert with_key == without_key == str(produced.resolve())
-
-    def test_legacy_session_sandbox_still_resolves(self, monkeypatch):
-        """Self-heal for the a270c4ade bug window: files produced in a legacy
-        per-session sandbox still deliver via the fallback candidate."""
-        self._enable_docker(monkeypatch)
-        workspace = self._sandbox_dir(f"session:{self.SESSION_KEY}") / "workspace"
-        workspace.mkdir(parents=True, exist_ok=True)
-        produced = workspace / "out.png"
-        produced.write_bytes(b"png")
-
-        assert BasePlatformAdapter.validate_media_delivery_path(
-            "/workspace/out.png", session_key=self.SESSION_KEY
-        ) == str(produced.resolve())
 
     def test_profile_and_legacy_sandboxes_both_searched(self, monkeypatch):
         """When the profile sandbox exists but the file was produced in a

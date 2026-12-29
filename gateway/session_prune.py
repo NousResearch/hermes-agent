@@ -17,7 +17,14 @@ _SCALARS = (type(None), bool, int, float, str)
 
 
 def _filters(raw):
+    from hermes_cli.session_filters import REMOVED_COST_FILTERS, removed_cost_filter_error
     from persistence.housekeeping.maintenance import PRUNE_FILTER_NAMES
+    if isinstance(raw, dict):
+        # A CLI from before the cost bounds were removed sends both, as None when unused.
+        for name in REMOVED_COST_FILTERS:
+            if raw.get(name) is not None:
+                raise AuthorityRefusal('invalid_params', field=name, detail=removed_cost_filter_error(name))
+        raw = {name: value for name, value in raw.items() if name not in REMOVED_COST_FILTERS}
     if (not isinstance(raw, dict) or set(raw) - (PRUNE_FILTER_NAMES | {'older_than_days'})
             or not all(isinstance(value, _SCALARS) for value in raw.values())):
         raise AuthorityRefusal('invalid_params')

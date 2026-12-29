@@ -57,11 +57,28 @@ def _fire(hook_name: str, payload: dict) -> None:
         logger.debug("%s dispatch failed", hook_name, exc_info=True)
 
 
+@dataclass(frozen=True)
+class ClarifyQuestion:
+    """One clarify question as the surface shows it; observers get it force-redacted."""
+
+    id: str
+    question: str
+    choices: tuple[str, ...]
+    multi_select: bool
+
+    def view(self) -> dict[str, object]:
+        return {"id": self.id, "question": _redacted(self.question),
+                "choices": [_redacted(choice) for choice in self.choices], "multi_select": self.multi_select}
+
+
 @contextlib.contextmanager
-def human_input_request(kind: str, *, prompt: str = "", session_key: str | None = None, **extra):
+def human_input_request(kind: str, *, prompt: str = "", session_key: str | None = None,
+                        questions: tuple[ClarifyQuestion, ...] = (), **extra):
     """Fire the request hook, run the block (the human wait), then fire the resolved hook.
     An exception escaping the block, or a block that never sets ``outcome``, resolves as ``error``."""
     payload = {"kind": kind, "request_id": uuid.uuid4().hex, **_identity(), "prompt": _redacted(prompt), **extra}
+    if questions:
+        payload["questions"] = [question.view() for question in questions]
     if session_key is not None:
         payload["session_key"] = session_key
     request = HumanInputRequest(payload["request_id"])

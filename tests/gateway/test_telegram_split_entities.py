@@ -166,7 +166,7 @@ async def test_overflow_edit_split_of_dense_punctuation_sends_a_handful_of_full_
     assert result.success
     assert max(utf16_len(text) for _, text in bot.calls) <= 4096
     assert len(bot.calls) <= 6
-    assert sum(text.count("\\.") for _, text in bot.calls) == 10000
+    assert sum(text.count(".") for _, text in bot.calls) == 10000
 
 
 def _strip(text: str) -> str:

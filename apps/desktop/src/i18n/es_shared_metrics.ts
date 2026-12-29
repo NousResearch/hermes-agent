@@ -6,7 +6,7 @@ export const esSharedMetrics = {
   whatIsCollected: 'Qué se cuenta',
   collectedActivity: 'Sesiones: duración, resultado, tipo de error, tiempo activo por día',
   collectedModels: 'Modelos, totales de tokens, rutas de Welcome o Portal, reintentos y rutas alternativas. También: origen de las instalaciones, tareas interrumpidas y estado del envío de métricas',
-  collectedNames: 'Funciones: herramientas integradas, comandos y áreas de la app usados, ajustes cambiados o desactivados',
+  collectedNames: 'Funciones: herramientas integradas, comandos y áreas de la app usados, ajustes cambiados o desactivados. Diseño diario: interfaz clásica o rediseñada, estilo guardado de la barra lateral y densidad de la interfaz y de la lista de sesiones (incluidos los valores predeterminados). Pruebas de funciones: una instalación nueva que comparte puede recibir una función nueva más tarde que otras, y se cuenta en qué mitad está',
   collectedMilestones:
     'Configuración: qué pasos se completaron, conexiones con proveedores, cuántos skills, plugins y tareas',
   collectedReliability:

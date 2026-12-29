@@ -6,6 +6,7 @@ Extracted from ``hermes_cli.web_server``; helpers/state that tests monkeypatch o
 
 import asyncio
 import concurrent.futures
+import contextlib
 import contextvars
 import logging
 from typing import Optional
@@ -25,6 +26,7 @@ from hermes_cli.config_worker_save import merge_partial_save
 from hermes_cli.web_routers._common import (
     config_scoped_to_thread, config_write_allowed_or_409, config_write_scope, http_failure,
 )
+from hermes_cli.web_routers.save_gate import SAVE_GATE
 
 _log = logging.getLogger("hermes_cli.web_server")
 router = APIRouter()
@@ -53,7 +55,7 @@ def _main_model_fields(model_cfg) -> tuple[str, str]:
 
 
 def _load_config_scoped(profile: Optional[str]) -> dict:
-    with _profile_scope(profile):
+    with _config_profile_scope(profile):
         return load_config()
 
 
@@ -129,8 +131,14 @@ def get_model_info(profile: Optional[str] = None):
     context length (so the UI can show "Auto-detected: 200K" beside the
     override) plus models.dev capabilities when available."""
     try:
-        model_cfg = _load_config_scoped(profile).get("model", "")
+        config = _load_config_scoped(profile)
+        model_cfg = config.get("model", "")
         model_name, provider = _main_model_fields(model_cfg)
+        if not model_name:  # only an API key is set: name what a chat will really use
+            from hermes_cli.key_only_route import unset_model_route
+            with _config_profile_scope(profile):
+                key_provider, model_name = unset_model_route(config)
+            provider = key_provider or provider
         base_url = model_cfg.get("base_url", "") if isinstance(model_cfg, dict) else ""
         if _free_tier_pins_main_model(profile):
             from hermes_cli.anon_auth import GUEST_MODEL
@@ -316,7 +324,7 @@ def get_moa_models(profile: Optional[str] = None):
     with http_failure("GET /api/model/moa failed", 500, detail="Failed to read MoA config"):
         from hermes_cli.moa_config import normalize_moa_config
 
-        with _profile_scope(profile):
+        with _config_profile_scope(profile):
             cfg = load_config()
             return normalize_moa_config(cfg.get("moa") if isinstance(cfg, dict) else {})
 
@@ -462,7 +470,9 @@ async def set_model_assignment(body: ModelAssignment, profile: Optional[str] = N
                 config_write_allowed_or_409("save model assignment")
                 prepared = (_prepare_main_assignment(load_config(), provider, model, base_url, api_key)
                             if scope == "main" else None)
-                with CONFIG_MUTATION_LOCK:
+                # A submitted key or endpoint takes several writes: .env, the assignment, the endpoint's row.
+                several = SAVE_GATE.save() if api_key or base_url else contextlib.nullcontext()
+                with several, CONFIG_MUTATION_LOCK:
                     return _apply_model_assignment_sync(
                         scope, provider, model, task, base_url, api_key,
                         reasoning_effort=reasoning_effort, prepared=prepared)

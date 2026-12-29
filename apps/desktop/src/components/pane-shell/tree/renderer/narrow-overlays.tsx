@@ -14,6 +14,7 @@ import { PaneTab, PaneTabLabel, PaneTabStrip } from '@/components/ui/pane-tab'
 import { usePaneTabKeyboard } from '@/components/ui/pane-tab-keyboard'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
+import { contributionById } from '@/contrib/registry'
 import type { Contribution } from '@/contrib/types'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 import { hostHas } from '@/lib/host-capabilities'
@@ -305,7 +306,7 @@ export function NarrowOverlays() {
   // reset the overlay to the declared size on every reveal.
   const overlayWidth = revealed
     ? narrowOverlayWidth(
-        { paneFor: id => panes.find(p => p.id === id), paneGone: () => false, overrides: paneStates },
+        { paneFor: id => contributionById(panes, id), paneGone: () => false, overrides: paneStates },
         tree,
         revealed
       )

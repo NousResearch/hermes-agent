@@ -222,6 +222,24 @@ describe('MermaidRenderer', () => {
     expect(sourceShown).toBe(false)
   })
 
+  it('holds its place when the theme changed while the chat was closed', async () => {
+    const code = 'flowchart LR\n  Closed --> Reopened'
+    const first = render(<MermaidRenderer code={code} />)
+
+    await waitFor(() => expect(first.container.querySelector('img')).not.toBeNull())
+    const before = first.container.querySelector('img')?.src
+    first.unmount()
+
+    await act(async () => {
+      window.document.documentElement.style.setProperty('--dt-font-sans', 'Reopened Sans')
+    })
+
+    // The old theme's drawing is up in the first commit, then the recoloured one replaces it.
+    const { container } = render(<MermaidRenderer code={code} />)
+    expect(container.querySelector('img')).not.toBeNull()
+    await waitFor(() => expect(container.querySelector('img')?.src).not.toBe(before))
+  })
+
   it('shows the source when Pele cannot draw the diagram', async () => {
     const code = 'flowchart TD\n  A -->'
     const { container } = render(<MermaidRenderer code={code} />)

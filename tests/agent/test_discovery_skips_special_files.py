@@ -9,7 +9,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 
-pytestmark = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs POSIX FIFOs")
+pytestmark = pytest.mark.platforms("posix")
 
 _PROBE = textwrap.dedent(
     """

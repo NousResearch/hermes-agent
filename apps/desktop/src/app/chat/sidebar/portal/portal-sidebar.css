@@ -2155,7 +2155,7 @@ button.portal-section-title:hover {
 }
 
 /* The renderer pause flag settles the same chrome without racing Web Animations. */
-:root[data-renderer-animations-paused] .portal-sidebar :is(.portal-session-row, [data-slot='agent-heading']) {
+:root[data-renderer-animations-paused] .portal-sidebar :is(.portal-session-row, .portal-agent-heading) {
   transition: none;
 }
 

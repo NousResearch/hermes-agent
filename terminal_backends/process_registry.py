@@ -2024,6 +2024,12 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 if (task_id is None or (s.owner_task_id == task_id and started_in_profile(s, home))) and sandbox_visible(s.sandbox_key)
                 and s.id not in exclude_ids and (not s.exited or s._scope_stop_pending)
                 and not (lifecycle and s.persist_on_release)
+                and not (
+                    source == "gateway_restart"
+                    and not s.exited
+                    and not s._scope_stop_pending
+                    and (s.persist_on_release or s.systemd_unit)
+                )
             ]
         results = [self.kill_process(s.id, source=source, consume_output=consume_output) for s in targets]
         return sum(

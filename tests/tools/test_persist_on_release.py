@@ -152,3 +152,83 @@ def test_checkpoint_carries_persist_on_release():
     """A crash-recovery checkpoint must carry the flag, or a persisted job
     resurrects as killable by the next session's release sweep (#41225)."""
     assert "persist_on_release" in _CHECKPOINT_FIELDS
+
+
+def test_gateway_restart_sweep_skips_scoped_and_persisted_sessions(registry):
+    """A planned gateway restart leaves live persisted and systemd-scoped jobs
+    running (#178927) while killing plain jobs and retrying stuck scopes
+    (_scope_stop_pending). Definitive shutdown and explicit stops kill all."""
+    plain = _make_session(sid="proc_plain", task_id="session-a")
+    scoped = _make_session(sid="proc_scoped", task_id="session-a")
+    scoped.systemd_unit = "hermes-worker-proc_scoped.scope"
+    stuck_scope = _make_session(sid="proc_stuck", task_id="session-a")
+    stuck_scope.systemd_unit = "hermes-worker-proc_stuck.scope"
+    stuck_scope.exited = True
+    stuck_scope._scope_stop_pending = True
+    persisted = _make_session(sid="proc_persisted", task_id="session-a", persist=True)
+    registry._running.update({
+        plain.id: plain,
+        scoped.id: scoped,
+        stuck_scope.id: stuck_scope,
+        persisted.id: persisted,
+    })
+    calls = _fake_kill_collector(registry)
+
+    assert registry.kill_all(source="gateway_restart") == 2
+    assert {c[0] for c in calls} == {"proc_plain", "proc_stuck"}
+    # Clear the fake pending flag once retried so later assertions isolate live targets.
+    stuck_scope._scope_stop_pending = False
+
+    # Normal lifecycle kill (outside restart) still kills scoped non-persisted jobs.
+    calls.clear()
+    assert registry.kill_all("session-a", source="kill_all") == 1
+    assert [c[0] for c in calls] == ["proc_scoped"]
+
+    # Definitive host shutdown and explicit stop still kill persisted + scoped jobs.
+    scoped.exited = False
+    calls.clear()
+    assert registry.kill_all(source="gateway_shutdown") == 2
+    assert {c[0] for c in calls} == {"proc_scoped", "proc_persisted"}
+
+    scoped.exited = False
+    persisted.exited = False
+    calls.clear()
+    assert registry.kill_all(source="process.kill") == 2
+    assert {c[0] for c in calls} == {"proc_scoped", "proc_persisted"}
+
+
+def test_agent_close_keeps_scoped_processes_only_on_gateway_restart(registry, monkeypatch):
+    """_close_task_resources skips scoped non-persisted processes only when
+    _keep_scoped_processes_on_close is set by gateway restart teardown (#178927),
+    checks systemd_unit under _lock without exposing it via list_sessions(),
+    and handles delegated owner_task_id distinct from task_id."""
+    from types import SimpleNamespace
+
+    import run_agent as _ra
+    import terminal_backends.process_registry as _pr
+    import tools.computer_use.tool as _cu
+    from agent.client_lifecycle import ClientLifecycleMixin
+
+    plain = _make_session(sid="proc_plain", task_id="delegated-1")
+    scoped = _make_session(sid="proc_scoped", task_id="delegated-1")
+    scoped.systemd_unit = "hermes-worker-proc_scoped.scope"
+    registry._running.update({plain.id: plain, scoped.id: scoped})
+    calls = _fake_kill_collector(registry)
+
+    monkeypatch.setattr(_pr, "process_registry", registry)
+    monkeypatch.setattr(_ra, "cleanup_vm", lambda *a, **k: None)
+    monkeypatch.setattr(_ra, "cleanup_browser", lambda *a, **k: None)
+    monkeypatch.setattr(_cu, "release_computer_use_session", lambda *a, **k: None)
+
+    assert all("systemd_unit" not in entry for entry in registry.list_sessions())
+
+    restart_agent = SimpleNamespace(_process_owner_task_ids=("delegated-1",), _keep_scoped_processes_on_close=True)
+    ClientLifecycleMixin._close_task_resources(restart_agent, "parent-turn")
+    assert [c[0] for c in calls] == ["proc_plain"]
+    assert not scoped.exited
+
+    calls.clear()
+    normal_agent = SimpleNamespace(_process_owner_task_ids=("delegated-1",))
+    ClientLifecycleMixin._close_task_resources(normal_agent, "parent-turn")
+    assert [c[0] for c in calls] == ["proc_scoped"]
+    assert scoped.exited

@@ -27,6 +27,7 @@ class OAuthServerConfig:
     override_redirect_iss: str | None = None
     advertise_device_endpoint: bool = True
     form_encoded_by_default: bool = False  # as GitHub: JSON only for a request that accepts application/json
+    serve_metadata: bool = True  # answer the authorization-server metadata URLs, else 404
     requests: list[dict[str, Any]] = field(default_factory=list)
     _device_poll_count: int = 0
     _refresh_count: int = 0
@@ -86,7 +87,8 @@ class RunningFakeOAuthServer:
                     })
                     return
 
-                if path in ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
+                if parent.config.serve_metadata and path in (
+                        "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
                     doc: dict[str, Any] = {
                         "issuer": parent.issuer,
                         "authorization_endpoint": f"{parent.issuer}/authorize",

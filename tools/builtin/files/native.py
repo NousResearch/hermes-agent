@@ -11,13 +11,17 @@ import contextlib
 import errno
 import hashlib
 import os
+import re
 import secrets
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
 from hermes_platform.host.filesystems import is_mount_point
+
+from terminal_backends.local import msys_drive_to_windows
 
 _UTF8_BOM = b"\xef\xbb\xbf"
 # What both write lanes say after a directory target's path.
@@ -211,4 +215,15 @@ def sha256_of(path: str) -> Optional[str]:
     return digest.hexdigest()
 
 
-__all__ = ["DIRECTORY_TARGET_ERROR", "READ_ONLY_TARGET_ERROR", "atomic_write", "entry_path", "probe", "read_capped", "sha256_of", "uses_changed_link", "write_refusal"]
+__all__ = ["DIRECTORY_TARGET_ERROR", "READ_ONLY_TARGET_ERROR", "atomic_write", "entry_path", "probe", "read_capped", "sha256_of", "uses_changed_link", "windows_host_path", "write_refusal"]
+
+
+
+def windows_host_path(path: str) -> str | None:
+    """*path* as an absolute Windows path, or None when it is ambiguous or native reads are turned off."""
+    if sys.platform != "win32":
+        return None
+    if os.environ.get("HERMES_NATIVE_FILE_READ", "1").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    full = msys_drive_to_windows(path)
+    return full if re.match(r"^[A-Za-z]:[\\/]", full) and not os.path.isreserved(full) else None

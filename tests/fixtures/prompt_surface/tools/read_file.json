@@ -3,6 +3,15 @@
   "name": "read_file",
   "parameters": {
     "properties": {
+      "column_offset": {
+        "description": "Pass next_read unchanged to resume a clipped line. Use 1 with limit=1 to restart a line.",
+        "minimum": 1,
+        "type": "integer"
+      },
+      "file_version": {
+        "description": "Version from next_read, required when continuing a line.",
+        "type": "string"
+      },
       "limit": {
         "default": 2000,
         "description": "Maximum number of lines to read. Reads are additionally capped at a ~100K-character budget with a next_offset continuation.",

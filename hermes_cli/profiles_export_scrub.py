@@ -176,7 +176,7 @@ class _ConfigScrub:
         if not isinstance(value, str):
             return value
         line = f"{prefix}{value}{self._context}"
-        redacted = redact_sensitive_text(line, force=True)
+        redacted = redact_sensitive_text(line, force=True, url_skips_text=True)
         if redacted == line or _NOT_A_CREDENTIAL_RE.fullmatch(value):
             return value
         if not (redacted.startswith(prefix) and redacted.endswith(self._context)):  # masked in the prefix as well
@@ -205,8 +205,8 @@ def _is_literal_credential(name: str, value: object, role: str) -> bool:
 
 def _scrub_config(text: str) -> str:
     """config.yaml keeps credentials under plain keys (``api_key``, ``password_hash``, ``secret``) that
-    only the redactor's key-name pass sees, and that pass skips any text holding a URL, where
-    ``token=`` may be a query param meant to pass through. A config nearly always holds one
+    only the redactor's key-name pass sees, and that pass is told to skip any text holding a URL
+    (``url_skips_text``), where ``token=`` may be a query param meant to pass through. A config nearly always holds one
     (``base_url``), so each field is judged on its key and parsed value. The round-trip keeps
     comments and layout, and a masked value stays valid YAML."""
     import hermes_yaml
@@ -239,7 +239,7 @@ def _text_pass(text: str, *, key_names: bool) -> str:
     from agent.redact import redact_sensitive_text
 
     def redact(part: str) -> str:
-        return redact_sensitive_text(part, force=True, code_file=not key_names)
+        return redact_sensitive_text(part, force=True, code_file=not key_names, url_skips_text=True)
 
     redacted = redact(text)
     if redacted == text:

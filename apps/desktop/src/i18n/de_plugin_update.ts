@@ -7,11 +7,21 @@ export const dePluginUpdate: PluginUpdateTranslations = {
   pinInspectionMismatch: pin => `Commit ${pin} wurde nicht geprüft. Wiederhole die Prüfung vor der Installation.`,
   folderAccess: {
     title: 'Ordnerzugriff',
-    hint: (name: string) => `${name} darf Dateien in diesen Ordnern lesen und ändern. Ein Widerruf gilt sofort.`,
+    hint: (name: string) =>
+      `${name} darf Dateien in diesen Ordnern lesen und ändern, außer dem, was unten jeweils ausgeschlossen ist. Ein Widerruf gilt sofort.`,
     revoke: 'Widerrufen',
     revokeLabel: (path: string) => `Zugriff auf ${path} widerrufen`,
     revoked: (name: string, path: string) => `${name} kann ${path} nicht mehr verwenden.`,
     revokeFailed: (name: string) => `Ordnerzugriff für ${name} konnte nicht widerrufen werden`,
+    excludedLabel: 'Ausgeschlossen:',
+    excludedReasonSensitive: 'Schlüssel oder Zugangsdaten',
+    excludedReasonProtected: 'Dateizugriff eingeschränkt',
+    excludedMore: (count: number) => `und ${count} weitere`,
+    excludedNone: 'Bei dieser Prüfung wurden keine ausgeschlossenen Pfade gefunden.',
+    excludedTruncated: 'Nur ein Teil dieses Ordners wurde geprüft; dieselben Regeln gelten für seinen gesamten Inhalt.',
+    excludedLoadFailed: 'Konnte nicht prüfen, was dieser Ordner ausschließt.',
+    enforcementScope: (name: string) =>
+      `Diese Grenzen gelten, wenn ${name} Dateien über seinen Ordnerzugriff öffnet. Der eigene Code von ${name} läuft nicht in einer Sandbox und ist nicht an sie gebunden.`,
     pickerTitle: (name: string) => `Ordner für ${name} auswählen`,
     pickerButton: 'Zugriff erlauben',
     refusedProtected: (name: string) =>

@@ -71,11 +71,20 @@ export const jaPluginsTab = {
   folderAccess: {
     title: 'フォルダーへのアクセス',
     hint: (name: string) =>
-      `${name} はこれらのフォルダー内のファイルを読み取り、変更できます。取り消しはすぐに反映されます。`,
+      `${name} はこれらのフォルダー内のファイルを読み取り、変更できます（各フォルダーで下に示す除外項目を除く）。取り消しはすぐに反映されます。`,
     revoke: '取り消す',
     revokeLabel: (path: string) => `${path} へのアクセスを取り消す`,
     revoked: (name: string, path: string) => `${name} は ${path} を使用できなくなりました。`,
     revokeFailed: (name: string) => `${name} のフォルダーアクセスを取り消せませんでした`,
+    excludedLabel: '除外：',
+    excludedReasonSensitive: 'キーまたは認証情報',
+    excludedReasonProtected: 'ファイルへのアクセス制限',
+    excludedMore: (count: number) => `ほか ${count} 件`,
+    excludedNone: '今回の確認では除外対象のパスは見つかりませんでした。',
+    excludedTruncated: 'このフォルダーの一部のみを確認しました。同じルールが中身すべてに適用されます。',
+    excludedLoadFailed: 'このフォルダーで除外される項目を確認できませんでした。',
+    enforcementScope: (name: string) =>
+      `これらの制限は、${name} がフォルダーアクセスを通じてファイルを開くときに適用されます。${name} 自体のコードはサンドボックス化されておらず、これらの制限を受けません。`,
     pickerTitle: (name: string) => `${name} 用のフォルダーを選択`,
     pickerButton: 'アクセスを許可',
     refusedProtected: (name: string) =>

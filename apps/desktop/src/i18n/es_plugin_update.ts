@@ -8,11 +8,20 @@ export const esPluginUpdate: PluginUpdateTranslations = {
   folderAccess: {
     title: 'Acceso a carpetas',
     hint: (name: string) =>
-      `${name} puede leer y modificar archivos en estas carpetas. Revocar el acceso surte efecto al instante.`,
+      `${name} puede leer y modificar archivos en estas carpetas, salvo lo que cada una excluye abajo. Revocar el acceso surte efecto al instante.`,
     revoke: 'Revocar',
     revokeLabel: (path: string) => `Revocar el acceso a ${path}`,
     revoked: (name: string, path: string) => `${name} ya no puede usar ${path}.`,
     revokeFailed: (name: string) => `No se pudo revocar el acceso a carpetas de ${name}`,
+    excludedLabel: 'Excluido:',
+    excludedReasonSensitive: 'claves o credenciales',
+    excludedReasonProtected: 'acceso restringido',
+    excludedMore: (count: number) => `y ${count} más`,
+    excludedNone: 'No se encontraron rutas excluidas en esta revisión.',
+    excludedTruncated: 'Solo se revisó parte de esta carpeta; las mismas reglas se aplican a todo su contenido.',
+    excludedLoadFailed: 'No se pudo comprobar qué excluye esta carpeta.',
+    enforcementScope: (name: string) =>
+      `Estos límites se aplican cuando ${name} abre archivos mediante su acceso a carpetas. El propio código de ${name} no está aislado y no está sujeto a ellos.`,
     pickerTitle: (name: string) => `Elige una carpeta para ${name}`,
     pickerButton: 'Permitir acceso',
     refusedProtected: (name: string) =>

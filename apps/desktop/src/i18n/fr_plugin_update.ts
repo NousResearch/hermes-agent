@@ -8,11 +8,21 @@ export const frPluginUpdate: PluginUpdateTranslations = {
   folderAccess: {
     title: 'Accès aux dossiers',
     hint: (name: string) =>
-      `${name} peut lire et modifier les fichiers de ces dossiers. Une révocation prend effet immédiatement.`,
+      `${name} peut lire et modifier les fichiers de ces dossiers, sauf ce que chacun exclut ci-dessous. Une révocation prend effet immédiatement.`,
     revoke: 'Révoquer',
     revokeLabel: (path: string) => `Révoquer l’accès à ${path}`,
     revoked: (name: string, path: string) => `${name} ne peut plus utiliser ${path}.`,
     revokeFailed: (name: string) => `Impossible de révoquer l’accès aux dossiers de ${name}`,
+    excludedLabel: 'Exclu :',
+    excludedReasonSensitive: 'clés ou identifiants',
+    excludedReasonProtected: 'accès restreint',
+    excludedMore: (count: number) => `et ${count} de plus`,
+    excludedNone: 'Aucun chemin exclu trouvé lors de cette analyse.',
+    excludedTruncated:
+      'Seule une partie de ce dossier a été vérifiée ; les mêmes règles s’appliquent à tout son contenu.',
+    excludedLoadFailed: 'Impossible de vérifier ce que ce dossier exclut.',
+    enforcementScope: (name: string) =>
+      `Ces limites s’appliquent quand ${name} ouvre des fichiers via son accès aux dossiers. Le code de ${name} lui-même n’est pas isolé et n’y est pas soumis.`,
     pickerTitle: (name: string) => `Choisir un dossier pour ${name}`,
     pickerButton: 'Autoriser l’accès',
     refusedProtected: (name: string) =>

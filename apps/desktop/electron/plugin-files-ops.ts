@@ -132,7 +132,7 @@ export const refuseSensitive = (...targets: string[]) => {
   }
 }
 
-const sameFile = (a: fs.Stats, b: fs.Stats) => a.dev === b.dev && a.ino === b.ino
+export const sameFile = (a: fs.Stats, b: fs.Stats) => a.dev === b.dev && a.ino === b.ino
 
 /** Whether another entry already has the name `destination`. On a disk that ignores letter case,
  *  looking up `README.md` finds the `Readme.md` being renamed: that is the source itself, unless the

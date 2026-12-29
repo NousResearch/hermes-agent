@@ -95,8 +95,7 @@ export const ruPluginsTab = {
   capabilitiesTitle: 'Возможности хоста',
   pinInspectionFailed: (pin, reason) => `Не удалось проверить коммит ${pin}: ${reason}`,
   pinInspectionMismatch: pin => `Коммит ${pin} не проверен. Повторите проверку перед установкой.`,
-  pageBlurb:
-    'Плагин может расширять приложение, агента или оба сразу — у каждой части свой переключатель.',
+  pageBlurb: 'Плагин может расширять приложение, агента или оба сразу — у каждой части свой переключатель.',
   restartRequired: 'Нужен перезапуск',
   restartRequiredTip: 'Перезапустите Hermes, чтобы этот плагин начал действовать.',
   restartRequiredToast: (name: string) => `Плагин ${name} включён. Перезапустите Hermes, чтобы он начал действовать.`,
@@ -106,11 +105,21 @@ export const ruPluginsTab = {
       : `Чтобы плагины (${count}) начали действовать, перезапустите Hermes: ${names}.`,
   folderAccess: {
     title: 'Доступ к папкам',
-    hint: (name: string) => `${name} может читать и изменять файлы в этих папках. Отзыв доступа действует сразу.`,
+    hint: (name: string) =>
+      `${name} может читать и изменять файлы в этих папках, кроме того, что исключено ниже для каждой. Отзыв доступа действует сразу.`,
     revoke: 'Отозвать',
     revokeLabel: (path: string) => `Отозвать доступ к ${path}`,
     revoked: (name: string, path: string) => `${name} больше не может использовать ${path}.`,
     revokeFailed: (name: string) => `Не удалось отозвать доступ ${name} к папкам`,
+    excludedLabel: 'Исключено:',
+    excludedReasonSensitive: 'ключи или учётные данные',
+    excludedReasonProtected: 'доступ ограничен',
+    excludedMore: (count: number) => `и ещё ${count}`,
+    excludedNone: 'При проверке исключённые пути не найдены.',
+    excludedTruncated: 'Проверена только часть этой папки; те же правила действуют для всего её содержимого.',
+    excludedLoadFailed: 'Не удалось проверить, что исключено в этой папке.',
+    enforcementScope: (name: string) =>
+      `Эти ограничения действуют, когда ${name} открывает файлы через доступ к папкам. Собственный код ${name} не изолирован и им не подчиняется.`,
     pickerTitle: (name: string) => `Выберите папку для ${name}`,
     pickerButton: 'Разрешить доступ',
     refusedProtected: (name: string) =>

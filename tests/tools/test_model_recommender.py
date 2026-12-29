@@ -57,7 +57,7 @@ class TestModelRecommender:
 
     def test_classify_task_debug(self):
         from tools.model_recommender import _classify_task
-        task_type, complexity = _classify_task("Fix the crash when loading config file with missing keys")
+        task_type, _ = _classify_task("Fix the crash when loading config file with missing keys")
         assert task_type == "debug"
 
     def test_classify_task_empty(self):

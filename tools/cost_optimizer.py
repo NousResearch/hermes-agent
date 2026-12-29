@@ -14,9 +14,9 @@ class _PricingUnavailable(RuntimeError):
     """agent.usage_pricing could not be imported; only then is the fallback table used."""
 
 
-def _pricing_entry_to_rates(entry: Any, provider: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def _pricing_entry_to_rates(entry: Any, provider: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Convert a usage_pricing.PricingEntry to the tool's rate dict, or None without input/output rates."""
-    result: Dict[str, Any] = {}
+    result: dict[str, Any] = {}
     if entry.input_cost_per_million is not None:
         result["input"] = float(entry.input_cost_per_million)
     if entry.output_cost_per_million is not None:
@@ -40,7 +40,7 @@ def _pricing_entry_to_rates(entry: Any, provider: Optional[str] = None) -> Optio
 
 # Fallback catalog used ONLY when agent.usage_pricing cannot be imported (e.g. a stripped
 # test harness). Normal lookups never fall back to it: an unpriceable model stays unknown.
-_FALLBACK_RATES: Dict[str, Dict[str, Any]] = {
+_FALLBACK_RATES: dict[str, dict[str, Any]] = {
     "claude-sonnet-4-6": {"input": 3.0, "output": 15.0, "provider": "anthropic"},
     "claude-haiku-4-5": {"input": 1.0, "output": 5.0, "provider": "anthropic"},
     "gpt-4o": {"input": 2.5, "output": 10.0, "provider": "openai"},
@@ -56,7 +56,7 @@ _PROVIDER_PRIORITY = (
 )
 
 
-def _official_catalog() -> List[Dict[str, Any]]:
+def _official_catalog() -> list[dict[str, Any]]:
     """Every route-priced model from agent.usage_pricing's official snapshot.
 
     Raises _PricingUnavailable when usage_pricing cannot be imported, so callers can decide
@@ -66,7 +66,7 @@ def _official_catalog() -> List[Dict[str, Any]]:
         from agent.usage_pricing import _OFFICIAL_DOCS_PRICING
     except ImportError as exc:
         raise _PricingUnavailable(str(exc)) from exc
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     for (prov, model), entry in sorted(_OFFICIAL_DOCS_PRICING.items()):
         rates = _pricing_entry_to_rates(entry, provider=prov)
         if rates is None:
@@ -75,7 +75,7 @@ def _official_catalog() -> List[Dict[str, Any]]:
     return rows
 
 
-def known_models() -> List[Dict[str, Any]]:
+def known_models() -> list[dict[str, Any]]:
     """Priced model rows from the existing usage_pricing catalog (fallback only on import failure)."""
     try:
         return _official_catalog()
@@ -86,14 +86,14 @@ def known_models() -> List[Dict[str, Any]]:
         ]
 
 
-def _supported_providers() -> List[str]:
+def _supported_providers() -> list[str]:
     """Providers present in the catalog, in priority order."""
     seen = {row["provider"] for row in known_models() if row.get("provider")}
     ordered = [p for p in _PROVIDER_PRIORITY if p in seen]
     return ordered + sorted(seen - set(ordered))
 
 
-def _split_provider_prefix(model: str) -> Tuple[Optional[str], str]:
+def _split_provider_prefix(model: str) -> tuple[Optional[str], str]:
     """'anthropic/claude-opus-4-6' -> ('anthropic', 'claude-opus-4-6'); bare ids unchanged."""
     if "/" in model:
         prefix, rest = model.split("/", 1)
@@ -112,7 +112,7 @@ def _infer_provider(model: str) -> Optional[str]:
     return providers[0] if providers else None
 
 
-def _get_pricing(model: str, provider: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def _get_pricing(model: str, provider: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Look up pricing via the existing usage_pricing module.
 
     Raises _PricingUnavailable only when agent.usage_pricing cannot be imported. Returns None
@@ -143,7 +143,7 @@ def _get_pricing(model: str, provider: Optional[str] = None) -> Optional[Dict[st
     return _pricing_entry_to_rates(entry, provider=query_provider)
 
 
-def _resolve_rates(model: str, provider: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def _resolve_rates(model: str, provider: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Resolve pricing for a model via usage_pricing; fallback ONLY when it is not importable."""
     try:
         pricing = _get_pricing(model, provider=provider)
@@ -157,7 +157,7 @@ def _resolve_rates(model: str, provider: Optional[str] = None) -> Optional[Dict[
     return None
 
 
-def _fallback_rates(model: str) -> Optional[Dict[str, Any]]:
+def _fallback_rates(model: str) -> Optional[dict[str, Any]]:
     fb = _FALLBACK_RATES.get(model)
     return dict(fb) if fb else None
 
@@ -173,7 +173,7 @@ def _validate_tokens(value: Any, name: str) -> int:
     return v
 
 
-def _cost_for(rates: Dict[str, Any], input_tokens: int, output_tokens: int) -> Tuple[float, float, float]:
+def _cost_for(rates: dict[str, Any], input_tokens: int, output_tokens: int) -> tuple[float, float, float]:
     input_cost = (input_tokens / 1_000_000) * rates["input"]
     output_cost = (output_tokens / 1_000_000) * rates["output"]
     return input_cost, output_cost, input_cost + output_cost
@@ -185,7 +185,7 @@ def cost_optimizer(
     output_tokens: int = 500,
     provider: Optional[str] = None,
     task_id: Optional[str] = None,
-) -> str:  # noqa: D205
+) -> str:
     """
     Analyze API costs and provide optimization recommendations.
 
@@ -201,7 +201,7 @@ def cost_optimizer(
     input_tokens = _validate_tokens(input_tokens, "input_tokens")
     output_tokens = _validate_tokens(output_tokens, "output_tokens")
 
-    result: Dict[str, Any] = {"success": True}
+    result: dict[str, Any] = {"success": True}
     catalog = known_models()
 
     if model:
@@ -250,7 +250,7 @@ def cost_optimizer(
             alt_rates = _pricing_entry_to_rates_from_row(row)
             if alt_rates is None:
                 continue
-            alt_input, alt_output, alt_total = _cost_for(alt_rates, input_tokens, output_tokens)
+            alt_total = _cost_for(alt_rates, input_tokens, output_tokens)[2]
             savings = total_cost - alt_total
             if savings > 0.001:
                 alt_models.append({
@@ -318,7 +318,7 @@ def cost_optimizer(
     return json.dumps(result, ensure_ascii=False)
 
 
-def _pricing_entry_to_rates_from_row(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _pricing_entry_to_rates_from_row(row: dict[str, Any]) -> Optional[dict[str, Any]]:
     """Rate dict from a catalog row; None when input/output rates are missing."""
     if "input" not in row or "output" not in row:
         return None

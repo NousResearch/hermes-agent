@@ -119,9 +119,9 @@ class TestUsagePricingIntegration:
         calls = []
         original = up.get_pricing_entry
 
-        def spy(model, provider=None, *args, **kwargs):
-            calls.append((model, provider))
-            return original(model, provider=provider, *args, **kwargs)
+        def spy(model, *args, **kwargs):
+            calls.append((model, kwargs.get("provider")))
+            return original(model, *args, **kwargs)
 
         monkeypatch.setattr(up, "get_pricing_entry", spy)
         from tools.cost_optimizer import cost_optimizer
@@ -138,8 +138,8 @@ class TestUsagePricingIntegration:
             calls.append((model, provider))
             if provider == "openrouter" and model == "claude-sonnet-4.6":
                 return up.PricingEntry(
-                    input_cost_per_million=Decimal("3"),
-                    output_cost_per_million=Decimal("15"),
+                    input_cost_per_million=Decimal(3),
+                    output_cost_per_million=Decimal(15),
                     source="provider_models_api",
                     pricing_version="openrouter-models-api",
                 )

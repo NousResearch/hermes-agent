@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from tools.cost_optimizer import _supported_providers, known_models
 
 
-def _classify_task(prompt: str) -> Tuple[str, float]:
+def _classify_task(prompt: str) -> tuple[str, float]:
     prompt_lower = prompt.lower()
     debug_kw = ["bug", "error", "fail", "crash", "fix", "issue", "wrong", "broken"]
     code_kw = ["write", "create", "implement", "add", "function", "class", "method"]
@@ -54,7 +54,7 @@ def _speed_proxy(avg_cost: float) -> float:
     return 1.0 / (1.0 + avg_cost / 2.0) if avg_cost >= 0 else 0.5
 
 
-def _schema_providers() -> List[str]:
+def _schema_providers() -> list[str]:
     """Providers advertised in the schema enum, derived from the pricing catalog."""
     try:
         return _supported_providers()
@@ -68,7 +68,7 @@ def model_recommend(
     max_cost_per_mtok: Optional[float] = None,
     prefer_speed: bool = False,
     task_id: Optional[str] = None,
-) -> str:  # noqa: D205
+) -> str:
     task_type, complexity = _classify_task(prompt)
 
     catalog = known_models()
@@ -89,7 +89,7 @@ def model_recommend(
         and (not provider_filter or row["provider"] == provider_filter)
     ]
 
-    scored: List[Dict[str, Any]] = []
+    scored: list[dict[str, Any]] = []
     seen: set = set()
     for row in candidates:
         model, provider = row["model"], row["provider"]
@@ -126,7 +126,7 @@ def model_recommend(
 
     scored.sort(key=lambda x: x["score"], reverse=True)
 
-    result: Dict[str, Any] = {
+    result: dict[str, Any] = {
         "success": True,
         "task_type": task_type,
         "complexity": complexity,

@@ -32,6 +32,7 @@ from agent.file_safety import is_project_env_basename
 from agent.i18n import t
 from agent.retry_utils import jittered_backoff
 from agent.proxy_bypass import first_proxy_env_value, should_bypass_proxy as _should_bypass_proxy
+from agent.file_safety import get_read_block_error
 
 logger = logging.getLogger(__name__)
 
@@ -1040,11 +1041,10 @@ def validate_media_delivery_path(
 def _delivery_verdict(resolved: Path) -> Optional[bool]:
     """False: never deliverable (env file / denylisted). True: under a cache / operator allowlist root. None: neither."""
     # Read-blocked anywhere by agent/file_safety, so denied even under an allowlist root (resolved, case-folded).
-    if is_project_env_basename(resolved.name):
+    if is_project_env_basename(resolved.name) or get_read_block_error(str(resolved)):
         return False
     for root in _media_delivery_allowed_roots():
-        resolved_root = _resolve_path(root, expand=True)
-        if resolved_root is not None and _path_is_within(resolved, resolved_root):
+        if (resolved_root := _resolve_path(root, expand=True)) and _path_is_within(resolved, resolved_root):
             return True
     return False if _path_under_denied_prefix(resolved) else None
 

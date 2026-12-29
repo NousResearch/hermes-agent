@@ -641,6 +641,35 @@ class TestMediaDeliveryDefaultMode:
         assert BasePlatformAdapter.validate_media_delivery_path(str(secret)) is None
 
 
+    @pytest.mark.parametrize("strict", ["0", "1"])
+    def test_a_credential_store_inside_an_allowed_folder_is_not_delivered(self, tmp_path, monkeypatch, strict):
+        """An operator folder that contains the Hermes home trusts the files in it, not its credential
+        stores: neither a ``MEDIA:`` tag nor a bare path in the reply attaches one."""
+        self._patch_roots(monkeypatch)
+        hermes_dir = tmp_path / "home" / ".hermes"
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("HERMES_HOME", str(hermes_dir))
+        monkeypatch.setattr("gateway.platforms.base._HERMES_HOME", hermes_dir)
+        monkeypatch.setattr("gateway.platforms.base._HERMES_ROOT", hermes_dir)
+        monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(tmp_path / "home"))
+        monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", strict)
+
+        stores = ["auth.json", "vault/vault.json", "platforms/whatsapp/session/creds.json",
+                  "profiles/beta/mcp-tokens/github.json"]
+        ordinary = ["report.pdf", "profiles/beta/notes.json"]
+        for rel in stores + ordinary:
+            path = hermes_dir / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("tok-TEST", encoding="utf-8")
+
+        def delivered(rel):
+            path = str(hermes_dir / rel)
+            tagged = BasePlatformAdapter.filter_media_delivery_paths([(path, False)])
+            return bool(tagged) or bool(BasePlatformAdapter.extract_local_files(f"see {path} now")[0])
+
+        assert [rel for rel in stores if delivered(rel)] == []
+        assert [rel for rel in ordinary if not delivered(rel)] == []
+
     def test_denylist_blocks_google_token_default_mode(self, tmp_path, monkeypatch):
         """Integration credentials at the HERMES_HOME root (google_token.json)
         must never be deliverable, even though they aren't the historically

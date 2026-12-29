@@ -14,11 +14,15 @@ EXACT_KEY_SPELLINGS = ["secretValue", "SecretValue", "secretInput", "keyMaterial
 # The JSON text pass already took ``secretValue`` through its affixed-key rule.
 JSON_KEY_SPELLINGS = ["secretInput", "keyMaterial", "KeyMaterial", "keymaterial", "secret.input"]
 BEARER_SUFFIXED = ["x_bearer", "authBearer", "X_BEARER", "session_bearer"]
+GLUED_KEY_NAMES = ["privatekey", "ssl_privatekey", "secretkey", "aws_secretaccesskey", "masterkey", "signingkey",
+                   "encryptionkey", "hmackey", "PRIVATEKEY"]
 NOT_CREDENTIALS = ["secretName", "secretComment", "secretary", "tokenCount", "secretInputHint", "key_material_id",
-                   "keyMaterialType", "bearerFormat", "bearer_scheme", "valueSecretRef"]
+                   "keyMaterialType", "bearerFormat", "bearer_scheme", "valueSecretRef",
+                   "hotkey", "monkey", "secret_hotkey", "publickey", "sort_key"]
 
 
-@pytest.mark.parametrize("key", [*EXACT_KEY_SPELLINGS, "secret-value", "secret.input", "Key-Material", *BEARER_SUFFIXED])
+@pytest.mark.parametrize("key", [*EXACT_KEY_SPELLINGS, "secret-value", "secret.input", "Key-Material", *BEARER_SUFFIXED,
+                                 *GLUED_KEY_NAMES])
 def test_field_name_is_a_credential(key):
     assert is_secret_field_name(key)
 
@@ -30,7 +34,12 @@ def test_field_about_a_credential_is_not_one(key):
         assert redact_sensitive_text(text, force=True) == text
 
 
-@pytest.mark.parametrize("key", [*EXACT_KEY_SPELLINGS, *BEARER_SUFFIXED])
+def test_html_accesskey_attribute_name_is_not_a_credential_field():
+    assert not is_secret_field_name("accesskey")
+    assert redact_sensitive_text("{'accesskey': 's', 'label': 'Save'}", force=True) == "{'accesskey': 's', 'label': 'Save'}"
+
+
+@pytest.mark.parametrize("key", [*EXACT_KEY_SPELLINGS, *BEARER_SUFFIXED, *GLUED_KEY_NAMES])
 def test_python_mapping_repr_field_is_masked(key):
     result = redact_sensitive_text(f"{{'name': 'demo', '{key}': '{VALUE}'}}", force=True)
     assert result == f"{{'name': 'demo', '{key}': '***'}}"

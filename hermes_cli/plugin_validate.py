@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -230,6 +231,43 @@ def _check_oauth(report: ValidationReport, manifest: dict, plugin_dir: Path) -> 
     report.add("oauth", not problems, "; ".join(problems) or "clients valid")
     for warning in oauth_admission_warnings(manifest, plugin_dir):
         report.warn(warning)
+
+
+def _same_version(label: str, declared: str) -> bool:
+    from packaging.version import InvalidVersion, Version
+
+    try:
+        return label == declared or Version(label) == Version(declared)
+    except InvalidVersion:
+        return False
+
+
+def _check_entry_version(report: ValidationReport, manifest: Mapping[str, Any], entry: Optional[PluginCatalogEntry]) -> None:
+    """The entry's ``version`` label is the pinned manifest's (catalog rule 14). Both are optional."""
+    version = str(manifest.get("version") or "").strip()
+    if entry is not None and entry.version and version:
+        report.add("catalog entry version", _same_version(entry.version, version),
+                   f"entry says {entry.version}, the pinned manifest {version}")
+
+
+def _check_entry_capabilities(report: ValidationReport, manifest: dict, entry: Optional[PluginCatalogEntry]) -> None:
+    """The entry names every tool, hook, middleware and required env var the pinned manifest declares (catalog
+    rule 6): install prompts show the entry's list. Naming more hides nothing, so that only warns. Reads files
+    only, so it also holds for a pin this core cannot load."""
+    if entry is None:
+        return
+    for key in ("provides_tools", "provides_hooks", "provides_middleware", "requires_env"):
+        raw = manifest.get(key)
+        declared = {str(item.get("name") if isinstance(item, dict) else item)
+                    for item in (raw if isinstance(raw, list) else ())}
+        listed = set(getattr(entry.capabilities, key))
+        missing, extra = sorted(declared - listed), sorted(listed - declared)
+        report.add(f"catalog entry {key}", not missing,
+                   f"the entry's capabilities.{key} leaves out {', '.join(missing)}" if missing
+                   else "covers the pinned manifest")
+        if extra:
+            report.warn(f"the entry's capabilities.{key} names {', '.join(extra)}, "
+                        "which the pinned manifest does not declare")
 
 
 # ─── Capability probe (subprocess-isolated) ──────────────────────────────────
@@ -695,7 +733,8 @@ def validate_plugin_dir(
     """Run every admission check against *plugin_dir* and return the report. *probe* is
     ``(python argv prefix, env)`` for the capability probe (see ``_run_capability_probe``).
     *catalog_entry* is the entry being admitted: its ``reviewed_scan_findings`` apply to the
-    security scan when *plugin_dir* is checked out at its ``sha``."""
+    security scan when *plugin_dir* is checked out at its ``sha``, and what it says about the plugin
+    must match the manifest at that pin."""
     report = ValidationReport()
     plugin_dir = Path(plugin_dir)
 
@@ -745,6 +784,8 @@ def validate_plugin_dir(
     _check_legacy_config_key(report, manifest, plugin_dir)
     _check_requires_env(report, manifest)
     _check_oauth(report, manifest, plugin_dir)
+    _check_entry_version(report, manifest, catalog_entry)
+    _check_entry_capabilities(report, manifest, catalog_entry)
     _check_loadable(report, plugin_dir, manifest)
     _check_python_dependencies(report, plugin_dir)
     recorded = _check_capabilities(report, manifest, plugin_dir, probe)
@@ -926,6 +967,7 @@ def _validate_portable_plugin(report: ValidationReport, plugin_dir: Path,
         bool(name),
         "name present" if name else "plugin.json missing required 'name'",
     )
+    _check_entry_version(report, manifest, catalog_entry)
     from hermes_cli.agent_plugins import manifest_config_schema
     _check_config_spec(report, {"config_schema": manifest_config_schema(manifest)})
     for server_name, config in package.mcp_servers.items():

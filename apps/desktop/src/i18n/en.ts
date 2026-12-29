@@ -4365,7 +4365,6 @@ export const en: Translations = {
     cancelling: 'Cancelling...',
     cancelInstall: 'Cancel install',
     transcriptSaved: 'Full transcript saved to',
-    copiedOutput: 'Copied!',
     copyOutput: 'Copy output',
     reloadRetry: 'Reload and retry',
     openLogs: 'Open logs'

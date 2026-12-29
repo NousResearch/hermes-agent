@@ -88,9 +88,9 @@ export type OnboardingFlow =
   | { status: 'idle' }
   | { provider: OAuthProvider; status: 'starting' }
   | { code: string; provider: OAuthProvider; start: PkceStart; status: 'awaiting_user' }
-  | { copied: boolean; provider: OAuthProvider; start: DeviceStart; status: 'polling' }
+  | { copied: boolean; copyFailed?: boolean; provider: OAuthProvider; start: DeviceStart; status: 'polling' }
   | { provider: OAuthProvider; start: OAuthStartResponse; status: 'submitting' }
-  | { copied: boolean; provider: OAuthProvider; status: 'external_pending' }
+  | { copied: boolean; copyFailed?: boolean; provider: OAuthProvider; status: 'external_pending' }
   | CliLoginFlow
   // Another account (or one signed in again) joined the provider's pool; no model step follows.
   | { account: string; provider: OAuthProvider; status: 'cli_account_done' }
@@ -1378,11 +1378,10 @@ export function cancelOnboardingFlow() {
 }
 
 async function copyAndFlash(text: string, predicate: (flow: OnboardingFlow) => boolean) {
-  try {
-    await writeClipboardText(text)
-  } catch {
-    return
-  }
+  const copied = await writeClipboardText(text).then(
+    () => true,
+    () => false
+  )
 
   const { flow } = $desktopOnboarding.get()
 
@@ -1390,12 +1389,12 @@ async function copyAndFlash(text: string, predicate: (flow: OnboardingFlow) => b
     return
   }
 
-  setFlow({ ...flow, copied: true })
+  setFlow({ ...flow, copied, copyFailed: !copied })
   window.setTimeout(() => {
     const current = $desktopOnboarding.get().flow
 
     if (predicate(current) && 'copied' in current) {
-      setFlow({ ...current, copied: false })
+      setFlow({ ...current, copied: false, copyFailed: false })
     }
   }, COPY_FLASH_MS)
 }

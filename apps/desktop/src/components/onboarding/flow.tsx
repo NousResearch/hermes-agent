@@ -147,7 +147,12 @@ export function FlowPanel({
             : t.onboarding.externalPending(title)}
         </p>
         <RunOnMachine ctx={ctx} />
-        <CodeBlock copied={flow.copied} onCopy={() => void copyExternalCommand()} text={flow.provider.cli_command} />
+        <CodeBlock
+          copied={flow.copied}
+          failed={flow.copyFailed}
+          onCopy={() => void copyExternalCommand()}
+          text={flow.provider.cli_command}
+        />
         <FlowFooter
           left={
             flow.provider.docs_url ? (
@@ -169,7 +174,12 @@ export function FlowPanel({
   return (
     <Step title={t.onboarding.signInWith(title)}>
       <p className="text-sm text-muted-foreground">{t.onboarding.deviceCodeOpened(title)}</p>
-      <DeviceCode code={flow.start.user_code} copied={flow.copied} onCopy={() => void copyDeviceCode()} />
+      <DeviceCode
+        code={flow.start.user_code}
+        copied={flow.copied}
+        failed={flow.copyFailed}
+        onCopy={() => void copyDeviceCode()}
+      />
       <FlowFooter left={<DocsLink href={flow.start.verification_url}>{t.onboarding.reopenVerification}</DocsLink>}>
         <span className="flex items-center gap-2 text-xs text-muted-foreground">
           <Loader2 className="size-3 animate-spin" />
@@ -219,6 +229,7 @@ function cliSignInStep(
             <RunOnMachine ctx={ctx} />
             <CodeBlock
               copied={flow.copied}
+              failed={flow.copyFailed}
               onCopy={() => void copyExternalCommand()}
               text={flow.provider.cli_command}
             />
@@ -310,37 +321,55 @@ function Step({ children, title }: { children: React.ReactNode; title: string })
 
 // Device-code display: OTP-style — each character in its own readonly cell.
 // The whole row is the copy button (no side button, no checkmark); on copy the
-// cells flash emerald for feedback. Dashes render as quiet separators.
-export function DeviceCode({ code, copied, onCopy }: { code: string; copied: boolean; onCopy: () => void }) {
+// cells flash emerald for feedback, and a refused copy says so under them (toasts sit below this
+// layer). Dashes render as quiet separators.
+export function DeviceCode({
+  code,
+  copied,
+  failed,
+  onCopy
+}: {
+  code: string
+  copied: boolean
+  failed?: boolean
+  onCopy: () => void
+}) {
   const { t } = useI18n()
 
   return (
-    <button
-      aria-label={t.onboarding.copy}
-      className="group flex w-full items-center justify-center gap-1.5"
-      onClick={onCopy}
-      type="button"
-    >
-      {[...code].map((ch, i) =>
-        ch === '-' || ch === ' ' ? (
-          <span className="w-1.5 text-center text-lg text-muted-foreground" key={i}>
-            –
-          </span>
-        ) : (
-          <span
-            className={cn(
-              'flex size-10 items-center justify-center rounded-md border font-mono text-xl font-semibold uppercase transition-colors',
-              copied
-                ? 'border-primary/50 text-primary'
-                : 'border-(--stroke-nous) text-foreground group-hover:border-(--ui-stroke-secondary)'
-            )}
-            key={i}
-          >
-            {ch}
-          </span>
-        )
+    <div className="grid gap-2">
+      <button
+        aria-label={t.onboarding.copy}
+        className="group flex w-full items-center justify-center gap-1.5"
+        onClick={onCopy}
+        type="button"
+      >
+        {[...code].map((ch, i) =>
+          ch === '-' || ch === ' ' ? (
+            <span className="w-1.5 text-center text-lg text-muted-foreground" key={i}>
+              –
+            </span>
+          ) : (
+            <span
+              className={cn(
+                'flex size-10 items-center justify-center rounded-md border font-mono text-xl font-semibold uppercase transition-colors',
+                copied
+                  ? 'border-primary/50 text-primary'
+                  : 'border-(--stroke-nous) text-foreground group-hover:border-(--ui-stroke-secondary)'
+              )}
+              key={i}
+            >
+              {ch}
+            </span>
+          )
+        )}
+      </button>
+      {failed && (
+        <p className="text-center text-xs text-destructive" role="alert">
+          {t.common.copyFailed}
+        </p>
       )}
-    </button>
+    </div>
   )
 }
 
@@ -357,7 +386,17 @@ function RunOnMachine({ ctx }: { ctx: OnboardingContext }) {
   ) : null
 }
 
-function CodeBlock({ copied, onCopy, text }: { copied: boolean; onCopy: () => void; text: string }) {
+function CodeBlock({
+  copied,
+  failed,
+  onCopy,
+  text
+}: {
+  copied: boolean
+  failed?: boolean
+  onCopy: () => void
+  text: string
+}) {
   const { t } = useI18n()
 
   return (
@@ -367,7 +406,7 @@ function CodeBlock({ copied, onCopy, text }: { copied: boolean; onCopy: () => vo
         <span data-selectable-text="true">{text}</span>
       </code>
       <Button onClick={onCopy} size="sm" variant="outline">
-        {copied ? t.common.copied : t.onboarding.copy}
+        {copied ? t.common.copied : failed ? t.common.copyFailed : t.onboarding.copy}
       </Button>
     </div>
   )

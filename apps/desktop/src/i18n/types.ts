@@ -3783,7 +3783,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     cancelling: string
     cancelInstall: string
     transcriptSaved: string
-    copiedOutput: string
     copyOutput: string
     reloadRetry: string
     openLogs: string

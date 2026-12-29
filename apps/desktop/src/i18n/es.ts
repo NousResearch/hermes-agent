@@ -4864,7 +4864,6 @@ export const esOverrides = {
     cancelling: 'Cancelando...',
     cancelInstall: 'Cancelar instalación',
     transcriptSaved: 'Transcripción completa guardada en',
-    copiedOutput: '¡Copiado!',
     copyOutput: 'Copiar salida',
     reloadRetry: 'Recargar y reintentar',
     openLogs: 'Abrir registros'

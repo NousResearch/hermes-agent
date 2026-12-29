@@ -314,7 +314,6 @@ export const zhHantBoot = {
     cancelling: '取消中...',
     cancelInstall: '取消安裝',
     transcriptSaved: '完整記錄已儲存至',
-    copiedOutput: '已複製！',
     copyOutput: '複製輸出',
     reloadRetry: '重新載入並重試'
   },

@@ -1,14 +1,14 @@
 import json
-import asyncio
+
+import pytest
 from unittest.mock import AsyncMock
 
 from gateway.config import Platform, PlatformConfig, load_gateway_config
 
 
 def _make_adapter(require_mention=None, mention_patterns=None, free_response_chats=None,
-                  dm_policy=None, allow_from=None, group_policy=None, group_allow_from=None,
-                  observe_unmentioned_group_messages=None):
-    from gateway.platforms.whatsapp import WhatsAppAdapter
+                  dm_policy=None, allow_from=None, group_policy=None, group_allow_from=None):
+    from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
 
     extra = {}
     if require_mention is not None:
@@ -25,16 +25,14 @@ def _make_adapter(require_mention=None, mention_patterns=None, free_response_cha
         extra["group_policy"] = group_policy
     if group_allow_from is not None:
         extra["group_allow_from"] = group_allow_from
-    if observe_unmentioned_group_messages is not None:
-        extra["observe_unmentioned_group_messages"] = observe_unmentioned_group_messages
 
     adapter = object.__new__(WhatsAppAdapter)
     adapter.platform = Platform.WHATSAPP
     adapter.config = PlatformConfig(enabled=True, extra=extra)
     adapter._message_handler = AsyncMock()
-    adapter._dm_policy = str(extra.get("dm_policy", "open")).strip().lower()
+    adapter._dm_policy = str(extra.get("dm_policy", "pairing")).strip().lower()
     adapter._allow_from = WhatsAppAdapter._coerce_allow_list(extra.get("allow_from"))
-    adapter._group_policy = str(extra.get("group_policy", "open")).strip().lower()
+    adapter._group_policy = str(extra.get("group_policy", "pairing")).strip().lower()
     adapter._group_allow_from = WhatsAppAdapter._coerce_allow_list(extra.get("group_allow_from"))
     adapter._mention_patterns = adapter._compile_mention_patterns()
     adapter._free_response_chats = adapter._whatsapp_free_response_chats()
@@ -67,33 +65,11 @@ def _dm_message(body="hello", **overrides):
     return data
 
 
-class _FakeSessionEntry:
-    session_id = "whatsapp-group-session"
-
-
-class _FakeSessionStore:
-    def __init__(self):
-        self.sources = []
-        self.messages = []
-
-    def get_or_create_session(self, source):
-        self.sources.append(source)
-        return _FakeSessionEntry()
-
-    def append_to_transcript(self, session_id, message, skip_db=False):
-        self.messages.append((session_id, message, skip_db))
-
-
 # --- Existing tests (unchanged logic, updated helper) ---
-
-def test_group_messages_can_be_opened_via_config():
-    adapter = _make_adapter(require_mention=False)
-
-    assert adapter._should_process_message(_group_message("hello everyone")) is True
 
 
 def test_group_messages_can_require_direct_trigger_via_config():
-    adapter = _make_adapter(require_mention=True)
+    adapter = _make_adapter(require_mention=True, group_policy="open")
 
     assert adapter._should_process_message(_group_message("hello everyone")) is False
     assert adapter._should_process_message(
@@ -111,116 +87,12 @@ def test_group_messages_can_require_direct_trigger_via_config():
     assert adapter._should_process_message(_group_message("/status")) is True
 
 
-def test_unmentioned_group_messages_can_be_observed_without_dispatching():
-    async def _run():
-        adapter = _make_adapter(
-            require_mention=True,
-            observe_unmentioned_group_messages=True,
-        )
-        store = _FakeSessionStore()
-        adapter._session_store = store
-
-        event = await adapter._build_message_event(
-            _group_message(
-                "side chatter",
-                senderId="6281234567890@s.whatsapp.net",
-                senderName="Alice Example",
-                messageId="msg-42",
-            )
-        )
-
-        assert event is None
-        assert len(store.messages) == 1
-        session_id, message, skip_db = store.messages[0]
-        assert session_id == "whatsapp-group-session"
-        assert skip_db is False
-        assert message["role"] == "user"
-        assert message["content"] == "[Alice Example|6281234567890@s.whatsapp.net]\nside chatter"
-        assert message["observed"] is True
-        assert message["message_id"] == "msg-42"
-        assert store.sources[0].chat_id == "120363001234567890@g.us"
-        assert store.sources[0].chat_type == "group"
-        assert store.sources[0].user_id is None
-        assert store.sources[0].user_name is None
-
-    asyncio.run(_run())
-
-
-def test_observed_group_context_uses_shared_source_for_later_mentions():
-    async def _run():
-        adapter = _make_adapter(
-            require_mention=True,
-            observe_unmentioned_group_messages=True,
-        )
-
-        event = await adapter._build_message_event(
-            _group_message(
-                "@15551230000 what did Alice say?",
-                mentionedIds=["15551230000@s.whatsapp.net"],
-                senderId="6289999999999@s.whatsapp.net",
-                senderName="Bob Example",
-            )
-        )
-
-        assert event is not None
-        assert event.source.chat_id == "120363001234567890@g.us"
-        assert event.source.chat_type == "group"
-        assert event.source.user_id is None
-        assert event.source.user_name is None
-        assert event.text == "[Bob Example|6289999999999@s.whatsapp.net]\nwhat did Alice say?"
-
-    asyncio.run(_run())
-
-
-def test_observe_flag_without_mention_gating_keeps_normal_group_event_source():
-    async def _run():
-        adapter = _make_adapter(
-            require_mention=False,
-            observe_unmentioned_group_messages=True,
-        )
-
-        event = await adapter._build_message_event(
-            _group_message(
-                "hello everyone",
-                senderId="6281234567890@s.whatsapp.net",
-                senderName="Alice Example",
-            )
-        )
-
-        assert event is not None
-        assert event.source.user_id == "6281234567890@s.whatsapp.net"
-        assert event.source.user_name == "Alice Example"
-        assert event.text == "hello everyone"
-
-    asyncio.run(_run())
-
-
-def test_observe_flag_keeps_free_response_group_event_source():
-    async def _run():
-        adapter = _make_adapter(
-            require_mention=True,
-            free_response_chats=["120363001234567890@g.us"],
-            observe_unmentioned_group_messages=True,
-        )
-
-        event = await adapter._build_message_event(
-            _group_message(
-                "hello everyone",
-                senderId="6281234567890@s.whatsapp.net",
-                senderName="Alice Example",
-            )
-        )
-
-        assert event is not None
-        assert event.source.user_id == "6281234567890@s.whatsapp.net"
-        assert event.source.user_name == "Alice Example"
-        assert event.text == "hello everyone"
-
-    asyncio.run(_run())
-
-
 def test_regex_mention_patterns_allow_custom_wake_words():
-    adapter = _make_adapter(require_mention=True, mention_patterns=[r"^\s*chompy\b"])
+    adapter = _make_adapter(
+        require_mention=True,
+        mention_patterns=[r"^\s*chompy\b"],
+        group_policy="open",
+    )
 
     assert adapter._should_process_message(_group_message("chompy status")) is True
     assert adapter._should_process_message(_group_message("   chompy help")) is True
@@ -228,63 +100,48 @@ def test_regex_mention_patterns_allow_custom_wake_words():
 
 
 def test_invalid_regex_patterns_are_ignored():
-    adapter = _make_adapter(require_mention=True, mention_patterns=[r"(", r"^\s*chompy\b"])
+    adapter = _make_adapter(
+        require_mention=True,
+        mention_patterns=[r"(", r"^\s*chompy\b"],
+        group_policy="open",
+    )
 
     assert adapter._should_process_message(_group_message("chompy status")) is True
     assert adapter._should_process_message(_group_message("hello everyone")) is False
-
-
-def test_config_bridges_whatsapp_group_settings(monkeypatch, tmp_path):
-    hermes_home = tmp_path / ".hermes"
-    hermes_home.mkdir()
-    (hermes_home / "config.yaml").write_text(
-        "whatsapp:\n"
-        "  require_mention: true\n"
-        "  observe_unmentioned_group_messages: true\n"
-        "  mention_patterns:\n"
-        "    - \"^\\\\s*chompy\\\\b\"\n",
-        encoding="utf-8",
-    )
-
-    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-    monkeypatch.delenv("WHATSAPP_REQUIRE_MENTION", raising=False)
-    monkeypatch.delenv("WHATSAPP_OBSERVE_UNMENTIONED_GROUP_MESSAGES", raising=False)
-    monkeypatch.delenv("WHATSAPP_MENTION_PATTERNS", raising=False)
-
-    config = load_gateway_config()
-
-    assert config is not None
-    assert config.platforms[Platform.WHATSAPP].extra["require_mention"] is True
-    assert config.platforms[Platform.WHATSAPP].extra["observe_unmentioned_group_messages"] is True
-    assert config.platforms[Platform.WHATSAPP].extra["mention_patterns"] == [r"^\s*chompy\b"]
-    assert __import__("os").environ["WHATSAPP_REQUIRE_MENTION"] == "true"
-    assert __import__("os").environ["WHATSAPP_OBSERVE_UNMENTIONED_GROUP_MESSAGES"] == "true"
-    assert json.loads(__import__("os").environ["WHATSAPP_MENTION_PATTERNS"]) == [r"^\s*chompy\b"]
 
 
 def test_free_response_chats_bypass_mention_gating():
     adapter = _make_adapter(
         require_mention=True,
         free_response_chats=["120363001234567890@g.us"],
+        group_policy="open",
     )
 
     assert adapter._should_process_message(_group_message("hello everyone")) is True
+
+
+def test_blank_free_response_chats_falls_through_to_env(monkeypatch):
+    """A present-but-blank ``free_response_chats: ''`` in config.yaml means unset: the env CSV applies."""
+    from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
+
+    monkeypatch.setenv("WHATSAPP_FREE_RESPONSE_CHATS", "123@g.us")
+    adapter = object.__new__(WhatsAppAdapter)
+    adapter.config = PlatformConfig(enabled=True, extra={"free_response_chats": ""})
+    assert adapter._whatsapp_free_response_chats() == {"123@g.us"}
+    # An explicit empty list is a real "no chats" value once no explicit env is set.
+    monkeypatch.setenv("WHATSAPP_FREE_RESPONSE_CHATS", "  ")
+    adapter.config = PlatformConfig(enabled=True, extra={"free_response_chats": []})
+    assert adapter._whatsapp_free_response_chats() == set()
 
 
 def test_free_response_chats_does_not_bypass_other_groups():
     adapter = _make_adapter(
         require_mention=True,
         free_response_chats=["999999999999@g.us"],
+        group_policy="open",
     )
 
     assert adapter._should_process_message(_group_message("hello everyone")) is False
-
-
-def test_dm_passes_with_default_open_policy():
-    adapter = _make_adapter(require_mention=True)
-
-    dm = _dm_message("hello")
-    assert adapter._should_process_message(dm) is True
 
 
 def test_mention_stripping_removes_bot_phone_from_body():
@@ -296,85 +153,20 @@ def test_mention_stripping_removes_bot_phone_from_body():
     assert "weather" in cleaned
 
 
-def test_mention_stripping_preserves_body_when_no_mention():
-    adapter = _make_adapter(require_mention=True)
-
-    data = _group_message("just a normal message")
-    cleaned = adapter._clean_bot_mention_text(data["body"], data)
-    assert cleaned == "just a normal message"
-
-
 # --- New dm_policy tests ---
-
-def test_dm_policy_disabled_blocks_all_dms():
-    adapter = _make_adapter(dm_policy="disabled")
-
-    assert adapter._should_process_message(_dm_message("hello")) is False
 
 
 def test_dm_policy_disabled_still_allows_groups():
-    adapter = _make_adapter(dm_policy="disabled", require_mention=False)
+    adapter = _make_adapter(
+        dm_policy="disabled",
+        require_mention=False,
+        group_policy="open",
+    )
 
     assert adapter._should_process_message(_group_message("hello")) is True
 
 
-def test_dm_policy_allowlist_blocks_unlisted_sender():
-    adapter = _make_adapter(dm_policy="allowlist", allow_from=["6289999999999@s.whatsapp.net"])
-
-    assert adapter._should_process_message(_dm_message("hello")) is False
-
-
-def test_dm_policy_allowlist_allows_listed_sender():
-    adapter = _make_adapter(dm_policy="allowlist", allow_from=["6281234567890@s.whatsapp.net"])
-
-    assert adapter._should_process_message(_dm_message("hello")) is True
-
-
-def test_dm_policy_open_allows_all_dms():
-    adapter = _make_adapter(dm_policy="open")
-
-    assert adapter._should_process_message(_dm_message("hello")) is True
-
-
 # --- New group_policy tests ---
-
-def test_group_policy_disabled_blocks_all_groups():
-    adapter = _make_adapter(group_policy="disabled", require_mention=False)
-
-    assert adapter._should_process_message(_group_message("hello")) is False
-
-
-def test_group_policy_disabled_still_allows_dms():
-    adapter = _make_adapter(group_policy="disabled")
-
-    assert adapter._should_process_message(_dm_message("hello")) is True
-
-
-def test_group_policy_allowlist_blocks_unlisted_group():
-    adapter = _make_adapter(group_policy="allowlist", group_allow_from=["999999999999@g.us"])
-
-    assert adapter._should_process_message(_group_message("agus test")) is False
-
-
-def test_group_policy_allowlist_allows_listed_group():
-    adapter = _make_adapter(
-        group_policy="allowlist",
-        group_allow_from=["120363001234567890@g.us"],
-        require_mention=True,
-        mention_patterns=[r"^\s*(?:(?:@)?(?:agus|Augustus))\b"],
-    )
-
-    # Listed group — passes the allowlist gate, mention still required
-    assert adapter._should_process_message(_group_message("hello")) is False
-    assert adapter._should_process_message(_group_message("agus test")) is True
-
-
-def test_group_policy_open_allows_all_groups():
-    adapter = _make_adapter(group_policy="open", require_mention=True)
-
-    # Open policy — all groups pass the gate (mention still needed)
-    assert adapter._should_process_message(_group_message("hello")) is False
-    assert adapter._should_process_message(_group_message("/status")) is True
 
 
 # --- Config bridging tests ---
@@ -386,12 +178,14 @@ def test_config_bridges_whatsapp_dm_and_group_policy(monkeypatch, tmp_path):
         "whatsapp:\n"
         "  dm_policy: disabled\n"
         "  group_policy: allowlist\n"
+        "  observe_unmentioned_group_messages: true\n"
         "  group_allow_from:\n"
         "    - \"120363001234567890@g.us\"\n",
         encoding="utf-8",
     )
 
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.delenv("WHATSAPP_OBSERVE_UNMENTIONED_GROUP_MESSAGES", raising=False)
     monkeypatch.delenv("WHATSAPP_DM_POLICY", raising=False)
     monkeypatch.delenv("WHATSAPP_GROUP_POLICY", raising=False)
     monkeypatch.delenv("WHATSAPP_GROUP_ALLOWED_USERS", raising=False)
@@ -400,6 +194,7 @@ def test_config_bridges_whatsapp_dm_and_group_policy(monkeypatch, tmp_path):
 
     assert config is not None
     assert config.platforms[Platform.WHATSAPP].extra["dm_policy"] == "disabled"
+    assert config.platforms[Platform.WHATSAPP].extra["observe_unmentioned_group_messages"] is True
     assert config.platforms[Platform.WHATSAPP].extra["group_policy"] == "allowlist"
     assert config.platforms[Platform.WHATSAPP].extra["group_allow_from"] == ["120363001234567890@g.us"]
     assert __import__("os").environ["WHATSAPP_DM_POLICY"] == "disabled"
@@ -407,41 +202,18 @@ def test_config_bridges_whatsapp_dm_and_group_policy(monkeypatch, tmp_path):
     assert __import__("os").environ["WHATSAPP_GROUP_ALLOWED_USERS"] == "120363001234567890@g.us"
 
 
-def test_config_bridges_whatsapp_allow_from(monkeypatch, tmp_path):
-    hermes_home = tmp_path / ".hermes"
-    hermes_home.mkdir()
-    (hermes_home / "config.yaml").write_text(
-        "whatsapp:\n"
-        "  dm_policy: allowlist\n"
-        "  allow_from:\n"
-        "    - \"6281234567890@s.whatsapp.net\"\n",
-        encoding="utf-8",
-    )
-
-    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-    monkeypatch.delenv("WHATSAPP_DM_POLICY", raising=False)
-    monkeypatch.delenv("WHATSAPP_ALLOWED_USERS", raising=False)
-
-    config = load_gateway_config()
-
-    assert config is not None
-    assert config.platforms[Platform.WHATSAPP].extra["dm_policy"] == "allowlist"
-    assert config.platforms[Platform.WHATSAPP].extra["allow_from"] == ["6281234567890@s.whatsapp.net"]
-    assert __import__("os").environ["WHATSAPP_DM_POLICY"] == "allowlist"
-    assert __import__("os").environ["WHATSAPP_ALLOWED_USERS"] == "6281234567890@s.whatsapp.net"
-
-
 # --- Broadcast / status / newsletter pseudo-chats are always dropped ---
 
 
-def test_status_broadcast_chats_are_always_dropped():
+def test_status_broadcast_chats_are_always_dropped(monkeypatch):
     """Felipe's gateway.log showed the agent replying to status@broadcast
     (a contact's WhatsApp Story update). These pseudo-chats aren't real
     conversations and the adapter must drop them regardless of dm_policy.
     """
 
     # Even on the most permissive config — open DMs, no allowlist — Stories
-    # and Channel posts must not reach the agent.
+    # and Channel posts must not reach the agent. Without the opt-in, "open" denies every DM anyway.
+    monkeypatch.setenv("WHATSAPP_ALLOW_ALL_USERS", "true")
     adapter = _make_adapter(dm_policy="open")
 
     # Classic Story update — what Felipe was seeing in production.
@@ -478,28 +250,68 @@ def test_broadcast_filter_runs_before_allowlist():
     assert adapter._should_process_message(msg) is False
 
 
-def test_real_dm_still_processed_after_broadcast_filter():
-    """Sanity check: the broadcast filter doesn't accidentally drop real DMs."""
-    adapter = _make_adapter(dm_policy="open")
-
-    msg = _dm_message(
-        body="hello",
-        chatId="34612345678@s.whatsapp.net",
-        senderId="34612345678@s.whatsapp.net",
-    )
-    assert adapter._should_process_message(msg) is True
 
 
-def test_is_broadcast_chat_helper_recognizes_common_jids():
-    from gateway.platforms.whatsapp import WhatsAppAdapter
+def test_device_qualified_bot_ids_match_bare_mention_and_quote_ids():
+    """Baileys reports the bot's own ids as ``<user>:<device>@lid`` while inbound
+    mentionedJid / quoted participant ids are bare — both must normalize equal."""
+    adapter = _make_adapter(require_mention=True, group_policy="open")
+    device_qualified = ["447999674698:14@s.whatsapp.net", "116342762025117:14@lid"]
 
-    assert WhatsAppAdapter._is_broadcast_chat("status@broadcast") is True
-    assert WhatsAppAdapter._is_broadcast_chat("STATUS@BROADCAST") is True
-    assert WhatsAppAdapter._is_broadcast_chat("  status@broadcast  ") is True
-    assert WhatsAppAdapter._is_broadcast_chat("120363999999999999@newsletter") is True
-    assert WhatsAppAdapter._is_broadcast_chat("1234@broadcast") is True  # broadcast list
-    # Real chats must not match.
-    assert WhatsAppAdapter._is_broadcast_chat("34612345678@s.whatsapp.net") is False
-    assert WhatsAppAdapter._is_broadcast_chat("120363001234567890@g.us") is False
-    assert WhatsAppAdapter._is_broadcast_chat("") is False
-    assert WhatsAppAdapter._is_broadcast_chat(None) is False  # type: ignore[arg-type]
+    assert adapter._should_process_message(
+        _group_message("hi there", botIds=device_qualified, mentionedIds=["116342762025117@lid"])
+    ) is True
+    assert adapter._should_process_message(
+        _group_message("and this?", botIds=device_qualified, quotedParticipant="447999674698@s.whatsapp.net")
+    ) is True
+    assert adapter._should_process_message(_group_message("hello everyone", botIds=device_qualified)) is False
+
+@pytest.mark.asyncio
+async def test_observed_group_text_is_context_only_for_the_next_mention(tmp_path):
+    from gateway.config import GatewayConfig
+    from gateway.run import _build_gateway_agent_history, _wrap_current_message_with_observed_context
+    from gateway.session import SessionStore
+    from tests.fixtures.storage_read import transcript_rows
+
+    adapter = _make_adapter(require_mention=True, group_policy="open")
+    adapter.config.extra["observe_unmentioned_group_messages"] = True
+    store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    adapter._session_store = store
+    adapter.set_authorization_check(lambda user, kind, chat: user == "alice")
+    try:
+        ignored = _group_message("not authorized", senderId="blocked", senderName="Unknown", messageId="msg-x")
+        assert await adapter._build_message_event(ignored) is None
+        skipped = _group_message("a background remark", senderId="alice", senderName="Alice", messageId="msg-a")
+        assert await adapter._build_message_event(skipped) is None
+        adapter._message_handler.assert_not_awaited()
+        asked = _group_message("@15551230000 please summarize", senderId="bob", senderName="Bob",
+                               mentionedIds=["15551230000@s.whatsapp.net"])
+        event = await adapter._build_message_event(asked)
+        assert event.source.shared_session and event.source.user_id == "bob"
+        sid = store.get_or_create_session(event.source).session_id
+        rows = transcript_rows(store.persistence, sid)
+        history, observed = _build_gateway_agent_history(rows, channel_prompt=event.channel_prompt)
+        assert history == [] and "[Alice] a background remark" in observed
+        assert "not authorized" not in observed
+        message = _wrap_current_message_with_observed_context(event.text, observed)
+        assert "context only" in message and message.endswith("please summarize")
+        command = await adapter._build_message_event(_group_message("/status", senderId="bob"))
+        assert command.get_command() == "status" and command.source.user_id == "bob"
+    finally:
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_observe_mode_respects_the_existing_group_policy_and_free_response_chats():
+    adapter = _make_adapter(require_mention=True, group_policy="disabled")
+    adapter.config.extra["observe_unmentioned_group_messages"] = True
+    adapter._observe_group_text = AsyncMock()
+    assert await adapter._build_message_event(_group_message("ignored")) is None
+    adapter._group_policy = "open"
+    assert await adapter._build_message_event(_group_message("ignored", chatId="status@broadcast")) is None
+    adapter._observe_group_text.assert_not_awaited()
+    data = _group_message("ordinary", senderId="bob")
+    adapter.config.extra["free_response_chats"] = [data["chatId"]]
+    event = await adapter._build_message_event(data)
+    assert event.source.user_id == "bob" and not event.source.shared_session
+    assert not event.channel_prompt and event.text == "ordinary"

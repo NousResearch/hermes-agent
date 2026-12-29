@@ -18,7 +18,7 @@ from agent.codex_responses_adapter import _summarize_user_message_for_log, extra
 from agent.error_surface import auth_kind
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
 from agent.iteration_budget import allows_another_model_call
-from agent.memory_delta import prompt_shows_withheld_memory
+from agent.memory_delta import stored_prompt_fits_chat
 from agent.message_metadata import append_message, without_persistence_fields
 from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_surrogates
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_rough
@@ -992,9 +992,7 @@ def _stored_prompt_matches_runtime(agent, prompt: str) -> bool:
     stored_cwd = runtime_host_value(prompt, "Current working directory")
     if stored_cwd and stored_cwd != str(resolve_agent_cwd()):
         return False
-    from agent.user_device_prompt import stored_prompt_matches_device
-    # The user's computer was turned on/off or changed, or the saved memory is withheld from this chat now.
-    if not stored_prompt_matches_device(agent, prompt) or prompt_shows_withheld_memory(agent, prompt):
+    if not stored_prompt_fits_chat(agent, prompt):  # user's computer changed, or saved memory is withheld now
         return False
     # Platform is deliberately NOT an identity field: a surface switch does not invalidate the
     # stored bytes, it only makes their interface section out of date, and that is corrected by

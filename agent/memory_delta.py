@@ -142,11 +142,14 @@ def stage_memory_note(agent: Any, prompt: Any, messages: list[Any]) -> None:
     agent._memory_note = _HEAD + lines if lines else ""
 
 
-def prompt_shows_withheld_memory(agent: Any, prompt: str) -> bool:
-    """Whether a stored prompt predates ``privacy.private_memory`` applying to this chat, so it is not reused."""
+def stored_prompt_fits_chat(agent: Any, prompt: str) -> bool:
+    """Whether a stored prompt may be reused: it describes this agent's user device, and it shows no saved memory
+    that ``privacy.private_memory`` now withholds from the chat."""
+    from agent.user_device_prompt import stored_prompt_matches_device
     from tools.memory_tool_store import entries_in_prompt
-    return getattr(agent, "withhold_saved_memory", False) is True and any(
-        entries_in_prompt(prompt, target) != [] for target in _LABELS)
+    withheld = getattr(agent, "withhold_saved_memory", False) is True
+    return stored_prompt_matches_device(agent, prompt) and not (
+        withheld and any(entries_in_prompt(prompt, target) != [] for target in _LABELS))
 
 
 def without_memory_note(text: str) -> str:

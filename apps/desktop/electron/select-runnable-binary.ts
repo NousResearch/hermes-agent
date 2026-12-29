@@ -1,9 +1,12 @@
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+
 export interface RunnableBinaryOptions {
   /** Ordered candidate absolute paths, highest preference first. */
   candidates: string[]
   fileExists: (filePath: string) => boolean
   /** Probe: does this candidate actually execute (`<binary> --version`)? */
-  binaryRuns: (filePath: string) => boolean
+  binaryRuns: (filePath: string) => Promise<boolean>
 }
 
 /**
@@ -27,44 +30,52 @@ export interface RunnableBinaryOptions {
  *   2. a candidate that merely exists
  *   3. null — caller falls back to its own PATH/bare-name resolution
  */
-export function selectRunnableBinary(opts: RunnableBinaryOptions): string | null {
+export async function selectRunnableBinary(opts: RunnableBinaryOptions): Promise<string | null> {
   const existing = opts.candidates.filter(opts.fileExists)
 
-  return existing.find(opts.binaryRuns) || existing[0] || null
-}
-
-/** Marker on the error runGit rejects with when the git binary itself could not be spawned. */
-export const GIT_UNUSABLE = 'git-unusable'
-
-const SPAWN_FAILURE_REASONS: Record<string, string> = {
-  ENOENT: 'not found',
-  EACCES: 'permission denied',
-  EBADARCH: 'Bad CPU type in executable'
-}
-
-/**
- * Turn a child-process 'error' (the binary never ran, as opposed to running
- * and exiting nonzero) into an actionable local-executable message.
- *
- * Without this the caller shows the update-server/network copy plus the raw
- * `spawn Unknown system error -86` — a network claim for a local Intel-only
- * git that macOS refuses to launch (EBADARCH is errno 86 on Darwin, surfaced by
- * Node as errno -86 with no `code`). The message names the binary that failed
- * so the user can replace it; nothing in this path is a network problem.
- *
- * Returns null for anything that is not a spawn-level failure so those keep
- * their existing wording.
- */
-export function describeGitSpawnFailure(error: any, binaryPath: string): string | null {
-  const code = error?.code || (error?.errno === -86 ? 'EBADARCH' : '')
-  const reason = SPAWN_FAILURE_REASONS[code]
-
-  if (!reason) {
-    return null
+  for (const candidate of existing) {
+    if (await opts.binaryRuns(candidate)) {
+      return candidate
+    }
   }
 
-  return (
-    `Git on this computer cannot run (${binaryPath}: ${reason}). ` +
-    'Install a Git build for this machine (on macOS: `xcode-select --install`) and check again.'
-  )
+  return existing[0] ?? null
+}
+
+// Keep the existing five-second budget without holding Electron's event loop.
+export async function binaryRuns(candidate: string): Promise<boolean> {
+  try {
+    const child = spawn(candidate, ['--version'], { stdio: 'ignore', timeout: 5000, windowsHide: true })
+    const [code] = await once(child, 'close')
+
+    return code === 0 && !child.killed
+  } catch {
+    return false
+  }
+}
+
+// Multiple windows can ask for the same binary while the first probe is
+// pending: share that work. A found binary is kept while `stillThere` says so;
+// a miss (or a bare-name fallback that names no file) is looked up again, so a
+// Git installed or unpacked later is picked up.
+export function cachedBinaryResolver(
+  resolve: () => Promise<string | null>,
+  stillThere: (binary: string) => boolean = () => true
+): () => Promise<string | null> {
+  let found: string | null = null
+  let pending: Promise<string | null> | undefined
+
+  return () => {
+    if (found && stillThere(found)) {
+      return Promise.resolve(found)
+    }
+
+    pending ??= resolve()
+      .then(selected => (found = selected))
+      .finally(() => {
+        pending = undefined
+      })
+
+    return pending
+  }
 }

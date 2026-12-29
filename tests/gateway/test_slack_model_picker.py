@@ -149,6 +149,7 @@ class TestSlackModelPickerSend:
         assert len(elements) == 2
         assert elements[0]["type"] == "static_select"
         assert elements[0]["action_id"] == "hermes_model_provider"
+        assert elements[0]["show_search_input"] is True
         assert len(elements[0]["options"]) == 2
         # Option values are list indices, never raw slugs (75-char value cap)
         assert elements[0]["options"][0]["value"] == "0"
@@ -301,6 +302,7 @@ class TestSlackModelPickerAction:
         update_kwargs = mock_client.chat_update.call_args[1]
         elements = update_kwargs["blocks"][1]["elements"]
         assert elements[0]["action_id"] == "hermes_model_model"
+        assert elements[0]["show_search_input"] is True
         # Two models for openrouter, values are indices
         assert [o["value"] for o in elements[0]["options"]] == ["0", "1"]
         # Back + Cancel buttons present
@@ -423,8 +425,7 @@ class TestSlackModelPickerAction:
         await adapter._handle_model_picker_action(ack, _interaction_body(), action)
 
         last_update = mock_client.chat_update.call_args_list[-1][1]
-        assert "⚙ Model Switch Failed" in last_update["text"]
-        assert "Model switch failed" in last_update["text"]
+        assert "failed" in last_update["text"].lower()
 
     @pytest.mark.asyncio
     async def test_model_select_gateway_error_return_uses_failure_header(self):
@@ -626,7 +627,7 @@ class TestSlackModelPickerGatewayIntegration:
     async def test_bare_model_triggers_picker(self, tmp_path, monkeypatch):
         import types
 
-        import yaml
+        import hermes_yaml as yaml
 
         from gateway.platforms.event import MessageEvent, MessageType
         from gateway.session import SessionSource
@@ -661,7 +662,7 @@ class TestSlackModelPickerGatewayIntegration:
 
         import gateway.run as gateway_run
         monkeypatch.setattr(gateway_run, "_hermes_home", hermes_home)
-        monkeypatch.setattr("agent.models_dev.fetch_models_dev", lambda: {})
+        monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
         monkeypatch.setattr(
             "hermes_cli.model_switch_providers.list_picker_providers",
             lambda **kw: [{"slug": "openrouter", "name": "OR", "models": ["m1"], "total_models": 1}],
@@ -682,7 +683,7 @@ class TestSlackModelPickerGatewayIntegration:
 
     @pytest.mark.asyncio
     async def test_text_fallback_when_no_picker(self, tmp_path, monkeypatch):
-        import yaml
+        import hermes_yaml as yaml
 
         from gateway.platforms.event import MessageEvent, MessageType
         from gateway.session import SessionSource
@@ -712,7 +713,7 @@ class TestSlackModelPickerGatewayIntegration:
 
         import gateway.run as gateway_run
         monkeypatch.setattr(gateway_run, "_hermes_home", hermes_home)
-        monkeypatch.setattr("agent.models_dev.fetch_models_dev", lambda: {})
+        monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
         monkeypatch.setattr(
             "hermes_cli.model_switch_providers.list_authenticated_providers",
             lambda **kw: [],

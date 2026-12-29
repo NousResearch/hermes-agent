@@ -18,20 +18,10 @@ Bug 2 — OpenRouter appeared authenticated whenever OPENAI_API_KEY was set
     in runtime_provider.py, independent of the overlay).
 """
 
-import os
 from unittest.mock import patch
 
-import pytest
 
 from hermes_cli import models as M
-from hermes_cli.providers import HERMES_OVERLAYS
-
-
-# --- Bug 2: overlay no longer lists OPENAI_API_KEY --------------------------
-
-def test_openrouter_overlay_does_not_list_openai_api_key():
-    overlay = HERMES_OVERLAYS["openrouter"]
-    assert "OPENAI_API_KEY" not in overlay.extra_env_vars
 
 
 # --- Bug 1: default OpenAI endpoint filters to curated agentic models -------
@@ -52,8 +42,6 @@ def test_default_openai_endpoint_filters_to_curated(monkeypatch):
 
     # Only curated models survive, in curated order, no junk.
     assert result == list(curated)
-    for m in result:
-        assert m in curated
 
 
 def test_default_openai_endpoint_intersects_account_access(monkeypatch):

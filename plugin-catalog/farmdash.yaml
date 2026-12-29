@@ -1,0 +1,22 @@
+name: farmdash
+title: FarmDash
+repo: https://github.com/Parmasanandgarlic/farmdash-openclaw-skills
+sha: b595cfd1b2b11efc7b28e1e5ac1c9eb65703b7f5
+subdir: hermes-plugin
+version: "0.1.0"
+maintainer: FarmDash
+tier: community
+category: tools
+requires_hermes: ">=0.23.4"
+platforms: [windows]
+readme: true
+docs_url: https://www.farmdash.one/agents
+description: "Research broad DeFi markets and assess the limits of the evidence with ten FarmDash skills (activated only when the user explicitly requests FarmDash or FarmDash Trail Heat) and a hosted MCP research connection. The FarmDash team publishing this package operates www.farmdash.one and its MCP server, and FarmDash may earn referral or routing fees from venues it links to. The portable package includes no executable. Queries go to www.farmdash.one and results enter the user's Hermes model context. Keyless access uses service quotas. The package supplies no account key, payment or signing mechanism. A same-name native MCP configuration can replace its URL and untrusted setting. The reviewed commit pins package files. The service controls current tool availability. Disclosure — The FarmDash team that publishes this plugin operates www.farmdash.one and its hosted MCP server; the skills send your DeFi research questions there and the results enter your model context, and FarmDash may earn referral or routing fees from venues it links to."
+known_issues:
+  - "Only the Windows CLI host lifecycle (Hermes 0.23.4 and 0.23.6) has been exercised. Linux, macOS, Hermes Desktop, and messaging gateways remain unverified."
+  - "Account, private-wallet, trading, and payment operations are unavailable in the portable public-research connector. The 98-case real-model Hermes evaluation remains pending owner-approved model budget and dedicated credentials."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

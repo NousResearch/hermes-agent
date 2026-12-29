@@ -1,4 +1,7 @@
-import { brandFor } from '@/lib/mcp-brands'
+import { type ReactNode, useEffect, useState } from 'react'
+
+import { BrandMark } from '@/components/brand-mark'
+import { curatedBrandFor, inferredBrandFor } from '@/lib/mcp-brands'
 import { cn } from '@/lib/utils'
 
 import { AvatarChip, monogramFor } from './avatar-chip'
@@ -9,6 +12,8 @@ import { Favicon } from './favicon'
  *  this without the visual layer knowing that type exists. */
 export interface ConnectorLogoSubject {
   docs?: string
+  /** True for Hermes-native platform/session tools that wear the Hermes wing mark. */
+  hermes?: boolean
   homepage?: string
   /** The vendor's own mark, served as a public SVG; connector rows always carry one. */
   iconUrl?: string
@@ -72,8 +77,9 @@ export function connectorLogoSource(subject: ConnectorLogoSubject): string {
  */
 export function ConnectorLogo({ className, connector }: { className?: string; connector: ConnectorLogoSubject }) {
   const label = connector.title || connector.name
-  const brand = brandFor(connector.name)
-  const icon = brand ? '' : (connector.iconUrl ?? '')
+  const curated = curatedBrandFor(connector.name)
+  const icon = curated ? '' : (connector.iconUrl ?? '')
+  const brand = curated ?? (icon ? null : inferredBrandFor(connector.name, connector.url))
   const site = brand || icon ? '' : connectorLogoSource(connector)
 
   return (
@@ -90,4 +96,113 @@ export function ConnectorLogo({ className, connector }: { className?: string; co
       ) : undefined}
     </AvatarChip>
   )
+}
+
+/**
+ * Compact inline service mark for chat tool rows (14px, matching `ToolIcon`
+ * and `FileTypeIcon`). Walks the same single-owner ladder as `ConnectorLogo`,
+ * but falls back to the row's normal tool glyph instead of a letter monogram
+ * when a custom local MCP server has no brand, advertised icon, or public site.
+ */
+export function ToolServiceLogo({
+  className,
+  fallback,
+  size = '0.875rem',
+  subject
+}: {
+  className?: string
+  fallback: ReactNode
+  size?: number | string
+  subject: ConnectorLogoSubject
+}) {
+  const curated = curatedBrandFor(subject.name)
+  const [iconFailed, setIconFailed] = useState(false)
+
+  useEffect(() => {
+    setIconFailed(false)
+  }, [subject.iconUrl])
+
+  const dimension = { height: size, width: size }
+
+  if (subject.hermes) {
+    return (
+      <span
+        className={cn('inline-grid shrink-0 place-items-center overflow-hidden rounded-[0.1875rem]', className)}
+        data-service-logo="hermes"
+        data-slot="tool-service-logo"
+        style={dimension}
+        title={subject.title || 'Hermes'}
+      >
+        <BrandMark className="size-full" />
+      </span>
+    )
+  }
+
+  const renderBrand = (brand: NonNullable<ReturnType<typeof curatedBrandFor>>) => {
+    const Glyph = brand.Icon
+
+    return (
+      <span
+        className={cn('inline-grid shrink-0 place-items-center', className)}
+        data-service-logo={subject.name}
+        data-slot="tool-service-logo"
+        style={dimension}
+        title={subject.title || subject.name}
+      >
+        <Glyph
+          aria-hidden
+          className={cn('size-full', brand.monochrome && 'text-(--ui-text-secondary)')}
+          style={brand.monochrome ? undefined : { color: brand.color }}
+        />
+      </span>
+    )
+  }
+
+  if (curated) {
+    return renderBrand(curated)
+  }
+
+  if (subject.iconUrl && !iconFailed) {
+    return (
+      <span
+        className={cn('inline-grid shrink-0 place-items-center overflow-hidden rounded-[0.1875rem]', className)}
+        data-service-logo={subject.name}
+        data-slot="tool-service-logo"
+        style={dimension}
+        title={subject.title || subject.name}
+      >
+        <img
+          alt=""
+          aria-hidden
+          className="size-full object-contain"
+          onError={() => setIconFailed(true)}
+          src={subject.iconUrl}
+        />
+      </span>
+    )
+  }
+
+  const inferred = inferredBrandFor(subject.name, subject.url)
+
+  if (inferred) {
+    return renderBrand(inferred)
+  }
+
+  const site = connectorLogoSource(subject)
+
+  if (site) {
+    return (
+      <span
+        className={cn('inline-grid shrink-0 place-items-center overflow-hidden rounded-[0.1875rem]', className)}
+        data-service-logo={subject.name}
+        data-slot="tool-service-logo"
+        style={dimension}
+        title={subject.title || subject.name}
+      >
+        <Favicon fallback={fallback} showSpinner={false} url={site} />
+      </span>
+    )
+  }
+
+  return <>{fallback}</>
 }

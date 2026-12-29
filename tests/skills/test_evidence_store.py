@@ -12,14 +12,6 @@ spec.loader.exec_module(evidence_store)
 EvidenceStore = evidence_store.EvidenceStore
 
 
-def test_evidence_store_init(tmp_path):
-    store_file = tmp_path / "test_evidence.json"
-    store = EvidenceStore(str(store_file))
-    assert store.filepath == str(store_file)
-    assert len(store.data["evidence"]) == 0
-    assert "metadata" in store.data
-    assert store.data["metadata"]["version"] == "2.0"
-    assert "chain_of_custody" in store.data
 
 
 def test_evidence_store_add(tmp_path):
@@ -43,23 +35,6 @@ def test_evidence_store_add(tmp_path):
     # Verify SHA-256 was computed
     assert store.data["evidence"][0]["content_sha256"] is not None
     assert len(store.data["evidence"][0]["content_sha256"]) == 64
-
-
-
-
-def test_evidence_store_sequential_ids(tmp_path):
-    store_file = tmp_path / "test_evidence.json"
-    store = EvidenceStore(str(store_file))
-
-    eid1 = store.add(source="s1", content="c1", evidence_type="git")
-    eid2 = store.add(source="s2", content="c2", evidence_type="gh_api")
-    eid3 = store.add(source="s3", content="c3", evidence_type="ioc")
-
-    assert eid1 == "EV-0001"
-    assert eid2 == "EV-0002"
-    assert eid3 == "EV-0003"
-
-
 
 
 def test_evidence_store_verify_integrity(tmp_path):

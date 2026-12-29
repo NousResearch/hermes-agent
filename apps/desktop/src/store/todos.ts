@@ -2,22 +2,22 @@ import { atom, computed } from 'nanostores'
 
 import { keyedTimeouts } from '@/lib/keyed-timeouts'
 import { stableRecord } from '@/lib/stable-array'
-import { parseTodoRevision, parseTodos, type TodoItem } from '@/lib/todos'
+import { latestSessionTodoSnapshot, parseTodoRevision, parseTodos, type TodoItem } from '@/lib/todos'
 
 import { $sessions, lineageAliases } from './session'
-import { $sessionStates } from './session-states'
+import { $storedIdByRuntime } from './stored-id-by-runtime'
 
 /**
  * Live todo list per runtime session, rendered by the composer status stack
  * (the inline transcript panel is gone). Fed from two places:
  *
  * - live `todo` tool events (use-message-stream)
- * - stored-session hydration (desktop-controller) — but only when the list is
- *   still in flight, so reopening an old chat doesn't pin its finished plan
- *   above the composer forever.
+ * - session snapshots that restore work in flight or finish a live list.
  */
 export const $todosBySession = atom<Record<string, TodoItem[]>>({})
 export const $todoRevisionsBySession = atom<Record<string, number>>({})
+/** Last authoritative snapshot, separate from the transient live panel. */
+export const $retainedTodosBySession = atom<Record<string, TodoItem[]>>({})
 
 export const todoListActive = (todos: readonly TodoItem[]) =>
   todos.some(t => t.status === 'pending' || t.status === 'in_progress')
@@ -31,8 +31,8 @@ let todoProgress: Readonly<Record<string, string>> = {}
  *  count toward either side of the fraction. Values are the rendered "X/Y"
  *  string — primitives, so stableRecord can suppress no-op emits. */
 export const $todoProgressBySession = computed(
-  [$todosBySession, $sessionStates, $sessions],
-  (todosMap, states, sessions) => {
+  [$todosBySession, $storedIdByRuntime, $sessions],
+  (todosMap, bindings, sessions) => {
     const next: Record<string, string> = {}
 
     for (const [runtimeId, todos] of Object.entries(todosMap)) {
@@ -44,7 +44,7 @@ export const $todoProgressBySession = computed(
 
       const progress = `${counted.filter(t => t.status === 'completed').length}/${counted.length}`
 
-      for (const alias of lineageAliases(states[runtimeId]?.storedSessionId ?? runtimeId, sessions)) {
+      for (const alias of lineageAliases(bindings[runtimeId] ?? runtimeId, sessions)) {
         next[alias] = progress
       }
     }
@@ -57,8 +57,8 @@ export const $todoProgressBySession = computed(
 // history. Rehydration runs *after* a turn completes, so an active list (last
 // item still pending/in_progress) is stale — the turn ended without a final
 // `todo` update — and must NOT be re-pinned (that would undo the turn-end
-// clear and, because it's read back from history, resurrect on restart). Only
-// a finished list is restored, so its short linger shows the last checkmark.
+// clear and, because it's read back from history, resurrect on restart). A
+// finished list can still supply the last checkmark for an existing panel.
 // Returns null when there's nothing to restore (caller should clear).
 export function todosForHydration(todos: readonly TodoItem[] | null): TodoItem[] | null {
   return todos && !todoListActive(todos) ? [...todos] : null
@@ -69,6 +69,11 @@ export function todosForHydration(todos: readonly TodoItem[] | null): TodoItem[]
 // drops out of the stack on its own.
 const FINISHED_LINGER_MS = 4_000
 const clearTimers = keyedTimeouts()
+
+const hasSessionTodos = (map: Record<string, TodoItem[]>, sid: string): boolean => Object.hasOwn(map, sid)
+
+const getSessionTodos = (map: Record<string, TodoItem[]>, sid: string): TodoItem[] | undefined =>
+  hasSessionTodos(map, sid) ? map[sid] : undefined
 
 function acceptRevision(sid: string, revision?: null | number): boolean {
   const revisions = $todoRevisionsBySession.get()
@@ -91,6 +96,33 @@ function acceptRevision(sid: string, revision?: null | number): boolean {
   return true
 }
 
+function retainSessionTodos(sid: string, todos: TodoItem[]) {
+  const current = $retainedTodosBySession.get()
+
+  if (todos.length) {
+    $retainedTodosBySession.set({ ...current, [sid]: todos })
+  } else if (sid in current) {
+    const { [sid]: _drop, ...rest } = current
+    $retainedTodosBySession.set(rest)
+  }
+}
+
+function sameChecklist(live: readonly TodoItem[], todos: readonly TodoItem[]) {
+  return (
+    live.length === todos.length &&
+    todos.every((item, index) => {
+      const previous = live[index]
+
+      return (
+        item.id === previous.id &&
+        item.content === previous.content &&
+        item.status === previous.status &&
+        item.parent === previous.parent
+      )
+    })
+  )
+}
+
 export function setSessionTodos(sid: string, todos: TodoItem[], revision?: null | number) {
   if (!sid) {
     return
@@ -100,10 +132,28 @@ export function setSessionTodos(sid: string, todos: TodoItem[], revision?: null 
     return
   }
 
+  // An unversioned tool.start is optimistic, not a durable result.
+  if (revision != null) {
+    retainSessionTodos(sid, todos)
+  }
+
+  const finished = !todoListActive(todos)
+
+  // The linger is for a live list's last checkmark. Resume and transcript
+  // refresh can replay the same result, sometimes without its revision.
+  // Keep it for review, but don't open a panel or restart its countdown.
+  if (finished) {
+    const live = getSessionTodos($todosBySession.get(), sid)
+
+    if (!live?.length || sameChecklist(live, todos)) {
+      return
+    }
+  }
+
   clearTimers.cancel(sid)
   $todosBySession.set({ ...$todosBySession.get(), [sid]: todos })
 
-  if (!todoListActive(todos)) {
+  if (finished) {
     clearTimers.schedule(sid, FINISHED_LINGER_MS, () => dropSessionTodos(sid, false))
   }
 }
@@ -113,7 +163,7 @@ function dropSessionTodos(sid: string, forgetRevision: boolean) {
 
   const map = $todosBySession.get()
 
-  if (sid in map) {
+  if (hasSessionTodos(map, sid)) {
     const { [sid]: _drop, ...rest } = map
     $todosBySession.set(rest)
   }
@@ -121,15 +171,29 @@ function dropSessionTodos(sid: string, forgetRevision: boolean) {
   if (forgetRevision) {
     const revisions = $todoRevisionsBySession.get()
 
-    if (sid in revisions) {
+    if (Object.hasOwn(revisions, sid)) {
       const { [sid]: _drop, ...rest } = revisions
       $todoRevisionsBySession.set(rest)
     }
+
+    retainSessionTodos(sid, [])
   }
 }
 
 export function clearSessionTodos(sid: string) {
   dropSessionTodos(sid, true)
+}
+
+export function clearAllSessionTodos() {
+  const ids = new Set([
+    ...Object.keys($todosBySession.get()),
+    ...Object.keys($todoRevisionsBySession.get()),
+    ...Object.keys($retainedTodosBySession.get())
+  ])
+
+  for (const sid of ids) {
+    clearSessionTodos(sid)
+  }
 }
 
 // Drop a still-active todo list (any pending/in_progress item) — used at turn
@@ -138,7 +202,7 @@ export function clearSessionTodos(sid: string) {
 // composer forever. A finished list is left untouched so its short linger
 // still shows the last checkmark landing.
 export function clearActiveSessionTodos(sid: string) {
-  const todos = $todosBySession.get()[sid]
+  const todos = getSessionTodos($todosBySession.get(), sid)
 
   if (!todos || !todoListActive(todos)) {
     return
@@ -166,11 +230,33 @@ export function restoreSessionTodosFromSnapshot(sid: string, snapshot: unknown, 
     return
   }
 
+  applySessionTodos(sid, todos, revision, running)
+}
+
+/** A paired tool result, even an empty legacy list, takes precedence over
+ * optimistic arguments. Return whether the transcript supplied one. */
+export function restoreSessionTodosFromHistory(sid: string, messages: readonly { parts?: unknown }[]): boolean {
+  const snapshot = latestSessionTodoSnapshot(messages)
+
+  if (!snapshot || !sid) {
+    return false
+  }
+
+  applySessionTodos(sid, snapshot.todos, snapshot.revision, false)
+
+  return true
+}
+
+function applySessionTodos(sid: string, todos: TodoItem[], revision: null | number, running: boolean) {
   const visible = running ? todos : todosForHydration(todos)
 
-  if (visible !== null) {
+  if (visible?.length) {
     setSessionTodos(sid, visible, revision)
   } else if (acceptRevision(sid, revision)) {
+    if (revision != null) {
+      retainSessionTodos(sid, todos)
+    }
+
     dropSessionTodos(sid, false)
   }
 }

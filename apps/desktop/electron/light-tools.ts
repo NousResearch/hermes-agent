@@ -172,6 +172,8 @@ export class LightTools {
   private removed = false
   private active?: LightToolName[]
   private pending?: { controller: AbortController; done: Promise<void> }
+  /** Settles once a running job has this build's own tools in place, before any download it goes on to. */
+  private unpacked?: PromiseWithResolvers<void>
 
   constructor(private readonly host: LightToolsHost) {}
 
@@ -259,11 +261,16 @@ export class LightTools {
     let ended: LightToolsState['status'] | null
     this.status = 'installing'
     this.removed = false
+    this.unpacked = Promise.withResolvers()
     this.active = names
     try {
       for (const name of names) {
         await removeTree(stage)
         await this.installOne(name, this.host.pins[name]!, stage, signal)
+        if (this.host.pins[name]!.bundled && name !== names.at(-1)) {
+          this.host.changed()
+          this.unpacked?.resolve()
+        }
       }
       ended = null
     } catch (error) {
@@ -275,6 +282,7 @@ export class LightTools {
     await removeTree(stage).catch(() => undefined)
     this.status = ended
     this.active = undefined
+    this.unpacked = undefined
     this.host.changed()
   }
 
@@ -317,7 +325,7 @@ export class LightTools {
     const missing = () => this.wanted().filter(name => this.host.pins[name]!.bundled)
     // A job already on a tool settles it for this caller too: never start over what failed or the user cancelled.
     const joined = this.active ?? []
-    await this.pending?.done
+    await (this.unpacked ? Promise.race([this.pending?.done, this.unpacked.promise]) : this.pending?.done)
     const names = missing().filter(name => !joined.includes(name))
     if (names.length) {
       await (this.pending?.done ?? this.run(signal => this.install(names, signal)))

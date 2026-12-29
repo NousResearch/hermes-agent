@@ -899,8 +899,10 @@ class DurableStateMixin:
         stored = stored or 0
         if not carry or stored > self.compression_count:
             self.compression_count = stored
-        elif self.compression_count > stored:
-            self._durable_write("set_compression_count", "compression count", self.compression_count)
+        elif self.compression_count > stored and self._durable_write(
+                "set_compression_count", "compression count", self.compression_count):
+            # Memory holds every committed compaction whose own write failed: this write stored them.
+            self._unsaved_committed_compactions = 0
 
     def carry_compression_count(self, count: int) -> None:
         """A rotated child continues its parent's compaction count (#146153): never lower than ``count``."""

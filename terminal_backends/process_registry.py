@@ -723,8 +723,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         from agent.session_client_env import toolchain_environ
         env = _terminal_env(_sanitize_subprocess_env(toolchain_environ(routed_terminal_base()), env_vars))
         env.pop("HERMES_SESSION_REPLY_SURFACE", None)  # a fact about this turn, which the process outlives
-        env["PYTHONUNBUFFERED"] = "1"
-        return env
+        return env | {"PYTHONUNBUFFERED": "1"}
 
     def _track_started(self, session: ProcessSession, reader_target, reader_name: str, extra_args=()) -> None:
         """Register before the reader can publish completion, even for an exited child."""

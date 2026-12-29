@@ -1475,6 +1475,7 @@ class _LoopState:
     api_duration: Any = None
     assistant_message: Any = None
     _iteration_budget_charged: bool = False
+    _iteration_start: tuple[int, bool] = (0, False)  # call count and grace flag before it (``turn.deferral``)
     # The turn's recall-visibility state: the live builder always seeds TurnContext.turn_recall (_CTX_FIELDS).
     # Last and optional so a keyword builder that predates it keeps working: None judges each request afresh.
     _turn_recall: Any = None
@@ -1505,6 +1506,7 @@ def _run_phase(fn, agent, state: _LoopState, **extra):
     verdict = fn(agent, **{n: extra[n] if n in extra else getattr(state, n) for n in params})
     if fn is begin_iteration:
         state._iteration_budget_charged = verdict.action != "break" and not was_grace
+        state._iteration_start = (state.api_call_count, was_grace)
     latched = _LATCHED_VERDICT_FIELDS.get(getattr(fn, "__name__", ""), ())
     for f in fields(verdict):
         if f.name in ("action", "result"):

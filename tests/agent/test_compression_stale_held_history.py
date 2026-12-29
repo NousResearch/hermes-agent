@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.compaction.persistence.store import commit_compaction
 from persistence.conversation.messages import ConversationRequest
 from persistence.core.errors import StoreContention
 from tests.fixtures.storage_read import conversation, transcript_rows
@@ -306,3 +307,30 @@ def test_the_committed_history_is_taken_only_when_every_row_of_the_turn_is_in_it
     assert len(returned) < len(held) and any("FIRST SUMMARY" in str(m["content"]) for m in returned)
     assert returned[-1]["content"] == held[-1]["content"]
     assert returned[-1]["_row_id"] == transcript_rows(store, sid)[-1]["id"]
+
+
+def test_a_commit_that_keeps_the_row_count_is_taken_too(tmp_path, monkeypatch):
+    """One huge early reply becomes one summary row: the turn's rows stay where they were, the chat is far smaller."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    store = storage_handle(tmp_path)
+    sid = "same-count-session"
+    seed_session(store, sid, "telegram", model="test/model")
+    seed_messages(store, sid, {"role": "user", "content": "first"}, {"role": "assistant", "content": FILLER * 40},
+                  *({"role": role, "content": f"{role} {i}"} for i in range(3) for role in ("user", "assistant")),
+                  {"role": "user", "content": "the new question"})
+    agent = _agent(store, sid)
+    held = _loaded(store, sid)
+    summary = {"role": "assistant", "content": "FIRST SUMMARY", "_compressed_summary": True}
+    commit_compaction(None, store, sid, [dict(held[0]), summary, *map(dict, held[2:])],
+                      watermark=held[-1]["_row_id"], tail_count=len(held) - 2)
+    agent._current_turn_message_uid = held[-1]["message_uid"]
+    agent._active_session_turn_lease_holder = "this-turn"
+    try:
+        with patch.object(agent.context_compressor, "_generate_summary", return_value="SECOND SUMMARY") as again:
+            returned, _ = agent._compress_context(held, "sys", approx_tokens=80_000, trigger="overflow")
+    finally:
+        agent.close()
+
+    assert again.call_count == 0 and len(returned) == len(held)
+    assert [m["content"] for m in returned[:3]] == ["first", "FIRST SUMMARY", "user 0"]
+    assert returned[-1]["content"] == "the new question"

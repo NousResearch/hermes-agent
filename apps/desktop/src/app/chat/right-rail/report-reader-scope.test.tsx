@@ -186,13 +186,69 @@ describe('cited report: Select All and Find cover the rendered document only', (
     const outline = await openOutline(container)
     const body = container.querySelector<HTMLElement>('[data-preview-body]')!
 
+    // From the outline, the menu command selects the document, never the window.
     act(() => within(outline).getByRole('button', { name: 'Density' }).focus())
-    expect(setPreviewSelectAllActive).toHaveBeenLastCalledWith(false)
+    expect(setPreviewSelectAllActive).toHaveBeenLastCalledWith(true)
+    act(() => command?.())
+    expect(window.getSelection()!.toString()).toContain('Ice report')
+    expect(window.getSelection()!.toString()).not.toContain('Outline')
+    expect(window.getSelection()!.toString()).not.toContain('Sidebar')
 
+    window.getSelection()!.removeAllRanges()
     act(() => body.focus())
     expect(setPreviewSelectAllActive).toHaveBeenLastCalledWith(true)
     act(() => command?.())
     expect(window.getSelection()!.toString()).toContain('Ice report')
+    expect(window.getSelection()!.toString()).not.toContain('Outline')
+
+    // Outside the reader, the window keeps its own Select All.
+    act(() => (window.document.activeElement as HTMLElement | null)?.blur())
+    expect(setPreviewSelectAllActive).toHaveBeenLastCalledWith(false)
+  })
+
+  it('selects the document, not the window, on Ctrl+A from a focused outline or evidence control', async () => {
+    const { container } = renderFile(REPORT)
+    const outline = await openOutline(container)
+    const button = within(outline).getByRole('button', { name: 'Density' })
+
+    fireEvent.click(button)
+    act(() => button.focus())
+    expect(pressSelectAll(button)).toBe(false)
+
+    const fromOutline = window.getSelection()!.toString()
+
+    expect(fromOutline).toContain('Ice report')
+    expect(fromOutline).not.toContain('Outline')
+    expect(fromOutline).not.toContain('Sources cited here')
+    expect(fromOutline).not.toContain('Sidebar')
+
+    window.getSelection()!.removeAllRanges()
+
+    const jump = within(container.querySelector<HTMLElement>('[data-slot="report-evidence"]')!).getByRole('button', {
+      name: 'Go to paragraph 1'
+    })
+
+    act(() => jump.focus())
+    expect(pressSelectAll(jump)).toBe(false)
+    expect(window.getSelection()!.toString()).toContain('Ice report')
+    expect(window.getSelection()!.toString()).not.toContain('Sources cited here')
+  })
+
+  it('lets the document scroller own the margin: it fills the document pane beside the outline', async () => {
+    const { container } = renderFile(REPORT)
+    const body = container.querySelector<HTMLElement>('[data-preview-body]')!
+    const reader = container.querySelector<HTMLElement>('[data-slot="report-reader"]')!
+
+    // The scroller, not the centered content, fills the pane, so a click in its margin focuses it.
+    expect(body.className).toContain('h-full')
+    expect(body.className).toContain('overflow-auto')
+    expect(body.firstElementChild?.matches('[data-preview-markdown]')).toBe(true)
+    expect(body.parentElement?.closest('[data-preview-body]')).toBeNull()
+    expect(reader.contains(body)).toBe(true)
+
+    fireEvent.mouseDown(body)
+    act(() => body.focus())
+    expect(pressSelectAll(body)).toBe(false)
     expect(window.getSelection()!.toString()).not.toContain('Outline')
   })
 

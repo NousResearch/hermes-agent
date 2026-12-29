@@ -13,6 +13,7 @@ import {
 import { ExternalLink } from '@/lib/external-link'
 import { cn } from '@/lib/utils'
 
+import { previewSelectAllScopeProps } from './preview-select-all'
 import { useOwnerMessages } from './report-owner-messages'
 import { type Retrieval, retrievalsBySource } from './report-retrievals'
 
@@ -391,7 +392,13 @@ function CitedReport({
   const selected = outline.find(section => section.id === selectedId) ?? null
 
   return (
-    <div className="@container/report h-full min-h-0" data-slot="report-reader" ref={rootRef}>
+    // ⌘A from the outline or evidence selects the document, never the whole window.
+    <div
+      className="@container/report h-full min-h-0"
+      data-slot="report-reader"
+      ref={rootRef}
+      {...previewSelectAllScopeProps}
+    >
       <div className="flex h-full min-h-0 flex-col @2xl/report:flex-row">
         {/* Not a scroller: the document's own Select All scroller fills it. */}
         <div

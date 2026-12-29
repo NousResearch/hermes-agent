@@ -6,19 +6,27 @@ import { comboFromEvent } from '@/lib/keybinds/combo'
 // Fields that already have their own select-all, which ⌘A must keep.
 const NATIVE_SELECT_ALL = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
 const PREVIEW_BODY = '[data-preview-body]'
+// A view around one body whose other controls (a report's outline and
+// evidence) select that body's text, never the whole window.
+const SELECT_ALL_SCOPE = '[data-preview-select-all-scope]'
 
 // Windowed bodies register the whole buffer their DOM renders only a slice of.
 // The holder is read at copy time, so it always names the current text.
 const fullTexts = new WeakMap<Element, { current: string | undefined }>()
 
-/** The preview body that owns Select All for focus on `element`, or null when
- *  focus is outside any body or in a field with its own select-all. */
+/** The preview body that owns Select All for focus on `element` (its own, or
+ *  the one its select-all scope wraps), or null when focus is outside any body
+ *  or in a field with its own select-all. */
 function selectAllOwner(element: Element | null): HTMLElement | null {
   if (!element || element.closest(NATIVE_SELECT_ALL)) {
     return null
   }
 
-  return element.closest<HTMLElement>(PREVIEW_BODY)
+  return (
+    element.closest<HTMLElement>(PREVIEW_BODY) ??
+    element.closest(SELECT_ALL_SCOPE)?.querySelector<HTMLElement>(PREVIEW_BODY) ??
+    null
+  )
 }
 
 function elementOf(node: Node | null): Element | null {
@@ -94,6 +102,26 @@ function installMenuBridge(): () => void {
     document.removeEventListener('focusout', publish)
     window.removeEventListener('focus', publish)
     bridge.setPreviewSelectAllActive?.(false)
+  }
+}
+
+/** Props for a view around one preview body whose other controls (a report's
+ *  outline and evidence) sit outside it: ⌘A / Ctrl+A, and macOS's Edit →
+ *  Select All, from those controls select that body's text, not the window. */
+export const previewSelectAllScopeProps = {
+  'data-preview-select-all-scope': '',
+  onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
+    // The body's own handler has already claimed a press inside it.
+    if (event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) {
+      return
+    }
+
+    const body = comboFromEvent(event.nativeEvent) === 'mod+a' ? selectAllOwner(event.target as Element) : null
+
+    if (body) {
+      event.preventDefault()
+      window.getSelection()?.selectAllChildren(body)
+    }
   }
 }
 

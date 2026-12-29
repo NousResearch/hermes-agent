@@ -248,6 +248,33 @@ def test_gated_ticks_end_rows_retain_receipts_and_never_replay(owner):
     asyncio.run(probe())
 
 
+@pytest.mark.parametrize('job_id', ['...', 'a\tb'])
+def test_a_monitor_job_id_that_names_no_folder_skips_only_the_saved_files(owner, job_id):
+    """Such an id comes from a hand-edited or restored jobs.json. The change still reaches the agent
+    and is recorded, so the next unchanged tick is suppressed."""
+    from cron import jobs, scheduler
+    job = _jobs(owner.home)['monitor']
+    jobs.save_jobs([{**job, 'id': job_id}], removed_ids={job['id']})
+
+    async def probe():
+        _, authority, db = await _serve(owner.home)
+        try:
+            for _ in range(2):
+                _make_due(job_id)
+                assert await asyncio.to_thread(scheduler.tick, verbose=False) == 1
+                await _settled(authority)
+                stored = jobs.get_job(job_id)
+                assert (stored['last_status'], stored['last_error']) == ('ok', None)
+            assert len(_admissions(db)) == 1
+        finally:
+            _stop(authority, db)
+
+    asyncio.run(probe())
+    assert owner.server.requests
+    output = owner.home / 'cron' / 'output'
+    assert [p for p in output.rglob('*') if p.is_file()] == []
+
+
 def _ungated_submit(job, **kwargs):
     """What a firer without the pre-admission gate does: submit, and let the owner gate."""
     from cron import scheduler_authority

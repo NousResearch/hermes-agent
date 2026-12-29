@@ -85,6 +85,19 @@ def test_run_one_job_agent_declared_failure_is_delivered_verbatim(monkeypatch, e
     assert (incident["failure_type"], incident["error"]) == ("agent", evidence)
 
 
+@pytest.mark.parametrize("job_id", ["...", "a\tb", "../escape"])
+def test_a_job_id_that_names_no_folder_loses_only_the_saved_file(monkeypatch, job_id):
+    """jobs.json is not validated on load, so such a job runs; its result is still delivered."""
+    from cron.jobs import get_cron_output_dir, save_job_output
+
+    calls = _patch_pipeline(monkeypatch)
+    monkeypatch.setattr(s, "save_job_output", save_job_output)
+
+    assert s.run_one_job({"id": job_id, "name": "restored", "deliver": "telegram"}) is True
+    assert calls == [("run_job", job_id), ("enqueue", job_id), ("mark", job_id, True)]
+    assert list(get_cron_output_dir().parent.rglob("*.md")) == []
+
+
 def test_run_one_job_marker_mentioned_in_report_stays_successful(monkeypatch):
     """Only the exact first line is control text; quoted markers remain report content."""
     calls = _patch_pipeline(

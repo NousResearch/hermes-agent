@@ -117,6 +117,7 @@ import { stampSecondaryProfileOwner } from '@/store/session-event-provenance'
 import {
   $attentionSessionIds,
   $focusedRuntimeId,
+  $runtimeStatus,
   $sessionOwnerHoldRevision,
   $sessionTiles,
   $workingSessionIds,
@@ -126,7 +127,8 @@ import {
   openTileGatewayScopes,
   reconcileBusyStatesOnReconnect,
   recordSessionEventScope,
-  resetTileRuntimeBindings
+  resetTileRuntimeBindings,
+  runtimeSessionOwner
 } from '@/store/session-states'
 import { isMainWindow, isPeerInstanceWindow, isRestartedWindow, relayedWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
 
@@ -1376,7 +1378,7 @@ export function useGatewayBoot({
     })
     const offPrimaryRecovery = registerPrimaryGatewayRecovery(gateway, primaryRecovery)
 
-    const offGatewayReconnect = registerGatewayReconnect(async (options?: GatewayReconnectOptions) => {
+    const reconnectActive = async (options?: GatewayReconnectOptions) => {
       if (cancelled || !bootCompleted || $gatewaySwitching.get()) {
         return
       }
@@ -1479,27 +1481,51 @@ export function useGatewayBoot({
         },
         'manual'
       )
-    })
+    }
+    const offGatewayReconnect = registerGatewayReconnect(reconnectActive)
 
-    // Registry lifecycle: a removed connection's secondaries must close NOW
-    // (remote/cloud have no local process whose death would drop the socket —
-    // they'd keep streaming ghost events); a materially edited one is
-    // disposed AND re-dialed so its sockets target the new endpoint.
-    const offConnectionsChanged = desktop.connections?.onChanged?.(payload => {
-      if (!payload || typeof payload.connectionId !== 'string') {
+    // Only a proven different connection can safely be ignored, even across shared profiles.
+    let editedPrimary: string | null = null
+    const drainPrimaryEdit = () => {
+      const connection = primaryConnection
+      if (!editedPrimary || connection?.connectionId !== editedPrimary || !bootCompleted ||
+        !isActivePrimary() || $gatewaySwitching.get()) {
+        return
+      }
+      if (Object.entries($runtimeStatus.get()).some(([id, status]) => {
+        const owner = runtimeSessionOwner(id)
+        return (status.busy || status.needsInput) && (!owner || typeof owner === 'string' || owner.connectionId === editedPrimary)
+      })) {
         return
       }
 
-      // 'saved' is a pure registry-refresh push (new connection or label
-      // rename — #95393): no endpoint moved, so there is nothing to dispose,
-      // redial, or forget. useConnectionsRegistry re-pulls the snapshot.
-      if (payload.reason === 'saved') {
+      editedPrimary = null
+      // A healthy old URL passes the normal probe. Only the startup route needs its cached
+      // descriptor dropped: main already retired the pool for explicit getConnectionFor routes.
+      void reconnectActive({ forceRevalidate: !connection.registryScoped }).catch(error =>
+        notifyError(error, translateNow('boot.errors.desktopBootFailed'))
+      )
+    }
+
+    // Removal stops ghost events immediately; a material edit redials the affected sockets.
+    const offConnectionsChanged = desktop.connections?.onChanged?.(payload => {
+      // A new row or label rename only refreshes the registry (#95393).
+      if (!payload || typeof payload.connectionId !== 'string' || payload.reason === 'saved') {
         return
       }
 
       disposeSecondariesForConnection(payload.connectionId, { redial: payload.reason === 'updated' })
 
-      if (payload.reason !== 'updated') {
+      if (payload.reason === 'updated') {
+        if (primaryConnection?.connectionId === payload.connectionId &&
+          (primaryConnection.registryScoped || primaryConnection.source === 'registry')) {
+          editedPrimary = payload.connectionId
+          drainPrimaryEdit()
+        }
+      } else {
+        if (editedPrimary === payload.connectionId) {
+          editedPrimary = null
+        }
         // Nothing can dial the removed source again: drop the persisted exact
         // owner hints naming it so its sessions are not pinned (fail-closed)
         // to a route that no longer exists.
@@ -1532,12 +1558,7 @@ export function useGatewayBoot({
     // (the gateway behind it keeps running). The active profile is always spared.
     // Do not key this off `entry.retained` — that flag only skips dispose-after-
     // RPC; idle prune is what reclaims hover-warmed sockets after you leave.
-    // Scopes with a running or needs-input session: registry-scoped
-    // (connectionId, profile) keys plus the bare profile of every live local
-    // session. Two sources can expose the same profile name (every source has
-    // a 'default'), so bare profile names can't represent a non-local
-    // source's liveness without keeping the wrong gateway alive. Feeds the
-    // pruner's keep-set and the wake probe's in-flight-work signal.
+    // Keep exact registry scopes alongside local profile names: every source has a 'default'.
     const liveWorkScopes = (): Set<string> => {
       const live = new Set([...$workingSessionIds.get(), ...$attentionSessionIds.get()])
       const scopes = liveSessionScopes()
@@ -1552,6 +1573,7 @@ export function useGatewayBoot({
     }
 
     const recomputeKeptGateways = () => {
+      drainPrimaryEdit()
       const keep = new Set([...liveWorkScopes(), ...foregroundSessionScopes()])
 
       for (const scope of openTileGatewayScopes()) {
@@ -1572,6 +1594,7 @@ export function useGatewayBoot({
     // its viewers); only this recompute tick remains.
     const pruneTimer = setInterval(() => recomputeKeptGateways(), 60_000)
 
+    const offRuntimeStatus = $runtimeStatus.listen(drainPrimaryEdit)
     const offWorking = $workingSessionIds.subscribe(() => recomputeKeptGateways())
     const offAttention = $attentionSessionIds.subscribe(() => recomputeKeptGateways())
     const offActiveSession = $activeSessionId.subscribe(() => recomputeKeptGateways())
@@ -1923,6 +1946,7 @@ export function useGatewayBoot({
       wakeRecovery.dispose()
       reconnectGate.dispose()
       clearInterval(pruneTimer)
+      offRuntimeStatus()
       offWorking()
       offAttention()
       offActiveSession()

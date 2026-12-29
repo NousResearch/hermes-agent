@@ -103,4 +103,4 @@ def test_a_wider_plugin_key_is_not_put_back_for_a_composite(tmp_path, builtin_na
 
 def test_a_pick_covering_a_builtin_named_plugin_key_keeps_it(tmp_path, builtin_named_plugin_keys):
     # ``coding`` already holds delegate_task, so the ``delegation`` key adds nothing the pick did not grant.
-    assert _toolsets(tmp_path, builtin_named_plugin_keys, ['coding']) == {'coding', 'delegation'}
+    assert _toolsets(tmp_path, builtin_named_plugin_keys, ['coding']) == {'coding', 'delegation', 'wake'}

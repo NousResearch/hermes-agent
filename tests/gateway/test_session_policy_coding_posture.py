@@ -4,7 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-FOCUS = {'agent': {'coding_context': 'focus'}, 'platform_toolsets': {'cli': ['terminal'], 'acp': ['terminal']}}
+FOCUS = {'agent': {'coding_context': 'focus'}, 'platform_toolsets': {'cli': ['terminal'], 'acp': ['terminal']},
+         'known_builtin_toolsets': {'cli': ['wake'], 'acp': ['wake']}}  # offered and declined: no back-fill
 
 
 def create(params, config, **kwargs):

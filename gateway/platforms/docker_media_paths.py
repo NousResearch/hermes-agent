@@ -346,8 +346,8 @@ def _inferred_docker_mounts() -> list[tuple[Path, Path]]:
     if not _docker_env_active():
         return []
     roots = _default_docker_workspace_host_roots()
-    if not roots and _cwd_mount_enabled() and not _workspace_volume_taken():
-        roots = _mounted_workspace_cwd()  # a container that is not persistent mounts it too
+    if _cwd_mount_enabled() and not _workspace_volume_taken():
+        roots = [*roots, *_mounted_workspace_cwd()]  # a container that is not persistent mounts it too
     mounts = [(root, Path("/workspace")) for root in (*roots, *_session_workspaces())]
     with contextlib.suppress(OSError):
         sandboxes = get_sandbox_dir() / "docker"

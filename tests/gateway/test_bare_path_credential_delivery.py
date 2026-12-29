@@ -282,10 +282,12 @@ def test_credentials_in_a_sessions_own_folder_are_refused_without_its_container(
         home, inferred, monkeypatch, persistent, source, mounted, bound):
     """A session's folder can differ from ``TERMINAL_CWD``, and idle cleanup or a teardown removes its container."""
     default, own = home.parent / "default-project", home.parent / "own-project"
-    default.mkdir()
+    inferred(default, "/workspace")
     inferred(own, "/workspace")
     monkeypatch.setenv("TERMINAL_CWD", str(default))
     monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", persistent)
+    if bound:  # a turn: with its session, the container is keyed to the session's own folder
+        monkeypatch.setenv("HERMES_SESSION_KEY", "agent:main:discord:dm:1")
     monkeypatch.setattr("tools.terminal_tool._active_environments", {})
     monkeypatch.setattr("tools.terminal_tool._task_env_overrides", {
         "s1": {"cwd": str(own), **source}, "s2": {"docker_image": "x"}, "s3": {"cwd": ["x"], "cwd_source": "session"}})
@@ -296,6 +298,9 @@ def test_credentials_in_a_sessions_own_folder_are_refused_without_its_container(
         for rel in _MOVED_HOME_STORES:
             assert (validate_media_delivery_path(str(own / rel)) is None) is mounted, rel
         assert validate_media_delivery_path(str(own / "report.pdf")) == report
+        for rel in _MOVED_HOME_STORES:  # the default project is some other session's /workspace
+            assert validate_media_delivery_path(str(default / rel)) is None, rel
+        assert validate_media_delivery_path(str(default / "report.pdf")) == str((default / "report.pdf").resolve())
         monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{default}:/workspace"]))
         assert validate_media_delivery_path(str(own / ".netrc")) == str((own / ".netrc").resolve())
 

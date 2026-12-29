@@ -323,7 +323,9 @@ def _apply_tui_python_env(env: dict) -> None:
     from hermes_cli.main import PROJECT_ROOT
     env["HERMES_PYTHON_SRC_ROOT"] = str(PROJECT_ROOT)
     env["HERMES_PYTHON"] = sys.executable
-    env["HERMES_TUI_OWNER_ONLY_FILES"] = "0" if files_are_shared() else "1"
+    # The dashboard starts chats for other profiles: the rule is the one of the home the child writes to.
+    home = env.get("HERMES_HOME")
+    env["HERMES_TUI_OWNER_ONLY_FILES"] = "0" if files_are_shared(Path(home) if home else None) else "1"
 
     cwd = str(env.get("HERMES_CWD") or "").strip()
     if not cwd or not Path(cwd).is_dir():

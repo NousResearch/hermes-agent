@@ -10,12 +10,18 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from hermes_cli.profile_env import is_process_home
 from hermes_constants import _container_or_chmod_skipped, get_managed_system
 
 
-def files_are_shared() -> bool:
-    """Whether this install shares its files between accounts."""
-    return get_managed_system() is not None or _container_or_chmod_skipped()
+def files_are_shared(home: Path | None = None) -> bool:
+    """Whether this install shares its files between accounts. ``home`` names the home the files go
+    to when a launcher writes for another profile: only that home's own marker says who manages it."""
+    if home is None or is_process_home(home):
+        managed = get_managed_system()
+    else:
+        managed = get_managed_system(home, use_process_env=False)
+    return managed is not None or _container_or_chmod_skipped()
 
 
 def owner_only_opener(path: str, flags: int) -> int:

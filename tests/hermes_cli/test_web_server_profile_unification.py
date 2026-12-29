@@ -633,6 +633,28 @@ class TestProfileScopedChatPty:
         # Scoped chat must NOT attach to the dashboard's in-memory gateway.
         assert "HERMES_TUI_GATEWAY_URL" not in env
 
+    @pytest.mark.parametrize("managed, owner_only", [("default", "1"), ("worker_beta", "0")])
+    def test_chat_argv_file_rule_follows_the_selected_profile(
+        self, isolated_profiles, monkeypatch, managed, owner_only
+    ):
+        """The chat's own ``/save`` file lands in the selected profile's home, so that home's
+        manager decides its mode, not the dashboard's."""
+        from agent import private_files
+
+        monkeypatch.delenv("HERMES_MANAGED", raising=False)
+        monkeypatch.setattr(private_files, "_container_or_chmod_skipped", lambda: False)
+        (isolated_profiles[managed] / ".managed").write_text("nixos", encoding="utf-8")
+        monkeypatch.setattr(
+            "hermes_cli.main_tui_launch._make_tui_argv",
+            lambda root, tui_dev=False: (["cat"], None),
+            raising=False,
+        )
+
+        _argv, _cwd, env = _web_server_chat._resolve_chat_argv(profile="worker_beta")
+
+        assert env["HERMES_HOME"] == str(isolated_profiles["worker_beta"])
+        assert env["HERMES_TUI_OWNER_ONLY_FILES"] == owner_only
+
     def test_chat_argv_bridges_selected_profile_terminal_config(
         self, isolated_profiles, monkeypatch
     ):

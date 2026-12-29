@@ -139,6 +139,27 @@ def test_container_backups_lose_world_access_and_keep_group_access(tmp_path: Pat
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize("backed_up", ["config.yaml", ".env"])
+def test_a_container_backup_narrows_older_copies_of_every_config_file(tmp_path: Path, monkeypatch, backed_up):
+    # Routine backups are of config.yaml only, and a .env backup sweeps old config.yaml copies in.
+    monkeypatch.setattr("hermes_constants._detect_container", lambda: True)
+    root = tmp_path / "backups" / "config"
+    root.mkdir(parents=True)
+    live = tmp_path / backed_up
+    legacy = tmp_path / "config.yaml.bak.20260101-000000"
+    older = [root / f"{name}.pre-docker-migrate.20260101-000000" for name in ("config.yaml", ".env")]
+    for path in (live, legacy, *older):
+        path.write_text("API_KEY: secret\n")
+        path.chmod(0o644)
+
+    assert backup_config(live, "good") is not None
+
+    assert {p.name: oct(p.stat().st_mode & 0o777) for p in (*older, root / legacy.name)} == {
+        p.name: "0o640" for p in (*older, legacy)}
+    assert live.stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize(("name", "value"), [("HERMES_MANAGED", "nixos"), ("HERMES_SKIP_CHMOD", "1")])
 def test_backups_keep_their_mode_where_hermes_must_not_chmod(tmp_path: Path, monkeypatch, name, value):
     monkeypatch.setattr("hermes_constants._detect_container", lambda: True)

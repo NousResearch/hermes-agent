@@ -64,8 +64,9 @@ def backup_config(config_path: Path, reason: str, *, keep: int = DEFAULT_KEEP) -
         # reason that never fires again never rotates them out. Drop only the world bits, as for
         # config.yaml writes: a shared-group home may keep its backups group-readable on purpose.
         from hermes_cli.config_backend import drop_other_access
-        for old in list_config_backups(config_path):
-            if not old.is_symlink():
+        # Every file here, not only this one's: routine backups never name .env.
+        for old in root.iterdir():
+            if not old.is_symlink() and old.is_file():
                 drop_other_access(old, in_containers=True)
         existing = list_config_backups(config_path, reason)
         # Not filecmp.cmp: its process-wide cache keys on (size, mtime), so an equal-size edit

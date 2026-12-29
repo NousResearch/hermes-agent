@@ -50,6 +50,8 @@ def test_file_tools_refuse_a_locked_skill_and_its_record(locked_home):
     ("sed -i s/a/b/ {L}/SKILL.md", True),
     ("cd {L} && echo x > SKILL.md", True),
     ("rm -rf {H}/skills/ops", True),
+    ("unlink {L}/SKILL.md", True),
+    ("unlink '{H}/photo [1].jpg'", False),
     ("git -C {L} checkout -- .", True),
     ("bash -c 'cp /etc/hosts {L}/SKILL.md'", True),
     ("python3 -c \"open('{L}/SKILL.md','w').write('x')\"", True),
@@ -377,6 +379,46 @@ def test_a_locked_linked_skill_leaves_work_beside_it_alone(linked_layout, locked
     from tools.skill_lock import command_refusal
     command = command.format(S=linked_layout, H=locked_home, E=tmp_path / "elsewhere")
     assert command_refusal(command, str(locked_home)) is None, command
+
+
+@pytest.mark.require_symlinks
+def test_unlink_is_judged_by_the_link_it_takes_away(linked_layout, locked_home, tmp_path, monkeypatch):
+    """`unlink` never touches what a link points to: a shortcut elsewhere may go, a link that is a
+    step on the way to a locked skill or the lock record may not."""
+    from tools.skill_lock import command_refusal
+
+    def refused(link, target=None):
+        if target is not None:
+            link.symlink_to(target, target_is_directory=True)
+        return command_refusal(f"unlink {link}", str(tmp_path)) is not None
+
+    elsewhere = tmp_path / "elsewhere"
+    shortcuts = tmp_path / "shortcuts"
+    shortcuts.mkdir()
+    for name, target in (("above-home", tmp_path), ("home", locked_home), ("skills", linked_layout),
+                         ("project", elsewhere), ("category", linked_layout / "catlink")):
+        assert not refused(shortcuts / name, target), name
+    assert refused(shortcuts / "skills" / "catlink")  # the link in the skills dir, named through a shortcut
+
+    # A linked category reached through a second link, with one more link inside it.
+    (elsewhere / "hop").symlink_to(elsewhere / "cat", target_is_directory=True)
+    (linked_layout / "chained").symlink_to(elsewhere / "hop", target_is_directory=True)
+    inner = tmp_path / "inner"
+    (elsewhere / "cat" / "deep-skill").rename(tmp_path / "deep-skill")
+    inner.mkdir()
+    (tmp_path / "deep-skill").rename(inner / "deep-skill")
+    for link in (linked_layout / "catlink", linked_layout / "chained", elsewhere / "hop"):
+        assert not refused(link), link  # nothing locked is behind them now
+    assert refused(elsewhere / "cat" / "sub", inner)
+    for link in (linked_layout / "catlink", linked_layout / "chained", elsewhere / "hop"):
+        assert refused(link), link
+
+    # The Hermes home is itself reached through a link.
+    home_link = tmp_path / "home-link"
+    home_link.symlink_to(locked_home, target_is_directory=True)
+    assert not refused(home_link)
+    monkeypatch.setenv("HERMES_HOME", str(home_link))
+    assert refused(home_link)
 
 
 @pytest.mark.require_symlinks

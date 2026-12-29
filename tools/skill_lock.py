@@ -31,14 +31,13 @@ except ImportError:  # agent.skill_utils was loaded before an update: guard with
 
 # Verbs whose every path operand is written (or removed/renamed).
 _WRITES_EVERY_OPERAND = frozenset({
-    "rm", "rmdir", "unlink", "truncate", "shred", "touch", "chmod", "chown", "chgrp", "chattr",
+    "rm", "rmdir", "truncate", "shred", "touch", "chmod", "chown", "chgrp", "chattr",
     "setfacl", "mkdir", "mv", "patch", "dos2unix", "unix2dos", "xattr", "ed", "ex", "vi", "vim",
     "nvim", "nano", "emacs"})
 # Verbs that write only to their LAST operand (the destination).
 _WRITES_LAST_OPERAND = frozenset({"cp", "install", "ln", "rsync", "scp"})
-# Verbs that reach INTO a directory operand recursively, so an ancestor of a locked skill counts;
-# `unlink` takes away a link that stands for such a directory.
-_RECURSIVE = frozenset({"rm", "mv", "unlink", "chmod", "chown", "chgrp", "chattr", "setfacl", "rsync", "find"})
+# Verbs that reach INTO a directory operand recursively, so an ancestor of a locked skill counts.
+_RECURSIVE = frozenset({"rm", "mv", "chmod", "chown", "chgrp", "chattr", "setfacl", "rsync", "find"})
 _INPLACE_EDITORS = frozenset({"sed", "perl", "ruby"})
 _GIT_MUTATIONS = frozenset({
     "add", "am", "apply", "checkout", "clean", "commit", "merge", "mv", "pull", "rebase", "reset",
@@ -160,6 +159,35 @@ def _hit(path: str, locked: list[tuple[str, str]], record: str, *, ancestor: str
                 ancestor == "any" or any(_inside(spot, r) for r in _skills_roots() for spot in spots)):
             return skill_refusal(name)
     return None
+
+
+def _entries_on_the_way(path: str) -> set[str]:
+    """Every directory entry the system passes to reach *path*, each by its own place (parent
+    resolved, name kept): the folders above it, the links among them and what those pass in turn."""
+    entries: set[str] = set()
+    todo = [os.path.abspath(path)]
+    while todo:
+        step = PurePath(todo.pop())
+        for part in (step, *step.parents):
+            entry = os.path.join(os.path.realpath(part.parent), part.name)
+            if entry not in entries:
+                entries.add(entry)
+                if os.path.islink(entry):
+                    todo.append(os.path.join(os.path.dirname(entry), os.readlink(entry)))
+    return entries
+
+
+def _unlink_refusal(path: str, locked: list[tuple[str, str]], record: str) -> str | None:
+    """`unlink` takes away one directory entry and never what it points to, so above a locked skill
+    only an entry on the way to it (or to the lock record) counts, not a shortcut from elsewhere."""
+    entry = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+    if os.path.islink(entry):  # it cannot take away a real folder
+        if entry in _entries_on_the_way(str(_skill_usage()._usage_file())):
+            return RECORD_REFUSAL
+        for name, root in locked:
+            if entry in _entries_on_the_way(root):
+                return skill_refusal(name)
+    return _hit(path, locked, record)
 
 
 def path_refusal(paths: Iterable[str]) -> str | None:
@@ -315,6 +343,9 @@ _RECURSIVE_COPY_FLAGS = re.compile(r"^(?:-[A-Za-z]*[rRa][A-Za-z]*|--recursive|--
 
 
 def _check_file_verbs(verb: str, args: list[str], scope: _Scope) -> str | None:
+    if verb == "unlink":
+        return next((r for word in _operands(args) for path in _expand(word, scope.cwd, scope.env)
+                     if (r := _unlink_refusal(path, scope.locked, scope.record))), None)
     if verb in _WRITES_EVERY_OPERAND or verb == "tee":
         return scope.first_hit(_operands(args), ancestor="any" if verb in _RECURSIVE else "")
     if verb not in _WRITES_LAST_OPERAND:

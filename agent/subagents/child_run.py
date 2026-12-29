@@ -801,6 +801,38 @@ def _mark_fenced_attempt(entry: dict[str, Any], session_id: Optional[str]) -> No
             release(session_id)
 
 
+def _unfailed_exit_reason(result: dict[str, Any]) -> str:
+    """How a turn with no failure or interrupt ended. ``finalize_turn`` always records a ``turn_exit_reason``;
+    a legacy result without one keeps the older reading, budget exhaustion."""
+    if result.get("completed", False):
+        return "completed"
+    reason = result.get("turn_exit_reason")
+    budget = not reason or str(reason).startswith(("max_iterations_reached(", "budget_exhausted"))
+    return "max_iterations" if budget else "incomplete"
+
+
+def _apply_stop_metadata(
+    entry: dict[str, Any], result: dict[str, Any], status: str, exit_reason: str, schema: _SchemaOutcome,
+) -> None:
+    """Attach incomplete summary note and classified failure metadata for failed/incomplete exits."""
+    if status == "completed" and exit_reason == "incomplete" and not schema.valid:
+        stop = str(result["turn_exit_reason"]).partition("(")[0]
+        entry["summary"] = (
+            f"{entry['summary']}\n\n[subagent stopped before finishing ({stop}); the work above may be incomplete]"
+        )
+    if status == "failed":
+        entry["error"] = result.get("error", "Subagent did not produce a response.")
+    if status == "failed" or exit_reason == "incomplete":
+        _failure_reason = result.get("failure_reason")
+        if isinstance(_failure_reason, str) and _failure_reason:
+            entry["failure_reason"] = _failure_reason
+        _resets_at = result.get("failure_resets_at")
+        if isinstance(_resets_at, (int, float)) and not isinstance(_resets_at, bool):
+            entry["failure_resets_at"] = _resets_at
+        if isinstance(result.get("usage_limit"), dict):
+            entry["usage_limit"] = result["usage_limit"]
+
+
 def _build_result_entry(
     child: Any, result: dict[str, Any], task_index: int, duration: float, schema: _SchemaOutcome,
 ) -> dict[str, Any]:
@@ -852,13 +884,12 @@ def _build_result_entry(
         # provider rejection as "max_iterations" — that is only truthful for real budget exhaustion.
         status, exit_reason = "failed", "error"
     else:
-        # exit_reason ("completed" vs "max_iterations") tells the parent HOW the task ended; completed=False with no
-        # failure = budget exhaustion. A declared schema still violated after the bounded retry does NOT fail the
-        # run: the child's raw final text is the deliverable (audits of up to 68 min were written off as "failed"
-        # over a stray code fence or one missing field); ``schema_valid: false`` + ``schema_errors`` carry the
-        # contract verdict, and the summary is prefixed with a notice so a status-only reader cannot mistake it
-        # for validated output.
-        exit_reason = "completed" if result.get("completed", False) else "max_iterations"
+        # exit_reason tells the parent HOW the task ended. A declared schema still violated after the bounded retry
+        # does NOT fail the run: the child's raw final text is the deliverable (audits of up to 68 min were written
+        # off as "failed" over a stray code fence or one missing field); ``schema_valid: false`` + ``schema_errors``
+        # carry the contract verdict, and the summary is prefixed with a notice so a status-only reader cannot
+        # mistake it for validated output.
+        exit_reason = _unfailed_exit_reason(result)
         status = "completed" if usable_summary else "failed"
 
     _cost = getattr(child, "session_estimated_cost_usd", 0.0)
@@ -890,20 +921,8 @@ def _build_result_entry(
     if _route is not None:
         entry["route"] = _route
     _mark_fenced_attempt(entry, getattr(child, "session_id", None))
-    if status == "failed":
-        entry["error"] = result.get("error", "Subagent did not produce a response.")
-        # Classified reason from the child loop (e.g. "rate_limit", "billing")
-        # lets the parent tell a quota wall from a task error without parsing prose.
-        _failure_reason = result.get("failure_reason")
-        if isinstance(_failure_reason, str) and _failure_reason:
-            entry["failure_reason"] = _failure_reason
-        # When the limit resets (and the plan window it hit): what a resume is scheduled from.
-        _resets_at = result.get("failure_resets_at")
-        if isinstance(_resets_at, (int, float)) and not isinstance(_resets_at, bool):
-            entry["failure_resets_at"] = _resets_at
-        if isinstance(result.get("usage_limit"), dict):
-            entry["usage_limit"] = result["usage_limit"]
-    elif interrupt_note:
+    _apply_stop_metadata(entry, result, status, exit_reason, schema)
+    if interrupt_note:
         entry["error"] = interrupt_note
     if stopped_by:
         entry["stopped_by"] = stopped_by

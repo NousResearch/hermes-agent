@@ -14,6 +14,7 @@ from utils import atomic_json_write
 
 from gateway.session_context import bound_session_env
 from gateway.session_routing_state import SessionStoreHost
+from hermes_constants import get_hermes_home_override
 from session_rules.route_entries import _session_key_namespace
 
 if TYPE_CHECKING:
@@ -305,11 +306,13 @@ class SessionPersistenceMixin(SessionStoreHost):
         published. Profiles restored from one another can route the same id: the bound turn's own
         key then wins over index order, and outside a turn (``/undo``) the profile whose scope is
         bound. A turn still owns the id it was started for after its route moved on (``/new``).
+        Unsaved rows alone never make their profile the owner for another profile's scope.
         Deliberately lock-free: several callers already hold ``_lock``."""
         if not session_id:
             return None
         try:
-            keys = self._route_keys_for_session_id(session_id)
+            routed, holding = self._route_keys_for_session_id(session_id)
+            keys = routed + holding
             bound = bound_session_env("HERMES_SESSION_KEY")
             if bound in keys:
                 return bound
@@ -320,34 +323,42 @@ class SessionPersistenceMixin(SessionStoreHost):
                 if bound_session_env("HERMES_SESSION_ID") == session_id or any(
                         self._transcript_queue_id(session_id, key) == own for key in keys):
                     return bound
-            if len(keys) > 1:
-                return next((key for key in keys if self._scope_serves_key(key)), keys[0])
-            if keys:
-                return keys[0]
+            if holding or len(routed) > 1:
+                served = next((key for key in keys if self._scope_serves_key(key)), None)
+                if served or not routed:
+                    return served or (None if get_hermes_home_override() else holding[0])
+            if routed:
+                return routed[0]
         except Exception:
             pass  # bare stores / foreign entry objects in suites
         return self._state.session_owner_hints.get(session_id)
 
-    def _route_keys_for_session_id(self, session_id: str) -> list[str]:
-        """Every routing key that carries *session_id*, in index order, then one per other profile that
-        still holds retry state for it (unsaved rows, a compression reroute): its route moved on, but a
-        late write is still that profile's, and the rows waiting there must go out first."""
+    def _route_keys_for_session_id(self, session_id: str) -> tuple[list[str], list[str]]:
+        """``(routed, holding)``: every routing key that carries *session_id*, in index order, then the
+        recorded owner of a detached copy, then profiles with a compression reroute for it; and one key
+        per other profile that still holds unsaved rows for it: its route moved on, but a late write is
+        still that profile's, and the rows waiting there must go out first."""
         try:
             keys = [key for key, entry in list(self._entries.items()) if entry.session_id == session_id]
             routed = {self._transcript_queue_id(session_id, key) for key in keys}
-            for name in ("_dirty_transcripts", "_spooled_drop_sessions", "_transcript_reroutes"):
+            hint = self._state.session_owner_hints.get(session_id)
+            if hint and self._transcript_queue_id(session_id, hint) not in routed:
+                routed.add(self._transcript_queue_id(session_id, hint))
+                keys.append(hint)
+            holding: list[str] = []
+            for name, found in (("_transcript_reroutes", keys), ("_dirty_transcripts", holding),
+                                ("_spooled_drop_sessions", holding)):
                 for queue_id in list(getattr(self, name, None) or ()):
                     profile, held_id = self._split_queue_id(queue_id)
                     if held_id == session_id and queue_id not in routed:
                         routed.add(queue_id)
-                        keys.append(f"{_session_key_namespace(profile)}:")
-            return keys
+                        found.append(f"{_session_key_namespace(profile)}:")
+            return keys, holding
         except (AttributeError, TypeError, RuntimeError):
-            return []  # bare stores / foreign entry objects in suites
+            return [], []  # bare stores / foreign entry objects in suites
 
     def _scope_serves_key(self, session_key: str) -> bool:
         """Whether the bound profile scope is the one *session_key* runs in; False with none bound."""
-        from hermes_constants import get_hermes_home_override
         scope = get_hermes_home_override()
         if not scope:
             return False

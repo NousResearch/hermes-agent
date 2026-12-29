@@ -1028,6 +1028,53 @@ def test_a_turns_late_write_stays_with_its_profile_when_nothing_is_queued(shared
     assert _stored(store, moved) == ["late"] and _stored(store, other) == ["theirs"]
 
 
+@pytest.mark.parametrize("sibling_routes_it", [False, True], ids=["both-moved-on", "sibling-in-its-chat"])
+def test_undo_in_a_detached_conversation_leaves_a_sibling_with_unsaved_rows_alone(
+        shared_id_store, multiplex_homes, monkeypatch, sibling_routes_it):
+    """The older conversation is opened again after its chat did ``/new``; only its recorded owner names it."""
+    from gateway.session_detached import detached_key
+    from gateway.session_identity import replace_source
+
+    store = shared_id_store
+    waiting, asking = store._entries
+    with monkeypatch.context() as outage:
+        _failing(store, outage, waiting, None)
+        _say(store, waiting, "waiting")
+    store._entries[asking].session_id = "fresh"
+    if not sibling_routes_it:
+        store._entries[waiting].session_id = "fresh-too"
+    source = SessionSource(platform=Platform.LOCAL, chat_id="shared", chat_type="dm", user_id="u",
+                           profile="fitness" if "fitness" in asking else None)
+    token = set_hermes_home_override(str(_home_of(asking, multiplex_homes)))
+    try:
+        opened = store.get_or_create_session(replace_source(source, detached_route=detached_key(asking, "shared")))
+        rewound = store.rewind_session(opened.session_id)
+    finally:
+        reset_hermes_home_override(token)
+    assert rewound["target_text"] == f"asked in {asking}"
+    if not sibling_routes_it:  # nothing bound (a background reader): the recorded owner, not the leftover rows
+        assert store.load_transcript("shared") == []
+    _say(store, waiting, "after")
+    assert _stored(store, waiting) == ["waiting", "after"]
+    assert store._persistence_for_key(waiting).messages.read_conversation("shared")[0].content == f"asked in {waiting}"
+
+
+def test_a_default_profile_write_does_not_follow_another_profiles_unsaved_rows(
+        shared_id_store, multiplex_homes, monkeypatch):
+    """Both chats moved on; the write binds its profile but no turn (a message kept after its setup ended)."""
+    store, waiting, writing = shared_id_store, "agent:fitness:local:dm:shared", "agent:main:local:dm:shared"
+    with monkeypatch.context() as outage:
+        _failing(store, outage, waiting, None)
+        _say(store, waiting, "waiting")
+    store._entries.clear()
+    token = set_hermes_home_override(str(multiplex_homes[0]))
+    try:
+        store.append_to_transcript("shared", {"role": "user", "content": "kept"})
+    finally:
+        reset_hermes_home_override(token)
+    assert _stored(store, writing) == ["kept"] and _stored(store, waiting) == []
+
+
 @pytest.mark.parametrize("rows", [1, 4], ids=["in-memory", "on-disk"])
 def test_unsaved_rows_follow_a_renamed_profile(shared_id_store, multiplex_homes, monkeypatch, rows):
     store, old, new = shared_id_store, "agent:fitness:local:dm:shared", "agent:sport:local:dm:shared"
@@ -1105,6 +1152,21 @@ def test_compression_moves_only_its_own_profile_to_the_child(shared_id_store, mo
     store._entries[compressed].session_id = "child-1b"
     _say(store, compressed, "c3")
     assert _stored(store, compressed, "child-1b") == ["c3"]
+
+
+def test_a_compressed_sessions_old_id_is_followed_from_another_profiles_scope(shared_id_store, multiplex_homes):
+    store, key = shared_id_store, "agent:fitness:local:dm:shared"
+    del store._entries["agent:main:local:dm:shared"]
+    db = store._persistence_for_key(key)
+    seed_session(db, "child", "local", parent_session_id="shared")
+    db.sessions.end("shared", "compression")
+    _say(store, key, "moves the route")
+    token = set_hermes_home_override(str(multiplex_homes[0]))
+    try:
+        store.append_to_transcript("shared", {"role": "user", "content": "late"})
+    finally:
+        reset_hermes_home_override(token)
+    assert _stored(store, key, "child") == ["moves the route", "late"]
 
 
 def test_index_repair_runs_on_the_store_whose_append_failed(shared_id_store, multiplex_homes, monkeypatch):

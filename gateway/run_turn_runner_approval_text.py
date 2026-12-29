@@ -58,10 +58,11 @@ def _cutting_text_prompt(adapter: Any, chat_id: str, command: str, description: 
     """``(prompt, deny_only)``: instructions and deadline ahead of the command, so a cut can only
     shorten the command; when the whole prompt does not fit, a shortened command and Deny alone.
     LINE has no ``MAX_MESSAGE_LENGTH``, so its 4096 default is used: conservative, never cut."""
+    from approval.heredoc_preview import elide_heredoc_bodies
     from gateway.platforms.base import fit_prefix
     from gateway.platforms.base_exec_approval import (
-        approval_kind, approval_timeout_seconds, code_fence, ea_header_text, elide_heredoc_bodies, fit_fenced,
-        ea_reason_label_text, format_approval_deadline_line)
+        approval_kind, approval_timeout_seconds, code_fence, ea_header_text, fit_fenced, ea_reason_label_text,
+        format_approval_deadline_line)
     limit = adapter.max_message_length_for_chat(chat_id)
     measure = adapter.message_len_fn_for_chat(chat_id)
     heading = t("gateway.exec_approval.smart_deny_heading") if smart_denied else f"⚠️ **{ea_header_text()}**"
@@ -94,7 +95,7 @@ def _cutting_text_prompt(adapter: Any, chat_id: str, command: str, description: 
     notice = ea_t("gateway.exec_approval.truncated_deny_only", total=len(command)) + "\n"
     # The fence is sized from the shortened command, so it always closes within the cut; the budget stays
     # under the whole command so the "shortened" notice is never shown beside the full text.
-    elided = command if schedule else elide_heredoc_bodies(command)
+    elided = elide_heredoc_bodies(command) if approval_kind() == "command" else command
     shown, fence = fit_fenced(command, lambda fence: fit_prefix(elided, max(0, min(
         measure(command) - 1, limit - measure(prompt(deny, notice, "", fence)) - measure("..."))), measure))
     return prompt(deny, notice, shown, fence), True

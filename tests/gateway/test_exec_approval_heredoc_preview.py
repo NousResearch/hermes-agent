@@ -4,7 +4,7 @@ unless the whole command is shown), and a body a shell runs or expands is never 
 
 import pytest
 
-from gateway.platforms.base_exec_approval import elide_heredoc_bodies
+from gateway.platforms.base_exec_approval import approval_kind_scope
 from gateway.run_turn_runner_approval_text import _cutting_text_prompt
 from tests.gateway.test_exec_approval_truncated_preview import _ask, _Chat, _choices
 
@@ -23,7 +23,7 @@ COMMAND = f"cat > /tmp/body.md <<'EOF'\n{BODY}\nEOF\n{STEP}"
 async def test_card_shows_the_step_after_a_long_heredoc(command, step):
     adapter = _Chat()
     text = await _ask(adapter, command)
-    assert step in text and "…" in text and "Preview shortened" in text and str(len(command)) in text
+    assert command[:40] in text and step in text and "…" in text and "Preview shortened" in text and str(len(command)) in text
     assert adapter.sent == [f"```\n{command}\n```"]  # the whole command still goes out before the card
 
 
@@ -58,4 +58,16 @@ LINES = "echo a\necho b\nrm -r /srv/data\n" + BODY
 ], ids=["run-by-bash", "piped-to-sh", "expanded", "no-end-line", "here-string", "quoted", "comment",
         "inside-a-quoted-string", "short"])
 def test_everything_else_is_left_whole(command):
+    from approval.heredoc_preview import elide_heredoc_bodies  # the card tests above must collect without it
     assert elide_heredoc_bodies(command) == command
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["file_write", "mcp_form", "schedule"])
+async def test_an_example_in_a_file_form_or_job_is_not_shortened(kind):
+    class _Cutting(_Chat):
+        splits_long_messages = False
+
+    with approval_kind_scope(kind):
+        assert "- line 3:" in await _ask(_Chat(), COMMAND)
+        assert "- line 3:" in _cutting_text_prompt(_Cutting(), "c1", COMMAND, "flagged", "/")[0]

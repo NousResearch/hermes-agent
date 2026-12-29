@@ -19,6 +19,7 @@
 - ``human_input_hooks``: plugin observers for every wait on a person.
 - ``write_approval``: the write-approval gate and pending store for memory and skill writes.
 - ``threat_patterns``: content threat verdicts for memory, skill and context writes.
+- ``heredoc_preview``: shorten copied heredoc text in a cut approval preview.
 - ``detection``: dangerous-command detection (see its docstring).
 - ``tool_policy``: the per-tool ``approvals.tools`` allow / ask / deny policy.
 """

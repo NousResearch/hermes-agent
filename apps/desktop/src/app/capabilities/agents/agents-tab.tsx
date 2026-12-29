@@ -55,8 +55,11 @@ function AgentBrowser({ scope }: { scope: CapabilityScope }) {
   const [params, setParams] = useSearchParams()
   const slug = params.get('agent')
   const linked = slug === null ? undefined : entriesById.get(slug)
+  // The machine's own release can replace the hosted row while its sheet is open. Follow the listing,
+  // and keep what was opened only if the agent leaves it.
+  const selected = selection && (entriesById.get(selection.id) ?? selection)
   // The URL owns a linked sheet, including Back/Forward. A normal card stays local.
-  const view = slug === null ? selection : (linked ?? null)
+  const view = slug === null ? selected : (linked ?? null)
   const { payload, release } = useSheetExitPayload(view)
 
   function clearLink() {

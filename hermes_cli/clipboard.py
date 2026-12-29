@@ -23,11 +23,15 @@ _FILE_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", "
 
 
 def _run_tool(argv: list, *, timeout: int, **kwargs) -> subprocess.CompletedProcess:
-    """``subprocess.run`` for a third-party clipboard or image tool: no Hermes credentials in its env."""
-    from terminal_backends.local import hermes_subprocess_env
+    """``subprocess.run`` for a third-party clipboard or image tool: no Hermes credentials in its env.
+    An env that cannot be built (a broken plugin manifest) is an ``OSError``, like a tool that cannot start."""
+    try:
+        from terminal_backends.local import hermes_subprocess_env
 
-    env = hermes_subprocess_env()
-    env["HOME"] = os.environ.get("HOME") or env["HERMES_REAL_HOME"]  # xclip and xsel read ~/.Xauthority
+        env = hermes_subprocess_env()
+        env["HOME"] = os.environ.get("HOME") or env["HERMES_REAL_HOME"]  # xclip and xsel read ~/.Xauthority
+    except (Exception, SystemExit) as exc:  # health: allow BLE001 -- raised again; a config backend outage is a SystemExit
+        raise OSError(f"no environment for {argv[0]}: {exc}") from exc
     return subprocess.run(argv, env=env, timeout=timeout, **kwargs)  # noqa: PLW1510 -- callers pass check
 
 

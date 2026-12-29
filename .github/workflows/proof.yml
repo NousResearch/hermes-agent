@@ -8,8 +8,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          if [ "${{ github.run_attempt }}" = 1 ]; then exit 1; fi
-          sleep 240
+          if [ $(( ${{ github.run_number }} % 2 )) = 1 ]; then exit 1; fi
+          sleep 150
   gate:
     needs: [work]
     if: always()

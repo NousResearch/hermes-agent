@@ -23,5 +23,9 @@ VAULT_DEFAULTS = {
         # Env var holding non-interactive device keys (`dcli devices register`), like a 1Password
         # service account: skips the unlock prompt. Unset = ask for the master password.
         "service_device_keys_env": "DASHLANE_SERVICE_DEVICE_KEYS",
+        # Exact origins a Dashlane payment card may be filled on, keyed by last-4 digits or card id:
+        # {"0829": ["https://www.amazon.fr"]}. Dashlane links cards to no website; an unbound card
+        # is listed but never filled.
+        "card_origins": {},
     },
 }

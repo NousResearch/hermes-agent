@@ -1,4 +1,4 @@
-"""Dashlane logins as a vault backend (``dcli`` CLI).
+"""Dashlane logins and payment cards as a vault backend (``dcli`` CLI).
 
 ``dcli`` has no session token: a locked vault takes the master password from
 ``DASHLANE_MASTER_PASSWORD`` in its child environment and re-derives its local
@@ -7,7 +7,10 @@ key from it, so the unlock keeps the password in Hermes' in-memory session
 it. A non-interactive device (``dcli devices register`` → its
 ``DASHLANE_SERVICE_DEVICE_KEYS``) skips the prompt entirely, like a 1Password
 service account. List: ``dcli password --output json`` (one entry per
-AUTHENTIFIANT item). Resolve: the same command filtered to the item id.
+AUTHENTIFIANT item) and ``dcli card --output json`` (PAYMENTMEANS_CREDITCARD
+items; the ``card`` command is added to our source build — a stock dcli reports
+an unknown command and the backend simply lists logins). Resolve: the same
+command filtered to the item id.
 """
 
 from __future__ import annotations
@@ -31,6 +34,23 @@ _TIMEOUT = 30.0
 _ENV_KEEP = ("PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoot",
              "TMPDIR", "TMP", "TEMP", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR",
              "DBUS_SESSION_BUS_ADDRESS")
+
+# Dashlane card field → Hermes canonical payment payload field (agent.vault_store.PAYMENT_FIELDS).
+_CARD_FIELDS = (
+    ("cardNumber", "card_number"),
+    ("ownerName", "cardholder_name"),
+    ("expireMonth", "exp_month"),
+    ("expireYear", "exp_year"),
+    ("securityCode", "cvc"),
+)
+_CARD_BRANDS = {
+    "PAYMENT_TYPE_VISA": "Visa",
+    "PAYMENT_TYPE_MASTERCARD": "Mastercard",
+    "PAYMENT_TYPE_AMEX": "Amex",
+    "PAYMENT_TYPE_DISCOVER": "Discover",
+    "PAYMENT_TYPE_DINERS": "Diners",
+    "PAYMENT_TYPE_CB": "CB",
+}
 
 
 class DashlaneLoginBackend(LoginBackend):
@@ -107,6 +127,9 @@ class DashlaneLoginBackend(LoginBackend):
     def list_items(self) -> list[VaultItemMeta]:
         if not self.is_unlocked():
             return []
+        return self._login_items() + self._card_items()
+
+    def _login_items(self) -> list[VaultItemMeta]:
         raw = _json_payload(self._run("password", "--output", "json"))
         out: list[VaultItemMeta] = []
         for item in raw if isinstance(raw, list) else []:
@@ -126,6 +149,58 @@ class DashlaneLoginBackend(LoginBackend):
                 allowed_origins=_web_origins(origins)))
         return out
 
+    def _card_items(self) -> list[VaultItemMeta]:
+        try:
+            raw = _json_payload(self._run("card", "--output", "json"))
+        except RuntimeError as exc:
+            if "unknown command" in str(exc).lower():  # a stock dcli has no card command
+                return []
+            raise
+        out: list[VaultItemMeta] = []
+        for card in raw if isinstance(raw, list) else []:
+            if not isinstance(card, dict):
+                continue
+            card_id = str(card.get("id") or "").strip()
+            if not card_id:
+                continue
+            origins = self._card_allowed_origins(card_id, card)
+            out.append(VaultItemMeta(
+                id=f"{self.prefix}card:{card_id}", kind="payment", label=_card_label(card),
+                origin=origins[0] if origins else None, created_at=_created_at(card),
+                allowed_origins=tuple(origins)))
+        return out
+
+    def _card_allowed_origins(self, card_id: str, card: dict) -> list[str]:
+        """Origins bound to this card by ``vault.dashlane.card_origins``.
+
+        Dashlane binds cards to no website, and Hermes only fills an item on its saved origins,
+        so a card is fillable once the user maps one of its keys (last-4, Dashlane id, handle)
+        to the exact origin(s) they trust it on.
+        """
+        table = self.cfg.get("card_origins")
+        if not isinstance(table, dict):
+            return []
+        bare_id = card_id.strip("{}")
+        keys = (f"{self.prefix}card:{card_id}", f"card:{bare_id}", card_id, bare_id,
+                str(card.get("cardNumberLastDigits") or "").strip())
+        out: list[str] = []
+        seen: set[str] = set()
+        for key in keys:
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            if key not in table:
+                continue
+            value = table[key]
+            for candidate in value if isinstance(value, list) else [value]:
+                try:
+                    origin = normalize_origin(str(candidate))
+                except (VaultError, ValueError):
+                    continue
+                if origin not in out:
+                    out.append(origin)
+        return out
+
     def get_meta(self, handle: str) -> Optional[VaultItemMeta]:
         return next((m for m in self.list_items() if m.id == handle), None)
 
@@ -139,8 +214,25 @@ class DashlaneLoginBackend(LoginBackend):
                 return item
         raise RuntimeError("Dashlane login not found; list logins again")
 
+    def _card(self, handle: str) -> dict:
+        """The card a ``dl:card:<id>`` handle names; a handle no listing returned finds nothing."""
+        prefix = f"{self.prefix}card:"
+        if not handle.startswith(prefix):
+            raise RuntimeError("not a Dashlane card handle")
+        card_id = handle[len(prefix):]
+        cards = _json_payload(self._run("card", "--output", "json", f"id={card_id}"))
+        for card in cards if isinstance(cards, list) else []:
+            if isinstance(card, dict) and str(card.get("id") or "").strip() == card_id:
+                return card
+        raise RuntimeError("Dashlane card not found; list vault items again")
+
     def resolve_password(self, handle: str) -> str:
         return str(self._item(handle).get("password") or "")
+
+    def resolve_secret(self, handle: str) -> dict[str, str]:
+        if handle.startswith(f"{self.prefix}card:"):
+            return _card_secret(self._card(handle))
+        return super().resolve_secret(handle)
 
     def resolve_otp(self, handle: str) -> Optional[str]:
         # `--field otp --output console` prints just the current code; items without a seed error out.
@@ -190,6 +282,28 @@ def _identifier(item: dict) -> Optional[str]:
 
 def _created_at(item: dict) -> str:
     return str(item.get("creationDatetime") or item.get("modificationDatetime") or item.get("lastBackupTime") or "")
+
+
+def _card_label(card: dict) -> str:
+    """Metadata-only card label: nickname or network + last four digits, never the PAN or CVC."""
+    name = str(card.get("name") or "").strip()
+    kind = str(card.get("type") or "").strip()
+    brand = _CARD_BRANDS.get(kind) or (
+        kind.removeprefix("PAYMENT_TYPE_").replace("_", " ").title()
+        if kind.startswith("PAYMENT_TYPE_") else "")
+    last4 = str(card.get("cardNumberLastDigits") or "").strip()
+    base = name or brand or "Card"
+    return f"{base} ••••{last4}" if last4 else base
+
+
+def _card_secret(card: dict) -> dict[str, str]:
+    """Hermes' canonical payment payload (PAYMENT_FIELDS) from a Dashlane card, server-side only."""
+    out: dict[str, str] = {}
+    for source, field in _CARD_FIELDS:
+        value = str(card.get(source) or "").strip()
+        if value:
+            out[field] = value
+    return out
 
 
 def _origins(urls: list[str]) -> list[str]:

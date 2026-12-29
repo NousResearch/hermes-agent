@@ -340,6 +340,17 @@ if argv[:1] == ["status"]:
 if os.environ.get("DASHLANE_SERVICE_DEVICE_KEYS") != "dls_device_access_payload":
     if os.environ.get("DASHLANE_MASTER_PASSWORD") != "correct horse":
         sys.stderr.write("error: mismatching signatures\n"); sys.exit(1)
+if argv[:1] == ["card"]:
+    cards = [
+        {"id": "{CARD-1}", "type": "PAYMENT_TYPE_MASTERCARD", "cardNumberLastDigits": "4242",
+         "cardNumber": "5555555555554444", "ownerName": "Jane Example", "expireMonth": "09",
+         "expireYear": "2030", "securityCode": "123", "creationDatetime": "1700000000"},
+    ]
+    for arg in argv:
+        if arg.startswith("id="):
+            want = arg.split("=", 1)[1]
+            cards = [c for c in cards if want in c["id"]]
+    print(json.dumps(cards)); sys.exit(0)
 if argv[:1] == ["password"]:
     items = [
         {"id": "abc", "title": "Example", "url": "https://example.com/login", "login": "jane",
@@ -407,10 +418,13 @@ def test_dashlane_unlock_uses_child_env_then_fill_routes_by_prefix(fake_dcli):
             assert prompts == [("dashlane", "Dashlane")]
             listed = json.loads(browser_vault_list())
             by_handle = {item["handle"]: item for item in listed["items"]}
-            assert sorted(by_handle) == ["dl:abc", "dl:bare"]
+            assert sorted(by_handle) == ["dl:abc", "dl:bare", "dl:card:{CARD-1}"]
             assert by_handle["dl:abc"]["identifier"] == "jane@example.com"
             assert by_handle["dl:abc"]["two_factor"] == "automatic"
             assert by_handle["dl:bare"]["origin"] == "https://amazon.fr"
+            assert by_handle["dl:card:{CARD-1}"]["kind"] == "payment"
+            assert by_handle["dl:card:{CARD-1}"]["available"] is False  # no bound origin yet
+            assert "two_factor" not in by_handle["dl:card:{CARD-1}"]
             assert "plain sentence nobody would flag 7" not in json.dumps(listed)
             assert "plain sentence nobody would flag 7" in secret_eval.call_args_list[0].args[1]
     finally:
@@ -475,7 +489,7 @@ def test_dashlane_service_device_keys_skip_unlock(fake_dcli):
                if name == "DASHLANE_SERVICE_DEVICE_KEYS" else default):
         backend = DashlaneLoginBackend({"enabled": True, "binary_path": str(exe)})
     assert backend.is_unlocked()
-    assert [m.id for m in backend.list_items()] == ["dl:abc", "dl:bare"]
+    assert [m.id for m in backend.list_items()] == ["dl:abc", "dl:bare", "dl:card:{CARD-1}"]
     calls = _dashlane_calls(log)
     assert calls and all(c["service"] == "dls_device_access_payload" for c in calls)
     assert all(c["master"] is None for c in calls)
@@ -500,6 +514,112 @@ def test_dashlane_json_payload_tolerates_leading_log_lines():
     assert _json_payload("") == []
     with pytest.raises(RuntimeError, match="invalid JSON"):
         _json_payload("not json")
+
+
+def test_dashlane_lists_cards_as_payment_items_with_configured_origins(fake_dcli):
+    from agent.vault_backends.dashlane import DashlaneLoginBackend
+
+    exe, _log = fake_dcli
+    backend = DashlaneLoginBackend({"enabled": True, "binary_path": str(exe)})
+    backend.unlock("correct horse")
+    card = next(m for m in backend.list_items() if m.kind == "payment")
+    assert card.id == "dl:card:{CARD-1}" and card.label == "Mastercard ••••4242"
+    assert card.origin is None and card.allowed_origins == ()
+
+    bound = DashlaneLoginBackend({"enabled": True, "binary_path": str(exe),
+                                  "card_origins": {"4242": "https://shop.test/cart",
+                                                   "CARD-1": ["https://other.test", "not a url"]}})
+    bound.unlock("correct horse")
+    card = next(m for m in bound.list_items() if m.kind == "payment")
+    # An explicit card id wins as the primary origin over a last-4 key; the rest still widen the set.
+    assert card.origin == "https://other.test"
+    assert list(card.allowed_origins) == ["https://other.test", "https://shop.test"]
+
+
+def test_dashlane_card_secret_maps_to_hermes_payment_fields(fake_dcli):
+    from agent.vault_backends.dashlane import DashlaneLoginBackend
+
+    exe, _log = fake_dcli
+    backend = DashlaneLoginBackend({"enabled": True, "binary_path": str(exe)})
+    backend.unlock("correct horse")
+    assert backend.resolve_secret("dl:card:{CARD-1}") == {
+        "card_number": "5555555555554444", "cardholder_name": "Jane Example",
+        "exp_month": "09", "exp_year": "2030", "cvc": "123"}
+    with pytest.raises(RuntimeError, match="not found"):
+        backend.resolve_secret("dl:card:{NOPE}")
+
+
+def test_dashlane_unpatched_cli_lists_logins_only(fake_dcli):
+    """A stock dcli (no `card` command) must not break the login listing."""
+    from agent.vault_backends.dashlane import DashlaneLoginBackend
+
+    exe, _log = fake_dcli
+    backend = DashlaneLoginBackend({"enabled": True, "binary_path": str(exe)})
+    backend.unlock("correct horse")
+    real_run = backend._run
+
+    def run(*args):
+        if args[:1] == ("card",):
+            raise RuntimeError("dcli failed: error: unknown command 'card'")
+        return real_run(*args)
+
+    with patch.object(backend, "_run", side_effect=run):
+        assert [m.id for m in backend.list_items()] == ["dl:abc", "dl:bare"]
+
+
+def test_dashlane_card_fill_requires_bound_origin_and_confirmation(fake_dcli):
+    """A Dashlane card is filled only on its configured origin and after the payment confirmation;
+    the card values reach the guarded JS write, never the tool result."""
+    from agent import redact
+    from agent.vault_backends.dashlane import DashlaneLoginBackend
+    from tools import browser_vault_tool
+
+    exe, _log = fake_dcli
+    backend = DashlaneLoginBackend({"enabled": True, "binary_path": str(exe),
+                                    "card_origins": {"4242": ["https://shop.test"]}})
+    backend.unlock("correct horse")
+    controls = [
+        {"autocomplete": "cc-number", "index": 0, "type": "text"},
+        {"label": "Expiry (MM/YY)", "index": 1, "type": "text"},
+        {"label": "CVC", "index": 2, "type": "text"},
+    ]
+    secret_exprs = []
+
+    def fake_eval(task_id, expression):
+        return {"success": True, "result": json.dumps(controls)}
+
+    def fake_eval_secret(task_id, expression):
+        secret_exprs.append(expression)
+        if "reverted" in expression:
+            return {"success": True, "result": json.dumps({"landed": 3, "reverted": 0, "missing": []})}
+        return {"success": True, "result": json.dumps({"filled": 3})}
+
+    def fill(consent, origin="https://shop.test"):
+        with patch("agent.vault_backends.base.enabled_backends", return_value=[backend]), \
+             patch("agent.vault_backends.enabled_backends", return_value=[backend]), \
+             patch.object(browser_vault_tool, "_current_page_origin", return_value=origin), \
+             patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
+             patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret), \
+             patch("approval.prompt.request_elicitation_consent", return_value=consent):
+            return json.loads(browser_vault_tool.browser_vault_fill("dl:card:{CARD-1}"))
+
+    try:
+        wrong_site = fill("accept", origin="https://evil.test")
+        assert wrong_site["success"] is False and wrong_site["error_type"] == "origin_mismatch"
+        assert secret_exprs == []
+
+        declined = fill("decline")
+        assert declined["success"] is False and declined["error_type"] == "payment_declined"
+        assert secret_exprs == []
+
+        out = fill("accept")
+        assert out["success"] is True and out["kind"] == "payment" and out["origin"] == "https://shop.test"
+        assert out["fields"] == ["cc-csc", "cc-exp", "cc-number"]
+        assert "5555555555554444" not in json.dumps(out) and "123" not in json.dumps(out)
+        assert "5555555555554444" in secret_exprs[0] and "09/30" in secret_exprs[0]
+        assert "5555555555554444" not in redact.redact_sensitive_text("dom says 5555555555554444")
+    finally:
+        redact.clear_vault_redaction_values()
 
 
 def test_dashlane_detection_looks_for_dcli_on_path(monkeypatch):

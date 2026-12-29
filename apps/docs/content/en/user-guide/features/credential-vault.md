@@ -93,7 +93,12 @@ Dashlane needs `dcli sync` once in a terminal first. For unattended Dashlane
 access, register a non-interactive device (`dcli devices register <name>`) and
 export its `DASHLANE_SERVICE_DEVICE_KEYS` (or name another env var in
 `vault.dashlane.service_device_keys_env`): it skips the unlock prompt like a
-1Password service account.
+1Password service account. Dashlane payment cards are listed too (label, network
+and last four digits only). Dashlane binds a card to no website, so a card can
+be filled only on the exact origin(s) you map it to in
+`vault.dashlane.card_origins` (last four digits or card id → origin list, e.g.
+`{"0829": ["https://www.amazon.fr"]}`); a payment fill still asks you to
+confirm before writing any card field into the page.
 
 Prefer not to use a detected manager? `hermes vault sources --disable bitwarden`,
 or the switch in **Settings → Passwords & Logins**.
@@ -221,6 +226,7 @@ vault:
     enabled: false          # `dcli` CLI (Dashlane CLI); run `dcli sync` once first
     binary_path: ""         # absolute path to dcli; empty searches PATH
     service_device_keys_env: DASHLANE_SERVICE_DEVICE_KEYS
+    card_origins: {}        # last-4 (or card id) → exact origins allowed to fill that card
 ```
 
 ## What this does and does not guarantee

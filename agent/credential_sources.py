@@ -73,11 +73,13 @@ def adopt_claude_code_login_enabled() -> bool:
 
 
 def found_in_environment(name: str) -> bool:
-    """Whether the variable *name* only came with the process environment: not from Hermes's own ``.env`` or a
-    secret manager configured for it."""
+    """Whether the variable *name* only came with the process environment: not from a ``.env`` file Hermes loaded
+    (its own, an administrator's, a project's) or a secret manager configured for it."""
     from hermes_cli.config import load_env
-    from hermes_cli.env_loader import get_secret_source
-    return bool(os.environ.get(name)) and not load_env().get(name) and not get_secret_source(name)
+    from hermes_cli.env_loader import get_secret_source, is_dotenv_publication
+    value = os.environ.get(name)
+    return (bool(value) and not is_dotenv_publication(name, value)
+            and not load_env().get(name) and not get_secret_source(name))
 
 
 def _credential_source(agent, key: str) -> str:

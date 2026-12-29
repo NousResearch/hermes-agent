@@ -140,6 +140,24 @@ def test_a_login_added_with_hermes_auth_never_reads_the_claude_code_login(monkey
     assert credential_sources.found_credential_notice(agent) == ""
 
 
+@pytest.mark.parametrize("managed", [True, False])
+def test_a_key_from_an_administrators_or_a_projects_env_file_is_not_reported(home, store, monkeypatch, caplog, managed):
+    from agent.credential_pool import load_pool, seeding
+    from hermes_cli import env_loader
+    monkeypatch.setattr(seeding, "_ENV_INGESTION_WARNED", set())
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "")  # restored after the test; the loader sets the value
+    monkeypatch.delenv("DEEPSEEK_API_KEY")
+    folder = home.parent / "elsewhere"
+    folder.mkdir()
+    (folder / ".env").write_text(f"DEEPSEEK_API_KEY={KEY}\n", encoding="utf-8")
+    if managed:
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(folder))
+    env_loader.load_hermes_dotenv(hermes_home=home, project_env=None if managed else folder / ".env")
+    assert [e.runtime_api_key for e in load_pool("deepseek").entries()] == [KEY]  # Hermes does use it
+    assert _chat(store) == []
+    assert "Ingested DEEPSEEK_API_KEY" not in caplog.text
+
+
 def test_a_conversation_carried_in_from_elsewhere_is_not_a_first_chat(home, store, monkeypatch):
     monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
     history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]

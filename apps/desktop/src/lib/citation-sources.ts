@@ -287,109 +287,154 @@ function quotedLine(line: string) {
   return { body: line.slice(quote.length), depth: (quote.match(/>/g) ?? []).length }
 }
 
+/** Where `markdownCodeLines` is in the document: an open fence, an indented
+ *  block, the blockquote depth and the content columns of the list items the
+ *  current line may sit inside. */
+interface CodeLineScan {
+  fence: null | string
+  fenceStart: number
+  inIndented: boolean
+  lists: number[]
+  previousBlank: boolean
+  quoteDepth: number
+}
+
+/** A deeper quote opens fresh blocks; a shallower line may be a lazy continuation. */
+function enterQuoteDepth(scan: CodeLineScan, depth: number) {
+  scan.previousBlank ||= depth > scan.quoteDepth
+  scan.quoteDepth = depth
+  scan.lists = []
+  scan.inIndented = false
+}
+
+/** Whether a line indented `indent` columns continues or opens an indented
+ *  block. After a blank line, a line short of an item's content column first
+ *  leaves that item. */
+function indentedCodeLine(scan: CodeLineScan, indent: number): boolean {
+  const { lists } = scan
+
+  while (scan.previousBlank && lists.length > 0 && indent < lists[lists.length - 1]) {
+    lists.pop()
+  }
+
+  if (indent >= (lists.at(-1) ?? 0) + 4 && (scan.inIndented || scan.previousBlank)) {
+    scan.inIndented = true
+    scan.previousBlank = false
+
+    return true
+  }
+
+  return false
+}
+
+/** Whether the line opens a fence. A backtick run with a backtick in its info
+ *  string is inline code. */
+function opensFence(scan: CodeLineScan, line: string, index: number): boolean {
+  const open = line.match(FENCE_OPEN_RE)
+
+  if (!open || (open[1][0] === '`' && open[2].includes('`'))) {
+    return false
+  }
+
+  scan.fence = open[1]
+  scan.fenceStart = index
+
+  return true
+}
+
+/** Track a list item the line opens; true when the item opens with an
+ *  indented block (five or more columns after the marker: `-     items[1]`). */
+function listItemOpensCode(scan: CodeLineScan, body: string, indent: number): boolean {
+  const rest = body.trimStart()
+  const marker = rest.match(LIST_MARKER_RE)
+
+  if (!marker || !(marker[2] || rest.length === marker[0].length)) {
+    return false
+  }
+
+  while (scan.lists.length > 0 && indent < scan.lists[scan.lists.length - 1]) {
+    scan.lists.pop()
+  }
+
+  const content = rest.slice(marker[0].length)
+
+  scan.lists.push(listContentColumn(indent, marker, content))
+
+  if (indentColumns(marker[2]) > 4 && content.trim()) {
+    scan.inIndented = true
+
+    return true
+  }
+
+  return false
+}
+
+/** Whether one line is code, advancing the scan past it. */
+function scanCodeLine(scan: CodeLineScan, line: string, index: number): boolean {
+  if (scan.fence) {
+    if (closesFence(line, scan.fence)) {
+      scan.fence = null
+      scan.previousBlank = false
+    }
+
+    return true
+  }
+
+  const { body, depth } = quotedLine(line)
+
+  if (depth !== scan.quoteDepth) {
+    enterQuoteDepth(scan, depth)
+  }
+
+  if (!body.trim()) {
+    scan.previousBlank = true
+
+    return false
+  }
+
+  const indent = indentColumns(body)
+
+  if (indentedCodeLine(scan, indent)) {
+    return true
+  }
+
+  scan.inIndented = false
+  scan.previousBlank = false
+
+  if (opensFence(scan, line, index)) {
+    return true
+  }
+
+  // An indented block may follow a heading directly, with no blank line.
+  if (SECTION_END_RE.test(body)) {
+    scan.previousBlank = true
+
+    return false
+  }
+
+  return listItemOpensCode(scan, body, indent)
+}
+
 /** Which lines are code: fenced blocks (fence lines included) and indented
  *  blocks. An indented block runs from a line four columns past its container
  *  (the document, a blockquote, or a list item's content) after a blank line,
  *  so `- Example:` + blank + six spaces is code inside the item while four
  *  spaces under it only continue the item. */
 export function markdownCodeLines(lines: string[], { openFenceIsCode = true } = {}): boolean[] {
-  let fence: null | string = null
-  let fenceStart = -1
-  let inIndented = false
-  let previousBlank = true
-  let quoteDepth = 0
-  // Content columns of the list items the current line may sit inside.
-  let lists: number[] = []
+  const scan: CodeLineScan = {
+    fence: null,
+    fenceStart: -1,
+    inIndented: false,
+    lists: [],
+    previousBlank: true,
+    quoteDepth: 0
+  }
 
-  const code = lines.map((line, index) => {
-    if (fence) {
-      if (closesFence(line, fence)) {
-        fence = null
-        previousBlank = false
-      }
-
-      return true
-    }
-
-    const { body, depth } = quotedLine(line)
-
-    if (depth !== quoteDepth) {
-      // A deeper quote opens fresh blocks; a shallower line may be a lazy continuation.
-      previousBlank ||= depth > quoteDepth
-      quoteDepth = depth
-      lists = []
-      inIndented = false
-    }
-
-    if (!body.trim()) {
-      previousBlank = true
-
-      return false
-    }
-
-    const indent = indentColumns(body)
-
-    // After a blank line, a line short of an item's content column leaves that item.
-    while (previousBlank && lists.length > 0 && indent < lists[lists.length - 1]) {
-      lists.pop()
-    }
-
-    const container = lists.at(-1) ?? 0
-
-    if (indent >= container + 4 && (inIndented || previousBlank)) {
-      inIndented = true
-      previousBlank = false
-
-      return true
-    }
-
-    inIndented = false
-    previousBlank = false
-
-    const open = line.match(FENCE_OPEN_RE)
-
-    // A backtick run with a backtick in its info string is inline code.
-    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
-      fence = open[1]
-      fenceStart = index
-
-      return true
-    }
-
-    // An indented block may follow a heading directly, with no blank line.
-    if (SECTION_END_RE.test(body)) {
-      previousBlank = true
-
-      return false
-    }
-
-    const rest = body.trimStart()
-    const marker = rest.match(LIST_MARKER_RE)
-
-    if (marker && (marker[2] || rest.length === marker[0].length)) {
-      while (lists.length > 0 && indent < lists[lists.length - 1]) {
-        lists.pop()
-      }
-
-      const content = rest.slice(marker[0].length)
-
-      lists.push(listContentColumn(indent, marker, content))
-
-      // Five or more columns after the marker: the item opens with an
-      // indented block (`-     items[1]`).
-      if (indentColumns(marker[2]) > 4 && content.trim()) {
-        inIndented = true
-
-        return true
-      }
-    }
-
-    return false
-  })
+  const code = lines.map((line, index) => scanCodeLine(scan, line, index))
 
   // A fence cut off before its closer (a clipped tool snippet) may count as prose.
-  if (fence && !openFenceIsCode) {
-    code.fill(false, fenceStart)
+  if (scan.fence && !openFenceIsCode) {
+    code.fill(false, scan.fenceStart)
   }
 
   return code

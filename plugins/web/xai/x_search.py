@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 
 from tools.registry import tool_error
-from hermes_cli.auth_xai import resolve_xai_http_credentials
+from hermes_cli.auth_xai import has_xai_credentials, resolve_xai_http_credentials
 from hermes_cli.version_info import hermes_user_agent
 
 logger = logging.getLogger(__name__)
@@ -83,8 +83,14 @@ def _resolve_xai_bearer() -> tuple[str, str, str]:
 
 
 def check_x_search_requirements() -> bool:
-    """True when xAI credentials resolve to a non-empty bearer (OAuth auto-refreshed)."""
-    return bool(str(resolve_xai_http_credentials().get("api_key") or "").strip())
+    """Cheap local presence probe for tool discovery — never resolves or refreshes OAuth.
+
+    Same probe as the bundled xAI web-search provider's ``is_available()``: an expired OAuth
+    token must not turn tool-list building into a network refresh (it blocked unrelated
+    turns). The full resolver, refresh included, stays on the call path in
+    ``_resolve_xai_bearer``.
+    """
+    return has_xai_credentials()
 
 
 def _normalize_handles(handles: Optional[list[str]], field_name: str) -> list[str]:

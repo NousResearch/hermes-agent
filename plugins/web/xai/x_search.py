@@ -126,6 +126,24 @@ def _message_contents(payload: dict[str, Any]):
             yield from item.get("content", []) or []
 
 
+def _validate_output_schema(output_schema: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    if output_schema is None:
+        return None
+    if not isinstance(output_schema, dict):
+        raise ValueError("output_schema must be a JSON object")
+    return output_schema
+
+
+def _parse_structured_output(answer: str) -> Optional[Any]:
+    if not answer or not answer.strip():
+        return None
+    try:
+        return json.loads(answer)
+    except json.JSONDecodeError:
+        logger.warning("x_search structured output parse failed", exc_info=True)
+        return None
+
+
 def _extract_response_text(payload: dict[str, Any]) -> str:
     output_text = str(payload.get("output_text") or "").strip()
     if output_text:
@@ -225,6 +243,10 @@ def x_search_tool(
     to_date: str = "",
     enable_image_understanding: bool = False,
     enable_video_understanding: bool = False,
+    output_schema: Optional[dict[str, Any]] = None,
+    instructions: str = "",
+    previous_response_id: str = "",
+    store: bool = False,
 ) -> str:
     if not query or not query.strip():
         return tool_error("query is required for x_search")
@@ -238,32 +260,59 @@ def x_search_tool(
             enable_image_understanding, enable_video_understanding,
         )
         reasoning_effort = _get_x_search_reasoning_effort()
+        validated_schema = _validate_output_schema(output_schema)
     except ValueError as exc:
         return tool_error(str(exc))
 
     try:
-        payload = {
+        instructions_value = instructions.strip()
+        previous_response_id_value = previous_response_id.strip()
+        if instructions_value and previous_response_id_value:
+            logger.warning(
+                "x_search instructions dropped because previous_response_id is present "
+                "(mutually exclusive per xAI Responses API)"
+            )
+            instructions_value = ""
+
+        payload: dict[str, Any] = {
             "model": str(_load_x_search_config().get("model") or "").strip() or DEFAULT_X_SEARCH_MODEL,
             "input": [{"role": "user", "content": query.strip()}],
             "tools": [tool_def],
-            "store": False,
+            "store": bool(store) or bool(previous_response_id_value),
         }
         if reasoning_effort:
             payload["reasoning"] = {"effort": reasoning_effort}
+        if instructions_value:
+            payload["instructions"] = instructions_value
+        if previous_response_id_value:
+            payload["previous_response_id"] = previous_response_id_value
+        if validated_schema is not None:
+            payload["text"] = {
+                "format": {
+                    "type": "json_schema",
+                    "name": "output",
+                    "schema": validated_schema,
+                    "strict": True,
+                }
+            }
+
         headers = {
             "Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
             "User-Agent": hermes_user_agent("Hermes-Agent"),
         }
         data = _post_with_retries(f"{base_url}/responses", headers, payload).json()
+        answer = _extract_response_text(data)
         citations = list(data.get("citations") or [])
         inline_citations = _extract_inline_citations(data)
+        structured_output = _parse_structured_output(answer) if validated_schema is not None else None
         # xAI returns 200 with a synthesized answer even when no posts match the narrowing
         # filters; with both citation channels empty the answer came from training data.
         degraded = bool(active_filters) and not citations and not inline_citations
         result = {
             "success": True, "provider": "xai", "credential_source": source, "tool": "x_search",
-            "model": payload["model"], "query": query.strip(), "answer": _extract_response_text(data),
-            "citations": citations, "inline_citations": inline_citations, "degraded": degraded,
+            "model": payload["model"], "query": query.strip(), "response_id": data.get("id"),
+            "answer": answer, "structured_output": structured_output, "citations": citations,
+            "inline_citations": inline_citations, "degraded": degraded,
             "degraded_reason": (
                 f"no citations returned despite filters: {', '.join(active_filters)}" if degraded else None
             ),
@@ -326,6 +375,41 @@ X_SEARCH_SCHEMA = {
                 "description": "Whether xAI should analyze videos attached to matching X posts.",
                 "default": False,
             },
+            "output_schema": {
+                "type": "object",
+                "description": (
+                    "Optional JSON Schema for structured output. When provided, xAI returns "
+                    "the response as JSON conforming to this schema (strict mode); the parsed "
+                    "result is exposed in the `structured_output` field while the raw JSON "
+                    "string remains in `answer`."
+                ),
+            },
+            "instructions": {
+                "type": "string",
+                "description": (
+                    "Optional system-level instructions controlling response style "
+                    "(language, tone, formatting). Separate from the search query itself. "
+                    "Ignored when previous_response_id is also set."
+                ),
+            },
+            "previous_response_id": {
+                "type": "string",
+                "description": (
+                    "Optional response ID from a previous x_search call to continue the "
+                    "conversation. The referenced response must have been created with "
+                    "store=true. If instructions is also set, instructions is ignored."
+                ),
+            },
+            "store": {
+                "type": "boolean",
+                "description": (
+                    "Whether xAI should retain this response so it can be referenced later "
+                    "via previous_response_id. Default is false for privacy. Set store=true "
+                    "on the first call if you plan to chain follow-ups using response_id. "
+                    "When previous_response_id is provided, the request is stored automatically."
+                ),
+                "default": False,
+            },
         },
         "required": ["query"],
     },
@@ -334,8 +418,15 @@ X_SEARCH_SCHEMA = {
 
 def _handle_x_search(args, **kw):
     return x_search_tool(
-        args.get("query", ""), args.get("allowed_x_handles"), args.get("excluded_x_handles"),
-        args.get("from_date", ""), args.get("to_date", ""),
-        bool(args.get("enable_image_understanding", False)),
-        bool(args.get("enable_video_understanding", False)),
+        query=args.get("query", ""),
+        allowed_x_handles=args.get("allowed_x_handles"),
+        excluded_x_handles=args.get("excluded_x_handles"),
+        from_date=args.get("from_date", ""),
+        to_date=args.get("to_date", ""),
+        enable_image_understanding=bool(args.get("enable_image_understanding", False)),
+        enable_video_understanding=bool(args.get("enable_video_understanding", False)),
+        output_schema=args.get("output_schema"),
+        instructions=args.get("instructions", "") or "",
+        previous_response_id=args.get("previous_response_id", "") or "",
+        store=bool(args.get("store", False)),
     )

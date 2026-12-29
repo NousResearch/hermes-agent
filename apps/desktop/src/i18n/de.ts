@@ -2969,6 +2969,9 @@ export const deOverrides = {
     steerQueued: 'Für den nächsten Checkpoint eingereiht',
     stopRequested: 'Stopp angefordert',
     requestRejected: 'Der Subagent hat die Anfrage nicht angenommen',
+    requestUnconfirmed: 'Zustellung unbestätigt. Prüfe den Fortschritt des Subagenten, bevor du die Anfrage erneut sendest.',
+    steerUnavailable: 'Hermes kann auf dem Rechner dieses Chats keine Subagenten steuern. Aktualisiere es dort, wo dieser Chat läuft.',
+    stopUnavailable: 'Hermes kann auf dem Rechner dieses Chats keinen einzelnen Subagenten stoppen. Aktualisiere es dort, wo dieser Chat läuft, oder stoppe den ganzen Durchlauf.',
     delegation: index => `Delegation ${index}`,
     workers: count => `${count} Worker`,
     workersActive: count => `${count} aktiv`,
@@ -3114,7 +3117,7 @@ export const deOverrides = {
       },
       usage: {
         title: 'Nutzungs-Bereich',
-        detail: 'Token-, Kosten- und Skill-Aktivität'
+        detail: 'Token- und Skill-Aktivität'
       }
     },
     providerNavigate: 'Navigieren',
@@ -3151,8 +3154,6 @@ export const deOverrides = {
     statSessions: 'Sessions',
     statApiCalls: 'API-Aufrufe',
     statTokens: 'Token ein/aus',
-    statCost: 'Gesch. Kosten',
-    actualCost: cost => `tatsächlich ${cost}`,
     loadingUsage: 'Nutzung wird geladen...',
     noUsage: period => `In den letzten ${period} Tagen keine Nutzung.`,
     retry: 'Erneut versuchen',
@@ -3991,7 +3992,6 @@ export const deOverrides = {
       updated: 'Aktualisiert',
       created: 'Erstellt',
       tokens: 'Tokens',
-      cost: 'Kosten',
       manual: 'Manuell',
       preview: 'Vorschau',
       pr: 'PR',
@@ -4073,6 +4073,8 @@ export const deOverrides = {
     row: {
       pin: 'Anpinnen',
       unpin: 'Lösen',
+      pinFailed: 'Session konnte nicht angepinnt werden',
+      unpinFailed: 'Session konnte nicht gelöst werden',
       markUnread: 'Als ungelesen markieren',
       markRead: 'Als gelesen markieren',
       unreadFailed: 'Ungelesen-Status konnte nicht aktualisiert werden',
@@ -4445,6 +4447,7 @@ export const deOverrides = {
     }
   },
   statusStack: {
+    rosterDelayed: seconds => `Subagenten-Updates verzögert · ${seconds} s`,
     hideStack: 'Statusstapel ausblenden',
     showStack: 'Statusstapel anzeigen',
     agents: 'Agents',
@@ -5452,7 +5455,6 @@ export const deOverrides = {
       processingPrompt: 'Verarbeite Prompt',
       waitingForModel: model => `Warte auf ${model}`,
       waitingForResponse: 'Warte auf Antwort',
-      waitingFirstToken: model => `Warte auf ${model} · erstes Token`,
       waitingSlowModel: model => `Warte auf ${model} · dauert länger als üblich`,
       waitingSlowResponse: 'Dauert länger als üblich',
       stillThinking: 'Denkt weiter nach',

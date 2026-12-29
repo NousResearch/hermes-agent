@@ -3340,7 +3340,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
 
       return storeMod.createStoreStrategy({
         python: payload.storePython, module: 'hermes_cli.windows_store_update',
-        pythonPath: payloadPythonPath(payload), env: process.env,
+        pythonPath: payloadPythonPath(payload), env: process.env, channel: resolveUpdaterChannelFromStamp(),
         windowHandle: () => (BrowserWindow.getFocusedWindow() ?? mainWindow)?.getNativeWindowHandle() ?? null,
         appVersion: app.getVersion(), teardown: handoff.teardown, restore: handoff.restore,
         emitProgress: emitUpdateProgress, quit: () => app.quit(),
@@ -10929,7 +10929,7 @@ function installPreviewGuestEscapeHatch() {
  * Give the preview pane's `<webview>` guests a preload and a file:// gate (preview-file-scope.ts) — and ONLY
  * those guests. The pane's webview is the one `webview` tag in the app and it always carries a preview-family
  * partition, so the partition is the ownership key: any future webview that does not opt into that partition
- * inherits nothing from this mechanism.
+ * gets no preload at all, not even one it names itself; web security stays on for every guest.
  *
  * The preload (preview-guest-preload-entry.ts) never opens anything itself.
  * It forwards a clicked `_blank` anchor to the host renderer via
@@ -13324,11 +13324,11 @@ ipcMain.handle('hermes:ssh-config:resolve', async (_event, host) => {
       reject(new Error('SSH config resolution timed out.'))
     }, 10_000)
 
-    child.stdout?.on('data', chunk => {
-      stdout += String(chunk)
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+      stdout += chunk
     })
-    child.stderr?.on('data', chunk => {
-      stderr += String(chunk)
+    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr += chunk
     })
     child.once('error', error => {
       clearTimeout(timer)
@@ -16033,8 +16033,8 @@ async function probeUninstallSummary(): Promise<UninstallSummaryDetails> {
         })
       )
 
-      child.stdout?.on('data', (chunk: Buffer): void => {
-        stdout += chunk.toString()
+      child.stdout?.setEncoding('utf8').on('data', (chunk: string): void => {
+        stdout += chunk
       })
       child.on('error', (): void => done(fallbackUninstallSummary()))
       child.on('exit', (code: number | null): void => {

@@ -9,7 +9,7 @@ here so ``--preview`` / ``--aggressive`` and the lock-skip wording cannot drift 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, runtime_checkable
 
 #: Every surface renders the same refusal; hard truncation has no persistence path outside the guarded
 #: ``_compress_context`` rotation, so ``--aggressive`` is refused rather than mis-parsed as a focus topic.
@@ -17,6 +17,15 @@ AGGRESSIVE_UNSUPPORTED = (
     "--aggressive is not supported; use '/compress here [N]' to keep only recent exchanges, "
     "or /undo to drop turns.")
 MIN_MESSAGES = 4
+
+
+@runtime_checkable
+class _LockSkipLatch(Protocol):
+    """A host whose ``_compress_context`` reports a compression-lock skip through this latch (``True`` = holder
+    unconfirmed, ``str`` = the holder). A local agent declares it (``CompactionHostDefaults``); a gateway-backed
+    agent compresses on its owner, which takes the lock, and carries no latch."""
+
+    _compression_skipped_due_to_lock: bool | str | None
 
 
 @dataclass
@@ -69,12 +78,14 @@ def parse_compress_args(raw_args: str) -> CompressRequest:
 def estimate_request_tokens(agent: Any, messages: Sequence[dict[str, Any]]) -> int:
     """Transcript + system prompt + tool schemas: a transcript-only figure understates real request pressure
     and can even appear to grow after a dense handoff summary replaces many short turns (#6217)."""
+    from agent.compaction.host_defaults import tool_schemas
+    from agent.compaction.protocols import SessionContextHost
     from agent.model_metadata import estimate_request_tokens_rough
     if not messages:
         return 0
-    return estimate_request_tokens_rough(
-        list(messages), system_prompt=getattr(agent, "_cached_system_prompt", "") or "",
-        tools=getattr(agent, "tools", None) or None)
+    # A gateway-backed agent carries no cached prompt (not a SessionContextHost): its owner's is not local.
+    system_prompt = agent._cached_system_prompt if isinstance(agent, SessionContextHost) else None
+    return estimate_request_tokens_rough(list(messages), system_prompt=system_prompt or "", tools=tool_schemas(agent) or None)
 
 
 def compress_now(
@@ -101,8 +112,9 @@ def compress_now(
     ``_compress_context`` still does useful work there — codex_app_server native compaction, and the
     phase-1 tool-result prune / blank-echo drop that ``ContextCompressor.compress`` commits even when no
     summary window exists."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
     from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
+    from agent.compaction.host_defaults import compression_report, context_engine_of
     from agent.compaction.ui.display import summarize_manual_compression
     from hermes_cli.partial_compress import (
         rejoin_compressed_head_and_tail, split_history_for_partial_compress, summarize_compress_preview)
@@ -118,10 +130,12 @@ def compress_now(
         report = summarize_compress_preview(before, request.partial, request.keep_last, request.focus_topic, before_tokens)
         return CompressResult("preview", before, before, before_tokens, before_tokens, request, lines=report["lines"])
 
-    compressor = getattr(agent, "context_compressor", None)
-    has_content = getattr(compressor, "has_content_to_compress", None)
-    if skip_without_window and callable(has_content) and has_content(head) is False:
-        return CompressResult("nothing_to_do", before, before, before_tokens, before_tokens, request)
+    compressor = context_engine_of(agent)
+    if skip_without_window:
+        # The package re-export, which the pre-package flat ``agent.context_engine`` also defines.
+        from agent.context_engine import ContextEngine
+        if isinstance(compressor, ContextEngine) and compressor.has_content_to_compress(head) is False:
+            return CompressResult("nothing_to_do", before, before, before_tokens, before_tokens, request)
     # An in-place commit archives every durable row under the lease watermark, the kept tail's included, so
     # it must store the tail again itself. It gets copies because the insert writes row ids onto them. A copy
     # keeps its source's row id only while the source is unchanged since it was loaded (marker present): a
@@ -152,7 +166,7 @@ def compress_now(
         finalize_context_engine_compression_notification(agent, committed=False)
         raise
     # Type-pinned (is True / str): bare truthiness is fooled by MagicMock auto-attributes on test doubles.
-    lock_signal = getattr(agent, "_compression_skipped_due_to_lock", None)
+    lock_signal = agent._compression_skipped_due_to_lock if isinstance(agent, _LockSkipLatch) else None
     if lock_signal is True or isinstance(lock_signal, str):
         agent._compression_skipped_due_to_lock = None
         finalize_context_engine_compression_notification(agent, committed=False)
@@ -165,8 +179,8 @@ def compress_now(
     after_tokens = estimate_request_tokens(agent, compressed)
     # A gateway-backed agent compresses on its owner, whose compressor holds the abort/refusal/reason
     # flags: the owner's report is the result. Type-pinned (dict) for the MagicMock reason above.
-    summary = getattr(agent, "compression_summary", None)
-    if not isinstance(summary, dict):
+    summary = compression_report(agent)
+    if summary is None:
         summary = summarize_manual_compression(before, compressed, before_tokens, after_tokens,
                                                compression_state=compressor,
                                                outcome=agent._last_compression_outcome)

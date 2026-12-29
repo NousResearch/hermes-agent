@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from agent.agent_init import _init_prompt_cache_config
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.prompt_cache_clock import CacheEvent, _route_key
 from agent.prompt_cache_lifecycle import get_prompt_cache_warmer
 from run_agent import AIAgent
@@ -33,6 +33,13 @@ def _stop_response():
     return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason="stop")], model="m", usage=None)
 
 
+class _ArchivingStore:
+    """A legacy store whose class declares ``archive_and_compact`` (store capabilities are judged on the class)."""
+
+    def archive_and_compact(self, *_args, **_kwargs):
+        return None
+
+
 def _agent():
     with (
         patch("tools.schemas.get_tool_definitions", return_value=[]),
@@ -48,9 +55,9 @@ def _agent():
     a.save_trajectories = False
     a.compression_enabled = True
     a._session_db = None
-    with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=1_000_000):
         a.context_compressor = ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=4)
-    a.context_compressor._session_db = MagicMock()  # the prune only runs where a store archives originals
+    a.context_compressor._session_db = _ArchivingStore()  # the prune only runs where a store archives originals
     a.context_compressor._session_id = a.session_id
     # The primary route answered this prefix moments ago: its cache is warm, so turn start prunes nothing.
     route = _route_key(*_PRIMARY)

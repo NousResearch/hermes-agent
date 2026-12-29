@@ -18,6 +18,12 @@ from tests.fixtures.storage_seed import seed_messages
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
+def _record_only_init(self, *args, **kwargs):
+    """A compressor that skips route resolution but holds the per-session attempt record a real one starts
+    with (the ``/compress`` report reads it)."""
+    self._reset_session_compaction_state()
+
+
 def test_slash_mutation_parses_compress_through_the_shared_parser():
     assert slash_mutation('/compress', '--preview') == ('compress', {'preview': True})
     assert slash_mutation('/compress', 'billing --dry-run') == ('compress', {'focus': 'billing', 'preview': True})
@@ -32,14 +38,14 @@ async def test_preview_mutation_reports_without_summarizing_or_writing(tmp_path,
     from gateway import run
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     monkeypatch.setattr(run, '_load_gateway_config', dict)
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
     db = store.persistence
     epoch = db.runtime.begin_epoch(instance_id='owner')
     summaries = []
-    monkeypatch.setattr(ContextCompressor, '__init__', lambda self, *a, **k: None)
+    monkeypatch.setattr(ContextCompressor, '__init__', _record_only_init)
     monkeypatch.setattr(ContextCompressor, 'compress', lambda self, messages, **kw: summaries.append(kw) or messages)
     runner = SimpleNamespace(session_store=store, _session_db=db, adapters={}, _draining=False,
                              _evict_cached_agent=lambda route: None,
@@ -84,7 +90,7 @@ async def test_canonical_compress_runs_the_live_agents_pre_compress_memory_hook(
     from gateway import run
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     monkeypatch.setattr(run, '_load_gateway_config', dict)
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
@@ -101,7 +107,7 @@ async def test_canonical_compress_runs_the_live_agents_pre_compress_memory_hook(
         summarized.append(kw.get('memory_context'))
         return [{'role': 'user', 'content': 'summary', '_compressed_summary': True}]
 
-    monkeypatch.setattr(ContextCompressor, '__init__', lambda self, *a, **k: None)
+    monkeypatch.setattr(ContextCompressor, '__init__', _record_only_init)
     monkeypatch.setattr(ContextCompressor, 'compress', compress)
     live_agent = SimpleNamespace(_memory_manager=Memory())
     runner = SimpleNamespace(session_store=store, _session_db=db, adapters={}, _draining=False,
@@ -136,7 +142,7 @@ async def test_input_is_admitted_while_compress_summarizes_but_not_claimed_until
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore
     from gateway.session_contract import Submission
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     monkeypatch.setattr(run, '_load_gateway_config', dict)
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
@@ -148,7 +154,7 @@ async def test_input_is_admitted_while_compress_summarizes_but_not_claimed_until
         summarizing.set()
         release.wait(10)
         return [{'role': 'user', 'content': 'summary', '_compressed_summary': True}]
-    monkeypatch.setattr(ContextCompressor, '__init__', lambda self, *a, **k: None)
+    monkeypatch.setattr(ContextCompressor, '__init__', _record_only_init)
     monkeypatch.setattr(ContextCompressor, 'compress', compress)
     runner = SimpleNamespace(session_store=store, _session_db=db, adapters={}, _draining=False,
                              _evict_cached_agent=lambda route: None,
@@ -192,13 +198,13 @@ async def test_a_compress_that_removes_nothing_reports_mains_no_changes_without_
     from gateway import run
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     monkeypatch.setattr(run, '_load_gateway_config', dict)
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
     db = store.persistence
     epoch = db.runtime.begin_epoch(instance_id='owner')
-    monkeypatch.setattr(ContextCompressor, '__init__', lambda self, *a, **k: None)
+    monkeypatch.setattr(ContextCompressor, '__init__', _record_only_init)
     monkeypatch.setattr(ContextCompressor, 'compress', lambda self, messages, **kw: messages)
     runner = SimpleNamespace(session_store=store, _session_db=db, adapters={}, _draining=False,
                              _evict_cached_agent=lambda route: None,
@@ -234,14 +240,14 @@ async def test_no_op_compress_without_a_resident_agent_estimates_the_stored_prom
     from gateway import run
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.model_metadata import estimate_request_tokens_rough
 
     monkeypatch.setattr(run, '_load_gateway_config', dict)
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
     db = store.persistence
     epoch = db.runtime.begin_epoch(instance_id='owner')
-    monkeypatch.setattr(ContextCompressor, '__init__', lambda self, *a, **k: None)
+    monkeypatch.setattr(ContextCompressor, '__init__', _record_only_init)
     monkeypatch.setattr(ContextCompressor, 'compress', lambda self, messages, **kw: messages)
     runner = SimpleNamespace(session_store=store, _session_db=db, adapters={}, _draining=False,
                              _evict_cached_agent=lambda route: None, _cached_agent_for=lambda route: None,

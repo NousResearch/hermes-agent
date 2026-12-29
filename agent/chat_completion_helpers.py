@@ -48,6 +48,7 @@ from agent.usage_pricing import has_chat_usage_counts
 from agent.audio_eviction_policy import prepare_audio_for_route
 from agent.process_transport import waits_like_local
 from session_rules.turns import _IMAGE_PART_TYPES, flatten_message_text
+from session_rules.tool_call_entries import is_no_arguments
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
     _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments,
@@ -56,7 +57,7 @@ from agent.message_sanitization import (
 from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_reasoning_fields,
     separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
-from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
+from agent.repetition_guard import PROVIDER_REPETITION_FINISH_REASONS, RunawayStreamWatch, is_repetition_dominated
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current, stream_writer_superseded
 from agent.codex_persistent_turn import apply_codex_persistent_turn, iteration_summary_request, request_reasoning
 from agent.codex_responses_adapter import classify_responses_route, downgrade_persistent_reasoning_for_toolless_request
@@ -1389,16 +1390,19 @@ def _consume_ephemeral_max_output(agent):
     return ephemeral_out
 
 
+def anthropic_wire_route(agent: Any) -> dict[str, Any]:
+    return dict(base_url=getattr(agent, "_anthropic_base_url", None), is_oauth=agent._is_anthropic_oauth,
+                preserve_dots=agent._anthropic_preserve_dots())
+
+
 def _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides):
     ctx_len = getattr(agent, "context_compressor", None)
     ephemeral_out = _consume_ephemeral_max_output(agent)
     anthropic_kwargs = agent._get_transport().build_kwargs(model=agent.model,
         messages=agent._prepare_anthropic_messages_for_api(api_messages), tools=tools_for_api,
         max_tokens=ephemeral_out if ephemeral_out is not None else agent.max_tokens,
-        reasoning_config=reasoning_config, is_oauth=agent._is_anthropic_oauth,
-        preserve_dots=agent._anthropic_preserve_dots(),
+        reasoning_config=reasoning_config, **anthropic_wire_route(agent),
         context_length=ctx_len.context_length if ctx_len else None,
-        base_url=getattr(agent, "_anthropic_base_url", None),
         fast_mode=request_overrides.get("speed") == "fast",
         drop_context_1m_beta=bool(getattr(agent, "_oauth_1m_beta_disabled", False)))
     # Portal reads ``tags`` / ``session_id`` on its Messages route too, but the profile hook
@@ -1414,10 +1418,9 @@ def _build_bedrock_kwargs(agent, api_messages, tools_for_api, reasoning_config):
 
 
 def _build_codex_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides, cache_scope_id):
-    from agent.compaction.modes.native import native_compaction_context_management
-    is_codex_backend, is_xai_responses, endpoint = classify_responses_route(agent)
-    context_management = native_compaction_context_management(agent, is_codex_backend=is_codex_backend,
-        is_xai_responses=is_xai_responses, endpoint=endpoint)
+    from agent.codex_responses_adapter import responses_wire_route
+    endpoint, route = responses_wire_route(agent)
+    is_xai_responses = route["is_xai_responses"]
     # xAI's /responses 400s on ``pattern``/``format`` keywords and ``enum`` values containing ``/`` (#27197).
     if is_xai_responses:  # Copy first: tools_for_api aliases agent.tools (#27907).
         try:
@@ -1435,10 +1438,8 @@ def _build_codex_kwargs(agent, api_messages, tools_for_api, reasoning_config, re
         cache_scope_id=cache_scope_id, base_url=agent.base_url, provider=getattr(agent, "provider", None),
         max_tokens=ephemeral_out if ephemeral_out is not None else agent.max_tokens,
         timeout=agent._resolved_api_call_timeout(), request_overrides=request_overrides,
-        is_codex_backend=is_codex_backend, is_xai_responses=is_xai_responses,
         profile_reasoning=agent._endpoint_reasoning_payload() if endpoint.profile_reasoning else None,
-        replay_encrypted_reasoning=bool(getattr(agent, "_codex_reasoning_replay_enabled", True)),
-        context_management=context_management, text_verbosity=getattr(agent, "text_verbosity", None))
+        text_verbosity=getattr(agent, "text_verbosity", None), **route)
     return apply_codex_persistent_turn(kwargs, agent)
 
 
@@ -1455,15 +1456,9 @@ def _build_chat_completions_kwargs(agent, api_messages, tools_for_api, reasoning
     _prefs = _provider_preferences_for_agent(agent)
 
     _qwen_meta = {"sessionId": agent.session_id or "hermes", "promptId": str(uuid.uuid4())} if _is_qwen else None
-    _profile = None
-    with contextlib.suppress(Exception):
-        from providers import get_provider_profile
-        _profile = get_provider_profile(agent.provider)
-
+    from agent.reasoning_carriers import chat_wire_messages
+    _profile, api_messages = chat_wire_messages(agent, api_messages)
     _ephemeral_out = _consume_ephemeral_max_output(agent)
-    from agent.reasoning_carriers import shape_wire_carriers
-    api_messages = shape_wire_carriers(api_messages, model=agent.model, base_url=agent.base_url,
-        provider=getattr(_profile, "name", None) or agent.provider, scope=agent)
     # Strip image parts on both paths; registered providers used to bypass this.
     compat = resolve_request_compat(**request_compat_inputs(agent, profile=_profile))
     _common = dict(request_compat=compat, model=agent.model, messages=agent._prepare_messages_for_non_vision_model(api_messages),
@@ -2097,7 +2092,7 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
     # Compression/resume can orphan a tool result whose parent tool_call was summarized away.
     api_messages = agent._sanitize_api_messages(api_messages)
     # Same send-path vision eviction as the main loop (#89296).
-    from agent.context_compressor import evict_stale_outbound_tool_images, outbound_retired_image_ids
+    from agent.compaction.context_compressor import evict_stale_outbound_tool_images, outbound_retired_image_ids
     evict_stale_outbound_tool_images(api_messages, outbound_retired_image_ids(agent))
     # Same per-model image strip as turn_api_request.build_api_request: this path builds
     # api_messages by hand and calls _build_api_kwargs directly, so a model recorded in
@@ -2209,7 +2204,7 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
 
     # Shared constant so compaction recognizers can identify this runtime nudge by its stable
     # content after SessionDB projection strips metadata flags.
-    from agent.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
+    from agent.compaction.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
     nudge = append_message(messages, {"role": "user", "content": MAX_ITERATIONS_SUMMARY_REQUEST})
 
     try:
@@ -2786,8 +2781,8 @@ class _StreamingCall(StreamingWaitMonitor):
             if diag.get("first_chunk_at") is None:
                 diag["first_chunk_at"] = self.last_chunk_time["t"]
                 api_timing_mark(self.agent, "first_chunk")
-            # Delta-length estimate: ~3x cheaper than repr() per chunk.
-            diag["bytes"] = int(diag.get("bytes", 0)) + _estimate_chunk_bytes(chunk)
+            diag["bytes"] = int(diag.get("bytes", 0)) + _estimate_chunk_bytes(chunk)  # ~3x cheaper than repr()
+            self.agent._note_reasoning_start(chunk)
 
     def _take_chunk(self, diag, chunk, llamacpp: bool) -> bool:
         """Count a real chunk; a llama-server prompt-progress chunk (True) is liveness, no first token."""
@@ -3153,8 +3148,8 @@ class _StreamingCall(StreamingWaitMonitor):
         if exit_usage is not None:  # interrupt exit only; after assembly keeps partial-vs-stop
             response.usage = exit_usage
         carriers.apply(response)
-        if runaway:
-            # Cut, not finished: the length path ends the turn on this mark instead of continuing.
+        if runaway or finish_reason in PROVIDER_REPETITION_FINISH_REASONS:
+            # Cut, not finished (a provider loop stop too: truncated args turn it into "length" above).
             response._runaway_repetition = True
         return response
 
@@ -3209,7 +3204,7 @@ class _StreamingCall(StreamingWaitMonitor):
         for idx in sorted(tool_calls_acc):
             tc = tool_calls_acc[idx]
             arguments = tc["function"]["arguments"]
-            if arguments and arguments.strip():
+            if not is_no_arguments(arguments):
                 try:
                     json.loads(arguments)
                 except json.JSONDecodeError:
@@ -3233,8 +3228,7 @@ class _StreamingCall(StreamingWaitMonitor):
                         "finish_reason; treating as a dropped tool call.", tc["function"]["name"] or "?")
                     has_truncated_tool_args = True
             elif finish_reason is None:
-                # Name arrived, zero arg bytes, no finish_reason: unflagged this
-                # becomes a "stop" turn executing "{}" with no retry.
+                # Name, no arguments, no finish_reason: unflagged, this "stop" turn runs "{}" unretried.
                 has_truncated_tool_args = True
             mock_tool_calls.append(SimpleNamespace(
                 id=tc["id"], type=tc["type"], extra_content=tc.get("extra_content"),

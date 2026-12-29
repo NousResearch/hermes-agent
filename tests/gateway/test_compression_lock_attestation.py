@@ -4,6 +4,7 @@ Split from ``test_compression_hold_per_attempt.py``: these run a real ``AIAgent`
 ``compress_context`` (no virtual clock) and check which lock holders the hold may credit.
 """
 
+from types import SimpleNamespace
 from unittest.mock import create_autospec
 
 import pytest
@@ -87,7 +88,8 @@ def test_release_before_attestation_leaves_none(tmp_path):
     from agent.context_engine.host import CompactionLifecycle
     from agent.compaction.conversation_compression import _CompressionLease
 
-    lease = _CompressionLease(object(), db=None, sid="s", ttl=1.0, refresh_interval=None, commit_fence=None,
+    agent = SimpleNamespace(_active_compression_lock_holder=None)
+    lease = _CompressionLease(agent, db=None, sid="s", ttl=1.0, refresh_interval=None, commit_fence=None,
                               lifecycle=create_autospec(CompactionLifecycle, instance=True))
     lease.holder, lease.watermark = "released-holder", 7
     lease.release_holder_only()

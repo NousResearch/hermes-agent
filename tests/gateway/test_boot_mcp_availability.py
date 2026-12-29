@@ -251,3 +251,41 @@ async def test_slow_sibling_finishing_preserves_readded_profiles_wait_and_shutdo
     finally:
         sibling.set()
         await batch
+
+
+@pytest.mark.parametrize("ends", ["after the interrupt", "as the interrupt lands"])
+def test_an_interrupted_discovery_leaves_no_interrupt_on_its_thread_ident(monkeypatch, ends):
+    """The OS gives the ident to a later thread, whose first command then ended as "[Command interrupted]"."""
+    from tools import context
+
+    release, saw = threading.Event(), []
+
+    def discover():
+        release.wait(30)
+        saw.append(context.is_interrupted())
+
+    queued = mcp_startup.queue_boot_mcp_discovery({"home": mcp_startup.BootDiscovery(discover)})
+    thread = mcp_startup.start_boot_mcp_discovery("home", queued["home"])
+    ident, set_interrupt = thread.ident, context.set_interrupt
+
+    def discovery_ends_first(active, *args, **kwargs):
+        if active:
+            release.set()
+            if not mcp_startup._mcp_discovery_lock.locked():  # held, the discovery cannot leave its slot
+                thread.join(10)
+                assert not thread.is_alive()
+        set_interrupt(active, *args, **kwargs)
+
+    if ends == "as the interrupt lands":
+        monkeypatch.setattr(context, "set_interrupt", discovery_ends_first)
+    try:
+        mcp_startup.interrupt_boot_mcp_discovery()
+        release.set()
+        thread.join(10)
+        assert not thread.is_alive()
+        assert not context.is_thread_interrupted(ident)
+        if ends == "after the interrupt":
+            assert saw == [True]  # the discovery itself was still told to stop
+    finally:
+        release.set()
+        set_interrupt(False, ident)

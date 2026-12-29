@@ -579,13 +579,13 @@ def static_catalog(provider: str) -> list[str]:
 
 def get_default_model_for_provider(provider: str) -> str:
     """Cost-safe default model for a provider, or "" when configured with no model selected."""
-    models = static_catalog(provider)
+    models = _drop_delisted_opencode_models(provider, static_catalog(provider)) or []
     if provider in _SILENT_DEFAULT_PROVIDERS:
         preferred = get_preferred_silent_default_model(provider)
         if preferred and (preferred in models or not models):
             return preferred
-    if models:
-        return models[0]
+    if models:  # never an Opus/Fable nobody chose (see pick_silent_default_model)
+        return next((mid for mid in models if not _is_anthropic_frontier_tier(mid)), models[0])
     from providers import get_provider_profile
     return next(iter(p.fallback_models), "") if (p := (get_provider_profile(provider) if provider else None)) and p.auth_type == "oauth_external" and not p.supports_model_listing else ""
 
@@ -2304,8 +2304,7 @@ def probe_api_models(
     if alternate_base and alternate_base != normalized:
         candidates.append((alternate_base, True))
 
-    tried: list[str] = []
-    _neg_key = _probe_neg_key(normalized)
+    tried, _neg_key = [], _probe_neg_key(normalized)
     if _neg_key is not None:
         _neg_seen = _probe_neg_cache.get(_neg_key)
         if _neg_seen is not None and (time.monotonic() - _neg_seen) < _PROBE_NEG_TTL:
@@ -2332,26 +2331,26 @@ def probe_api_models(
     _ssl_context = _custom_provider_ssl_context(normalized)
     if _ssl_context is not None:
         _open_kwargs["ssl_context"] = _ssl_context
-    all_timed_out = True
+    all_timed_out, started = True, time.monotonic()
     for candidate_base, is_fallback in candidates:
         url = candidate_base.rstrip("/") + "/models"
         tried.append(url)
         try:
-            data = _get_json(url, timeout=timeout, headers=headers, **_open_kwargs)
+            data = _get_json(url, headers=headers, **_open_kwargs, timeout=max(  # one wait for both URLs
+                timeout - (time.monotonic() - started), min(timeout, 5.0)) if is_fallback else timeout)
         except Exception as exc:
             # TLS, authentication and parsing failures must not hide corrected settings.
             cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-            all_timed_out = all_timed_out and isinstance(cause, TimeoutError)
+            if isinstance(cause, TimeoutError):
+                break  # same host: guessing its other URL only doubles the wait
+            all_timed_out = False
             continue
         if _neg_key is not None:
             _probe_neg_cache.pop(_neg_key, None)
         from hermes_cli.chat_catalog import note_catalog_item
 
-        probed = []
-        for item in data.get("data", []):
-            if isinstance(item, dict) and note_catalog_item(item):
-                continue
-            probed.append(item.get("id", ""))
+        probed = [item.get("id", "") for item in data.get("data", [])
+                  if not (isinstance(item, dict) and note_catalog_item(item))]
         return _probe_result(
             probed, url, candidate_base.rstrip("/"),
             alternate_base if alternate_base != candidate_base else normalized, is_fallback)
@@ -2543,11 +2542,10 @@ def _disk_serve_tier(entry: Any, fp: str, now: float, *, is_ollama: bool,
     ``"fresh"`` inside the row's TTL (a curated fallback row only for
     ``_PROVIDER_MODELS_FALLBACK_TTL``), ``"stale"`` for a non-empty, non-fallback row inside
     ``_PROVIDER_MODELS_STALE_SERVE_MAX`` (served while an SWR thread revalidates), else ``None``:
-    the call would block on a live fetch. Empty native catalogs are authoritative only inside the
-    short native TTL, never through the stale window."""
+    the call would block on a live fetch. An empty catalog is never fresh: it is re-asked until it fills."""
     if is_ollama:
         ttl_seconds = min(ttl_seconds, _OLLAMA_LOCAL_MODELS_CACHE_TTL)
-    if not _cache_entry_valid(entry, fp, allow_empty=is_ollama):
+    if not _cache_entry_valid(entry, fp):
         return None
     age = now - entry["at"]
     if age < (_PROVIDER_MODELS_FALLBACK_TTL if entry.get("fallback") else ttl_seconds):
@@ -2576,11 +2574,11 @@ def cached_fetch_api_models(
     def _entry(live, at=None):
         return {**_cache_entry(fp, live, at), "native_catalog": isinstance(live, _NativePickerModelList)}
 
-    def _live():
+    def _live(budget=timeout):
         if fetch_models is not None:
             return fetch_models()
         from agent.command_token_source import materialize_probe_api_key
-        return fetch_api_models(materialize_probe_api_key(api_key), base_url, timeout=timeout, api_mode=api_mode, headers=headers)
+        return fetch_api_models(materialize_probe_api_key(api_key), base_url, timeout=budget, api_mode=api_mode, headers=headers)
 
     normalized_url = str(base_url or "").strip().rstrip("/").lower()
     if not normalized_url:  # nothing to key the cache on
@@ -2600,18 +2598,18 @@ def cached_fetch_api_models(
 
     if valid:
         age = now - entry["at"]
-        if age < ttl_seconds:
+        # An empty native catalog is not warm: re-ask it so a just-pulled model shows on the next open
+        # (a command-issued key keeps it, or each open mints one; cache-only serves it + warms below).
+        if age < ttl_seconds and (entry["models"] or callable(api_key)):
             return _catalog(entry)
-        # An empty native catalog is authoritative only inside the TTL (as in
-        # cached_provider_model_ids): never stale-serve it, or an Ollama that was model-less at
-        # first open keeps an empty row for the whole stale window after models are pulled.
-        if entry["models"] and age < _PROVIDER_MODELS_STALE_SERVE_MAX:
+        if (entry["models"] and age < _PROVIDER_MODELS_STALE_SERVE_MAX) or (cache_only and age < ttl_seconds):
             # Stale-while-revalidate: serve now, refresh off-thread for the next open. cache_only
             # opens (GUI pickers that must not block on a stopped local server) take the same
             # non-blocking refresh: without it a locally loaded model stayed invisible for the
             # whole 7-day stale window unless the user found "Refresh Models" (#71169 class).
             def _refresh_custom():
-                live = _live()
+                from hermes_cli.models_validate import CUSTOM_ENDPOINT_PROBE_TIMEOUT
+                live = _live(CUSTOM_ENDPOINT_PROBE_TIMEOUT)  # nobody waits: a slow list refreshes too
                 return _entry(live) if live or isinstance(live, _NativePickerModelList) else None
 
             _spawn_swr_refresh(cache_key, _refresh_custom)

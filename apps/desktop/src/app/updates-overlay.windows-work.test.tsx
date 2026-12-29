@@ -21,7 +21,7 @@ const apply = vi.fn()
 const check = vi.fn()
 
 vi.mock('@/lib/update-notes', () => ({
-  fetchUpdateNoteItems: vi.fn().mockResolvedValue([]),
+  fetchUpdateNotes: vi.fn().mockResolvedValue({ items: [], missing: false }),
   updateNotesSource: () => null,
   updateNotesUrl: () => null,
   updateReleaseTag: () => null

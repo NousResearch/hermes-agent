@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from hypothesis import given, strategies as st
+from hypothesis import given, settings, strategies as st
 
 from agent.compaction.ui import display
 
@@ -121,10 +121,22 @@ class _Compressor:
 _TOKENS = st.one_of(st.none(), st.integers(-1000, 2_000_000))
 
 
+def _real_compressor(shown: Any, real: Any, window: int, awaiting: Any) -> Any:
+    """The built-in compressor holding these ledger readings (the meter reads real engines only)."""
+    from agent.compaction.context_compressor import ContextCompressor
+
+    compressor = ContextCompressor(model="gpt-4o", config_context_length=window, quiet_mode=True)
+    compressor.context_length = window
+    compressor.last_prompt_tokens, compressor.last_real_prompt_tokens = shown, real
+    compressor.awaiting_real_usage_after_compression = awaiting
+    return compressor
+
+
+@settings(max_examples=60, deadline=None)
 @given(shown=_TOKENS, real=st.one_of(_TOKENS, st.floats(0, 1e6)),
-       window=st.one_of(st.none(), st.integers(0, 2_000_000)), awaiting=st.sampled_from([True, False, None, 1]))
+       window=st.integers(1, 2_000_000), awaiting=st.sampled_from([True, False, None, 1]))
 def test_context_usage_fields_stay_inside_the_window(shown: Any, real: Any, window: Any, awaiting: Any) -> None:
-    compressor = _Compressor(shown, real, window, awaiting)
+    compressor = _real_compressor(shown, real, window, awaiting)
     fields = display.context_usage_fields(compressor)
     if awaiting is True or not shown or shown <= 0 or not window:
         assert fields == {}
@@ -133,6 +145,11 @@ def test_context_usage_fields_stay_inside_the_window(shown: Any, real: Any, wind
     assert 0 <= fields["context_percent"] <= 100
     assert fields["context_source"] in display._CONTEXT_SOURCES
     assert fields["context_estimated"] is (fields["context_source"] != "provider_usage")
+
+
+def test_a_duck_typed_engine_has_no_meter() -> None:
+    """Only a ``ContextEngine`` is read: a look-alike object yields no occupancy, never a guessed one."""
+    assert display.context_usage_fields(_Compressor(5_000, None, 10_000, False)) == {}
 
 
 _MESSAGES = st.lists(st.fixed_dictionaries({"role": st.sampled_from(["user", "assistant", "tool"]),
@@ -163,11 +180,12 @@ def test_manual_compression_feedback_is_total_consistent_and_redacted(
     state = _State(aborted, grow, fallback, None, error)
     result = display.summarize_manual_compression(before, after, before_tokens, after_tokens,
                                                   compression_state=state, outcome=outcome)
-    assert set(result) == {"noop", "aborted", "blocked_by_data_policy", "refused_would_grow", "fallback_used",
-                           "headline", "token_line", "note"}
+    assert set(result) == {"noop", "aborted", "commit_failed", "blocked_by_data_policy", "refused_would_grow",
+                           "fallback_used", "headline", "token_line", "note"}
     assert result["headline"] and result["token_line"].startswith("Approx request size: ~")
     text = " ".join(str(result[key]) for key in ("headline", "token_line", "note"))
     assert _SECRET not in text
+    assert result["commit_failed"] is (status == "commit_failed")
     if status == "commit_failed":
         assert result["aborted"] is True
         assert result["headline"] == "Compression failed: no messages were removed"

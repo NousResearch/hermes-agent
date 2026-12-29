@@ -64,8 +64,9 @@ def assignment_runs(text, secret_file, redact):
     masked = redact(text)
     if not secret_file or "://" not in text or "\n" not in text:
         return masked
-    # Whole-text JSON matches can collapse lines. Retry only untouched lines:
-    # masking a terminal head/tail a second time reduces it to ***.
+    # Whole-text JSON matches can collapse lines. Skip lines masked by the assignment
+    # pass to preserve terminal head/tail masks. Earlier store masks are already in text,
+    # so retrying those lines yields *** in terminal mode, as on main without a URL.
     untouched = set(text.splitlines(keepends=True))
     runs = groupby(masked.splitlines(keepends=True), lambda line: line in untouched and "://" not in line)
     return "".join(redact("".join(run)) if retry else "".join(run) for retry, run in runs)

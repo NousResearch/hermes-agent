@@ -40,7 +40,8 @@ _SUBSYSTEMS = (MEMORY, SKILLS)
 # state — to disable a subsystem use its own enable flag (e.g. ``memory.memory_enabled``).
 CONFIG_KEY = "write_approval"
 _TRUTHY_STRINGS = frozenset({"on", "true", "yes", "1", "approve", "enabled"})
-# The key in raw YAML with any value but a plain "off" one, for a config.yaml that does not parse.
+# The key in raw YAML with any value but a plain "off" one (comments included), for a config.yaml
+# that does not parse.
 _MAYBE_ON_RE = re.compile(CONFIG_KEY + r"""["']?\s*+:\s*+(?!["']?(?:false|off|no|0)\b)""", re.IGNORECASE)
 
 

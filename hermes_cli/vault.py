@@ -134,7 +134,7 @@ def _cmd_list(args) -> None:
             table.add_column(col, style="bold" if col == "Handle" else None)
         for source, meta in rows:
             table.add_row(meta.id, source, meta.kind, strip_tool_metadata_text(meta.label),
-                          strip_tool_metadata_text(meta.identifier or "-"), meta.origin or "-")
+                          strip_tool_metadata_text(meta.identifier or "-"), strip_tool_metadata_text(meta.origin or "-"))
         c.print(table)
         c.print("[dim]Passwords are never shown; the agent fills them server-side from the handle.[/]")
     for name in locked:

@@ -704,8 +704,10 @@ def _activate_key(key: str, *, enable: bool, console=None, force: bool = False,
         return False
     if not enable and not force:
         _refuse_while_running_profiles(key, _marker_names(key, entries), action="disable")
-    _refuse_pinned_selection(key, aliases, enabled, disabled, enable=enable,
-                             entry=project or _find_plugin_entry(key, entries=entries))
+    after_enabled, after_disabled = set(enabled), set(disabled)
+    _apply_activation(after_enabled, after_disabled, key, aliases, enable=enable, exact=project is not None)
+    _refuse_pinned_selection([(project or _find_plugin_entry(key, entries=entries), enable)], after_enabled, after_disabled,
+                             {row[5] for row in (*entries, *(_project_plugins() if project else ()))})
     # Loads the plugin, whose registration may write config: after the refusal, while it still loads.
     toolset_key = None if enable or project else _saved_list_toolset_key(key)
     _set_plugin_enabled(key, enable=enable, aliases=aliases, console=console, exact=project is not None)
@@ -714,26 +716,24 @@ def _activate_key(key: str, *, enable: bool, console=None, force: bool = False,
     return True
 
 
-def _refuse_pinned_selection(key: str, aliases, enabled: set, disabled: set, *, enable: bool,
-                             entry: Optional[tuple]) -> None:
-    """:class:`PluginOperationError` when a list the administrator's managed config pins keeps the plugin as
-    it is, so the saved change would report success and do nothing. *enabled* and *disabled* are the
-    effective lists; a plugin that needs no list entry can still be switched through an unpinned one."""
+def _refuse_pinned_selection(changes, enabled: set, disabled: set, keys: set) -> None:
+    """:class:`PluginOperationError` when a list the administrator's managed config pins outranks one of
+    *changes* (``(entry, enable)`` pairs): saving would report success and change nothing. *enabled* and
+    *disabled* are the lists about to be saved, *keys* every discovered plugin key (:func:`_plugin_status`).
+    A plugin that needs no list entry can still be switched through the list that is not pinned."""
     from hermes_cli.config_store import managed_key_refusal
     from hermes_cli.plugins_cmd_listing import _entry_status
 
-    refusals = {name: managed_key_refusal(f"plugins.{name}", "change") for name in ("enabled", "disabled")}
-    if entry is None or not any(refusals.values()):
+    pinned_enabled, pinned_disabled = (managed_key_refusal(f"plugins.{name}", "change") for name in ("enabled", "disabled"))
+    if not (pinned_enabled or pinned_disabled):
         return
-    after = {"enabled": set(enabled), "disabled": set(disabled)}
-    _apply_activation(after["enabled"], after["disabled"], key, aliases, enable=enable)
-    if refusals["enabled"]:
-        after["enabled"] = enabled
-    if refusals["disabled"]:
-        after["disabled"] = disabled
-    if (_entry_status(entry, after["enabled"], after["disabled"], _category_active_names()) == "enabled") != enable:
-        raise PluginOperationError(f"Plugin '{key}' stays {'off' if enable else 'on'}. "
-                                   f"{refusals['enabled'] or refusals['disabled']}")
+    enabled = _get_enabled_set() if pinned_enabled else enabled
+    disabled = _get_disabled_set() if pinned_disabled else disabled
+    active = _category_active_names()
+    for entry, enable in changes:
+        if entry is not None and (_entry_status(entry, enabled, disabled, active, keys) == "enabled") != enable:
+            raise PluginOperationError(f"Plugin '{entry[5]}' stays {'off' if enable else 'on'}. "
+                                       f"{pinned_enabled or pinned_disabled}")
 
 
 def _disabled_by_update(key: str, aliases) -> bool:

@@ -312,3 +312,23 @@ def test_a_pinned_enabled_list_leaves_the_switches_that_still_work(home, pinned)
         assert key in _lists()[1]
         assert plugins_cmd._activate_key(key, enable=True) is True
         assert key not in _lists()[1]
+
+
+def test_the_picker_judges_every_row_by_the_pinned_list_itself(home, pinned):
+    # Enabling aa/zzflat drops its bare leaf from the list being saved, not from the administrator's.
+    _write_plugin(home / "plugins", "aa/zzflat", "zznested")
+    _write_plugin(home / "plugins", "zzflat", "zzflat")
+    pinned({"disabled": ["zzflat"]})
+    with pytest.raises(plugins_cmd.PluginOperationError, match="'zzflat' stays off"):
+        _persist_plugin_selection(["aa/zzflat", "zzflat"], {0, 1}, plugins_cmd._get_disabled_set(), set())
+
+
+def test_a_pinned_entry_for_a_project_sibling_does_not_name_the_nested_plugin(home, pinned, tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    for rel in ("zzflat", "aa/zznested"):
+        _write_plugin(project / ".hermes" / "plugins", rel, "zzflat")
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+    pinned({"enabled": ["zzflat"]})
+    with pytest.raises(SystemExit):
+        plugins_cmd.cmd_enable("aa/zznested")

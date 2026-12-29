@@ -1,5 +1,5 @@
-"""A chunked sweep reads only the local-policy receipts naming the ids it is deleting, so its cost stays linear
-in the receipts, and still sees a receipt written after its candidate scan."""
+"""A chunked sweep decodes only the local-policy receipts naming the ids it is deleting, looks none up when it
+has no ids, and still sees a receipt written after its candidate scan."""
 
 from __future__ import annotations
 
@@ -76,3 +76,15 @@ def test_receipt_written_after_the_scan_keeps_its_whole_conversation(backend, sc
     result = store.maintenance.prune_sessions(older_than_days=30, media_root=str(tmp_path))
     assert list(result.deleted_ids) == ["bystander"]
     assert store.sessions.get("old") is not None
+
+
+@pytest.mark.parametrize("sweep", [
+    lambda maintenance, root: maintenance.prune_sessions(older_than_days=30, media_root=root).deleted_ids,
+    lambda maintenance, root: maintenance.prune_empty_ghost_sessions(media_root=root),
+    lambda maintenance, root: maintenance.prune_stale_open_empty_sessions(media_root=root),
+], ids=["prune", "ghost", "stale_open"])
+def test_sweep_with_no_candidates_skips_the_receipt_lookup(backend, scope_a, tmp_path, monkeypatch, sweep):
+    store = backend.open(scope_a)
+    assert store.maintenance.import_sessions([_ended("live", time.time())]).imported == 1
+    monkeypatch.setattr(retirement, "_RECEIPTS_NAMING_SQL", "the lookup must not run")
+    assert list(sweep(store.maintenance, str(tmp_path))) == []

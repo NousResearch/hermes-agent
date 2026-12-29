@@ -169,9 +169,12 @@ def _local_conversations(conn, session_ids):
     """``(members, derived)`` for the local conversations holding any of *session_ids*: member id ->
     every id of its conversation (the creation id (policy, FIFO, generation), each receipt lineage
     segment and the current target), and the ids of every derived (Bot Chat, A2A) one among them.
-    Reads only the receipts naming those ids, so a chunked sweep stays linear in the store's receipts.
+    Decodes only the receipts naming those ids. SQLite still inspects every multi-segment lineage on
+    each call: idx_state_meta_local_lineage stores lineage lengths, not their segments.
     Malformed receipts name nothing."""
     members, derived = {}, set()
+    if not session_ids:
+        return members, derived
     for (raw,) in conn.execute(_RECEIPTS_NAMING_SQL, (json.dumps(list(session_ids)), POLICY_PREFIX)):
         try:
             receipt = json.loads(raw)

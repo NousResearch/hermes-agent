@@ -12,7 +12,6 @@ import logging
 import re
 import threading
 import time
-import hermes_time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -959,7 +958,7 @@ def restore_primary_runtime(agent) -> bool:
     rt = agent._primary_runtime
     primary_provider = str((rt or {}).get("provider") or "").strip().lower()
     primary_model = str((rt or {}).get("model") or "").strip()
-    from agent.fallback_cooldown import _is_entitlement_rejected
+    from agent.fallback_cooldown import _is_entitlement_rejected, is_rate_limit_cooldown_active
     from hermes_cli.chat_catalog import is_known_non_chat_model
     if primary_model and (
         _is_entitlement_rejected(agent, primary_provider, primary_model)
@@ -980,7 +979,7 @@ def restore_primary_runtime(agent) -> bool:
         return loaded if loaded is not None and _matches_primary(loaded) else None
     if _primary_quota_reopened_early(agent, primary_provider, primary_model, _matches_primary, _load_primary_pool, primary_runtime_base_url or None):
         agent._rate_limited_until = 0
-    if getattr(agent, "_rate_limited_until", 0) > hermes_time.deadline_clock():
+    if is_rate_limit_cooldown_active(agent):
         return False  # primary still in rate-limit cooldown, stay on fallback
     blocked, prefetched_pool, prefetched = _primary_reset_gate_blocks(
         agent, rt, primary_provider, primary_runtime_base_url, _matches_primary, _load_primary_pool
@@ -1814,6 +1813,7 @@ def _resolve_switch_context_length(agent, snapshot):
 
 def _update_switch_compressor(agent, custom_providers, effective_context_length, snapshot) -> None:
     """Point the context compressor at the new model (rolls back the switch on failure)."""
+    from agent.compaction.output_reservation import refresh_compressor_output_reservation
     from agent.model_metadata import get_model_context_length
     if custom_providers is None:
         try:
@@ -1821,17 +1821,16 @@ def _update_switch_compressor(agent, custom_providers, effective_context_length,
             custom_providers = get_compatible_custom_providers(load_config())
         except Exception:
             custom_providers = None
-    # agent.api_key may be a callable (Azure Foundry Entra ID); get_model_context_length expects a
-    # string for live probes, so coerce defensively.
+    # agent.api_key may be a callable (Azure Foundry Entra ID); get_model_context_length's live probes need a string.
     ctx_api_key = agent.api_key if isinstance(agent.api_key, str) else ""
     try:
         new_context_length = get_model_context_length(
             agent.model, base_url=agent.base_url, api_key=ctx_api_key, provider=agent.provider,
             config_context_length=effective_context_length, custom_providers=custom_providers,
         )
+        refresh_compressor_output_reservation(agent)  # update_model() keeps the old route's reservation
         agent.context_compressor.update_model(
-            model=agent.model,
-            context_length=new_context_length,
+            model=agent.model, context_length=new_context_length,
             base_url=agent.base_url,
             api_key=agent.api_key,  # context_compressor forwards to call_llm; callable preserved
             provider=agent.provider,

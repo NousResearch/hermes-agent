@@ -236,6 +236,7 @@ class AIAgent(
     """AI Agent with tool calling capabilities."""
 
     _pre_agent_fallback: bool = False
+    max_tokens: Optional[int] = None  # the user's output cap; None sends the route's default (which compaction reserves)
     _inherited_sender_id: Optional[str] = None  # a delegated child: who asked for it ("" nobody), for hooks only
 
     _TOOL_CALL_ARGUMENTS_CORRUPTION_MARKER = (

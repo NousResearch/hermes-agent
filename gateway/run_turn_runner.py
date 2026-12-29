@@ -32,6 +32,7 @@ from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
 from gateway.platforms.base_exec_approval import (
     approval_kind_scope, card_reason_with_why, ea_default_reason_text, with_approval_kind)
 from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
+from gateway.session_results import settled_outcome
 from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from hermes_cli.config import cfg_get
 from hermes_cli.mem_trim import note_agent_building
@@ -123,6 +124,9 @@ def _compression_count(agent) -> int | None:
     return engine_outcome(agent_engine(agent)).compression_count
 
 
+_RECEIPT_STATUS = {"interrupted": "interrupted", "failed": "error", "completed": "complete"}
+
+
 def _persisted_turn(agent, agent_history, result, compressions) -> dict | None:
     """``message.complete.persisted_turn`` for this turn, the receipt the TUI gateway's own turns
     publish: clients bind the streamed reply to its stored row instead of comparing words. The
@@ -131,11 +135,9 @@ def _persisted_turn(agent, agent_history, result, compressions) -> dict | None:
     from agent.persisted_turn_receipt import persisted_turn_receipt
     if not isinstance(result, dict):
         return None
-    status = ("interrupted" if result.get("interrupted")
-              else "error" if result.get("failed") or result.get("error") else "complete")
     return persisted_turn_receipt(
         result.get("messages"), getattr(agent, "_persist_user_message_idx", None), agent_history,
-        result.get("final_response"), status,
+        result.get("final_response"), _RECEIPT_STATUS[settled_outcome(result)],
         compression_unchanged=type(compressions) is int and compressions == _compression_count(agent),
         prefix_row_matches=lambda before, after: before is after,
         turn_uids=getattr(agent, "_current_turn_uids", ()))

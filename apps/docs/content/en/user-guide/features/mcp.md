@@ -309,6 +309,8 @@ The authorization server's metadata document must name the server the resource a
 
 **Google-hosted servers (Gmail, Calendar).** Google only issues a refresh token when the authorization request carries `access_type=offline`, which MCP discovery never advertises. Hermes adds it (plus `prompt=consent`, so a repeat login is re-granted one) whenever the discovered authorization server is `accounts.google.com`, so the connection persists across restarts and works from `hermes gateway`. Other issuers' requests are untouched.
 
+**Limiting what you approve.** If `oauth.scope` is not set and the server does not say which scopes a sign-in needs, Hermes requests every scope the server publishes. `hermes mcp login` lists them before it opens the browser; Desktop and the dashboard show them only on the provider's consent page. To allow less, cancel, set `oauth.scope` to the scopes you need (separated by spaces) and sign in again.
+
 **Remote / headless hosts.** When Hermes runs on a different machine than your browser, the loopback callback can't reach your laptop. Ways to complete the flow:
 
 - **Hermes Desktop (automatic):** when you run the OAuth sign-in from the Desktop app's MCP setup UI against a remote backend, Desktop hosts the callback listener on *your* machine and relays the authorization back to that machine automatically — no tunnel, paste, or proxy needed. Requires both the Desktop app and the backend to be up to date.

@@ -159,6 +159,7 @@ def build_stdio_server() -> MCPServer:
 class HttpFaultConfig:
     require_bearer: str | None = None
     echo_auth_in_401: bool = False
+    sign_in_scope: str | None = None  # the scope the 401 asks for
     resource_metadata_url: str | None = None
     fail_next_tool_call_with_404: bool = False
     fail_next_tool_call_with_status: int | None = None
@@ -408,6 +409,8 @@ class _FaultASGIWrapper:
             www_auth = 'Bearer realm="fake-mcp"'
             if self._state.resource_metadata_url:
                 www_auth += f', resource_metadata="{self._state.resource_metadata_url}"'
+            if self._state.sign_in_scope:
+                www_auth += f', scope="{self._state.sign_in_scope}"'
             body: dict[str, Any] = {"error": "unauthorized"}
             if self._state.echo_auth_in_401:
                 body["detail"] = f"rejected Authorization: {headers.get('authorization', '')}"

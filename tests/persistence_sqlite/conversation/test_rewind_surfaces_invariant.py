@@ -267,3 +267,39 @@ def test_a_second_undo_keeps_the_turns_before_a_reply_that_was_compacted_repeate
         visible = set(_compacted_visible_contents(holder, sid))
         assert set(earlier) - {"a0"} <= visible and not {"step 1", "final"} & visible
     assert "long question" not in visible
+
+
+@pytest.mark.parametrize("path", ["undo", "replace"])
+def test_an_earlier_turn_carried_under_new_ids_stays_when_a_later_turn_is_dropped(holder, path):
+    """A context engine can carry rows without their message ids. The copies of turn 1, its tool step included,
+    then look as new as turn 2's own steps, and they are the only rows that still show turn 1."""
+    from persistence.sqlite.conversation._store.messages import archive_and_compact, replace_messages
+    from session_rules.turns import MESSAGE_UID
+
+    sid = f"carried-without-ids-{path}"
+    create_session(holder, sid, source="cli")
+    append_message(holder, sid, "user", "q1")
+    append_message(holder, sid, "assistant", "", tool_calls=[
+        {"id": "call-1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}])
+    append_message(holder, sid, "tool", "tool output 1", tool_call_id="call-1", tool_name="terminal")
+    append_message(holder, sid, "assistant", "a1")
+    append_message(holder, sid, "user", "q2")
+    append_message(holder, sid, "assistant", "step 1")
+    *turn_1, prompt, _step = get_messages_as_conversation(holder, sid)
+    turn_1 = [{k: v for k, v in m.items() if k not in (MESSAGE_UID, "_row_id", "_db_persisted")} for m in turn_1]
+    turn_1[2]["content"] = "[old tool output cleared]"
+    archive_and_compact(holder, sid, [*turn_1, prompt, {"role": "assistant", "content": "summary 1"}],
+                        carried_messages=[*turn_1, prompt])
+    append_message(holder, sid, "assistant", "step 2")
+    prompt = next(m for m in get_messages_as_conversation(holder, sid) if m["content"] == "q2")
+    summary = {"role": "user", "content": "[CONTEXT COMPACTION] summary 2", "_compressed_summary": True}
+    archive_and_compact(holder, sid, [summary, prompt], carried_messages=[prompt])
+    append_message(holder, sid, "assistant", "a2")
+
+    if path == "undo":
+        assert rewind_user_turn(holder, sid, -1).rewound_count
+    else:
+        replace_messages(holder, sid, get_messages_as_conversation(holder, sid)[:1], archive_dropped=True)
+    visible = _compacted_visible_contents(holder, sid)
+    assert "q1" in visible and "a1" in visible and {"tool output 1", "[old tool output cleared]"} & set(visible)
+    assert "a2" not in visible

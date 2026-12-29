@@ -1,7 +1,7 @@
 name: hermes-live-preview
 title: Live Preview
 repo: https://github.com/angelowounds-oss/hermes-live-preview
-sha: "3c712d33ecc2e361835e466bc20b85e7741eee48"
+sha: "a9f0ff0d4e78d6f85cd6e01102a371b8d7a213b1"
 version: "1.1.1"
 maintainer: angelowounds-oss
 tier: community
@@ -15,12 +15,12 @@ description: >-
   HTML scripts run in a sandboxed frame. The optional browser viewer serves the selected
   snapshot on a temporary loopback port. Optional Work Modes integration reads local progress
   records on Windows. Feedback is sent to the current chat or job only on user action.
-docs_url: https://github.com/angelowounds-oss/hermes-live-preview/blob/3c712d33ecc2e361835e466bc20b85e7741eee48/README.md
+docs_url: https://github.com/angelowounds-oss/hermes-live-preview/blob/a9f0ff0d4e78d6f85cd6e01102a371b8d7a213b1/README.md
 readme: true
-image: https://raw.githubusercontent.com/angelowounds-oss/hermes-live-preview/3c712d33ecc2e361835e466bc20b85e7741eee48/docs/cover.png
+image: https://raw.githubusercontent.com/angelowounds-oss/hermes-live-preview/a9f0ff0d4e78d6f85cd6e01102a371b8d7a213b1/docs/cover.png
 screenshots:
-  - https://raw.githubusercontent.com/angelowounds-oss/hermes-live-preview/3c712d33ecc2e361835e466bc20b85e7741eee48/docs/preview.png
-  - https://raw.githubusercontent.com/angelowounds-oss/hermes-live-preview/3c712d33ecc2e361835e466bc20b85e7741eee48/docs/comparison.png
+  - https://raw.githubusercontent.com/angelowounds-oss/hermes-live-preview/a9f0ff0d4e78d6f85cd6e01102a371b8d7a213b1/docs/preview.png
+  - https://raw.githubusercontent.com/angelowounds-oss/hermes-live-preview/a9f0ff0d4e78d6f85cd6e01102a371b8d7a213b1/docs/comparison.png
 known_issues:
   - "Local Desktop sessions only. Use trusted project folders. Pages that need a dev server, sign-in or external resources may require a local build or screenshot."
   - "Work Modes integration requires the separate companion on the default Windows profile and is off by default."

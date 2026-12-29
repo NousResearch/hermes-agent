@@ -694,7 +694,7 @@ def test_list_reads_again_when_the_copy_is_deleted_under_it(tmp_path, monkeypatc
     def read(copy_dir):
         reads.append(copy_dir)
         if len(reads) == 1:
-            delete_real_profile_snapshot(copy_dir)
+            delete_real_profile_snapshot(copy_dir, lambda: True)
         return real_read(copy_dir)
 
     def relaunch():

@@ -119,6 +119,51 @@ def _scoped_lock_record_is_stale(existing: dict[str, Any], existing_pid: Optiona
     return _status._process_is_stopped(existing_pid)
 
 
+def _publish_json_excl(path: Path, record: dict[str, Any]) -> None:
+    """Create ``path`` already holding ``record`` (FileExistsError if it exists): dump to a private
+    temp name, then hard-link it into place. A bare O_EXCL create is visible EMPTY until its dump
+    lands, and ``acquire_scoped_lock`` deletes an empty lock as a crashed writer's leftover, so a
+    contender reading in that window (or holding an earlier empty read) took the lock from under a
+    live creator and both reported ownership."""
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(4).hex()}")
+    _status._write_json_excl(temporary, record)
+    try:
+        os.link(temporary, path)
+    except FileExistsError:
+        raise
+    except OSError:
+        # A mount without hard links (some FUSE/SMB shares): the bare create still arbitrates via
+        # O_EXCL, only the empty-file window comes back.
+        _status._write_json_excl(path, record)
+    finally:
+        _status._unlink_quietly(temporary)
+
+
+def _remove_dead_scoped_lock(path: Path) -> None:
+    """Remove a dead owner's leftover, never the live lock a racing starter put in its place since
+    the caller read it. The flock is on the leftover's own inode, so of N starters taking over the
+    same one, the first removes it and the rest find it taken, or the path naming another file, and
+    leave it. Never waits: adapters call this on the event loop."""
+    try:
+        import fcntl
+        with open(path, "rb") as leftover:
+            fcntl.flock(leftover, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            record = _status._read_json_file(path)
+            if (record is None or _scoped_lock_record_is_stale(record, _status._pid_from_record(record))) \
+                    and os.path.samestat(os.fstat(leftover.fileno()), os.stat(path)):
+                os.unlink(path)
+        return
+    except (FileNotFoundError, BlockingIOError):
+        return  # another starter removed it or is removing it; the exclusive create decides
+    except (ImportError, OSError):
+        pass
+    # Windows, or a mount without flock: one rename wins, but a live lock published since can go with it.
+    with contextlib.suppress(OSError):
+        tombstone = path.with_name(path.name + ".stale")
+        os.replace(path, tombstone)
+        _status._unlink_quietly(tombstone)
+
+
 def release_scoped_lock(scope: str, identity: str) -> None:
     """Release a scope lock owned by this PID. No start_time equality check: on-disk null vs a live
     fingerprint would wedge reconnects."""

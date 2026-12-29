@@ -38,7 +38,7 @@ def followup_plan(room_value, source, parent, *, local_profiles):
     member = next((m for m in room.members if m.member_id == parent["payload"]["target_member_id"]), None)
     identity = parent["identity"]
     match = p._TURN_ID_RE.fullmatch(identity.turn_id)
-    if member is None or not match or p._member_digest(member) != match.group("member"):
+    if member is None or not match or not p._matches_turn_member(member, match):
         return None
     source, = p._validated_events([source], room=room)
     ref = {

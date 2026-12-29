@@ -104,18 +104,20 @@ def test_room_link_is_enabled_only_when_this_gateway_can_host_a_member(gateway, 
     named = gateway.home / 'profiles' / 'helper'
     named.mkdir(parents=True)
     named_link = room_link(SimpleNamespace(profile_id=str(named), runner=authority.runner))
-    # A named profile is lendable too (test_session_group_named_lender.py): here it lacks the endpoint.
-    assert named_link == {'enabled': False, 'reason': 'endpoint_required'}
-    assert room_link(authority) == {'enabled': False, 'reason': 'endpoint_required'}
+    # A named profile is lendable too (test_session_group_named_lender.py). With no address, both are
+    # reached over a saved machine.
+    for unaddressed in (named_link, room_link(authority)):
+        assert unaddressed['enabled'] and unaddressed['catalog']['link_modes'] == ['relay'], unaddressed
+        assert unaddressed['endpoint'] == {'available': False, 'reason': 'not_configured'}
     monkeypatch.setenv('HERMES_ROOM_LINK_URL', 'http://127.0.0.1:9')
     durable = adapter._run_idempotency_store
     adapter._run_idempotency_store = RunIdempotencyStore(':memory:')
     assert room_link(authority) == {'enabled': False, 'reason': 'durable_run_storage_required'}
     adapter._run_idempotency_store.close()
     adapter._run_idempotency_store = durable
-    (gateway.home / 'config.yaml').write_text('approvals:\n  mode: "off"\n')
-    assert room_link(authority) == {'enabled': False, 'reason': 'execution_policy_unsupported'}
-    (gateway.home / 'config.yaml').write_text('approvals:\n  mode: manual\n')
+    with monkeypatch.context() as yolo:
+        yolo.setattr('approval.gate._YOLO_MODE_FROZEN', True)
+        assert room_link(authority) == {'enabled': False, 'reason': 'execution_policy_unsupported'}
     link = room_link(authority)
     assert link['enabled'] and link['profile'] == 'default', link
     assert link['endpoint'] == link['catalog']['endpoint'] == {
@@ -192,7 +194,9 @@ def test_peer_methods_enforce_operator_control_and_exact_params(gateway, monkeyp
         assert await call(member, 'groups.peer.invite', **identity) == 'permission_denied'
         assert await call(member, 'groups.peer.revoke', grant='grant') == 'permission_denied'
         assert await call(reader, 'groups.peer.register', room_id='linked') == 'permission_denied'
-        assert await call(gateway.owner, 'groups.peer.invite', **identity) == 'room_link_unavailable'
+        with monkeypatch.context() as unlendable:
+            unlendable.setattr(authority.runner, 'adapters', {})
+            assert await call(gateway.owner, 'groups.peer.invite', **identity) == 'room_link_unavailable'
         monkeypatch.setenv('HERMES_ROOM_LINK_URL', 'http://127.0.0.1:9')
         # Grant ids are the target's to choose.
         for params in ({**identity, 'grant_id': 'chosen'}, {**identity, 'status_ttl_seconds': None},

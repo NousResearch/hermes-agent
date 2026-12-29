@@ -122,6 +122,25 @@ def test_collect_update_active_work_enriches_session_titles_and_filters_restart_
     assert work[0]["current_tool"] == "process_manage"
 
 
+def test_work_without_a_name_of_its_own_is_left_for_the_client_to_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Desktop names these in the user's language, from the kind and the side prompt's thread."""
+    monkeypatch.setattr(update_wait, "get_default_hermes_root", lambda home=None: tmp_path)
+    units = [{"kind": "api"}, {"kind": "side_agent", "thread": "side-agent-bg_1a2b3c"},
+             {"kind": "side_agent", "thread": "side-agent-btw_4d5e6f"}]
+    monkeypatch.setattr("gateway.control_socket.query_gateway_control",
+                        lambda home, verb, **_kw: {"pid": 1, "active_work": [{**unit, "pid": 1} for unit in units]})
+
+    work = update_wait.collect_gateway_active_work([tmp_path], timeout=1.0)
+
+    assert [(unit["kind"], unit["title"], unit["work_id"]) for unit in work] == [
+        ("api", None, None),
+        ("side_agent", None, "side-agent-bg_1a2b3c"),
+        ("side_agent", None, "side-agent-btw_4d5e6f"),
+    ]
+
+
 class _FakeProc:
     def __init__(self, pid: int = 777) -> None:
         self.pid = pid

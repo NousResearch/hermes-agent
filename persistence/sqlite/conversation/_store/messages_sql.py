@@ -159,7 +159,7 @@ def _summary_timestamp(
 
     Prefer just before the first later timestamped row (the carried tail). Floor at
     the last summarised message, and at the retained row right before the summary
-    (micro-compaction's prefix), only when that does not invert vs the tail (a previous
+    (a retained prefix), only when that does not invert vs the tail (a previous
     summary stamped at write-time ``now`` would). An equal stamp keeps the order: rows
     sort by ``(timestamp, id)``. No later row: the later of those floors, else None so
     insert uses ``now_ts``.

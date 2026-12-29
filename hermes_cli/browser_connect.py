@@ -23,6 +23,8 @@ import subprocess
 import time
 import urllib.parse
 import urllib.request
+import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -417,6 +419,13 @@ RealProfileChoice = tuple[str | None, str | None]
 
 class RealProfileSettingsUnreadable(RuntimeError):
     """The saved choice is unknown. That is not "no choice": following the defaults could browse as someone else."""
+
+
+class RealProfileSettingsChanged(RealProfileSettingsUnreadable):
+    """They were saved while a call was using them. No browser failed, so none may stand in: the call is retried."""
+
+    def __init__(self) -> None:
+        super().__init__("the browser settings changed just now. Retry.")
 
 
 def real_profile_choice() -> RealProfileChoice:
@@ -818,6 +827,7 @@ def _unavailable_auth_dbs_error(browser: str, failed: dict[str, str]) -> str:
 
 
 _SNAPSHOT_DONE_MARKER = ".hermes-snapshot-complete"
+_SNAPSHOT_PARTIAL_MARKER = ".hermes-snapshot-partial"  # names the done marker it cancels
 # Prefix stamped on the "profile is locked" error so the calling layer can recognize the
 # needs-the-browser-closed condition and surface the close-with-approval flow.
 _PROFILE_LOCKED_PREFIX = "[profile-locked] "
@@ -998,8 +1008,10 @@ def _copy_profile_tree(src: str, dst: str, source_profile: str) -> None:
     minus caches AND the SQLite auth DBs (raw copytree of a Chrome-held file raises on Windows);
     ``_mirror_profile_auth`` copies the DBs lock-aware instead."""
     dst_default = os.path.join(dst, "Default")
+    shutil.rmtree(dst_default, ignore_errors=True)
+    if os.path.lexists(dst_default):  # the copy would be marked complete with an earlier copy's file in it
+        raise OSError(f"files in {dst_default} are in use by another program. Retry once it is done with them")
     try:
-        shutil.rmtree(dst_default, ignore_errors=True)
         shutil.copytree(
             os.path.join(src, source_profile),
             dst_default,
@@ -1029,7 +1041,24 @@ def _snapshot_source(copy_dir: str) -> str | None:
             source = fh.read().strip() or None
     except (FileNotFoundError, NotADirectoryError):
         return None
-    return None if source and _emptied(copy_dir) else source
+    return None if source and (_cut_short(copy_dir) or _emptied(copy_dir)) else source
+
+
+def _done_marker_version(copy_dir: str) -> str:
+    try:
+        return str(os.stat(os.path.join(copy_dir, _SNAPSHOT_DONE_MARKER)).st_mtime_ns)
+    except FileNotFoundError:
+        return "none"
+
+
+def _cut_short(copy_dir: str) -> bool:
+    """Whether the done marker is one a deletion could not remove. The partial marker names it: one written since, by an
+    older Hermes that rebuilt the copy and knows no partial marker, does speak for a whole copy."""
+    try:
+        with open(os.path.join(copy_dir, _SNAPSHOT_PARTIAL_MARKER), encoding="utf-8-sig") as fh:
+            return fh.read().strip() == _done_marker_version(copy_dir)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
 
 
 def _emptied(copy_dir: str) -> bool:
@@ -1053,6 +1082,8 @@ def _unknown_copy_error(exc: OSError) -> str:
 
 def _mark_snapshot_complete(copy_dir: str, source_profile: str) -> None:
     """Swap the done marker in whole: one cut short would read as another profile's copy, to be rebuilt."""
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(os.path.join(copy_dir, _SNAPSHOT_PARTIAL_MARKER))
     marker = os.path.join(copy_dir, _SNAPSHOT_DONE_MARKER)
     with open(marker + ".tmp", "w", encoding="utf-8") as fh:
         fh.write(source_profile)
@@ -1142,22 +1173,81 @@ def snapshot_real_profile(browser: str, src: str | None = None, choice: RealProf
     return dst, None
 
 
-def delete_real_profile_snapshot(path: str) -> None:
-    """Delete a copy, its done marker first: one that is only partly deleted must never pass for complete.
-    Raises OSError, with nothing else touched, when the marker can't be removed."""
-    _unmark_snapshot(path)
-    shutil.rmtree(path, ignore_errors=True)
+def delete_real_profile_snapshot(path: str, unwanted: Callable[[], bool]) -> bool:
+    """Delete a copy if ``unwanted()`` still says so, asked last thing before it goes; False when it no longer does.
+    The copy is first moved aside whole, so it is never found half deleted. One that can't be moved (Windows: a file
+    in it is open) is marked partial, then loses all that can go: a held file must not keep the logins beside it."""
+    if not unwanted():
+        return False
+    target = os.path.realpath(path)
+    if _remove_link(Path(path)):  # moved elsewhere and linked back: what lies outside the store is not ours to delete
+        logger.warning("real-profile: removed the link %s; the copy it points to (%s) is still there", path, target)
+        return True
+    aside = os.path.join(os.path.dirname(path), f".deleting-{uuid.uuid4().hex}")
+    try:
+        os.rename(path, aside)
+    except OSError:
+        _delete_in_place(path)
+    else:
+        shutil.rmtree(aside, ignore_errors=True)
+    return True
 
 
-def cleanup_real_profile_snapshots() -> None:
-    """Delete the whole real-profile snapshot store when consent is OFF (idempotent)."""
-    root = str(get_hermes_home() / "browser-profile")
-    if os.path.isdir(root):
-        for path in stale_real_profile_snapshots():
-            with contextlib.suppress(OSError):
-                delete_real_profile_snapshot(path)
-        shutil.rmtree(root, ignore_errors=True)
-        logger.info("real-profile: removed snapshot store %s (consent off)", root)
+def _remove_link(path: Path) -> bool:
+    """Remove ``path`` if it is a symlink or a Windows junction, never what it points to; False when it is neither."""
+    from pm.filesystem import is_junction
+    if path.is_symlink():
+        path.unlink()
+    elif is_junction(path):
+        path.rmdir()
+    else:
+        return False
+    return True
+
+
+def _delete_in_place(copy_dir: str) -> None:
+    """Delete what can be deleted of a copy with files held open, the done marker maybe among them. The partial marker
+    comes first and goes last; when it can't be written this raises OSError with nothing deleted."""
+    partial = Path(copy_dir, _SNAPSHOT_PARTIAL_MARKER)
+    partial.write_text(_done_marker_version(copy_dir), encoding="utf-8")
+    for entry in Path(copy_dir).iterdir():
+        with contextlib.suppress(OSError):
+            if entry == partial or _remove_link(entry):
+                continue
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink()
+    if os.listdir(copy_dir) == [partial.name]:
+        shutil.rmtree(copy_dir, ignore_errors=True)
+
+
+def cleanup_real_profile_snapshots() -> bool:
+    """Delete the whole real-profile snapshot store when consent is OFF (idempotent). False when config.yaml stopped
+    saying "off" on the way: the copies not reached yet are kept."""
+    def off() -> bool:
+        saved = confirmed_real_profile_settings()
+        return saved is not None and not saved.get("use_real_profile")
+
+    root = get_hermes_home() / "browser-profile"
+    if not root.is_dir():
+        return True
+    for _attempt in range(2):  # a file held only for a moment is gone the second time
+        for entry in sorted(root.iterdir()):
+            try:
+                if entry.is_dir():
+                    if not delete_real_profile_snapshot(str(entry), off):
+                        return False
+                elif not off():
+                    return False
+                else:
+                    entry.unlink()
+            except OSError as exc:  # the others still go; this one on the next call
+                logger.debug("real-profile: could not remove %s: %s", entry, exc)
+    with contextlib.suppress(OSError):  # not a tree delete: a copy made since then is wanted
+        root.rmdir()
+    logger.info("real-profile: removed snapshots in %s (consent off)", root)
+    return True
 
 
 def stale_real_profile_snapshots(browser: str = "", source_profile: str = "") -> list[str]:

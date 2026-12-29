@@ -288,7 +288,7 @@ def plan_host_assignment(room, source, events, context, max_rounds, max_messages
     if host_id not in by_id or any(m not in by_id for m in expected):
         return result("settled", "assignment_roster_changed")
     issuer = policy._TURN_ID_RE.fullmatch(post.payload["turn_id"])
-    if not issuer or issuer.group("member") != policy._member_digest(by_id[host_id]):
+    if not issuer or not policy._matches_turn_member(by_id[host_id], issuer):
         return result("settled", "assignment_roster_changed")
 
     final = _assignment_results(events, source, control)

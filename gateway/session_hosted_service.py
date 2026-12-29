@@ -91,9 +91,35 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                   and (m.get('target') or {}).get('kind', 'local') == 'local'}
         return tuple(sorted(set(self.local_profiles()) | seated))
 
+    def _task_workspace(self, identity):
+        # A retry or a later member of the same discussion must see the opening
+        # message's folder, not an edit made after the message was committed.
+        from gateway.hosted_room_context import room_workspace
+        from gateway.hosted_room_driver import get_task
+        task = get_task(self.store, identity, placement=self.placement)
+        return room_workspace(self.store, placement=self.placement, room_id=identity.room_id,
+                              before_seq=task['payload']['source_event_seq'])
+
+    def _attest_observation(self, room_id, member, profile, params):
+        """A read may inspect only the exact attempt assigned to this member."""
+        if type(params.get('execution_generation')) is not int or not isinstance(params.get('task_id'), str):
+            raise AuthorityRefusal('permission_denied')
+        try:
+            identity = HostedTaskIdentity(room_id, params['task_id'], params.get('thread_id'), params.get('turn_id'))
+            stored = self.store.hosted_room_driver.get_task(identity, placement=self.placement)
+        except (TaskConflictError, ValueError) as exc:
+            raise AuthorityRefusal('permission_denied') from exc
+        if not stored:
+            raise AuthorityRefusal('permission_denied')
+        payload = stored['payload']
+        if (stored['identity'].thread_id, stored['identity'].turn_id, stored['execution_generation'],
+                payload.get('target_member_id', payload['target_profile']), payload['target_profile']) != (
+                params.get('thread_id'), params.get('turn_id'), params['execution_generation'], member, profile):
+            raise AuthorityRefusal('permission_denied')
+
     def attest(self, selector, operation, params):
         from dataclasses import asdict
-        from gateway.hosted_room_driver import list_tasks
+        from gateway.hosted_room_driver import task_by_id
         if set(selector) != {'room_id', 'member_id', 'profile'}:
             raise AuthorityRefusal('invalid_params')
         room_id, member, profile = (selector[k] for k in ('room_id', 'member_id', 'profile'))
@@ -120,17 +146,8 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
             raise AuthorityRefusal('permission_denied')
         result = {'owner': owner, 'target_home': str(target_home)}
         if operation == 'room_observe':
-            if type(params.get('execution_generation')) is not int or not isinstance(params.get('task_id'), str):
-                raise AuthorityRefusal('permission_denied')
-            try:
-                identity = HostedTaskIdentity(room_id,params['task_id'],params.get('thread_id'),params.get('turn_id'))
-                stored = self.store.hosted_room_driver.get_task(identity, placement=self.placement)
-            except (TaskConflictError, ValueError) as exc:
-                raise AuthorityRefusal('permission_denied') from exc
-            if not stored or (stored['identity'].thread_id, stored['identity'].turn_id, stored['execution_generation'],
-                    stored['payload'].get('target_member_id',stored['payload']['target_profile']), stored['payload']['target_profile']) != (
-                    params.get('thread_id'), params.get('turn_id'), params['execution_generation'], member, profile):
-                raise AuthorityRefusal('permission_denied')
+            self._attest_observation(room_id, member, profile, params)
+            return result
         if operation == 'execute':
             # The exact attempt is over (deferred, finished, or retried as a newer generation): its
             # queued input can never run. Say so with the committed input, so the target still
@@ -139,16 +156,14 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                 identity = HostedTaskIdentity(**params.get('task'))
             except (TypeError, ValueError):
                 identity = None
-            same_id = [] if identity is None or identity.room_id != room_id else [
-                t for t in list_tasks(self.store, placement=self.placement, room_id=room_id)
-                if t['identity'].task_id == identity.task_id]
-            if identity is not None and identity.room_id == room_id and not same_id:
-                # The source does not hold the attempt at all (its terminal row was pruned). The store
+            stored = None if identity is None or identity.room_id != room_id else task_by_id(
+                self.store, placement=self.placement, room_id=room_id, task_id=identity.task_id)
+            if identity is not None and identity.room_id == room_id and stored is None:
+                # The source does not hold the attempt at all (its terminal row was pruned). ``get_task``
                 # answers that as a TaskConflictError, the same class as a task id rebound to another
-                # turn, so it is read from the room's list instead; a rebound id stays a hard denial.
+                # turn, so it is read by id instead; a rebound id stays a hard denial.
                 raise stale_hosted_task()
-            stored = next((t for t in same_id if t['identity'] == identity), None)
-            if (stored is not None
+            if (stored is not None and stored['identity'] == identity
                     and stored['identity'].room_id == room_id
                     and stored['payload'].get('target_member_id', stored['payload']['target_profile']) == member
                     and stored['payload']['target_profile'] == profile
@@ -159,8 +174,11 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                         'prompt': stored['payload']['prompt'], 'attachments': manifest,
                         'attachment_digests': source_attachment_digests(self, member, room_id, manifest)}
         if operation in {'submit', 'execute', 'attachment'}:
-            matches = [t for t in list_tasks(self.store, placement=self.placement, room_id=room_id)
-                       if asdict(t['identity']) == params.get('task')
+            named = params.get('task')
+            held = task_by_id(self.store, placement=self.placement, room_id=room_id,
+                              task_id=named.get('task_id') if isinstance(named, dict) else None)
+            matches = [t for t in (held,)
+                       if t is not None and asdict(t['identity']) == named
                        and t['execution_generation'] == params.get('execution_generation')
                        and t['status'] == 'running'
                        and t['payload'].get('target_member_id', t['payload']['target_profile']) == member
@@ -174,6 +192,11 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                 raise AuthorityRefusal('permission_denied')
             if operation == 'submit':
                 from gateway.session_hosted_member_homes import record_attempt_home
+                workspace = self._task_workspace(matches[0]['identity'])
+                if workspace is not None:
+                    if params.get('_supports_room_workspace') is not True:
+                        raise AuthorityRefusal('runtime_coordination_required')
+                    result['workspace'] = workspace
                 record_attempt_home(authority_persistence(self.authority), room_id, member,
                                     matches[0]['identity'].task_id, matches[0]['execution_generation'], target_home)
             payload = matches[0]['payload']
@@ -261,7 +284,7 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                 from gateway.session_hosted_transport import HostedRoomOwnerRPC
                 self.member_rpcs[key] = HostedRoomOwnerRPC(home=home,
                     source_home=self.authority.profile_id, room_id=binding.room_id,
-                    member_id=member, profile=profile)
+                    member_id=member, profile=profile, workspace_for_task=self._task_workspace)
                 return self.member_rpcs[key]
             def guard(identity, generation):
                 # The member check the admission write runs (``admit(hosted=)``) and the reads run.
@@ -279,7 +302,7 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                 'hosted:' + binding.room_id + ':' + member)
             self.member_rpcs[key] = HostedRoomAuthorityRPC(self.authority, self.loop,
                 room_id=binding.room_id, member_id=member, profile=profile, principal=principal, authorize=authorize,
-                hosted_guard=guard)
+                hosted_guard=guard, workspace_for_task=self._task_workspace)
         return self.member_rpcs[key]
 
     def _stopping_attempt_homes(self, room_id, member, task_id=None):
@@ -307,7 +330,7 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
     def check_admission(self, ref, row):
         """Reconstruct the private producer from durable task state before claim."""
         import json
-        from gateway.hosted_room_driver import list_tasks
+        from gateway.hosted_room_driver import task_by_id
         from gateway.session_hosted_attachments import committed_submission_payload
         from tui_gateway.hosted_room_driver import HostedRoomBinding
         try:
@@ -324,12 +347,12 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                 room = self._room(identity.room_id)
             except RoomNotFoundError:  # disbanded (tombstoned for good): nothing can run this turn
                 raise stale_hosted_task('the room was disbanded') from None
-            same_id = [t for t in list_tasks(self.store, placement=self.placement, room_id=identity.room_id)
-                       if t['identity'].task_id == identity.task_id]
-            if not same_id:
+            task = task_by_id(self.store, placement=self.placement, room_id=identity.room_id, task_id=identity.task_id)
+            if task is None:
                 # The room no longer holds the attempt (a pruned terminal task): nothing can run it.
                 raise stale_hosted_task()
-            task = next(t for t in same_id if t['identity'] == identity)  # a rebound id stays a hard denial
+            if task['identity'] != identity:
+                raise ValueError('rebound hosted task')  # a rebound id stays a hard denial
             # A member home missing from the roster is NOT proof the attempt is dead: a profile being
             # retired or handed off is briefly unserved, and its queued turn must survive that
             # (permission_denied pauses the FIFO; only durable evidence above settles it).

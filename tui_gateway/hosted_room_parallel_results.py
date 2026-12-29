@@ -5,7 +5,10 @@ its children still run; the reporting turn then owns that seat until its own chi
 """
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 
 from gateway import hosted_room_discussion as discussion
 from gateway import hosted_room_driver as driver
@@ -13,18 +16,62 @@ from gateway import hosted_rooms
 from gateway.hosted_room_handoffs import followup_plan
 from persistence.core.errors import AuthorityRefusal
 from persistence.gateway.hosted_rooms import (
-    AuthorityConflictError, DriverStateError, EventCursorConflictError, StaleTaskError, TaskConflictError)
+    AuthorityConflictError, DriverStateError, EventCursorConflictError, InvalidTaskTransitionError,
+    StaleTaskError, TaskConflictError)
 from session_rules.hosted_tasks import followup_receipt
 from tui_gateway.hosted_room_peer_http import PeerRunsHTTPError
 
 
+def lock_target(profile, task, transport):
+    route = getattr(transport, "route", None)
+    if task["payload"].get("parallel_members") and route is not None:
+        # Two installations may both have a profile named "interactive".
+        return "peer-" + hashlib.sha256(f"{route.target_install_id}\0{profile}".encode()).hexdigest()[:32]
+    return profile
+
+
+def _same_batch(first, task):
+    return (source(first) == source(task)
+            and first["payload"]["parallel_members"] == task["payload"].get("parallel_members"))
+
+
+def execute(runtime, binding, lease, queued, unresolved):
+    """Launch the first complete cohort under the room lease. A retry on another thread keeps its place."""
+    first = queued[0]
+    if any(not _same_batch(first, task) for task in unresolved):
+        return
+    pending = [task for task in queued if _same_batch(first, task)]
+    with ThreadPoolExecutor(max_workers=len(pending), thread_name_prefix="room-broadcast") as workers:
+        futures = []
+        for task in pending:
+            if runtime._stop.is_set():
+                break
+            retry = runtime._unavailable_route_retries.get((binding.room_id, task["payload"]["target_member_id"]))
+            if retry and runtime.clock() < retry["next_attempt_at"]:
+                continue
+            lease = runtime._renew_lease_if_needed(lease)
+            try:
+                if runtime._held_for_offline_member(binding, task, lease):
+                    continue
+                attempt = driver.start_task(runtime.store, task["identity"], lease, placement=runtime.placement,
+                                            expected_cancel_generation=task["cancel_generation"], clock=runtime.clock)
+            except (InvalidTaskTransitionError, StaleTaskError):
+                continue  # Stop, Retry or another reconciler may have won this exact seat.
+            futures.append(workers.submit(copy_context().run, runtime._execute_attempt, binding, task, attempt))
+        for future in futures:
+            future.result()
+
+
 def admit_assignment(service, plans, *, cursor):
-    first = driver.get_task_for_turn(service.store, plans[0].identity, placement=service.placement)
+    def admitted(plan):
+        return driver.get_task_for_turn(service.store, plan.identity, placement=service.placement) or driver.task_by_id(
+            service.store, placement=service.placement, room_id=plan.identity.room_id, task_id=plan.identity.task_id)
+
+    first = admitted(plans[0])
     if first is not None:
         # A renamed room can change the planned prompt and task ID. The durable turn coordinate
         # still owns that seat; a replay must never mix old seats with fresh admissions.
-        existing = [first, *(driver.get_task_for_turn(service.store, plan.identity, placement=service.placement)
-                            for plan in plans[1:])]
+        existing = [first, *(admitted(plan) for plan in plans[1:])]
         binding_fields = ("target_member_id", "target_profile", "source_event_seq", "host_assignment", "parallel_members")
         for plan, task in zip(plans, existing, strict=True):
             if task is None:
@@ -99,12 +146,6 @@ def chain_roots(tasks):
     return chains
 
 
-def _published(service, task):
-    return service.policy_checkpoint.publication_exists(
-        room_id=task["identity"].room_id, task_id=task["identity"].task_id,
-        status=task["status"], execution_generation=task["execution_generation"])
-
-
 def _cohort_publishable(root, src, chains, pending_ids, owed, waiting_sources):
     staged, deferred, complete = [], [], True
     for member in root["payload"]["parallel_members"]:
@@ -130,11 +171,12 @@ def _cohort_publishable(root, src, chains, pending_ids, owed, waiting_sources):
     return deferred + (staged if complete else [])
 
 
-def publishable(service, room, terminals, snapshot, *, waiting_sources=None):
+def publishable(service, room, pending, snapshot, *, waiting_sources=None):
     """Return (task, mode) only for unpublished work. Deferred attempts immediately expose their controls."""
-    pending = [t for t in terminals if not _published(service, t)]
     if not any(t["payload"].get("parallel_members") or t["payload"].get("room_followup") for t in pending):
         return [(t, "normal") for t in pending]
+    if snapshot is None:
+        snapshot = service._policy_snapshot(room)
     room_id = room["room_id"]
     chains = chain_roots(driver.list_tasks(service.store, placement=service.placement, room_id=room_id))
     cohorts = {k[0] for k in chains}
@@ -269,15 +311,17 @@ def _room_snapshot(service, repo, room, obligations):
     return cursor, events, events_by_seq, tasks_by_id
 
 
-def prepare_followups(service, binding):
+def prepare_followups(service, binding) -> bool:
+    """Return whether the room needs another pass without waiting for a new room event."""
     repo = service.store.hosted_room_driver
     obligations = repo.pending_followups(placement=service.placement, room_id=binding.room_id)
     if not obligations:
-        return
+        return False
     room = service._room(binding.room_id)
     if (room["authority_gateway_id"], room["authority_epoch"]) != (binding.gateway_id, binding.authority_epoch):
-        return
+        return False
     cursor, events, events_by_seq, tasks_by_id = _room_snapshot(service, repo, room, obligations)
+    waiting = False
     for obligation in obligations:
         task = obligation["task"]
 
@@ -306,13 +350,15 @@ def prepare_followups(service, binding):
                     "bounded", reached, current["event_id"], current["seq"], plan.identity.thread_id,
                     continues=continues), expected_latest_seq=cursor)
             except (EventCursorConflictError, AuthorityConflictError):
-                return  # Stop or Send changed which discussion may use the room.
+                return True  # Stop or Send changed which discussion may use the room.
             continue
         if not task["result"]["room_followup"]["ready"]:
             ready = _observe_ready(service, binding, task, plan.payload["room_followup"])
             if ready is False:
                 dismiss()
-            if ready is not True:
+                continue
+            if ready is None:
+                waiting = True
                 continue
         # Peer I/O runs outside the policy lock. The write fences the read's cursor and authority.
         try:
@@ -320,4 +366,5 @@ def prepare_followups(service, binding):
                             expected_latest_seq=cursor)
         except (StaleTaskError, AuthorityConflictError):
             pass  # A racing poll, Stop or Send won. The next cycle reads its committed state.
-        return
+        return True
+    return waiting

@@ -64,9 +64,9 @@ lists macOS and Windows packages and, when available, Linux AppImages.
 A `Hermes-Setup` bootstrap installer is different: it downloads a source
 installation and builds the desktop app. See [Hermes Desktop](../user-guide/desktop.md).
 
-There is no separate remote-only Desktop download. To use Desktop with a Hermes
-backend on another machine, install one of the packages above and connect it
-from **Settings → Machines**; see
+Stable has no separate remote-only download. To use Desktop with a Hermes
+backend on another machine, install one of the packages above, or **Hermes
+Light** from the Canary downloads page, and connect it from **Settings → Machines**; see
 [Connecting to a remote backend](../user-guide/desktop.md#connecting-to-a-remote-backend).
 
 :::note[Desktop bundle OS requirements and fallbacks]

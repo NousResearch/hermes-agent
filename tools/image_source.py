@@ -13,9 +13,14 @@ import asyncio
 import base64
 import os
 import re
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
+
+from terminal_backends.config import translate_mounted_host_path
+from terminal_backends.credential_files import from_agent_visible_cache_path, to_agent_visible_cache_path
+from terminal_backends.hosted_scope import hosted_scope
 
 # Raw-bytes INGEST budget for sandbox and data: sources (50 MiB). The sandbox exec-read returns
 # the file as base64 on stdout, so captured text + decoded bytes + copies peak near 4x the file
@@ -222,7 +227,6 @@ def _is_local_terminal_backend() -> bool:
     """True when the terminal backend runs directly on the host (keys off ``TERMINAL_ENV``, read
     through the per-turn terminal scope so a routed multiplex profile sees ITS backend). Never in a
     hosted scope: a hosted agent's media lives in its sandbox whatever backend is configured."""
-    from terminal_backends.hosted_scope import hosted_scope
     if hosted_scope() is not None:
         return False
     from terminal_backends.terminal_scope import terminal_env
@@ -250,7 +254,6 @@ def _permitted_host_read_target(p: Path, ctx: ResolveContext) -> Optional[Path]:
     container-visible cache path is first translated back to its host mount). Hosted scope: none —
     the profile's media caches are not the agent's, so every path is read inside its sandbox.
     """
-    from terminal_backends.hosted_scope import hosted_scope
     if hosted_scope() is not None:
         return None
     if _is_local_terminal_backend():
@@ -258,7 +261,6 @@ def _permitted_host_read_target(p: Path, ctx: ResolveContext) -> Optional[Path]:
             return p.resolve()
         except Exception:
             return p
-    from terminal_backends.credential_files import from_agent_visible_cache_path
     try:
         real = Path(from_agent_visible_cache_path(str(p))).resolve()
     except Exception:
@@ -295,6 +297,34 @@ def _ensure_container_env(task_id: Optional[str]) -> None:
         pass
 
 
+def _sandbox_read_target(p: Path, env, task_id: Optional[str]) -> tuple[str, str]:
+    """``(path, shell word)`` that name *p* inside the sandbox *env*.
+
+    A host path under the mounted workspace or a mounted/synced Hermes staging dir
+    (``attachments/``, ``cache/*``, ...) becomes the sandbox's path for the same file; anything else
+    is returned as given, and the sandbox decides whether it exists. Translated paths stay strings:
+    ``Path`` would turn their slashes around on a Windows host.
+    """
+    mapped = translate_mounted_host_path(
+        str(p),
+        getattr(env, "host_cwd", None) or "",
+        getattr(env, "host_cwd_mount", None) or "/workspace",
+    )
+    if mapped:
+        return mapped, shlex.quote(mapped)
+    # Hosted: the profile's caches are not mounted for the agent. Relative: the name belongs to the
+    # sandbox's cwd, and the cache lookup would resolve it against this process's. No sync manager on
+    # a backend that has one (``ssh_sync_files: false``): nothing was copied to the remote home, so
+    # the path is right only as given (a shared filesystem), and a file of that name there is unrelated.
+    synced_or_mounted = getattr(env, "_sync_manager", True) is not None
+    if hosted_scope() is None and p.is_absolute() and synced_or_mounted:
+        mapped = to_agent_visible_cache_path(str(p), task_id=task_id)  # None: cache not mounted here
+        if mapped and mapped.startswith("~/"):  # synced under the remote home; quotes would stop ``~``
+            return mapped, f'"$HOME"/{shlex.quote(mapped[2:])}'
+    path = mapped or str(p)
+    return path, shlex.quote(path)
+
+
 async def _resolve_container_fallback(
     p: Path, ctx: ResolveContext, src: str, permitted: tuple = ("image",)) -> ResolvedImage:
     """Read the bytes inside the sandbox; fail-closed when no env exists (a non-cache host
@@ -307,7 +337,6 @@ async def _resolve_container_fallback(
     We retry once with a short delay before giving up, so callers don't see "could not read inside the
     sandbox" on a file that is verifiably readable on the immediate retry. See #76566.
     """
-    import shlex
     # Bring the sandbox up on demand: without this, the first vision_analyze of a session (before any
     # terminal command) has no active env to read from under a non-local backend (issue #62825).
     _ensure_container_env(ctx.task_id)
@@ -317,18 +346,11 @@ async def _resolve_container_fallback(
             f"'{p}' is not reachable inside the sandbox and no active sandbox "
             f"session is available to read it",
             src=src, origin="container")
-    from terminal_backends.config import translate_mounted_host_path
-    translated = translate_mounted_host_path(
-        str(p),
-        getattr(env, "host_cwd", None) or "",
-        getattr(env, "host_cwd_mount", None) or "/workspace",
-    )
-    if translated:
-        p = Path(translated)
+    path, word = _sandbox_read_target(p, env, ctx.task_id)
     # Bound the read INSIDE the sandbox: head -c caps at ingest-limit+1 (+1 distinguishes "at the
     # cap" from "over") so /dev/zero can't stream unbounded base64 into host memory. The input
     # redirect avoids argv (leading-dash paths); tr -d instead of GNU-only base64 -w0 (BusyBox).
-    cmd = f"head -c {_MAX_INGEST_BYTES + 1} < {shlex.quote(str(p))} | base64 | tr -d '\\n'"
+    cmd = f"head -c {_MAX_INGEST_BYTES + 1} < {word} | base64 | tr -d '\\n'"
     last_res: dict = {"returncode": 1, "output": ""}
     for attempt in range(2):
         last_res = await asyncio.to_thread(env.execute, cmd)
@@ -340,11 +362,11 @@ async def _resolve_container_fallback(
         diag = (last_res.get("output") or "").strip().splitlines()
         first = next((ln.strip() for ln in diag if ln.strip()), "")
         suffix = f" ({first[:200]})" if first else ""
-        raise SourceNotFound(f"could not read '{p}' inside the sandbox{suffix}", src=src, origin="container")
+        raise SourceNotFound(f"could not read '{path}' inside the sandbox{suffix}", src=src, origin="container")
     try:
         data = base64.b64decode(last_res.get("output", ""), validate=True)
     except Exception as exc:
-        raise NotAnImage(f"sandbox returned non-image data for '{p}': {exc}", src=src)
+        raise NotAnImage(f"sandbox returned non-image data for '{path}': {exc}", src=src)
     if len(data) > _MAX_INGEST_BYTES:
         raise SourceTooLarge("media exceeds size limit", src=src, origin="container")
     return _finalize(data, "", "container", src, permitted)

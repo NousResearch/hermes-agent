@@ -55,6 +55,13 @@ _BASE_FLAGS: tuple[str, ...] = (
 # encrypted with the OS store (``--password-store=basic`` would sign the copy out).
 _PACKAGED_ONLY_FLAGS: tuple[str, ...] = ("--password-store=basic",)
 _MACOS_PACKAGED_ONLY_FLAGS: tuple[str, ...] = ("--use-mock-keychain",)
+# Chromium's headless=new mode opens a small default window without --window-size (measured: 764x429
+# inner viewport on Windows 11 / Chrome 158), so a desktop page is laid out in a narrow viewport (the
+# viewport part of #179230). This is a window size, not a guaranteed viewport (1440x900 -> 1424x749
+# measured), and an explicit --window-size in browser.chromium_args (or extra_args) replaces it. Only
+# headless launches get this default; headed launches and the Bot Desktop dock keep Chromium's defaults.
+# The tab-visibility half of #179230 is outside the launcher (it is created as a background tab).
+_HEADLESS_DEFAULT_WINDOW_SIZE = "--window-size=1440,900"
 
 _DEVTOOLS_FILE = "DevToolsActivePort"
 _LAUNCH_LOG = "hermes-chromium.log"
@@ -333,11 +340,13 @@ def build_chromium_argv(executable: str, user_data_dir: str, *, packaged: bool, 
         argv += _PACKAGED_ONLY_FLAGS
         if sys.platform == "darwin":
             argv += _MACOS_PACKAGED_ONLY_FLAGS
+    configured = _configured_chromium_args()
     if not headed:
         # Headless Chromium still plays to the speakers, from a page nobody can see, pause or close.
         # A visible window keeps its sound: the person can, and may have asked for it.
         argv += ["--headless=new", "--mute-audio"]
-    configured = _configured_chromium_args()
+        if not any(str(a).startswith("--window-size") for a in (*extra_args, *configured)):
+            argv.append(_HEADLESS_DEFAULT_WINDOW_SIZE)
     if sandbox_bypass and needs_chromium_sandbox_bypass():
         argv += [flag for flag in CHROMIUM_SANDBOX_BYPASS_ARGS if flag not in configured]
     argv += [str(a) for a in extra_args]

@@ -1237,6 +1237,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       updateAllConfirmTitle: string
       updateAllConfirmDesc: string
       updateSkippedCloud: string
+      updateSkippedRunningWork: string
       updateSkippedTargetChanged: string
       updateUpToDate: string
       updateAvailableShort: string
@@ -2277,6 +2278,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     steerQueued: string
     stopRequested: string
     requestRejected: string
+    requestUnconfirmed: string
+    steerUnavailable: string
+    stopUnavailable: string
     delegation: (index: number) => string
     workers: (count: number) => string
     workersActive: (count: number) => string
@@ -2420,8 +2424,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     statSessions: string
     statApiCalls: string
     statTokens: string
-    statCost: string
-    actualCost: (cost: string) => string
     loadingUsage: string
     noUsage: (period: number) => string
     retry: string
@@ -3046,7 +3048,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       updated: string
       created: string
       tokens: string
-      cost: string
       manual: string
       preview: string
       pr: string
@@ -3119,6 +3120,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     row: {
       pin: string
       unpin: string
+      /** Toast title when a pin the user made never reached the gateway. Classic says "session";
+       *  the redesign overlay replaces it with "chat". */
+      pinFailed: string
+      unpinFailed: string
       markUnread: string
       markRead: string
       unreadFailed: string
@@ -3392,6 +3397,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   } & PortalComposerCopy
 
   statusStack: {
+    rosterDelayed: (seconds: number) => string
     hideStack: string
     showStack: string
     agents: string
@@ -4399,7 +4405,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       processingPrompt: string
       waitingForModel: (model: string) => string
       waitingForResponse: string
-      waitingFirstToken: (model: string) => string
       waitingSlowModel: (model: string) => string
       waitingSlowResponse: string
       stillThinking: string

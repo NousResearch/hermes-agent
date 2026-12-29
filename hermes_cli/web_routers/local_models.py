@@ -33,6 +33,8 @@ from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_routers._common import (
     _config_profile_scope, config_scoped_to_thread, config_write_allowed_or_409,
 )
+from hermes_cli.web_routers.files import _is_local_sensitive_path
+from hermes_cli.web_server_files import _managed_files_policy, _path_is_under
 from hermes_cli.local_runtime import (
     binaries, bootstrap, catalog, context_policy, estimator, growth, hardware, hf_browse,
     load_progress, presets, sideload, supervisor,
@@ -1216,6 +1218,14 @@ def _fetch_browsed_companions(job: dict[str, Any], repo: str, model_path: str, m
             sideload.declare(model_id, kind, dest.name)
 
 
+def _refused_by_file_routes(src: Path) -> Optional[Path]:
+    """``src`` resolved, when the file routes refuse it there: it is outside a locked files root, or in or a
+    link to a credential store. None for a file they serve."""
+    real, root = src.resolve(), _managed_files_policy(None, create_root=False).locked_root
+    refused = (root is not None and not _path_is_under(root, real)) or _is_local_sensitive_path(real)
+    return real if refused else None
+
+
 @router.post("/api/local-models/sideload")
 async def local_models_sideload(body: SideloadBody, profile: Optional[str] = None):
     """Register a GGUF already on this machine: link it into the managed models dir (copy only when linking is
@@ -1223,17 +1233,31 @@ async def local_models_sideload(body: SideloadBody, profile: Optional[str] = Non
     src = Path(body.path)
     if not src.is_file() or src.suffix.lower() != ".gguf":
         raise HTTPException(status_code=422, detail="Pick a .gguf model file")
+    refused = await run_in_threadpool(_refused_by_file_routes, src)
+    # No await from the check to the link: a second add of the same file must find the first one's entry.
     dest = bootstrap.models_dir() / src.name
     if dest.exists():
         return {"ok": True, "model_id": dest.stem, "already_present": True}
+    if dest.is_symlink():
+        dest.unlink()  # its original is gone: a copy would be written to where the link points
     dest.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        os.link(src, dest)          # hardlink: instant, no extra disk
-    except (OSError, AttributeError):
+    if refused is not None:
+        # The file routes judge a path by where it resolves: they keep refusing a symlink to this file,
+        # but would serve a hardlink or a copy of it from the library.
         try:
-            os.symlink(src, dest)   # cross-volume fallback
-        except OSError:
-            await run_in_threadpool(shutil.copyfile, src, dest)
+            os.symlink(refused, dest)
+        except OSError as exc:
+            raise HTTPException(status_code=422, detail=(
+                f"Could not add {src.name}: the dashboard's file limits allow only a symbolic link to it, "
+                f"and creating one failed ({exc.strerror or exc})")) from exc
+    else:
+        try:
+            os.link(src, dest)          # hardlink: instant, no extra disk
+        except (OSError, AttributeError):
+            try:
+                os.symlink(src, dest)   # cross-volume fallback
+            except OSError:
+                await run_in_threadpool(shutil.copyfile, src, dest)
     # A projector or MTP head beside the original is declared by absolute path, so it stays
     # attached however the model was linked in.
     companions = sideload.adopt_beside(src, model_id_from_stem(dest.stem))

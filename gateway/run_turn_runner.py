@@ -25,6 +25,7 @@ from agent.interrupt_compat import _accepts_keyword
 from agent.compaction.assembly import canonicalize_replay_history
 from agent.stream_diag import turn_trace_begin, turn_trace_mark, turn_trace_span
 from agent.turn_facade_lease import STOPPED_BEFORE_START, STOPPED_BEFORE_START_EXIT
+from gateway.bot_peer_notices import reply_for_author
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
@@ -115,6 +116,13 @@ def _finite_viewer_turn() -> bool:
     return finite_turn_required() is True
 
 
+def _compression_count(agent) -> int | None:
+    """The agent's engine compaction count (``engine_outcome``); ``None`` without a context engine."""
+    from agent.compaction.host_views import agent_engine
+    from agent.compaction.ui.display import engine_outcome
+    return engine_outcome(agent_engine(agent)).compression_count
+
+
 def _persisted_turn(agent, agent_history, result, compressions) -> dict | None:
     """``message.complete.persisted_turn`` for this turn, the receipt the TUI gateway's own turns
     publish: clients bind the streamed reply to its stored row instead of comparing words. The
@@ -128,8 +136,7 @@ def _persisted_turn(agent, agent_history, result, compressions) -> dict | None:
     return persisted_turn_receipt(
         result.get("messages"), getattr(agent, "_persist_user_message_idx", None), agent_history,
         result.get("final_response"), status,
-        compression_unchanged=type(compressions) is int and compressions == getattr(
-            getattr(agent, "context_compressor", None), "compression_count", None),
+        compression_unchanged=type(compressions) is int and compressions == _compression_count(agent),
         prefix_row_matches=lambda before, after: before is after,
         turn_uids=getattr(agent, "_current_turn_uids", ()))
 
@@ -151,7 +158,7 @@ def _agent_persisted_flag(result, agent) -> bool:
     # retryable user row only when the agent never wrote it. The turn-start flush stamps the row it wrote
     # (``_db_persisted``), and a later tool-round failure must not get a second copy of that row.
     if str(result.get("failure_reason") or "").startswith("session_persistence_failed:"):
-        from agent.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
         idx, messages = getattr(agent, "_persist_user_message_idx", None), result.get("messages") or []
         user_row = messages[idx] if isinstance(idx, int) and 0 <= idx < len(messages) else None
         return isinstance(user_row, dict) and bool(user_row.get(_DB_PERSISTED_MARKER))
@@ -301,7 +308,14 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         return _gateway_provider_error_reply(str(exc)), code, True
     if platform == Platform.LOCAL:
         # The local operator reads the terminal: the resolver's own sentence ("provider 'custom'
-        # resolved without credentials ...") is the diagnosis; /login is not.
+        # resolved without credentials ...") is the diagnosis; /login is not. A missing or dead
+        # sign-in also carries the command that restores it (``format_auth_error``), which the
+        # bare sentence ("Hermes is not logged into Nous Portal.") leaves out.
+        relogin = next((link for link in _cause_chain(exc)
+                        if isinstance(link, AuthError) and link.relogin_required), None)
+        if relogin is not None:
+            from hermes_cli.auth import format_auth_error
+            return f"⚠️ {format_auth_error(relogin)}", auth_permanent, False
         return f"⚠️ {exc}", auth_permanent, False
     links = list(_cause_chain(exc))
     host = any(isinstance(link, OSError) for link in links)
@@ -1425,8 +1439,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             and result.get("completed") is not False
         ):
             fr = result.get("final_response")
+            # The stream shows what final shaping would: the author-aware presented text, never
+            # runtime copy to a bot peer (#137027). ``result`` keeps the agent's own text.
             if isinstance(fr, str) and fr.strip() and fr != "(empty)":
-                _final_for_stream = fr
+                _final_for_stream = reply_for_author(ctx.source, result, fr) or None
         if _final_for_stream is None:
             stream_consumer.finish()
             return
@@ -1574,7 +1590,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if not media_tags:
             return final_response
         unique_tags = (["[[audio_as_voice]]"] if has_voice_directive else []) + list(dict.fromkeys(media_tags))
-        return final_response + "\n" + "\n".join(unique_tags)
+        # Provenance, recorded before the tags join the text: only these runtime-added tags are split off
+        # again to judge the reply's own words (``present_reply``); tags the model wrote stay authored.
+        result["auto_media_suffix"] = "\n" + "\n".join(unique_tags)
+        return final_response + result["auto_media_suffix"]
 
     def run_sync(self):
         from contextlib import ExitStack
@@ -1775,7 +1794,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             agent_history, observed_group_context, history_media_paths = self._load_turn_history(agent, reused_cached_agent)
             turn_trace_span("history", _history_started, history_rows=len(agent_history or ()))
             persist_msg, persist_ts = self._prepare_turn_message(agent_history)
-            compressions = getattr(getattr(agent, "context_compressor", None), "compression_count", None)
+            compressions = _compression_count(agent)
             from gateway.session_cli_turn import run_classic_cli_turn
             from gateway.session_secret_prompt import secret_prompt_scope
             from gateway.session_sudo_prompt import sudo_prompt_scope
@@ -1810,15 +1829,18 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # Actual token counts from the agent instance used for this run.
         agent = ctx.agent_holder[0]
         has_comp = bool(agent) and hasattr(agent, "context_compressor")
-        comp = agent.context_compressor if has_comp else None
+        # The engine's snapshot, not its raw ledger: a turn that ended on a compaction has no reading for
+        # the compacted prompt yet, and the pre-compaction figure must not be persisted for hygiene.
+        from agent.compaction.ui.display import context_snapshot
+        snapshot = context_snapshot(agent) if has_comp else None
         usage = {
-            "last_prompt_tokens": getattr(comp, "last_prompt_tokens", 0) if has_comp else 0,
+            "last_prompt_tokens": snapshot.prompt_tokens if snapshot is not None else 0,
             "input_tokens": getattr(agent, "session_prompt_tokens", 0) if has_comp else 0,
             "output_tokens": getattr(agent, "session_completion_tokens", 0) if has_comp else 0,
             "model": getattr(agent, "model", None) if agent else None,
             # Most failed results name no provider; the error card's sign-in / update-key action needs it.
             "provider": getattr(agent, "provider", None) if agent else None,
-            "context_length": (getattr(comp, "context_length", 0) or 0) if has_comp else 0,
+            "context_length": snapshot.context_window if snapshot is not None else 0,
             # The rest of the `-z --usage-file` ledger (hermes_cli/oneshot._USAGE_KEYS): a finite
             # viewer reads the committed result over `prompt.receipt`, so the projection must keep
             # what the in-process one-shot took straight from `run_conversation`.
@@ -1888,10 +1910,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             return {"final_response": final_response, **common,
                     "agent_persisted": _agent_persisted_flag(result, agent)}
         final_response = self._append_auto_media_tags(final_response, result, agent_history, history_media_paths)
+        media_meta = {"auto_media_suffix": result["auto_media_suffix"]} if "auto_media_suffix" in result else {}
         # Auto-titling runs at TURN START (agent/turn_context.py) from the user's message alone, so a
         # failed/interrupted turn is still titled.
         return {
-            "final_response": final_response, "last_reasoning": result.get("last_reasoning"), **common, **viewer_meta,
+            "final_response": final_response, "last_reasoning": result.get("last_reasoning"), **common, **viewer_meta, **media_meta,
             "response_previewed": previewed,
             "response_transformed": result.get("response_transformed", False),
             "response_reused": result.get("response_reused", False),

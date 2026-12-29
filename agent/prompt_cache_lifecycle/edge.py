@@ -97,11 +97,8 @@ def _compaction_baseline(agent: Any) -> int:
 def _grew_enough(agent: Any) -> bool:
     """Growth guard: a chat that stays large after compacting must gain a floor's worth of new
     content (the compressor's post-compaction target) before it is summarised again."""
-    compressor = agent.context_compressor
-    try:
-        floor = int(compressor.threshold_tokens * compressor.summary_target_ratio)
-    except (AttributeError, TypeError, ValueError):
-        floor = 0
+    from agent.compaction.route_plan import summary_floor_tokens
+    floor = summary_floor_tokens(agent.context_compressor)
     baseline = _compaction_baseline(agent)
     return baseline <= 0 or _rough_tokens(agent) > baseline + floor
 

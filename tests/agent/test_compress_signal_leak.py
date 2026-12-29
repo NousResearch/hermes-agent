@@ -17,6 +17,9 @@ def test_signal_cleared_on_entry_between_calls(monkeypatch):
     agent._memory_manager = None
     agent._build_system_prompt = MagicMock(return_value="sys prompt")
     agent._emit_warning = MagicMock()
+    # A real AIAgent always carries a TodoStore; a MagicMock one would hand the todo fold a MagicMock snapshot.
+    from tools.todo_tool import TodoStore
+    agent._todo_store = TodoStore()
 
     msgs = [
         {"role": "user", "content": "a"}, {"role": "assistant", "content": "b"},

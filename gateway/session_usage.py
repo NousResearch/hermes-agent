@@ -29,12 +29,15 @@ def _finite(value):
 
 
 def _context(agent, compressor) -> dict:
-    """Main's status-bar context figures (``_get_status_bar_snapshot``), clamped the same way."""
-    if compressor is None:
+    """Main's status-bar context figures (``_get_status_bar_snapshot``), read off the engine's
+    ``ContextSnapshot`` (no prompt figure while it awaits the first reading after a compaction)."""
+    from agent.compaction.ui.display import context_snapshot
+    snapshot = context_snapshot(agent, compressor=compressor) if compressor is not None else None
+    if snapshot is None:
         return {"last_prompt_tokens": 0, "context_tokens": 0, "context_length": None,
                 "config_context_length": None, "context_source": None, "compression_count": 0}
-    from agent.compaction.ui.display import context_display_source, display_prompt_tokens
-    last = display_prompt_tokens(compressor)
+    from agent.compaction.host_views import compaction_config_of
+    last = snapshot.prompt_tokens
     tokens = last
     with contextlib.suppress(Exception):
         from agent.compaction.context_accounting import anchored_context_tokens
@@ -44,12 +47,12 @@ def _context(agent, compressor) -> dict:
                                            charge_stale_thinking=False)
         if anchored is not None and anchored > 0:
             tokens = anchored
-    length = max(0, getattr(compressor, "context_length", 0) or 0)
+    length = max(0, snapshot.context_window)
     return {"last_prompt_tokens": last, "context_tokens": min(tokens, length) if length else tokens,
             "context_length": length or None,
-            "config_context_length": getattr(compressor, "_config_context_length", None),
-            "context_source": context_display_source(compressor),
-            "compression_count": getattr(compressor, "compression_count", 0) or 0}
+            "config_context_length": compaction_config_of(agent).config_context_length,
+            "context_source": snapshot.source,
+            "compression_count": snapshot.compression_count}
 
 
 def _rate_limit(agent):
@@ -197,18 +200,42 @@ def carried_compression_count(live, agent=None) -> int:
     """Compactions of this conversation: main's agent counted them on its compressor for the
     session's life. A canonical compress evicts the gateway's agent (a session boundary), so the
     count rides the live session and seeds the successor (``seed_compression_count``)."""
-    own = getattr(getattr(agent, "context_compressor", None), "compression_count", 0)
+    from agent.compaction.host_views import agent_engine
+    from agent.compaction.ui.display import engine_outcome
+    own = engine_outcome(agent_engine(agent)).compression_count
     carried = getattr(live, "compression_count", 0)
     return max(carried if isinstance(carried, int) else 0, own if isinstance(own, int) else 0)
 
 
-def note_compression(authority, ref, live, agent=None) -> None:
+def note_compression(authority, ref, live, agent=None, *, committed_target=None) -> None:
     """A committed (never an exact-retried) compress: one more compaction than the evicted agent saw
     (``agent``: the session's agent when the caller already holds it, e.g. one an eviction released)."""
     if agent is None:
         with contextlib.suppress(AttributeError, KeyError):  # a runner without an agent cache has none
             agent = authority.agent(ref)
     live.compression_count = carried_compression_count(live, agent) + 1
+    _store_compression_count(authority, ref, live, committed_target)
+
+
+def _store_compression_count(authority, ref, live, committed_target) -> None:
+    """Keep the active transcript's row at least at the live count (#146153): a compaction no local agent committed
+    (the gateway's own compress, whose compressor was never bound to the row) would otherwise be lost on restart,
+    when the live count is gone and the next agent restores the row's. ``committed_target`` is the transcript a
+    canonical compress receipt names (after a reset it is not the logical id's tip); that commit counts from the
+    stored value when it leads a live count a restart left cold. Best-effort: the live count stands."""
+    from gateway.session_persistence import authority_persistence
+
+    with contextlib.suppress(Exception):  # health: allow BLE001 -- display bookkeeping never fails the commit
+        lineage = authority_persistence(authority).lineage
+        from gateway.session_tui_reads import _context_id
+        target = committed_target or _context_id(authority, ref)
+        stored = lineage.compression_count(target)
+        # Only a new canonical receipt uses an unbound compressor. A background agent
+        # may already have counted its own commit before publishing the live frame.
+        if committed_target:
+            live.compression_count = max(live.compression_count, stored + 1)
+        if live.compression_count > stored:
+            lineage.set_compression_count(target, live.compression_count)
 
 
 def _transcript_mark(authority, ref) -> tuple:
@@ -242,7 +269,8 @@ def compacted_context(authority, ref, live, agent) -> dict:
 
 
 def seed_compression_count(live, agent) -> None:
-    compressor = getattr(agent, "context_compressor", None)
+    from agent.compaction.host_views import agent_engine
+    compressor = agent_engine(agent)
     if live is not None and compressor is not None:
         with contextlib.suppress(Exception):
             compressor.compression_count = carried_compression_count(live, agent)
@@ -259,12 +287,13 @@ def tui_usage(stats: dict) -> dict:
              "calls": stats.get("api_calls") or 0}
     used, maximum = stats.get("last_prompt_tokens") or 0, stats.get("context_length") or 0
     if used and maximum:
-        # ``agent/compaction/ui/display.py::context_usage_fields``: current occupancy, clamped.
-        used = min(used, maximum)
+        # The same ``ContextSnapshot.usage_fields`` every meter shows: current occupancy, clamped.
+        from agent.compaction.facts import CONTEXT_SOURCES, ContextSnapshot
         source = stats.get("context_source") or "provider_usage"
-        usage.update(context_used=used, context_max=maximum,
-                     context_percent=max(0, min(100, round(used / maximum * 100))),
-                     context_source=source, context_estimated=source != "provider_usage")
+        usage.update(ContextSnapshot(
+            prompt_tokens=used, context_window=maximum, threshold_tokens=0, usage_ratio=used / maximum,
+            compression_count=stats.get("compression_count") or 0, strategy="",
+            source=source if source in CONTEXT_SOURCES else "local_estimate").usage_fields())
     if stats.get("context_source") is not None:  # a compressor, sized or not (``_get_usage``'s ``if comp``)
         usage["compressions"] = stats.get("compression_count") or 0
     prompt_total, cache_read = stats.get("prompt_tokens") or 0, stats.get("cache_read_tokens") or 0
@@ -389,7 +418,8 @@ def publish_compacted_context(runner, session_key, compacted_id, compacting_agen
         note_compression(authority, ref, live, own)
         frame: dict = {"prompt_cache_warm_until": 0.0, "compression_count": live.compression_count}
         tokens = estimate_request_tokens(priced_by, messages)
-        length = max(0, getattr(priced_by.context_compressor, "context_length", 0) or 0)
+        from agent.compaction.route_plan import route_plan_for_agent
+        length = max(0, route_plan_for_agent(priced_by).context_window)
         if tokens > 0:
             shown = min(tokens, length) if length else tokens
             frame.update(last_prompt_tokens=shown, context_tokens=shown, context_source="local_estimate")

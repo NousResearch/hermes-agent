@@ -19,7 +19,7 @@ import time
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, NamedTuple, Optional, TypeVar
+from typing import TYPE_CHECKING, Any, NamedTuple, Optional, Protocol, TypeVar, runtime_checkable
 
 if TYPE_CHECKING:
     from agent.context_engine.host import CompactionLifecycle
@@ -162,9 +162,32 @@ def resolve_context_compression_timeouts(compression_cfg: Optional[dict] = None)
     return idle, ceiling
 
 
+@runtime_checkable
+class _TimeoutStrikeCounter(Protocol):
+    """The one ``CooldownEngine`` member the stall ladder reads: an engine that counts summary timeouts
+    without implementing the rest of the cooldown role still escalates on its own count."""
+
+    _consecutive_timeout_failures: int
+
+
+@runtime_checkable
+class _TimeoutRecorder(Protocol):
+    """The ``CooldownEngine`` call that puts a stalled attempt on the summary-timeout cooldown ladder."""
+
+    def record_timeout_failure(self, error: str, failure_kind: str = "timeout") -> None: ...
+
+
+@runtime_checkable
+class _FallbackStreakCounter(Protocol):
+    """The ``CooldownEngine`` count of consecutive deterministic fallback summaries."""
+
+    _fallback_compression_streak: int
+
+
 def _prior_timeout_failures(agent: Any) -> int:
     """Timeout-class failures this session that no healthy summary has cleared yet (type-pinned)."""
-    count = getattr(getattr(agent, "context_compressor", None), "_consecutive_timeout_failures", 0)
+    compressor = agent.context_compressor if agent is not None else None
+    count = compressor._consecutive_timeout_failures if isinstance(compressor, _TimeoutStrikeCounter) else 0
     return count if isinstance(count, int) and not isinstance(count, bool) else 0
 
 
@@ -172,7 +195,9 @@ def request_exceeds_model_window(agent: Any, request_tokens: Any) -> Optional[bo
     """Whether a ~``request_tokens`` request cannot be sent at all (above the model's context window).
     ``None`` when either side is unknown (no compressor / unresolvable window / no estimate), so callers
     keep their conservative default instead of treating "unknown" as "fits"."""
-    window = getattr(getattr(agent, "context_compressor", None), "context_length", None)
+    # ``context_length`` is declared on the ``ContextEngine`` base every agent engine derives from.
+    compressor = agent.context_compressor if agent is not None else None
+    window = compressor.context_length if compressor is not None else None
     if isinstance(window, bool) or not isinstance(window, int) or window <= 0:
         return None
     if isinstance(request_tokens, bool) or not isinstance(request_tokens, int):
@@ -559,7 +584,7 @@ class _CompressionActivityHeartbeat:
         self._agent, self._commit_fence, self._persist_activity = agent, commit_fence, persist_activity
         self._suppressed = False
         if interval_seconds is None:
-            interval_seconds = getattr(agent, "_compression_activity_heartbeat_interval", 60.0)
+            interval_seconds = agent._compression_activity_heartbeat_interval
         try:
             interval_seconds = float(interval_seconds or 60.0)
             if not math.isfinite(interval_seconds):
@@ -600,7 +625,7 @@ class _CompressionActivityHeartbeat:
             if not allow_terminal_overwrite:
                 if self._should_suppress():
                     return
-                current = normalize_activity_provenance(getattr(self._agent, "_last_activity_provenance", None))
+                current = normalize_activity_provenance(self._agent._last_activity_provenance)
                 if current in (ActivityProvenance.AGENT_COMPRESSION_TIMEOUT, ActivityProvenance.AGENT_COMPRESSION_COOLDOWN):
                     self._suppressed = True
                     return
@@ -772,7 +797,7 @@ class _CompressionLease:
             self._released = True
             if self.holder is not None:
                 withdraw(self.holder)
-            if getattr(self._agent, "_active_compression_lock_holder", None) == self.holder:
+            if self._agent._active_compression_lock_holder == self.holder:
                 self._agent._active_compression_lock_holder = None
             if self._refresher is not None:
                 with _swallow("compression lock refresher stop failed: %s"):
@@ -951,8 +976,9 @@ def compression_attempt_stalled(
 
 def _stall_source_fingerprint(agent: Any, messages: Any, approx_tokens: Optional[int]) -> str:
     """Identity of the stalled source context + summary strategy."""
-    compressor = getattr(agent, "context_compressor", None)
-    model = getattr(compressor, "summary_model", None) or getattr(agent, "model", None) or ""
+    from agent.compaction.protocols import EngineSizing
+    compressor = agent.context_compressor
+    model = (compressor.summary_model if isinstance(compressor, EngineSizing) else None) or agent.model or ""
     n_messages = len(messages) if isinstance(messages, list) else 0
     tokens = 0
     with contextlib.suppress(TypeError, ValueError):
@@ -969,12 +995,12 @@ def _record_stall_interrupted_backoff(
     when the backoff was recorded."""
     if not compression_attempt_stalled(commit_fence=commit_fence, started_at=started_at):
         return False
-    compressor = getattr(agent, "context_compressor", None)
+    compressor = agent.context_compressor
     # Same timeout cooldown ladder as summary-LLM timeouts (#62452): avoid re-burning the full idle budget
     # every turn.
-    record = getattr(compressor, "record_timeout_failure", None)
-    if not callable(record):
+    if not isinstance(compressor, _TimeoutRecorder):
         return False
+    record = compressor.record_timeout_failure
     error = f"{STALL_INTERRUPTED_FAILURE_CLASS}:{_stall_source_fingerprint(agent, messages, approx_tokens)}"
     try:
         record(error, failure_kind="stall_interrupted")
@@ -982,7 +1008,7 @@ def _record_stall_interrupted_backoff(
         logger.debug("stall-interrupted compression cooldown persist failed", exc_info=True)
         return False
     logger.info(
-        "Recorded stall-interrupted compression backoff (session=%s, %s)", getattr(agent, "session_id", None) or "none",
+        "Recorded stall-interrupted compression backoff (session=%s, %s)", agent.session_id or "none",
         error,
     )
     return True
@@ -1037,7 +1063,7 @@ def _stall_retry_routes(escalate_deterministic: bool) -> list:
     stall-class backoff has already burned a window in this session) the deterministic fallback summary."""
     routes = [route for route in (_facade().resolve_compression_fallback_route(),) if route is not None]
     if escalate_deterministic:
-        from agent.context_compressor import DETERMINISTIC_SUMMARY_ROUTE
+        from agent.compaction.context_compressor import DETERMINISTIC_SUMMARY_ROUTE
         routes.append(dict(DETERMINISTIC_SUMMARY_ROUTE))
     return routes
 
@@ -1071,8 +1097,8 @@ def _retry_compression_on_fallback_chain(
     """
     # An explicit stop is not a stalled route. The retry worker would abort on
     # the same event anyway, but starting one at all makes /stop look ignored.
-    hard_cancel = getattr(telemetry_agent, "_hard_interrupt_requested", None)
-    if callable(getattr(hard_cancel, "is_set", None)) and hard_cancel.is_set():
+    hard_cancel = telemetry_agent._hard_interrupt_requested if telemetry_agent is not None else None
+    if isinstance(hard_cancel, threading.Event) and hard_cancel.is_set():
         return None
     for route in _stall_retry_routes(escalate_deterministic):
         recovered = _run_pinned_compression_retry(
@@ -1145,10 +1171,11 @@ def _run_pinned_compression_retry(
             "retrying once on %s (%s) within %.1fs of the shared pre-commit budget before continuing "
             "without compression", route["label"], route["model"], ceiling,
         )
-    compressor = getattr(telemetry_agent, "context_compressor", None)
-    streak_before = getattr(compressor, "_fallback_compression_streak", 0)
+    compressor = telemetry_agent.context_compressor if telemetry_agent is not None else None
+    streak_engine = compressor if isinstance(compressor, _FallbackStreakCounter) else None
+    streak_before = streak_engine._fallback_compression_streak if streak_engine is not None else 0
     try:
-        from agent.context_compressor import pin_summary_route
+        from agent.compaction.context_compressor import pin_summary_route
         with pin_summary_route(route):
             result_msgs, result_prompt = _facade().run_compress_context_with_progress_timeout(
                 worker=worker, messages=messages, system_prompt_fallback=system_prompt_fallback,
@@ -1171,7 +1198,7 @@ def _run_pinned_compression_retry(
         return None
     # A pinned summary call that failed still commits (static fallback summary under the default
     # abort_on_summary_failure=false); the streak bump is the post-commit tell. Never call that "recovered".
-    streak_after = getattr(compressor, "_fallback_compression_streak", 0)
+    streak_after = streak_engine._fallback_compression_streak if streak_engine is not None else 0
     if deterministic or (isinstance(streak_after, int) and isinstance(streak_before, int) and streak_after > streak_before):
         logger.warning(
             "Context compression committed a deterministic fallback summary on %s after the primary summary route "
@@ -1503,9 +1530,15 @@ def run_compress_context_with_progress_timeout(
             fence.revoke_commit_admission()
 
 
+class _CompressionTimeoutState(threading.local):
+    """One thread's owned-compression timeout outcome (``None`` until this thread writes one)."""
+
+    timed_out: Optional[bool] = None
+
+
 def _get_context_compression_timeout_state(
     agent: Any, *, create: bool
-) -> Optional[tuple[Any, Optional[threading.local]]]:
+) -> Optional[tuple[Any, Optional[_CompressionTimeoutState]]]:
     """Return the stable lock and thread-local timeout state for an agent."""
     try:
         attributes = vars(agent)
@@ -1514,10 +1547,10 @@ def _get_context_compression_timeout_state(
     lock = attributes.setdefault("_context_compression_timeout_state_lock", threading.Lock())
     with lock:
         state = attributes.get("_context_compression_timeout_state")
-        if create and not isinstance(state, threading.local):
-            state = threading.local()
+        if create and not isinstance(state, _CompressionTimeoutState):
+            state = _CompressionTimeoutState()
             attributes["_context_compression_timeout_state"] = state
-        return lock, state if isinstance(state, threading.local) else None
+        return lock, state if isinstance(state, _CompressionTimeoutState) else None
 
 
 def _set_context_compression_timeout_outcome(agent: Any, timed_out: bool) -> None:
@@ -1547,10 +1580,12 @@ def context_compression_timed_out(agent: Any) -> bool:
     """Return whether this thread's owned compression hit its host timeout.
     Thread-local so overlapping automatic/manual entrypoints cannot hide each other's timeout; attribute
     fallback for minimal doubles; reads type-pinned."""
+    from agent.compaction.host_defaults import compression_timeout_mirror
+
     locked_state = _get_context_compression_timeout_state(agent, create=False)
     if locked_state is not None:
         lock, state = locked_state
         with lock:
-            if isinstance(state, threading.local):
-                return getattr(state, "timed_out", None) is True
-    return getattr(agent, "_last_compression_timed_out", None) is True
+            if isinstance(state, _CompressionTimeoutState):
+                return state.timed_out is True
+    return compression_timeout_mirror(agent)

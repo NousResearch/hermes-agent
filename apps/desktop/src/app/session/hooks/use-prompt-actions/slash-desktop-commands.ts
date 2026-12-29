@@ -1,3 +1,5 @@
+import { clipUnits } from '@hermes/shared/text-clip'
+
 import { runtimeTranslations } from '@/i18n/runtime'
 import { chatMessageText, toChatMessages } from '@/lib/chat-messages'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
@@ -291,7 +293,7 @@ export function formatHistory(rows: SessionMessage[]): string {
       return []
     }
 
-    const clipped = text.length > HISTORY_PREVIEW ? `${text.slice(0, HISTORY_PREVIEW)}…` : text
+    const clipped = text.length > HISTORY_PREVIEW ? `${clipUnits(text, HISTORY_PREVIEW)}…` : text
 
     return [`${message.role === 'user' ? t.historyYou : t.historyHermes}: ${clipped}`]
   })
@@ -300,7 +302,10 @@ export function formatHistory(rows: SessionMessage[]): string {
 }
 
 export function desktopReadCommandHandlers<C extends { arg: string }>(env: DesktopReadCommandEnv<C>) {
-  const { owner, requestGateway, updateSessionState } = env
+  const { updateSessionState } = env
+
+  // Read per call: withSlashOutput may create the chat, which moves the command to that chat's owner.
+  const requestGateway: GatewayRequest = (method, params, timeoutMs) => env.requestGateway(method, params, timeoutMs)
 
   // A REST route the backend lacks falls back to the legacy sidecar's own resume snapshot, never on a
   // canonical gateway (a bare resume there inlines the whole transcript).
@@ -352,7 +357,7 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
             const storedId = out.storedSessionId
 
             const messages = toChatMessages(
-              await readWithLegacyResumeFallback(() => readLatestStoredRows(storedId, owner), legacyFallback(out))
+              await readWithLegacyResumeFallback(() => readLatestStoredRows(storedId, env.owner), legacyFallback(out))
             )
             updateSessionState(out.sessionId, state => ({ ...state, messages }), out.storedSessionId)
           } catch {
@@ -540,7 +545,7 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
 
       try {
         out.render(
-          formatHistory(await readHistoryRows(out.storedSessionId, owner, { requestGateway, sessionId: out.sessionId }))
+          formatHistory(await readHistoryRows(out.storedSessionId, env.owner, { requestGateway, sessionId: out.sessionId }))
         )
       } catch (err) {
         out.render(errorText(err))

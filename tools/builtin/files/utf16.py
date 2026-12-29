@@ -38,7 +38,7 @@ def read_page_snippet(path: str, offset: int, limit: int, *, max_bytes: int, sam
         "    if bom:\n"
         "        text = text[1:]\n"
         "    text = text.replace('\\r\\n', '\\n')\n"
-        "    lines = text.split('\\n')\n"
+        "    lines = text.split('\\n') if text else []\n"
         "    if len(lines) > 1 and lines[-1] == '':\n"
         "        lines.pop()  # a final newline terminates the last line, it is not one\n"
         "    total = len(lines)\n"

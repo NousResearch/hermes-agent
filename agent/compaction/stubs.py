@@ -11,8 +11,8 @@ One module owns every way compaction shortens a tool result without an LLM:
 - **Prune call sites** — after a tool round, at turn start on a cold cache, on a route change, and the
   idle-chat offload.
 
-Origin-module (``agent.context_compressor``) symbols are read through ``_cc()`` at call time: it avoids
-the import cycle and keeps tests that patch ``agent.context_compressor.X`` effective. Nothing here imports
+Origin-module (``agent.compaction.context_compressor``) symbols are read through ``_cc()`` at call time: it avoids
+the import cycle and keeps tests that patch ``agent.compaction.context_compressor.X`` effective. Nothing here imports
 ``agent.conversation_loop`` at module level (cycle).
 """
 
@@ -25,7 +25,10 @@ from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 
+from agent.compaction.protocols import ArchiveCompactor, PrunedRowRewriter, SessionBound, class_provides
 from agent.compaction.attempt import is_demoted_stub, without_skill_safety_rule
+from session_rules.recovery import tool_may_have_side_effect
+from session_rules.tool_outcomes import is_unfinished_tool_result
 
 # The elision-marker half is imported by light, widely used modules (tools/calls.py, the LSP reporter,
 # platform adapters, CLI helpers), so the heavy dependencies (message metadata, tool-result archives,
@@ -248,9 +251,21 @@ def _payload_failure_suffix(payload: dict) -> str:
 
 def _cc():
     """The origin module, resolved lazily: avoids the import cycle and keeps tests that patch
-    ``agent.context_compressor.X`` effective (attributes are read at call time)."""
-    from agent import context_compressor
+    ``agent.compaction.context_compressor.X`` effective (attributes are read at call time)."""
+    from agent.compaction import context_compressor
     return context_compressor
+
+
+def shortened_result(row: dict[str, Any], content: str, tool_name: str = "") -> dict[str, Any]:
+    """Tool *row* with the shorter *content*. The marker saying its call may have run without finishing goes with the
+    cut text, so it is kept as the row's ``effect_disposition``, which a resume reads. Decided from the whole result,
+    never from a stub; a disposition the row already has stands. *tool_name* is for older rows stored without one:
+    the call the row answers (``tool_calls_by_result_index``), as a later call may reuse its id."""
+    shortened = {**row, "content": content}
+    name = row.get("tool_name") or row.get("name") or tool_name
+    if row.get("effect_disposition") is None and tool_may_have_side_effect(name) and is_unfinished_tool_result(row):
+        shortened["effect_disposition"] = "unknown"
+    return shortened
 
 
 def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
@@ -262,6 +277,7 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
     tools = [i for i, row in enumerate(rows) if isinstance(row, dict) and row.get("role") == "tool"
              and isinstance(row.get("content"), str)]
     size = sum(len(rows[i]["content"]) for i in tools)
+    # A plugin engine may publish its own prune floor without implementing the rest of ``EngineSizing``.
     configured = getattr(engine, "proactive_prune_min_result_chars", None)
     budget = configured if isinstance(configured, int) and configured > 0 else 8000
     if size <= budget:
@@ -288,7 +304,7 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
             excerpt = elide_middle(body, edge, edge)
         if len(excerpt) >= len(body):
             continue
-        rows[i] = {**original, "content": excerpt}
+        rows[i] = shortened_result(original, excerpt, name)
         mark_unread_excerpt(rows[i])
         rows[i].pop("api_content", None)
         size -= len(body) - len(excerpt)
@@ -587,6 +603,11 @@ class ProactivePruneMixin:
     if TYPE_CHECKING:
         _prune_old_tool_results: Any
         _protect_head_size: Any
+        _session_db: Any
+        _session_id: str
+        context_length: int
+        max_tokens: Optional[int]
+        _known_context_length: Any
 
     def would_proactively_prune(self, current_tokens: int | None = None) -> bool:
         """Configured on AND above its trigger: the two state-free preconditions
@@ -662,9 +683,9 @@ class ProactivePruneMixin:
                 and not self._billed_basis_over_threshold(current_tokens)):
             return messages, 0
         # Capability gate first: a store that cannot archive (no writer handle nor archive_and_compact, or no bound row) loses the originals.
-        session_db, session_id = getattr(self, "_session_db", None), getattr(self, "_session_id", "")
+        session_db, session_id = self._session_db, self._session_id
         if session_db and not (session_id and (self._store_interface() is not None
-                                               or callable(getattr(session_db, "archive_and_compact", None)))):
+                                               or class_provides(session_db, ArchiveCompactor))):
             self._warn_reclamation_no_op("prune:store_cannot_persist", current_tokens)
             return messages, 0
         # The tail never starts inside one step's parallel results (a count-only tail split the step).
@@ -785,14 +806,29 @@ class ProactivePruneMixin:
         return pruned_msgs, pruned_count
 
     def _prune_outside_protected_head(
-        self, messages: list[dict[str, Any]], **kwargs: Any,
+        self, messages: list[dict[str, Any]], *, allow_oversized_head: bool = True, **kwargs: Any,
     ) -> tuple[list[dict[str, Any]], int]:
         """``_prune_old_tool_results`` with the protected head (system prompt plus ``protect_first_n`` rows,
         decayed after the first compaction) put back whole: the head is the part of the transcript a
-        configured ``protect_first_n`` promises to keep verbatim, so no pass may stub a row inside it."""
+        configured ``protect_first_n`` promises to keep verbatim, so no pass may stub a row inside it.
+
+        With ``allow_oversized_head=False`` (``compress()``'s plan) a head that alone exceeds the context
+        window keeps its pruned rows: no compaction can fit a head that never shrinks, so restoring it would
+        block every later turn. The pruned originals are archived byte-exact like any other stub."""
         pruned, count = self._prune_old_tool_results(messages, **kwargs)
-        pruned, restored = keep_frozen_rows(messages, pruned, range(self._protect_head_size(messages)))
+        head = range(self._protect_head_size(messages))
+        if not allow_oversized_head and self._head_exceeds_window(messages, head):
+            return pruned, count
+        pruned, restored = keep_frozen_rows(messages, pruned, head)
         return pruned, max(0, count - restored)
+
+    def _head_exceeds_window(self, messages: list[dict[str, Any]], head: range) -> bool:
+        """Whether the rows at *head* alone estimate above the context window."""
+        window = self._known_context_length()
+        if not isinstance(window, int) or isinstance(window, bool) or window <= 0:
+            return False
+        estimate = _cc()._estimate_msg_budget_tokens
+        return sum(estimate(messages[i]) for i in head if i < len(messages) and isinstance(messages[i], dict)) > window
 
     def _rewrite_pruned_rows_in_place(
         self, session_db: Any, session_id: str, messages: list[dict[str, Any]],
@@ -810,8 +846,7 @@ class ProactivePruneMixin:
         handle *persistence* the rewrite goes through it, and each rewritten replacement takes its row's
         new ``_db_row_snapshot``.
         """
-        rewrite = getattr(session_db, "rewrite_pruned_rows", None)
-        if (persistence is None and not callable(rewrite)) or len(messages) != len(pruned_msgs):
+        if (persistence is None and not class_provides(session_db, PrunedRowRewriter)) or len(messages) != len(pruned_msgs):
             return None
         from persistence.core.errors import PruneRowStale, PruneRowUnresolved
 
@@ -832,8 +867,8 @@ class ProactivePruneMixin:
                 changes.append((original, replacement))
         try:
             if persistence is None:
-                assert callable(rewrite)
-                return rewrite(session_id, changes, model_config_patch=model_config_patch)
+                assert class_provides(session_db, PrunedRowRewriter)
+                return session_db.rewrite_pruned_rows(session_id, changes, model_config_patch=model_config_patch)
             from agent.compaction.persistence.store import held_message
             from persistence.conversation.messages import NewMessage, PrunedRowChange
             result = persistence.messages.rewrite_pruned_rows(session_id, [
@@ -856,7 +891,7 @@ class ProactivePruneMixin:
 
     @classmethod
     def _demote_unread_at(
-        cls, result: list[dict[str, Any]], idx: int, call_id_to_tool: dict[str, tuple[str, str]],
+        cls, result: list[dict[str, Any]], idx: int, calls: dict[int, tuple[str, str]],
         min_prune_chars: int, protected_skills: Optional[set[str]] = None,
     ) -> bool:
         """Like ``_demote_tool_result_at`` but keeps a head/tail excerpt: the row is output the model has
@@ -870,20 +905,20 @@ class ProactivePruneMixin:
         if is_unread_excerpt(msg):
             return False
         content = msg.get("content", "")
-        tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
+        tool_name, tool_args = calls.get(idx, ("unknown", ""))
         if (
             msg.get("role") == "tool" and cc._is_demotable_text(content, min_prune_chars)
             and not cc._is_protected_skill_row(tool_name, tool_args, protected_skills)
             and len(excerpt := unread_excerpt_stub(tool_name, tool_args, content, msg.get("effect_disposition"))) < len(content)
         ):
-            result[idx] = {**msg, "content": excerpt}
+            result[idx] = shortened_result(msg, excerpt, tool_name)
             mark_unread_excerpt(result[idx])
             return True
-        return cls._demote_tool_result_at(result, idx, call_id_to_tool, min_prune_chars, protected_skills)
+        return cls._demote_tool_result_at(result, idx, calls, min_prune_chars, protected_skills)
 
     def _pressure_demote_tail(
         self, result: list[dict[str, Any]], prune_boundary: int, protect_tail_tokens: int,
-        call_id_to_tool: dict[str, tuple[str, str]], min_prune_chars: int, spared: range,
+        calls: dict[int, tuple[str, str]], min_prune_chars: int, spared: range,
     ) -> int:
         """Pass 4: demote tool-result bodies inside the protected tail when it alone exceeds the soft
         budget (#61932). Keeps a short recent floor and the ``spared`` pending tool round verbatim; overrides
@@ -913,7 +948,7 @@ class ProactivePruneMixin:
             # invites the same blind answer or re-run this PR exists to stop (#137105, kvnloo on #156097).
             demote = self._demote_unread_at if i in pending_round else self._demote_tool_result_at
             original = result[i]
-            if demote(result, i, call_id_to_tool, min_prune_chars):
+            if demote(result, i, calls, min_prune_chars):
                 demoted += 1
                 region_tokens += cc._estimate_msg_budget_tokens(result[i]) - cc._estimate_msg_budget_tokens(original)
 
@@ -950,7 +985,7 @@ class ProactivePruneMixin:
         if pending and pending.start > 0 and messages[pending.start - 1].get("tool_calls"):
             pending = range(pending.start - 1, pending.stop)
         input_window = self._effective_input_window(
-            getattr(self, "context_length", 0) or 0, getattr(self, "max_tokens", None))
+            self._known_context_length() or 0, self.max_tokens)
         hard_share = int(input_window * cc.TAIL_MAX_CONTEXT_FRACTION)
         return pending if sum(cc._estimate_msg_budget_tokens(messages[i]) for i in pending) <= hard_share else range(0)
 
@@ -1256,10 +1291,12 @@ def _sum_process_manage(name, args, content, content_len, line_count):
     return stub + suffix
 
 
-def _patch_shape(args: dict) -> Any:
+def _patch_shape(args: dict) -> str:
+    """The ``patch`` call's edit shape as its wire value; ``"replace"`` when the arguments pick neither."""
     from tools.builtin.files.v4a import patch_shape
 
-    return patch_shape(args)
+    shape = patch_shape(args)
+    return shape.value if shape is not None else "replace"
 
 
 def _sum_template(template: str, **defaults):
@@ -1278,7 +1315,7 @@ _TOOL_RESULT_SUMMARIZERS = {
     "write_file": _sum_write_file,
     "search_files": _sum_search_files,
     "patch": lambda name, args, *rest, _sum=_sum_template("[patch] {shape} in {path} ({content_len:,} chars result)", path="?"):
-        _sum(name, {**args, "shape": getattr(_patch_shape(args), "value", "replace")}, *rest),
+        _sum(name, {**args, "shape": _patch_shape(args)}, *rest),
     **dict.fromkeys(
         ("browser_navigate", "browser_click", "browser_snapshot", "browser_type", "browser_scroll", "browser_vision"),
         _sum_browser,
@@ -1437,5 +1474,5 @@ def offload_cold_history(agent: Any, messages: list[dict[str, Any]], task_id: An
     from agent.compaction.modes.manual import estimate_request_tokens
 
     pruned = run_proactive_prune(agent, messages, estimate_request_tokens(agent, messages),
-                                 task_id or getattr(agent, "session_id", None) or "default")
+                                 task_id or (agent.session_id if isinstance(agent, SessionBound) else None) or "default")
     return pruned if pruned is not messages and len(pruned) == len(messages) else messages

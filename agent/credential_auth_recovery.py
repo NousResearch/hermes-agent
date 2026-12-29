@@ -48,13 +48,15 @@ class AuthRefresh:
 def key_was_judged(classified: Any) -> bool:
     """Whether a rejected request's classified error judged the credential at all: a 401 relaying a
     connect failure (``timeout``, #154682) or an auth edge's wrapped upstream 429/5xx (``rate_limit``,
-    ``overloaded``, ``server_error``) never tested the key, so no refresh is due for it; a forced one
-    would redeem a single-use refresh token for a failure the credential never had."""
+    ``overloaded``, ``server_error``) never tested the key, and one naming a limit gets a 429 verdict,
+    so no refresh is due for any of them; a forced one would redeem a single-use refresh token for a
+    failure the credential never had."""
     return classified.reason not in _NOT_A_CREDENTIAL_VERDICT
 
 
 _NOT_A_CREDENTIAL_VERDICT = frozenset({
     FailoverReason.timeout, FailoverReason.rate_limit, FailoverReason.overloaded, FailoverReason.server_error,
+    FailoverReason.upstream_rate_limit, FailoverReason.billing,
 })
 
 

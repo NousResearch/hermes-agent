@@ -1,14 +1,24 @@
 import { useState } from 'react'
 
+import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { SearchField } from '@/components/ui/search-field'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Tip } from '@/components/ui/tooltip'
 import type { CronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 
 import { PageCard, PageSection } from '../redesign/page-section'
 
-import { filterRoutines, groupRoutines, ROUTINE_GROUPS, routineStatus, routineTitle } from './routine-model'
+import { dismissRoutineFailure } from './routine-dismissal'
+import {
+  filterRoutines,
+  groupRoutines,
+  ROUTINE_GROUPS,
+  routineFailureDismissible,
+  routineStatus,
+  routineTitle
+} from './routine-model'
 import { AgentTag, StatusChip, useAgentLabel } from './routine-parts'
 import { describeSchedule } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
@@ -76,27 +86,40 @@ export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
                   status === 'failed' || status === 'overdue' || status === 'delivery' || status === 'running'
 
                 return (
-                  <button
-                    aria-current={sameRoutine(job, shown && refOf(shown)) ? 'page' : undefined}
-                    className="routines-row portal-row-bleed-hover"
-                    key={routineKey(job)}
-                    onClick={() => selectRoutine(refOf(job))}
-                    type="button"
-                  >
-                    <span className="routines-row-copy">
-                      <span className="routines-row-title">{routineTitle(job)}</span>
-                      {schedule && <span className="routines-row-schedule">{schedule}</span>}
-                    </span>
-                    <span className="routines-row-meta">
-                      {showChip ? (
-                        <StatusChip status={status} />
-                      ) : (
-                        <span className="sr-only">{copy.status[status]}</span>
-                      )}
-                      <AgentTag label={agentLabel(job.profile ?? '')} />
-                      <Codicon aria-hidden className="routines-row-chevron" name="chevron-right" />
-                    </span>
-                  </button>
+                  <div className="routines-row-item" key={routineKey(job)}>
+                    <button
+                      aria-current={sameRoutine(job, shown && refOf(shown)) ? 'page' : undefined}
+                      className="routines-row portal-row-bleed-hover"
+                      onClick={() => selectRoutine(refOf(job))}
+                      type="button"
+                    >
+                      <span className="routines-row-copy">
+                        <span className="routines-row-title">{routineTitle(job)}</span>
+                        {schedule && <span className="routines-row-schedule">{schedule}</span>}
+                      </span>
+                      <span className="routines-row-meta">
+                        {showChip ? (
+                          <StatusChip status={status} />
+                        ) : (
+                          <span className="sr-only">{copy.status[status]}</span>
+                        )}
+                        <AgentTag label={agentLabel(job.profile ?? '')} />
+                        <Codicon aria-hidden className="routines-row-chevron" name="chevron-right" />
+                      </span>
+                    </button>
+                    {routineFailureDismissible(job) && !actions.isLive(job) && (
+                      <Tip label={copy.actions.dismissHint}>
+                        <Button
+                          aria-label={`${copy.actions.dismiss}: ${routineTitle(job)}`}
+                          onClick={() => dismissRoutineFailure(job)}
+                          size="icon-sm"
+                          variant="ghost"
+                        >
+                          <Codicon name="close" />
+                        </Button>
+                      </Tip>
+                    )}
+                  </div>
                 )
               })}
             </PageCard>

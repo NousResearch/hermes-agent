@@ -127,7 +127,6 @@ def test_context_breakdown_shim_serves_the_gateway_status_and_context_readers_la
     ``session_tui_reads`` ran on v0.21.6..v1.1.2, in a process that never installed the finder."""
     _run("""
         import sys
-        from types import SimpleNamespace
         assert "hermes_agent.compat" not in sys.modules
 
         def status():
@@ -147,7 +146,9 @@ def test_context_breakdown_shim_serves_the_gateway_status_and_context_readers_la
         import agent.compaction.ui.display as display
         assert status() is display.context_display_source
         source, tokens = usage()
-        compressor = SimpleNamespace(last_prompt_tokens=1200, last_real_prompt_tokens=900)
+        from agent.compaction.context_compressor import ContextCompressor
+        compressor = ContextCompressor(model="gpt-4o", config_context_length=128000, quiet_mode=True)
+        compressor.last_prompt_tokens, compressor.last_real_prompt_tokens = 1200, 900
         assert (source(compressor), tokens(compressor)) == ("local_estimate", 1200)
         assert tui_reads() == (display.breakdown_replay_route, display.live_context_breakdown,
                                display.stored_context_breakdown)
@@ -159,7 +160,7 @@ def test_old_path_shim_loads_beside_a_pre_update_process_s_stale_modules(old: st
     """A pre-update process holds older copies of the modules the new ones import (here: empty ones, the
     worst case): importing an old path through its shim must not read a single name from them."""
     stale = _first_party_dependencies()
-    assert {"agent.context_compressor", "agent.model_metadata", "agent.redact", "agent.i18n"} <= set(stale)
+    assert {"agent.compaction.context_compressor", "agent.model_metadata", "agent.redact", "agent.i18n"} <= set(stale)
     # _COMPACTION_INTERNAL_FIELDS is read from its owner (session_rules.turns) on first access, not at import.
     eager = tuple(name for name in RELEASE_NAMES[old] if name != "_COMPACTION_INTERNAL_FIELDS")
     _run(f"""
@@ -225,7 +226,7 @@ def test_import_agent_compaction_ui_stays_light() -> None:
         import {DISPLAY}, {TELEMETRY}
         added = sorted(name for name in set(sys.modules) - before if name.split(".")[0] in first_party)
         assert added == {sorted(("agent.compaction.ui", *NEW_MODULES))!r}, added
-        assert "agent.context_compressor" not in sys.modules
+        assert "agent.compaction.context_compressor" not in sys.modules
     """)
 
 

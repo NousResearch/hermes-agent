@@ -432,7 +432,7 @@ from gateway.platforms.helpers import (
     typing_refresh_wanted, hash_for_log)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback, turn_run_generation
 from gateway.platforms.base_delivery_ledger import (
-    finalize_final_obligation, ledger_attempted, ledger_bracket, record_final_obligation, send_ledgered_final)
+    finalize_final_obligation, is_peer_wait, ledger_attempted, ledger_bracket, record_final_obligation, redeliver_after_peer_wrote, send_ledgered_final)
 from gateway.platforms.base_exec_approval import (  # approval_kind(_scope) / is_schedule_kind / ea_key / ea_t / code_fence: published to adapters
     approval_expired_text, approval_kind, is_schedule_kind, approval_timeout_seconds, approval_kind_scope, ea_action_labels, ea_default_reason_text, ea_header_text, ea_key, ea_t,
     ea_reason_label_text, ea_smart_deny_line_text, exec_approval_cmd_budget, format_approval_deadline_line,
@@ -440,7 +440,7 @@ from gateway.platforms.base_exec_approval import (  # approval_kind(_scope) / is
 from gateway.platforms.base_streaming_tts import (
     AudioFormat, StreamingTTSHandle, streaming_tts_should_skip_whole_file, streaming_tts_turn_key)
 from agent.secret_scope import is_multiplex_active
-from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, abandon_processing, closing_turn, shared_sender_suffix, text_batch_slot
+from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, TextReply, abandon_processing, closing_turn, fit_name_component, shared_sender_suffix, text_batch_slot
 from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
@@ -479,9 +479,9 @@ def unauthorized_action_notice(platform: Any) -> str:
 async def ssrf_redirect_guard(response):
     """Re-validate each redirect target (a public URL 302-ing to http://169.254.169.254/ would
     bypass the pre-flight is_safe_url()). Async because httpx awaits response event hooks."""
-    from utils.url_safety import is_safe_url, redirect_target_from_response
+    from utils.url_safety import async_is_safe_url, redirect_target_from_response
     redirect_url = redirect_target_from_response(response)
-    if redirect_url and not is_safe_url(redirect_url):
+    if redirect_url and not await async_is_safe_url(redirect_url):
         raise ValueError(f"Blocked redirect to private/internal address: {safe_url_for_log(redirect_url)}")
 
 
@@ -642,9 +642,9 @@ async def _cache_media_from_url(url: str, ext: str, retries: int, *, media_type:
                                 cache_fn, log_label: str) -> str:
     """Shared downloader behind ``cache_*_from_url``: SSRF-checked (pre-flight + per-redirect;
     raises ValueError), size-capped, linear-backoff retries on timeouts / 429 / 5xx."""
-    from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
+    from utils.url_safety import async_is_safe_url, create_ssrf_safe_async_client
     import httpx
-    if not is_safe_url(url):
+    if not await async_is_safe_url(url):
         raise ValueError(f"Blocked unsafe URL (SSRF protection): {safe_url_for_log(url)}")
     headers = {"User-Agent": "Mozilla/5.0 (compatible; HermesAgent/1.0)", "Accept": accept}
     async with create_ssrf_safe_async_client(
@@ -1277,14 +1277,13 @@ def _mask_media_scan_text(text: str) -> str:
     return masked
 
 
-def _deliverable_tag_spans(text: str) -> list:
-    """Spans to delete from ``text``: its deliverable MEDIA tags (located on the masked copy)
-    plus a terminal ``<|eos|>`` sentinel, which is a control token and never user content."""
-    spans = _real_media_tag_spans(_mask_media_scan_text(text))
+def remove_media_tags(text: str, spans: list[tuple[int, int]]) -> str:
+    """Delete the tags at ``spans`` (from ``media_tags``) and, with them, a terminal ``<|eos|>``
+    sentinel, which is a control token and never user content."""
     start = _terminal_sentinel_start(text)
     if spans and start >= 0:
-        spans.append((start, len(text.rstrip())))
-    return spans
+        spans = [*spans, (start, len(text.rstrip()))]
+    return _delete_spans(text, spans)
 
 
 _BACKUP_END = re.compile(r"\.(?:" + _MEDIA_EXT_ALTERNATION + r")_\S+(?=\s)", re.IGNORECASE)
@@ -1315,12 +1314,14 @@ def _extensionless_media_matches(masked: str):
                 yield match, resolved[0], resolved[1]
 
 
-def _real_media_tag_spans(masked: str) -> list:
-    """(start, end) spans of deliverable MEDIA tags on a masked copy: known-extension tags
-    unconditionally, extension-less / unknown ones only if validate_media_delivery_path accepts."""
-    spans: list = [m.span() for m in _media_tag_matches(masked)]
-    spans.extend((match.start(), end) for match, _, end in _extensionless_media_matches(masked))
-    return spans
+def media_tags(text: str) -> list[tuple[tuple[int, int], str]]:
+    """``((start, end), path)`` of each deliverable MEDIA tag in ``text``, located on a masked copy: known-extension
+    tags unconditionally, extension-less / unknown ones only if validate_media_delivery_path accepts."""
+    masked = _mask_media_scan_text(text)
+    tags = [(m.span(), _normalize_media_tag_path(m.group("path"))) for m in _media_tag_matches(masked)]
+    # Never expanduser a NUL path: it raises, and the caller must still see it to drop its tag.
+    tags = [(span, path if "\x00" in path else os.path.expanduser(path)) for span, path in tags]
+    return tags + [((match.start(), end), path) for match, path, end in _extensionless_media_matches(masked)]
 
 
 _FENCED_CODE_RE = re.compile(r'```[^\n]*\n.*?```', re.DOTALL)
@@ -1368,7 +1369,7 @@ def _strip_media_tag_directives(text: str) -> str:
     if not text or not _has_media_directives(text):
         return text
     cleaned = text.replace("[[audio_as_voice]]", "").replace("[[as_document]]", "")
-    return _delete_spans(cleaned, _deliverable_tag_spans(cleaned))
+    return remove_media_tags(cleaned, [span for span, _ in media_tags(cleaned)])
 
 
 def cache_document_from_bytes(data: bytes, filename: str) -> str:
@@ -1379,7 +1380,7 @@ def cache_document_from_bytes(data: bytes, filename: str) -> str:
     safe_name = (Path(filename).name if filename else "document").replace("\x00", "").replace("@", "_").strip()
     if not safe_name or safe_name in {".", ".."}:
         safe_name = "document"
-    filepath = cache_dir / f"doc_{uuid.uuid4().hex[:12]}_{safe_name}"
+    filepath = cache_dir / fit_name_component(f"doc_{uuid.uuid4().hex[:12]}_", safe_name)
     # Final safety check: ensure path stays inside cache dir
     if not filepath.resolve().is_relative_to(cache_dir.resolve()):
         raise ValueError(f"Path traversal rejected: {filename!r}")
@@ -3063,7 +3064,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         # Scan a masked copy so example/stored MEDIA paths (code, quotes, JSON values) are never
         # delivered: code blocks / inline code / blockquotes hold prose examples (#35695), serialized
         # JSON string values hold stored tool-result text (#34375); both maskers preserve offsets.
-        scan_content = _mask_media_scan_text(content)
+        tags = media_tags(content)
         # Dedupe on the expanded path (first occurrence wins) so the same file referenced twice in one
         # response — e.g. a MEDIA tag inline AND in a summary footer — is uploaded once, not twice (#29131).
         seen_paths: set = set()
@@ -3078,18 +3079,15 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if path not in seen_paths:
                 seen_paths.add(path)
                 media.append((path, has_voice_tag and os.path.splitext(path)[1].lower() in _AUDIO_EXTS))
-        for match in _media_tag_matches(scan_content):
-            path = _normalize_media_tag_path(match.group("path"))
-            if path:  # never expanduser a NUL path: it raises, and _add must still see it to drop its tag
-                _add(path if "\x00" in path else os.path.expanduser(path))
-        for _, safe_path, _ in _extensionless_media_matches(scan_content):
-            _add(safe_path)
+        for _, path in tags:
+            if path:
+                _add(path)
         # Locate tag spans on a masked copy, delete them from the unmasked text (protected spans
         # survive).
         if media or dropped_nul:
-            spans = _deliverable_tag_spans(cleaned)
+            spans = [span for span, _ in media_tags(cleaned)]
             if spans:
-                cleaned = re.sub(r'\n{3,}', '\n\n', _delete_spans(cleaned, spans)).strip()
+                cleaned = re.sub(r'\n{3,}', '\n\n', remove_media_tags(cleaned, spans)).strip()
         return media, cleaned
 
     @staticmethod
@@ -3402,7 +3400,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             return await self._resume_partial_send(chat_id, previous, reply_to=reply_to, metadata=metadata)
 
         result = await _send(content)
-        if result.success or self._send_retry_is_final(result):
+        if result.success or self._send_retry_is_final(result) or is_peer_wait(result.error):
             return result
         error_str = result.error or ""
         # A rate-limited / flood-capped send is transient: back off (honoring the server's retry_after) rather
@@ -3451,7 +3449,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                     logger.info("[%s] Send succeeded on retry %d", self.name, attempt)
                     return result
                 error_str = result.error or ""
-                if self._send_retry_is_final(result):
+                if self._send_retry_is_final(result) or is_peer_wait(result.error):
                     return result
                 if result.retry_after is not None:
                     server_retry_after = result.retry_after
@@ -3955,14 +3953,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def _record_delivery_obligation(
         self, event: MessageEvent, session_key: str, text_content: str,
         delivery_adapter: "BasePlatformAdapter", is_ephemeral_response: bool,
-        routing_metadata: Optional[dict[str, Any]] = None,
-    ) -> Optional[str]:
-        return await record_final_obligation(self, event, session_key, text_content, delivery_adapter,
-                                             is_ephemeral_response, routing_metadata)
+        routing_metadata: Optional[dict[str, Any]] = None) -> Optional[str]:
+        return await record_final_obligation(
+            self, event, session_key, text_content, delivery_adapter, is_ephemeral_response, routing_metadata)
+
+    redeliver_after_peer_wrote = redeliver_after_peer_wrote
 
     async def _finalize_delivery_obligation(
-        self, obligation_id: str, result: Any, event: MessageEvent,
-        delivery_adapter: "BasePlatformAdapter") -> None:
+        self, obligation_id: str, result: Any, event: MessageEvent, delivery_adapter: "BasePlatformAdapter") -> None:
         """Settle a ledgered final from its send result (``base_delivery_ledger.finalize_final_obligation``)."""
         await finalize_final_obligation(self, obligation_id, result, event, delivery_adapter)
 
@@ -4142,8 +4140,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                                         *, is_ephemeral_response: bool, cleanup=None) -> _ExtractedResponse:
         """Split MEDIA tags, URLs, then bare paths (except ephemeral notices). Only bare paths
         dedup against history; recover text if extraction leaves nothing to send."""
-        force_document = "[[as_document]]" in response
-        pre_extract = response
+        if isinstance(response, TextReply):
+            return _ExtractedResponse(str(response), [], [], [], force_document_attachments=False, pre_extract=response)
+        force_document, pre_extract = "[[as_document]]" in response, response
         # Rebind the routed profile for Docker translation and bare-path validation (#109024).
         with self._media_delivery_scope(event.source):
             media_files, response = self.extract_media(response)
@@ -4159,8 +4158,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if not is_ephemeral_response:
                 local_files, text_content = self.extract_local_files(text_content)
                 local_files = self.filter_local_delivery_paths(local_files, session_key=session_key)
-        history = (await self._bounded_history_media_paths_for_session(session_key)
-                   if local_files else None)
+        history = await self._bounded_history_media_paths_for_session(session_key) if local_files else None
         if history:
             suppressed = [p for p in local_files if p in history]
             if suppressed:
@@ -4491,7 +4489,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         from gateway.bot_loop_guard import configured_bot_user
         def _opt(value) -> Optional[str]:
             return str(value) if value else None
-        fields = dict(
+        fields: dict[str, Any] = dict(
             platform=self.platform, chat_id=str(chat_id), chat_name=chat_name, chat_type=chat_type,
             user_id=None if user_id is None or user_id == "" else str(user_id),
             user_name=user_name, thread_id=_opt(thread_id),

@@ -38,6 +38,7 @@ import {
   $workspaceMode,
   $workspaceOwnerKey,
   setWorkspaceScope as publishWorkspaceScope,
+  setWorkspaceOwnerChats,
   setWorkspaceOwnerLabel,
   type WorkspaceNewSessionTarget
 } from '@/components/pane-shell/workspace-scope'
@@ -45,7 +46,7 @@ import { onGatewayEvent } from '@/contrib/events'
 import type { PluginWorkspaceOptions, WorkspaceMode } from '@/contrib/types'
 import { deleteProfile, getLogs, getStatus, hermesApi, type HermesGateway } from '@/hermes'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
-import { traceIdentityChange } from '@/lib/identity-trace'
+import { safeConnectionId, traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
 import { stableRecord } from '@/lib/stable-array'
 import { $focusedAgentOwner, $focusedAgentProfile, type FocusedAgentOwner } from '@/store/focused-agent'
@@ -1147,6 +1148,10 @@ export const host = {
    *  the caption shown for it. Feature-detect on older desktops. */
   setWorkspaceOwnerLabel,
 
+  /** Every stored id of a workspace owner's own chat, so its tab keeps the owner's name under any of
+   *  them. Feature-detect on older desktops. */
+  setWorkspaceOwnerChats,
+
   /** Switch the visible main-pane workspace without unregistering retained panes. */
   setWorkspaceScope: (
     mode: WorkspaceMode,
@@ -1431,6 +1436,8 @@ export const host = {
   /** Change-only desktop.log line for multi-connection identity diagnostics
    *  (`[category win=…] tag detail`). Call as `host.traceIdentityChange?.(…)`. */
   traceIdentityChange,
+  /** Log-safe registry id for route diagnostics. Legacy ids can contain credentials. */
+  safeConnectionId,
 
   composer: composerHost,
 
@@ -1758,6 +1765,7 @@ export {
   useI18nConfigStatus,
   usePluginI18n
 } from '@/i18n'
+export { type FirstStrongDirection, firstStrongDirection } from '@/lib/bidi'
 /** Subscribe to live Webapp UI-scale changes across the two-frame Blink settle window. */
 export { onBrowserZoomSettled } from '@/lib/browser-zoom'
 /** THE way to run a decorative rAF animation (avatars, shimmer, sprites):

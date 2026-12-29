@@ -109,7 +109,6 @@ class TestSemanticSearchIndex:
         assert result["success"] is True
         assert result["stats"]["files_processed"] >= 1
         # .env file should NOT be indexed
-        db_path = result["project"]
 
     def test_index_excludes_sensitive_files(self, tmp_path):
         """Sensitive files should not be indexed."""
@@ -125,6 +124,7 @@ class TestSemanticSearchIndex:
             project_root=str(project),
             mode="index",
         ))
+        assert result["success"] is True
 
         # Check that .env content is NOT in the index
         db = _get_index_db(str(project))
@@ -201,7 +201,7 @@ class TestToolsetScope:
     """Re-scoped per review: opt-in `code_search` toolset, never in the core schema."""
 
     def test_opt_in_code_search_toolset_not_core(self):
-        import tools.semantic_search  # noqa: F401  (registers the tool)
+        import tools.semantic_search
         from tools.toolsets import TOOLSETS, _HERMES_CORE_TOOLS, resolve_toolset
 
         assert "semantic_search" not in _HERMES_CORE_TOOLS
@@ -322,7 +322,7 @@ class TestRerankWindow:
             prompt = kwargs["messages"][0]["content"]
             calls.append(prompt)
             scores = []
-            for m in _re.finditer(r"\[(\d+)\] ([^\n]+)\n(.*?)(?=\n\[\d+\] |\Z)", prompt, _re.S):
+            for m in _re.finditer(r"\[(\d+)\] ([^\n]+)\n(.*?)(?=\n\[\d+\] |\Z)", prompt, _re.DOTALL):
                 scores.append({
                     "index": int(m.group(1)),
                     "score": 10 if "nebulaquasar" in m.group(3) else 1,

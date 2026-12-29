@@ -69,7 +69,7 @@ def _is_read_denied(file_path: str) -> bool:
         return False
 
 
-def _chunk_file(content: str, max_chars: int = 2000) -> List[str]:
+def _chunk_file(content: str, max_chars: int = 2000) -> list[str]:
     chunks = []
     lines = content.split("\n")
     current = []
@@ -86,7 +86,7 @@ def _chunk_file(content: str, max_chars: int = 2000) -> List[str]:
     return chunks
 
 
-def _classify_query(query: str) -> Dict[str, Any]:
+def _classify_query(query: str) -> dict[str, Any]:
     query_lower = query.lower()
 
     symbol_indicators = [r"\bclass\s+\w+", r"\bfunction\s+\w+", r"\bdef\s+\w+",
@@ -120,7 +120,7 @@ def _get_index_db(project_root: str) -> str:
     return str(index_dir / f"{root_hash}.db")
 
 
-def _rerank_with_llm(query: str, candidates: List[Dict]) -> List[Dict]:
+def _rerank_with_llm(query: str, candidates: list[dict]) -> list[dict]:
     """LLM-rerank every candidate, in batches of ``_RERANK_BATCH_SIZE``.
 
     Batched so a low-keyword candidate later in the list still reaches the model
@@ -136,7 +136,7 @@ def _rerank_with_llm(query: str, candidates: List[Dict]) -> List[Dict]:
         return candidates
 
     try:
-        batch_scores: List[Dict[int, Any]] = []
+        batch_scores: list[dict[int, Any]] = []
         for start in range(0, len(candidates), _RERANK_BATCH_SIZE):
             batch = candidates[start:start + _RERANK_BATCH_SIZE]
             items = "\n".join(
@@ -201,7 +201,7 @@ def semantic_search(
     max_results: int = 20,
     file_pattern: Optional[str] = None,
     task_id: Optional[str] = None,
-) -> str:  # noqa: D205
+) -> str:
     """
     Search code by natural language using LLM-based semantic re-ranking.
 
@@ -365,14 +365,14 @@ def semantic_search(
         cursor = conn.cursor()
 
         sql = "SELECT file_path, language, chunk_index, text FROM chunks"
-        params: List[Any] = []
+        params: list[Any] = []
         if file_pattern:
             pat = file_pattern.replace("*", "%").replace("?", "_")
             sql += " WHERE file_path LIKE ?"
             params.append(pat)
         cursor.execute(sql, params)
 
-        candidates: List[Dict] = []
+        candidates: list[dict] = []
         for file_path, language, chunk_idx, text in cursor.fetchall():
             # Stale/sensitive rows from an older index must never reach results or LLM prompts.
             if _is_sensitive_file(os.path.basename(file_path)) or _is_read_denied(

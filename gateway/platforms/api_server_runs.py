@@ -30,6 +30,7 @@ except ImportError:
     RequestKey = None  # type: ignore[assignment,misc]
 
 from gateway.platforms import api_server_drain
+from gateway.platforms.api_server_request_options import session_id_error
 from gateway.platforms.api_server_room_grants import _json_error, _room_grant_error_response, room_run_claims
 from gateway.turn_executor import _UnboundedThreadExecutor
 from gateway.platforms.api_server_run_busy import apply_if_busy, cancel_queued_run, parse_if_busy
@@ -593,6 +594,10 @@ async def _resolve_chained_history(self, body: dict, raw_input: Any, *, _openai_
     history, instructions, chain_root, error = await api_server_drain.drain_gate(self).to_thread(
         _resolve_conversation_history, self, body, raw_input, _openai_error=_openai_error)
     stored_session_id = chain_root
+    if error is None and (selected := body.get("session_id") or chain_root):
+        refused = session_id_error(str(selected), self._MAX_SESSION_HEADER_LEN, strict=False)
+        if refused:
+            error = _json_error(_openai_error, refused, code="invalid_session_id", status=400)
     if error is None:
         stored_session_id, error = await continued_session(self, chain_root)
     return history, instructions, stored_session_id, error, (

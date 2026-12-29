@@ -481,6 +481,37 @@ class TestRunStatus:
                 assert status["session_id"] == "space-session"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("session_id", ["../outside", "a/../../b", "..\\outside", "/abs", "C:outside", "bad\nid", "x" * 257])
+    async def test_unsafe_session_id_starts_no_run(self, adapter, session_id):
+        """The id becomes the turn's session: it names files, so it is refused before any run state exists."""
+        async with TestClient(TestServer(_create_runs_app(adapter))) as cli:
+            with patch.object(adapter, "_create_agent") as mock_create:
+                resp = await cli.post("/v1/runs", json={"input": "hello", "session_id": session_id})
+                assert (resp.status, (await resp.json())["error"]["code"]) == (400, "invalid_session_id")
+        mock_create.assert_not_called()
+        assert not adapter._run_statuses and not adapter._run_streams and not adapter._run_owners
+
+    @pytest.mark.asyncio
+    async def test_unsafe_session_id_of_a_stored_response_starts_no_run(self, adapter):
+        adapter._current_response_store().put("resp_old", {"conversation_history": [], "session_id": "../outside"})
+        async with TestClient(TestServer(_create_runs_app(adapter))) as cli:
+            with patch.object(adapter, "_create_agent") as mock_create:
+                resp = await cli.post("/v1/runs", json={"input": "hello", "previous_response_id": "resp_old"})
+                assert (resp.status, (await resp.json())["error"]["code"]) == (400, "invalid_session_id")
+        mock_create.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("session_id", ["team/42", "agent:main:chat", "x" * 256])
+    async def test_a_clients_own_conversation_id_still_starts_a_run(self, adapter, session_id):
+        captured = {}
+        async with TestClient(TestServer(_create_runs_app(adapter))) as cli:
+            with patch.object(adapter, "_create_agent", return_value=TestStartRun._capturing_agent(captured)):
+                resp = await cli.post("/v1/runs", json={"input": "hello", "session_id": session_id})
+                assert resp.status == 202
+                await TestStartRun._wait_completed(cli, (await resp.json())["run_id"])
+        assert captured["task_id"] == session_id
+
+    @pytest.mark.asyncio
     async def test_status_completed_run_reports_served_runtime_and_cache_tokens(self, adapter):
         """After a fallback_providers switch the run record carries the runtime that actually
         served the turn plus cache-read tokens, next to the requested ``model`` (#102101).

@@ -7,7 +7,18 @@ are unaffected; the helpers those two read stay in the facade and are imported
 lazily (call time) to avoid an import cycle.
 """
 
+import re
 from typing import Any, Dict, Optional
+
+
+def session_id_error(session_id: str, max_len: int, *, strict: bool = True) -> Optional[str]:
+    """Why a caller-chosen session id is refused, or None. Ids become names of on-disk files.
+
+    ``strict=False`` keeps an interior ``/``: ``/v1/runs`` takes a client's own conversation ids."""
+    from gateway.session import _is_path_unsafe
+    if not session_id or re.search(r"[\r\n\x00]", session_id) or _is_path_unsafe(session_id, strict=strict):
+        return "Invalid session ID"
+    return "Session ID too long" if len(session_id) > max_len else None
 
 
 def _request_reasoning_config(model_options: Any) -> Optional[dict[str, Any]]:

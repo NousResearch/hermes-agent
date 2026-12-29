@@ -134,6 +134,7 @@ from persistence import RetiredSessionError, SessionWriteGuarded
 from persistence.conversation.messages import ConversationRequest, ReplaceMode, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import CanonicalTitleLocked, NewSession, RuntimeLock, SessionExists, \
     SessionLineageKind, SessionOrder, SessionQuery, SessionWindow, TitleConflict
+from persistence.core.identity import SessionId
 
 
 logger = logging.getLogger(__name__)
@@ -251,7 +252,7 @@ def _clean_request_string(value: Any) -> Optional[str]:
 # model_options decoding lives in the topical sibling (line-cap offset);
 # re-exported here so importers are unaffected.
 from gateway.platforms.api_server_request_options import (
-    _request_agent_overrides, _request_reasoning_config, _request_service_tier)
+    _request_agent_overrides, _request_reasoning_config, _request_service_tier, session_id_error)
 
 
 def _apply_runtime_agent_overrides(
@@ -2512,11 +2513,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return self._session_db_unavailable()
         raw_id = body.get("id") or body.get("session_id")
         session_id = str(raw_id).strip() if raw_id else f"api_{int(time.time())}_{uuid.uuid4().hex[:8]}"
-        from gateway.session import _is_path_unsafe
-        if not session_id or re.search(r'[\r\n\x00]', session_id) or _is_path_unsafe(session_id):
-            return _error_response("Invalid session ID", 400, code="invalid_session_id")
-        if len(session_id) > self._MAX_SESSION_HEADER_LEN:
-            return _error_response("Session ID too long", 400, code="invalid_session_id")
+        if refused := session_id_error(session_id, self._MAX_SESSION_HEADER_LEN):
+            return _error_response(refused, 400, code="invalid_session_id")
         system_prompt = body.get("system_prompt")
         if system_prompt is not None and not isinstance(system_prompt, str):
             return _error_response("system_prompt must be a string", 400, code="invalid_system_prompt")
@@ -2663,8 +2661,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return err
         sessions = (store := self._store_beside(await self._ensure_store_async())).aio.sessions
         fork_id = str(body.get("id") or body.get("session_id") or f"api_{int(time.time())}_{uuid.uuid4().hex[:8]}").strip()
-        if not fork_id or re.search(r'[\r\n\x00]', fork_id):
-            return _error_response("Invalid session ID", 400, code="invalid_session_id")
+        if refused := session_id_error(fork_id, self._MAX_SESSION_HEADER_LEN):
+            return _error_response(refused, 400, code="invalid_session_id")
         if await sessions.get(fork_id) is not None:
             return _error_response(f"Session already exists: {fork_id}", 409, code="session_exists")
 
@@ -2674,7 +2672,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         # first, the timestamp fallback in _BRANCH_CHILD_SQL (child.started_at >= parent.ended_at) no
         # longer holds, and an unmarked child would vanish from default session listings.
         await sessions.create(NewSession(
-            session_id=fork_id, source="api_server", model=source.get("model"),
+            session_id=SessionId(fork_id), source="api_server", model=source.get("model"),
             system_prompt=source.get("system_prompt"), parent_session_id=source_id,
             lineage_kind=SessionLineageKind.BRANCH))
         await sessions.end(source_id, "branched")

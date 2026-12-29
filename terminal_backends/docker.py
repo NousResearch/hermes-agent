@@ -1341,7 +1341,7 @@ class DockerEnvironment(BaseEnvironment):
                 if probe.stdout.strip():
                     subprocess.run([docker, "rm", "-v", probe.stdout.strip()],
                                    capture_output=True, timeout=5, stdin=subprocess.DEVNULL, check=False)
-            elif "storage-opt" in (probe.stderr or "").lower():  # not "storage": an image name may hold it
+            elif "--storage-opt is" in (probe.stderr or "").lower():  # with the space: no image name matches
                 _storage_opt_ok = False  # daemon rejected --storage-opt: a host property
             # else: pull/daemon failure unrelated to storage-opt; not cached, retried next spawn
         except Exception:

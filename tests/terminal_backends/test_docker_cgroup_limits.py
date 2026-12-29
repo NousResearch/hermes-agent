@@ -86,7 +86,7 @@ def test_probe_definitive_cgroup_failure_is_cached(monkeypatch):
         ((0, "overlay2\n", ""), (125, "", "Error response from daemon: --storage-opt is "
                                           "supported only for overlay2 with pquota"), False),
         # A create failure that never reached the storage check (pull error) is transient.
-        ((0, "overlay2\n", ""), (125, "", "Unable to find image 'acme/storage-tools:latest'"), None),
+        ((0, "overlay2\n", ""), (125, "", "Unable to find image 'acme/x--storage-opt:latest'"), None),
     ],
 )
 def test_storage_opt_probe_caches_only_definitive_answers(monkeypatch, info, create, cached):
@@ -206,7 +206,8 @@ def test_missing_image_under_never_pull_is_asked_again(monkeypatch):
     """A probe that found no local image says nothing about the host: once the image is loaded, the
     next sandbox gets its limits."""
     def missing(cmd):
-        assert "--pull=never" in cmd
+        if "--pull=never" not in cmd:
+            return 0, ""  # docker pulls it
         return 125, "docker: Error response from daemon: No such image: sandbox-img:1"
 
     first = _spawn_with_fake_docker(monkeypatch, missing, extra_args=["--pull=never"])

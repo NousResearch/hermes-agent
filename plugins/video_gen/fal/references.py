@@ -107,7 +107,7 @@ REFERENCE_SPECS: dict[str, RefSpec] = {
                                 managed_rollout={"*": "grok_15_reference_billing"}, overrides={"resolutions": ("480p", "720p")}),
     "grok-imagine": RefSpec("xai/grok-imagine-video/reference-to-video", _REFERENCE_IMAGE_URLS, {"image": 7}, min_images=1,
                             overrides={"resolutions": ("480p", "720p"), "durations": (1, 10)}),
-    "gemini-omni-flash": RefSpec("google/gemini-omni-flash/v1.1/reference-to-video", {"image": "image_urls", "video": "reference_video_urls"},
+    "gemini-omni-flash": RefSpec("google/gemini-omni-flash/v1.2/reference-to-video", {"image": "image_urls", "video": "reference_video_urls"},
                                  {"image": 10, "video": 3}),
     # Happy Horse: the field description says 1-9 images (no maxItems in the schema); at least one is required.
     "happy-horse": RefSpec("alibaba/happy-horse/v1.1/reference-to-video", _IMAGE_URLS, {"image": 9}, min_images=1),

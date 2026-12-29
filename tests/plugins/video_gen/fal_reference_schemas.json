@@ -1,5 +1,5 @@
 {
- "_source": "fal OpenAPI /api/openapi/queue/openapi.json, fetched 2026-12-20 (seedance-2.6: 2026-12-21); gateway rows from hermes-portal cf3b6a8 apps/tool-gateway/src/server/providers/fal/rewrites.ts",
+ "_source": "fal OpenAPI /api/openapi/queue/openapi.json, fetched 2026-12-20 (seedance-2.6: 2026-12-21; gemini-omni-flash v1.2: 2026-12-28); gateway rows from hermes-portal cf3b6a8 apps/tool-gateway/src/server/providers/fal/rewrites.ts",
  "gateway_rows": {
   "alibaba/happy-horse/v1.1/reference-to-video": {
    "duration": "int",
@@ -60,15 +60,6 @@
     "seed"
    ],
    "duration": "intString",
-   "rename": {
-    "reference_image_urls": "image_urls"
-   }
-  },
-  "google/gemini-omni-flash/v1.1/reference-to-video": {
-   "drop": [
-    "seed"
-   ],
-   "duration": "int",
    "rename": {
     "reference_image_urls": "image_urls"
    }
@@ -1355,7 +1346,7 @@
    },
    "required": []
   },
-  "google/gemini-omni-flash/v1.1/reference-to-video": {
+  "google/gemini-omni-flash/v1.2/reference-to-video": {
    "properties": {
     "aspect_ratio": {
      "enum": [
@@ -1365,7 +1356,7 @@
      "type": "string"
     },
     "duration": {
-     "maximum": 10,
+     "maximum": 15,
      "minimum": 3,
      "type": "integer"
     },

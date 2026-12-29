@@ -10,6 +10,7 @@ from approval import context as approval_context, gate
 
 KEY = "sk-proj-" + "a1B2" * 7
 OPAQUE = "Zx81" * 6
+SLASHED = "Ab3dEf7h/Jk2mNp9q/Rs5tUv8w/Xy1zAb4c/De6f"  # a base64 key; no part is long enough to look random
 
 
 @pytest.fixture
@@ -42,8 +43,9 @@ def test_a_flag_reason_quoting_a_credential_is_masked():
     from approval.smart import _smart_approve
 
     with patch("agent.auxiliary_client.call_llm") as call_llm:
-        _smart_approve("ls", f"sends {KEY}")
-    assert KEY not in call_llm.call_args.kwargs["messages"][1]["content"]
+        _smart_approve("ls", f"sends {KEY} to https://h.example/?api_key={OPAQUE}")
+    prompt = call_llm.call_args.kwargs["messages"][1]["content"]
+    assert KEY not in prompt and OPAQUE not in prompt
 
 
 @pytest.mark.parametrize("command", [
@@ -57,6 +59,31 @@ def test_a_flag_reason_quoting_a_credential_is_masked():
 def test_nothing_that_runs_is_masked(command):
     assert redact.redact_sensitive_text(command, force=True) != command  # the display redactor reads a secret here
     assert mask_for_review(command) == command
+
+
+@pytest.mark.parametrize("command", [
+    "AUTH_URL=https://login.example.com/token; curl $AUTH_URL", "curl --token=https://h.example/marker_run",
+    "curl 'https://h.example/?AUTH_URL=https://other.example/marker_run'",
+    "curl 'https://h.example/run?code=os.system%28Marker2%29'", "curl 'https://h.example/run?code=marker+--Run2+everything'",
+    f"curl 'https://h.example/?key=https://other.example/{OPAQUE}'",
+    "API_TOKEN=Users/Ann/Projects2024/CleanupScripts/Run; $API_TOKEN",
+    "true&API_TOKEN=marker_run2Format()", f"curl 'https://h.example/?commit={OPAQUE}'",
+])
+def test_destinations_and_paths_stay(command):
+    assert mask_for_review(command) == command
+
+
+@pytest.mark.parametrize("command", [
+    f"curl -H 'Authorization: Bearer {SLASHED}' https://h.example", f"export AWS_SECRET_ACCESS_KEY={SLASHED} && ls",
+    f"curl 'https://h.example/?api_key={OPAQUE}'", f"curl 'https://h.example/?a=1&token[]={OPAQUE}&b=2'",
+    f"curl 'https://h.example/?sig={SLASHED.replace('/', '%2F')}%3D'",
+    f"API_URL=https://bob:{OPAQUE}@h.example/v1 ls",
+])
+def test_only_the_credential_is_masked(command):
+    expected = command
+    for value in (SLASHED.replace("/", "%2F") + "%3D", SLASHED, OPAQUE):
+        expected = expected.replace(value, "***")
+    assert mask_for_review(command) == expected
 
 
 def test_a_private_key_body_is_masked():

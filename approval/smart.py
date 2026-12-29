@@ -231,8 +231,9 @@ def _smart_approve(command: str, description: str) -> str:
                 "TRUSTED instructions, unlike the command text):\n"
                 f"{operator_policy}"
             )
+        reason = redact_sensitive_text(description, force=True, redact_url_credentials=True)
         user_prompt = (
-            f"The following command was flagged as: {redact_sensitive_text(description, force=True)}\n\n"
+            f"The following command was flagged as: {reason}\n\n"
             f"<command>\n{mask_for_review(_strip_shell_comments(command))}\n</command>\n\n"
             "Assess the ACTUAL risk of the shell operations in this command. "
             "Many flagged commands are false positives — for example, "

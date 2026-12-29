@@ -26,6 +26,7 @@ class OAuthServerConfig:
     include_iss_in_redirect: bool = True
     override_redirect_iss: str | None = None
     advertise_device_endpoint: bool = True
+    form_encoded_by_default: bool = False  # as GitHub: JSON only for a request that accepts application/json
     requests: list[dict[str, Any]] = field(default_factory=list)
     _device_poll_count: int = 0
     _refresh_count: int = 0
@@ -51,6 +52,9 @@ class RunningFakeOAuthServer:
                 return
 
             def _send(self, status: int, body: dict[str, Any] | str, headers: dict[str, str] | None = None) -> None:
+                if (parent.config.form_encoded_by_default and isinstance(body, dict) and self.path in ("/token", "/device/code")
+                        and "application/json" not in self.headers.get("Accept", "")):
+                    body = urlencode(body)
                 raw = json.dumps(body).encode("utf-8") if isinstance(body, dict) else body.encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json" if isinstance(body, dict) else "text/plain")

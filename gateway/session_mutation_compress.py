@@ -108,6 +108,15 @@ async def prepare_compress(authority, live, payload, prepared):
                 protect_first_n=options.get('protect_first_n', 3), protect_last_n=options.get('protect_last_n', 20),
                 min_tail_user_messages=max(1, _parse_config_int(options.get('min_tail_user_messages', 1), 1)),
                 custom_providers=config.get('custom_providers'))
+            if resident is not None:
+                # The resident agent's tools are the ones the model reading this summary can call. A process that
+                # loaded the host module before an update lacks the reader: unknown, so the pointers stay.
+                try:
+                    from agent.context_engine.host import callable_tool_names_reader
+                except ImportError:
+                    pass
+                else:
+                    compressor.bind_tool_names(callable_tool_names_reader(resident))
             _adopt_resident_prepared_summary(resident, compressor, snapshot['target'])
             # ``here N`` (a kept tail) asks for its own summary; a plain /compress splices the prepared one.
             compressed = compressor.compress(json.loads(json.dumps(head)), force=True, fresh_summary=bool(tail),

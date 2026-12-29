@@ -20,6 +20,21 @@ _PIPE_LAUNCHER_VALUE_FLAGS = {
     "busybox": ("", ()),
     "setsid": ("", ()),
     "ionice": ("cnpPu", ("class", "classdata", "pid", "pgid", "uid")),
+    # Launchers that run a trailing command word as a program. They were missing here, so a
+    # pipe into one of them (`curl URL | xargs sh`) reached the shell without the sink
+    # recognising it: the table is the only place that says "this word starts a command".
+    # `xargs` reads the pipe and runs the command it is given; `su -c` runs a command as
+    # another user; the namespace/cpu launchers run a program in a new namespace or affinity.
+    # `xargs` values are attached by convention (`-I{}`), so the bare-flag branch covers those.
+    "xargs": ("nPsIdaEI", ("max-args", "max-procs", "replace", "delimiter", "arg-file", "eof",
+                          "process-slot-var")),
+    # `su -c` takes the COMMAND as the next word, so `-c` must stay a bare flag here (a valued
+    # one would swallow the shell name and the sink would never see it).
+    "su": ("", ()),
+    "unshare": ("U", ("user",)),
+    "nsenter": ("turC", ("target", "user", "root", "cwd")),
+    "taskset": ("cp", ("cpu-list", "pid", "affinity")),
+    "chrt": ("p", ("pid", "rr")),
 }
 
 

@@ -238,6 +238,41 @@ def test_unregistered_secondary_ignores_launch_profile_pairing_grants(mux):
     assert mux.runner._is_user_authorized(via_team_b) is True
 
 
+def test_secondary_bot_check_follows_its_bot_profile_route_like_ingress(mux):
+    """``team_b``'s Google Chat bot serves one space for ``ops``. The adapter's sender check must reach
+    ingress's verdict there: a sender paired only in ``ops`` is served, so they take the upload slot;
+    one paired only in ``team_b`` is not, and ``team_b``'s own allowlist still counts."""
+    from plugins.platforms.google_chat.adapter import GoogleChatAdapter
+
+    runner, platform = mux.runner, Platform("google_chat")
+    runner.config.profile_routes = parse_profile_routes(
+        [{"name": f"b-to-{profile}", "platform": "google_chat", "profile": profile, "chat_id": space,
+          "bot_profile": "team_b"} for profile, space in (("ops", "spaces/R"), ("unserved", "spaces/U"))])
+    (mux.home / "profiles" / "team_b" / ".env").write_text("GOOGLE_CHAT_ALLOWED_USERS=listed@example.com\n")
+    for profile, user in (("ops", "ops-paired@example.com"), ("team_b", "b-paired@example.com")):
+        store = runner.pairing_stores[profile] = PairingStore(profile=profile)
+        assert store.approve_code("google_chat", store.generate_code("google_chat", user, ""))
+    bot = GoogleChatAdapter(PlatformConfig(enabled=True, extra={"project_id": "p"}))
+    bot.gateway_runner = runner
+    bot.set_owner_profile("team_b")
+    runner._profile_adapters["team_b"][platform] = bot
+    bot.set_authorization_check(runner._make_adapter_auth_check(platform, profile_name="team_b"))
+
+    def _served(user, space):
+        msg = {"name": f"{space}/messages/{user}", "text": "hi", "sender": {"name": "users/1", "email": user}}
+        bot._last_sender_by_chat.clear()
+        event = asyncio.run(bot._build_message_event(msg, {"space": {"name": space, "spaceType": "SPACE"}}))
+        ingress = (runner._canonicalize(event.source, transport_profile="team_b") is not None
+                   and runner._is_user_authorized_for_source(event.source))
+        assert (bot._last_sender_by_chat.get(space) == user) is ingress
+        return ingress
+
+    users = ("ops-paired@example.com", "b-paired@example.com", "listed@example.com", "stranger@example.com")
+    assert [_served(user, "spaces/R") for user in users] == [True, False, True, False]
+    assert [_served(user, "spaces/OWN") for user in users] == [False, True, True, False]
+    assert not any(_served(user, "spaces/U") for user in users)  # ingress drops a route to an unserved profile
+
+
 def test_sender_authorization_never_waits_for_another_profiles_vault_pull(mux, tmp_path, monkeypatch):
     """#152902: team_b's sender check enters team_b's scope on the event loop while another profile's
     secret-source pull is in flight; it must finish without waiting for that pull."""

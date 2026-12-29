@@ -2,7 +2,6 @@
 
 import json
 import shutil
-import sys
 from pathlib import Path
 
 import pytest
@@ -718,7 +717,7 @@ def test_corrupt_stores_are_not_repaired_during_preview(tmp_path, key):
     assert snapshot(home) == before
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="symlink privileges")
+@pytest.mark.platforms("posix")
 def test_shared_skills_directory_is_not_followed(tmp_path):
     home = install(tmp_path, package(tmp_path, "1.0.0"))
     (home / "skills").rename(tmp_path / "shared")

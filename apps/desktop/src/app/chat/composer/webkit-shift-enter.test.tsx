@@ -23,8 +23,13 @@ afterEach(() => {
 // cleanup reads as Chromium's junk, so a trailing break vanished from the draft
 // (#152086). On WebKit the keydown handler inserts the editor's own <br> instead;
 // Chromium's native one is already that shape and is left to the browser.
-// Driven through the REAL ChatBar with a keydown on its contentEditable; the vendor
-// string is the engine signal and jsdom ships Safari's, so each case pins it.
+// Driven through the REAL ChatBar with a keydown on its contentEditable. The engine signal is
+// the `AppleWebKit/` token (`isWebKitEngine`), and jsdom ships Chromium's frozen 537.36, so
+// each case pins the user agent.
+const SAFARI_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15'
+const CHROMIUM_UA =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const state: ChatBarState = {
   model: { canSwitch: false, model: '', provider: '' },
   tools: { enabled: false, label: '' },
@@ -52,8 +57,8 @@ function Harness() {
   )
 }
 
-function mountEditor(vendor: string): HTMLElement {
-  Object.defineProperty(window.navigator, 'vendor', { configurable: true, value: vendor })
+function mountEditor(userAgent: string): HTMLElement {
+  Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: userAgent })
 
   const { container } = render(<Harness />)
   const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
@@ -78,7 +83,7 @@ function shiftEnter(editor: HTMLElement): KeyboardEvent {
 
 describe('Shift+Enter in the composer', () => {
   it('on WebKit the handler inserts the break itself and cancels the native one', () => {
-    const editor = mountEditor('Apple Computer, Inc.')
+    const editor = mountEditor(SAFARI_UA)
 
     expect(shiftEnter(editor).defaultPrevented).toBe(true)
     expect(editor.innerHTML).toBe('Test<br><br>')
@@ -87,7 +92,7 @@ describe('Shift+Enter in the composer', () => {
 
   it('on WebKit an empty composer keeps the native path', () => {
     // Nothing to anchor a break to: the block WebKit leaves is cleaned up, as before.
-    const editor = mountEditor('Apple Computer, Inc.')
+    const editor = mountEditor(SAFARI_UA)
 
     renderComposerContents(editor, '')
     placeCaretAtEnd(editor)
@@ -97,7 +102,7 @@ describe('Shift+Enter in the composer', () => {
   })
 
   it('on Chromium the native break is left to the browser', () => {
-    const editor = mountEditor('Google LLC')
+    const editor = mountEditor(CHROMIUM_UA)
 
     expect(shiftEnter(editor).defaultPrevented).toBe(false)
     expect(editor.innerHTML).toBe('Test')

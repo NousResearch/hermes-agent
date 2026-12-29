@@ -22,6 +22,7 @@ import { chatMessageText } from '@/lib/chat-messages'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
 import { triggerHaptic } from '@/lib/haptics'
+import { isWebKitEngine } from '@/lib/platform'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
@@ -113,7 +114,6 @@ import {
   composerPlainText,
   deleteChipBeforeCaret,
   deleteSelectionInEditor,
-  editorUsesBlockLineBreaks,
   insertComposerContentsAtCaret,
   insertLineBreakAtCaret,
   RICH_INPUT_SLOT
@@ -1336,7 +1336,7 @@ export function ChatBar({
     if (
       event.key === 'Enter' &&
       event.shiftKey &&
-      editorUsesBlockLineBreaks() &&
+      isWebKitEngine() &&
       composerPlainText(event.currentTarget) !== ''
     ) {
       event.preventDefault()

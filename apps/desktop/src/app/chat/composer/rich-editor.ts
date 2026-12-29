@@ -419,13 +419,10 @@ export function insertComposerContentsAtCaret(editor: HTMLElement, text: string,
  * normalizeComposerEditorDom reads a blank block as the junk Chromium leaves after a chip
  * (#152086). On such an engine the break is inserted with `insertLineBreakAtCaret`.
  */
-export function editorUsesBlockLineBreaks(): boolean {
-  return typeof navigator !== 'undefined' && navigator.vendor === 'Apple Computer, Inc.'
-}
 
 /**
  * The editor's own line break at the caret, for engines whose native one is a block
- * (see editorUsesBlockLineBreaks). Mid-text it lands in the shape Chromium's native
+ * (see `isWebKitEngine`). Mid-text it lands in the shape Chromium's native
  * break does, so every reader of the editor — serialization, caret offsets, the cleanup
  * rules — sees what it was written for.
  *

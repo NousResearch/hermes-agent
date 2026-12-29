@@ -1359,7 +1359,10 @@ silently: `send()` returns a Promise that resolves `{ ok: true }` once the
 prompt reaches the chat's composer, or `{ ok: false, error }` where `error` is
 `too_long` (with `maxLength`), `throttled` (with `retryAfterMs`), `invalid`,
 or `undelivered` (no visible composer took it). Check it before showing a
-widget as saved.
+widget as saved. A `data-hermes-send` button has no script to check it, so its
+clicks wait for the throttle instead: when someone answers several questions in
+a row, the first answer goes at once and the ones that had to wait follow
+together, one per line. A double-click on the same button is sent once.
 
 ### Tool media renderers — draw the files your own tools produce [#tool-media-renderers]
 

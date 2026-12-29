@@ -382,6 +382,17 @@ class TaskStore:
                 url, rec["push_url"] = rec["push_url"], ""
             return url if rec else ""
 
+    def peek_push_url(self, task_id: str) -> str:
+        """Read the task's push URL without consuming it.
+
+        The URL is cleared only after a successful 2xx POST (``pop_push_url``), so a push
+        the SSRF guard refuses — or that fails — leaves the registered config visible to
+        ``tasks/pushNotificationConfig/get``.
+        """
+        with self._lock:
+            rec = self._tasks.get(task_id)
+            return (rec.get("push_url") or "") if rec else ""
+
     def get(self, task_id: str, agent_slug: str = "", tenant: str = "", owner: str = "") -> Optional[dict]:
         with self._lock:
             return dict(rec) if (rec := self._scoped(task_id, agent_slug, tenant, owner)) else None

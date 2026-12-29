@@ -183,3 +183,34 @@ def test_push_reads_the_status_and_never_the_body(monkeypatch, serve):
 
     assert target.hits == [("POST", "/hook")]
     assert (protocol.metrics.push_sent, protocol.metrics.push_failed) == (sent + 1, failed)
+
+
+def test_refused_callback_keeps_the_registered_config(monkeypatch):
+    """A callback the SSRF guard refuses must not consume the task's push config: it stays
+    visible to tasks/pushNotificationConfig/get (cleared only after a 2xx POST)."""
+    from gateway.config import PlatformConfig
+    from plugins.platforms.a2a.adapter import A2AAdapter
+
+    for var in ("A2A_BEARER_TOKEN", "A2A_PEER_TOKENS", "HERMES_ALLOW_PRIVATE_URLS"):
+        monkeypatch.delenv(var, raising=False)
+    adapter = A2AAdapter(PlatformConfig(enabled=True))
+    adapter.tasks.create("t1", "c1", "peer")
+    assert adapter.tasks.set_push_config("t1", "http://169.254.169.254/hook") is not None
+    adapter._send_push_notification("t1", "c1", "done", protocol.STATE_COMPLETED)
+    assert adapter.tasks.get_push_config("t1") is not None
+
+
+def test_delivered_callback_clears_the_push_config(monkeypatch, serve):
+    """A 2xx delivery consumes the callback config."""
+    from gateway.config import PlatformConfig
+    from plugins.platforms.a2a.adapter import A2AAdapter
+
+    for var in ("A2A_BEARER_TOKEN", "A2A_PEER_TOKENS", "HERMES_ALLOW_PRIVATE_URLS"):
+        monkeypatch.delenv(var, raising=False)
+    target = serve()
+    adapter = A2AAdapter(PlatformConfig(enabled=True))
+    adapter.tasks.create("t1", "c1", "peer")
+    adapter.tasks.set_push_config("t1", f"http://127.0.0.1:{target.server_port}/hook")
+    adapter._send_push_notification("t1", "c1", "done", protocol.STATE_COMPLETED)
+    assert target.hits == [("POST", "/hook")]
+    assert adapter.tasks.get_push_config("t1") is None

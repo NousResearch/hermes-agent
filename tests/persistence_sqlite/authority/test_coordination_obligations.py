@@ -276,3 +276,38 @@ def test_a_row_open_at_the_upgrade_still_dedupes_once_it_is_delivered(backend, s
         rows = conn.execute("SELECT obligation_id, state, content FROM delivery_obligations").fetchall()
     conn.close()
     assert rows == [("open", "delivered", "")]
+
+
+def test_a_row_written_by_an_older_build_after_the_open_still_dedupes(backend, scope_a):
+    """During an update an old process can still add a row without a hash: the text stays until it is hashed."""
+    session = "agent:main:telegram:dm:late"
+    coord = _ready(backend, scope_a, [])
+    late = ob("late", session_key=session, content="a private reply", created_at=NOW - 5)
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        conn.execute(f"INSERT INTO delivery_obligations ({', '.join(_COLUMNS)}) VALUES "
+                     f"({', '.join('?' for _ in _COLUMNS)})", tuple(late[c] for c in _COLUMNS))
+    conn.close()
+    coord.mark_obligation_delivered(obligation_id="late")
+    coord.record_crash_left_reply(obligation_id="crash", session_key=session, platform="telegram", chat_id="42",
+                                  thread_id=None, content="a private reply", since=NOW - 10)
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        assert conn.execute("SELECT obligation_id, state FROM delivery_obligations").fetchall() == [("late", "delivered")]
+        _delivery_ledger._ensure_obligations_table(conn)  # the next open
+        assert conn.execute("SELECT content, content_sha IS NULL FROM delivery_obligations").fetchall() == [("", 0)]
+    conn.close()
+
+
+def test_the_open_time_hash_skips_a_row_replaced_since_it_was_read(backend, scope_a):
+    """Another process can replace a row between the step's read and its write: that row keeps its own hash."""
+    seed_rows(store_for(scope_a), [ob("a", content="first")])
+
+    class ReplacedMeanwhile(sqlite3.Connection):
+        def executemany(self, sql, rows):
+            self.execute("UPDATE delivery_obligations SET content='second', content_sha='sha-of-second'")
+            return super().executemany(sql, rows)
+
+    conn = sqlite3.connect(store_for(scope_a), factory=ReplacedMeanwhile)
+    _delivery_ledger._ensure_obligations_table(conn)
+    rows = conn.execute("SELECT content, content_sha FROM delivery_obligations").fetchall()
+    conn.close()
+    assert rows == [("second", "sha-of-second")]

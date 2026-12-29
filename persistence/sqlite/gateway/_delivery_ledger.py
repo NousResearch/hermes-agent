@@ -68,7 +68,8 @@ def _ensure_obligations_table(conn) -> None:
     conn.executemany(
         """UPDATE delivery_obligations
            SET content_sha=?, content=CASE WHEN state IN ('delivered', 'abandoned') THEN '' ELSE content END
-           WHERE obligation_id=?""", [(sha or _content_sha(content), oid) for oid, content, sha in old])
+           WHERE obligation_id=? AND content=?""",  # not a row another process replaced since the read
+        [(sha or _content_sha(content), oid, content) for oid, content, sha in old])
 
 
 def _content_sha(content: str) -> str:
@@ -80,6 +81,9 @@ def _content_sha(content: str) -> str:
 # not keep a served profile's replies in another profile's store for the retention window. ``content_sha`` stays
 # behind for the crash-left dedupe in ``record_crash_left_reply``.
 _TERMINAL_STATES = frozenset({"delivered", "abandoned"})
+# A row without a hash, written by an older build that is still running, keeps its text for the dedupe until the next
+# open hashes it.
+_BLANK_TEXT = "content=CASE WHEN content_sha IS NULL THEN content ELSE '' END"
 
 
 # Drops settled rows past retention, then the oldest rows over the row cap, settled ones first.
@@ -184,12 +188,10 @@ class DeliveryObligationVerbs:
     def _update_state(self, obligation_id: str, state: str, error: str = "") -> None:
         def _do(conn):
             conn.execute(
-                """UPDATE delivery_obligations
-                   SET state=?, updated_at=?, last_error=?,
-                       content=CASE WHEN ? THEN '' ELSE content END
+                f"""UPDATE delivery_obligations
+                   SET state=?, updated_at=?, last_error=?{', ' + _BLANK_TEXT if state in _TERMINAL_STATES else ''}
                    WHERE obligation_id=? AND state NOT IN ('delivered', 'abandoned')""",
-                (state, time.time(), error[:500] if error else None, 1 if state in _TERMINAL_STATES else 0,
-                 obligation_id))
+                (state, time.time(), error[:500] if error else None, obligation_id))
         with translated():
             self._obligation_write(_do)
 
@@ -251,8 +253,8 @@ class DeliveryObligationVerbs:
                     continue  # a live gateway still owns this row
                 if attempts >= OBLIGATION_MAX_ATTEMPTS or (now - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
                     conn.execute(
-                        """UPDATE delivery_obligations
-                           SET state='abandoned', updated_at=?, content='' WHERE obligation_id=?""", (now, oid))
+                        f"""UPDATE delivery_obligations
+                           SET state='abandoned', updated_at=?, {_BLANK_TEXT} WHERE obligation_id=?""", (now, oid))
                     continue
                 peer_wait = state == "failed" and is_peer_wait(last_error)
                 if not peer_wait and (
@@ -332,8 +334,8 @@ class DeliveryObligationVerbs:
                 owner_guard = (now, oid, owner_pid, owner_started_at)
                 if item.drop or attempts >= OBLIGATION_MAX_ATTEMPTS or (now - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
                     conn.execute(
-                        """UPDATE delivery_obligations
-                           SET state='abandoned', updated_at=?, content=''
+                        f"""UPDATE delivery_obligations
+                           SET state='abandoned', updated_at=?, {_BLANK_TEXT}
                            WHERE obligation_id=? AND state='failed'
                              AND owner_pid IS ? AND owner_started_at IS ?""", owner_guard)
                     continue

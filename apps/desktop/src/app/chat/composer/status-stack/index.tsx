@@ -13,7 +13,6 @@ import { StatusSection } from '@/components/chat/status-section'
 import { FreeTierNoticeStrip, useFreeTierNoticeOwner } from '@/components/free-tier/notice-strip'
 import { SharedMetricsConsentStrip, useSharedMetricsStripShown } from '@/components/shared-metrics/consent-strip'
 import { Codicon } from '@/components/ui/codicon'
-import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { type Translations, useI18n } from '@/i18n'
 import { todoTree } from '@/lib/todos'
 import { useSessionSlice, useStoreSelector } from '@/lib/use-session-slice'
@@ -91,9 +90,6 @@ const groupLabel = (group: StatusGroup, s: Translations['statusStack']) => {
 
   return group.type === 'subagent' ? s.subagents(group.items.length) : s.background(group.items.length)
 }
-
-const hasRunningTodo = (group: StatusGroup) =>
-  group.type === 'todo' && group.items.some(item => item.todoStatus === 'in_progress' && item.state === 'running')
 
 /** The redesign's tray motion (HADESK-465): it grows up out of the composer in 340ms and folds
  *  back in 260ms, the fade always the shorter of the two, on a curve with no overshoot. */
@@ -283,33 +279,35 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
       continue
     }
 
+    // One row element serves the open list and the folded plan's preview alike, so the task that
+    // shows through a folded checklist keeps the same glyph and actions as when the plan is open.
+    const row = (item: ComposerStatusItem) => (
+      <StatusItemRow
+        interactive={Boolean(actionSessionId)}
+        item={item}
+        key={item.id}
+        onDismiss={onDismissStatus}
+        onOpen={() => openSubagent(item)}
+        onStop={onStopStatus}
+      />
+    )
+    // The only row the folded plan keeps is the one running. Only todo items carry a
+    // `todoStatus`, so nothing else in this group can match. A parent step and its
+    // active subtask can both be running; list order is depth-first, so the last one
+    // is the deepest active task and the single row the folded plan should show.
+    const running = group.items.filter(item => item.todoStatus === 'in_progress' && item.state === 'running')
+
     sections.push({
       key: group.type,
       node: (
         <StatusSection
-          collapsedIndicator={
-            hasRunningTodo(group) ? (
-              <GlyphSpinner
-                ariaLabel={t.statusStack.running}
-                className="text-[0.8rem] leading-none text-muted-foreground/80"
-                spinner="braille"
-              />
-            ) : undefined
-          }
           defaultCollapsed={tasks.groupCollapsed(group.type)}
           icon={<Codicon className="text-muted-foreground/70" name={GROUP_ICON[group.type]} size="0.8rem" />}
           label={groupLabel(group, t.statusStack)}
+          // Pressing the header is the only way to open the rest of the plan.
+          preview={running.length > 0 ? running.slice(-1).map(row) : undefined}
         >
-          {group.items.map(item => (
-            <StatusItemRow
-              interactive={Boolean(actionSessionId)}
-              item={item}
-              key={item.id}
-              onDismiss={onDismissStatus}
-              onOpen={() => openSubagent(item)}
-              onStop={onStopStatus}
-            />
-          ))}
+          {group.items.map(row)}
         </StatusSection>
       )
     })

@@ -15,7 +15,7 @@ import time
 from typing import Any
 
 from agent.message_sanitization import sanitize_outbound_kwargs, strip_images_for_rejecting_model
-from agent.compaction.modes.prepared import has_deferred_prepared_guard, note_output_reserve
+from agent.compaction.modes.prepared import has_deferred_prepared_guard, note_main_request, note_output_reserve
 from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming, start_in_flight_prompt_cache_warming
 from agent.prompt_cache_lifecycle.miss import sent_body, stage_request as stage_cache_miss_request
 from agent.turn_surface_tools import request_tools
@@ -222,6 +222,7 @@ def build_api_request(
         api_request_id=api_request_id, effective_task_id=effective_task_id, turn_id=turn_id,
         deferred_pressure=request_pressure_tokens or 0,
     )
+    note_main_request(agent, built.api_kwargs, len(messages))
     # The request about to go out keeps its own prefix warm while its reply generates.
     start_in_flight_prompt_cache_warming(agent, built.api_kwargs)
     api_kwargs, api_messages, _moa_prepared_request = built.api_kwargs, built.api_messages, built._moa_prepared_request

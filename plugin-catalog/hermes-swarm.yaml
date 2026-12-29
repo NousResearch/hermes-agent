@@ -24,7 +24,7 @@
 name: hermes-swarm
 title: "hermes-swarm"
 repo: https://github.com/mtlam1028/hermes-swarm
-sha: c7c583c4c0122cff5f01e7b3e482fa85aa452ca6
+sha: 8254956a4d7a4de5ef39f76cb7125d16ccb955cc
 description: >-
   Antigravity-style /swarm for Hermes: a coordinator splits a task across named
   workers with clean context, a public append-only board carries every handoff,
@@ -36,7 +36,8 @@ description: >-
   Antigravity-style Board / Members / Graph pane — a durable activity strip
   seeded from board events, a swarm switcher, clickable @name/#seq and
   session cross-links, and replay for stopped swarms — over an additive
-  read-only board-events API.
+  read-only board-events API; 0.5.0 adds swarm_admin action=create for
+  headless swarm creation (task/context/card/board).
   Disclosure — adds /swarm commands and five swarm_* tools; injects a coordinator
   turn on /swarm <task> (needs plugins.entries.hermes-swarm.allow_gateway_injection:
   true on gateway-backed surfaces); adds a system-prompt section to every new
@@ -68,7 +69,7 @@ requires_hermes: ">=1.1.1"
 # Stable documentation URL: the repo README at the default branch (`#readme`
 # anchor, the catalog convention), never a blob pinned to the entry's sha.
 docs_url: https://github.com/mtlam1028/hermes-swarm#readme
-version: "0.4.0"
+version: "0.5.0"
 readme: true
 platforms: [linux, macos]
 known_issues:

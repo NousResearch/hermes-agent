@@ -203,7 +203,7 @@ def run_cell(request, execution_count):
     # A per-cell name registered in linecache lets inspect.getsource() and tracebacks read a
     # cell's code back in later cells; one shared "<cell>" name had no source to show.
     code, filename = request["code"], "<cell-%d>" % execution_count
-    linecache.cache[filename] = (len(code), None, code.splitlines(True), filename)
+    linecache.cache[filename] = (len(code), None, io.StringIO(code, newline=None).readlines(), filename)
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             # The session's terminal cwd moves the cell, not the kernel. Only a CHANGED terminal

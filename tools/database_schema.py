@@ -99,7 +99,8 @@ def database_schema(
 
             cursor.execute(
                 "SELECT name, type FROM sqlite_master "
-                f"WHERE type='table' AND name=\"{table_name}\""
+                "WHERE type='table' AND name=?",
+                (table_name,),
             )
             table_info = cursor.fetchone()
 
@@ -116,10 +117,13 @@ def database_schema(
                 result["warning"] = f"Table '{table_name}' not found"
 
         elif operation == "list_indexes":
+            # sqlite_master has no ``origin``/``unique`` columns; PRAGMA index_list reports
+            # each index with its name, uniqueness and origin (c/u/pk). Use the table-valued
+            # pragma function with a bound table name so no identifier/literal quoting is needed.
             cursor.execute(
-                f"SELECT name AS index_name, origin, unique AS is_unique "
-                f"FROM sqlite_master WHERE type='index' AND tbl_name=\"{table_name}\" "
-                "ORDER BY name"
+                'SELECT name AS index_name, "unique" AS is_unique, origin '
+                "FROM pragma_index_list(?) ORDER BY name",
+                (table_name,),
             )
             indexes = cursor.fetchall()
 

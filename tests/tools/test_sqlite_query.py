@@ -110,3 +110,18 @@ class TestSqliteQuerySchema:
         assert "query" in props
         assert "params" in props
         assert "fetch" in props
+
+
+class TestDatabaseToolsetScope:
+    """Opt-in `database` toolset, never in the core schema or platform bundles."""
+
+    def test_database_tools_are_opt_in_not_core(self):
+        import tools.database_schema  # noqa: F401  (registers database_schema)
+        import tools.sqlite_query  # noqa: F401  (registers sqlite_query)
+        from tools.toolsets import TOOLSETS, _HERMES_CORE_TOOLS, resolve_toolset
+
+        for tool in ("sqlite_query", "database_schema"):
+            assert tool not in _HERMES_CORE_TOOLS
+            assert tool in TOOLSETS["database"]["tools"]
+            assert tool in resolve_toolset("database")
+            assert tool not in resolve_toolset("hermes-cli")

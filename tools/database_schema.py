@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sqlite3
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
@@ -20,37 +21,42 @@ def database_schema(
     db_path: str,
     operation: str = "list_tables",
     table_name: Optional[str] = None,
+    working_dir: Optional[str] = None,
     task_id: Optional[str] = None,
 ) -> str:  # noqa: D205
     """
     Inspect SQLite database schema.
 
     Args:
-        db_path: Path to SQLite database file
+        db_path: Path to SQLite database file (must resolve inside working_dir)
         operation: list_tables, describe_table, list_indexes
         table_name: Table name for describe_table/list_indexes
+        working_dir: Directory db_path must stay inside (default: process cwd)
         task_id: Optional task ID for tracking
 
     Returns:
         JSON string with schema information
     """
-    if not os.path.exists(db_path):
+    from tools.sqlite_query import _resolve_db_path
+
+    abs_path, path_error = _resolve_db_path(db_path, working_dir=working_dir)
+    if path_error:
+        return json.dumps({
+            "success": False,
+            "error": path_error,
+        })
+    assert abs_path is not None
+
+    if not os.path.exists(abs_path):
         return json.dumps({
             "success": False,
             "error": f"Database not found: {db_path}",
         })
 
-    if not os.path.isfile(db_path):
+    if not os.path.isfile(abs_path):
         return json.dumps({
             "success": False,
             "error": f"Not a file: {db_path}",
-        })
-
-    abs_path = os.path.abspath(db_path)
-    if not abs_path:
-        return json.dumps({
-            "success": False,
-            "error": "Invalid database path",
         })
 
     if operation not in ("list_tables", "describe_table", "list_indexes"):
@@ -74,7 +80,8 @@ def database_schema(
 
     conn = None
     try:
-        conn = sqlite3.connect(abs_path)
+        # Read-only connection: schema inspection never writes or mutates the database.
+        conn = sqlite3.connect(Path(abs_path).as_uri() + "?mode=ro", uri=True)
         conn.row_factory = _dict_factory
         cursor = conn.cursor()
 
@@ -161,11 +168,12 @@ def check_database_schema_requirements() -> bool:
 DATABASE_SCHEMA_SCHEMA = {
     "name": "database_schema",
     "description": (
-        "Inspect SQLite database schema: list tables, describe columns, list indexes.\n\n"
+        "Inspect SQLite database schema: list tables, describe columns, list indexes (read-only).\n\n"
         "Parameters:\n"
-        "- db_path: Path to SQLite database file\n"
+        "- db_path: Path to SQLite database file (must be inside working_dir)\n"
         "- operation: list_tables, describe_table, list_indexes\n"
-        "- table_name: Required for describe_table and list_indexes"
+        "- table_name: Required for describe_table and list_indexes\n"
+        "- working_dir: Directory db_path must resolve inside (default: process cwd)"
     ),
     "parameters": {
         "type": "object",
@@ -183,6 +191,10 @@ DATABASE_SCHEMA_SCHEMA = {
             "table_name": {
                 "type": "string",
                 "description": "Table name for describe_table/list_indexes",
+            },
+            "working_dir": {
+                "type": "string",
+                "description": "Directory db_path must resolve inside (default: process cwd)",
             },
             "task_id": {
                 "type": "string",
@@ -204,6 +216,7 @@ registry.register(
         db_path=args.get("db_path", ""),
         operation=args.get("operation", "list_tables"),
         table_name=args.get("table_name"),
+        working_dir=args.get("working_dir"),
         task_id=kw.get("task_id"),
     ),
     check_fn=check_database_schema_requirements,

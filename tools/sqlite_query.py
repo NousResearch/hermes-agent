@@ -2,19 +2,139 @@
 """
 SQLite Query Tool - Safe, parameterized SQLite queries
 
-Provides safe SQLite operations: execute SELECT/INSERT/UPDATE/DELETE queries
-with parameterized statements to prevent injection.
+Reads (SELECT / EXPLAIN / read-only PRAGMA) run on a read-only connection by default.
+Mutating statements (INSERT / UPDATE / DELETE and mutating PRAGMA) require explicit
+approval through the shared approval gate, are contained to working_dir, and refuse
+paths blocked by the shared read guard (Hermes credential/state files, project .env).
+Every statement runs under a real execution deadline (SQLite progress handler).
 """
 
 import json
 import os
+import re
 import sqlite3
-from typing import Any, Dict, List, Optional
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 
 def _dict_factory(cursor: sqlite3.Cursor, row: tuple) -> dict:
     """Convert SQLite row to dictionary."""
     return {col[0]: row[i] for i, col in enumerate(cursor.description)}
+
+
+def _resolve_db_path(db_path: str, working_dir: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
+    """Validate *db_path* is contained in *working_dir* (default cwd) and not read-denied.
+
+    Relative paths resolve against *working_dir* (not the process cwd when they differ).
+    Returns ``(abs_path, None)`` or ``(None, error_message)``.
+    """
+    if not db_path:
+        return None, "Invalid database path"
+    root = working_dir if working_dir is not None else os.getcwd()
+    base = os.path.realpath(os.path.abspath(root))
+    candidate = db_path if os.path.isabs(db_path) else os.path.join(root, db_path)
+    abs_path = os.path.realpath(os.path.abspath(candidate))
+    try:
+        Path(abs_path).relative_to(Path(base))
+    except ValueError:
+        return None, (
+            f"Path validation failed: {db_path} resolves outside the working "
+            f"directory ({root}). Use a database path within the working directory."
+        )
+    try:
+        from agent.file_safety import get_read_block_error
+        blocked = get_read_block_error(abs_path)
+    except Exception:
+        blocked = None
+    if blocked:
+        return None, f"Blocked database path: {blocked}"
+    return abs_path, None
+
+
+_READ_ONLY_PRAGMAS = frozenset({
+    "table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo",
+    "foreign_key_list", "database_list", "collation_list", "function_list", "module_list",
+    "pragma_list", "compile_options", "integrity_check", "quick_check", "foreign_key_check",
+})
+
+
+def _strip_leading_sql_comments(sql: str) -> str:
+    s = sql.lstrip()
+    while True:
+        if s.startswith("--"):
+            nl = s.find("\n")
+            s = "" if nl == -1 else s[nl + 1:].lstrip()
+        elif s.startswith("/*"):
+            end = s.find("*/")
+            s = "" if end == -1 else s[end + 2:].lstrip()
+        else:
+            return s
+
+
+def _classify_statement(query: str) -> Tuple[str, str]:
+    """Return ``(kind, keyword)`` where kind is ``read``, ``write`` or ``blocked``.
+
+    * ``SELECT`` / ``EXPLAIN`` are reads.
+    * ``PRAGMA`` is a read unless it assigns a value (``=``) or uses the argument form
+      for a non-read-only pragma (e.g. ``PRAGMA journal_mode(OFF)``).
+    * ``INSERT`` / ``UPDATE`` / ``DELETE`` are writes (approval required).
+    * Everything else (DROP, CREATE, ALTER, ATTACH, VACUUM, ...) is blocked.
+    """
+    stripped = _strip_leading_sql_comments(query)
+    m = re.match(r"\s*([A-Za-z_]+)", stripped)
+    keyword = m.group(1).upper() if m else ""
+    if not keyword:
+        return "blocked", ""
+    if keyword in ("SELECT", "EXPLAIN", "WITH"):
+        # WITH (common table expression) runs on the read-only connection, so a CTE that
+        # tries INSERT/UPDATE/DELETE fails with "readonly database" instead of mutating.
+        return "read", keyword
+    if keyword == "PRAGMA":
+        rest = stripped[m.end():].strip().rstrip(";").strip()
+        pm = re.match(r"^(?:\w+\s*\.\s*)?(\w+)\s*(.*)$", rest, re.S)
+        if not pm:
+            return "blocked", keyword
+        name, arg = pm.group(1).lower(), pm.group(2).strip()
+        if "=" in arg:
+            return "write", keyword
+        if arg.startswith("("):
+            return ("read" if name in _READ_ONLY_PRAGMAS else "write"), keyword
+        return "read", keyword
+    if keyword in ("INSERT", "UPDATE", "DELETE"):
+        return "write", keyword
+    return "blocked", keyword
+
+
+def _approve_mutation(abs_path: str, keyword: str) -> Optional[str]:
+    """Return None when the shared approval gate approves a write, else a denial message.
+
+    Non-interactive, non-gateway callers fail closed: a write never executes silently.
+    """
+    try:
+        from approval.gate import _run_approval_gate
+    except Exception as exc:
+        return f"BLOCKED: sqlite_query write approval gate unavailable ({exc})"
+    description = (
+        f"Allow sqlite_query to run a mutating SQLite statement ({keyword}) on {abs_path}?"
+    )
+    result = _run_approval_gate(
+        pattern_key=f"sqlite_query:write:{keyword.lower()}",
+        description=description,
+        display_target=f"sqlite_query: {keyword} on {os.path.basename(abs_path)}",
+        subject="sqlite_query write requires approval",
+        noun="database writes",
+        advice="Use the terminal tool to run the statement so the approval gate can review it.",
+        autoapprove_log_prefix="sqlite_query write in non-interactive non-gateway context",
+        fail_closed_when_no_human=True,
+        no_human_block_message=(
+            "BLOCKED: sqlite_query write requires approval but no interactive user or "
+            "gateway is present to approve it."
+        ),
+    )
+    if result.get("approved"):
+        return None
+    return result.get("message") or "denied by user"
 
 
 def sqlite_query(
@@ -23,60 +143,63 @@ def sqlite_query(
     params: Optional[Dict[str, Any]] = None,
     fetch: str = "all",
     timeout: float = 10.0,
+    working_dir: Optional[str] = None,
     task_id: Optional[str] = None,
 ) -> str:  # noqa: D205
     """
     Execute safe, parameterized SQLite queries.
 
     Args:
-        db_path: Path to SQLite database file
+        db_path: Path to SQLite database file (must resolve inside working_dir)
         query: SQL query with optional named parameters (:key)
         params: Parameter values for the query (dict with :key keys)
         fetch: Fetch mode: "all", "one", or "none"
-        timeout: Query timeout in seconds
+        timeout: Execution timeout in seconds (enforced with a SQLite progress handler,
+            and used as the busy/lock timeout)
+        working_dir: Directory that db_path must stay inside (default: process cwd)
 
     Returns:
         JSON string with query results
     """
-    if not os.path.exists(db_path):
+    abs_path, path_error = _resolve_db_path(db_path, working_dir=working_dir)
+    if path_error:
+        return json.dumps({"success": False, "error": path_error})
+    assert abs_path is not None
+
+    if not os.path.exists(abs_path):
         return json.dumps({
             "success": False,
             "error": f"Database not found: {db_path}",
         })
 
-    if not os.path.isfile(db_path):
+    if not os.path.isfile(abs_path):
         return json.dumps({
             "success": False,
             "error": f"Not a file: {db_path}",
         })
 
-    abs_path = os.path.abspath(db_path)
-    if not abs_path:
-        return json.dumps({
-            "success": False,
-            "error": "Invalid database path",
-        })
-
     MAX_DB_SIZE = 500 * 1024 * 1024
-    file_size = os.path.getsize(db_path)
+    file_size = os.path.getsize(abs_path)
     if file_size > MAX_DB_SIZE:
         return json.dumps({
             "success": False,
             "error": f"Database too large: {file_size / (1024*1024):.1f}MB (max 500MB)",
         })
 
-    query_stripped = query.strip().upper()
-    if not query_stripped:
+    if not query.strip():
         return json.dumps({
             "success": False,
             "error": "Empty query",
         })
 
-    allowed_starters = ("SELECT", "INSERT", "UPDATE", "DELETE", "PRAGMA", "EXPLAIN")
-    if not any(query_stripped.startswith(s) for s in allowed_starters):
+    kind, keyword = _classify_statement(query)
+    if kind == "blocked":
         return json.dumps({
             "success": False,
-            "error": f"Only SELECT, INSERT, UPDATE, DELETE, PRAGMA, EXPLAIN queries allowed. Got: {query_stripped.split()[0] if query_stripped else 'empty'}",
+            "error": (
+                "Only SELECT, EXPLAIN, PRAGMA, INSERT, UPDATE, DELETE queries allowed. "
+                f"Got: {keyword or 'empty'}"
+            ),
         })
 
     if fetch not in ("all", "one", "none"):
@@ -85,17 +208,48 @@ def sqlite_query(
             "error": "fetch must be 'all', 'one', or 'none'",
         })
 
+    if kind == "write":
+        denial = _approve_mutation(abs_path, keyword)
+        if denial:
+            return json.dumps({
+                "success": False,
+                "error": denial,
+                "approval_required": True,
+                "statement_type": keyword,
+            })
+
+    try:
+        timeout_val = float(timeout)
+    except (TypeError, ValueError):
+        timeout_val = 10.0
+    if timeout_val <= 0:
+        timeout_val = 10.0
+
     conn = None
     try:
-        conn = sqlite3.connect(abs_path, timeout=timeout)
+        if kind == "read":
+            # Open read-only at the SQLite level too: a misclassified statement cannot write.
+            uri = Path(abs_path).as_uri() + "?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, timeout=timeout_val)
+        else:
+            conn = sqlite3.connect(abs_path, timeout=timeout_val)
         conn.row_factory = _dict_factory
         cursor = conn.cursor()
 
+        # Real execution deadline for execute + fetch (not just a busy/lock timeout):
+        # returning non-zero from the progress handler aborts the running statement.
+        deadline = time.monotonic() + timeout_val
+
+        def _progress() -> int:
+            return 1 if time.monotonic() > deadline else 0
+
+        conn.set_progress_handler(_progress, 1000)
+
         cursor.execute(query, params or {})
 
-        result: Dict[str, Any] = {"success": True}
+        result: Dict[str, Any] = {"success": True, "read_only": kind == "read"}
 
-        if query_stripped.startswith("SELECT") or query_stripped.startswith("PRAGMA") or query_stripped.startswith("EXPLAIN"):
+        if kind == "read":
             if fetch == "all":
                 rows = cursor.fetchall()
                 result["rows"] = rows
@@ -113,6 +267,16 @@ def sqlite_query(
 
         return json.dumps(result, ensure_ascii=False, default=str)
 
+    except sqlite3.OperationalError as e:
+        if "interrupted" in str(e).lower():
+            return json.dumps({
+                "success": False,
+                "error": f"Query exceeded execution timeout ({timeout_val}s) and was interrupted",
+            })
+        return json.dumps({
+            "success": False,
+            "error": f"SQLite error: {e}",
+        })
     except sqlite3.Error as e:
         return json.dumps({
             "success": False,
@@ -136,20 +300,26 @@ def check_sqlite_query_requirements() -> bool:
 SQLITE_QUERY_SCHEMA = {
     "name": "sqlite_query",
     "description": (
-        "Execute safe, parameterized SQLite queries. Supports SELECT, INSERT, UPDATE, DELETE.\n\n"
+        "Execute safe, parameterized SQLite queries. Reads (SELECT, EXPLAIN, read-only PRAGMA)\n"
+        "run on a read-only connection by default. Mutating statements (INSERT, UPDATE, DELETE,\n"
+        "mutating PRAGMA such as journal_mode=OFF) require explicit approval through the shared\n"
+        "approval gate and never run silently. db_path must resolve inside working_dir (default\n"
+        "process cwd) and cannot target read-denied credential/state files. timeout is a real\n"
+        "execution deadline (SQLite progress handler interrupts long-running statements).\n\n"
         "Parameters:\n"
-        "- db_path: Path to SQLite database file\n"
+        "- db_path: Path to SQLite database file (contained in working_dir)\n"
         "- query: SQL query with optional named parameters (:key)\n"
         "- params: Parameter values as JSON dict (e.g., {\"key\": \"value\"})\n"
         "- fetch: Fetch mode: all, one, none\n"
-        "- timeout: Query timeout in seconds"
+        "- timeout: Execution timeout in seconds\n"
+        "- working_dir: Directory db_path must stay inside (default: process cwd)"
     ),
     "parameters": {
         "type": "object",
         "properties": {
             "db_path": {
                 "type": "string",
-                "description": "Path to SQLite database file",
+                "description": "Path to SQLite database file (must be inside working_dir)",
             },
             "query": {
                 "type": "string",
@@ -168,8 +338,12 @@ SQLITE_QUERY_SCHEMA = {
             },
             "timeout": {
                 "type": "number",
-                "description": "Query timeout in seconds",
+                "description": "Execution timeout in seconds (interrupts long-running queries)",
                 "default": 10.0,
+            },
+            "working_dir": {
+                "type": "string",
+                "description": "Directory db_path must resolve inside (default: process cwd)",
             },
             "task_id": {
                 "type": "string",
@@ -193,6 +367,7 @@ registry.register(
         params=args.get("params"),
         fetch=args.get("fetch", "all"),
         timeout=args.get("timeout", 10.0),
+        working_dir=args.get("working_dir"),
         task_id=kw.get("task_id"),
     ),
     check_fn=check_sqlite_query_requirements,

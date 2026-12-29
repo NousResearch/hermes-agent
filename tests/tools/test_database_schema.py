@@ -9,9 +9,10 @@ import sqlite3
 
 class TestDatabaseSchema:
     @pytest.fixture
-    def temp_db(self):
-        with tempfile.NamedTemporaryFile(suffix='.db', delete=False) as f:
-            db_path = f.name
+    def temp_db(self, tmp_path, monkeypatch):
+        # db_path must resolve inside working_dir (default: process cwd).
+        monkeypatch.chdir(tmp_path)
+        db_path = str(tmp_path / "test.db")
         conn = sqlite3.connect(db_path)
         conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT)")
         conn.execute("CREATE INDEX idx_users_name ON users(name)")
@@ -19,7 +20,6 @@ class TestDatabaseSchema:
         conn.commit()
         conn.close()
         yield db_path
-        os.remove(db_path)
 
     def test_check_requirements(self):
         from tools.database_schema import check_database_schema_requirements
@@ -79,13 +79,40 @@ class TestDatabaseSchema:
         data = json.loads(output)
         assert data["success"] is False
 
-    def test_path_validation(self):
+    def test_path_validation(self, tmp_path, monkeypatch):
         from tools.database_schema import database_schema
-        with tempfile.TemporaryDirectory() as tmpdir:
+        monkeypatch.chdir(tmp_path)
+        with tempfile.TemporaryDirectory(dir=tmp_path) as tmpdir:
             output = database_schema(tmpdir, operation="list_tables")
             data = json.loads(output)
             assert data["success"] is False
             assert "not a file" in data["error"].lower()
+
+    def test_path_outside_working_dir_rejected(self, tmp_path, monkeypatch):
+        from tools.database_schema import database_schema
+        work = tmp_path / "work"
+        work.mkdir()
+        outside = tmp_path / "outside.db"
+        conn = sqlite3.connect(outside)
+        conn.execute("CREATE TABLE t (id INTEGER)")
+        conn.commit()
+        conn.close()
+        monkeypatch.chdir(work)
+        data = json.loads(database_schema(str(outside), operation="list_tables"))
+        assert data["success"] is False
+        assert "outside the working directory" in data["error"]
+
+    def test_read_denied_env_path_rejected(self, tmp_path, monkeypatch):
+        from tools.database_schema import database_schema
+        secret = tmp_path / ".env"
+        conn = sqlite3.connect(secret)
+        conn.execute("CREATE TABLE t (id INTEGER)")
+        conn.commit()
+        conn.close()
+        monkeypatch.chdir(tmp_path)
+        data = json.loads(database_schema(str(secret), operation="list_tables"))
+        assert data["success"] is False
+        assert "blocked" in data["error"].lower()
 
 
 class TestDatabaseSchemaSchema:

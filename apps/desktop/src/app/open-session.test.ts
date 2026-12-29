@@ -16,7 +16,9 @@ const workspaceIsPageGet = vi.fn(() => false)
 const noteSessionVisit = vi.fn()
 const focusedSession = { id: null as null | string }
 
-vi.mock('@/store/session-owner-open', () => ({ canOpenSessionOwner: () => true }))
+const canOpenSessionOwner = vi.fn(() => true)
+
+vi.mock('@/store/session-owner-open', () => ({ canOpenSessionOwner: () => canOpenSessionOwner() }))
 vi.mock('@/store/session-focus', () => ({ $focusedStoredSessionId: { get: () => focusedSession.id } }))
 vi.mock('./shell/session-history', () => ({ noteSessionVisit: (...args: unknown[]) => noteSessionVisit(...args) }))
 
@@ -28,6 +30,7 @@ vi.mock('@/store/session-states', () => ({
   focusedSessionWorkspaceScope: () => focusedSessionWorkspaceScope(),
   focusOpenSession: (...args: unknown[]) => focusOpenSession(...args),
   frontMainIfSelected: (storedSessionId: string) => frontMainIfSelected(storedSessionId),
+  knownOwnerForSession: () => undefined,
   openSessionTile: (...args: unknown[]) => openSessionTile(...args),
   reuseBlankDraftTile: (...args: unknown[]) => reuseBlankDraftTile(...args),
   setSessionTileWorkspaceScope: (...args: unknown[]) => setSessionTileWorkspaceScope(...args)
@@ -352,6 +355,21 @@ describe('openSession', () => {
     expect(openSessionInNewWindow).toHaveBeenCalledWith('s1', { ownerRoute: undefined })
     expect(setSessionTileWorkspaceScope).toHaveBeenCalledTimes(calls)
     $shellChoice.set(null)
+  })
+
+  it('pops a same-id twin out of classic, but refuses it in this window', () => {
+    $shellChoice.set(false)
+    canOpenSessionOwner.mockReturnValue(false)
+
+    try {
+      openSession('s1', navigate, 'window')
+      expect(openSessionInNewWindow).toHaveBeenCalledOnce()
+      openSession('s1', navigate, 'tab')
+      expect(focusOpenSession).not.toHaveBeenCalled()
+    } finally {
+      canOpenSessionOwner.mockReturnValue(true)
+      $shellChoice.set(null)
+    }
   })
 
   it('window falls back to a tab when pop-out is unavailable', () => {

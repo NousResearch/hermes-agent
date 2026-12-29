@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -38,7 +39,7 @@ import contextlib
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -542,10 +543,12 @@ def _hint_seconds(label: str) -> Optional[float]:
     return int(m.group(1) or 0) * 60 + float(m.group(2)) if m else None
 
 
-def audio_parts_seconds(parts: list) -> list[tuple[int, float, bool]]:
+def audio_parts_seconds(parts: list, digest_of: Optional[Callable[[Any], str]] = None) -> list[tuple[int, float, bool]]:
     """``(part index, seconds, known)`` for each audio part of one message, oldest first. ``known``
     means a probed duration: recorded when this process prepared the clip, else stated by the turn's
-    ``[Audio|Video attached at: <path> | 8m00s]`` hint. Otherwise a header-aware size estimate."""
+    ``[Audio|Video attached at: <path> | 8m00s]`` hint. Otherwise a header-aware size estimate.
+    ``digest_of`` is the caller's :func:`audio_payload_digest`, when it keeps the digests."""
+    digest_of = digest_of or audio_payload_digest
     hinted = {m.group(1): _hint_seconds(m.group(2)) for p in parts if (t := _part_text(p)) for m in _MEDIA_HINT_RE.finditer(t)}
     paths = iter(audio_part_paths(parts))
     out: list[tuple[int, float, bool]] = []
@@ -553,10 +556,11 @@ def audio_parts_seconds(parts: list) -> list[tuple[int, float, bool]]:
         if not _is_audio_part(part):
             continue
         path = next(paths)
-        seconds = known_audio_part_seconds(part)
+        digest = digest_of(part)
+        seconds = _KNOWN_DURATIONS.get(digest) if digest else None
         if seconds is None and path is not None:
             seconds = hinted.get(path)
-        out.append((j, seconds, True) if seconds is not None else (j, audio_part_seconds_estimate(part), False))
+        out.append((j, seconds, True) if seconds is not None else (j, _seconds_from_size(part), False))
     return out
 
 
@@ -582,10 +586,38 @@ _CACHE_SIZE = 256
 def audio_payload_digest(part: Any) -> str:
     """sha256 of the whole base64 payload (``file_id`` for an uploaded clip; "" for a non-audio
     part). Whole-payload, never sampled: two recordings with equal length and silent ends differ."""
-    data, _ = _audio_payload(part)
-    if not data:
-        data = str(part.get("file_id") or "") if isinstance(part, dict) else ""
+    data = _digested_text(part)
     return hashlib.sha256(data.encode("utf-8", "replace")).hexdigest() if data else ""
+
+
+def _digested_text(part: Any) -> str:
+    data, _ = _audio_payload(part)
+    return data or (str(part.get("file_id") or "") if isinstance(part, dict) else "")
+
+
+class MediaDigests:
+    """Media digests of one agent's latest request, looked up by the payload strings themselves (exact, and a
+    string caches its hash), so a clip every request repeats is hashed once. :meth:`next_request` lets go of
+    the payloads the request before did not carry."""
+
+    def __init__(self) -> None:
+        self._held: dict[Any, str] = {}
+        self._used: dict[Any, str] = {}
+
+    def next_request(self) -> None:
+        self._held, self._used = self._used, {}
+
+    def _digest(self, key: Any, compute: Callable[[], str]) -> str:
+        digest = self._used.get(key) or self._held.get(key) or compute()
+        self._used[key] = digest
+        return digest
+
+    def audio(self, part: Any) -> str:
+        return self._digest(_digested_text(part), lambda: audio_payload_digest(part))
+
+    def frames(self, parts: Iterable[Any]) -> str:
+        parts = list(itertools.takewhile(_is_frame, parts))
+        return self._digest(tuple(map(_frame_url, parts)), lambda: frames_digest(parts))
 
 
 def _remember_duration(part: dict[str, Any], seconds: Optional[float]) -> None:
@@ -600,15 +632,21 @@ def _remember_duration(part: dict[str, Any], seconds: Optional[float]) -> None:
 _BUILT_VIDEOS: OrderedDict[str, tuple[str, ...]] = OrderedDict()
 
 
+def _is_frame(part: Any) -> bool:
+    return isinstance(part, dict) and part.get("type") in ("image_url", "input_image")
+
+
+def _frame_url(part: dict) -> str:
+    image = part.get("image_url")
+    return str(image.get("url") if isinstance(image, dict) else image)
+
+
 def frames_digest(parts: Iterable[Any]) -> str:
     """Digest of the run of image parts opening *parts* ("" when there is none)."""
     digest = hashlib.sha256()
     count = 0
-    for part in parts:
-        if not isinstance(part, dict) or part.get("type") not in ("image_url", "input_image"):
-            break
-        image = part.get("image_url")
-        digest.update(str(image.get("url") if isinstance(image, dict) else image).encode("utf-8", "replace") + b"\n")
+    for part in itertools.takewhile(_is_frame, parts):
+        digest.update(_frame_url(part).encode("utf-8", "replace") + b"\n")
         count += 1
     return digest.hexdigest() if count else ""
 
@@ -620,9 +658,9 @@ def remember_video_frames(path: str | Path, frames: Iterable[Any]) -> None:
         _BUILT_VIDEOS.popitem(last=False)
 
 
-def frames_came_from(path: str, parts: Iterable[Any]) -> bool:
+def frames_came_from(path: str, parts: Iterable[Any], digest_of: Optional[Callable[[Any], str]] = None) -> bool:
     """Whether the frames opening *parts* were sampled here from *path* (or a hard link to it)."""
-    built = _BUILT_VIDEOS.get(frames_digest(parts), ())
+    built = _BUILT_VIDEOS.get((digest_of or frames_digest)(parts), ())
     if path in built:
         return True
     for known in built:
@@ -680,8 +718,10 @@ def _estimated_bytes_per_second(data: str, fmt: str) -> int:
 def audio_part_seconds_estimate(part: Any) -> float:
     """Clip length from its payload alone: recorded probe duration, else a header-aware size estimate."""
     known = known_audio_part_seconds(part)
-    if known is not None:
-        return known
+    return known if known is not None else _seconds_from_size(part)
+
+
+def _seconds_from_size(part: Any) -> float:
     data, fmt = _audio_payload(part)
     if not data:
         return 0.0

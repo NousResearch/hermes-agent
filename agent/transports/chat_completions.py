@@ -19,6 +19,7 @@ from agent.message_sanitization import PROVIDER_ERROR_FINISH_REASONS, normalize_
 from session_rules.replay_blocks import without_closed_summary_reasoning
 from session_rules.turns import coalesce_tool_call_id
 from agent.moonshot_schema import is_moonshot_model, sanitize_moonshot_tools
+from tools.schema_sanitizer import cut_required_ref_loops
 from agent.request_compat import resolve_request_compat
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall, Usage
@@ -343,6 +344,8 @@ def _base_kwargs(model: str, sanitized: list, tools: Any, params: dict, profile:
     if tools:
         # Moonshot/Kimi uses a stricter JSON Schema flavor; rewriting here also covers aggregator routes.
         api_kwargs["tools"] = sanitize_moonshot_tools(tools) if is_moonshot_model(model) else tools
+        if "gemini" in str(model or "").lower():  # direct and aggregator routes alike
+            api_kwargs["tools"] = cut_required_ref_loops(api_kwargs["tools"])
     return api_kwargs
 
 

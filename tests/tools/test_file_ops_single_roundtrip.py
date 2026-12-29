@@ -7,14 +7,17 @@ line count, trailing newline), so each proves the compound reply carries
 that answer.
 """
 
+import ntpath
 import os
 import sys
 import threading
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from terminal_backends.local import LocalEnvironment
+from tools.builtin.files import models
 from tools.builtin.files.operations import ExecuteResult, ShellFileOperations
 
 pytestmark = pytest.mark.platforms("posix")  # POSIX shell probes
@@ -149,6 +152,22 @@ class TestReadFileNonTextPaths:
         assert READ_PROBE_MARK in calls[0]
         assert r.error and "File not found" in r.error
         assert any(s.endswith("notes.txt") for s in r.similar_files)
+
+    def test_missing_folder_names_nearest_existing_one(self, shell, tmp_path):
+        # A removed worktree / moved folder: the miss names the folder, not just the file.
+        ops, _calls = shell
+        (tmp_path / "src").mkdir()
+        r = ops.read_file(str(tmp_path / "sr" / "deep" / "app.ts"))
+        assert r.not_found
+        assert f"The folder {tmp_path / 'sr'} does not exist" in r.error
+        assert f"nearest folder that does is {tmp_path}." in r.error
+        assert r.similar_files == [str(tmp_path / "src")]
+
+    def test_folder_suggestions_keep_the_searched_filesystems_path_syntax(self, monkeypatch):
+        """On a Windows host an SSH/Docker folder keeps "/", a local drive folder keeps "\\"."""
+        monkeypatch.setattr(models, "os", SimpleNamespace(path=ntpath))
+        assert models.similar_names(["src"], "sr", "/repo") == ["/repo/src"]
+        assert models.similar_names(["src"], "sr", "D:\\") == ["D:\\src"]
 
     def test_unicode_variant_retry_still_works(self, shell, tmp_path):
         ops, _calls = shell

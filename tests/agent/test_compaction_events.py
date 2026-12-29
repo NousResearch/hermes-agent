@@ -227,10 +227,7 @@ def _codex_agent(result, auto_mode):
         platform="cli", model="gpt-test", provider="openai-codex", _cached_system_prompt="cached prompt",
         _codex_session=SimpleNamespace(compact_thread=lambda: result, close=lambda: None),
         _compression_activity_heartbeat_interval=0.1,
-        context_compressor=SimpleNamespace(
-            compression_count=0, last_compression_rough_tokens=0, last_prompt_tokens=1, last_completion_tokens=0,
-            awaiting_real_usage_after_compression=False,
-        ),
+        context_compressor=ContextCompressor(model="gpt-test", config_context_length=100_000, quiet_mode=True),
     )
     agent._touch_activity = lambda *_args, **_kwargs: None
     agent._emit_status = agent._emit_warning = lambda _message: None

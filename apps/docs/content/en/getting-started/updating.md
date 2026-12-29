@@ -771,6 +771,16 @@ The default removal can preserve configuration and user data. `--full` also
 removes data. `--data` removes user data without deleting package-owned code.
 These modes are destructive; make a backup first.
 
+The default removal also deletes the tools and Python environments Hermes
+downloaded (`tools/`, `installs/`, `environments/` and the `uv`, `pnpm` and
+`partials` folders in `cache/`, all under the default Hermes home), usually a
+few GB. It removes only entries Hermes created, does not
+follow links, and prints what it keeps and why. The shared folders stay when
+another Hermes install or a bundled Desktop app may still use them, or when a
+Hermes process is still running. A tool folder you moved with
+`HERMES_RUNTIME_DIR` is named but not deleted. What you chose not to install, such
+as the browser, is remembered for a reinstall in the same place.
+
 Every mode checks `HERMES_HOME` before it removes anything, and exits non-zero
 with the reason (nothing removed) when the directory is a filesystem root, your
 home folder or a folder above it, inside the installation directory, not a

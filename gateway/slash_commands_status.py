@@ -119,6 +119,30 @@ _STATUS_ROW_FIELDS = ("model", "billing_provider", "title", "input_tokens", "out
                       "cache_write_tokens", "reasoning_tokens")
 
 
+def _live_snapshot(agent):
+    """The resident agent's ``ContextSnapshot`` (``None`` without an engine, or for a starting run's
+    sentinel). Fail-open: a read that raises leaves the command on its stored/resolver fallbacks."""
+    from gateway.run import _AGENT_PENDING_SENTINEL
+    if agent is None or agent is _AGENT_PENDING_SENTINEL:
+        return None
+    from agent.compaction.ui.display import context_snapshot
+    return _quiet_sync(lambda: context_snapshot(agent))
+
+
+def _snapshot_used(snapshot, session_entry) -> int:
+    """The occupancy a context line shows: the live snapshot's reading, else the SessionStore's last
+    prompt size. A snapshot awaiting the first reading after a compaction answers 0 outright: the stored
+    figure priced the same pre-compaction prompt, so falling back to it would show the stale size."""
+    if snapshot is not None and (snapshot.prompt_tokens > 0 or snapshot.awaiting_real_usage):
+        return snapshot.used_tokens
+    return max(0, _int_value(getattr(session_entry, "last_prompt_tokens", 0)))
+
+
+def _snapshot_mark(snapshot) -> str:
+    """``~`` when the figure is a local estimate rather than the provider's reading."""
+    return "~" if snapshot is not None and snapshot.prompt_tokens > 0 and snapshot.estimated else ""
+
+
 def _route_usage_row(usage) -> dict:
     """A ``RouteUsage`` as the persisted-route dict /status and /usage read."""
     return {"model": usage.route.model, "billing_provider": usage.route.billing_provider,
@@ -127,7 +151,7 @@ def _route_usage_row(usage) -> dict:
 
 
 def _status_model_route(
-    status_agent, active_override: dict, persisted_route: dict, session_row: dict, session_entry
+    status_agent, active_override: dict, persisted_route: dict, session_row: dict, session_entry, snapshot=None
 ):
     """``(model, provider, context_used, context_total, route)`` for /status.
 
@@ -135,20 +159,17 @@ def _status_model_route(
     SessionDB row -> gateway config (only loaded when something is still missing). ``route`` carries
     the ``provider`` / ``base_url`` / ``api_key`` of the winning source only, so a later context-window
     lookup queries the endpoint that serves the displayed model (never a losing route's endpoint);
-    a winner without a ``base_url`` leaves the lookup on the default runtime route.
+    a winner without a ``base_url`` leaves the lookup on the default runtime route. The context
+    figures come from *snapshot* (the agent's ``ContextSnapshot``), else the SessionStore entry.
     """
     from gateway.run import _AGENT_PENDING_SENTINEL, _load_gateway_config, _resolve_gateway_model
-    context_used = context_total = 0
     routes: list[tuple[str, str, dict]] = []
     if status_agent is not None and status_agent is not _AGENT_PENDING_SENTINEL:
         routes.append((_clean_str(getattr(status_agent, "model", "")),
                        _clean_str(getattr(status_agent, "provider", "")),
                        {"base_url": _clean_str(getattr(status_agent, "base_url", "")),
                         "api_key": _clean_str(getattr(status_agent, "api_key", ""))}))
-        ctx = getattr(status_agent, "context_compressor", None)
-        if ctx is not None:
-            context_used = max(0, _int_value(getattr(ctx, "last_prompt_tokens", 0)))
-            context_total = _int_value(getattr(ctx, "context_length", 0))
+    context_total = snapshot.context_window if snapshot is not None else 0
     routes.append((_clean_str(active_override.get("model")),
                    _clean_str(active_override.get("provider")),
                    {"base_url": _clean_str(active_override.get("base_url")),
@@ -158,7 +179,7 @@ def _status_model_route(
     row_route = (_clean_str(session_row.get("model")), _clean_str(session_row.get("billing_provider")), {})
     # First fully-resolved (model AND provider) route wins; the SessionDB row is used even if partial.
     model_name, provider_name, route = next((r for r in routes if r[0] and r[1]), row_route)
-    context_used = context_used or _int_value(getattr(session_entry, "last_prompt_tokens", 0))
+    context_used = _snapshot_used(snapshot, session_entry)
     user_config: dict[str, Any] = {}
     if not model_name or not provider_name:
         user_config = _quiet_sync(_load_gateway_config, {})
@@ -207,24 +228,28 @@ def _fallback_suffix(agent, shown_model: str) -> str:
     return t("gateway.shared.fallback_model_suffix", primary=primary) if primary else ""
 
 
-def _context_compressor_lines(agent, ctx, used: int) -> list[str]:
+def _context_compressor_lines(agent, snapshot, used: int) -> list[str]:
     """/context full view: auto-compression threshold/headroom, compression count + last savings,
-    and cumulative throughput (labelled as throughput, NOT context size)."""
+    and cumulative throughput (labelled as throughput, NOT context size). Every compaction figure is
+    the agent's ``ContextSnapshot``; *used* is what the gauge above showed (the snapshot's reading, or
+    the SessionStore's figure while the agent has none)."""
     lines: list[str] = []
-    from agent.compaction.ui.display import context_display_source
-    mark = "~" if context_display_source(ctx) != "provider_usage" else ""
-    threshold = _n(ctx, "threshold_tokens")
-    threshold_pct = f"{_n(ctx, 'threshold_percent') * 100:.0f}"
-    if threshold > 0:
+    mark = _snapshot_mark(snapshot)
+    threshold = snapshot.threshold_tokens
+    threshold_pct = f"{snapshot.threshold_percent * 100:.0f}"
+    # Awaiting the first reading after a compaction, 0 used would read as full headroom: no threshold line.
+    if threshold > 0 and not snapshot.awaiting_real_usage:
+        # The snapshot's own headroom when the gauge showed its reading; else the stored figure's.
+        to_go = snapshot.headroom_tokens if used == snapshot.used_tokens else max(0, threshold - used)
         if used >= threshold:
             lines.append(t("gateway.context.over_threshold", threshold=_fmt(threshold),
                            threshold_pct=threshold_pct))
         else:
             lines.append(t("gateway.context.threshold", threshold=_fmt(threshold),
-                           threshold_pct=threshold_pct, to_go=mark + _fmt(threshold - used)))
-    compressions = _n(ctx, "compression_count")
+                           threshold_pct=threshold_pct, to_go=mark + _fmt(to_go)))
+    compressions = snapshot.compression_count
     lines.append(t("gateway.context.compressions", count=compressions))
-    savings = getattr(ctx, "_last_compression_savings_pct", None) if compressions else None
+    savings = snapshot.last_savings_pct if compressions else None
     if savings is not None:
         lines.append(t("gateway.context.last_savings", savings=f"{savings:.0f}"))
     lines += [
@@ -257,16 +282,16 @@ def _usage_agent_stats_lines(agent, *, include_rate_limits: bool = True) -> list
         t("gateway.usage.label_total", count=_fmt(agent.session_total_tokens)),
         t("gateway.usage.label_api_calls", count=agent.session_api_calls),
     ]
-    ctx = agent.context_compressor
-    if ctx.last_prompt_tokens > 0:
-        pct = _pct(ctx.last_prompt_tokens, ctx.context_length)
-        from agent.compaction.ui.display import context_display_source
+    from agent.compaction.ui.display import context_snapshot
+    snapshot = _quiet_sync(lambda: context_snapshot(agent))
+    if snapshot is not None and snapshot.prompt_tokens > 0:
         from agent.compaction.context_accounting import agent_context_suffix
-        mark = "~" if context_display_source(ctx) != "provider_usage" else ""
-        lines.append(t("gateway.usage.label_context", used=mark + _fmt(ctx.last_prompt_tokens),
-                       total=_fmt(ctx.context_length), pct=f"{mark}{pct:.0f}") + agent_context_suffix(agent))
-    if ctx.compression_count:
-        lines.append(t("gateway.usage.label_compressions", count=ctx.compression_count))
+        mark = _snapshot_mark(snapshot)
+        lines.append(t("gateway.usage.label_context", used=mark + _fmt(snapshot.used_tokens),
+                       total=_fmt(snapshot.context_window), pct=f"{mark}{snapshot.percent}")
+                     + agent_context_suffix(agent))
+    if snapshot is not None and snapshot.compression_count:
+        lines.append(t("gateway.usage.label_compressions", count=snapshot.compression_count))
     from agent.prompt_cache_clock import render_prompt_cache_state
     from gateway.session_usage import safe_warm_until
     if state := render_prompt_cache_state(safe_warm_until(agent)):
@@ -313,8 +338,9 @@ class GatewayStatusCommandsMixin:
             # SessionDB route recorded under an older default is history, not the current model.
             default_route = await asyncio.to_thread(self._status_next_turn_route, source, session_key)
             persisted_route, session_row = _routes_for_default(default_route, persisted_route, session_row)
+        snapshot = _live_snapshot(status_agent)
         model_name, provider_name, context_used, context_total, route = _status_model_route(
-            status_agent, active_override, persisted_route, session_row, session_entry
+            status_agent, active_override, persisted_route, session_row, session_entry, snapshot
         )
         if not context_total and model_name:
             # Same resolver /context uses (off-loop: it can probe /models). A window the resolver only
@@ -340,13 +366,14 @@ class GatewayStatusCommandsMixin:
             lines.append(t("gateway.status.model_provider", model=fields["model"], provider=fields["provider"]) + fallback)
         elif fields["model"]:
             lines.append(t("gateway.status.model", model=fields["model"]) + fallback)
-        from agent.compaction.ui.display import context_display_source
-        mark = "~" if context_display_source(getattr(status_agent, "context_compressor", None)) != "provider_usage" else ""
+        mark = _snapshot_mark(snapshot)
         if context_total:
-            pct = min(100, round((context_used / context_total) * 100))
             from agent.compaction.context_accounting import agent_context_suffix  # (pinned) / (fallback) for the agent's own window
-            compressor_total = _n(getattr(status_agent, "context_compressor", None), "context_length")
-            suffix = agent_context_suffix(status_agent) if compressor_total and compressor_total == context_total else ""
+            from_snapshot = snapshot is not None and snapshot.context_window == context_total
+            # The snapshot's percent when both figures are its own; a stored or resolved figure is priced here.
+            pct = (snapshot.percent if from_snapshot and context_used == snapshot.used_tokens
+                   else min(100, round((context_used / context_total) * 100)))
+            suffix = agent_context_suffix(status_agent) if from_snapshot else ""
             lines.append(t("gateway.status.context", used=mark + _fmt(context_used), total=_fmt(context_total),
                            pct=f"{mark}{pct}") + suffix)
         elif context_used:
@@ -501,15 +528,24 @@ class GatewayStatusCommandsMixin:
         expanded = event.get_command_args().strip().lower() in {"all", "full", "details"}
         # Running agent first (mid-turn), then cached agent (between turns).
         agent = self._resident_agent_for(read_session_key(self, source)) or None
-        ctx = getattr(agent, "context_compressor", None) if agent else None
+        snapshot = _live_snapshot(agent)
         used, context_length, model_name, window_suffix = await self._resolve_context_figures(
-            agent, ctx, session_entry, source
+            agent, snapshot, session_entry, source
         )
-        from agent.compaction.ui.display import context_display_source
-        mark = "~" if context_display_source(ctx) != "provider_usage" else ""
+        mark = _snapshot_mark(snapshot)
+        # Right after a compaction the live agent has no reading yet: keep its details, never a gauge from the
+        # pre-compaction figure (the snapshot carries none).
+        if snapshot is not None and snapshot.awaiting_real_usage and context_length > 0:
+            lines = [t("gateway.context.header"), "", t("gateway.context.model", model=model_name or "?"),
+                     t("gateway.context.window", total=_fmt(context_length)) + window_suffix, ""]
+            lines += _context_compressor_lines(agent, snapshot, used)
+            breakdown = await asyncio.to_thread(self._context_breakdown_block, agent, source, expanded) if agent else []
+            return "\n".join(lines + (["", *breakdown] if breakdown else []))
         # Gauge path: preserve the provenance of the selected occupancy figure.
         if used > 0 and context_length > 0:
-            pct = _pct(used, context_length)
+            # The snapshot's percent when the gauge shows its own reading; a stored or resolved figure is priced here.
+            own = snapshot is not None and (snapshot.context_window, snapshot.used_tokens) == (context_length, used)
+            pct = snapshot.percent if own else _pct(used, context_length)
             filled = round(pct / 100 * 24)
             lines = [
                 t("gateway.context.header"), "",
@@ -521,7 +557,7 @@ class GatewayStatusCommandsMixin:
                 "",
             ]
             # Full view — compression / throughput need the live agent.
-            lines += _context_compressor_lines(agent, ctx, used) if ctx is not None else [
+            lines += _context_compressor_lines(agent, snapshot, used) if snapshot is not None else [
                 t("gateway.context.detail_after_first")]
             # Per-category estimated breakdown (+ optional expanded listings). Same chars/4 engine
             # the desktop popover and /usage use; plain text (monospace isn't guaranteed on
@@ -542,13 +578,14 @@ class GatewayStatusCommandsMixin:
             t("gateway.context.detail_after_first"),
         ])
 
-    async def _resolve_context_figures(self, agent, ctx, session_entry, source):
-        """``(used, context_length, model_name, window_suffix)`` for /context: used = compressor -> SessionStore;
-        model = agent -> SessionDB row; window = compressor -> gateway model route -> model metadata. The suffix
-        is `` (pinned)`` / `` (fallback)`` from whichever source supplied the window."""
+    async def _resolve_context_figures(self, agent, snapshot, session_entry, source):
+        """``(used, context_length, model_name, window_suffix)`` for /context: used = the agent's
+        ``ContextSnapshot`` -> SessionStore; model = agent -> SessionDB row; window = snapshot -> gateway
+        model route -> model metadata. The suffix is `` (pinned)`` / `` (fallback)`` from whichever
+        source supplied the window."""
         from agent.compaction.context_accounting import agent_context_suffix, context_window_suffix
-        used = max(0, _n(ctx, "last_prompt_tokens")) or max(0, _int_value(getattr(session_entry, "last_prompt_tokens", 0)))
-        context_length = _n(ctx, "context_length")
+        used = _snapshot_used(snapshot, session_entry)
+        context_length = snapshot.context_window if snapshot is not None else 0
         suffix = agent_context_suffix(agent) if context_length else ""
         model_name = _clean_str(getattr(agent, "model", "")) if agent is not None else ""
         if not model_name and (store := self.persistence) is not None:

@@ -1274,11 +1274,10 @@ def _get_usage(agent) -> dict:
         "completion": g("session_completion_tokens"), "total": g("session_total_tokens"),
         "calls": g("session_api_calls"),
     }
-    comp = getattr(agent, "context_compressor", None)
-    if comp:
-        from agent.compaction.ui.display import context_usage_fields
-        usage.update(context_usage_fields(comp))
-        usage["compressions"] = getattr(comp, "compression_count", 0) or 0
+    from agent.compaction.ui.display import context_snapshot
+    if (snapshot := context_snapshot(agent)) is not None:
+        usage.update(snapshot.usage_fields())
+        usage["compressions"] = snapshot.compression_count
     # Cache-hit ratio + rolling latency/tps (CLI status-bar parity). Omitted, not fabricated, when there is no
     # data (Codex reports no latency; zero cache reads shows no hit% rather than an alarming 0).
     with contextlib.suppress(Exception):

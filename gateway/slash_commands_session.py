@@ -82,27 +82,29 @@ def _same_dm_origin(current, origin) -> bool:
     return bool(cur_pid) and cur_pid == org_pid
 
 
-def _manual_compression_reply_lines(summary: dict, compressor, focus_topic) -> list[str]:
+def _manual_compression_reply_lines(summary: dict, compression_state, focus_topic) -> list[str]:
     """Manual /compress confirmation lines, surfacing summariser/aux-model failures.
-    ``_last_compress_aborted`` = no usable summary, messages unchanged.  Provider exception text is
-    force-redacted at this UI boundary even when global redaction is off; an aux model recovered
+    *compression_state* is the attempt's ``CompactionOutcome`` (``engine_outcome``; an engine is read
+    through the same builder). ``aborted`` = no usable summary, messages unchanged.  Provider exception
+    text is force-redacted at this UI boundary even when global redaction is off; an aux model recovered
     via main is an info note so the user can fix their config."""
+    from agent.compaction.facts import CompactionOutcome
+    from agent.compaction.ui.display import engine_outcome
+    from agent.redact import redact_sensitive_text
+    facts = (compression_state if isinstance(compression_state, CompactionOutcome)
+             else engine_outcome(compression_state))
     lines = [f"🗜️ {summary['headline']}"]
     if focus_topic:
         lines.append(t("gateway.compress.focus_line", topic=focus_topic))
     lines.append(summary["token_line"])
     if summary["note"]:
         lines.append(summary["note"])
-    summary_err = getattr(compressor, "_last_summary_error", None)
-    if summary_err:
-        from agent.redact import redact_sensitive_text
-        summary_err = redact_sensitive_text(summary_err, force=True)
-    aux_fail_model = getattr(compressor, "_last_aux_model_failure_model", None)
-    if getattr(compressor, "_last_compress_aborted", False):
+    summary_err = redact_sensitive_text(facts.failure_text, force=True) if facts.failure_text else None
+    if facts.aborted:
         lines.append(t("gateway.compress.aborted", error=(summary_err or t("gateway.shared.unknown_error"))))
-    elif aux_fail_model:
-        aux_err = getattr(compressor, "_last_aux_model_failure_error", None) or t("gateway.shared.unknown_error")
-        lines.append(t("gateway.compress.aux_failed", model=aux_fail_model, error=aux_err))
+    elif facts.aux_fallback_model:
+        aux_err = facts.aux_fallback_error or t("gateway.shared.unknown_error")
+        lines.append(t("gateway.compress.aux_failed", model=facts.aux_fallback_model, error=aux_err))
     return lines
 
 
@@ -233,15 +235,17 @@ async def _compress_codex_app_server_outcome(
     agent = runner._cached_agent_for(session_key, lockless_fallback=True)
     if agent is None or agent is _AGENT_PENDING_SENTINEL or getattr(agent, "_codex_session", None) is None:
         return ManualCompressionOutcome(t("gateway.compress.codex_nothing"), "noop")
-    compressor = getattr(agent, "context_compressor", None)
-    count_before = getattr(compressor, "compression_count", 0)
+    from agent.compaction.host_views import agent_engine
+    from agent.compaction.ui.display import engine_outcome
+    compressor = agent_engine(agent)
+    count_before = engine_outcome(compressor).compression_count or 0
     try:
         await runner._run_in_executor_with_context(
             lambda: agent._compress_context([], "", force=True, task_id=session_id or "default", trigger=trigger))
     except Exception as exc:
         logger.warning("Codex app-server /compress failed: %s", exc, exc_info=True)
         return ManualCompressionOutcome(t("gateway.compress.failed", error=exc), "failed")
-    if getattr(compressor, "compression_count", 0) > count_before:
+    if (engine_outcome(compressor).compression_count or 0) > count_before:
         return ManualCompressionOutcome(t("gateway.compress.codex_compacted"), "compressed")
     return ManualCompressionOutcome(t("gateway.compress.codex_incomplete"), "noop")
 
@@ -970,6 +974,7 @@ class GatewaySessionCommandsMixin:
         """Build a temporary agent, run the shared compress core, persist, and return text + status."""
         from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
         from agent.compaction.modes.manual import compress_now, render_compress_result
+        from agent.compaction.ui.display import engine_outcome
         from gateway.run_turn_hygiene import compaction_agent_scope
 
         session_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
@@ -1010,7 +1015,7 @@ class GatewaySessionCommandsMixin:
             if result.status != "compressed":
                 return ManualCompressionOutcome("\n".join(render_compress_result(result)), "noop")
             reply_text = "\n".join(_manual_compression_reply_lines(
-                result.summary, tmp_agent.context_compressor, request.focus_topic))
+                result.summary, engine_outcome(tmp_agent.context_compressor), request.focus_topic))
             if not result.committed:
                 status = "failed" if (result.summary or {}).get("aborted") else "noop"
                 return ManualCompressionOutcome(reply_text, status)

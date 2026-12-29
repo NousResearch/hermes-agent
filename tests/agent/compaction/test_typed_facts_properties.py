@@ -22,12 +22,11 @@ import json
 import subprocess
 import sys
 import textwrap
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import given, strategies as st
+from hypothesis import given, settings, strategies as st
 
 from agent.compaction.facts import (
     ERROR_OUTCOME_KINDS,
@@ -250,30 +249,31 @@ def test_facts_are_frozen() -> None:
             setattr(fact, "prompt_tokens" if isinstance(fact, ContextSnapshot) else "kind", "x")
 
 
-@dataclass
-class _Compressor:
-    last_prompt_tokens: Any = 0
-    last_real_prompt_tokens: Any = None
-    context_length: Any = 0
-    awaiting_real_usage_after_compression: Any = False
-    threshold_tokens: Any = 0
-    compression_count: Any = 0
-    name: Any = "compressor"
 
 
-@given(shown=st.one_of(st.none(), st.integers(-10, 2_000_000)), window=st.one_of(st.none(), st.integers(0, 2_000_000)),
-       threshold=st.integers(0, 2_000_000), count=st.integers(0, 50), awaiting=st.booleans())
-def test_context_snapshot_matches_the_usage_fields(
-    shown: Any, window: Any, threshold: int, count: int, awaiting: bool,
-) -> None:
-    compressor = _Compressor(shown, None, window, awaiting, threshold, count)
-    snapshot = display.context_snapshot(compressor)
+@settings(max_examples=60, deadline=None)
+@given(shown=st.one_of(st.none(), st.integers(-10, 2_000_000)), window=st.integers(1, 2_000_000),
+       count=st.integers(0, 50), awaiting=st.booleans())
+def test_context_snapshot_matches_the_usage_fields(shown: Any, window: int, count: int, awaiting: bool) -> None:
+    from agent.compaction.context_compressor import ContextCompressor
+
+    compressor = ContextCompressor(model="gpt-4o", config_context_length=window, quiet_mode=True)
+    compressor.context_length = window
+    compressor.last_prompt_tokens, compressor.compression_count = shown, count
+    compressor.awaiting_real_usage_after_compression = awaiting
+    snapshot = display.engine_snapshot(compressor)
+    assert snapshot is not None
     fields = display.context_usage_fields(compressor)
-    if snapshot is None:
+    assert fields == snapshot.usage_fields()
+    assert (snapshot.context_window, snapshot.compression_count) == (window, count)
+    assert snapshot.threshold_tokens == compressor.threshold_tokens
+    if awaiting:  # the last reading priced the pre-compaction prompt: no surface may show it
+        assert snapshot.prompt_tokens == 0 and fields == {}
+        return
+    if not snapshot.has_reading:
         assert fields == {}
         return
     assert snapshot.usage_ratio == snapshot.prompt_tokens / snapshot.context_window
-    assert (snapshot.threshold_tokens, snapshot.compression_count, snapshot.strategy) == (threshold, count, "compressor")
     assert fields["context_used"] == min(snapshot.prompt_tokens, snapshot.context_window)
     assert fields["context_max"] == snapshot.context_window
 

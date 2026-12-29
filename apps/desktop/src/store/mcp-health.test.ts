@@ -73,7 +73,10 @@ vi.mock('@/store/session', () => ({
   $gatewayState: mocks.gatewayState
 }))
 
-const { shouldNotify, startMcpHealthChecker, stopMcpHealthChecker } = await import('./mcp-health')
+const { shouldNotify, startMcpHealthChecker, stopMcpHealthChecker, syncMcpServerConfigLogos } = await import(
+  './mcp-health'
+)
+const { clearAllMcpServerLogos, getMcpServerLogosForOwner } = await import('./mcp-server-logos')
 
 type Status = 'error' | 'needs-auth' | 'offline' | 'ok'
 
@@ -302,4 +305,34 @@ it('reads config and runtime status from the same connection as the active windo
   expect(mocks.getHermesConfigRecord).toHaveBeenCalledWith({ connectionId: 'remote-1', profile: 'default' })
   expect(mocks.mcpStatus).toHaveBeenCalledWith('remote-1', 'default')
   expect(mocks.notify.mock.calls[0][0].id).toBe('mcp-health-remote-1::default::remote')
+})
+
+it('publishes sanitized config logos per owner even when mcp.servers.status fails and updates on config sync', async () => {
+  clearAllMcpServerLogos()
+  mocks.apiScope.set({ connectionId: 'remote-2', profile: 'work' })
+  mocks.activeProfile.set('work')
+  mocks.getHermesConfigRecord.mockResolvedValue({
+    mcp_servers: {
+      'edge-prod': { url: 'https://mcp.cloudflare.com/mcp' }
+    }
+  })
+  mocks.mcpStatus.mockRejectedValueOnce(new Error('status rpc unsupported'))
+
+  startMcpHealthChecker()
+  mocks.gatewayState.set('open')
+  await flush()
+  await flush()
+
+  expect(getMcpServerLogosForOwner('remote-2::work')).toEqual({
+    edge_prod: { url: 'https://mcp.cloudflare.com/mcp' }
+  })
+  expect(getMcpServerLogosForOwner('default')).toEqual({})
+
+  syncMcpServerConfigLogos(
+    { 'edge-prod': { url: 'https://mcp.example.org/mcp' } },
+    { connectionId: 'remote-2', profile: 'work' }
+  )
+  expect(getMcpServerLogosForOwner('remote-2::work')).toEqual({
+    edge_prod: { url: 'https://mcp.example.org/mcp' }
+  })
 })

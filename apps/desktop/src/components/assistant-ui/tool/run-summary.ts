@@ -1,6 +1,7 @@
 import { translateNow } from '@/i18n'
 import { summarizeShellCommand } from '@/lib/summarize-command'
 import { firstStringField } from '@/lib/text'
+import { externalServiceIdentity, resolveEffectiveToolNames } from '@/lib/tool-service-logo'
 
 import {
   compactPreview,
@@ -227,12 +228,33 @@ export function summarizeToolRun(tools: readonly ToolCallLike[], live: boolean):
 
   const byCategory = new Map<RunCategory, ToolCallLike[]>()
   const skillClauses: string[] = []
+  const integrationServices = new Map<string, string>()
+  const liveServices = new Set<string>()
 
   for (const tool of tools) {
     const skill = skillActivityTitle(tool, live)
 
     if (skill) {
       skillClauses.push(skill)
+
+      continue
+    }
+
+    const effectiveNames = resolveEffectiveToolNames(tool.toolName, tool.args)
+    const identities = effectiveNames
+      .map(name => externalServiceIdentity(name))
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+
+    if (identities.length > 0) {
+      for (const identity of identities) {
+        if (!integrationServices.has(identity.key)) {
+          integrationServices.set(identity.key, identity.title)
+        }
+
+        if (live && tool === narrating) {
+          liveServices.add(identity.key)
+        }
+      }
 
       continue
     }
@@ -247,6 +269,9 @@ export function summarizeToolRun(tools: readonly ToolCallLike[], live: boolean):
     }
   }
 
+  const integrationClauses = [...integrationServices.entries()].map(([key, title]) =>
+    translateNow(liveServices.has(key) ? 'assistant.tool.usingIntegration' : 'assistant.tool.usedIntegration', title)
+  )
   const clauses = CATEGORY_ORDER.flatMap(category => {
     const group = byCategory.get(category)
 
@@ -259,5 +284,7 @@ export function summarizeToolRun(tools: readonly ToolCallLike[], live: boolean):
     clauses.push(translateNow('assistant.tool.failedCalls', failed))
   }
 
-  return [...skillClauses, ...clauses].map((text, index) => (index === 0 ? text : lowerFirst(text))).join(', ')
+  return [...integrationClauses, ...skillClauses, ...clauses]
+    .map((text, index) => (index === 0 ? text : lowerFirst(text)))
+    .join(', ')
 }

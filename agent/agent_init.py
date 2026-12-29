@@ -2036,13 +2036,12 @@ def init_agent(
         from hermes_cli.auth import normalize_actual_base_url
         base_url = normalize_actual_base_url(base_url)
     agent.base_url = base_url or ""
+    from hermes_cli.runtime_provider_custom import runtime_names
+    provider, requested_provider = runtime_names(provider, base_url, requested_provider)
     provider_name = provider.strip().lower() if isinstance(provider, str) and provider.strip() else None
     agent.provider = provider_name or ""
-    agent.requested_provider = (
-        requested_provider.strip().lower()
-        if isinstance(requested_provider, str) and requested_provider.strip()
-        else agent.provider
-    )
+    agent.requested_provider = (requested_provider.strip().lower() if isinstance(requested_provider, str)
+                                and requested_provider.strip() else agent.provider)
     agent.capabilities = {
         key: value for key, value in (capabilities or {}).items()
         if isinstance(key, str) and isinstance(value, bool)

@@ -299,7 +299,30 @@ def custom_spelling(name: str, providers: Any) -> str:
     """``name``, or ``custom:<name>`` when it is the bare key an entry is saved under (:func:`selectable_entry_id`):
     for checks that tell a custom endpoint from a built-in by its prefix. Never resolve it: another entry owns it."""
     key = _normalize_custom_provider_name(str(name or ""))
-    return f"custom:{key}" if key and not key.startswith("custom:") and selectable_entry_id(key, key, providers) == key else name
+    if not key or key.startswith("custom:") or selectable_entry_id(key, key, providers) != key:
+        return name
+    # A built-in's name still means the built-in when the entry gives its address only as ``baseUrl``.
+    return name if _shadowed_by_builtin(key) and builtin_name_user_entry(key, providers) is None else f"custom:{key}"
+
+
+def runtime_names(provider: Any, base_url: Any, requested_provider: Any = None) -> tuple[Any, Any]:
+    """The ``(provider, requested_provider)`` a live agent carries for a saved name: ``custom`` plus the name, as
+    resolution returns them, for an entry saved under a bare key that is a built-in's id too, on that entry's host
+    (its wire may drop the ``/v1``). A built-in's id there would apply its sign-in refresh and client rules."""
+    from hermes_cli.models_detect import custom_current
+    from utils import same_base_url_origin
+    if isinstance(provider, str) and custom_current(provider) != provider and _shadowed_by_builtin(_normalize_custom_provider_name(provider)):
+        entry = _get_named_custom_provider(provider, resolve_credentials=False)
+        if entry and base_url and same_base_url_origin(_entry_url(entry), str(base_url)):
+            return "custom", provider
+    return provider, requested_provider or provider
+
+
+def live_agent_name(agent: Any) -> Any:
+    """The name *agent*'s provider is saved under: its entry's where :func:`runtime_names` made it ``custom``."""
+    provider, requested = getattr(agent, "provider", ""), getattr(agent, "requested_provider", "")
+    named = provider == "custom" and runtime_names(requested, getattr(agent, "base_url", ""))[0] == "custom"
+    return requested if named else provider
 
 
 def selectable_entry_id(display_name: str, provider_key: str, providers: Any) -> str:

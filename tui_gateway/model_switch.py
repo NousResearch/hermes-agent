@@ -191,8 +191,8 @@ def _switch_request(raw_input: str, parsed_flags, persist_override) -> tuple[str
 def _current_model_runtime(agent, explicit_provider: str) -> tuple:
     """(provider, model, base_url, api_key) to switch from: live agent, else configured runtime."""
     if agent:
-        return tuple(
-            getattr(agent, k, "") or "" for k in ("provider", "model", "base_url", "api_key"))
+        from hermes_cli.runtime_provider_custom import live_agent_name
+        return live_agent_name(agent) or "", *(getattr(agent, k, "") or "" for k in ("model", "base_url", "api_key"))
     current_model = _resolve_model()
     if explicit_provider:
         return explicit_provider.strip(), current_model, "", ""

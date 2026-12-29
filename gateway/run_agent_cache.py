@@ -281,7 +281,7 @@ class GatewayAgentCacheMixin:
         provider = primary.get("provider", getattr(agent, "provider", "")) or ""
         # An override whose provider was unavailable this turn ran on the default route instead.
         override = self._session_model_override(session_key) or {}
-        if override.get("model") and override.get("provider") in (None, "", provider):
+        if override.get("model") and override.get("provider") in (None, "", provider, primary.get("requested_provider")):
             model = override["model"]
         elif policy_model:
             model = policy_model

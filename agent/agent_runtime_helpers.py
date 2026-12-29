@@ -1733,12 +1733,12 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
     agent.client = agent._create_openai_client(dict(agent._client_kwargs), reason="switch_model", shared=True)
 
 
-def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_mode, old_provider, old_norm, new_norm) -> None:
+def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_mode, old_provider, old_norm, new_norm, requested=None) -> None:
     """Swap identity/transport fields, reload the pool, rebuild the client (rolled back by the caller on error)."""
     # Clear the per-config override so the new model's context window is re-resolved.
     agent._config_context_length = None
     agent.model = new_model
-    agent.provider = agent.requested_provider = new_provider
+    agent.provider, agent.requested_provider = new_provider, requested or new_provider
     # Re-read reasoning_echo so the flag reflects the new primary model (see _reasoning_echo_opt_in).
     agent._reasoning_echo_flag = agent._read_reasoning_echo_from_config()
     # Empty base_url while the provider changes means upstream resolution failed; falling back to
@@ -1766,7 +1766,7 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
         agent._credential_pool_entry_id = None
         try:
             from agent.custom_entry_pool import load_route_pool
-            agent._credential_pool = load_route_pool(new_provider, agent.base_url)
+            agent._credential_pool = load_route_pool(new_provider, agent.base_url, requested)
         except Exception as _pool_exc:
             logger.warning(
                 "switch_model: credential pool reload failed for %s (%s); "
@@ -1900,16 +1900,16 @@ def switch_model(
     # pool's entries. Only reload when the provider actually changed (or the pool was missing) —
     # re-selecting the same provider must not churn the pool reference. A reload failure is logged +
     # swallowed: the switch itself must still complete.
-    old_norm = (old_provider or "").strip().lower()
+    from hermes_cli.runtime_provider_custom import live_agent_name, runtime_names
+    old_norm = (live_agent_name(agent) or "").strip().lower()
     new_norm = (new_provider or "").strip().lower()
+    new_provider, requested = runtime_names(new_provider, base_url or agent.base_url)  # the norms keep the saved names
     api_mode, base_url, destination_capabilities = _resolve_switch_destination(
-        agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm
-    )
+        agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm)
     snapshot = _snapshot_switch_state(agent)
     try:
         _swap_switch_runtime(
-            agent, new_model, new_provider, api_key, base_url, api_mode, old_provider, old_norm, new_norm
-        )
+            agent, new_model, new_provider, api_key, base_url, api_mode, old_provider, old_norm, new_norm, requested)
     except Exception:
         _restore_switch_snapshot(agent, snapshot)
         raise

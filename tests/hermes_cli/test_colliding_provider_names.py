@@ -661,3 +661,91 @@ def test_a_session_snapshot_still_names_the_shared_pool_of_its_entry():
             for key in ("shared", "shared-1")])
     snapshot = {"name": "Shared", "provider_key": "shared-1", "base_url": A_URL, "declares_credential": True}
     assert "custom:shared" in _pool_keys_for_custom_entry("shared", snapshot)
+
+
+@ORDERS
+@pytest.mark.parametrize("name", ["nous", "opencode-go"])
+def test_an_entry_keyed_like_a_builtin_keeps_its_declared_wire(name, prefixed_first):
+    """Those built-ins pick the wire per model; an entry's wire is the one it declares, on a switch and on resume."""
+    from hermes_cli.model_switch import model_derived_api_mode
+
+    wire = {"transport": "anthropic_messages"}
+    config = _write(_rows(name, a=wire, b=wire), prefixed_first)
+    for picked, url in ((name, B_URL), (f"custom:{name}", A_URL)):
+        result = _switch(config, "m", "openrouter", explicit_provider=picked)
+        assert (result.target_provider, result.base_url, result.api_mode) == (picked, url, "anthropic_messages")
+        assert model_derived_api_mode(picked, "m") is None
+
+
+def test_a_builtins_name_keeps_its_wire_rule_beside_an_entry_it_does_not_reach():
+    from hermes_cli.model_switch import model_derived_api_mode
+    from hermes_cli.runtime_provider_custom import runtime_names
+
+    (prefixed, a), (name, b) = _rows("nous")
+    _write([(prefixed, a), (name, {"baseUrl": b["api"], "api_key": b["api_key"]})])
+    assert model_derived_api_mode("nous", "m") == "chat_completions"
+    _write(_rows("nous"))  # reached by name, but this agent runs on the built-in's own address
+    assert runtime_names("nous", "https://inference-api.nousresearch.com/v1") == ("nous", "nous")
+
+
+@ORDERS
+@pytest.mark.parametrize("name", ["nous", "opencode-go", "chatgpt", "relay"])
+def test_a_live_agent_on_an_entry_never_takes_the_builtins_sign_in(name, prefixed_first, monkeypatch):
+    from run_agent import AIAgent
+    from tui_gateway.model_switch import _current_model_runtime
+
+    monkeypatch.setattr("hermes_cli.auth.resolve_nous_runtime_credentials", lambda **_: {
+        "api_key": "tok-test-portal", "base_url": "https://portal.example.test/v1"})
+    config = _write(_rows(name, b_url=A_URL), prefixed_first)  # two accounts on one address
+    quiet = {"quiet_mode": True, "skip_context_files": True, "skip_memory": True}
+    built = AIAgent(model="m", provider=name, base_url=A_URL, api_key=KEYS[B_URL], **quiet)
+    moved = AIAgent(model="m", provider=f"custom:{name}", base_url=A_URL, api_key=KEYS[A_URL], **quiet)
+    pick = _switch(config, "m", f"custom:{name}", explicit_provider=name)
+    moved.switch_model(pick.new_model, pick.target_provider, api_key=pick.api_key, base_url=pick.base_url, api_mode=pick.api_mode)
+    for agent in (built, moved):
+        # Only a built-in's id needs another adapter; any other name also finds the entry's own timeouts.
+        assert (agent.provider, agent.requested_provider) == ("custom" if name in {"nous", "opencode-go"} else name, name)
+        assert not agent._try_refresh_nous_client_credentials(force=True)
+        assert (agent.base_url, agent.api_key) == (A_URL, KEYS[B_URL])
+        # A model both entries list stays on this one.
+        assert _switch(config, "m", _current_model_runtime(agent, "")[0]).target_provider == name
+    assert moved._credential_pool.provider == name
+
+
+def test_a_live_agent_keeps_its_entry_when_the_wire_drops_v1(monkeypatch):
+    """An ``opencode-*`` entry that declares no wire takes it from the model; the Messages one drops ``/v1``."""
+    from run_agent import AIAgent
+
+    monkeypatch.setenv("OPENCODE_GO_API_KEY", "tok-test-ambient-builtin")
+    config = _write(_rows("opencode-go", b={"models": {"claude-sonnet-4": {}}}))
+    agent = AIAgent(model="m", provider="custom:opencode-go", base_url=A_URL, api_key=KEYS[A_URL],
+                    quiet_mode=True, skip_context_files=True, skip_memory=True)
+    pick = _switch(config, "claude-sonnet-4", "custom:opencode-go", explicit_provider="opencode-go")
+    agent.switch_model(pick.new_model, pick.target_provider, api_key=pick.api_key, base_url=B_URL.removesuffix("/v1"),
+                       api_mode="anthropic_messages")
+    assert (agent.provider, agent.requested_provider) == ("custom", "opencode-go")
+    assert not agent._credential_pool.entries()  # the built-in's own key is no key of this entry
+
+
+def test_a_second_pick_on_an_entry_is_no_provider_change():
+    from run_agent import AIAgent
+
+    config = _write(_rows("nous"))
+    _store({"nous": [_row("b", KEYS[B_URL], base_url=B_URL)]})
+    agent = AIAgent(model="m", provider="nous", base_url=B_URL, api_key=KEYS[B_URL], quiet_mode=True,
+                    skip_context_files=True, skip_memory=True)
+    agent._fallback_chain = chain = [{"provider": "custom", "model": "f"}, {"provider": "deepseek", "model": "f"}]
+    pick = _switch(config, "only-b", "nous")
+    agent.switch_model(pick.new_model, pick.target_provider, api_key=pick.api_key, base_url=pick.base_url, api_mode=pick.api_mode)
+    assert agent._fallback_chain == chain
+    assert agent._credential_pool.provider == "nous"
+    agent.switch_model("m", "custom", api_key="tok-test-bare", base_url="https://bare.example.test/v1", api_mode="chat_completions")
+    assert getattr(agent._credential_pool, "provider", None) != "nous"  # a bare endpoint is another route
+
+
+def test_a_picked_entrys_model_is_the_cached_agents_baseline():
+    from gateway.run_agent_cache import GatewayAgentCacheMixin
+
+    runner = SimpleNamespace(_session_model_override=lambda _key: {"model": "picked", "provider": "relay"})
+    agent = SimpleNamespace(_primary_runtime={"provider": "custom", "requested_provider": "relay", "base_url": B_URL})
+    assert GatewayAgentCacheMixin._fallback_baseline_model(runner, "s", None, agent, policy_model="default") == "picked"

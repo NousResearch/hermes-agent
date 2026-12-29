@@ -1736,7 +1736,8 @@ def model_derived_api_mode(provider: str, model: str, api_key: str = "") -> Opti
     api_mode from an earlier model of such a provider is never authoritative — resume paths must call this
     instead of honoring the row (#96066)."""
     from hermes_cli.models import opencode_provider_family
-    key = str(provider or "").strip().lower()
+    from hermes_cli.models_detect import custom_current
+    key = custom_current(str(provider or "").strip().lower())  # an entry's own wire, not the built-in's it is keyed like
     override = _PROVIDER_API_MODE_OVERRIDES.get(opencode_provider_family(key) or key)
     if override is None and key:
         from providers import get_provider_profile
@@ -1751,25 +1752,26 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
     """COMMON PATH part 3: final api_mode / base_url shaping, metadata, warnings."""
     from hermes_cli.runtime_provider_custom import persisted_provider_id
     st.target_provider = persisted_provider_id(st.target_provider, st.user_providers)
-    derived = model_derived_api_mode(st.target_provider, st.new_model, st.api_key)
+    spelled = custom_spelling(st.target_provider, st.user_providers)  # no built-in's rules for an entry keyed like it
+    derived = model_derived_api_mode(spelled, st.new_model, st.api_key)
     if derived is not None:
         st.api_mode = derived
     if not st.api_mode:
-        st.api_mode = determine_api_mode(st.target_provider, st.base_url, model=st.new_model)
+        st.api_mode = determine_api_mode(spelled, st.base_url, model=st.new_model)
 
     # OpenCode base URLs end with /v1 for OpenAI-compatible models but the Anthropic SDK prepends
     # its own /v1/messages: strip for anthropic_messages, re-append for
     # chat_completions/codex_responses (mirrors resolve_runtime_provider).
     from hermes_cli.models import normalize_opencode_base_url, opencode_provider_family
-    if opencode_provider_family(st.target_provider) is not None and isinstance(st.base_url, str):
-        st.base_url = normalize_opencode_base_url(st.target_provider, st.api_mode, st.base_url)
+    if opencode_provider_family(spelled) is not None and isinstance(st.base_url, str):
+        st.base_url = normalize_opencode_base_url(spelled, st.api_mode, st.base_url)
 
-    capabilities = get_model_capabilities(st.target_provider, st.new_model, allow_network=True)
+    capabilities = get_model_capabilities(spelled, st.new_model, allow_network=True)
     from agent.compaction.modes.native import resolve_native_compaction_capabilities
     runtime_capabilities = resolve_native_compaction_capabilities(
-        model=st.new_model, base_url=st.base_url, provider=st.target_provider,
-        is_codex_backend=st.target_provider.strip().lower() == "openai-codex")
-    model_info = get_model_info(st.target_provider, st.new_model, allow_network=True)
+        model=st.new_model, base_url=st.base_url, provider=spelled,
+        is_codex_backend=spelled.strip().lower() == "openai-codex")
+    model_info = get_model_info(spelled, st.new_model, allow_network=True)
 
     warnings = [w for w in (st.validation.get("message"), _check_hermes_model_warning(st.new_model)) if w]
 

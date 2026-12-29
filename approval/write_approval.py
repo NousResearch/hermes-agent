@@ -54,11 +54,17 @@ def write_approval_enabled(subsystem: str) -> bool:
     if subsystem not in _SUBSYSTEMS:
         return False
     try:
-        from approval.context import setting_unverifiable  # health: allow PLC0415 -- deferred like the config loader below
         from hermes_cli.config import load_config, cfg_get
         config = load_config()
-        return (_normalize_enabled(cfg_get(config, subsystem, CONFIG_KEY, default=False))
-                or setting_unverifiable(config, _MAYBE_ON_RE))
+        if _normalize_enabled(cfg_get(config, subsystem, CONFIG_KEY, default=False)):
+            return True
+        from hermes_cli.config_read_errors import FailedConfigRead  # health: allow PLC0415 -- deferred like the config loader above
+        if not (isinstance(config, FailedConfigRead) and config.fallback == "defaults"):
+            return False
+        # Only once the file failed: a process that outlived an update may hold an approval.context without
+        # this name, and must keep honouring a config it can read.
+        from approval.context import setting_unverifiable  # health: allow PLC0415 -- deferred like the config loader above
+        return setting_unverifiable(config, _MAYBE_ON_RE)
     except Exception:
         logger.warning("%s.%s could not be read; holding the write for approval", subsystem, CONFIG_KEY, exc_info=True)
         return True

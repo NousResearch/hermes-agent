@@ -102,6 +102,21 @@ def test_config_loader_error_holds_the_memory_write(hermes_home, monkeypatch):
     assert r.get("staged") is True
     assert "hold me" not in json.dumps(store._entries_for("memory"))
 
+
+@pytest.mark.parametrize("tail, held", [("", False), (_BROKEN_YAML, True)], ids=["healthy", "broken"])
+def test_process_that_outlived_an_update_honours_a_readable_config(hermes_home, monkeypatch, tail, held):
+    """The loaded approval.context may predate ``setting_unverifiable``; only a broken config needs it."""
+    from approval import context
+    from tools.memory_tool import memory_tool, MemoryStore
+    monkeypatch.delattr(context, "setting_unverifiable")
+    with open(os.path.join(hermes_home, "config.yaml"), "w", encoding="utf-8") as f:
+        f.write("memory:\n  write_approval: false\nskills:\n  write_approval: false\n" + tail)
+    store = MemoryStore(); store.load_from_disk()
+    r = json.loads(memory_tool("add", "memory", "save me", store=store))
+    assert bool(r.get("staged")) is held
+    assert ("save me" in json.dumps(store._entries_for("memory"))) is not held
+    assert wa.write_approval_enabled("skills") is held
+
 # ---------------------------------------------------------------------------
 # Memory gate
 # ---------------------------------------------------------------------------

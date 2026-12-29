@@ -127,6 +127,36 @@ def test_card_fields_fill_while_the_gift_card_boxes_beside_them_stay_empty(fill_
     assert page.writes == [{2: _CARD["card_number"], 3: "07/29", 4: _CARD["cvc"]}]
 
 
+def test_monetico_card_fields_fill_number_holder_expiry_and_the_verification_code(fill_card):
+    """Monetico payment forms name their fields Ecom_Payment_Card_* with no autocomplete attribute:
+    number, holder, separate expiry month/year and the security code ("Card verification") all fill."""
+    out, page, _ = fill_card([
+        _box(0, "Numéro de carte", "Ecom_Payment_Card_Number"),
+        _box(1, "Titulaire", "Ecom_Payment_Card_Name"),
+        _box(2, "Mois d'expiration", "Ecom_Payment_Card_ExpDate_Month"),
+        _box(3, "Année d'expiration", "Ecom_Payment_Card_ExpDate_Year"),
+        _box(4, "Code de vérification", "Ecom_Payment_Card_Verification"),
+    ])
+    assert out["success"] is True
+    assert out["fields"] == ["cc-csc", "cc-exp-month", "cc-exp-year", "cc-name", "cc-number"], out
+    assert page.writes == [{0: _CARD["card_number"], 1: _CARD["cardholder_name"],
+                            2: "07", 3: "2029", 4: _CARD["cvc"]}]
+
+
+@pytest.mark.parametrize("wording, token", [
+    ("Card verification code", "cc-csc"),
+    ("Card verification value", "cc-csc"),
+    ("Cryptogramme", "cc-csc"),
+    ("CVV2", "cc-csc"),
+    ("Email verification code", None),       # a code box is not the CVV
+    ("Gift card verification code", None),   # nor does another card's code take it
+])
+def test_verification_wording_is_the_cvv_only_when_it_names_the_card(wording, token):
+    control = LoginControl.from_dict({**_box(0, wording), "texts": [wording]})
+    classified = classify_checkout_control(control)
+    assert (classified.token if classified else None) == token
+
+
 def test_a_combined_credit_or_gift_card_field_still_takes_the_card_number(fill_card):
     """A field whose own text names a payment card accepts one, whatever else it accepts."""
     out, page, _ = fill_card([_box(0, "Credit or gift card number")])

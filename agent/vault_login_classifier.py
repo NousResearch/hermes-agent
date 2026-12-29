@@ -35,10 +35,15 @@ ADDRESS_AUTOFILL_TOKENS = ("address-line1", "address-line2", "address-level2", "
                            "postal-code", "country-name", "country")
 _CHECKOUT_HEURISTICS = (
     (re.compile(r"\b(?:card\s*number|cardnumber|ccnumber|cc\s*num|pan)\b"), "cc-number"),
-    (re.compile(r"\b(?:name\s*on\s*card|cardholder|cc\s*name|ccname)\b"), "cc-name"),
-    (re.compile(r"\b(?:cvc|cvv|csc|security\s*code|card\s*code)\b"), "cc-csc"),
-    (re.compile(r"\b(?:exp(?:iry|iration)?\s*month|exp\s*mm|ccmonth)\b"), "cc-exp-month"),
-    (re.compile(r"\b(?:exp(?:iry|iration)?\s*year|exp\s*yy(?:yy)?|ccyear)\b"), "cc-exp-year"),
+    (re.compile(r"\b(?:name\s*on\s*card|cardholder|cc\s*name|ccname|card\s*name)\b"), "cc-name"),
+    # Card-security boxes: WHATWG "security code", CVV/CVC/CSC/CVN (+ the "2" some PSPs append), the
+    # "card verification [code|number|value]" wording (Monetico's Ecom_Payment_Card_Verification) and
+    # the French "cryptogramme". A bare "verification code" stays out (email/SMS codes are not the CVV).
+    (re.compile(r"\b(?:cvc|cvv|csc|cvn)(?:2)?\b"
+                r"|\b(?:security\s*code|card\s*code|card\s*verification(?:\s*(?:code|number|value))?"
+                r"|cryptogramme)\b"), "cc-csc"),
+    (re.compile(r"\b(?:exp(?:iry|iration|date)?\s*month|exp\s*mm|ccmonth)\b"), "cc-exp-month"),
+    (re.compile(r"\b(?:exp(?:iry|iration|date)?\s*year|exp\s*yy(?:yy)?|ccyear)\b"), "cc-exp-year"),
     (re.compile(r"\b(?:exp(?:iry|iration)?(?:\s*date)?|mm\s*yy|valid\s*thru)\b"), "cc-exp"),
     (re.compile(r"\b(?:address\s*(?:line\s*)?2|apt|suite|unit)\b"), "address-line2"),
     (re.compile(r"\b(?:address(?:\s*line\s*1)?|street)\b"), "address-line1"),

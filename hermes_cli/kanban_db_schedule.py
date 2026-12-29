@@ -172,6 +172,8 @@ def schedule_task(
 
     deadline = resolve_deadline(reason, until)
     with _kb.write_txn(conn):
+        if _kb.review_stop.held(conn, task_id):
+            return False
         params: list[Any] = [deadline, task_id]
         sql = """
             UPDATE tasks

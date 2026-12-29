@@ -330,6 +330,8 @@ _SPECS = [
         _bulk_ids("schedule"),
     ], help="Park one or more tasks in Scheduled (waiting on time, not human input)"),
     _cmd("unblock", [
+        _arg("--clean-replacement", metavar="DISPOSITION",
+             help="Owner decision authorizing one clean replacement after a review stop (one card only)."),
         _reason("Optional reason/note — recorded as a comment before unblocking. Quote multi-word reasons."),
         _TASK_IDS,
     ], help="Return blocked/scheduled tasks to ready, or todo while parents remain open"),
@@ -342,7 +344,10 @@ _SPECS = [
              help="Override the live-claim guard: move a running, claimed "
                   "task to review even without owning its run (clears the worker's claim)."),
     ], help="Move a task to 'review' (implementation done, awaiting review) — NOT a block"),
-    _cmd("request-changes", [_TASK_ID, _arg("reason", nargs="+", help="Concrete changes required before re-review")],
+    _cmd("request-changes", [
+        _TASK_ID, _arg("reason", nargs="+", help="Concrete changes required before re-review"),
+        _arg("--defect-class", help="Unresolved defect class for the review stop"),
+    ],
          help="Reviewer verdict: return the active review run to its implementer"),
     _cmd("reopen-review", [
         _TASK_IDS,

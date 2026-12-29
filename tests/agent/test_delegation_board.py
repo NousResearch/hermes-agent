@@ -339,3 +339,110 @@ def test_renewal_supersedes_the_lease_but_keeps_both_generations_in_history(monk
     register = json.loads(board._claims_path("b1").read_text(encoding="utf-8"))
     assert [record["n"] for record in register["claims"]] == [3]
     assert [record["n"] for record in register["history"]] == [1, 3]
+
+
+def _contradictory_register(shape: str) -> dict:
+    """A register whose rows are each valid-shaped but contradict one another."""
+    _entry, _conflicts = board.claim("b1", "task", "alpha", ttl_minutes=1440)
+    register = board._claims_path("b1")
+    data = json.loads(register.read_text(encoding="utf-8"))
+    lease = dict(data["claims"][0])
+    other = dict(lease, subject="other subject")
+    mutations = {
+        "duplicate_history_number": {"history": [lease, other]},
+        "duplicate_claims_number": {"claims": [lease, other]},
+        "history_disagrees": {"history": [dict(lease, subject="different subject")]},
+        "empty_history": {"history": []},
+    }
+    data.update(mutations[shape])
+    return data
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "duplicate_history_number",
+        "duplicate_claims_number",
+        "history_disagrees",
+        "empty_history",
+    ],
+)
+def test_a_contradictory_claim_register_fails_closed(shape):
+    """Row validation is not register consistency: unique G identity within
+    each projection, identical overlapping records, and no live lease missing
+    from a history that was never trimmed."""
+    data = _contradictory_register(shape)
+    register = board._claims_path("b1")
+    raw = json.dumps(data)
+    register.write_text(raw, encoding="utf-8")
+    with pytest.raises(ValueError, match="malformed"):
+        board.claim("b1", "other", "beta")
+    with pytest.raises(ValueError, match="malformed"):
+        board.active_claims("b1")
+    with pytest.raises(ValueError, match="malformed"):
+        board.entries("b1")
+    with pytest.raises(ValueError, match="malformed"):
+        board.search("b1", "task")
+    assert register.read_text(encoding="utf-8") == raw
+
+
+def test_a_live_claim_trimmed_from_a_full_history_window_still_holds(monkeypatch):
+    """A live lease missing from history is legitimate only when the bounded
+    retention window really evicted it."""
+    monkeypatch.setattr(board, "MAX_ENTRIES", 3)
+    board.claim("b1", "old subject", "alpha", ttl_minutes=1440)
+    for subject in ("one", "two", "three"):
+        board.claim("b1", subject, "beta", ttl_minutes=1440)
+    register = json.loads(board._claims_path("b1").read_text(encoding="utf-8"))
+    assert [record["n"] for record in register["claims"]] == [1, 2, 3, 4]
+    assert [record["n"] for record in register["history"]] == [2, 3, 4]
+    active = board.active_claims("b1")
+    assert [claim["subject"] for claim in active].count("old subject") == 1
+    entry, conflicts = board.claim("b1", "new subject", "gamma", ttl_minutes=1440)
+    assert (entry["n"], conflicts) == (5, [])
+    assert [item["n"] for item in board.entries("b1")] == [3, 4, 5]
+
+
+def test_a_legacy_register_without_history_projects_its_leases():
+    entry, _ = board.claim("b1", "task", "alpha", ttl_minutes=1440)
+    register = board._claims_path("b1")
+    lease = json.loads(register.read_text(encoding="utf-8"))["claims"][0]
+    register.write_text(json.dumps({"claims": [lease]}), encoding="utf-8")
+    assert [item["n"] for item in board.entries("b1")] == [entry["n"]]
+    assert [claim["author"] for claim in board.active_claims("b1")] == ["alpha"]
+
+
+def test_the_logical_board_view_bounds_search_and_list_together(monkeypatch):
+    """The newest-MAX_ENTRIES boundary applies to the whole logical board, so
+    search cannot return an entry that list has already dropped."""
+    monkeypatch.setattr(board, "MAX_ENTRIES", 3)
+    clock = {"now": datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)}
+    monkeypatch.setattr(board, "_now", lambda: clock["now"])
+    first, _ = board.claim("b1", "alpha subject", "alpha", ttl_minutes=1)
+    clock["now"] += timedelta(minutes=2)
+    second, _ = board.claim("b1", "beta subject", "beta", ttl_minutes=1440)
+    for index in range(3):
+        board.post(f"finding {index}", batch_id="b1", author="beta", kind="finding")
+    assert (first["n"], second["n"]) == (1, 2)
+    assert [item["n"] for item in board.entries("b1")] == [3, 4, 5]
+    assert board.search("b1", "alpha subject") == []
+    assert [hit["n"] for hit in board.search("b1", "finding 2")] == [5]
+    # occupancy retention is separate from the readable view
+    active = board.active_claims("b1")
+    assert [(claim["author"], claim["subject"]) for claim in active] == [
+        ("beta", "beta subject")
+    ]
+
+
+def test_post_dedup_uses_the_bounded_board_view(monkeypatch):
+    """A duplicate outside the retained window is a new entry, not the aged one."""
+    monkeypatch.setattr(board, "MAX_ENTRIES", 3)
+    first = board.post("alpha note", batch_id="b1", author="alpha")
+    claims = [
+        board.claim("b1", f"subject {index}", "alpha")[0] for index in range(3)
+    ]
+    assert [first["n"]] + [entry["n"] for entry in claims] == [1, 2, 3, 4]
+    assert [item["n"] for item in board.entries("b1")] == [2, 3, 4]
+    again = board.post("alpha note", batch_id="b1", author="alpha")
+    assert again["n"] == 5
+    assert board.post("alpha note", batch_id="b1", author="alpha")["n"] == 5

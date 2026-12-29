@@ -177,6 +177,19 @@ def _validate_claim_record(record: Any) -> dict[str, Any]:
     return record
 
 
+def _claim_identity(record: dict[str, Any]) -> tuple[Any, ...]:
+    """The identity a lease record carries: its board number plus the values
+    that give the number meaning. Two projections naming the same number must
+    agree, so the same ``G<n>`` can never refer to two different claims."""
+    return (
+        record["n"],
+        _normalize_author(record["author"]),
+        str(record["subject"]).strip(),
+        _parse_ts(record["ts"]),
+        _claim_ttl(record),
+    )
+
+
 def _read_claim_register(path: Path) -> dict[str, list[dict[str, Any]]]:
     """The claim register: live leases and bounded claim history in one object.
 
@@ -185,8 +198,12 @@ def _read_claim_register(path: Path) -> dict[str, list[dict[str, Any]]]:
     is what readable history projects. Only genuine absence means "no claims".
     An existing register that cannot be read, parsed, or fully validated raises
     instead of projecting an empty occupancy or a partial history, so a caller
-    never overwrites live leases or reissues a number it could not see. Registers
-    written before ``history`` existed fall back to projecting their leases.
+    never overwrites live leases or reissues a number it could not see. Row
+    validation extends to register consistency: each projection keeps unique
+    board numbers, records that overlap between ``claims`` and ``history`` must
+    be identical, and a live lease missing from history is accepted only when
+    the bounded window really evicted it. Registers written before ``history``
+    existed fall back to projecting their leases.
     """
     try:
         with open(path, encoding="utf-8-sig") as handle:
@@ -207,6 +224,40 @@ def _read_claim_register(path: Path) -> dict[str, list[dict[str, Any]]]:
             "delegate_board claim register is malformed: claim history is not a list"
         )
     history = [_validate_claim_record(record) for record in history_raw]
+    claims_by_n: dict[int, dict[str, Any]] = {}
+    for record in claims:
+        if record["n"] in claims_by_n:
+            raise ValueError(
+                "delegate_board claim register is malformed: duplicate claim "
+                f"number G{record['n']} in claims"
+            )
+        claims_by_n[record["n"]] = record
+    history_by_n: dict[int, dict[str, Any]] = {}
+    for record in history:
+        if record["n"] in history_by_n:
+            raise ValueError(
+                "delegate_board claim register is malformed: duplicate claim "
+                f"number G{record['n']} in claim history"
+            )
+        history_by_n[record["n"]] = record
+    for number, record in claims_by_n.items():
+        other = history_by_n.get(number)
+        if other is not None:
+            if _claim_identity(other) != _claim_identity(record):
+                raise ValueError(
+                    "delegate_board claim register is malformed: claim "
+                    f"G{number} disagrees between claims and history"
+                )
+            continue
+        # A live lease may only be absent from history when the bounded
+        # retention window demonstrably trimmed it: history is full and every
+        # surviving record is newer. A shorter (or explicitly empty) history
+        # contradicting a live claim is not a migration case.
+        if not (len(history) >= MAX_ENTRIES and number < min(history_by_n)):
+            raise ValueError(
+                "delegate_board claim register is malformed: live claim "
+                f"G{number} is missing from claim history"
+            )
     return {"claims": claims, "history": history}
 
 
@@ -238,28 +289,37 @@ def _claim_entry(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _merged_entries(path: Path, register_path: Path) -> list[dict[str, Any]]:
-    """Readable history: JSONL entries plus the bounded claim history projected
-    from the register.
+def _board_view(
+    board: list[dict[str, Any]], history: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The board-wide logical view: JSONL entries plus the claim history
+    projected from the register, sorted by board number and bounded to the
+    newest ``MAX_ENTRIES`` entries.
 
-    Claims are never written to the JSONL board, so this projection is the only
-    way they appear in ``entries``/``search``. The register keeps the recent
-    claim records alongside the live leases in one atomically replaced object,
-    so pruning an expired or superseded lease from occupancy never erases its
-    board entry.
+    Board entries are never written for claims (the register is their only
+    store), so this projection is the only way a claim appears in
+    ``entries``/``search``. The retention boundary applies to the whole logical
+    board rather than per store: the JSONL file and the claim history are each
+    capped on write, so their union can hold up to twice the cap; list, search
+    and post dedup all read this bounded window while number allocation still
+    sees every authoritative retained identity state.
     """
-    board = _read(path)
-    projected = [
-        _claim_entry(record) for record in _read_claim_register(register_path)["history"]
-    ]
-    if not projected:
-        return board
-    in_board = {entry.get("n") for entry in board if entry.get("kind") == "claim"}
-    merged = board + [entry for entry in projected if entry["n"] not in in_board]
-    return sorted(
-        merged,
-        key=lambda entry: entry["n"] if isinstance(entry.get("n"), int) else -1,
+    projected = [_claim_entry(record) for record in history]
+    if projected:
+        in_board = {entry.get("n") for entry in board if entry.get("kind") == "claim"}
+        merged = board + [entry for entry in projected if entry["n"] not in in_board]
+    else:
+        merged = list(board)
+    merged.sort(
+        key=lambda entry: entry["n"] if isinstance(entry.get("n"), int) else -1
     )
+    return merged[-MAX_ENTRIES:]
+
+
+def _merged_entries(path: Path, register_path: Path) -> list[dict[str, Any]]:
+    board = _read(path)
+    history = _read_claim_register(register_path)["history"]
+    return _board_view(board, history)
 
 
 def _normalize_text(text: Any, *, what: str = "text") -> str:
@@ -300,10 +360,10 @@ def post(
     register_path = _claims_path(batch_id, home=home)
     with _locked(path):
         board = _read(path)
-        for entry in board:
+        register = _read_claim_register(register_path)
+        for entry in _board_view(board, register["history"]):
             if entry.get("kind") == kind and entry.get("text") == body:
                 return entry
-        register = _read_claim_register(register_path)
         issued = register["claims"] + register["history"]
         entry = {
             "n": _next_n(board + issued),

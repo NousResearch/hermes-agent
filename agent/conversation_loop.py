@@ -1061,9 +1061,9 @@ def _clone_message_for_send(msg):
     return msg
 
 
-def _canonicalize_api_tool_calls(api_messages) -> None:
+def _canonicalize_api_tool_calls(api_messages, *, as_written: bool = False) -> None:
     """Canonicalize tool-call argument JSON on the send-path copy (copy-on-write for the
-    dicts it touches; persisted history untouched)."""
+    dicts it touches; persisted history untouched). ``as_written``: valid JSON stays as the model wrote it."""
     for am in api_messages:
         tcs = am.get("tool_calls")
         if not tcs:
@@ -1073,13 +1073,13 @@ def _canonicalize_api_tool_calls(api_messages) -> None:
             if isinstance(tc, dict) and "function" in tc:
                 fn = tc["function"]
                 try:
-                    args = _canonicalize_tool_call_arguments(fn["arguments"])
+                    raw, args = fn["arguments"], _canonicalize_tool_call_arguments(fn["arguments"])
+                    args = raw if as_written and "\\ud" not in raw.lower() else args  # \\ud: maybe a lone surrogate
                 except Exception:
                     # Canonicalized too, so the surrogate pass after this sees a lone ``\\udXXX`` half.
                     args = _canonicalize_tool_call_arguments(_repair_tool_call_arguments(fn["arguments"], fn.get("name", "?")))
-                # Copy-on-write as defense in depth: callers may pass shallow copies, and
-                # writing into a shared tc["function"] rewrote the stored turn with "{}"
-                # on the unrepairable path (#80498).
+                # Copy-on-write: callers may pass shallow copies, and writing into a shared tc["function"]
+                # rewrote the stored turn with "{}" on the unrepairable path (#80498).
                 tc = {**tc, "function": {**fn, "arguments": args}}
             new_tcs.append(tc)
         am["tool_calls"] = new_tcs

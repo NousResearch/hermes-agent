@@ -65,3 +65,25 @@ async def test_complete_path_refuses_a_session_it_does_not_serve(rpc):
     call, _ = rpc
     reply = await call({'word': '@file:', 'session_id': 'other'})
     assert reply['error']['data']['reason'] == 'not_found'
+
+
+@pytest.mark.asyncio
+async def test_only_a_client_that_marks_its_draft_gets_a_listing_without_a_session(rpc, tmp_path):
+    """#171003: a marked draft lists its folder. An older Desktop asks unmarked, on a socket that may be
+    another agent's, so it keeps the empty answer."""
+    call, _ = rpc
+
+    async def files(**params):
+        reply = await call({'word': '@file:', **params})
+        assert 'error' not in reply, reply
+        return [item['text'] for item in reply['result']['items']]
+
+    project = str(tmp_path / 'project')
+    assert await files(cwd=project) == []
+    assert await files(cwd=project, draft=True, cwd_explicit=True) == ['@file:project-notes.md']
+    config = tmp_path / 'home' / 'config.yaml'
+    config.write_text(json.dumps({'terminal': {'cwd': project}}), encoding='utf-8')
+    assert await files() == []
+    assert await files(draft=True) == ['@file:project-notes.md']
+    config.write_text(json.dumps({'terminal': {'backend': 'ssh'}}), encoding='utf-8')
+    assert await files(cwd=project, draft=True, cwd_explicit=True) == []

@@ -180,3 +180,40 @@ def test_a_read_only_store_reads_the_shared_file_and_never_writes_or_migrates_it
             assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='idx_hosted_room_events_cursor'").fetchone() is None
     finally:
         reader.close()
+
+
+def test_a_current_profile_schema_is_checked_once_and_again_after_any_change_to_it(backend, scopes, monkeypatch):
+    """Every group-chat read of every served profile runs through this, and nine table reads each time is what
+    the app's first requests waited behind with many agents. Counted in schema checks."""
+    from persistence.sqlite.gateway import _hosted_rooms_schema as schema
+
+    checks = []
+    real = schema._schema_is_current
+    monkeypatch.setattr(schema, "_schema_is_current", lambda conn: checks.append(conn) or real(conn))
+    store, other = backend.open(scopes["a"]), backend.open(scopes["b"])
+    _create(store, "kept", "profile")
+    listed = lambda s: [room["room_id"] for room in s.hosted_rooms.list_rooms(placement="profile")]
+    assert listed(store) == ["kept"]
+    checks.clear()
+    borrowed = []
+    holder = store.holder()
+    borrow = holder._read_ctx
+    monkeypatch.setattr(holder, "_read_ctx", lambda *args, **kw: borrowed.append(1) or borrow(*args, **kw))
+    for _ in range(5):
+        assert listed(store) == ["kept"]
+    assert checks == [] and len(borrowed) == 5  # the check rides on the read's own connection
+
+    assert listed(other) == []  # another profile's file is never taken as checked
+    assert checks
+
+    # Another process changes the tables behind the open handle: a dropped index comes back, rows stay.
+    path = scopes["a"].profile_dir / "state.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute("DROP INDEX idx_hosted_room_events_kind")
+    conn.close()
+    checks.clear()
+    assert listed(store) == ["kept"]
+    assert checks
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='idx_hosted_room_events_kind'").fetchone()
+    conn.close()

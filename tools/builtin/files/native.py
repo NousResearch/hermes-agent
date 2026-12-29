@@ -12,9 +12,12 @@ import hashlib
 import os
 import secrets
 import stat
+import subprocess
 from typing import Optional
 
 _UTF8_BOM = b"\xef\xbb\xbf"
+# What both write lanes say after a directory target's path.
+DIRECTORY_TARGET_ERROR = "is a directory, not a file. Pass the path of a file inside it."
 
 
 def _open_regular(path: str) -> Optional[int]:
@@ -48,6 +51,24 @@ def probe(path: str, want_text: bool) -> Optional[tuple[bool, Optional[bytes]]]:
     return data.startswith(_UTF8_BOM), data
 
 
+def read_capped(path: str, limit: int) -> Optional[bytes]:
+    """Read in a child: closing even a hard link here could release our SQLite locks."""
+    if not os.path.isabs(path):
+        return None
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode) or not 0 < st.st_size <= limit:
+            return None
+        # One extra byte detects growth. Fall back to the backend on any size change.
+        data = subprocess.check_output(
+            ["/usr/bin/head", "-c", str(st.st_size + 1), "--", path],
+            stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, env={"LC_ALL": "C"},
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return data if len(data) == st.st_size else None
+
+
 def atomic_write(path: str, data: bytes) -> Optional[str]:
     """Replace ``path`` with ``data`` atomically; None on success, else an error message.
 
@@ -60,6 +81,8 @@ def atomic_write(path: str, data: bytes) -> Optional[str]:
     0o600 and ``fchmod``-ed to the target's mode, so a private file's new contents are never readable
     through a wider temp (the shell script's ``mktemp`` 0600 temp gave the same guarantee)."""
     target = os.path.realpath(path) if os.path.islink(path) else path
+    if os.path.isdir(target):
+        return f"{target} {DIRECTORY_TARGET_ERROR}"
     parent = os.path.dirname(target) or "."
     try:
         os.makedirs(parent, exist_ok=True)
@@ -103,4 +126,4 @@ def sha256_of(path: str) -> Optional[str]:
     return digest.hexdigest()
 
 
-__all__ = ["atomic_write", "probe", "sha256_of"]
+__all__ = ["DIRECTORY_TARGET_ERROR", "atomic_write", "probe", "read_capped", "sha256_of"]

@@ -10,14 +10,14 @@ from typing import Any
 import pytest
 
 from agent.auxiliary_client import AuxiliaryExplicitCancellation, aux_interrupt_protection
-from agent.context_compressor import ContextCompressor
-from agent.conversation_compression import (
+from agent.compaction.context_compressor import ContextCompressor
+from agent.compaction.conversation_compression import (
     CompressionCommitFence,
     _run_summary_dispatch,
     _working_attempt_is_current,
     compress_context,
 )
-from agent.native_manual_compaction import (
+from agent.compaction.modes.native import (
     try_native_manual_compaction,
     wrap_compress_with_native_manual,
 )
@@ -54,10 +54,23 @@ def _make_agent(
         base_url=base_url,
         api_mode=api_mode,
         codex_responses_native_compaction=native_mode,
+        _native_compaction_rejected=False,
         codex_responses_compact_threshold=None,
+        runtime_capabilities=None,
+        capabilities={},
+        _prompt_cache_scope=None,
+        _prepare_messages_for_non_vision_model=lambda api_messages: api_messages,
         compression_enabled=compression_enabled,
         compression_checkpoint_required=checkpoint_required,
         compression_in_place=True,
+        # Always set on a real AIAgent (agent_init) or declared on it by CompactionHostDefaults.
+        _compression_lock_refresh_interval=None, _hard_interrupt_requested=None, _persist_disabled=False,
+        _persist_user_message_idx=None, _active_session_turn_lease_holder=None, _compaction_prompt_drift_logged=False,
+        _last_compression_lock_error_sid=None, _last_compression_lock_warning_sid=None,
+        _last_compression_summary_warning=None, _last_aux_fallback_warning_key=None,
+        _last_memory_context_unsupported_engine=None, _compression_skipped_due_to_lock=None,
+        _compression_blocked_transient=None, _compression_activity_heartbeat_interval=60.0,
+        _active_compression_lock_holder=None,
         context_compressor=compressor,
         client=client,
         tools=None,
@@ -72,6 +85,7 @@ def _make_agent(
         _todo_store=SimpleNamespace(format_for_injection=lambda: "", has_items=lambda: False),
         _memory_manager=None,
         _compression_feasibility_checked=True,
+        _compression_feasibility_route=None, _last_compression_timed_out=None,
         _retain_seeded_system_prompt=True,
         _invalidate_system_prompt=lambda: None,
         _build_system_prompt=lambda **_kw: "System prompt",
@@ -80,7 +94,7 @@ def _make_agent(
         _is_using_custom_context_engine=False,
         _ephemeral_system_prompt=None,
         _prompt_builder_snapshot=None,
-        commit_memory_session=lambda *_a, **_kw: None,
+        flush_memory_session=lambda *_a, **_kw: None,
         _db_message_count=0,
         _last_flushed_message_count=0,
     )

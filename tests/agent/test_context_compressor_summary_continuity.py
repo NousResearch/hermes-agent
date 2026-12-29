@@ -2,8 +2,8 @@
 
 from unittest.mock import patch
 
-from agent import context_compressor
-from agent.context_compressor import (
+from agent.compaction import context_compressor
+from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
     ContextCompressor,
     SUMMARY_PREFIX,

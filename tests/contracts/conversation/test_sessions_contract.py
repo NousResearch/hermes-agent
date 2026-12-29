@@ -207,9 +207,13 @@ def test_title_provenance_ladder(backend, scope_a):
     store_a = backend.open(scope_a)
     store_a.sessions.create(_new("sess-ti3"))
     sid = SessionId("sess-ti3")
-    # CONTRACT: derived lands on an untitled row; llm upgrades derived; a second llm write is refused; user overwrites everything; autos never overwrite user.
+    # CONTRACT: derived lands on an untitled row and may replace another derived title, but an empty one never clears it; llm upgrades derived; a second llm write is refused; user overwrites everything; autos never overwrite user.
     assert store_a.sessions.set_auto_title(sid, "derived name", source=TitleSource.DERIVED) is True
+    assert store_a.sessions.set_auto_title(sid, "better derived name", source=TitleSource.DERIVED) is True
+    assert store_a.sessions.set_auto_title(sid, "", source=TitleSource.DERIVED) is False
+    assert store_a.sessions.get_title(sid) == "better derived name"
     assert store_a.sessions.set_auto_title(sid, "llm name", source=TitleSource.LLM) is True
+    assert store_a.sessions.set_auto_title(sid, "derived late", source=TitleSource.DERIVED) is False
     assert store_a.sessions.set_auto_title(sid, "llm again", source=TitleSource.LLM) is False
     assert store_a.sessions.get_title(sid) == "llm name"
     assert store_a.sessions.set_title(sid, "user name") is True

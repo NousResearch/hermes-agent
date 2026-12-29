@@ -11,7 +11,6 @@ from contextlib import contextmanager, nullcontext
 import hermes_yaml as yaml
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
-from fastapi.staticfiles import StaticFiles
 from starlette import status
 from starlette._utils import get_route_path
 from starlette.requests import HTTPConnection
@@ -20,6 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from hermes_cli.config import cfg_get, get_process_hermes_home
 from utils import env_var_enabled
+from utils.files import read_regular_text
 
 # Serve assets with explicit MIME types: the host's map (on Windows the
 # registry can map .js -> text/plain) must not decide the Content-Type of
@@ -166,7 +166,7 @@ def mount_spa(application: FastAPI):
     from hermes_cli.web_deps import _server
     from hermes_cli.web_server_surface import policy
     from hermes_cli.web_server_static_assets import (
-        NO_STORE_STATIC_FILES, is_static_asset_path, public_font_file,
+        BundleAssetFiles, NO_STORE_STATIC_FILES, is_static_asset_path, precompressed_response, public_font_file,
     )
 
     # `hermes serve` is the headless backend: it must NEVER serve the browser SPA, even if a
@@ -282,6 +282,10 @@ def mount_spa(application: FastAPI):
         if not css_path.is_relative_to(dist.resolve()) or not css_path.is_file():
             return JSONResponse({"error": "not found"}, status_code=404)
         prefix = _normalise_prefix(request.headers.get("x-forwarded-prefix"))
+        if not prefix:  # nothing to rewrite, so the copy built with the bundle is the answer
+            ready = precompressed_response(css_path, request.headers, {"Cache-Control": _IMMUTABLE_ASSET_CACHE_CONTROL})
+            if ready is not None:
+                return ready
         css = css_path.read_text(encoding="utf-8-sig")
         if prefix:
             for asset_dir in ("/fonts/", "/fonts-terminal/", "/ds-assets/", "/assets/"):
@@ -291,22 +295,14 @@ def mount_spa(application: FastAPI):
             content=css, media_type="text/css", headers={"Cache-Control": _IMMUTABLE_ASSET_CACHE_CONTROL}
         )
 
-    class _ImmutableAssetFiles(StaticFiles):
-        """StaticFiles that marks hashed bundle assets immutable so reloads skip revalidation."""
-
-        async def get_response(self, path: str, scope):
-            response = await super().get_response(path, scope)
-            if response.status_code == 200:
-                response.headers["Cache-Control"] = _IMMUTABLE_ASSET_CACHE_CONTROL
-            return response
-
-    asset_files: dict[Path, StaticFiles] = {}
+    asset_files: dict[Path, BundleAssetFiles] = {}
 
     async def serve_assets(scope, receive, send):
         # check_dir=False: the dist may not exist yet; StaticFiles 404s per-request until it does.
         directory = web_dist() / "assets"
         if directory not in asset_files:
-            asset_files[directory] = _ImmutableAssetFiles(directory=directory, check_dir=False)
+            asset_files[directory] = BundleAssetFiles(
+                directory=directory, check_dir=False, cache_control=_IMMUTABLE_ASSET_CACHE_CONTROL)
         await asset_files[directory](scope, receive, send)
 
     from hermes_cli.webapp_previews import mount_preview_assets
@@ -334,7 +330,7 @@ def mount_spa(application: FastAPI):
                 # No spelling of the entry document may bypass bootstrap or policy.
                 return _serve_index(request, prefix)
             headers = _NO_STORE if full_path in NO_STORE_STATIC_FILES else None
-            return FileResponse(file_path, headers=headers)
+            return precompressed_response(file_path, request.headers, headers) or FileResponse(file_path, headers=headers)
         if is_static_asset_path(full_path):
             font = public_font_file(dist, WEB_DIST, full_path)
             if font is not None:
@@ -798,7 +794,7 @@ def _discover_dashboard_plugins(search_dirs: Optional[list] = None) -> list:
             try:
                 if not child.is_dir() or not manifest_file.exists():
                     continue
-                data = json.loads(manifest_file.read_text(encoding="utf-8-sig"))
+                data = json.loads(read_regular_text(manifest_file))
                 name = data.get("name", child.name)
                 if name in seen_names:
                     continue

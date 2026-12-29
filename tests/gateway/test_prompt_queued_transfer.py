@@ -680,7 +680,7 @@ def test_a_hosted_room_queued_row_is_offered_no_controls_and_both_verbs_refuse_i
     conn = AuthorityConnection(authority, object(), {'user_id': principal.subject})
     conn.actor = SessionActor(principal.subject, authority.profile_id, principal.capabilities, conn.actor.transport_id)
     conn.subscriptions[sid] = 'attached'
-    for method, params in (('prompt.steer_queued', {}),
+    for method, params in (('prompt.steer_queued', {}), ('prompt.send_queued_next', {}),
                            ('prompt.replace_queued', {'submission_id': 'edited', 'text': 'edited'})):
         reply = run(conn.dispatch({'id': 1, 'method': method, 'params': {
             'session_id': sid, 'admission_id': rows[1]['admission_id'], **params}}))
@@ -694,7 +694,7 @@ def test_a_hosted_room_queued_row_is_offered_no_controls_and_both_verbs_refuse_i
 def test_only_interactive_local_sessions_are_offered_queued_controls(tmp_path, monkeypatch):
     """cron, kanban, a2a and bot_room rows settle without a ``steered``/replaced result: never offered."""
     db, authority = _authority(tmp_path, monkeypatch)
-    row = {'status': 'queued', 'target_session_id': 's', 'payload': {'text': 'hello'}}
+    row = {'status': 'queued', 'request_id': 'r', 'target_session_id': 's', 'payload': {'text': 'hello'}}
     with db:
         assert session_queued_controls.queued_controls(authority, row) == [], 'no launch policy: not interactive'
         # ``desktop``: a Desktop chat migrated from main keeps main's source label.
@@ -703,4 +703,4 @@ def test_only_interactive_local_sessions_are_offered_queued_controls(tmp_path, m
             authority.launch_sources = {}
             interactive(authority.persistence, source=source)
             controls = session_queued_controls.queued_controls(authority, row)
-            assert controls == (['steer', 'replace'] if offered else []), (source, controls)
+            assert controls == (['steer', 'replace', 'send_next'] if offered else []), (source, controls)

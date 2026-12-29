@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import './portal-sidebar.css'
+
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -220,7 +222,7 @@ describe('PortalDisclosure', () => {
 function CaretProbe({ open }: { open: boolean }) {
   const ref = useCaretFlip(open)
 
-  return <span data-testid="caret" ref={ref} />
+  return <span className="portal-caret-flip" data-testid="caret" ref={ref} />
 }
 
 function CountProbe({ enabled = true, open }: { enabled?: boolean; open: boolean }) {
@@ -573,5 +575,21 @@ describe('HADESK-436 extended disclosure rows', () => {
       'portal-project-empty-new',
       'portal-session-more-row'
     ])
+  })
+
+  it('keeps idle .portal-caret-flip free of permanent will-change and still flips vertically on open', () => {
+    const { getByTestId, rerender } = render(<CaretProbe open={false} />)
+    const caret = getByTestId('caret')
+    const style = window.getComputedStyle(caret)
+
+    expect(style.display).toBe('inline-flex')
+    expect(style.transformOrigin).toBe('center')
+    expect(style.willChange).not.toContain('transform')
+
+    rerender(<CaretProbe open />)
+    const flip = fake.calls.find(call => call.element === caret)
+    expect(flip).toBeDefined()
+    expect(JSON.stringify(flip!.keyframes)).toContain('scaleY(-1)')
+    expect(window.getComputedStyle(caret).willChange).not.toContain('transform')
   })
 })

@@ -13,8 +13,8 @@ from unittest.mock import patch
 
 import pytest
 
-from agent import prepared_compaction as pc
-from agent.conversation_compression_manual import CompressRequest
+from agent.compaction.modes import prepared as pc
+from agent.compaction.modes.manual import CompressRequest
 from gateway.run import GatewayRunner
 from tests.agent.test_prepared_compaction import _compressor, _messages, _summary_row
 
@@ -24,7 +24,8 @@ def _manual_compress(live, tmp_cc, msgs):
         return tmp_cc.compress(messages, current_tokens=tmp_cc.threshold_tokens + 1, force=kwargs["force"]), ""
 
     tmp_agent = SimpleNamespace(context_compressor=tmp_cc, _compress_context=_compress, session_id="S1",
-                                _cached_system_prompt="", tools=None, _compression_skipped_due_to_lock=None)
+                                _cached_system_prompt="", tools=None, _compression_skipped_due_to_lock=None,
+                                _pending_context_engine_compression_notification=None, compression_summary=None)
 
     async def _build_agent(*_args):
         return tmp_agent
@@ -60,8 +61,9 @@ def _manual_compress(live, tmp_cc, msgs):
 def test_messaging_compress_splices_the_live_agents_prepared_summary(pass_state):
     live_cc, tmp_cc = _compressor(), _compressor()
     live_cc.last_prompt_tokens = 19500
+    # platform / _delegate_depth / _persist_disabled: init defaults the real AIAgent always carries.
     live = SimpleNamespace(context_compressor=live_cc, compression_enabled=True, api_mode="chat_completions",
-                           session_id="S1")
+                           session_id="S1", platform=None, _delegate_depth=0, _persist_disabled=False)
     msgs = _messages(30)[1:]  # a gateway transcript carries no system row
     if pass_state == "running":
         live_cc.gate = threading.Event()

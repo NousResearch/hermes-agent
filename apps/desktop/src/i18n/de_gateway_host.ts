@@ -81,6 +81,9 @@ export const deGatewayHost: GatewayHostTranslations = {
     computerUseOn: 'Computersteuerung ist verfügbar.',
     computerUseOff: 'Computersteuerung ist auf diesem Computer nicht installiert.',
     failed: 'Einstellung konnte nicht geändert werden',
-    notAsked: 'Noch nicht gefragt: Hermes fragt, wenn dieser Agent zum ersten Mal auf diesen Computer zugreift.'
+    notAsked: 'Noch nicht gefragt: Hermes fragt, wenn dieser Agent zum ersten Mal auf diesen Computer zugreift.',
+    mayAskTitle: 'Entfernte Agenten dürfen um die Nutzung dieses Computers bitten',
+    mayAskDescription:
+      'Gilt für alle Agenten. Wenn aus, fragt Hermes nie, und nur Agenten, die du selbst einschaltest, können diesen Computer nutzen oder etwas über ihn erfahren.'
   }
 }

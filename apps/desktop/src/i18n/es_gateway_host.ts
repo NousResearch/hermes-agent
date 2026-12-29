@@ -80,6 +80,9 @@ export const esGatewayHost: GatewayHostTranslations = {
     computerUseOn: 'El uso del ordenador está disponible.',
     computerUseOff: 'El uso del ordenador no está instalado en este ordenador.',
     failed: 'No se pudo cambiar este ajuste',
-    notAsked: 'Aún sin preguntar: Hermes te pregunta la primera vez que este agente intenta usar este ordenador.'
+    notAsked: 'Aún sin preguntar: Hermes te pregunta la primera vez que este agente intenta usar este ordenador.',
+    mayAskTitle: 'Los agentes remotos pueden pedir usar este ordenador',
+    mayAskDescription:
+      'Se aplica a todos los agentes. Si está desactivado, Hermes nunca pregunta, y solo los agentes que actives tú mismo pueden usar este ordenador o recibir datos sobre él.'
   }
 }

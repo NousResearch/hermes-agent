@@ -30,6 +30,9 @@ export interface UserDeviceSettingsTranslations {
   computerUseOff: string
   /** Under the switch while the user has not answered for this agent (it reads Off until then). */
   notAsked: string
+  /** Desktop's switch for all agents, under the agent's own. */
+  mayAskTitle: string
+  mayAskDescription: string
   failed: string
 }
 

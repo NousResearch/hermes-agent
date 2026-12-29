@@ -77,6 +77,9 @@ export const enGatewayHost: GatewayHostTranslations = {
     computerUseOn: 'Computer use available',
     computerUseOff: 'Computer use unavailable',
     failed: 'Could not change this setting',
-    notAsked: 'Not asked yet: Hermes asks the first time this agent reaches for this computer.'
+    notAsked: 'Not asked yet: Hermes asks the first time this agent reaches for this computer.',
+    mayAskTitle: 'Remote agents may ask to use this computer',
+    mayAskDescription:
+      'Applies to all agents. When off, Hermes never asks, and only agents you turn on yourself can use this computer or learn anything about it.'
   }
 }

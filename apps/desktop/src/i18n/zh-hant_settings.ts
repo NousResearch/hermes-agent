@@ -1205,7 +1205,10 @@ export const zhHantSettings = {
         computerUseOn: '電腦操控可用。',
         computerUseOff: '此電腦未安裝電腦操控。',
         failed: '無法變更此設定',
-        notAsked: '尚未詢問：該代理第一次想使用這台電腦時，Hermes 會先問你。'
+        notAsked: '尚未詢問：該代理第一次想使用這台電腦時，Hermes 會先問你。',
+        mayAskTitle: '遠端代理可以要求使用這台電腦',
+        mayAskDescription:
+          '適用於所有代理。關閉後，Hermes 不再詢問，只有你親自開啟的代理才能使用這台電腦或取得它的資訊。'
       }
     },
     keys: {

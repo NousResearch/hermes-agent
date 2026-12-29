@@ -81,10 +81,12 @@ export class UserDeviceAuthority {
   private grants = new Map<string, Grant>()
   private running = new Map<string, Running>()
   private agentModes: Record<string, UserDeviceMode>
+  private mayAsk: boolean
   private readonly now: () => number
 
   constructor(private readonly deps: UserDeviceAuthorityDeps) {
     this.agentModes = { ...deps.agents }
+    this.mayAsk = deps.mayAsk !== false
     this.now = deps.now ?? Date.now
   }
 
@@ -93,7 +95,22 @@ export class UserDeviceAuthority {
   }
 
   modeFor(agent: UserDeviceAgent): UserDeviceSetting {
-    return agentUserDeviceMode({ agents: this.agentModes, defaultMode: this.deps.defaultMode }, agent)
+    return agentUserDeviceMode(
+      { agents: this.agentModes, defaultMode: this.deps.defaultMode, mayAsk: this.mayAsk },
+      agent
+    )
+  }
+
+  /**
+   * Remote agents may (not) ask to use this computer. Not: every agent the user did not turn On is Off, so
+   * the grants of the others (a chat allowed for a request that named no agent) end with what they run.
+   */
+  setMayAsk(mayAsk: boolean) {
+    this.mayAsk = mayAsk
+
+    if (!mayAsk) {
+      this.revoke(key => this.agentModes[key] !== 'on', true)
+    }
   }
 
   /**

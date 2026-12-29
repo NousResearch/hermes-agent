@@ -74,6 +74,9 @@ export const zhGatewayHost: GatewayHostTranslations = {
     computerUseOn: '电脑操控可用。',
     computerUseOff: '此电脑未安装电脑操控。',
     failed: '无法更改此设置',
-    notAsked: '尚未询问：该智能体第一次想使用这台电脑时，Hermes 会先问你。'
+    notAsked: '尚未询问：该智能体第一次想使用这台电脑时，Hermes 会先问你。',
+    mayAskTitle: '远程代理可以请求使用这台电脑',
+    mayAskDescription:
+      '适用于所有代理。关闭后，Hermes 不再询问，只有你亲自开启的代理才能使用这台电脑或获得它的信息。'
   }
 }

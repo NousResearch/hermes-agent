@@ -81,6 +81,9 @@ export const frGatewayHost: GatewayHostTranslations = {
     computerUseOn: 'Le contrôle de l’ordinateur est disponible.',
     computerUseOff: 'Le contrôle de l’ordinateur n’est pas installé sur cet ordinateur.',
     failed: 'Impossible de modifier ce réglage',
-    notAsked: 'Pas encore demandé : Hermes vous demande la première fois que cet agent veut utiliser cet ordinateur.'
+    notAsked: 'Pas encore demandé : Hermes vous demande la première fois que cet agent veut utiliser cet ordinateur.',
+    mayAskTitle: 'Les agents distants peuvent demander à utiliser cet ordinateur',
+    mayAskDescription:
+      'S’applique à tous les agents. Si c’est désactivé, Hermes ne demande jamais, et seuls les agents que vous activez vous-même peuvent utiliser cet ordinateur ou apprendre quoi que ce soit à son sujet.'
   }
 }

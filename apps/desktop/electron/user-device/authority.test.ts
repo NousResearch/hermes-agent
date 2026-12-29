@@ -173,3 +173,44 @@ describe('UserDeviceAuthority refuses exec without a live grant for the chat', (
     expect(answer.ok && answer.result.exit_code).toBe(130)
   })
 })
+
+describe('UserDeviceAuthority once remote agents may not ask', () => {
+  const fresh = { ...MINE, profile: 'fresh' }
+  const unnamed = { ...MINE, profile: null }
+
+  it('refuses every agent the user did not turn On, whatever the renderer claims', async () => {
+    const { subject } = authority({ mayAsk: false })
+
+    for (const agent of [fresh, unnamed]) {
+      expect(subject.modeFor(agent)).toBe('off')
+      expect(subject.authorize(authorizeParams(), agent, true)).toEqual({ ok: true, result: { denied: true, reason: 'off' } })
+    }
+
+    expect(await subject.exec(ex(mintedGrant(subject)), MINE)).toMatchObject({ ok: true })
+  })
+
+  it('switching it off ends the grants and running commands of agents that were only asked', async () => {
+    const { subject } = authority()
+    const grantOf = (agent: { connectionId: string; profile: null | string }) => {
+      const answer = subject.authorize(authorizeParams(), agent, true)
+
+      return answer.ok ? (answer.result.grant ?? '') : ''
+    }
+    const kept = mintedGrant(subject)
+    const grants = [grantOf(fresh), grantOf(unnamed)]
+    const running = subject.exec(ex(grants[0], 's1', { command: 'sleep 30; echo never', exec_id: 'long' }), fresh)
+    const mine = subject.exec(ex(kept, 's1', { command: 'sleep 0.3; echo kept', exec_id: 'mine' }), MINE)
+
+    subject.setMayAsk(false)
+
+    expect(await running).toMatchObject({ ok: true, result: { output: expect.not.stringContaining('never') } })
+    expect(await subject.exec(ex(grants[0]), fresh)).toMatchObject({ code: DEVICE_REFUSED, ok: false })
+    expect(await subject.exec(ex(grants[1]), unnamed)).toMatchObject({ code: DEVICE_REFUSED, ok: false })
+    expect(await mine).toMatchObject({ ok: true, result: { output: 'kept\n' } })
+
+    // Asking again restores the question, never an ended grant.
+    subject.setMayAsk(true)
+    expect(subject.modeFor(fresh)).toBe('unset')
+    expect(await subject.exec(ex(grants[0]), fresh)).toMatchObject({ code: DEVICE_REFUSED, ok: false })
+  })
+})

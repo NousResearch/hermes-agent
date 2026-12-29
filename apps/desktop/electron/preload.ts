@@ -702,6 +702,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       : {}),
     state: () => ipcRenderer.invoke('hermes:user-device:state'),
     setMode: (...args) => ipcRenderer.invoke('hermes:user-device:set-mode', ...args),
+    setMayAsk: mayAsk => ipcRenderer.invoke('hermes:user-device:set-may-ask', mayAsk),
     forgetAgent: (agent, renamedTo) => ipcRenderer.invoke('hermes:user-device:forget-agent', agent, renamedTo),
     authorize: (params, agent, consented) =>
       ipcRenderer.invoke('hermes:user-device:authorize', params, agent, consented === true),

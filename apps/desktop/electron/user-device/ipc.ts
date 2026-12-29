@@ -109,6 +109,7 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     light ? LIGHT_USER_DEVICE_SETTINGS_FILE : USER_DEVICE_SETTINGS_FILE
   )
   const settings = readUserDeviceSettings(settingsFile, defaultMode)
+  let mayAsk = settings.mayAsk !== false
   let facts: DeviceFacts | null = null
   const isWindows = process.platform === 'win32'
   const downloaded = lightToolsDir()
@@ -138,6 +139,7 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     }),
     agents: settings.agents,
     defaultMode,
+    mayAsk,
     run: runDeviceExec,
     shell: () => currentFacts().shellExecutable
   })
@@ -147,7 +149,8 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   const state = (): UserDeviceState => ({
     agents: authority.agents,
     defaultMode,
-    descriptor: currentFacts().descriptor
+    descriptor: currentFacts().descriptor,
+    ...(light ? {} : { mayAsk })
   })
 
   const broadcast = () => {
@@ -179,7 +182,7 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
       writeUserDeviceSettings(settingsFile, {
         deviceId: settings.deviceId,
         agents,
-        ...(light ? { targets: Object.fromEntries(targets) } : {})
+        ...(light ? { targets: Object.fromEntries(targets) } : mayAsk ? {} : { mayAsk })
       })
     } catch (error) {
       // Lite: even a failed save must revoke live access, but must never add a new consent.
@@ -308,6 +311,24 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
       if (mode === 'on') {
         void unpackGit()
       }
+    }
+
+    return state()
+  })
+
+  // Desktop's one switch for all agents; Light never asks. A save that fails leaves it where it was.
+  ipcMain.handle('hermes:user-device:set-may-ask', (_event, value: unknown) => {
+    if (!light && typeof value === 'boolean' && value !== mayAsk) {
+      mayAsk = value
+
+      try {
+        save(authority.agents, () => authority.setMayAsk(value))
+      } catch (error) {
+        mayAsk = !value
+        throw error
+      }
+
+      rememberLog(`[user-device] remote agents may ask to use this computer: ${value}`)
     }
 
     return state()

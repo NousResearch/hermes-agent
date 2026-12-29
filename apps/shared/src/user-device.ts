@@ -100,6 +100,11 @@ export interface UserDevicePolicy {
   /** Desktop saves both answers; Light saves only explicit opt-ins, by `userDeviceAgentKey`. */
   agents: Record<string, UserDeviceMode>
   defaultMode: 'off' | 'unset'
+  /**
+   * Desktop's "Remote agents may ask to use this computer" (absent: yes). When false, an agent the user did
+   * not turn On is Off: it is neither asked about nor offered this computer, and learns nothing about it.
+   */
+  mayAsk?: boolean
 }
 
 export interface UserDeviceState extends UserDevicePolicy {
@@ -113,8 +118,10 @@ export function agentUserDeviceMode(state: UserDevicePolicy, agent: UserDeviceAg
       : 'off'
   }
 
+  const unanswered = state.mayAsk === false ? 'off' : 'unset'
+
   if (agentProfile(agent) !== null) {
-    return state.agents[userDeviceAgentKey(agent)] ?? 'unset'
+    return state.agents[userDeviceAgentKey(agent)] ?? unanswered
   }
 
   // Owner unknown: Off when any agent on that machine is Off (its strictest setting); otherwise the user is
@@ -125,7 +132,7 @@ export function agentUserDeviceMode(state: UserDevicePolicy, agent: UserDeviceAg
     ([key, mode]) => mode === 'off' && (JSON.parse(key) as [string, string])[0] === machine
   )
 
-  return anyOff ? 'off' : 'unset'
+  return anyOff ? 'off' : unanswered
 }
 
 /** The agent saved under *key* (a `userDeviceAgentKey`) is on the machine *connectionId*. */
@@ -155,12 +162,14 @@ export function withAgentUserDeviceMode(
 
 /**
  * Desktop offers the computer to unanswered agents so they can ask on first use. Light declares only
- * opted-in profiles: a shared socket can serve agents we have never seen.
+ * opted-in profiles: a shared socket can serve agents we have never seen. So does Desktop when agents may
+ * not ask (`mayAsk: false`).
  */
 export function userDeviceDeclaration(state: UserDeviceState, connectionId: null | string): UserDeviceDeclaration {
   const machine = agentMachine({ connectionId })
 
-  const override = state.defaultMode === 'unset' ? 'off' : 'on'
+  const offered = state.defaultMode === 'unset' && state.mayAsk !== false
+  const override = offered ? 'off' : 'on'
   const profiles = Object.entries(state.agents)
     .flatMap(([key, mode]) => {
       const [owner, profile] = JSON.parse(key) as [string, string]
@@ -169,11 +178,12 @@ export function userDeviceDeclaration(state: UserDeviceState, connectionId: null
     })
     .sort()
 
-  if (state.defaultMode === 'unset') {
+  if (offered) {
     return { ...state.descriptor, connection_id: machine, mode: 'always', off_profiles: profiles }
   }
 
-  return profiles.length && machine !== 'local'
+  // Desktop spells a primary set outside the registry (an env-set remote URL) `local` too.
+  return profiles.length && (machine !== 'local' || state.defaultMode === 'unset')
     ? { ...state.descriptor, connection_id: machine, mode: 'always', on_profiles: profiles }
     : { connection_id: machine, device_id: state.descriptor.device_id, mode: 'off' }
 }

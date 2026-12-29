@@ -38,7 +38,7 @@ _ASIDE = r"\.reclaim-[0-9a-f]{32}"
 _POOL = re.compile(r"gen-[0-9a-f]{32}(\.lease|\.lock)?|\.trash-gen-[0-9a-f]{32}-[0-9a-f]{8}")
 # What the user chose not to install. A reinstall at the same path reads it, so it is data.
 _CHOICES = frozenset({DECLINED_FILENAME, DECLINED_EXTRAS_FILENAME})
-_LOCKS = frozenset({"leases", "locks", ".install.lock"})
+_UNINSTALLED = ".uninstalled"
 _SIDE_ENVIRONMENT = re.compile(r"active\.json|\.install\.lock|" + _POOL.pattern)
 _UV_CACHE = re.compile(
     r"(archive|binaries|builds|environments|flat-index|git|interpreter|python|sdists|simple|wheels)-v\d+"
@@ -158,7 +158,7 @@ def _judge(state: Path, root: Path, project_root: Path, *, checkout_removed: boo
     deleted already. Every launch leaves a state folder, a Desktop bundle's too, so one that is not
     provably ours or dead counts as an install in use.
     """
-    if _is_link(state) or any(_is_link(path) for pattern in _STATE_PATHS for path in state.glob(pattern)):
+    if _holds_link(state):
         raise _Stays("it is or holds a link")
     own = state.name == install_key(project_root)
     try:
@@ -182,16 +182,19 @@ def _judge(state: Path, root: Path, project_root: Path, *, checkout_removed: boo
         raise _OtherInstall(recorded)
 
 
+def _holds_link(state: Path) -> bool:
+    return _is_link(state) or any(_is_link(path) for pattern in _STATE_PATHS for path in state.glob(pattern))
+
+
 def _choices(state: Path) -> set[Path]:
-    return {state / name for name in _CHOICES if (state / name).is_file() and not _is_link(state / name)}
+    return {path for name in _CHOICES if not _is_link(path := state / name) and path.is_file()}
 
 
 def _is_remainder(state: Path) -> bool:
-    """Whether a state is only what an earlier uninstall kept of it: the user's choices, and the
-    lock and lease files Windows may have refused to delete."""
-    choices = _choices(state)
-    return bool(choices) and not _is_link(state) and all(
-        child in choices or (child.name in _LOCKS and not _is_link(child)) for child in state.iterdir())
+    """Whether an uninstall left this state for the user's choices alone; an install at the same path
+    writes the facts or the record again."""
+    return not _holds_link(state) and (state / _UNINSTALLED).is_file() and not (
+        (state / "facts.json").exists() or (state / "inputs" / ".project-root").exists())
 
 
 def _states(root: Path, project_root: Path, *, checkout_removed: bool) -> tuple[list[Path], list[str], list[str]]:
@@ -231,7 +234,7 @@ def plan_removal(project_root: Path) -> RuntimeRemoval:
         states, others, unclear = _states(root, plan.project_root, checkout_removed=False)
         own = root / "installs" / install_key(plan.project_root)
         keep = [*unclear, *(f"{path}: what you chose not to install"
-                            for path in sorted(_choices(own)) if own in states)]
+                            for path in (sorted(_choices(own)) if own in states else ()))]
         store = store_root(plan.project_root)
         if store != root / "tools" and store.is_dir() and not store.is_relative_to(plan.project_root):
             keep.append(f"{store}: this tool folder is not the default one")
@@ -281,8 +284,11 @@ def _remove_state(state: Path, plan: RuntimeRemoval) -> str | None:
         (state / "facts.json").unlink(missing_ok=True)
         choices = _choices(state) if state.name == install_key(plan.project_root) else set()
         emptied = _remove_contents(state, frozenset(path.name for path in choices))
-        # Without its record, no later sweep of deleted checkouts takes the choices along.
-        if emptied or (choices and {child.name for child in state.iterdir()} <= _CHOICES | _LOCKS | {"inputs"}):
+        if choices:
+            (state / _UNINSTALLED).touch()
+        # With choices to keep, the record goes even when files stay: a later sweep of deleted
+        # checkouts goes by it and would take the choices along.
+        if emptied or choices:
             shutil.rmtree(long_root(state / "inputs"), ignore_errors=True)
         if os.name != "nt":
             _unlink_locks(state)
@@ -290,7 +296,8 @@ def _remove_state(state: Path, plan: RuntimeRemoval) -> str | None:
         _unlink_locks(state)
     with contextlib.suppress(OSError):
         state.rmdir()
-    left = [child for child in sorted(state.iterdir()) if child not in choices] if state.exists() else []
+    left = [child for child in sorted(state.iterdir()) if child not in choices and child.name != _UNINSTALLED
+            ] if state.exists() else []
     if not left:
         return None
     names = ", ".join(map(str, left)) if choices else "it"

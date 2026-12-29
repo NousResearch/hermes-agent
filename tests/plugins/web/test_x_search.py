@@ -157,6 +157,10 @@ def test_x_search_answer_excludes_commentary_narration(monkeypatch):
 
     assert json.loads(x_search_tool(query="what did xai ship"))["answer"] == "xAI shipped Grok 5."
 
+    # Narration is all the reply holds (a final message without text): it is returned, never an empty answer.
+    payload = {"output": [_msg("commentary", "I found no posts."), _msg("final_answer", "")]}
+    assert json.loads(x_search_tool(query="what did xai ship"))["answer"] == "I found no posts."
+
 
 def test_x_search_returns_structured_http_error(monkeypatch):
     from plugins.web.xai.x_search import x_search_tool

@@ -16,6 +16,7 @@ def _fit_agent(window, stale_reserve=None):
     return SimpleNamespace(
         context_compressor=SimpleNamespace(context_length=window, max_tokens=stale_reserve),
         _requested_output_cap_from_api_kwargs=AIAgent._requested_output_cap_from_api_kwargs,
+        _request_pressure_anchored=False,  # agent_init default
     )
 
 

@@ -47,6 +47,19 @@ _MAYBE_ON_RE = re.compile(CONFIG_KEY + r"""["']?\s*+:\s*+(?!["']?(?:false|off|no
 
 # --- Config resolution ---
 
+def _administrator_value(subsystem: str) -> bool | None:
+    """The gate as the managed config sets it, None when it does not or cannot be read. It holds
+    whatever state the user's config.yaml is in."""
+    try:
+        from hermes_cli.config import cfg_get  # health: allow PLC0415 -- deferred as in write_approval_enabled
+        from hermes_cli.managed_scope import apply_managed_overlay  # health: allow PLC0415 -- same
+        value = cfg_get(apply_managed_overlay({}), subsystem, CONFIG_KEY)
+    except Exception:
+        logger.warning("managed %s.%s could not be read", subsystem, CONFIG_KEY, exc_info=True)
+        return None
+    return None if value is None else _normalize_enabled(value)
+
+
 def write_approval_enabled(subsystem: str) -> bool:
     """Read ``<subsystem>.write_approval``; any unset/invalid value means gate off. A config.yaml that
     cannot be read, and may turn the gate on, means gate on: the staged write can still be approved,
@@ -61,11 +74,15 @@ def write_approval_enabled(subsystem: str) -> bool:
         from hermes_cli.config_read_errors import FailedConfigRead  # health: allow PLC0415 -- deferred like the config loader above
         if not (isinstance(config, FailedConfigRead) and config.fallback == "defaults"):
             return False
+        if (pinned := _administrator_value(subsystem)) is not None:
+            return pinned
         # Only once the file failed: a process that outlived an update may hold an approval.context without
         # this name, and must keep honouring a config it can read.
         from approval.context import setting_unverifiable  # health: allow PLC0415 -- deferred like the config loader above
         return setting_unverifiable(config, _MAYBE_ON_RE)
     except Exception:
+        if (pinned := _administrator_value(subsystem)) is not None:
+            return pinned
         logger.warning("%s.%s could not be read; holding the write for approval", subsystem, CONFIG_KEY, exc_info=True)
         return True
 

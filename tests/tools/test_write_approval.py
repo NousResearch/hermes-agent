@@ -117,6 +117,36 @@ def test_process_that_outlived_an_update_honours_a_readable_config(hermes_home, 
     assert ("save me" in json.dumps(store._entries_for("memory"))) is not held
     assert wa.write_approval_enabled("skills") is held
 
+
+@pytest.mark.parametrize("failure", ["unparseable", "loader raises"])
+@pytest.mark.parametrize("managed, memory_held, skills_held", [
+    ("memory:\n  write_approval: false\n", False, True),
+    ("memory:\n  write_approval: true\n", True, True),
+    ("memory:\n  write_approval:\n", True, True),  # no value pins nothing
+    ("memory: [unclosed\n", True, True),
+    (None, True, True),
+])
+def test_managed_value_decides_when_the_user_config_is_broken(
+        hermes_home, tmp_path, monkeypatch, failure, managed, memory_held, skills_held):
+    from tools.memory_tool import memory_tool, MemoryStore
+    if managed is None:  # the managed lookup itself fails
+        monkeypatch.delattr("hermes_cli.managed_scope")
+        monkeypatch.setitem(sys.modules, "hermes_cli.managed_scope", None)
+    else:
+        (tmp_path / "config.yaml").write_text(managed, encoding="utf-8")
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(tmp_path))
+    with open(os.path.join(hermes_home, "config.yaml"), "w", encoding="utf-8") as f:
+        f.write("memory:\n  write_approval: true" + _BROKEN_YAML)
+    store = MemoryStore(); store.load_from_disk()
+    if failure == "loader raises":
+        def boom():
+            raise OSError("config unreadable")
+        monkeypatch.setattr("hermes_cli.config.load_config", boom)
+    r = json.loads(memory_tool("add", "memory", "save me", store=store))
+    assert bool(r.get("staged")) is memory_held
+    assert ("save me" in json.dumps(store._entries_for("memory"))) is not memory_held
+    assert wa.write_approval_enabled("skills") is skills_held
+
 # ---------------------------------------------------------------------------
 # Memory gate
 # ---------------------------------------------------------------------------

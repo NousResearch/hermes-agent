@@ -66,6 +66,8 @@ def test_windows_scheduled_task_gateway_ops_are_blocked(command):
     "schtasks /change /tn Hermes_Gateway /ru SYSTEM",
     # A stop of another task later on the line is not about the gateway task.
     "schtasks /query /tn Hermes_Gateway; schtasks /end /tn BackupJob",
+    "Get-ScheduledTask -TaskName Hermes_Gateway; Disable-ScheduledTask -TaskName BackupJob",
+    "Stop-ScheduledTask -TaskName BackupJob; Get-ScheduledTask -TaskName Hermes_Gateway",
 ])
 def test_benign_and_unrelated_scheduled_task_commands_are_not_blocked(command):
     assert not contains_gateway_lifecycle_command(command), f"should allow: {command!r}"

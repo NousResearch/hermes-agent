@@ -71,7 +71,7 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     # they change the boot-time state alone and stay uncovered.
     r"|(?:systemctl\s+(?:-\S+\s+)*(?:restart|stop|start|try-restart|reload-or-restart|try-reload-or-restart)\b"
     r"[^\n]*\bhermes[.\-]?gateway)"
-    r"|(?:systemctl\b(?=[^\n;|&]*\s--now\b)\s+(?:-\S+\s+)*(?:disable|mask)\b[^\n]*\bhermes[.\-]?gateway)"
+    r"|(?:systemctl\b(?=[^\n;|&]*\s--now\b)\s+(?:-\S+\s+)*(?:disable|mask)\b[^\n;|&]*\bhermes[.\-]?gateway)"
     # Branch D: pkill/kill of the gateway process, both token orders. Leading \b keeps "skill" from
     # matching as "kill".
     # `taskkill` / `Stop-Process` are the Windows spellings of the same operation; `\bp?kill\b`
@@ -86,8 +86,8 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     # Lookaheads keep the words order-free without nesting a wildcard three deep (cubic on a long line).
     r"|(?:\bschtasks\b(?=[^\n;|&]*\bhermes[_.\-]?gateway)"
     r"(?:[^\n;|&]*/(?:end|delete)\b|(?=[^\n;|&]*/change\b)[^\n;|&]*/disable\b))"
-    r"|(?:\b(?:stop|unregister|disable)-scheduledtask\b[^\n]*\bhermes[_.\-]?gateway)"
-    r"|(?:\bhermes[_.\-]?gateway[^\n]*\b(?:stop|unregister|disable)-scheduledtask\b)"
+    r"|(?:\b(?:stop|unregister|disable)-scheduledtask\b[^\n;&]*\bhermes[_.\-]?gateway)"
+    r"|(?:\bhermes[_.\-]?gateway[^\n;&]*\b(?:stop|unregister|disable)-scheduledtask\b)"
 )
 
 # Branch E: process killers whose TARGET is the interpreter image hosting the gateway. A supervised

@@ -286,6 +286,7 @@ class TestGatewayLifecyclePattern:
         "systemctl --user disable hermes-gateway",
         "systemctl --user mask hermes-gateway",
         "systemctl --user disable hermes-gateway; systemctl --user enable --now backup.timer",
+        "systemctl --user disable --now backup.timer; systemctl --user status hermes-gateway",
         # An unrelated module invocation must not match on the `gateway stop` tail alone.
         "python -m unrelated_module gateway stop",
         "python -m hermes_cli.other gateway stop",
@@ -390,6 +391,7 @@ class TestProfileFlagGatewayLifecycle:
         "hermes --profile venus gateway restart",
         "hermes --profile=venus gateway stop",
         "hermes -p venus -v gateway restart",
+        "python -m hermes_cli.main -p venus gateway restart",
     ])
     def test_sibling_allowed(self, text):
         assert not _contains_gateway_lifecycle_command(text), f"Should allow: {text!r}"

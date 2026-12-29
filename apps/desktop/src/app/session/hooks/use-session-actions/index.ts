@@ -56,6 +56,7 @@ import {
 import { projectProfile, resolveNewSessionCwd } from '@/store/projects'
 import { clearAllPrompts } from '@/store/prompts'
 import { clearStoredTranscriptReadOnly, markStoredTranscriptReadOnly } from '@/store/read-only-transcript'
+import { migrateReplyComments } from '@/store/reply-comments'
 import {
   $activeSessionStoredIdRotation,
   $connection,
@@ -419,6 +420,8 @@ export function useSessionActions({
     migrateSessionDraft(nextId, durableKey)
     migrateQueuedPrompts(previousId, durableKey)
     migrateQueuedPrompts(nextId, durableKey)
+    migrateReplyComments(previousId, durableKey)
+    migrateReplyComments(nextId, durableKey)
 
     setSelectedStoredSessionId(nextId)
     selectedStoredSessionIdRef.current = nextId

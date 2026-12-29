@@ -1,13 +1,14 @@
 import { type FC, type SyntheticEvent, useRef } from 'react'
 
 import { requestComposerFocus } from '@/app/chat/composer/focus'
-import { selectedReplyTarget } from '@/app/context-menu/target'
+import { selectedReply } from '@/app/context-menu/target'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import type { Translations } from '@/i18n/types'
 import { triggerHaptic } from '@/lib/haptics'
 import { jumpToReplyTarget } from '@/lib/reply-jump'
 import { cn } from '@/lib/utils'
+import { openReplyComment, type ReplySelection } from '@/store/reply-comments'
 import { replyExcerpt, type ReplyTarget, setReplyTarget } from '@/store/reply-target'
 
 type ThreadCopy = Translations['assistant']['thread']
@@ -44,7 +45,7 @@ export function replyGate(
   readOnly: boolean,
   scopeKey: null | string | undefined,
   text: string,
-  startReply: (selected?: ReplyTarget) => void
+  startReply: (selected?: ReplySelection) => void
 ): { canReply: boolean; contentAttrs: Record<string, string>; onReply: typeof startReply | undefined } {
   const canReply = !readOnly && Boolean(scopeKey) && Boolean(replyExcerpt(text))
 
@@ -58,12 +59,12 @@ export function replyGate(
 /** The text selected when a Reply control (or the menu holding it) was pressed. It is read on the
  *  press: a touch browser drops the selection before the click, and an open menu takes the focus. */
 export function useSelectionAtPress() {
-  const selected = useRef<ReplyTarget | undefined>(undefined)
+  const selected = useRef<ReplySelection | undefined>(undefined)
 
   const capture = (event: SyntheticEvent<HTMLElement>) => {
     // A menu's rows are React children of the control but sit in a portal; pressing one is not a new press.
     if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
-      selected.current = selectedReplyTarget(event.currentTarget)
+      selected.current = selectedReply(event.currentTarget)
     }
   }
 
@@ -78,8 +79,8 @@ export function useSelectionAtPress() {
   }
 }
 
-/** Install a message, or the text selected in it, as the composer's pending quote; shared by user and
- *  assistant actions. */
+/** Install a message as the composer's pending quote, or open a comment on the text selected in it;
+ *  shared by user and assistant actions. */
 export function startReplyToMessage({
   author,
   messageId,
@@ -95,7 +96,7 @@ export function startReplyToMessage({
   readOnly: boolean
   rowId: number | undefined
   scopeKey: null | string | undefined
-  selected?: ReplyTarget
+  selected?: ReplySelection
   target: Parameters<typeof requestComposerFocus>[0]
   text: string
 }): boolean {
@@ -110,7 +111,14 @@ export function startReplyToMessage({
   }
 
   triggerHaptic('selection')
-  setReplyTarget(scopeKey, selected ?? { messageId, author, excerpt, ...(rowId !== undefined ? { rowId } : {}) })
+
+  if (selected) {
+    openReplyComment(selected)
+
+    return true
+  }
+
+  setReplyTarget(scopeKey, { messageId, author, excerpt, ...(rowId !== undefined ? { rowId } : {}) })
   requestComposerFocus(target)
 
   return true
@@ -147,7 +155,7 @@ export const UserReplyHeader: FC<{ copy: ThreadCopy; reply?: ReplyTarget }> = ({
 /** The Reply affordance in a user bubble's action tail (desktop hover and touch). */
 export const UserReplyActionButton: FC<{
   label: string
-  onReply: (selected?: ReplyTarget) => void
+  onReply: (selected?: ReplySelection) => void
   touch: boolean
 }> = ({ label, onReply, touch }) => {
   const { pressProps, takeSelected } = useSelectionAtPress()

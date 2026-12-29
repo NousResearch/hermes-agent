@@ -5,13 +5,25 @@ import type { Translations } from '@/i18n/types'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $replyTargets, clearReplyTarget, type ReplyTarget } from '@/store/reply-target'
 
+import { ReplyComments } from './reply-comments'
+
 type ThreadCopy = Translations['assistant']['thread']
+
+/** What this message replies to: the comments on selected passages, and the pending quote. */
+export function ComposerReplyBar({ onSend, sessionKey }: { onSend: () => void; sessionKey: null | string | undefined }) {
+  return (
+    <>
+      <ReplyComments onSend={onSend} sessionKey={sessionKey} />
+      <PendingReply sessionKey={sessionKey} />
+    </>
+  )
+}
 
 /** The compact quote above the composer: "Replying to <author>: <excerpt>", with an explicit
  *  dismiss button. Escape is handled by the chat's own cancel owner (useComposerEscCancel), which
  *  drops this quote before halting the turn and yields to any sheet/page opened above the chat.
  *  Scoped by the composer's durable chat key, so a pending reply never follows a tab/session switch. */
-export function ComposerReplyBar({ sessionKey }: { sessionKey: null | string | undefined }) {
+function PendingReply({ sessionKey }: { sessionKey: null | string | undefined }) {
   const copy = useI18n().t.assistant.thread
   const reply = useStoreSelector($replyTargets, targets => (sessionKey ? targets[sessionKey] : undefined))
 

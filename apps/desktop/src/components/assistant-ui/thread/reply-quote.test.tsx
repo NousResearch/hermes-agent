@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { markActiveComposer } from '@/app/chat/composer/focus'
 import { ComposerReplyBar } from '@/app/chat/composer/reply-bar'
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
+import { $replyCommentBox } from '@/store/reply-comments'
 import {
   $replyTargets,
   clearReplyTarget,
@@ -57,6 +58,7 @@ function selectWord(root: Element): string {
 
 beforeEach(() => {
   $replyTargets.set({})
+  $replyCommentBox.set(null)
   markActiveComposer('main')
   Element.prototype.scrollIntoView = vi.fn()
 })
@@ -105,7 +107,7 @@ describe('reply / quote-reply (HADESK-838)', () => {
     setReplyTarget('chat-1', { author: 'assistant', excerpt: 'quoted reply', messageId: 'assistant-1' })
     setReplyTarget('chat-2', { author: 'user', excerpt: 'other chat', messageId: 'user-9' })
 
-    render(<ComposerReplyBar sessionKey="chat-1" />)
+    render(<ComposerReplyBar onSend={vi.fn()} sessionKey="chat-1" />)
 
     expect(screen.getByText(/Replying to Hermes/u)).toBeTruthy()
 
@@ -125,7 +127,7 @@ describe('reply / quote-reply (HADESK-838)', () => {
   it.each([
     { author: 'assistant', message: longAnswer, slot: 'aui_assistant-message-content' },
     { author: 'user', message: userMessage('user-1', 'first question'), slot: 'aui_user-message-root' }
-  ])('quotes the text selected in the $author message, as it was when Reply was pressed', async ({ author, message, slot }) => {
+  ])('opens a comment on the text selected in the $author message, as it was when Reply was pressed', async ({ author, message, slot }) => {
     render(<Harness messages={[message]} />)
 
     const reply = await screen.findByRole('button', { name: 'Reply' })
@@ -136,7 +138,10 @@ describe('reply / quote-reply (HADESK-838)', () => {
     window.getSelection()?.removeAllRanges()
     fireEvent.click(reply)
 
-    await waitFor(() => expect(replyTargetFor('chat-1')).toMatchObject({ author, excerpt: words, messageId: message.id }))
+    await waitFor(() =>
+      expect($replyCommentBox.get()).toMatchObject({ quote: words, reply: { author, excerpt: words, messageId: message.id } })
+    )
+    expect(replyTargetFor('chat-1')).toBeUndefined()
   })
 
   it('quotes the message holding the selection when the response has several', async () => {
@@ -150,7 +155,7 @@ describe('reply / quote-reply (HADESK-838)', () => {
     fireEvent.pointerDown(reply)
     fireEvent.click(reply)
 
-    await waitFor(() => expect(replyTargetFor('chat-1')).toMatchObject({ excerpt: words, messageId: 'assistant-0' }))
+    await waitFor(() => expect($replyCommentBox.get()?.reply).toMatchObject({ excerpt: words, messageId: 'assistant-0' }))
   })
 
   it('quotes the whole message when the selection is in another one', async () => {

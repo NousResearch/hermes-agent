@@ -31,6 +31,7 @@ import { reachablePreviewUrl } from '@/lib/preview-reach'
 import { noteUserOpen } from '@/lib/preview-touch'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
 import { openUrlInNewBrowserTab } from '@/store/preview'
+import { openReplyComment } from '@/store/reply-comments'
 import { setReplyTarget } from '@/store/reply-target'
 
 import { type ComposerMenuRow, type ComposerMenuTarget, resolveComposerMenuSections } from './composer-menu'
@@ -313,10 +314,16 @@ function domSections(
         key="message-reply"
         label={t.assistant.thread.reply}
         onSelect={() => {
-          const { composerTarget, reply, sessionKey } = target.reply!
+          const { composerTarget, reply, selected, sessionKey } = target.reply!
 
           closeContextMenu()
           requestAnimationFrame(() => {
+            if (selected) {
+              openReplyComment({ ...selected, composerTarget, reply, sessionKey })
+
+              return
+            }
+
             setReplyTarget(sessionKey, reply)
             requestComposerFocus(composerTarget ?? 'active')
           })

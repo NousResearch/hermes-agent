@@ -55,7 +55,7 @@ import { useTheme } from '@/themes'
 
 import { type ChatConnectionStatus, composerConnectionUnusable } from '../connection-status'
 
-import { deriveBusySubmitState } from './busy-submit-state'
+import { composerPayload, deriveBusySubmitState } from './busy-submit-state'
 import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner } from './chat-bar-parts'
 import { ComposerCodingStatus } from './coding-status'
 import { useCompactControlsSheet } from './compact-controls-sheet'
@@ -122,6 +122,7 @@ import { PreparedImageRecovery } from './prepared-image-recovery'
 import { PromptSuggestionHint } from './prompt-suggestion-hint'
 import { renderComposerQueueSlot, useComposerQueueScopeKey } from './queue-slot'
 import { ComposerReplyBar } from './reply-bar'
+import { useHasReplyComments } from './reply-comments'
 import { RestoredDraftNotice } from './restored-draft-notice'
 import {
   beginComposerComposition,
@@ -765,7 +766,8 @@ export const ChatBar = memo(function ChatBar({
     sessionKey: activeQueueSessionKey
   })
 
-  const hasComposerPayload = hasText || attachments.length > 0
+  const hasReplyComments = useHasReplyComments(replySessionKey)
+  const hasComposerPayload = composerPayload(hasText ? 'text' : '', attachments.length, hasReplyComments)
   const { cardWaiting } = useCardWaitingSubmit(sessionId ?? null, busy, hasComposerPayload)
   const replyPaused = queueableReplyPause(useReplyPaused(activeQueueSessionKey, sessionId), connectionUnusable, backendTransition)
 
@@ -1395,7 +1397,7 @@ export const ChatBar = memo(function ChatBar({
       // would drain the queue instead of sending. submitDraft() re-syncs and
       // sends the live editor text.
       const editorText = liveComposerDraft(editorRef.current, draftRef.current)
-      const hasLivePayload = editorText.trim().length > 0 || attachments.length > 0
+      const hasLivePayload = composerPayload(editorText, attachments.length, hasReplyComments)
 
       if (blockEnter(hasLivePayload)) {
         return
@@ -1735,7 +1737,7 @@ export const ChatBar = memo(function ChatBar({
               sessionId={statusSessionId}
             />
           </SessionStatusDrawer>
-          <ComposerReplyBar sessionKey={replySessionKey} />
+          <ComposerReplyBar onSend={submitDraft} sessionKey={replySessionKey} />
           <PortalProjectTab
             busy={busy}
             disabled={composerControlsDisabled}

@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 
 import { migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
+import { migrateReplyComments } from '@/store/reply-comments'
 import { migrateReplyTarget } from '@/store/reply-target'
 import { shouldMigrateComposerScope } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
@@ -30,6 +31,7 @@ export function useComposerScopeMigration(
     migrateSessionDraft(selectedSessionId, queueSessionKey)
     migrateQueuedPrompts(selectedSessionId, queueSessionKey)
     migrateReplyTarget(selectedSessionId, queueSessionKey)
+    migrateReplyComments(selectedSessionId, queueSessionKey)
   }, [queueSessionKey, selectedSessionId, sessions])
 
   // A brand-new chat's composer keys on the live runtime id until the backend
@@ -50,6 +52,7 @@ export function useComposerScopeMigration(
 
     if ($sessionStates.get()[previousKey]?.storedSessionId === effectiveKey) {
       migrateReplyTarget(previousKey, effectiveKey)
+      migrateReplyComments(previousKey, effectiveKey)
     }
   }, [effectiveKey])
 }

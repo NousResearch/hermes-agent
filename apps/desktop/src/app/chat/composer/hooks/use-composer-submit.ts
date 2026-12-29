@@ -40,6 +40,7 @@ import { cloneAttachments, liveComposerDraft, type QueueEditState } from '../com
 import { onComposerSubmitRequest } from '../focus'
 import { pathifyRefs } from '../path-refs'
 import { queueableReplyPause } from '../paused-reply'
+import { sendWithReplyComments } from '../reply-comments-draft'
 import { composerPlainText } from '../rich-editor'
 import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
@@ -999,5 +1000,16 @@ export function useComposerSubmit({
     refocusAfterSend(editorHadFocus)
   }
 
-  return { dispatchSubmit, dropHeldEnter, queueDraft, steerDraft, submitDraft }
+  // Saved comments join the draft as it leaves (reply-comments-draft.ts).
+  const withComments = sendWithReplyComments(() => ({
+    canSend: !sessionLoading && (!disabled || replyPaused) && !queueEdit,
+    draft: liveComposerDraft(editorRef.current, draftRef.current),
+    load: text => loadIntoComposer(text, attachments),
+    sessionKey: scope.sessionKey ?? activeQueueSessionKeyRef.current
+  }))
+
+  return {
+    dispatchSubmit, dropHeldEnter,
+    queueDraft: withComments(queueDraft), steerDraft: withComments(steerDraft), submitDraft: withComments(submitDraft)
+  }
 }

@@ -77,6 +77,10 @@ export const zhHantAssistant = {
       replyTargetUser: '你',
       replyTargetAgent: 'Hermes',
       cancelReply: '取消回覆',
+      replyCommentPlaceholder: '新增留言（選填）…',
+      replyComments: '待傳送的留言',
+      replyCommentEdit: '編輯留言',
+      replyCommentRemove: '移除留言',
       dismissError: '關閉錯誤',
       errorGenericProvider: 'AI 服務',
       errorAuthKinds: {

@@ -21,6 +21,10 @@ export interface BusySubmitState {
   canSubmit: boolean
 }
 
+/** There is something to send: words, files, or comments saved on the transcript. */
+export const composerPayload = (text: string, attachmentCount: number, hasReplyComments: boolean): boolean =>
+  hasReplyComments || attachmentCount > 0 || text.trim().length > 0
+
 // A redirect can only carry text. In interrupt mode an attachment instead
 // ends the turn and goes through the normal upload path on settlement.
 export function interruptAttachment(mode: BusyInputMode | null, count: number, blocked: boolean, compacting: boolean) {

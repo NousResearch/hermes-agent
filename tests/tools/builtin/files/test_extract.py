@@ -115,6 +115,32 @@ def test_docx_xlsx_extraction_xxe_refusal_and_phonetic_exclusion(tmp_path, monke
         extract_document_text(str(evil_wb))
 
 
+def test_xlsx_partial_sheet_parse_failure_is_reported(tmp_path):
+    """A readable sheet must not hide a second visible sheet that cannot be parsed."""
+    pytest.importorskip("defusedxml")
+    workbook = (
+        f'<workbook xmlns="{_NS_S}" xmlns:r="{_R_NS}"><sheets>'
+        '<sheet name="Readable" r:id="rId1"/><sheet name="Malformed" r:id="rId2"/>'
+        '</sheets></workbook>'
+    )
+    relationships = (
+        f'<Relationships xmlns="{_RELS_NS}">'
+        '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/>'
+        '<Relationship Id="rId2" Target="worksheets/sheet2.xml"/>'
+        '</Relationships>'
+    )
+    valid = f'<worksheet xmlns="{_NS_S}"><sheetData><row><c r="A1"><v>visible data</v></c></row></sheetData></worksheet>'
+    malformed = f'<worksheet xmlns="{_NS_S}"><sheetData><row><c r="A1"><v>broken</worksheet>'
+    workbook_path = tmp_path / "partial.xlsx"
+    _write_xlsx(workbook_path, workbook, relationships, {
+        "xl/worksheets/sheet1.xml": valid,
+        "xl/worksheets/sheet2.xml": malformed,
+    })
+
+    with pytest.raises(ExtractionError, match="Malformed XML in xl/worksheets/sheet2.xml"):
+        extract_document_text(str(workbook_path))
+
+
 def _one_sheet_xlsx(path: Path, rows: list[str]) -> str:
     workbook = f'<workbook xmlns="{_NS_S}" xmlns:r="{_R_NS}"><sheets><sheet name="S1" r:id="rId1"/></sheets></workbook>'
     rels = f'<Relationships xmlns="{_RELS_NS}"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>'

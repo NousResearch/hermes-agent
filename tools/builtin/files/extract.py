@@ -536,9 +536,11 @@ def _extract_xlsx(path: str) -> str:
             part = posixpath.normpath(target if target.startswith("xl/") else f"xl/{target}")
             if sheet.get("state", "visible") in {"hidden", "veryHidden"} or part not in names:
                 continue
-            with contextlib.suppress(ET.ParseError, DefusedXmlException):
+            try:
                 lines = _sheet_lines(_read_part(zf, part), shared)
-                out += [f"# ── Sheet: {sheet.get('name', 'Sheet')} ──", *(lines or ["(empty)"]), ""]
+            except (ET.ParseError, DefusedXmlException) as exc:
+                raise ExtractionError(f"Malformed XML in {part}: {exc}") from exc
+            out += [f"# ── Sheet: {sheet.get('name', 'Sheet')} ──", *(lines or ["(empty)"]), ""]
     return _joined(out, "XLSX has no visible sheets with content")
 
 

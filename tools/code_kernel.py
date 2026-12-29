@@ -1166,8 +1166,13 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
         published = _sanitize_cell_spill(kernel, cell_spill, str(payload.get("stdout_spill_after") or ""))
         if published:
             result["stdout_spill_path"] = published
+            saved = f"FULL output saved to {published} ;"
+            if payload.get("stdout_spill_after"):  # the runner's file stops at its cap, more followed
+                result["stdout_spill_capped"] = True
+                saved = (f"Only the start of the output was saved to {published}: the file is INCOMPLETE, "
+                         "so treat it as partial;")
             result["warning"] = (
-                f"Cell stdout exceeded the inline cap; head shown. FULL output saved to {published} ; "
+                f"Cell stdout exceeded the inline cap; head shown. {saved} "
                 f"{saved_output_advice(published)} "
                 "(Kernel state persists: printing a narrower slice next call is often cheaper.)"
             )

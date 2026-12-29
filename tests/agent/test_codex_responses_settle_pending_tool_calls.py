@@ -214,8 +214,8 @@ def test_no_terminal_frame_does_not_execute_a_done_function_call():
     frame is still an unconfirmed response: the stream must fail as truncated
     rather than hand the call to the tool loop (#165823)."""
     done_call = SimpleNamespace(
-        type="function_call", id="fc_1", call_id="call_1", name="read_file",
-        arguments='{"path": "notes.txt"}', status="completed",
+        type="function_call", id="fc_1", call_id="call_1", name="get_weather",
+        arguments='{"city": "SF"}', status="completed",
     )
     events = _stream_completed_without_done()[:-1] + [
         SimpleNamespace(type="response.output_item.done", output_index=0, item=done_call),

@@ -350,11 +350,26 @@ def _append_skipped_tool_results(
     ``emit_cancelled_hook`` also emits the terminal ``post_tool_call`` (status=cancelled, phase
     ``not_started``) per call with ``hook_id`` overriding the hook's id; ``flush_stage`` flushes after each
     append and returns False on the first failed flush when ``stop_on_flush_failure``."""
+    from agent.message_metadata import _set_display_metadata_key
+
     from agent.terminal_approval_batch import claim_skipped_post
     for tc in tool_calls:
         name = _tc_name(tc)
         result = content.replace("{name}", name)
-        messages.append(tag_turn_row(make_tool_result_message(name, result, _pairing_tool_call_id(tc), effect_disposition="none")))
+        tool_message = make_tool_result_message(name, result, _pairing_tool_call_id(tc), effect_disposition="none")
+        reason = getattr(agent, "_tool_interrupt_reason", None)
+        reason_key = {
+            "user interrupt": "user_interrupt",
+            "user sent a new message": "user_message",
+            "gateway shutdown": "gateway_shutdown",
+            "turn liveness watchdog": "turn_liveness_watchdog",
+        }.get(reason, "unknown")
+        _set_display_metadata_key(tool_message, "tool_execution", {
+            "status": "skipped",
+            "reason": reason_key,
+            "started": False,
+        })
+        messages.append(tag_turn_row(tool_message))
         if emit_cancelled_hook and claim_skipped_post(tc):
             _ToolCallRef(name, {}, effective_task_id, (hook_id or _pairing_tool_call_id)(tc), []).emit_post(
                 agent, result, status="cancelled", **cancellation_metadata(agent, started=False),

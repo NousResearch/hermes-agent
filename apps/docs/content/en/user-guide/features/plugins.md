@@ -958,7 +958,9 @@ Install output (`node_modules/`, `venv/`, `.venv/`, `__pycache__/`, tool
 caches) is skipped while it is untracked, so `npm ci` or a local environment
 never changes the verdict. A file the plugin's Git repository **tracks** under
 one of those directories was committed by the author and is scanned like any
-other file — a plugin's `__init__.py` can import from them.
+other file — a plugin's `__init__.py` can import from them. A committed virtual
+environment is refused for that reason: its `bin/python` links point outside
+the plugin.
 
 Scanning is on by default; disable it in `config.yaml`:
 

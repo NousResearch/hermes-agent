@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Optional
 
-from hermes_cli.timeouts import get_provider_default_stale_timeout, get_provider_request_timeout, get_provider_stale_timeout, get_stream_read_timeout
+from hermes_cli.timeouts import get_provider_default_stale_timeout, get_provider_header_timeout, get_provider_request_timeout, get_provider_stale_timeout, get_stream_read_timeout
 from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
 from agent.error_classifier import (
     FailoverReason, PROVIDER_STREAM_EMPTY_FRAME_ERROR_CODE, PROVIDER_STREAM_NON_JSON_ERROR_CODE,
@@ -2818,23 +2818,28 @@ class _StreamingCall(StreamingWaitMonitor):
     def _stream_timeouts(self) -> tuple[float, float, float]:
         """``(write, read, connect/pool)`` socket timeouts. Per-provider
         ``request_timeout_seconds`` (as read: ``get_stream_read_timeout``) wins over HERMES_API_TIMEOUT (1800s) and
-        HERMES_STREAM_READ_TIMEOUT (120s); connect/pool cover the handshake, not
+        HERMES_STREAM_READ_TIMEOUT (120s); ``header_timeout_seconds``, when set, caps the read timeout (the wait
+        for response headers and each read); connect/pool cover the handshake, not
         inference: 30s, or capped at 60s when configured."""
         cfg = get_provider_request_timeout(self.agent.provider, self.agent.model, streaming=True)
         base = cfg if cfg is not None else env_float("HERMES_API_TIMEOUT", 1800.0)
         stale, local = self._stream_stale_timeout, waits_like_local(self.agent.base_url, self.agent.provider)
         if cfg is not None:
-            return base, get_stream_read_timeout(self.agent.provider, self.agent.model, cfg, stale=stale, local=local), min(base, 60.0)
-        read = env_float("HERMES_STREAM_READ_TIMEOUT", 120.0)
-        if read == 120.0 and local:
-            read = base  # local providers prefill for minutes
-            logger.debug("Local provider detected (%s) — stream read timeout raised to %.0fs", self.agent.base_url, read)
-        elif read == 120.0 and stale is not None and stale != float("inf") and stale > read:
-            # Reasoning models pause mid-stream for minutes; the stale detector
-            # tolerates that, so the raw read timeout must not fire first.
-            read = stale
-            logger.debug("Cloud reasoning stream — read timeout raised to %.0fs to match stale-stream detector", read)
-        return base, read, 30.0
+            read, connect = get_stream_read_timeout(self.agent.provider, self.agent.model, cfg, stale=stale, local=local), min(base, 60.0)
+        else:
+            read, connect = env_float("HERMES_STREAM_READ_TIMEOUT", 120.0), 30.0
+            if read == 120.0 and local:
+                read = base  # local providers prefill for minutes
+                logger.debug("Local provider detected (%s) — stream read timeout raised to %.0fs", self.agent.base_url, read)
+            elif read == 120.0 and stale is not None and stale != float("inf") and stale > read:
+                # Reasoning models pause mid-stream for minutes; the stale detector
+                # tolerates that, so the raw read timeout must not fire first.
+                read = stale
+                logger.debug("Cloud reasoning stream — read timeout raised to %.0fs to match stale-stream detector", read)
+        header_timeout = get_provider_header_timeout(self.agent.provider, self.agent.model)
+        if header_timeout is not None:
+            read = header_timeout
+        return base, read, connect
 
     def _choiceless_chunk(self, diag, chunk, finish_reason):
         """Chunk with empty ``choices`` -> ``(usage, finish_reason)``, finish marked seen. Raises

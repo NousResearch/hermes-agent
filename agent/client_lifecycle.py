@@ -13,7 +13,7 @@ from typing import Any, Optional
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static, lazy_attr as _lazy_attr
 from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.route_identity import normalize_route_base_url
-from hermes_cli.timeouts import get_provider_request_timeout
+from hermes_cli.timeouts import build_provider_timeout, get_provider_header_timeout, get_provider_request_timeout
 from utils import base_url_host_matches, env_float
 
 logger = logging.getLogger("run_agent")  # origin module's logger name: log records / caplog filters unchanged
@@ -158,7 +158,10 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
                                        if is_anthropic else None) or ""
         agent.api_key = agent._anthropic_api_key = effective_key
         agent._anthropic_base_url = fb_base_url
-        agent._anthropic_client = build_anthropic_client(effective_key, fb_base_url, timeout=timeout, provider=fb_provider)
+        agent._anthropic_client = build_anthropic_client(
+            effective_key, fb_base_url, timeout=timeout, provider=fb_provider,
+            header_timeout=get_provider_header_timeout(fb_provider, fb_model),
+        )
         agent._is_anthropic_oauth = anthropic_route_is_oauth(fb_base_url, effective_key, provider=fb_provider)
         agent.client, agent._client_kwargs = None, {}
         return
@@ -170,6 +173,7 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
     agent._client_kwargs = {"api_key": credential, "base_url": fb_base_url}
     if fb_headers:
         agent._client_kwargs["default_headers"] = dict(fb_headers)
+    timeout = build_provider_timeout(fb_provider, fb_model)
     if timeout is not None:
         agent._client_kwargs["timeout"] = timeout
         # Rebuild now so the timeout applies to the very next request, not only after a rotation rebuild.
@@ -578,7 +582,9 @@ class ClientLifecycleMixin:
                     get_provider_request_timeout(self.provider, self.model))
         return (
             "direct", self._anthropic_api_key, getattr(self, "_anthropic_base_url", None),
-            get_provider_request_timeout(self.provider, self.model), bool(getattr(self, "_oauth_1m_beta_disabled", False)),
+            get_provider_request_timeout(self.provider, self.model),
+            get_provider_header_timeout(self.provider, self.model),
+            bool(getattr(self, "_oauth_1m_beta_disabled", False)),
             getattr(self, "provider", None), getattr(self, "requested_provider", None),
         )
 
@@ -588,7 +594,8 @@ class ClientLifecycleMixin:
         # Only a named route passes its name (it binds that entry's extra_headers); a bare route stays URL-matched.
         named = {"requested_provider": rp} if (rp := getattr(self, "requested_provider", None)) else {}
         return build_anthropic_client(token, base_url, timeout=get_provider_request_timeout(self.provider, self.model),
-                                      provider=self.provider, **named)
+                                      provider=self.provider, **named,
+                                      header_timeout=get_provider_header_timeout(self.provider, self.model))
 
     def _anthropic_oauth_flag(self, token: str) -> bool:
         """OAuth flag only on native Anthropic routes; third-party Anthropic-protocol endpoints must not trip OAuth paths."""
@@ -599,8 +606,8 @@ class ClientLifecycleMixin:
         from agent.anthropic_adapter import build_anthropic_bedrock_client, build_anthropic_client
         if key[0] == "bedrock":
             return build_anthropic_bedrock_client(key[1], timeout=key[2])
-        return build_anthropic_client(key[1], key[2], timeout=key[3], drop_context_1m_beta=key[4], provider=key[5],
-                                      requested_provider=key[6])
+        return build_anthropic_client(key[1], key[2], timeout=key[3], drop_context_1m_beta=key[5], provider=key[6],
+                                      requested_provider=key[7], header_timeout=key[4])
 
     def _create_request_anthropic_client(self, *, reason: str) -> Any:
         """Build (or reuse) a request-local Anthropic client for one in-flight call.

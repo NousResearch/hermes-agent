@@ -61,6 +61,12 @@ def get_provider_request_timeout(provider_id: str, model: str | None = None, *, 
     return _declared_timeout(provider_id, "request_timeout_seconds")
 
 
+def get_provider_header_timeout(provider_id: str, model: str | None = None) -> float | None:
+    """The response header timeout in seconds, if any. Per-model ``header_timeout_seconds`` wins over
+    the provider's own. The client read timeout is capped at this value when it is set."""
+    return _configured_timeout(provider_id, model, "header_timeout_seconds", "header_timeout_seconds")
+
+
 def get_stream_read_timeout(provider_id: str, model: str | None, request_timeout: float, *, stale: float | None,
                             local: bool) -> float:
     """The socket read timeout of a stream whose :func:`get_provider_request_timeout` is *request_timeout*.
@@ -95,3 +101,15 @@ def _get_model_config(provider_config: dict[str, object], model: str | None) -> 
     models = provider_config.get("models", {})
     model_config = models.get(model, {}) if isinstance(models, dict) else {}
     return model_config if isinstance(model_config, dict) else None
+
+
+def build_provider_timeout(provider_id: str, model: str | None = None):
+    """The OpenAI-wire client timeout for *provider_id*: an ``httpx.Timeout`` whose read timeout is the
+    configured ``header_timeout_seconds`` when set, else the numeric request timeout (or None)."""
+    request_timeout = get_provider_request_timeout(provider_id, model)
+    header_timeout = get_provider_header_timeout(provider_id, model)
+    if header_timeout is None:
+        return request_timeout
+    from httpx import Timeout
+    overall = request_timeout if (request_timeout is not None and request_timeout > 0) else 900.0
+    return Timeout(timeout=float(overall), connect=10.0, read=float(header_timeout))

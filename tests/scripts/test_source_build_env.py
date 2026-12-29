@@ -99,7 +99,7 @@ console.log(JSON.stringify(process.env));
         # -File, not -Command: Windows PowerShell 5.1 reads a multi-line -Command argument as
         # far as the first line break and exits 0 having run only the preference line.
         script = tmp_path / "probe.ps1"
-        script.write_text('''$ErrorActionPreference = 'Stop'
+        script.write_text(r'''$ErrorActionPreference = 'Stop'
 [Console]::Error.WriteLine("probe start: $($PSVersionTable.PSVersion) assets=$env:ASSETS python=$env:PROBE_PYTHON")
 trap { [Console]::Error.WriteLine("probe trap: $_"); [Console]::Error.WriteLine($_.ScriptStackTrace); exit 97 }
 . (Join-Path $env:ASSETS 'source-build-env.ps1')
@@ -137,8 +137,10 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
         print("powershell probe:", shell, file=sys.stderr)
     for sha in (old, new):
         git("checkout", "-q", "-B", "installed", sha)
+        # A liveness bound, not a speed assertion: a cold Windows PowerShell 5.1 plus its git and
+        # Python children exceeded 30 s on a loaded arm64 runner with the probe otherwise healthy.
         result = subprocess.run(command, env=env, cwd=tmp_path, capture_output=True, stdin=subprocess.DEVNULL,
-                                text=True, encoding="utf-8", errors="replace", timeout=30)
+                                text=True, encoding="utf-8", errors="replace", timeout=180, check=False)
         assert result.returncode == 0, result.stdout + result.stderr
         assert Path(env["PROBE_OUT"]).is_file(), (
             f"the build child wrote no stamp (shell={command[0]} rc={result.returncode})\n--- stdout ---\n{result.stdout}\n--- stderr ---\n{result.stderr}")
@@ -177,3 +179,29 @@ def test_powershell_build_children_stamp_old_and_new_without_changing_parent(tmp
             pytest.fail("native Windows acceptance requires PowerShell")
         pytest.skip("PowerShell is not available on this host")
     _stamp_probe(tmp_path, shell)
+
+
+@pytest.mark.platforms("posix")
+def test_posix_drivers_run_the_product_on_the_legs_own_tool_store(tmp_path):
+    """setup-pm's store must not reach the product: a leg has one store, as a user's machine does.
+
+    install.sh honours HERMES_RUNTIME_DIR over <HERMES_HOME>/tools, while the desktop smoke
+    strips every HERMES_* override. With both stores in play the smoke's settle re-ran the
+    whole update completion (Chromium/cua-driver downloads) against the second one.
+    """
+    job_store = tmp_path / "setup-pm" / "tools"
+    env = dict(os.environ, ASSETS=str(ASSETS), HERMES_HOME=str(tmp_path / "home"),
+               HERMES_RUNTIME_DIR=str(job_store), HERMES_PYTHON=str(job_store / "python3"),
+               VIRTUAL_ENV=str(tmp_path / "driver-venv"), PROBE_PYTHON=sys.executable)
+    script = '''
+source "$ASSETS/source-build-env.sh"
+drop_job_toolchain_env
+source_build_env "$PROBE_PYTHON" -I -S -c 'import json, os; print(json.dumps(dict(os.environ)))'
+'''
+    result = subprocess.run(["bash", "-euc", script], env=env, cwd=tmp_path, capture_output=True,
+                            text=True, timeout=60, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    product = json.loads(result.stdout.splitlines()[-1])
+    assert not {"HERMES_RUNTIME_DIR", "HERMES_PYTHON", "VIRTUAL_ENV"} & product.keys()
+    assert product["HERMES_HOME"] == env["HERMES_HOME"]
+    assert product["PATH"] == env["PATH"]

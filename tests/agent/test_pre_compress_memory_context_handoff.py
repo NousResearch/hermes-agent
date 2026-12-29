@@ -4,7 +4,22 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from agent.compression_marker import _COMPRESSION_MARKER_RE
+from agent.compaction.stubs import _COMPRESSION_MARKER_RE
+from agent.context_engine import ContextEngine
+
+
+class _InertEngine(ContextEngine):
+    """A real ``ContextEngine`` (every engine Hermes binds is one) whose non-``compress`` members are inert."""
+
+    @property
+    def name(self) -> str:
+        return "test-engine"
+
+    def update_from_response(self, usage):
+        return None
+
+    def should_compress(self, prompt_tokens=None):
+        return False
 
 
 def _make_agent(memory_manager, compressor):
@@ -98,7 +113,7 @@ def test_legacy_engine_receives_only_supported_compression_arguments():
     manager.on_pre_compress.return_value = "Checkpoint id: unsupported-by-legacy"
     calls = []
 
-    class StrictLegacyEngine:
+    class StrictLegacyEngine(_InertEngine):
         def compress(self, messages, current_tokens=None):
             calls.append(current_tokens)
             return [messages[0], messages[-1]]
@@ -215,7 +230,7 @@ def test_internal_engine_type_error_propagates_after_one_call():
     manager.on_pre_compress.return_value = "Checkpoint id: ctx-typeerror"
     calls = []
 
-    class BrokenEngine:
+    class BrokenEngine(_InertEngine):
         def compress(
             self,
             messages,

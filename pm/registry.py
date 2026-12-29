@@ -57,7 +57,7 @@ def source_install_packages(names: list[str]) -> list[str]:
     target = current_target()
     return [name for name in names
             if not get_package(name).internal
-            and (name == "python" or not get_package(name).optional)
+            and (name == "python" or not get_package(name).is_optional(target))
             and get_package(name).missing_reason(target) is None]
 
 
@@ -77,7 +77,7 @@ def package_definitions(names: list[str] | None = None) -> list[dict[str, Any]]:
         cls = type(package)
         if cls.__module__ == "pm.packages":
             continue
-        definition = {"name": package.name, "module": cls.__module__, "qualname": cls.__qualname__}
+        definition: dict[str, Any] = {"name": package.name, "module": cls.__module__, "qualname": cls.__qualname__}
         module = sys.modules.get(cls.__module__)
         resolved = module
         for part in cls.__qualname__.split("."):

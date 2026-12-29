@@ -73,7 +73,7 @@ describe('interim commentary does not finish a running tool (#134342)', () => {
       expect(await within(toolBlock).findByRole('status', { name: 'Running' })).toBeTruthy()
       expect(screen.queryByText('Result unavailable')).toBeNull()
       expect(stream.state(SID).streamId).toBeNull()
-      expect(stream.state(SID).messages[0].pending).toBe(false)
+      expect(stream.state(SID).messages[0].pending).toBe(true)
     }
 
     event('tool.complete', 110, { name: 'terminal', result: { output: 'done', exit_code: 0 }, tool_id: 'pending-tool' })
@@ -86,6 +86,20 @@ describe('interim commentary does not finish a running tool (#134342)', () => {
     expect(screen.queryByText('Result unavailable')).toBeNull()
     const toolBlock = transcript.container.querySelector('[data-slot="tool-block"]') as HTMLElement
     await waitFor(() => expect(within(toolBlock).queryByRole('status', { name: 'Running' })).toBeNull())
+  })
+
+  it('keeps the remaining call live when a second tool finishes before the interim', async () => {
+    startTool()
+    event('tool.start', 103, { args: { command: 'pwd' }, name: 'terminal', tool_id: 'second' })
+    event('tool.complete', 104, { name: 'terminal', result: { output: '/work', exit_code: 0 }, tool_id: 'second' })
+    event('message.interim', 105, { text: 'Checking the output.' })
+    event('message.delta', 106, { text: 'Still checking.' })
+    const transcript = render(<Transcript isRunning messages={stream.state(SID).messages} />)
+    const blocks = transcript.container.querySelectorAll<HTMLElement>('[data-tool-row]')
+    expect(blocks).toHaveLength(2)
+    expect(await within(blocks[0]).findByRole('status', { name: 'Running' })).toBeTruthy()
+    expect(within(blocks[1]).queryByRole('status', { name: 'Running' })).toBeNull()
+    expect(screen.queryByText('Result unavailable')).toBeNull()
   })
 
   it('still shows a missing result once the whole turn finishes', () => {

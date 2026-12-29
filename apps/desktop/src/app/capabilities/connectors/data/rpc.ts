@@ -8,7 +8,7 @@ import type {
 } from '@hermes/shared'
 import { JsonRpcGatewayError } from '@hermes/shared'
 
-import type { ProfileScope } from '@/hermes'
+import { getApiRequestConnection, type ProfileScope } from '@/hermes'
 import { requestGatewayForAgent } from '@/store/gateway'
 
 export type { ConnectorErrorReason }
@@ -78,8 +78,15 @@ function routeOf(scope: ProfileScope): GatewayRoute {
     }
   }
 
-  return { connectionId: null, profile: (scope ?? '').trim() }
+  // A bare profile is the active agent's: it lives on the machine the window's requests go to, as the
+  // REST reads beside these calls resolve it. Null here meant This device, so a remote agent was asked
+  // for on this machine ("Profile does not exist") and the page failed to load.
+  return { connectionId: getApiRequestConnection(), profile: (scope ?? '').trim() }
 }
+
+/** The machine and profile a call made now reaches. A sign-in keeps it, so its later calls (status, wake,
+ *  cancel) stay with the backend holding the operation after the window moves to another machine. */
+export const connectorOwner = (scope: ProfileScope): ProfileScope => routeOf(scope)
 
 type Urgency = 'background' | 'foreground'
 
@@ -135,8 +142,36 @@ export const setConnectorPolicy = (
 export const removeConnectorAccount = (scope: ProfileScope, connectionId: string) =>
   call(scope, 'connectors.accounts.remove', { connection_id: connectionId }, 'foreground')
 
-export const connectAccountConnectors = (scope: ProfileScope, connectors: readonly string[], reconnect = false) =>
-  call(scope, 'connectors.connect', { connectors: [...connectors], owner: ACCOUNT_OWNER, reconnect }, 'foreground')
+export const renameConnectorAccount = (scope: ProfileScope, connectionId: string, alias: string) =>
+  call(scope, 'connectors.accounts.rename', { alias, connection_id: connectionId }, 'foreground')
+
+/** Which account a connect names: `alias` for a named one, `connectionId` to repair an unnamed one. */
+export interface ConnectAddress {
+  alias?: string
+  connectionId?: string
+}
+
+export function connectAccountConnectors(
+  scope: ProfileScope,
+  connectors: readonly string[],
+  reconnect = false,
+  address: ConnectAddress = {}
+) {
+  const params: RpcMethods['connectors.connect']['params'] = {
+    connectors: [...connectors],
+    owner: ACCOUNT_OWNER,
+    reconnect
+  }
+
+  if (address.alias) {
+    params.alias = address.alias
+  } else if (reconnect && address.connectionId) {
+    // An unnamed account has no name to address it by; its id is the only way to repair that one.
+    params.connection_id = address.connectionId
+  }
+
+  return call(scope, 'connectors.connect', params, 'foreground')
+}
 
 export const wakeAccountOperation = (scope: ProfileScope, opId: string) =>
   call(scope, 'connectors.operation.wake', { op_id: opId, owner: ACCOUNT_OWNER }, 'foreground')

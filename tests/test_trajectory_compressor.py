@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch, MagicMock
 
 import pytest
 
-from agent.compression_marker import _COMPRESSION_MARKER_RE
+from agent.compaction.stubs import _COMPRESSION_MARKER_RE
 
 from trajectory_compressor import (
     CompressionConfig,
@@ -222,7 +222,7 @@ class TestFindProtectedIndices:
             {"from": "gpt", "value": "result"},
             {"from": "human", "value": "thanks"},
         ]
-        protected, start, end = tc._find_protected_indices(trajectory)
+        protected, _start, _end = tc._find_protected_indices(trajectory)
         assert 0 in protected  # first human
 
     def test_disable_protect_first_system(self):

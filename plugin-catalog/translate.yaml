@@ -1,0 +1,18 @@
+name: translate
+title: Select & Translate
+repo: https://github.com/pwwang/hermes-translate
+sha: cc9b1966b258db0d7870db21ee640e286d60c5f3
+description: "Translate selected text in Hermes Desktop: selecting text in a message brings up a shared floating selection toolbar (one CHAT_OVERLAY_AREA holder that stacks an icon per plugin; translate contributes the Translate icon), or use the \"Translate selection\" / \"Translate clipboard text\" palette commands. The popup offers 12 preset target languages plus Custom. The selected text is sent to the model provider configured in your Hermes profile through the gateway's llm.oneshot (the focused chat's model) to produce the translation; only the target language is stored. Desktop-only (desktop/plugin.js inside the plugin SDK surface); no app menu replacement, no host markup changes, no agent tools, hooks or env vars."
+maintainer: pwwang
+tier: community
+category: desktop
+requires_hermes: ">=1.0.4"
+version: "1.3.0"
+docs_url: https://github.com/pwwang/hermes-translate#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1,36 +1,17 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { observeActiveTerminalResize } from './active-resize'
+import { installManualFrames } from './manual-frames.test-helper'
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
-
-function installRaf() {
-  let nextId = 1
-  const frames = new Map<number, FrameRequestCallback>()
-
-  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-    const id = nextId++
-    frames.set(id, callback)
-
-    return id
-  })
-  vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
-
-  return {
-    flush() {
-      const pending = [...frames.entries()]
-      frames.clear()
-      pending.forEach(([, callback]) => callback(0))
-    },
-    pending: () => frames.size
-  }
-}
 
 describe('observeActiveTerminalResize', () => {
   it('fits once on activation and coalesces later resize bursts', () => {
-    const raf = installRaf()
+    const raf = installManualFrames()
     const resize = { current: null as ResizeObserverCallback | null }
     const disconnect = vi.fn()
 
@@ -72,7 +53,7 @@ describe('observeActiveTerminalResize', () => {
   })
 
   it('cancels activation without fitting when hidden before the first frame', () => {
-    const raf = installRaf()
+    const raf = installManualFrames()
 
     vi.stubGlobal(
       'ResizeObserver',
@@ -97,7 +78,7 @@ describe('observeActiveTerminalResize', () => {
   })
 
   it('absorbs a real browser-style initial resize delivered after activation', () => {
-    const raf = installRaf()
+    const raf = installManualFrames()
     const resize = { current: null as ResizeObserverCallback | null }
 
     vi.stubGlobal(
@@ -130,8 +111,93 @@ describe('observeActiveTerminalResize', () => {
     expect(onFit).toHaveBeenCalledTimes(2)
   })
 
+  it('fits a host activated while hidden once its first real size arrives', () => {
+    const frames = installManualFrames()
+    const resize = { current: null as ResizeObserverCallback | null }
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(0)
+    const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(0)
+
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          resize.current = callback
+        }
+
+        disconnect = vi.fn()
+        // Browser-style: the initial delivery is async, so the activation frame
+        // runs first and records the 0×0 box.
+        observe = vi.fn()
+        unobserve = vi.fn()
+      } as unknown as typeof ResizeObserver
+    )
+
+    const onActivate = vi.fn()
+    const onFit = vi.fn()
+
+    observeActiveTerminalResize(document.createElement('div'), {
+      fitOnActivate: false,
+      onActivate,
+      onFit
+    })
+
+    frames.flush()
+    expect(onActivate).toHaveBeenCalledOnce()
+    expect(onFit).not.toHaveBeenCalled()
+
+    // The pane becomes visible: the FIRST observer delivery now reports a real
+    // box, and must fit instead of being absorbed.
+    width.mockReturnValue(640)
+    height.mockReturnValue(480)
+    resize.current?.([], {} as ResizeObserver)
+    expect(frames.pending()).toBe(1)
+    frames.flush()
+    expect(onFit).toHaveBeenCalledOnce()
+  })
+
+  it('absorbs an initial delivery of the size activation already fitted', () => {
+    const frames = installManualFrames()
+    const resize = { current: null as ResizeObserverCallback | null }
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(640)
+    const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(480)
+
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          resize.current = callback
+        }
+
+        disconnect = vi.fn()
+        observe = vi.fn()
+        unobserve = vi.fn()
+      } as unknown as typeof ResizeObserver
+    )
+
+    const onFit = vi.fn()
+
+    observeActiveTerminalResize(document.createElement('div'), {
+      fitOnActivate: false,
+      onActivate: vi.fn(),
+      onFit
+    })
+
+    frames.flush()
+
+    // Same box as activation: the delivery repeats a fit that already ran.
+    resize.current?.([], {} as ResizeObserver)
+    expect(frames.pending()).toBe(0)
+
+    // A different size is a real change, not the initial echo.
+    width.mockReturnValue(720)
+    resize.current?.([], {} as ResizeObserver)
+    expect(frames.pending()).toBe(1)
+    frames.flush()
+    expect(onFit).toHaveBeenCalledOnce()
+  })
+
   it('reuses a first-mount fit without fitting again on activation', () => {
-    const raf = installRaf()
+    const raf = installManualFrames()
 
     vi.stubGlobal(
       'ResizeObserver',

@@ -174,6 +174,11 @@ type KanbanMessages = {
   /** Tooltip on the page-header trigger — names the ACTION, since the visible
    *  text is the board's own name and reads as a static label otherwise. */
   switchBoard: string
+  pinBoard: string
+  unpinBoard: string
+  /** Accessible name of the pinned-tab strip. */
+  pinnedBoards: string
+  pinnedBoardsHint: string
   newBoardDots: string
   // Menu labels are bare verbs — the board they act on is the one named in the
   // switcher's trigger. The nouns come back for the native file-dialog and
@@ -192,6 +197,7 @@ type KanbanMessages = {
   deleteBoardConfirm: string
   boardArchived: (path: string) => string
   boardSettingsFor: (name: string) => string
+  projectOwnerMissing: (agent: string) => string
   name: string
   boardNamePlaceholder: string
   slug: (slug: string) => string
@@ -406,6 +412,10 @@ export const en: KanbanMessages = {
   board: 'Board',
   newBoard: 'New board',
   switchBoard: 'Switch board',
+  pinBoard: 'Pin board',
+  unpinBoard: 'Unpin board',
+  pinnedBoards: 'Pinned boards',
+  pinnedBoardsHint: 'Drag to reorder, or press Alt + Left/Right',
   newBoardDots: 'New board…',
   exportDots: 'Export…',
   importDots: 'Import…',
@@ -421,6 +431,7 @@ export const en: KanbanMessages = {
   deleteBoardConfirm: 'The board is archived, not erased — its tasks and attachments stay on disk and can be restored.',
   boardArchived: path => `Board archived to ${path}`,
   boardSettingsFor: name => `Board settings — ${name}`,
+  projectOwnerMissing: agent => `This board's project belonged to agent “${agent}”, which no longer has it. New tasks are refused until you pick a project here.`,
   name: 'Name',
   boardNamePlaceholder: 'Board name',
   slug: slug => `slug: ${slug}`,
@@ -633,6 +644,10 @@ const ja: KanbanMessages = {
   board: 'ボード',
   newBoard: '新しいボード',
   switchBoard: 'ボードを切り替え',
+  pinBoard: 'ボードを固定',
+  unpinBoard: 'ボードの固定を解除',
+  pinnedBoards: '固定したボード',
+  pinnedBoardsHint: 'ドラッグ、または Alt + 左右キーで並べ替え',
   newBoardDots: '新しいボード…',
   exportDots: 'エクスポート…',
   importDots: 'インポート…',
@@ -648,6 +663,7 @@ const ja: KanbanMessages = {
   deleteBoardConfirm: 'ボードは消去されずアーカイブされます。タスクと添付ファイルはディスクに残り、復元できます。',
   boardArchived: path => `ボードを ${path} にアーカイブしました`,
   boardSettingsFor: name => `ボード設定 — ${name}`,
+  projectOwnerMissing: agent => `このボードのプロジェクトはエージェント「${agent}」のものでしたが、そのエージェントにはもうありません。ここでプロジェクトを選び直すまで新しいタスクは作成できません。`,
   name: '名前',
   boardNamePlaceholder: 'ボード名',
   slug: slug => `slug: ${slug}`,
@@ -858,6 +874,10 @@ const zh: KanbanMessages = {
   board: '面板',
   newBoard: '新建面板',
   switchBoard: '切换面板',
+  pinBoard: '固定面板',
+  unpinBoard: '取消固定面板',
+  pinnedBoards: '已固定面板',
+  pinnedBoardsHint: '拖动或按 Alt + 左/右方向键重新排序',
   newBoardDots: '新建面板…',
   exportDots: '导出…',
   importDots: '导入…',
@@ -873,6 +893,7 @@ const zh: KanbanMessages = {
   deleteBoardConfirm: '面板会被归档而非清除，其任务和附件仍保留在磁盘上，可以恢复。',
   boardArchived: path => `面板已归档至 ${path}`,
   boardSettingsFor: name => `面板设置 — ${name}`,
+  projectOwnerMissing: agent => `此面板的项目属于智能体“${agent}”，但该智能体已不再拥有它。在此重新选择项目之前，无法新建任务。`,
   name: '名称',
   boardNamePlaceholder: '面板名称',
   slug: slug => `slug: ${slug}`,
@@ -1082,6 +1103,10 @@ const zhHant: KanbanMessages = {
   board: '面板',
   newBoard: '新增面板',
   switchBoard: '切換面板',
+  pinBoard: '釘選面板',
+  unpinBoard: '取消釘選面板',
+  pinnedBoards: '已釘選面板',
+  pinnedBoardsHint: '拖曳或按 Alt + 左/右方向鍵重新排序',
   newBoardDots: '新增面板…',
   exportDots: '匯出…',
   importDots: '匯入…',
@@ -1097,6 +1122,7 @@ const zhHant: KanbanMessages = {
   deleteBoardConfirm: '面板會被封存而非清除，其任務和附件仍保留在磁碟上，可以還原。',
   boardArchived: path => `面板已封存至 ${path}`,
   boardSettingsFor: name => `面板設定 — ${name}`,
+  projectOwnerMissing: agent => `此面板的專案屬於代理「${agent}」，但該代理已不再擁有它。在此重新選擇專案之前，無法新增任務。`,
   name: '名稱',
   boardNamePlaceholder: '面板名稱',
   slug: slug => `slug: ${slug}`,

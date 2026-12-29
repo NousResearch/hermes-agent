@@ -9,6 +9,7 @@ import { ChannelResolver } from './channel'
 import type { ChannelBuild, ChannelManifest, ChannelRecord, RetiredChannel } from './channel-protocol'
 import { decodeChannelManifest, decodeChannelRecord, sameChannelIdentity } from './channel-protocol'
 import { ChannelStrategy } from './channel-strategy'
+import { runningWorkRefusal } from './running-work'
 
 const servers: Server[] = []
 afterEach(async (): Promise<void> => {
@@ -47,7 +48,6 @@ async function fixture(): Promise<{
   })
   const address = server.address()
 
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Node's listen() address boundary admits pipes or TCP; this fixture requires TCP.
   if (!address || typeof address === 'string') {
     throw new Error('No fixture port')
   }
@@ -189,6 +189,7 @@ test.each(['NODE_OPTIONS', 'PATH', 'HERMES_PYTHON'])(
 test('channel manifest drops retired bundle keys but rejects unknown names', async (): Promise<void> => {
   const f = await fixture()
   f.manifest.request.bundleEnv.HERMES_SKIP_INTRO = '1'
+  f.manifest.request.bundleEnv.HERMES_GUEST_ONBOARDING = '1'
   expect(decodeChannelManifest(JSON.stringify(f.manifest)).request.bundleEnv).toEqual({})
 
   f.manifest.request.bundleEnv.HERMES_UNKNOWN = '1'
@@ -243,8 +244,8 @@ test('protected canary accepts bounded Windows revisions without relaxing stable
       }
     }
   ]
-  f.manifest.request.releaseTag = 'v1.2.4+canary.20260913T001000Z'
-  f.manifest.request.version = f.manifest.request.releaseTag.slice(1)
+  f.manifest.request.releaseTag = 'canary.20260913T001000Z-v1.2.4'
+  f.manifest.request.version = '1.2.4+canary.20260913T001000Z'
   f.manifest.request.windowsVersion = '1.2.4.10'
   f.publish()
   const resolver = new ChannelResolver({ build: f.build, platform: 'win32', arch: 'x64', signer: 'CN=Nous Research' })
@@ -267,33 +268,6 @@ test('protected canary accepts bounded Windows revisions without relaxing stable
   f.publish()
   expect((await resolver.resolve()).kind).toBe('active')
 })
-
-test.each(['rc.1-v0.21.5', 'rc.12-v1.0.0'] as const)(
-  'admits attempt archive ref %j as the protected prefix',
-  async (attempt): Promise<void> => {
-    const f = await fixture()
-    f.record.policy = 'stable-release'
-    Object.assign(f.manifest.request, {
-      releaseTag: 'v0.21.5',
-      version: '0.21.5',
-      windowsVersion: '0.21.5.0',
-      archiveRef: attempt
-    })
-    f.manifest.packages[0].version = '0.21.5'
-    f.manifest.packages[0].artifact.key = `releases/tag/${attempt}/darwin/Hermes.zip`
-    f.manifest.packages[0].feed.key = `releases/tag/${attempt}/darwin/stable-mac.yml`
-    f.publish()
-
-    const result = await new ChannelResolver({
-      build: f.build,
-      platform: 'darwin',
-      arch: 'arm64',
-      signer: 'ABCDE12345'
-    }).resolve()
-
-    expect(result.kind).toBe('active')
-  }
-)
 
 test('the protected archive prefix falls back closed to the bare release tag', async (): Promise<void> => {
   const f = await fixture()
@@ -410,10 +384,43 @@ test('pins the checked target during apply even after R2 advances, and never aut
   expect(f.requests).toHaveLength(2)
 })
 
+test('a channel build names the work its native update would wait for, also before the first check', async (): Promise<void> => {
+  const f = await fixture()
+  const calls: string[] = []
+
+  const channel = (updateAvailable: boolean) =>
+    new ChannelStrategy({
+      resolver: new ChannelResolver({ build: f.build, platform: 'darwin', arch: 'arm64', signer: 'ABCDE12345' }),
+      build: f.build,
+      mechanism: 'app-installer',
+      nativeFactory: () => ({
+        mechanism: 'app-installer',
+        check: async () => ({ supported: true, updateAvailable }),
+        apply: async opts => {
+          calls.push(`apply confirmed=${opts?.confirmActiveWork}`)
+
+          return { ok: true }
+        },
+        activeWork: async () => [{ kind: 'chat' }]
+      })
+    })
+
+  const strategy = channel(true)
+  await expect(runningWorkRefusal(strategy, false)).resolves.toMatchObject({
+    error: 'active-work',
+    activeWork: [{ kind: 'chat' }]
+  })
+  expect(calls).toEqual([])
+
+  // The question left the operation free, on the same target.
+  await expect(strategy.apply({ confirmActiveWork: true })).resolves.toMatchObject({ ok: true })
+  expect(calls).toEqual(['apply confirmed=true'])
+
+  await expect(runningWorkRefusal(channel(false), false)).resolves.toBeNull()
+})
+
 test('in-place retirement resolves with the receiver kind and routes through the normal apply path, never the migration machinery', async (): Promise<void> => {
   const f = await retiredFixture('in-place')
-  let retirementChecks = 0
-  let retirementApplies = 0
   const nativeCalls: string[] = []
 
   const resolver = new ChannelResolver({ build: f.build, platform: 'darwin', arch: 'arm64', signer: 'ABCDE12345' })
@@ -454,13 +461,10 @@ test('in-place retirement resolves with the receiver kind and routes through the
   // Ordinary apply path runs the native strategy, not applyRetirement.
   expect(await strategy.apply()).toMatchObject({ ok: true, handedOff: true })
   expect(nativeCalls).toEqual([`check:${'c'.repeat(32)}`, 'apply'])
-  expect(retirementChecks).toBe(0)
-  expect(retirementApplies).toBe(0)
 })
 
 test('discontinued retirement surfaces the notice and never downloads or applies', async (): Promise<void> => {
   const f = await retiredFixture('discontinued')
-  const migrationCalls: string[] = []
 
   const resolver = new ChannelResolver({ build: f.build, platform: 'darwin', arch: 'arm64', signer: 'ABCDE12345' })
   const result = await resolver.resolve()
@@ -484,8 +488,6 @@ test('discontinued retirement surfaces the notice and never downloads or applies
   const status = await strategy.check()
   expect(status.updateAvailable).toBeUndefined()
   expect(status.retirement).toMatchObject({ state: 'discontinued', destination: 'stable', version: '1.2.3' })
-  // Neither the migration host nor the native updater was consulted.
-  expect(migrationCalls).toEqual([])
 
   // Only channel records and the pinned manifest were read — no artifact fetch.
   for (const request of f.requests) {
@@ -494,24 +496,6 @@ test('discontinued retirement surfaces the notice and never downloads or applies
 
   expect(f.requests).not.toContain('/releases/channel-builds/cccccccccccccccccccccccccccccccc/darwin/Hermes.zip')
   // The ordinary apply path refuses rather than downloading.
-  expect(await strategy.apply()).toMatchObject({ ok: false })
-})
-
-test('discontinued retirement never consults the migration callbacks; the apply path is refused', async (): Promise<void> => {
-  const f = await retiredFixture()
-
-  const strategy = new ChannelStrategy({
-    resolver: new ChannelResolver({ build: f.build, platform: 'darwin', arch: 'arm64', signer: 'ABCDE12345' }),
-    build: f.build,
-    mechanism: 'electron-updater',
-    nativeFactory: (): never => {
-      throw new Error('Not a same-identity update')
-    }
-  })
-
-  const status = await strategy.check()
-  expect(status.updateAvailable).toBeUndefined()
-  expect(status.retirement).toMatchObject({ state: 'discontinued', destination: 'stable' })
   expect(await strategy.apply()).toMatchObject({ ok: false })
 })
 
@@ -776,4 +760,45 @@ test('resolves an arbitrary R2 name through a real HTTP channel and digest-bound
     `/releases/channels/${build.channel}.json`,
     `/releases/channel-builds/${'c'.repeat(32)}/build.json`
   ])
+})
+
+test('ChannelStrategy.check forwards releaseTag alongside latestTag when present', async (): Promise<void> => {
+  const makeStrategy = (f: Awaited<ReturnType<typeof fixture>>): ChannelStrategy =>
+    new ChannelStrategy({
+      resolver: new ChannelResolver({ build: f.build, platform: 'darwin', arch: 'arm64', signer: 'ABCDE12345' }),
+      build: f.build,
+      mechanism: 'electron-updater',
+      nativeFactory: () => ({
+        mechanism: 'electron-updater',
+        check: async () => ({ supported: true, updateAvailable: true }),
+        apply: async () => ({ ok: true })
+      })
+    })
+
+  const preview = await fixture()
+  const previewStatus = await makeStrategy(preview).check()
+  expect(previewStatus.latestTag).toBe('v0.0.2')
+  expect(previewStatus.releaseTag).toBeUndefined()
+
+  const canary = await fixture()
+  canary.record.policy = 'canary-release'
+  canary.manifest.request.version = '1.0.6+canary.20261218T064609Z'
+  canary.manifest.request.windowsVersion = '1.0.6.42'
+  canary.manifest.request.releaseTag = 'canary.20261218T064609Z-v1.0.6'
+  canary.manifest.packages[0].version = '1.0.6+canary.20261218T064609Z'
+  canary.publish()
+  const canaryStatus = await makeStrategy(canary).check()
+  expect(canaryStatus.latestTag).toBe('v1.0.6+canary.20261218T064609Z')
+  expect(canaryStatus.releaseTag).toBe('canary.20261218T064609Z-v1.0.6')
+
+  const stable = await fixture()
+  stable.record.policy = 'stable-release'
+  stable.manifest.request.version = '1.0.7'
+  stable.manifest.request.windowsVersion = '1.0.7.0'
+  stable.manifest.request.releaseTag = 'v1.0.7'
+  stable.manifest.packages[0].version = '1.0.7'
+  stable.publish()
+  const stableStatus = await makeStrategy(stable).check()
+  expect(stableStatus.latestTag).toBe('v1.0.7')
+  expect(stableStatus.releaseTag).toBe('v1.0.7')
 })

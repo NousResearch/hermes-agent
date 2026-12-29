@@ -10,9 +10,9 @@ afterEach(cleanup)
 const LINEAR = { homepage: 'https://linear.app', name: 'linear', title: 'Linear' }
 
 function renderRow(overrides: Partial<ConnectorRowProps> = {}) {
-  render(
+  return render(
     <ConnectorCard title="Connect your apps">
-      <ConnectorRow connector={LINEAR} mark="idle" markLabel="Not connected" {...overrides} />
+      <ConnectorRow connector={LINEAR} mark="none" markLabel="Not connected" {...overrides} />
     </ConnectorCard>
   )
 }
@@ -49,6 +49,15 @@ describe('a row in the card', () => {
 
     expect(screen.queryAllByRole('button')).toHaveLength(0)
     expect(screen.getByRole('status').textContent).toBe('Connected')
+  })
+
+  it('has no resting mark: an unanswered row offers one action, never an empty circle or checkbox', () => {
+    renderRow({ action: { label: 'Connect', onClick: vi.fn() }, mark: 'none' })
+
+    const status = screen.getByRole('status')
+
+    expect(status.querySelector('svg')).toBeNull()
+    expect(status.textContent).toBe('Not connected')
   })
 })
 

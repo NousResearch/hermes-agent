@@ -18,7 +18,7 @@ def test_explicit_astra_resolves_and_uses_official_responses(monkeypatch, tmp_pa
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr("agent.models_dev.fetch_models_dev", lambda *args, **kwargs: {})
     monkeypatch.setattr("agent.process_bootstrap.OpenAI", lambda **_kwargs: SimpleNamespace())
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda *args, **kwargs: [])
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda *args, **kwargs: [])
 
     from run_agent import AIAgent
 
@@ -100,7 +100,7 @@ def test_picker_revalidates_cached_astra_and_never_injects_saved_entitlement(mon
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(models, "_credential_fingerprint", lambda _: "synthetic-account")
-    models.update_provider_cache_entry(provider, ["gpt-5.6-sol", model])
+    models._store_cache_entry(provider, models._cache_entry("synthetic-account", ["gpt-5.6-sol", model]))
     live = []
     calls = []
 

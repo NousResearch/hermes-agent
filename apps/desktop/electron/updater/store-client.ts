@@ -1,5 +1,6 @@
 import { APPINSTALLER_CHECK_TIMEOUT_MS, runAppInstallerChecker } from '../appinstaller-checker'
 
+import { STORE_INSTALL_TIMEOUT_MS } from './package-update-gateways'
 import { type StoreResult, StoreStrategy, type StoreStrategyDeps } from './store'
 
 export interface StoreClientDeps extends Omit<StoreStrategyDeps, 'run'> {
@@ -35,7 +36,10 @@ function parseResult(code: number, stdout: string): StoreResult {
     !Array.isArray(row.packages) ||
     !row.packages.every(item => typeof item === 'string')
   ) {
-    return unknown(typeof row.error === 'string' ? row.error : `Microsoft Store request failed (exit ${code})`)
+    return {
+      ...unknown(typeof row.error === 'string' ? row.error : `Microsoft Store request failed (exit ${code})`),
+      ...(typeof row.state === 'string' ? { state: row.state } : {})
+    }
   }
 
   return { ok: true, available: row.available, packages: row.packages }
@@ -68,7 +72,7 @@ export function createStoreStrategy(deps: StoreClientDeps): StoreStrategy {
       const result = await run(deps.python, deps.module, {
         args,
         env,
-        timeoutMs: mode === 'check' ? APPINSTALLER_CHECK_TIMEOUT_MS : 1_830_000,
+        timeoutMs: mode === 'check' ? APPINSTALLER_CHECK_TIMEOUT_MS : STORE_INSTALL_TIMEOUT_MS,
         waitForExit: mode !== 'check'
       })
 

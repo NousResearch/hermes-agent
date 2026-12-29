@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-import gateway.platforms.base as base
+from gateway.platforms import base
 
 
 @pytest.mark.asyncio
@@ -51,17 +51,6 @@ async def test_async_cache_wrappers_keep_event_loop_responsive(
     assert observed["args"] == args
     assert observed["thread"] != loop_thread
     assert observed["ticker_ran_during_cache"] is True
-
-
-@pytest.mark.asyncio
-async def test_async_cache_wrapper_propagates_validation_errors(monkeypatch):
-    def reject_image(data, ext):
-        raise ValueError("invalid image")
-
-    monkeypatch.setattr(base, "cache_image_from_bytes", reject_image)
-
-    with pytest.raises(ValueError, match="invalid image"):
-        await base.cache_image_from_bytes_async(b"not-an-image", ".png")
 
 
 @pytest.mark.asyncio

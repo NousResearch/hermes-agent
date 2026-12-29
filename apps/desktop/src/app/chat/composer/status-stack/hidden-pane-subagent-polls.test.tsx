@@ -58,6 +58,7 @@ describe('hidden-pane subagent polls', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
     request.mockClear()
     vi.spyOn(gateway, 'requestGatewayForAgent').mockImplementation(request as never)
     setSessionOwnerHint(SID, { connectionId: 'remote-owner', profile: 'research' })
@@ -69,6 +70,26 @@ describe('hidden-pane subagent polls', () => {
     vi.restoreAllMocks()
     $subagentsBySession.set({})
     _resetSessionOwnerHintsForTests()
+  })
+
+  it('backs off transient failures and recovers without a focus change', async () => {
+    const offline = new Error('temporarily unavailable')
+    request.mockRejectedValueOnce(offline).mockRejectedValueOnce(offline).mockRejectedValueOnce(offline)
+    render(snapshotTree(true))
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(listCalls()).toBe(3)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(listCalls()).toBe(4)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(listCalls()).toBe(5)
+  })
+
+  it('does not retry unsupported snapshots on timers or focus', async () => {
+    request.mockRejectedValueOnce(Object.assign(new Error('unsupported'), { code: -32601 }))
+    render(snapshotTree(true))
+    await vi.advanceTimersByTimeAsync(60_000)
+    window.dispatchEvent(new Event('focus'))
+    expect(listCalls()).toBe(1)
   })
 
   it('hidden snapshot tile issues no subagent.list; reveal seeds once and polls every 5s; hiding again stops it', async () => {
@@ -109,5 +130,45 @@ describe('hidden-pane subagent polls', () => {
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(15_000)
     expect(listCalls()).toBe(1)
+  })
+
+  it('stale read settling during a newer generation does not unlock overlapping reads', async () => {
+    let resolveStale!: (value: { subagents: never[] }) => void
+    let resolveCurrent!: (value: { subagents: never[] }) => void
+    request
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveStale = resolve as typeof resolveStale
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveCurrent = resolve as typeof resolveCurrent
+          })
+      )
+
+    const view = render(snapshotTree(true))
+    expect(listCalls()).toBe(1)
+
+    // Hide + reveal starts a new generation's hydrate while the first read is still in flight.
+    view.rerender(snapshotTree(false))
+    view.rerender(snapshotTree(true))
+    expect(listCalls()).toBe(2)
+
+    // Stale read from generation A finishes while generation B's read is still pending.
+    resolveStale({ subagents: [] })
+    await vi.advanceTimersByTimeAsync(0)
+
+    // Poll tick while generation B is still in flight must NOT fire a 3rd overlapping RPC.
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(listCalls()).toBe(2)
+
+    // Once generation B settles, normal polling resumes.
+    resolveCurrent({ subagents: [] })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(listCalls()).toBe(3)
   })
 })

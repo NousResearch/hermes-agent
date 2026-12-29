@@ -59,7 +59,7 @@ def _codex_login_flow(args: Any) -> str:
     return flow
 
 
-def codex_oauth_login(args: Any) -> Dict[str, Any]:
+def codex_oauth_login(args: Any) -> dict[str, Any]:
     """Run the Codex OAuth flow selected by *args*/config; port-busy browser attempts fall back."""
     from hermes_cli import auth as auth_mod  # late: ``hermes_cli.auth.<name>`` patches must intercept
     if _codex_login_flow(args) == "browser":
@@ -85,7 +85,7 @@ def _codex_browser_authorize_url(*, redirect_uri: str, state: str, code_challeng
         "code_challenge_method": "S256", "id_token_add_organizations": "true", "state": state})
 
 
-def _codex_browser_exchange_code(code: str, *, redirect_uri: str, code_verifier: str) -> Dict[str, Any]:
+def _codex_browser_exchange_code(code: str, *, redirect_uri: str, code_verifier: str) -> dict[str, Any]:
     """Swap the authorization code for tokens at the token endpoint the device flow also uses."""
     from hermes_cli.auth_codex import _codex_login_post, _codex_login_rate_limited_error
     token_resp = _codex_login_post(
@@ -108,7 +108,7 @@ def _codex_browser_exchange_code(code: str, *, redirect_uri: str, code_verifier:
 
 
 def _codex_browser_login(
-    *, open_browser: bool = True, timeout_seconds: Optional[float] = None) -> Dict[str, Any]:
+    *, open_browser: bool = True, timeout_seconds: Optional[float] = None) -> dict[str, Any]:
     """Authorization-code + PKCE login on the loopback listener; returns the device-flow creds shape.
 
     Raises ``AuthError(code=CODEX_BROWSER_PORT_BUSY_CODE)`` when :1455 cannot be bound so the caller
@@ -151,7 +151,8 @@ def _codex_browser_login(
     if callback.get("error"):
         detail = callback.get("error_description") or callback["error"]
         raise _codex_err(f"OpenAI authorization failed: {detail}", "codex_browser_auth_denied")
-    if not hmac.compare_digest(str(callback.get("state") or ""), state):
+    # Bytes: compare_digest raises on a non-ASCII str, and this state comes from the request.
+    if not hmac.compare_digest(str(callback.get("state") or "").encode("utf-8", "surrogatepass"), state.encode()):
         raise _codex_err(
             "Authorization callback state mismatch — the redirect did not come from this login. Aborting.",
             "codex_browser_state_mismatch")

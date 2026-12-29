@@ -39,6 +39,7 @@ BINARY_MAGICS = (
     b"\x1f\x8b",             # gzip
     b"PK\x03\x04",           # zip (also .jar/.whl/.egg)
 )
+BINARY_MAGIC_BYTES = max(map(len, BINARY_MAGICS))
 # Directory names directly under `Library` that mark a FileProvider-backed subtree: `Mobile
 # Documents` is iCloud Drive; `CloudStorage` hosts third-party providers (Dropbox, OneDrive, Google
 # Drive, ...).

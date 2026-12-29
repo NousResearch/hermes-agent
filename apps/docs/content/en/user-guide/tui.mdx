@@ -200,15 +200,16 @@ Or in-session: `/statusbar indicator emoji` (etc.). Styles ship with matched gly
 
 ## Auto-resume
 
-By default, `hermes --tui` starts a fresh session each launch. To re-attach to the most recent TUI session automatically (useful when your terminal or SSH connection drops unexpectedly), opt in:
+By default, `hermes --tui` starts a fresh session. To resume the most recent conversation automatically, set this option in `~/.hermes/config.yaml`:
 
-```bash
-export HERMES_TUI_RESUME=1          # most-recent TUI session
-# or:
-export HERMES_TUI_RESUME=<session-id>   # specific session
+```yaml
+display:
+  tui_auto_resume_recent: true
 ```
 
-Unset the variable or pass `--resume <id>` explicitly to override on a per-launch basis.
+If there’s no recent conversation, Hermes starts a new session. Set the option to `false` to turn off auto-resume.
+
+For a single launch, use `hermes --tui --resume latest` or `hermes --tui --resume <id-or-title>`. An explicit `--resume` takes precedence over the setting. The launcher uses `HERMES_TUI_RESUME` internally and discards any value exported by your shell.
 
 ## Status line
 

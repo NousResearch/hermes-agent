@@ -7,10 +7,13 @@ the command just wrote.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
-from hermes_cli import plugins_cmd
+from hermes_cli import managed_scope, plugins_cmd
 from hermes_cli.config import load_config, save_config
+from hermes_cli.plugins_cmd_toggle import _persist_plugin_selection
 from hermes_cli.plugins_discovery import collect_directory_manifests, gate_manifest
 
 
@@ -259,3 +262,53 @@ def test_status_enables_a_user_model_provider_only_where_provider_discovery_impo
     status = {key: plugins_cmd._plugin_status(row[0], set(), set(), key=key, source=row[3], dir_path=row[4])
               == "enabled" for key, row in rows.items()}
     assert status == {**imported, "model-providers/substand": False}
+
+
+@pytest.fixture
+def pinned(home, tmp_path, monkeypatch):
+    """``pinned(plugins)`` makes *plugins* the administrator's ``plugins`` section."""
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+
+    def pin(plugins):
+        (managed / "config.yaml").write_text(json.dumps({"plugins": plugins}), encoding="utf-8")
+        managed_scope.invalidate_managed_cache()
+
+    yield pin
+    managed_scope.invalidate_managed_cache()
+
+
+@pytest.mark.parametrize("pin, verb, key", [
+    ({"enabled": ["zzlisted"]}, "enable", "zzprobe"),
+    ({"disabled": ["zzprobe"]}, "enable", "zzprobe"),
+    ({"enabled": ["zzlisted"], "disabled": []}, "disable", "zzlisted"),
+])
+def test_a_switch_the_administrator_pinned_is_refused(home, pinned, capsys, pin, verb, key):
+    for name in ("zzprobe", "zzlisted"):
+        _write_plugin(home / "plugins", name, name)
+    pinned(pin)
+    before = (home / "config.yaml").read_bytes()
+
+    with pytest.raises(SystemExit) as exc:
+        getattr(plugins_cmd, f"cmd_{verb}")(key)
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert "managed by your administrator" in " ".join((captured.out + captured.err).split())
+    result = plugins_cmd.dashboard_set_agent_plugin_enabled(key, enabled=verb == "enable")
+    assert result["ok"] is False and "managed by your administrator" in result["error"]
+    on = {0} if verb == "enable" else set()
+    with pytest.raises(plugins_cmd.PluginOperationError, match="managed by your administrator"):
+        _persist_plugin_selection([key], on, plugins_cmd._get_disabled_set(), {0} - on)
+    assert (home / "config.yaml").read_bytes() == before
+
+
+def test_a_pinned_enabled_list_leaves_the_switches_that_still_work(home, pinned):
+    _write_plugin(home / "plugins", "zzlisted", "zzlisted")
+    pinned({"enabled": ["zzlisted"]})
+    # The disabled list is the user's own and wins at load; a bundled platform needs no enabled entry.
+    for key in ("zzlisted", "platforms/simplex"):
+        assert plugins_cmd.dashboard_set_agent_plugin_enabled(key, enabled=False)["ok"] is True
+        assert key in _lists()[1]
+        assert plugins_cmd._activate_key(key, enable=True) is True
+        assert key not in _lists()[1]

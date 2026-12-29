@@ -704,12 +704,36 @@ def _activate_key(key: str, *, enable: bool, console=None, force: bool = False,
         return False
     if not enable and not force:
         _refuse_while_running_profiles(key, _marker_names(key, entries), action="disable")
+    _refuse_pinned_selection(key, aliases, enabled, disabled, enable=enable,
+                             entry=project or _find_plugin_entry(key, entries=entries))
     # Loads the plugin, whose registration may write config: after the refusal, while it still loads.
     toolset_key = None if enable or project else _saved_list_toolset_key(key)
     _set_plugin_enabled(key, enable=enable, aliases=aliases, console=console, exact=project is not None)
     if not enable and not project:
         _toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)
     return True
+
+
+def _refuse_pinned_selection(key: str, aliases, enabled: set, disabled: set, *, enable: bool,
+                             entry: Optional[tuple]) -> None:
+    """:class:`PluginOperationError` when a list the administrator's managed config pins keeps the plugin as
+    it is, so the saved change would report success and do nothing. *enabled* and *disabled* are the
+    effective lists; a plugin that needs no list entry can still be switched through an unpinned one."""
+    from hermes_cli.config_store import managed_key_refusal
+    from hermes_cli.plugins_cmd_listing import _entry_status
+
+    refusals = {name: managed_key_refusal(f"plugins.{name}", "change") for name in ("enabled", "disabled")}
+    if entry is None or not any(refusals.values()):
+        return
+    after = {"enabled": set(enabled), "disabled": set(disabled)}
+    _apply_activation(after["enabled"], after["disabled"], key, aliases, enable=enable)
+    if refusals["enabled"]:
+        after["enabled"] = enabled
+    if refusals["disabled"]:
+        after["disabled"] = disabled
+    if (_entry_status(entry, after["enabled"], after["disabled"], _category_active_names()) == "enabled") != enable:
+        raise PluginOperationError(f"Plugin '{key}' stays {'off' if enable else 'on'}. "
+                                   f"{refusals['enabled'] or refusals['disabled']}")
 
 
 def _disabled_by_update(key: str, aliases) -> bool:
@@ -1037,7 +1061,7 @@ def cmd_disable(name: str, *, force: bool = False) -> None:
         _fail(console, _unknown_plugin_message(name))
     try:
         changed = _activate_key(key, enable=False, console=console, force=force, project=project)
-    except PluginRunsProfile as exc:
+    except PluginOperationError as exc:
         _fail(console, _literal("Error:", "red").append(f" {exc}"))
     if not changed:
         console.print(_literal(f"Plugin '{key}' is already disabled.", "dim"))

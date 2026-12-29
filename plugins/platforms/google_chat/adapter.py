@@ -31,6 +31,7 @@ from gateway.platforms._shared import (
     get_scoped_secret as _get_scoped_secret, seed_extra_from_env as _seed_extra_from_env, send_error
 )
 
+from .attachment_notes import undelivered_attachment_note
 from .cards import card_spec_to_cards_v2, format_message as _format_message
 
 
@@ -433,6 +434,26 @@ def _sender_key_bound(key: Optional[str]) -> Any:
         yield
     finally:
         _TURN_SENDER.reset(token)
+
+
+def _quoted_reply_context(msg: dict[str, Any]) -> dict[str, Any]:
+    """``reply_to_*`` fields from a quote-reply's ``quotedMessageMetadata``, so the gateway's
+    generic reply pointer tells the agent which message the user quoted. The snapshot's
+    ``sender`` is a display name, not a resource name, so ``reply_to_is_own_message`` stays unset.
+    Malformed or blank fields are dropped."""
+    meta = msg.get("quotedMessageMetadata")
+    meta = meta if isinstance(meta, dict) else {}
+    snapshot = meta.get("quotedMessageSnapshot")
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+
+    def _clean(value: Any) -> Optional[str]:
+        return value.strip() or None if isinstance(value, str) else None
+
+    return {
+        "reply_to_message_id": _clean(meta.get("name")),
+        "reply_to_text": _clean(snapshot.get("text")),
+        "reply_to_author_name": _clean(snapshot.get("sender")),
+    }
 
 
 class GoogleChatAdapter(BasePlatformAdapter):
@@ -1064,6 +1085,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
 
         media_urls: list[str] = []
         media_types: list[str] = []
+        undelivered: list[str] = []
         message_type = MessageType.TEXT
         # The fetch spends the bot's credentials and disk on a sender-chosen file: only the gateway's explicit
         # True permits it. The message still dispatches so the runner applies denial/pairing.
@@ -1076,8 +1098,10 @@ class GoogleChatAdapter(BasePlatformAdapter):
                 local_path, mime = await self._download_attachment(att)
             except Exception as exc:
                 logger.error("[GoogleChat] attachment download failed: %s", _exc_text(exc), exc_info=not _proxy_error(exc))
-                continue
+                local_path = None
             if not local_path:
+                # Never a silent drop: the agent would answer as if no file had been sent.
+                undelivered.append(undelivered_attachment_note(att))
                 continue
             media_urls.append(local_path)
             media_types.append(mime or "application/octet-stream")
@@ -1096,6 +1120,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         return MessageEvent(
             text=text, message_type=message_type, source=source, raw_message=msg, message_id=msg.get("name") or None,
             media_urls=media_urls, media_types=media_types,
+            attachment_note="\n\n".join(undelivered) or None, **_quoted_reply_context(msg),
         )
 
     async def _download_attachment(self, attachment: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:

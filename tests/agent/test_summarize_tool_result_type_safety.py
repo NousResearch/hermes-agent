@@ -5,7 +5,7 @@ call arguments, _summarize_tool_result() must not crash with TypeError or
 AttributeError. This caused an infinite TUI crash loop in production.
 """
 import json
-from agent.context_compressor import _summarize_tool_result
+from agent.compaction.context_compressor import _summarize_tool_result
 
 
 
@@ -98,7 +98,7 @@ class TestBackstopWrapper:
         """When a branch does fail, the fallback names the tool and size."""
         from unittest.mock import patch as _patch
         with _patch(
-            "agent.compaction.context_compressor_tool_summaries._summarize_tool_result_unguarded",
+            "agent.compaction.stubs._summarize_tool_result_unguarded",
             side_effect=TypeError("boom"),
         ):
             result = _summarize_tool_result("terminal", "{}", "y" * 300)
@@ -107,7 +107,7 @@ class TestBackstopWrapper:
     def test_backstop_handles_non_string_content(self):
         from unittest.mock import patch as _patch
         with _patch(
-            "agent.compaction.context_compressor_tool_summaries._summarize_tool_result_unguarded",
+            "agent.compaction.stubs._summarize_tool_result_unguarded",
             side_effect=TypeError("boom"),
         ):
             result = _summarize_tool_result("terminal", "{}", None)

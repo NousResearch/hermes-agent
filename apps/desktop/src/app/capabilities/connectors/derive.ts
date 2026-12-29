@@ -158,6 +158,20 @@ export function localWay(server: LocalServerInput): ConnectorWayLocal {
   }
 }
 
+/** Draws a flipped switch at its new value while the save is still on its way. */
+export function showSwitching(
+  servers: readonly LocalServerInput[],
+  switching: Readonly<Record<string, boolean>>
+): LocalServerInput[] {
+  return servers.map(server => {
+    const enabled = switching[server.name]
+
+    return enabled === undefined || enabled === server.enabled
+      ? server
+      : { ...server, enabled, status: enabled ? 'probing' : 'off' }
+  })
+}
+
 export function hostedStateWord(way: ConnectorWayHosted): ConnectorStateWord {
   return way.offBy === 'org' ? 'offByYourOrganisation' : HOSTED_WORDS[way.state]
 }

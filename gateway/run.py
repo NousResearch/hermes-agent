@@ -32,17 +32,17 @@ from typing import Callable, Dict, Optional, Any, List, Tuple, cast
 
 from agent.async_utils import safe_schedule_threadsafe
 from agent.i18n import t
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     COMPACTION_DONE_STATUS, COMPACTION_HEARTBEAT_STATUS, COMPACTION_STATUS, COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE,
     COMPRESSION_REFUSED_WOULD_GROW_WARNING, COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE, COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE,
     COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, IDLE_COMPACTION_STATUS_TEMPLATE,
     PRE_API_COMPRESSION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE)
 from gateway.run_status_filter import EMPTY_LADDER_STATUS_PATTERN, _status_template_to_regex, hidden_outside_dm, is_terminal_failure_status
 import gateway.profile_scope_prefetch as _prefetch
-from agent.compaction.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
+from session_rules.turns import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 from agent.interrupt_compat import request_hard_interrupt
-from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MERGED_TURN_PREFIX, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replay_metadata_fields
+from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MERGED_TURN_PREFIX, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replayed_display_fields
 from agent.turn_context import compression_made_progress
 from agent.session_activity import ActivityProvenance, AwakeIdleMeter
 from hermes_cli.config import config_exists
@@ -183,9 +183,8 @@ def hygiene_compaction_recovered(
     :func:`compression_made_progress` (a bare ``<`` misses row-count wins and counts estimate noise).
 
     * the compressor did not abort (no summary produced at all); * the transcript was actually rewritten —
-    either rotated into a new session or compacted in place. The degenerate "did not rotate or compact in
-    place" path (#21301) reuses the pre-compression counts, so relying on the numbers alone would read a
-    no-op as success; * the request materially shrank, per the canonical :func:`compression_made_progress`
+    compacted in place, or moved to a continuation an older build published (``rotated``). The path that
+    did neither (#21301) reuses the pre-compression counts, so the numbers alone read a no-op as success; * the request materially shrank, per the canonical :func:`compression_made_progress`
     (#39548) — a row-count drop counts even when the summary keeps the token estimate flat, and a sub-5%
     token wobble does not count at all.
     """
@@ -301,7 +300,7 @@ def _record_hygiene_cooldown(
     ``error`` must be forwarded: the recorder writes compression_failure_error UNCONDITIONALLY (NULL clobber).
 
     Records the same compression-failure cooldown the in-conversation compression path
-    (``agent/context_compressor.py``) records, so the cooldown survives gateway restarts (#74136).
+    (``agent/compaction/context_compressor.py``) records, so the cooldown survives gateway restarts (#74136).
     """
     store = getattr(gateway, "persistence", None)
     if store is None:
@@ -1142,7 +1141,7 @@ def _build_replay_entry(
             entry[_rkey] = _rval
     if preserve_timestamp and msg.get("timestamp"):
         entry["timestamp"] = msg["timestamp"]
-    entry.update(replay_metadata_fields(msg))  # a proactive prune re-persists this view: keep flags and stamp
+    entry.update(replayed_display_fields(msg))  # a prune or compaction re-persists this view: keep flags and stamp
     # Replay rebuilds the SAME conversation: every role keeps its uid and merge witness, so a context engine sees the
     # uids the store holds. Tool-call uid maps stay on rows that still carry their calls (those pass through whole).
     copy_identity_fields({key: msg[key] for key in (MESSAGE_UID, ABSORBED_MESSAGE_UIDS) if key in msg}, entry)
@@ -1281,7 +1280,7 @@ def _build_gateway_agent_history(
                             replay_timestamp = embedded_timestamp
                 if not content:
                     continue
-            # Keep user timestamps for the stale-dangerous-confirmation stripper in agent/compaction/replay_cleanup.py.
+            # Keep user timestamps for the stale-dangerous-confirmation stripper in agent/compaction/assembly.py.
             entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user"))
             if inject_timestamps and role == "user" and isinstance(content, str) and not is_compaction_scaffolding(msg):
                 rendered = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
@@ -1369,9 +1368,9 @@ def _last_transcript_timestamp(history: Optional[list[dict[str, Any]]]) -> Any:
     return None
 
 
-# Replay-history canonicalization lives in agent/compaction/replay_cleanup.py so every resume
+# Replay-history canonicalization lives in agent/compaction/assembly.py so every resume
 # surface and the send path share one implementation.
-from agent.compaction.replay_cleanup import canonicalize_replay_history
+from agent.compaction.assembly import canonicalize_replay_history
 
 
 _AUTO_CONTINUE_NOTE_PREFIX = "[System note: Your previous turn"
@@ -1967,6 +1966,7 @@ from gateway.platforms.base import (
     _terminal_sentinel_start,
 )
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.plugin import letting_go
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT,
     DEFAULT_GATEWAY_RESTART_AFTER_TURN_TIMEOUT,
@@ -2120,7 +2120,7 @@ def _resolve_gateway_model_context(
     ``context_source`` is ``"default"`` only for a model no source knows that fell through to a resolver
     default (Bedrock's static 128K, or ``DEFAULT_FALLBACK_CONTEXT``) — a catalog-listed model is ``"detected"``.
     """
-    from agent.context_pin import is_fallback_context_length
+    from agent.compaction.context_accounting import is_fallback_context_length
     from agent.model_metadata import get_model_context_length
     resolved_model = model or _resolve_gateway_model()
     config_context_length = provider = base_url = api_key = custom_providers = None
@@ -2301,7 +2301,7 @@ def _build_document_context_note(
         f"[The user sent a document: '{display_name}'. It is saved at: {agent_path}. "
         f"Its text is not inlined here (it's a binary format such as PDF or DOCX). "
         f"To read it, extract the document's text yourself — for example with the "
-        f"terminal tool or the ocr-and-documents skill — before answering, instead "
+        f"terminal tool or the pdf skill's OCR support — before answering, instead "
         f"of asking the user to paste the contents.]")
 
 
@@ -2916,23 +2916,22 @@ async def _dispose_unused_adapter(adapter: BasePlatformAdapter | None) -> None:
 
     Bounded like shutdown teardown: the reconnect watcher awaits this for EVERY queued platform, so one
     adapter whose ``disconnect()`` hangs (a client task that swallows cancellation) would otherwise stop
-    all reconnects for good (#142670). Past the deadline the disconnect is cancelled and detached.
-    """
+    all reconnects for good (#142670). Past the deadline the disconnect is cancelled and detached."""
     if adapter is None:
         return
     lifecycle = GatewayAdapterLifecycleMixin
     try:
-        timeout, task = lifecycle._adapter_disconnect_timeout_secs(), asyncio.ensure_future(adapter.disconnect())
-        if timeout > 0 and not await lifecycle._wait_or_detach(task, timeout):
-            logger.warning("Timed out after %.1fs disposing unused %s adapter; detached it", timeout,
-                           getattr(adapter, "name", type(adapter).__name__))
-            return
-        await task
+        with letting_go(adapter):
+            timeout, task = lifecycle._adapter_disconnect_timeout_secs(), asyncio.ensure_future(adapter.disconnect())
+            if timeout > 0 and not await lifecycle._wait_or_detach(task, timeout):
+                logger.warning("Timed out after %.1fs disposing unused %s adapter; detached it", timeout,
+                               getattr(adapter, "name", type(adapter).__name__))
+                return
+            await task
     except Exception:
         # Half-constructed adapters may raise; must not abort the watcher (CancelledError propagates).
-        logger.debug(
-            "Adapter dispose raised on unowned adapter %r",
-            getattr(adapter, "name", type(adapter).__name__), exc_info=True)
+        logger.debug("Adapter dispose raised on unowned adapter %r",
+                     getattr(adapter, "name", type(adapter).__name__), exc_info=True)
 
 
 # Max seconds between platform reconnect retries (primary watcher and secondary profiles share it).
@@ -3076,7 +3075,6 @@ class GatewayRunner(
     _profile_failed_platforms: Optional[dict[str, dict[Platform, asyncio.Task]]] = None
     _systemd_watchdog: Optional[Any] = None
     _startup_restore_in_progress: bool = False
-    _startup_warmup_task: Optional[asyncio.Task] = None
 
     # Legacy per-session dict attrs as LIVE views over ``self._sessions``; new code: _session_state(key)
     _running_agents = legacy_dict_property("_running_agents")
@@ -3730,10 +3728,8 @@ class GatewayRunner(
         ("compression", "model_thresholds"), ("compression", "threshold_tokens"),
         ("compression", "codex_gpt55_autoraise"), ("compression", "codex_app_server_auto"),
         ("compression", "codex_responses_native"),
-        ("compression", "codex_responses_compact_threshold"), ("compression", "in_place"),
-        ("compression", "checkpoint_required"), ("compression", "micro_compact"),
-        ("compression", "micro_compact_every_n_turns"),
-        ("compression", "micro_compact_defrag_threshold_tokens"), ("compression", "target_ratio"),
+        ("compression", "codex_responses_compact_threshold"),
+        ("compression", "checkpoint_required"), ("compression", "target_ratio"),
         ("compression", "tail_mode"), ("compression", "protect_last_n"),
         ("compression", "proactive_prune_tokens"),
         ("compression", "proactive_prune_min_result_chars"),

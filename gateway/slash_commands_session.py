@@ -17,7 +17,7 @@ from typing import Any, Literal, Optional, Union
 
 from agent.i18n import t
 from approval import preapproved
-from agent.compaction.prepared_compaction import hand_over
+from agent.compaction.modes.prepared import hand_over
 from agent.session_activity import compaction_persists_session_activity
 from agent.turn_context import extract_api_content_sidecar
 from gateway.config import Platform
@@ -246,6 +246,15 @@ async def _compress_codex_app_server_outcome(
     return ManualCompressionOutcome(t("gateway.compress.codex_incomplete"), "noop")
 
 
+def _is_per_user_matrix_key(key: str, lane: SessionSource) -> bool:
+    """Whether *key* is the lane of *lane*'s user alone: ``...:<room>[:<thread>]:<user>``. The key
+    is what the session was last used under; the sharing settings may have changed since. ``system:*``
+    opened a /handoff or cron thread and is no member."""
+    room, thread, user = (_sattr(lane, name) for name in ("chat_id", "thread_id", "user_id"))
+    return bool(room and user) and not user.startswith("system:") and key.endswith(
+        ":" + ":".join(filter(None, (room, thread, user))))
+
+
 class GatewaySessionCommandsMixin:
     """Session-transcript slash commands (/new, /resume, /branch, /title, /save, /undo, /retry, /topic, /compress)."""
 
@@ -347,7 +356,7 @@ class GatewaySessionCommandsMixin:
         # so the run's finally calling it again is harmless.
         old_entry = self.session_store._entries.get(session_key)
         # The user ended this chat: its prepared summary must not be saved for it as the agent closes.
-        from agent.compaction.prepared_compaction import forget_for_agent, forget_saved
+        from agent.compaction.modes.prepared import forget_for_agent, forget_saved
         from gateway.run import _cached_agent_for_hygiene
         forget_for_agent(_cached_agent_for_hygiene(self, session_key))
         stores = getattr(self, "session_store", None)
@@ -446,18 +455,10 @@ class GatewaySessionCommandsMixin:
         return next((getattr(e, "origin", None) for e in entries.values()
                      if getattr(e, "session_id", None) == session_id), None)
 
-    @staticmethod
-    def _same_matrix_room(current: SessionSource, origin: Optional[SessionSource]) -> bool:
-        # thread_id is part of the session key, so another thread of the SAME room is a DIFFERENT
-        # session; non-threaded rooms compare "" == "".
-        return (origin is not None and origin.platform == Platform.MATRIX
-                and current.platform == Platform.MATRIX and origin.chat_id == current.chat_id
-                and _sattr(current, "thread_id") == _sattr(origin, "thread_id"))
-
     def _same_origin_chat(self, current: SessionSource, origin: Optional[SessionSource]) -> bool:
-        """Platform-agnostic counterpart to ``_same_matrix_room``.  Per-participant sessions must be
-        participant-scoped here too, else a co-member could resume another member's live session
-        (IDOR); only an explicitly shared group/thread shares."""
+        """Whether *origin* is the caller's own lane on every adapter (Matrix rooms included).
+        Per-participant sessions must be participant-scoped here too, else a co-member could
+        resume another member's live session (IDOR); only an explicitly shared group/thread shares."""
         if origin is None or current is None:
             return False
         if origin.platform != current.platform or origin.chat_id != current.chat_id:
@@ -471,6 +472,10 @@ class GatewaySessionCommandsMixin:
             return False
         chat_type = _sattr(current, "chat_type").lower()
         if chat_type in _DM_CHAT_TYPES:
+            # A Matrix room that shrank to two members reads as a DM now: its group-era sessions keep
+            # the key they were created under.
+            if current.platform == Platform.MATRIX and _sattr(origin, "chat_type").lower() not in _DM_CHAT_TYPES:
+                return self._same_non_dm_origin(current, origin)
             return _same_dm_origin(current, origin)
         # A blank chat_type could be either scope: both readings must match.
         return self._same_non_dm_origin(current, origin) and (
@@ -595,14 +600,76 @@ class GatewaySessionCommandsMixin:
         row = record.as_session_row() if record is not None else {}
         return self._persisted_row_proves_owner(source, row)
 
+    async def _stored_matrix_lane(self, target_id: str) -> Optional[tuple[SessionSource, str]]:
+        """The Matrix lane *target_id* was last used on, and its session key; None when there is none.
+        Read from the row, which a finished turn and a switch rewrite: an older route to the same
+        session can stay in the routing table ahead of the current one."""
+        if (store := self.persistence) is None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return None
+        try:
+            record = await store.aio.sessions.get(target_id)
+        except Exception:
+            logger.debug("Failed to read session %s for a Matrix resume", target_id, exc_info=True)
+            return None
+        row = record.as_session_row() if record is not None else {}
+        if str(row.get("source") or "") != Platform.MATRIX.value:
+            return None
+        # A thread of a shared room is shared too, whatever ``thread_sessions_per_user`` says: build_session_key.
+        config = self.config  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return SessionSource(
+            platform=Platform.MATRIX, chat_id=str(row.get("chat_id") or ""), user_id=row.get("user_id"),
+            chat_type=str(row.get("chat_type") or ""), thread_id=row.get("thread_id"),
+            shared_session=not getattr(config, "group_sessions_per_user", True)), str(row.get("session_key") or "")
+
+    def _same_matrix_lane(self, source: SessionSource, stored: Optional[tuple[SessionSource, str]]) -> bool:
+        """``_same_origin_chat`` for a :meth:`_stored_matrix_lane`, except that another member's
+        per-user session stays theirs after the room was switched to shared sessions."""
+        if stored is None or not self._same_origin_chat(source, stored[0]):
+            return False
+        lane, key = stored
+        return _sattr(lane, "user_id") == _sattr(source, "user_id") or not _is_per_user_matrix_key(key, lane)
+
+    async def _matrix_cross_room_allowed(self, source: SessionSource, origin: Optional[SessionSource],
+                                         stored: Optional[tuple[SessionSource, str]]) -> bool:
+        """Whether ``--cross-room`` may bring a session (its live *origin* and *stored* lane) onto the
+        caller's Matrix lane: the flag lifts the ROOM/thread boundary, not the participant one.
+        Allowed for a configured admin, the caller's own Matrix session in any room they are still
+        joined to, or a session of THIS room keyed on the room rather than on a participant (a DM
+        room, a shared room or thread): its stored user is only who opened it, or ``system:*`` for a
+        /handoff or cron thread.  A room's DM-era sessions stay
+        out of reach once it is a group: members who joined later were not part of them."""
+        if self._resume_caller_is_admin(source):
+            return True
+        caller = _sattr(source, "user_id")
+        if not caller or stored is None:
+            return False
+        lane, key = stored
+        # A caller whose own route still names the session opened it as well.
+        opened = caller in (_sattr(lane, "user_id"), _sattr(origin, "user_id"))
+        if _is_per_user_matrix_key(key, lane) and _sattr(lane, "user_id") != caller:
+            return False
+        if not lane.chat_id or lane.chat_id != source.chat_id:
+            # It can hold what the room's members wrote after the opener left. Asked for a per-user
+            # key too: the key does not say what the session held under an earlier one.
+            adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            is_joined = getattr(adapter, "is_joined_member", None)
+            return bool(opened and lane.chat_id and is_joined) and await is_joined(lane.chat_id, caller)
+        if opened:
+            return True
+        if _sattr(lane, "chat_type").lower() in _DM_CHAT_TYPES:
+            return _sattr(source, "chat_type").lower() in _DM_CHAT_TYPES
+        return self._is_shared_session_source(lane)
+
     async def _resume_row_visible(self, source: SessionSource, row: dict, allow_all: bool) -> bool:
         """Whether a listing *row* belongs to the caller's origin (blocks cross-origin enumeration of
-        ids/previews); Matrix is room-scoped, ``--all`` needs a configured admin everywhere."""
+        ids/previews); Matrix is room-scoped (participant-scoped on a per-user room key), ``--all``
+        needs a configured admin everywhere."""
         if allow_all and self._resume_caller_is_admin(source):
             return True
         sid = str(row.get("id") or "")
         if source.platform == Platform.MATRIX:
-            return self._same_matrix_room(source, self._gateway_session_origin_for_id(sid))
+            return self._gateway_session_origin_for_id(sid) is not None and self._same_matrix_lane(
+                source, await self._stored_matrix_lane(sid))
         return await self._resume_target_allowed(source, sid, allow_override=False)
 
     # ------------------------------------------------------------------ /retry, /undo
@@ -869,7 +936,7 @@ class GatewaySessionCommandsMixin:
     async def _handle_compress_command_inner(self, event: MessageEvent) -> str:
         """Handle /compress -- manually compress conversation context; ``/compress <focus>`` tells
         the summariser what to preserve. Flags/positional forms are parsed by the shared core."""
-        from agent.compaction.conversation_compression_manual import MIN_MESSAGES, parse_compress_args
+        from agent.compaction.modes.manual import MIN_MESSAGES, parse_compress_args
 
         source = event.source
         session_entry = await self.async_session_store.get_or_create_session(source)
@@ -901,14 +968,11 @@ class GatewaySessionCommandsMixin:
                                               trigger: Optional[str] = None,
                                               session_agent=None) -> ManualCompressionOutcome:
         """Build a temporary agent, run the shared compress core, persist, and return text + status."""
-        from agent.conversation_compression import finalize_context_engine_compression_notification
-        from agent.compaction.conversation_compression_manual import compress_now, render_compress_result
-        from gateway.run import _platform_config_key
+        from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
+        from agent.compaction.modes.manual import compress_now, render_compress_result
+        from gateway.run_turn_hygiene import compaction_agent_scope
 
         session_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        # Platform + stable gateway session key bind this agent (for external context engines) to
-        # the original conversation, not a default "cli" host.
-        platform_key = _platform_config_key(source.platform) if source.platform else None
         model, runtime_kwargs = self._resolve_session_agent_runtime(source=source, session_key=session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if str(runtime_kwargs.get("api_mode") or "").lower() == "codex_app_server":
             # Context lives in the server-side thread of the LIVE cached agent; a temporary agent
@@ -920,11 +984,10 @@ class GatewaySessionCommandsMixin:
         # FULL transcript (tool results included), like auto-compress: user/assistant-only starves
         # tool-result pruning and can trip the protect-first/last early-return.
         msgs = [m for m in history if m.get("role") in {"user", "assistant", "tool"}]
-        # Assign, not setdefault (a resolver value would be a stale placeholder); platform only when
-        # known so None -> "cli" holds.
-        if platform_key is not None:
-            runtime_kwargs["platform"] = platform_key
-        runtime_kwargs["gateway_session_key"] = session_key
+        # Assign, not setdefault (a resolver value would be a stale placeholder). Platform + stable
+        # gateway session key bind this agent (context engines, memory provider) to the original
+        # conversation, not a default "cli" host; the provider also learns it is a "flush" helper.
+        runtime_kwargs.update(compaction_agent_scope(source, session_key))
         # Same reasoning setting as a live turn (session ``/reasoning`` > per-model > global): without it
         # the transport applies its default effort — a 400 on non-reasoning models.
         runtime_kwargs["reasoning_config"] = self._resolve_session_reasoning_config(source=source, model=model)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
@@ -1304,9 +1367,15 @@ class GatewaySessionCommandsMixin:
         caller's own room (Matrix) or platform/user/chat (other adapters)."""
         if source.platform == Platform.MATRIX:
             target_origin = self._gateway_session_origin_for_id(target_id)
-            if self._same_matrix_room(source, target_origin) or allow_cross_room:
+            stored = await self._stored_matrix_lane(target_id)
+            if target_origin is not None and self._same_matrix_lane(source, stored):
                 return None
-            if target_origin is None:
+            # Decided before the hints below: they name the target's room and suggest the flag.
+            if not await self._matrix_cross_room_allowed(source, target_origin, stored):
+                return t("gateway.resume.blocked_not_owner", name=name)
+            if allow_cross_room:
+                return None
+            if target_origin is None or stored is None or stored[0].chat_id != target_origin.chat_id:
                 return t("gateway.resume.matrix_blocked_no_origin", name=name)
             return t("gateway.resume.matrix_blocked_other_room", name=name,
                      room=target_origin.chat_name or target_origin.chat_id)

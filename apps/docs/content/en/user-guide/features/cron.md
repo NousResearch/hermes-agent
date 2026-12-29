@@ -648,6 +648,13 @@ back to the normal schedule. Because zero API calls were made, the re-run is
 spend-neutral and cannot duplicate any side effect. Re-runs also do not count
 toward a job's `repeat` limit: the occurrence they repeat already counted once.
 
+The same ladder covers a provider outage before the first reply: when the
+model's server answers every attempt with a 5xx error, an overload (529/503) or a
+timeout, and the agent's own retries run out without a single completed model
+call, the run is re-run on the same schedule. Rate limits and usage walls are
+handled by the quota hold below; authentication, billing and policy refusals are
+never re-run.
+
 The same protection covers a narrower storage outage: if a turn fails closed
 because the session store stayed locked **before any tool ran in that turn**,
 it re-runs after **1 and 5 minutes**. A locked-store failure after a tool may
@@ -1429,6 +1436,8 @@ The rows show in `hermes cron runs <job>` and in the dashboard/Desktop run histo
 When an external scheduler provider is active (managed cron on hosted deployments), the gateway also runs a catch-up sweep: a job whose scheduled time passed with no fire delivered — and whose grace window has elapsed — is claimed and run locally, so an outage in the fire hand-off costs minutes instead of the whole day. The sweep is de-duplicated against late scheduler retries by the same store claim used for normal fires.
 
 When a profile is configured to use an external scheduler, the Desktop **Routines** page lists its active routines under **External scheduler** instead of **Scheduled**. This is not a warning: Hermes has no local record of whether that scheduler holds the next run. On a host with more than one profile the built-in scheduler runs the jobs, so they stay under **Scheduled**.
+
+A routine whose last run failed, or whose result was not delivered, is listed under **Needs attention** on that page. A later successful run clears it. If you don't want to run it again, choose **Dismiss** (the × on its row, or the button on its page): the alert goes away on this computer, while the routine, its schedule and its run history stay as they are. The next failed run shows up again. Overdue routines, and routines that can no longer be scheduled, can't be dismissed.
 
 ```yaml
 cron:

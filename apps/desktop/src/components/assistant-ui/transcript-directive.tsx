@@ -4,6 +4,7 @@ import { useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { type Contribution, useContributions } from '@/contrib'
+import { $diskPluginsScanPending } from '@/contrib/plugins-store'
 import { ContribBoundary } from '@/contrib/react/boundary'
 import {
   type ParsedTranscriptDirective,
@@ -137,9 +138,11 @@ export function useDirectiveClaimed(name: string | undefined): boolean {
   return name !== undefined && claimFor(contributions, name) !== undefined
 }
 
-/** A paragraph resolved against the registry: the prose to keep as prose, and
- *  the claimed directives to render as cards, in the order they were written. */
-export type ResolvedParagraphSegment = { kind: 'prose'; text: string } | { kind: 'directive'; source: string }
+/** A paragraph resolved against the registry: the prose to keep as prose, the
+ *  claimed directives to render as cards, and the ones a plugin may still claim
+ *  (`pending`), in the order they were written. */
+export type ResolvedParagraphSegment =
+  { kind: 'prose'; text: string } | { kind: 'directive'; source: string } | { kind: 'pending' }
 
 /**
  * How a paragraph should render. Null means "as the plain `<p>` it always
@@ -148,9 +151,14 @@ export type ResolvedParagraphSegment = { kind: 'prose'; text: string } | { kind:
  * A directive nobody claimed is folded back into the prose around it, which is
  * what keeps this from taking text away from the reader: the only thing that
  * can be lifted out of a sentence is markup a plugin is standing by to draw.
+ *
+ * At startup the transcript paints before the installed plugins have loaded, so
+ * until their first scan ends an unclaimed `::name{...}` is `pending`, not
+ * prose. A bare `::name` stays text: it is far more often just words.
  */
 export function useResolvedParagraph(text: string | null): ResolvedParagraphSegment[] | null {
   const contributions = useContributions(TRANSCRIPT_DIRECTIVE_AREA)
+  const scanPending = useStore($diskPluginsScanPending)
 
   return useMemo(() => {
     const segments = text === null ? null : segmentTranscriptDirectives(text)
@@ -160,14 +168,21 @@ export function useResolvedParagraph(text: string | null): ResolvedParagraphSegm
     }
 
     const out: ResolvedParagraphSegment[] = []
-    let claimed = false
+    let lifted = false
 
     for (const segment of segments) {
       const isCard = segment.kind === 'directive' && claimFor(contributions, segment.directive.name) !== undefined
 
       if (isCard) {
-        claimed = true
+        lifted = true
         out.push({ kind: 'directive', source: segment.directive.source })
+
+        continue
+      }
+
+      if (scanPending && segment.kind === 'directive' && segment.directive.source.endsWith('}')) {
+        lifted = true
+        out.push({ kind: 'pending' })
 
         continue
       }
@@ -184,10 +199,10 @@ export function useResolvedParagraph(text: string | null): ResolvedParagraphSegm
       }
     }
 
-    if (!claimed) {
+    if (!lifted) {
       return null
     }
 
-    return out.filter(segment => segment.kind === 'directive' || segment.text.trim() !== '')
-  }, [contributions, text])
+    return out.filter(segment => segment.kind !== 'prose' || segment.text.trim() !== '')
+  }, [contributions, scanPending, text])
 }

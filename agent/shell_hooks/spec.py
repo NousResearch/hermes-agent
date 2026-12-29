@@ -54,9 +54,13 @@ class _ToolMatcherMixin:
             return True
         if tool_name is None:
             return False
+        names: tuple[str, ...] = (tool_name,)
+        if tool_name.startswith("mcp__"):
+            from tools.mcp.schema import names_for_user_rules  # health: allow PLC0415 -- heavy import, already loaded once an MCP tool exists
+            names = names_for_user_rules(tool_name)
         if self.compiled_matcher is None:  # regex failed to compile: literal fallback
-            return tool_name == self.matcher
-        return self.compiled_matcher.fullmatch(tool_name) is not None
+            return self.matcher in names
+        return any(self.compiled_matcher.fullmatch(name) for name in names)
 
 
 class EntryRefused(enum.Enum):

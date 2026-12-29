@@ -8,7 +8,8 @@ import path from 'node:path'
 import type { AppAdapter } from 'electron-updater/out/AppAdapter'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { APPIMAGE_ROLLBACK_BACKUP_ENV, cleanupPendingAppImageRollback, spawnRelaunch } from '../relaunch-target'
+import { replaceAppImage, startAppImage } from '../previous-appimage'
+import { APPIMAGE_ROLLBACK_BACKUP_ENV, releasePendingAppImageRollback, retireAppImageBackup, spawnRelaunch } from '../relaunch-target'
 
 import { RelaunchingAppImageUpdater, relaunchUpdatedAppImage } from './appimage-client'
 
@@ -155,6 +156,32 @@ it('relaunches the new file when a versioned AppImage takes the new name', () =>
     expect.any(Object),
     expect.objectContaining({ current: old, removeOnRestore: renamed })
   )
+})
+
+it('still knows that a version never connected when its backup has to be a copy', () => {
+  const [works, current, download] = ['Works.AppImage', 'Hermes.AppImage', 'Hermes-0.99.1.AppImage'].map(name => {
+    fs.writeFileSync(path.join(dir, name), name, { mode: 0o755 })
+
+    return path.join(dir, name)
+  })
+
+  startAppImage({ userDataDir: dir, build: 'works', running: works }, () => undefined)()
+  startAppImage({ userDataDir: dir, build: 'old', running: current }, () => undefined)
+  process.env.APPIMAGE = current
+  vi.spyOn(fs, 'linkSync').mockImplementation(() => {
+    throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+  })
+
+  const swap = vi.fn(() => ({ activeAppImage: current, replaced: true }))
+
+  const updater = new RelaunchingAppImageUpdater((running, _env, rollback) => {
+    replaceAppImage({ userDataDir: dir, build: 'new', running }, rollback!.backup, swap)
+  }, app())
+
+  Object.assign(updater, { downloadedUpdateHelper: { file: download, downloadedFileInfo: {} } })
+  updater.install(false, true)
+
+  expect(swap).toHaveBeenCalledExactlyOnceWith(false)
 })
 
 it('installs over an APPIMAGE path spelled with ./ that already has the download name', () => {
@@ -620,9 +647,10 @@ it.skipIf(process.platform !== 'linux').each([
       APPIMAGE: newOk,
       [APPIMAGE_ROLLBACK_BACKUP_ENV]: backupName
     }
-    expect(cleanupPendingAppImageRollback(path.join(mount, 'hermes'), nextEnv)).toBe(true)
+    const previousOk = path.join(okApps, 'Hermes-0.99.0-linux-arm64-previous.AppImage')
+    releasePendingAppImageRollback(backup => void retireAppImageBackup(backup, true), path.join(mount, 'hermes'), nextEnv)
     expect(nextEnv).not.toHaveProperty(APPIMAGE_ROLLBACK_BACKUP_ENV)
-    expect(fs.readdirSync(okApps)).toEqual([newNameOk])
+    expect(fs.readdirSync(okApps).sort()).toEqual([path.basename(previousOk), newNameOk])
 
     // Once the replacement removes its backup (acknowledgement), a later nonzero exit does not roll back.
     const ackApps = path.join(dir, 'ack-then-exit', 'Applications')
@@ -715,7 +743,7 @@ it.skipIf(process.platform !== 'linux').each([
         APPIMAGE: oldLong,
         [APPIMAGE_ROLLBACK_BACKUP_ENV]: longBackup
       }
-      expect(cleanupPendingAppImageRollback(path.join(mount, 'hermes'), longEnv)).toBe(true)
+      releasePendingAppImageRollback(backup => void retireAppImageBackup(backup, true), path.join(mount, 'hermes'), longEnv)
       await vi.waitFor(
         () => {
           expect(() => process.kill(supPid, 0)).toThrow()

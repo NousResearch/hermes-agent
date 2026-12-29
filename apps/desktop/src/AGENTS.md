@@ -8,7 +8,9 @@ Root TypeScript style rules apply.
 Electron + React + nanostores (`@assistant-ui/react`) talks JSON-RPC over the existing
 `@hermes/shared` client. Normal local primary and pooled launches invoke
 `hermes gateway ensure --json`, consume its credential-free endpoint, and authenticate
-WebSockets with fresh private control tickets. The app never acquires the gateway PID as
+WebSockets with fresh private control tickets. A primary launch first asks the control socket
+(`electron/local-gateway-attach.ts`) and spawns nothing when this Hermes's gateway already runs;
+any other answer is `ensure`'s to act on. The app never acquires the gateway PID as
 an owned child. Closing, switching or evicting a Desktop connection disconnects the viewer;
 only explicit gateway lifecycle commands stop the owner.
 

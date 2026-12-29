@@ -701,12 +701,15 @@ def _publication_may_expose_plugin_code(project_root: Path) -> bool:
         return True
 
 
-def activate_dependencies(project_root: Path) -> None:
+def activate_dependencies(project_root: Path, *, borrowed: bool = False) -> None:
     """Select the committed tree at process boot, before third-party imports.
 
     A process with no extension selection keeps its original launch contract.
     Already-running processes are never switched after a dependency install.
+    ``borrowed``: the install belongs to another account. Read its selection and take a lease, but
+    no install lock and no journal replay: files root creates for those lock the owner out.
     """
+    from contextlib import nullcontext
     import sys
 
     state = install_state_dir(project_root)
@@ -716,7 +719,7 @@ def activate_dependencies(project_root: Path) -> None:
         # The lock's holder may be another profile's backend running a full dependency rebuild;
         # this process only reads the committed selection, so it proceeds without waiting rather
         # than leaving the backend unbound (see runtime_lock).
-        with runtime_lock(project_root) as held:
+        with nullcontext(False) if borrowed else runtime_lock(project_root) as held:
             if held:
                 try:
                     recover_publication(project_root)

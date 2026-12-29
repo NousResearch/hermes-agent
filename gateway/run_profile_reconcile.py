@@ -26,6 +26,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+import home_retirement
 from gateway.run_platform_reconcile import GatewayPlatformReconcileMixin
 from gateway.run_shutdown import _log_suppressed
 from hermes_cli.config_backend import ConfigBackendUnavailable
@@ -39,6 +40,17 @@ _PROFILE_SIGNATURE_FILES = (".env",)  # config.yaml: the config backend's versio
 # read it can end in has no timeout of its own — on Windows the named pipe stalls there until
 # its peer answers — so the await needs one. A healthy identify answers in milliseconds.
 _OWN_GATEWAY_PROBE_TIMEOUT_SECS = 5.0
+_RETIRE_WAIT_SECS = 10.0
+
+
+def _release_retired_homes(in_service: list[Path]) -> None:
+    """The watcher's tick: homes whose last work has ended since they were retired, or that went unserved."""
+    from hermes_cli.plugins import retire_removed_homes
+    try:
+        retire_removed_homes()
+        home_retirement.release_idle(keep=in_service)
+    except (Exception, ConfigBackendUnavailable):  # nobody awaits it, and a SystemExit in a task ends the loop
+        logger.warning("Releasing retired profiles failed; retrying next cycle", exc_info=True)
 
 
 def _stat_signature(path: Path) -> Optional[tuple]:
@@ -156,6 +168,8 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         socket for an immediate rescan); a gateway standalone only because the host had one profile
         starts multiplexing here once a second one exists."""
         await self._start_primary_platform_watch()
+        await self._watch_platforms_during_warmup()
+        releasing: Optional[asyncio.Future] = None
         while self._running:
             await asyncio.sleep(interval)
             if not self._running:
@@ -165,6 +179,9 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 # Every gateway: the launch profile's own platforms follow its config/.env too.
                 await self._reconcile_primary_platforms_if_changed()
                 await self._reconcile_cron_scheduler()
+                # Not awaited: it runs plugin code, and a plugin that hangs must not end the rescans.
+                if releasing is None or releasing.done():
+                    releasing = asyncio.ensure_future(asyncio.to_thread(_release_retired_homes, self._homes_in_service()))
                 # A standalone gateway never runs a profile reconcile from the watcher, unless it is the
                 # single-profile boot that starts multiplexing in place for a newly created profile.
                 if self._multiplex_on() or await self._multiplex_for_added_profile():
@@ -495,6 +512,12 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         adapters-only runner (no authority registry) grows the reservation alone."""
         from gateway.run_runtime import release_profile_home, reserve_profile_home_in_worker, serve_profile_runtime
         from gateway.runtime_ownership import OwnershipConflict
+        renewed = asyncio.ensure_future(asyncio.to_thread(home_retirement.renew, home))
+        await asyncio.wait({renewed}, timeout=_RETIRE_WAIT_SECS)
+        if not renewed.done():
+            logger.error("[MULTIPLEX] Profile '%s' not served yet: its old plugins are still unloading", name)
+            return "its old plugins are still unloading"
+        renewed.result()
         try:
             await reserve_profile_home_in_worker(self, name, home)
         except (OwnershipConflict, OSError) as exc:
@@ -541,6 +564,26 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         with _log_suppressed(logging.DEBUG, "log routing refresh failed", exc_info=True):
             _enable_multiplex_log_routing(self.config)
         start_mcp_discovery(self, profile_homes)
+
+    def _homes_in_service(self) -> list[Path]:
+        from hermes_constants import get_process_hermes_home
+        return [get_process_hermes_home(), *(self._served_profile_homes or {}).values()]
+
+    async def _retire_profile_home(self, name: str, home: Path) -> None:
+        """Release what this process remembers of an unserved profile: plugins, their modules, parsed files. In a
+        worker (plugin teardown is plugin code) and bounded; what still runs there is left to the watcher's tick."""
+        from hermes_constants import hermes_home_key
+        key = hermes_home_key(home)
+        rewired = (getattr(self, "_plugin_rewire_unsubscribe", None) or {}).pop(key, None)
+        if rewired is not None:
+            rewired()
+        if key in {hermes_home_key(served) for served in self._homes_in_service()}:
+            return  # another name still served leads to the same directory
+        home_retirement.retire(home)
+        released = asyncio.ensure_future(asyncio.to_thread(home_retirement.release_soon, home))
+        await asyncio.wait({released}, timeout=_RETIRE_WAIT_SECS)
+        if not released.done():
+            logger.warning("[MULTIPLEX] Profile '%s': its plugins are still unloading", name)
 
     async def _unserve_profile(self, name: str, home: Path) -> None:
         """Stop and unroute one profile: cancel its reconnects, tear down its adapters, drop its
@@ -647,6 +690,8 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 with _log_suppressed(logging.DEBUG, "profile log handler release failed", exc_info=True):
                     from hermes_logging import release_profile_log_handlers
                     await asyncio.to_thread(release_profile_log_handlers, home)
+                with _log_suppressed(logging.WARNING, "profile release failed", exc_info=True):
+                    await self._retire_profile_home(name, home)
             finally:
                 release_profile_home(self, home)
             logger.info("[MULTIPLEX] Profile '%s' unserved — %d adapter(s) stopped and unrouted", name, len(adapters))

@@ -357,6 +357,7 @@ def test_real_paths_are_the_containers_own_answers(docker, make_env, tmp_path, m
         asked[5]: f"{real}/my docs"}
     # in ``/``: an exec in the container's own start folder fails once that folder is gone
     assert seen == [(["/usr/bin/docker", "exec", "-w", "/", env._container_id], True)]
+    assert env.real_paths(["/a\0b"]) == {} and env.real_paths(["/a\ud800b"]) == {}  # no argument can spell them
     monkeypatch.setattr(docker_env.subprocess, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 1, "", "gone"))
     assert env.real_paths(asked) == {}
     monkeypatch.setattr(docker_env.subprocess, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, "/x\0", ""))

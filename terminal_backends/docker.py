@@ -1386,7 +1386,8 @@ class DockerEnvironment(BaseEnvironment):
         script = 'for p; do printf "%s\\0" "$(readlink -f -- "$p" 2>/dev/null)"; done'
         result = _docker_query(
             [self._docker_exe, "exec", "-w", "/", self._container_id, "sh", "-c", script, "sh", *paths], timeout=5,
-            fail="docker exec readlink failed: %s", nonzero="docker exec readlink returned %d: %s")
+            fail="docker exec readlink failed: %s", nonzero="docker exec readlink returned %d: %s",
+            exc_types=(subprocess.TimeoutExpired, OSError, ValueError))  # ValueError: a path no argument can spell
         answers = result.stdout.split("\0")[:-1] if result is not None else []
         return {path: real for path, real in zip(paths, answers) if real.startswith("/")} if len(answers) == len(paths) else {}
 

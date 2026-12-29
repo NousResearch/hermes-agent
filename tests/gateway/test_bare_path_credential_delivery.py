@@ -420,7 +420,7 @@ class _MountedSandbox:
         """``readlink -f`` in the container: the target of a link is looked up in its mounts again."""
         self.asked += 1
         if any("\0" in path for path in paths):
-            raise ValueError("embedded null byte")  # what starting a process with such an argument does
+            return {}  # no process starts with such an argument
         mounts = sorted(((Path(c), Path(h)) for h, c in self.container_mounts() if h), key=lambda m: -len(m[0].parts))
 
         def real(path, hops=0):
@@ -522,7 +522,9 @@ def linked(home, inferred, sandbox, monkeypatch):
     ("session_old", "/workspace", {"workspace/.netrc": "/data/netrc"}, "netrc"),
     ("session_old", "/workspace/a/b", {"workspace/a": "/data"}, "b/.netrc"),  # a folder on the way to the home
     ("default", "/root", {"home/.npmrc": ".npmrc", "home/.netrc": "/data/netrc"}, "netrc"),  # beside a loop
-    ("default", "/root/.ssh/a\0b", {"home/.ssh": "/data/keys"}, "keys/id_rsa"),  # beside a home no folder can have
+    ("default", "/root/a\0b", {"home/.netrc": "/data/netrc"}, "netrc"),  # beside a home no folder can have
+    ("default", "/root/a\ud800b", {"home/.netrc": "/data/netrc"}, "netrc"),
+    ("default", "/root/.ssh/a\0b", {"home/.ssh": "/data/keys"}, "keys/id_rsa"),
     ("default", "/root", {"home/.hermes/profiles/work/auth.json": "/data/netrc"}, "netrc"),
     # the profile names are in the folder the link leads to
     ("default", "/root", {"home/.hermes": "/data/hermes"}, "hermes/profiles/work/auth.json"),

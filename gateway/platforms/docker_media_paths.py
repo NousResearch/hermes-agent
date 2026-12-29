@@ -424,7 +424,7 @@ def _on_link(path: Path, mounts: list[tuple[Path, Path]]) -> bool:
             try:
                 if stat.S_ISLNK(os.lstat(at).st_mode):
                     return True
-            except OSError:  # missing
+            except (OSError, ValueError):  # missing; ValueError: a configured home or folder no file name can spell
                 break
     return False
 

@@ -718,6 +718,24 @@ def drive_upload(args):
     }, indent=2, ensure_ascii=False))
 
 
+def _default_download_path(cwd, name, file_id):
+    """Where `drive download` saves a file without --output: always directly in `cwd`.
+
+    The Drive name comes from whoever owns the file: keep its last component only, without a
+    Windows drive, so the default destination stays in the working directory. A name that had to
+    be cut gets the file ID before its extension: `2025/report.pdf` and `2026/report.pdf` are
+    different files and must not share `report.pdf`."""
+    leaf = str(name).replace("\\", "/")
+    while (shorter := type(cwd)(leaf).name) != leaf:
+        leaf = shorter
+    if leaf.strip() in ("", ".", ".."):
+        return cwd / file_id
+    if leaf != name:
+        cut = type(cwd)(leaf)
+        leaf = f"{cut.stem}-{file_id}{cut.suffix}"
+    return cwd / leaf
+
+
 def drive_download(args):
     """Download a Drive file to a local path. Google-native files (Docs/Sheets/Slides)
     must be exported; binary files are downloaded as-is."""
@@ -739,12 +757,8 @@ def drive_download(args):
         "application/vnd.google-apps.drawing": ("image/png", ".png"),
     }
 
-    # The Drive name comes from whoever owns the file: keep its last component only, so the
-    # default destination stays in the working directory.
-    safe_name = Path(str(name).replace("\\", "/")).name
-    if safe_name.strip() in ("", ".", ".."):
-        safe_name = args.file_id
-    out_path = Path(args.output).expanduser() if args.output else Path.cwd() / safe_name
+    out_path = Path(args.output).expanduser() if args.output else _default_download_path(
+        Path.cwd(), name, args.file_id)
 
     if mime in native_export_map:
         export_mime = args.export_mime or native_export_map[mime][0]

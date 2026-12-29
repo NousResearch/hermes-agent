@@ -7,7 +7,7 @@ import subprocess
 import sys
 import types
 from datetime import datetime, timedelta, timezone, UTC
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -306,33 +306,23 @@ def test_docs_get_renders_tables_in_document_order(api_module, monkeypatch, caps
     )
 
 
-@pytest.mark.parametrize("drive_name, saved_as", [
-    ("../../evil.sh", "evil.sh"),
-    ("/abs/evil.sh", "evil.sh"),
-    ("..\\..\\evil.sh", "evil.sh"),
-    ("notes/2026.txt", "2026.txt"),
-    ("..", "F1"),
-    ("report.pdf", "report.pdf"),
-    (" Résumé 2026.pdf", " Résumé 2026.pdf"),  # outer space kept (leading only: Windows drops trailing ones)
-    ("a/ .. ", "F1"),
-])
-def test_drive_download_keeps_the_default_destination_in_the_working_directory(
-        api_module, monkeypatch, tmp_path, capsys, drive_name, saved_as):
-    """The Drive file name is set by the file's owner; without --output it only names a file in the
-    working directory."""
-    work = tmp_path / "deep" / "work"
-    work.mkdir(parents=True)
-    monkeypatch.chdir(work)
+@pytest.fixture
+def drive_files(api_module, monkeypatch):
+    """Stub Drive client: maps a file ID to its ``(name, mimeType)``; every download is one byte."""
+    files = {}
 
     class _Drive:
         def files(self):
             return self
 
-        def get(self, **kw):
-            return types.SimpleNamespace(execute=lambda: {"name": drive_name, "mimeType": "application/pdf"})
+        def get(self, fileId, **kw):
+            name, mime = files[fileId]
+            return types.SimpleNamespace(execute=lambda: {"name": name, "mimeType": mime})
 
         def get_media(self, **kw):
             return object()
+
+        export_media = get_media
 
     class _Download:
         def __init__(self, fh, request, **kw):
@@ -346,9 +336,77 @@ def test_drive_download_keeps_the_default_destination_in_the_working_directory(
     monkeypatch.setitem(sys.modules, "googleapiclient", types.ModuleType("googleapiclient"))
     monkeypatch.setitem(sys.modules, "googleapiclient.http", http)
     monkeypatch.setattr(api_module, "build_service", lambda *a, **k: _Drive())
+    return files
+
+
+def _files_under(root):
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()
+                  and ".hermes" not in p.parts)
+
+
+@pytest.mark.parametrize("drive_name, saved_as", [
+    ("../../evil.sh", "evil-F1.sh"),
+    ("/abs/evil.sh", "evil-F1.sh"),
+    ("..\\..\\evil.sh", "evil-F1.sh"),
+    ("notes/2026.txt", "2026-F1.txt"),
+    ("..", "F1"),
+    ("report.pdf", "report.pdf"),
+    (" Résumé 2026.pdf", " Résumé 2026.pdf"),  # outer space kept (leading only: Windows drops trailing ones)
+    ("a/ .. ", "F1"),
+])
+def test_drive_download_keeps_the_default_destination_in_the_working_directory(
+        api_module, drive_files, monkeypatch, tmp_path, capsys, drive_name, saved_as):
+    """The Drive file name is set by the file's owner; without --output it only names a file in the
+    working directory."""
+    work = tmp_path / "deep" / "work"
+    work.mkdir(parents=True)
+    monkeypatch.chdir(work)
+    drive_files["F1"] = (drive_name, "application/pdf")
 
     api_module.drive_download(types.SimpleNamespace(file_id="F1", output=None, export_mime=None))
 
     assert Path(json.loads(capsys.readouterr().out)["path"]) == work / saved_as
-    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()
-                  and ".hermes" not in p.parts) == [f"deep/work/{saved_as}"]
+    assert _files_under(tmp_path) == [f"deep/work/{saved_as}"]
+
+
+def test_drive_download_gives_each_shortened_name_its_own_file(
+        api_module, drive_files, monkeypatch, tmp_path):
+    """Drive names that differ only in the part the default destination drops must not replace each
+    other; a name that is used whole stays as it is."""
+    monkeypatch.chdir(tmp_path)
+    doc = "application/vnd.google-apps.document"
+    drive_files.update({
+        "F1": ("2025/report.pdf", "application/pdf"),
+        "F2": ("2026/report.pdf", "application/pdf"),
+        "F3": ("report.pdf", "application/pdf"),
+        "D1": ("Meeting 12/05", doc),
+        "D2": ("Budget 11/05", doc),
+        "D3": ("v1.0/notes", doc),
+        "D4": ("notes", doc),
+    })
+
+    for _ in range(2):  # a repeated download lands on the same files
+        for file_id in drive_files:
+            api_module.drive_download(types.SimpleNamespace(file_id=file_id, output=None, export_mime=None))
+
+    assert _files_under(tmp_path) == sorted([
+        "report-F1.pdf", "report-F2.pdf", "report.pdf",
+        "05-D1.pdf", "05-D2.pdf", "notes-D3.pdf", "notes.pdf",
+    ])
+
+
+@pytest.mark.parametrize("drive_name, saved_as", [
+    ("a/C:report.pdf", "report-F1.pdf"),
+    ("C:report.pdf", "report-F1.pdf"),
+    ("C:\\Users\\x\\report.pdf", "report-F1.pdf"),
+    ("a/C:E:report.pdf", "report-F1.pdf"),
+    ("a/C:", "F1"),
+    ("//server/share/report.pdf", "report-F1.pdf"),
+    ("report.pdf", "report.pdf"),
+])
+def test_default_download_path_ignores_a_windows_drive_in_the_drive_name(api_module, drive_name, saved_as):
+    """On Windows a name component such as ``C:report.pdf`` names a file on drive C: once it is
+    joined to a directory on another drive. The path rules are data here: the class of ``cwd``."""
+    cwd = PureWindowsPath("D:/work")
+
+    assert api_module._default_download_path(cwd, drive_name, "F1") == cwd / saved_as

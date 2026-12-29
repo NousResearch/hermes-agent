@@ -145,7 +145,7 @@ class TestJobRemovalCleanup:
             raise RuntimeError("disk on fire")
 
         monkeypatch.setattr(notepad, "clear_notepad", _boom)
-        with caplog.at_level("INFO"):
+        with caplog.at_level("WARNING"):
             assert remove_job(job["id"]) is True
         assert get_job(job["id"]) is None
         assert any(job["id"] in r.getMessage() and "notepad.db" in r.getMessage() for r in caplog.records)

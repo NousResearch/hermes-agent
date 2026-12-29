@@ -291,6 +291,23 @@ class TestLogout:
         assert _shared_store(tmp_path)["refresh_token"] == "rt-1"
         assert "nous" not in _load_auth_store().get("providers", {})  # this profile is signed out all the same
 
+    def test_logout_removes_the_shared_login_before_it_touches_the_config(self, portal, tmp_path, monkeypatch):
+        """A config.yaml that cannot be written must not leave the shared login behind."""
+        from types import SimpleNamespace
+        from hermes_cli import auth, auth_nous
+        auth_nous.persist_nous_credentials({"access_token": _jwt(client_id="hermes-cli", account_tier="free"),
+                                            "refresh_token": "rt-1", "expires_at": "2030-01-01T00:00:00+00:00",
+                                            "auth_method": "oauth_device_code"})
+
+        def _read_only():
+            raise PermissionError("config.yaml")
+
+        monkeypatch.setattr(auth, "_should_reset_config_provider_on_logout", lambda _target: True)
+        monkeypatch.setattr(auth, "_reset_config_provider", _read_only)
+        with pytest.raises(PermissionError):
+            auth.logout_command(SimpleNamespace(provider="nous"))
+        assert _shared_store(tmp_path) == {}
+
 
 class TestModelSwitchCopy:
     def test_switching_away_from_welcome_names_the_account_path_not_another_provider(self, portal, monkeypatch):

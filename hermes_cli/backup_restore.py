@@ -278,6 +278,10 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
     try:
         if dst.exists():
             widest_mode = dst.stat().st_mode & 0o770
+        else:
+            # SQLite would create it with the umask's mode, and an interrupted restore would leave it that way.
+            # The resolved path: O_EXCL refuses a link, and SQLite creates the file a dangling link names.
+            os.close(os.open(os.path.realpath(dst), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         dst_conn = connect_tracked(str(dst), tracking_path=dst)
         try:
             # Force a WAL checkpoint so the backup starts from a clean

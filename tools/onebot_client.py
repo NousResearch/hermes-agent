@@ -27,12 +27,16 @@ module scan never imports it as a tool. Tools import the functions here.
 """
 
 import asyncio
+import concurrent.futures
 import json
 import logging
 import os
 import urllib.error
 import urllib.parse
 import urllib.request
+
+import websockets
+from websockets.exceptions import WebSocketException
 
 logger = logging.getLogger(__name__)
 
@@ -142,11 +146,10 @@ def _onebot_call_http(base: str, action: str, params: dict, timeout: int) -> dic
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as e:
-        detail = ""
         try:
             detail = e.read().decode("utf-8", errors="replace")[:200]
-        except Exception:  # noqa: BLE001 — best-effort detail only
-            pass
+        except OSError:
+            detail = ""
         raise RuntimeError(
             f"OneBot HTTP {e.code} for action '{action}'. {detail}".strip()
         ) from e
@@ -184,8 +187,6 @@ def _onebot_call_ws(base: str, action: str, params: dict, timeout: int) -> dict:
 
     # Already inside a running loop — isolate the round-trip in a worker
     # thread so we never block or nest event loops.
-    import concurrent.futures  # noqa: PLC0415 — only needed on this path
-
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(
             lambda: asyncio.run(_ws_roundtrip(base, action, params, timeout))
@@ -199,15 +200,6 @@ async def _ws_roundtrip(base: str, action: str, params: dict, timeout: int) -> d
     NapCat/Lagrange push unsolicited events on the same socket; this reads
     until the reply carrying our ``echo`` arrives, skipping everything else.
     """
-    try:
-        import websockets  # noqa: PLC0415 — optional dep, imported on demand
-    except ImportError as e:
-        raise RuntimeError(
-            "OneBot WebSocket transport needs the 'websockets' package — "
-            "run `pip install websockets`, or point ONEBOT_HTTP_URL at an "
-            "http:// endpoint instead."
-        ) from e
-
     uri = base
     token = onebot_access_token()
     if token:
@@ -238,7 +230,7 @@ async def _ws_roundtrip(base: str, action: str, params: dict, timeout: int) -> d
         raise RuntimeError(
             f"Cannot reach OneBot at {base} — is NapCat/Lagrange running? ({e})"
         ) from e
-    except Exception as e:  # noqa: BLE001 — surface one clear message
+    except WebSocketException as e:
         raise RuntimeError(
             f"OneBot WebSocket action '{action}' failed: {e}"
         ) from e

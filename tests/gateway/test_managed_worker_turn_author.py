@@ -61,3 +61,36 @@ def test_worker_turn_passes_the_author_to_run_conversation():
     run_worker_turns(agent, {'policy': {'kanban_json': None}, 'text': 'again', 'turn_author': None}, [])
     assert seen == [('hello', {'conversation_history': [], 'turn_author': author}),
                     ('again', {'conversation_history': []})]
+
+
+
+def test_a_cron_report_is_marked_for_the_worker_turn_and_a_dm_naming_the_scheduler_is_not(tmp_path, monkeypatch):
+    """#163712: the child's memory hooks must tell a report from a message whose sender chose the
+    scheduler's id, so the owner marks the report's turn in the validated bootstrap."""
+    from gateway import session_managed_worker as smw
+    from gateway.session_kanban import run_worker_turns
+    from agent.memory_author import SCHEDULER_AUTHOR, cron_report_turn, memory_turn_author
+
+    monkeypatch.setattr('gateway.session_policy.launch_key', lambda authority, policy: None)
+    live = SimpleNamespace(source=SimpleNamespace(user_id='u', chat_id='c'), route='route')
+    authority = SimpleNamespace(sessions={'sid': live}, runner=None, profile_id=str(tmp_path))
+    scope = {'profile_id': str(tmp_path), 'session_id': 'sid', 'execution_id': 'x', 'generation': 1,
+             'pid': os.getpid(), 'birth': 0, 'secret': 's', 'epoch': 1}
+    named = {'id': 'cron:scheduler', 'name': 'Daily', 'is_bot': False}
+    seen = []
+    agent = SimpleNamespace(valid_tool_names=set(), run_conversation=lambda text, **kw: seen.append(
+        (kw.get('turn_author'), memory_turn_author(kw.get('turn_author')))) or {'final_response': 'ok'})
+
+    def frame(automation):
+        row = {'payload': {'text': 'hi', 'local_automation_v1': automation}}
+        return json.loads(json.dumps(smw._bootstrap(authority, SimpleNamespace(session_id='sid'), row, _policy(tmp_path), scope)))
+
+    report = frame({'presentation': 'notice'})
+    run_worker_turns(agent, report, [])
+    run_worker_turns(agent, frame({'turn_author': named}), [])
+    assert seen == [(SCHEDULER_AUTHOR, {**SCHEDULER_AUTHOR, 'is_bot': True}), (named, named)]
+    assert cron_report_turn.get() is False
+    request = json.loads(report['policy']['request_json'])
+    request['turn_v1']['cron_report'] = False
+    with pytest.raises(ValueError, match='invalid_managed_worker_bootstrap'):
+        run_worker_turns(agent, {**report, 'policy': {**report['policy'], 'request_json': json.dumps(request)}}, [])

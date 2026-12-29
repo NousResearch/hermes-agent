@@ -188,7 +188,7 @@ def test_auxiliary_call_converse_uses_the_models_timeout(config, botocore_calls)
 
 
 def _agent():
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from run_agent import AIAgent
     agent = AIAgent.__new__(AIAgent)
     agent.model, agent.provider = "claude-opus-4.8", "anthropic"

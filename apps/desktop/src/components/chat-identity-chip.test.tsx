@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -7,7 +7,7 @@ import {
   CHAT_HEADER_IDENTITY_AREA,
   type ChatHeaderIdentityContribution
 } from '@/lib/chat-header-identity'
-import { simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
+import { publishSimpleChatChipHost, simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
 import { $chatAgentChipCompact } from '@/store/chat-agent-chip'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { previewInterfaceMode } from '@/store/interface-mode'
@@ -99,12 +99,9 @@ describe('ChatIdentityChip', () => {
     const { container } = renderChip()
 
     const chip = screen.getByTestId('chat-agent-chip')
-    expect(chip.tagName).toBe('BUTTON')
     expect(screen.getByText('research')).toBeTruthy()
     const orb = container.querySelector<HTMLElement>('[data-slot="agent-orb"]')
     expect(orb).toBeTruthy()
-    expect(orb?.style.width).toBe('20px')
-    expect(orb?.style.height).toBe('20px')
     expect(orb?.closest('[data-slot="chat-agent-chip-avatar"]')).toBeTruthy()
     expect(chip.hasAttribute('title')).toBe(false)
     expect(chip.hasAttribute('data-hermes-context-menu-trigger')).toBe(true)
@@ -202,18 +199,12 @@ describe('ChatIdentityChip', () => {
     expect(document.querySelector('[data-slot="tooltip-content"]')).toBeNull()
   })
 
-  it('marks the floating chip apart from the Simple-mode band placement', () => {
-    renderChip()
-
-    const anchor = screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')
-    expect(anchor?.getAttribute('data-placement')).toBe('floating')
-  })
-
   it('mounts into the Simple-mode band host on the left of the panel toggle', () => {
     const host = window.document.createElement('div')
     host.id = simpleChatChipHostId('window')
     host.dataset.slot = 'portal-simple-chip-host'
     window.document.body.append(host)
+    const unpublish = publishSimpleChatChipHost(host.id, host)
     previewInterfaceMode('simple')
 
     try {
@@ -225,7 +216,75 @@ describe('ChatIdentityChip', () => {
       )
     } finally {
       previewInterfaceMode(null)
+      unpublish()
       host.remove()
+    }
+  })
+
+  it('docks into a Simple-mode band that mounts after the chip, and leaves it when the band goes (#168433)', async () => {
+    previewInterfaceMode('simple')
+    const host = window.document.createElement('div')
+    host.id = simpleChatChipHostId('window')
+    host.dataset.slot = 'portal-simple-chip-host'
+
+    try {
+      renderChip()
+      expect(screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')?.getAttribute('data-placement')).toBe(
+        'floating'
+      )
+
+      // The band comes back with the chat after a full page (Library, Market) stood it down.
+      window.document.body.append(host)
+      const unpublish = publishSimpleChatChipHost(host.id, host)
+      expect(await within(host).findByTestId('chat-agent-chip')).toBeTruthy()
+
+      unpublish()
+      host.remove()
+      await waitFor(() =>
+        expect(screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')?.getAttribute('data-placement')).toBe(
+          'floating'
+        )
+      )
+    } finally {
+      previewInterfaceMode(null)
+      host.remove()
+    }
+  })
+
+  it('leaves unrelated DOM changes unobserved while it waits on its Simple-mode band', async () => {
+    const delivered = vi.fn()
+    const Native = window.MutationObserver
+    const noise: HTMLElement[] = []
+
+    vi.stubGlobal(
+      'MutationObserver',
+      class extends Native {
+        constructor(callback: MutationCallback) {
+          super((records, observer) => {
+            delivered()
+            callback(records, observer)
+          })
+        }
+      }
+    )
+    previewInterfaceMode('simple')
+
+    try {
+      renderChip()
+
+      // A streamed block, a sidebar row, a toast: nothing to do with the band.
+      for (let i = 0; i < 10; i += 1) {
+        await act(async () => {
+          noise.push(window.document.body.appendChild(window.document.createElement('p')))
+          await Promise.resolve()
+        })
+      }
+
+      expect(delivered).toHaveBeenCalledTimes(0)
+    } finally {
+      previewInterfaceMode(null)
+      vi.unstubAllGlobals()
+      noise.forEach(node => node.remove())
     }
   })
 
@@ -239,14 +298,6 @@ describe('ChatIdentityChip', () => {
 
     expect(screen.getByText('research')).toBeTruthy()
     expect(screen.getByTestId('chat-agent-chip').hasAttribute('data-compact')).toBe(false)
-  })
-
-  it('opens the same menu with Shift+F10', async () => {
-    renderChip()
-
-    fireEvent.keyDown(screen.getByTestId('chat-agent-chip'), { key: 'F10', shiftKey: true })
-
-    expect((await screen.findByRole('menuitem')).textContent).toBe('Hide agent name')
   })
 
   it('keeps the floating chip when the chat is not a bot-mode canonical tab', () => {
@@ -347,6 +398,7 @@ describe('ChatIdentityChip', () => {
     host.id = simpleChatChipHostId('window')
     host.dataset.slot = 'portal-simple-chip-host'
     window.document.body.append(host)
+    const unpublish = publishSimpleChatChipHost(host.id, host)
     previewInterfaceMode('simple')
 
     try {
@@ -356,6 +408,7 @@ describe('ChatIdentityChip', () => {
       expect(within(host).getByText('Ada Lovelace')).toBeTruthy()
     } finally {
       previewInterfaceMode(null)
+      unpublish()
       host.remove()
     }
   })

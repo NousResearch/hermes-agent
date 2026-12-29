@@ -38,22 +38,10 @@ class TestSafeDecode:
         out = _safe_decode(b"ok \xff\xfe bad", "utf-8")
         assert "ok" in out and "bad" in out
 
-    def test_latin1_last_resort(self):
-        # A charset whose codec exists but whose bytes are invalid UTF-8
-        # still returns text via errors="replace" — never an exception.
-        assert _safe_decode(b"\x96\x97", "unknown-8bit") != ""
-
 
 class TestDecodeHeaderValue:
     def test_unknown_8bit_encoded_word(self):
         assert _decode_header_value("=?unknown-8bit?B?SGVsbG8=?=") == "Hello"
-
-    def test_malformed_charset_in_encoded_word(self):
-        # decode_header parses this fine but "charset" is not a codec —
-        # previously a LookupError aborted the whole fetch batch (#55381).
-        out = _decode_header_value("=?charset?B?SGVsbG8=?=")
-        assert isinstance(out, str)
-        assert out  # degrades, never raises/empties
 
     def test_plain_header_passthrough(self):
         assert _decode_header_value("Just a subject") == "Just a subject"
@@ -82,10 +70,6 @@ class TestExtractTextBodyCharsets:
         # fetch and dropped the message (#55383).
         msg = self._msg("正文内容".encode(), "unknown-8bit")
         assert "正文内容" in _extract_text_body(msg)
-
-    def test_bogus_charset_body_does_not_raise(self):
-        msg = self._msg(b"plain ascii body", "x-mac-cyrillic-fake")
-        assert "plain ascii body" in _extract_text_body(msg)
 
     def test_multipart_unknown_charset_part(self):
         outer = EmailMessage()

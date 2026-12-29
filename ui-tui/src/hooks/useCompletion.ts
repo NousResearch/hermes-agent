@@ -11,7 +11,7 @@ import { isRetiredSlashCommand, tuiOffersSlashCommand } from '../app/slashOffer.
 import { getUiState, sessionCwd } from '../app/uiStore.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { t } from '../i18n/runtime.js'
-import { asRpcResult } from '../lib/rpc.js'
+import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
 import { listWidgetApps } from '../sdk/registry.js'
 
 /** Client-side widget apps live in the TUI's registry, not the gateway — so
@@ -206,7 +206,7 @@ export function useCompletion(input: string, blocked: boolean, gw: GatewayClient
             {
               text: '',
               display: t('libText.completion.unavailable'),
-              meta: e instanceof Error && e.message ? e.message : t('libText.completion.unavailableMeta')
+              meta: e instanceof Error && e.message ? rpcErrorMessage(e) : t('libText.completion.unavailableMeta')
             }
           ])
           setCompIdx(0)

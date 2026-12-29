@@ -1,3 +1,4 @@
+import { arDesktopHalf } from './ar_desktop_half'
 import { arPluginPreviewAccess } from './ar_plugin_preview_access'
 import { arPluginUpdateAll } from './ar_plugin_update_all'
 import type { TranslationOverrides } from './define-locale'
@@ -25,8 +26,12 @@ export const arCapabilities = {
     remotePluginHint: 'افتح هذا الملف الشخصي على بوابته لإدارة إضافاته. يستخدم تثبيت الإضافات البوابة المتصلة.',
     showAllToolsets: (count: number) => `عرض الكل (${count})`,
     plugins: {
+      capabilitiesTitle: 'قدرات المضيف',
+      pinInspectionFailed: (pin, reason) => `تعذر فحص الإيداع ${pin}: ${reason}`,
+      pinInspectionMismatch: pin => `لم يتم فحص الإيداع ${pin}. أعد المراجعة قبل التثبيت.`,
       ...arPluginPreviewAccess,
       ...arPluginUpdateAll,
+      ...arDesktopHalf,
       pageBlurb: 'يمكن للإضافة توسيع هذا التطبيق أو الوكيل أو كليهما — ولكل جزء مفتاح تشغيل مستقل.',
       restartRequired: 'يتطلب إعادة التشغيل',
       restartRequiredTip: 'أعد تشغيل Hermes حتى يبدأ مفعول هذه الإضافة.',
@@ -104,6 +109,9 @@ export const arCapabilities = {
     steerQueued: 'في انتظار نقطة التحقق التالية',
     stopRequested: 'تم طلب الإيقاف',
     requestRejected: 'لم يقبل الوكيل الفرعي الطلب',
+    requestUnconfirmed: 'لم يتأكد التسليم. تحقّق من تقدّم الوكيل الفرعي قبل إرسال الطلب مجددًا.',
+    steerUnavailable: 'لا يدعم Hermes الذي يشغّل هذه المحادثة توجيه الوكلاء الفرعيين. حدّثه حيث تعمل هذه المحادثة.',
+    stopUnavailable: 'لا يدعم Hermes الذي يشغّل هذه المحادثة إيقاف وكيل فرعي واحد. حدّثه حيث تعمل هذه المحادثة، أو أوقف الدور بالكامل.',
     delegation: index => `التفويض ${index}`,
     workers: count => `${count} عامل`,
     workersActive: count => `${count} نشط`,

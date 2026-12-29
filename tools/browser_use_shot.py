@@ -5,17 +5,19 @@ Chrome draws no compositor frame for a hidden tab, and some remotes (Browser Use
 for its full 60 s IPC timeout. Its ``new_tab()`` and its daemon both create tabs with ``background=True``,
 so the tab the agent drives is often hidden. browser_harness is a pinned third-party dependency; this
 module is loaded by file path inside the harness process (``harness_command()``), so it imports nothing
-from Hermes and touches the harness only through the helpers module it is given.
+from Hermes at import time and touches the harness only through the helpers module it is given.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
+import json
 import logging
 import os
 import tempfile
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 # A png that has not arrived by then will not: a visible tab answers in well under a second, a hidden
 # one on Browser Use cloud never does. jpeg on the same hidden tab answers in a few seconds.
@@ -133,12 +135,119 @@ def _activation_check(mode: str) -> Callable[[], bool]:
     return (lambda: True) if mode == ACTIVATE_ALWAYS else (lambda: False)
 
 
+CREATED_TARGETS_ENV = "HERMES_BROWSER_CREATED_TARGETS_FILE"
+
+
+def _record_target(log_path: str, tid: Any) -> None:
+    if isinstance(tid, str) and tid:
+        try:
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write(f"{tid}\n")
+        except OSError:
+            pass
+
+
+def _owner_tabs(helpers: Any) -> tuple[Optional[str], set[str]] | None:
+    # The daemon publishes this atomically before replying. A taken user tab can be current
+    # but is never in created. A corrupt/unreadable snapshot is not an empty baseline.
+    try:
+        state = json.loads(helpers.ipc.state_path(helpers.NAME).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(state, dict):
+        return None
+    if helpers.OWNER not in state:
+        return None, set()
+    owner = state[helpers.OWNER]
+    if not isinstance(owner, dict):
+        return None
+    created, current = owner.get("created"), owner.get("current")
+    if not isinstance(created, list) or not all(isinstance(tid, str) for tid in created):
+        return None
+    if current is not None and not isinstance(current, str):
+        return None
+    return current, set(created)
+
+
+def _existing_pages(send: Callable[..., Any]) -> set[str] | None:
+    # A missing (or stale) owners file cannot prove a cold start. Snapshot live IDs
+    # under the allocation lock; a reused blank tab must never become a cleanup target.
+    try:
+        pages = send({"meta": "tabs"}).get("tabs")
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if not isinstance(pages, list) or not all(
+        isinstance(page, dict) and isinstance(page.get("targetId"), str) for page in pages
+    ):
+        return None
+    return {page["targetId"] for page in pages}
+
+
+def _track_new_tabs(helpers: Any, log_path: str) -> Callable[..., Any]:
+    # 0.1.16 allocates tabs inside the daemon, including on the first page command.
+    # Only attribute a creation in this request, never the owner's whole set of tabs.
+    from browser_harness import admin  # health: allow PLC0415 -- only the harness child needs admin; optional on older host Pythons
+
+    send = helpers._send
+    if not hasattr(helpers.ipc, "state_path"):  # older harness: creation goes through cdp
+        return send
+    owner_key = hashlib.sha256(helpers.OWNER.encode()).hexdigest()[:16]
+    lock_path = helpers.ipc.state_path(helpers.NAME).with_suffix(f".{owner_key}.creation.lock")
+
+    def tracked_send(req, *args, **kwargs):
+        meta = req.get("meta")
+        method = req.get("method")
+        implicit = meta in ("current_tab", "session") or (
+            isinstance(method, str) and not method.startswith("Target.") and not req.get("session_id"))
+        if meta != "new_tab" and not implicit:
+            return send(req, *args, **kwargs)
+
+        # Two tasks may share a daemon AND owner. Serialize cold allocation against new_tab
+        # across CLI processes using the harness's portable lock on a separate file.
+        lock = admin._spawn_lock(helpers.NAME)
+        lock.path = lock_path
+        with lock:
+            if lock.fd is None:
+                raise TimeoutError("Browser tab allocation busy; no request sent")
+            before = _existing_pages(send)
+            result = {}
+            try:
+                result = send(req, *args, **kwargs)
+                return result
+            finally:
+                # Even a failed screenshot or navigation can leave a new tab behind.
+                explicit = result.get("target_id") if meta == "new_tab" else None
+                if explicit and not req.get("reuse"):
+                    _record_target(log_path, explicit)
+                elif before is not None and (after := _owner_tabs(helpers)):
+                    tid = explicit or after[0]
+                    if isinstance(tid, str) and tid in after[1] and tid not in before:
+                        _record_target(log_path, tid)
+
+    return tracked_send
+
+
+def make_cdp(cdp: Callable[..., Any], log_path: str) -> Callable[..., Any]:
+    """Wrap ``cdp`` to append every ``Target.createTarget`` target ID to ``log_path``."""
+    def tracked_cdp(method, *args, **kwargs):
+        result = cdp(method, *args, **kwargs)
+        if method == "Target.createTarget" and isinstance(result, dict):
+            _record_target(log_path, result.get("targetId"))
+        return result
+    return tracked_cdp
+
+
 def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
     """Rebind the helpers on the ``browser_harness.helpers`` module before ``browser_harness.run`` star-imports
     them, so the agent's code, the harness's step tracer and recorder all see these. Activation is for
     browsers no human is watching (cloud): there a background tab only costs throttling and blank
     screenshots, so new tabs and hidden tabs being captured are brought to the front; on a user's own
     Chrome the harness deliberately leaves the visible tab alone. ``activate`` is an ``ACTIVATE_*`` mode."""
+    log_path = os.environ.get(CREATED_TARGETS_ENV, "")
+    if log_path and callable(getattr(helpers, "cdp", None)):
+        helpers.cdp = make_cdp(helpers.cdp, log_path)
+        if callable(getattr(helpers, "_send", None)):
+            helpers._send = _track_new_tabs(helpers, log_path)
     check = _activation_check(activate)
     if _is_harness_helper(helpers.capture_screenshot):
         helpers.capture_screenshot = make_capture_screenshot(helpers.cdp, helpers.current_tab,
@@ -148,20 +257,16 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
 
 
 _HARNESS_MODULE_ARGS = ["-m", "browser_harness.run"]
-_LAUNCHER = """\
-import importlib.util, runpy
-spec = importlib.util.spec_from_file_location('hermes_browser_use_shot', {path!r})
-shot = importlib.util.module_from_spec(spec); spec.loader.exec_module(shot)
-import browser_harness.helpers
-shot.install(browser_harness.helpers, activate={activate!r})
-runpy.run_module('browser_harness.run', run_name='__main__', alter_sys=True)
-"""
 
 
-def harness_command(cmd: list[str], activate: str) -> list[str]:
+def harness_command(cmd: list[str], activate: str, pins: Optional[dict[str, Optional[str]]] = None) -> list[str]:
     """``python -m browser_harness.run`` as a launcher that installs these helpers first. The model's code
     still arrives untouched on stdin (no preamble shifting its traceback line numbers). This file is loaded
-    by path: the harness interpreter has no Hermes checkout on sys.path."""
+    by path: the harness interpreter has no Hermes checkout on sys.path. ``pins`` (``WorkspaceSnapshot.digests()``)
+    are the workspace files a person approved: the harness and the daemon it starts then load exactly those bytes
+    or do not run (``browser/harness_launcher.py``)."""
     if cmd[1:] != _HARNESS_MODULE_ARGS:
         return cmd
-    return [cmd[0], "-c", _LAUNCHER.format(path=os.path.abspath(__file__), activate=activate)]
+    # health: allow PLC0415 -- this file also loads inside the harness interpreter, which has no Hermes to import
+    from browser import harness_launcher
+    return [cmd[0], "-c", harness_launcher.bootstrap("run", os.path.abspath(__file__), activate, pins)]

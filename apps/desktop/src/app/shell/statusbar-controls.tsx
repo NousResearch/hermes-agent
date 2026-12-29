@@ -28,11 +28,20 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Tip, TipKeybindLabel, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { ContribRender } from '@/contrib/react/boundary'
 import { useI18n } from '@/i18n'
+import {
+  handleExternalAnchorAuxClick,
+  handleExternalAnchorClick,
+  hasExternalOpener,
+  openExternalLink
+} from '@/lib/external-open'
 import { Check } from '@/lib/icons'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { cn } from '@/lib/utils'
@@ -82,6 +91,8 @@ export interface StatusbarMenuItem {
   href?: string
   onSelect?: () => void
   separatorBefore?: boolean
+  /** A submenu of further rows (it scrolls when long): the row opens it instead of selecting. */
+  submenu?: readonly StatusbarMenuItem[]
   title?: string
   to?: string
 }
@@ -299,6 +310,81 @@ function StatusbarVisibilityMenu({
 }
 
 /** The live ⌘⇧S hint on the hide row — the way back once the bar is gone. */
+const STATUSBAR_MENU_ROW_CLASS = 'gap-2 text-foreground focus:bg-accent [&_svg]:size-4'
+
+function StatusbarMenuRowContent({ item }: { item: StatusbarMenuItem }) {
+  return (
+    <>
+      {item.icon}
+      <span className="min-w-0 flex-1 truncate">{item.label}</span>
+      {item.checked && <Check className="ml-auto size-3.5 shrink-0 opacity-80" />}
+    </>
+  )
+}
+
+/** One row of a statusbar item's menu: a link, an action, or a submenu of further rows. */
+function StatusbarMenuRow({ item, navigate }: { item: StatusbarMenuItem; navigate: ReturnType<typeof useNavigate> }) {
+  if (item.submenu) {
+    return (
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger className={cn(STATUSBAR_MENU_ROW_CLASS, item.className)} disabled={item.disabled}>
+          {item.icon}
+          <span className="min-w-0 flex-1 truncate">{item.label}</span>
+        </DropdownMenuSubTrigger>
+        <DropdownMenuSubContent className="w-56">
+          {item.submenu
+            .filter(child => !child.hidden)
+            .map(child => (
+              <StatusbarMenuRow item={child} key={child.id} navigate={navigate} />
+            ))}
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+    )
+  }
+
+  return (
+    <DropdownMenuItem
+      // The checkmark names the current choice (the chat's own project) for assistive tech too.
+      aria-current={item.checked || undefined}
+      className={cn(STATUSBAR_MENU_ROW_CLASS, item.className)}
+      disabled={item.disabled}
+      onSelect={() => {
+        if (item.to) {
+          void navigate(item.to)
+        }
+
+        if (item.href && hasExternalOpener()) {
+          openExternalLink(item.href)
+        }
+
+        item.onSelect?.()
+      }}
+    >
+      {item.href ? (
+        <a
+          className="inline-flex w-full items-center gap-2"
+          href={item.href}
+          onAuxClick={event => handleExternalAnchorAuxClick(event, item.href)}
+          onClick={event => {
+            // Cancel native browser/Electron target="_blank" navigation without setting
+            // SyntheticEvent.defaultPrevented, so Radix DropdownMenuItem still runs onSelect
+            // (which calls openExternalLink once and closes the menu).
+            if (!event.defaultPrevented && hasExternalOpener()) {
+              event.nativeEvent.preventDefault()
+            }
+          }}
+          rel="noreferrer"
+          target="_blank"
+        >
+          <StatusbarMenuRowContent item={item} />
+        </a>
+      ) : (
+        <StatusbarMenuRowContent item={item} />
+      )}
+    </DropdownMenuItem>
+  )
+}
+
 function StatusbarHideHint() {
   const hint = useKeybindHint('view.toggleStatusbar')
 
@@ -441,36 +527,7 @@ export const StatusbarItemView = memo(function StatusbarItemView({
                 .map((menuItem, index) => (
                   <Fragment key={menuItem.id}>
                     {index > 0 && menuItem.separatorBefore && <DropdownMenuSeparator />}
-                    <DropdownMenuItem
-                      className={cn('gap-2 text-foreground focus:bg-accent [&_svg]:size-4', menuItem.className)}
-                      disabled={menuItem.disabled}
-                      onSelect={() => {
-                        if (menuItem.to) {
-                          void navigate(menuItem.to)
-                        }
-
-                        menuItem.onSelect?.()
-                      }}
-                    >
-                      {menuItem.href ? (
-                        <a
-                          className="inline-flex w-full items-center gap-2"
-                          href={menuItem.href}
-                          rel="noreferrer"
-                          target="_blank"
-                        >
-                          {menuItem.icon}
-                          <span className="min-w-0 flex-1 truncate">{menuItem.label}</span>
-                          {menuItem.checked && <Check className="ml-auto size-3.5 shrink-0 opacity-80" />}
-                        </a>
-                      ) : (
-                        <>
-                          {menuItem.icon}
-                          <span className="min-w-0 flex-1 truncate">{menuItem.label}</span>
-                          {menuItem.checked && <Check className="ml-auto size-3.5 shrink-0 opacity-80" />}
-                        </>
-                      )}
-                    </DropdownMenuItem>
+                    <StatusbarMenuRow item={menuItem} navigate={navigate} />
                   </Fragment>
                 ))}
         </DropdownMenuContent>
@@ -496,7 +553,14 @@ export const StatusbarItemView = memo(function StatusbarItemView({
   if (item.href || item.variant === 'link') {
     return (
       <Tip label={tooltipLabel}>
-        <a className={cn(STATUSBAR_ACTION_CLASS, item.className)} href={item.href} rel="noreferrer" target="_blank">
+        <a
+          className={cn(STATUSBAR_ACTION_CLASS, item.className)}
+          href={item.href}
+          onAuxClick={event => handleExternalAnchorAuxClick(event, item.href)}
+          onClick={event => handleExternalAnchorClick(event, item.href)}
+          rel="noreferrer"
+          target="_blank"
+        >
           {content}
         </a>
       </Tip>

@@ -319,16 +319,23 @@ def profile_delivery_adapters(
 ) -> Any:
     """The adapters a run for *profile_name* delivers through (call it under that profile's scope):
     the launch profile's (``None`` or *default_profile*) are *adapters*; any other profile uses its
-    OWN, never the launch profile's (wrong bot). A credentialless satellite may ride the launch
-    adapters only for targets an exact enabled route maps to it; else delivery fails closed."""
-    from cron.scheduler_preflight import has_credential_platform, shared_route_adapters_for_current_home
+    OWN, never the launch profile's (wrong bot). On a platform it has no bot on, a profile may ride
+    the launch adapters only for targets an exact enabled route maps to it; else delivery fails closed."""
+    from cron.scheduler_preflight import cron_delivery_adapters
 
     if profile_name is None or profile_name == default_profile:
         return adapters
-    own = (profile_adapters or {}).get(profile_name) or {}
-    if not has_credential_platform(own, (profile_bot_platforms or {}).get(profile_name)) and adapters:
-        return shared_route_adapters_for_current_home(adapters)
-    return own
+    if profile_adapters is None:
+        own: Any = {}
+    else:
+        def own() -> Any:
+            return profile_adapters.get(profile_name)
+    if profile_bot_platforms is None:
+        owned: Any = None
+    else:
+        def owned() -> Any:
+            return profile_bot_platforms.get(profile_name)
+    return cron_delivery_adapters(own, owned, adapters)
 
 
 def _misfire_grace_minutes() -> float:
@@ -482,10 +489,13 @@ def cron_registry_profile_count(ticked=()) -> int:
     """How many profiles one external provider's registry would hold: the *ticked* ones and the active
     one, plus the profiles a plugin runs elsewhere, which are not ticked here but whose backend may arm
     its jobs in that registry. By name, as a union: a standalone launch profile is ticked but not
-    listed, a marked default the reverse."""
+    listed, a marked default the reverse. Standalone and parked profiles count too, so every process on
+    the host gets the same answer: a standalone sibling's gateway counting two would otherwise disarm
+    the triggers of a default gateway counting one and still running the external provider."""
     from hermes_cli.profiles import get_active_profile_name, profiles_to_serve
     try:
-        listed = profiles_to_serve(multiplex=True, include_run_elsewhere=True)
+        listed = profiles_to_serve(multiplex=True, include_standalone=True, include_parked=True,
+                                   include_run_elsewhere=True)
     except OSError:
         listed = []
     return len({name for name, _home in [*ticked, *listed, (get_active_profile_name() or "default", None)]})
@@ -506,6 +516,7 @@ def disarm_external_schedules(provider: CronScheduler, homes) -> None:
     to the built-in ticker (which now fires them). Best-effort and idempotent: one failure never stops
     the rest."""
     from cron.jobs import load_jobs
+    from tui_gateway.launch_profile_policy import launch_body, launch_profile_scope_if_multiplexed
     job_ids: set[str] = set()
     for name, home in homes:
         try:
@@ -514,12 +525,16 @@ def disarm_external_schedules(provider: CronScheduler, homes) -> None:
         except Exception:
             logger.warning("cron: could not read profile %s's jobs to disarm them", name, exc_info=True)
     failed = 0
-    for job_id in job_ids:
-        try:
-            provider.unregister_job(job_id)
-        except Exception:
-            failed += 1
-            logger.debug("cron.provider '%s' failed to disarm %s", provider.name, job_id, exc_info=True)
+    # A bare thread has no scope, and under multiplex an unscoped secret read fails closed. The provider
+    # was resolved from the launch profile's config, so its cancels use that profile's credentials;
+    # ``launch_body`` covers a gateway that starts multiplexing while the cancels run.
+    with launch_body(), launch_profile_scope_if_multiplexed():
+        for job_id in job_ids:
+            try:
+                provider.unregister_job(job_id)
+            except Exception:
+                failed += 1
+                logger.debug("cron.provider '%s' failed to disarm %s", provider.name, job_id, exc_info=True)
     logger.info("cron.provider '%s': disarmed %d of %d job trigger(s); the built-in ticker fires them",
                 provider.name, len(job_ids) - failed, len(job_ids))
 

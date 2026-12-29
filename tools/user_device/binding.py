@@ -10,14 +10,46 @@ process serves many profiles, and two profiles' identical task ids never share a
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import threading
-from typing import Optional
+from typing import Callable, Iterator, Optional
 
-from tools.terminal_tool import _qualify_task_key, _resolve_container_alias
-from tools.user_device.routes import DeviceRoute, route_for_env_key, set_env_route
+from terminal_backends.environment import shell_state_scope
+from tools.terminal_tool import (
+    _qualify_task_key, _resolve_container_alias, _shell_state_chain, get_session_cwd,
+    record_session_cwd,
+)
+from tools.user_device.routes import DeviceRoute, MachineShell, current_machine_shell, route_for_env_key, set_env_route
 
 _lock = threading.Lock()
 _turn_routes: dict[str, DeviceRoute] = {}
+_process_owner: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("device_process_owner", default=None)
+_machine_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("device_machine_id", default=None)
+
+
+def current_process_owner() -> Optional[str]:
+    """Original caller task id when device dispatch swapped ``task_id`` to a device env key."""
+    return _process_owner.get()
+
+
+def current_machine_id() -> Optional[str]:
+    """Active SSH machine id when a tool call is dispatched with ``device="<id>"``."""
+    return _machine_id.get()
+
+
+@contextlib.contextmanager
+def bind_process_owner(owner_task_id: Optional[str], *, machine_id: Optional[str] = None) -> Iterator[None]:
+    """Preserve *owner_task_id* (and active *machine_id*) while ``task_id`` is swapped to a device env key."""
+    owner_tok = _process_owner.set(str(owner_task_id)) if owner_task_id else None
+    machine_tok = _machine_id.set(str(machine_id)) if machine_id else None
+    try:
+        yield
+    finally:
+        if machine_tok is not None:
+            _machine_id.reset(machine_tok)
+        if owner_tok is not None:
+            _process_owner.reset(owner_tok)
 
 
 def bind_turn_route(task_id: str, route: DeviceRoute) -> tuple:
@@ -51,6 +83,37 @@ def device_env_key(route: DeviceRoute, task_id: str) -> str:
     """The task id a ``device="user"`` call runs under: one device environment per (device,
     chat), its own shell state and cwd, never the agent machine's environment."""
     return f"user-device:{route.descriptor.get('device_id')}:{_resolve_container_alias(task_id)}"
+
+
+def ssh_machine_env_key(machine_id: str, task_id: str) -> str:
+    """Isolated terminal/file environment key for ``(machine, chat)``."""
+    return f"ssh-machine:{machine_id}:{_resolve_container_alias(task_id)}"
+
+
+def ssh_machine_shell_chain(env_task: str, owner: str, overrides: dict) -> tuple[str, ...]:
+    """Seed the caller's remote cwd once, under the machine bind lock, from its nearest ancestor."""
+    chain = tuple(f"ssh-child:{len(env_task)}:{env_task}:{task}" for task in _shell_state_chain(owner))
+    if chain and get_session_cwd(chain[0]) is None:
+        for ancestor in (*chain[1:], env_task):
+            if cwd := get_session_cwd(ancestor):
+                record_session_cwd(chain[0], cwd)
+                overrides.setdefault("ssh_child_cwds", set()).add(chain[0])
+                break
+    return chain
+
+
+@contextlib.contextmanager
+def bind_machine_shell(
+    env_task: str, chain: tuple[str, ...], record_cwd: Callable[[str, str], None],
+) -> Iterator[None]:
+    # File tools execute on the backend directly; terminal_tool also looks up the chain by task.
+    cwd = get_session_cwd(chain[0] if chain else env_task) or "~"
+    token = current_machine_shell.set(MachineShell(env_task, chain, cwd, record_cwd))
+    try:
+        with shell_state_scope(chain):
+            yield
+    finally:
+        current_machine_shell.reset(token)
 
 
 def register_env_route(env_task_id: str, route: DeviceRoute) -> None:

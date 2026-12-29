@@ -28,8 +28,11 @@ import os, sys
 args = sys.argv[1:]
 if "-O" in args:  # control-master commands (``-O exit``)
     sys.exit(0)
-while args and args[0].startswith("-"):  # every option ssh gets here takes a value
-    args = args[2:]
+while args and args[0].startswith("-"):
+    if args[0] == "--":
+        args = args[1:]
+        break
+    args = args[2:]  # every other option ssh gets here takes a value
 remote = " ".join(args[1:])  # drop user@host; ssh joins the rest into one remote command string
 delay = os.path.join(os.path.dirname(sys.argv[0]), "kill-delay")
 if ".stop" in remote and os.path.exists(delay):  # a slow link: the kill's round trip takes this long

@@ -111,10 +111,11 @@ def _install_args(explicit: bool) -> tuple[str, ...]:
 
 
 def prepare_source_dependencies(project_root: Path, workspaces: tuple[str, ...], *, env: dict,
-                                explicit: bool = False) -> None:
+                                explicit: bool = False, reinstall: bool = False) -> None:
+    """``reinstall`` installs even over a matching receipt (``hermes desktop --force-build``)."""
     run_source_script(
         project_root, "scripts/build/node-deps.mjs", "--source", str(project_root), "--reuse",
-        *_install_args(explicit),
+        *(("--reinstall",) if reinstall else ()), *_install_args(explicit),
         *(arg for workspace in workspaces for arg in ("--workspace", workspace)), env=env,
         label="Preparing Node dependencies",
     )

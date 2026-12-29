@@ -14,7 +14,7 @@ import pytest
 from gateway.config import Platform
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
-from hermes_cli import goals
+from hermes_cli.goals import manager as goals
 from persistence.conversation.sessions import NewSession
 from persistence.core.identity import SessionId
 

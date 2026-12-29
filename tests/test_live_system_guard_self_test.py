@@ -399,6 +399,35 @@ def test_subprocess_run_gateway_status_passes_through():
     assert result.returncode == 0
 
 
+@pytest.mark.platforms("posix")
+def test_a_kill_whose_target_is_reaped_mid_check_answers_like_the_real_kill(monkeypatch):
+    """A killed descendant reparented to init can be reaped between the guard's subtree walk and
+    its zombie check (CI flake, test_cancelled_start_hard_kills_sigterm_ignoring_descendant). That
+    PID is gone, not foreign: the guard raises the real kill's ProcessLookupError, sends nothing."""
+    import psutil
+
+    from tests.waiting import wait_until
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    os.kill(child.pid, signal.SIGKILL)
+    wait_until(lambda: psutil.Process(child.pid).status() == psutil.STATUS_ZOMBIE,
+               what="the killed child to become a zombie")
+    real_parents, real_status = psutil.Process.parents, psutil.Process.status
+
+    def reparented_to_init(self):
+        return [] if self.pid == child.pid else real_parents(self)
+
+    def status_after_init_reaps(self):
+        if self.pid == child.pid and child.returncode is None:
+            child.wait()  # init collects the zombie between the walk and this check
+        return real_status(self)
+
+    monkeypatch.setattr(psutil.Process, "parents", reparented_to_init)
+    monkeypatch.setattr(psutil.Process, "status", status_after_init_reaps)
+    with pytest.raises(ProcessLookupError):
+        os.kill(child.pid, signal.SIGKILL)
+
+
 # ──────────────────── bypass marker ─────────────────────────────
 
 

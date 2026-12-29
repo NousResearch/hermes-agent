@@ -13,6 +13,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from hermes_cli import web_server, web_server_files
+import hermes_cli.web_routers.chat_image_decode as _rt_chat_image_decode
 import hermes_cli.web_routers.files as _rt_files
 
 
@@ -105,11 +106,11 @@ def test_atomic_write_failure_preserves_original(forced_files_client, monkeypatc
     previous = target.read_bytes()
     original_replace = utils.files.os.replace
 
-    def fail_target_replace(source, destination):
-        if str(destination) == str(target):
+    def fail_target_replace(source, destination, **options):
+        if Path(destination).name == target.name:  # its full path, or its name inside the open folder
             assert target.read_bytes() == previous
             raise OSError("simulated write failure")
-        return original_replace(source, destination)
+        return original_replace(source, destination, **options)
 
     with monkeypatch.context() as patcher:
         patcher.setattr(utils.files.os, "replace", fail_target_replace)
@@ -439,7 +440,7 @@ def test_stream_windows_file_uri_reaches_policy_with_absolute_host_path(
     client, _home = local_files_client
     paths = []
 
-    async def capture_response(request, path, *, content_disposition_type, media_only):
+    async def capture_response(request, path, *, content_disposition_type, media_only, **_owner):
         paths.append(Path(path))
         assert content_disposition_type == "inline"
         assert media_only is True
@@ -476,6 +477,140 @@ def test_managed_reads_resolve_docker_mount_inside_locked_root(
     assert download.content == b"container report"
     # media_only: non-streamable extension 415s — proves resolution reached the file
     assert stream.status_code == 415
+
+
+def _profile_with_own_workspace(home: Path, profile: str, workspace: Path) -> Path:
+    """A named profile whose own policy mounts *workspace* at /workspace."""
+    profile_home = home / "profiles" / profile
+    profile_home.mkdir(parents=True, exist_ok=True)
+    (profile_home / ".env").write_text(
+        "TERMINAL_ENV=docker\n"
+        f"TERMINAL_DOCKER_VOLUMES={json.dumps([f'{workspace}:/workspace'])}\n",
+        encoding="utf-8",
+    )
+    return profile_home
+
+
+@pytest.mark.platforms("posix")
+def test_managed_reads_resolve_a_container_path_in_the_requested_profile_scope(
+    local_files_client, monkeypatch, tmp_path,
+):
+    """#85238: an agent's container path names the sandbox of the profile that owns
+    the session. A managed read that names another profile resolves it THERE, not in
+    the backend's own profile, whose sandbox holds a different file."""
+    client, home = local_files_client
+    monkeypatch.setattr(Path, "home", lambda: home)
+    hermes_home = home / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    default_workspace = tmp_path / "default-workspace"
+    other_workspace = tmp_path / "other-workspace"
+    for workspace, body in ((default_workspace, b"default report"), (other_workspace, b"other report")):
+        workspace.mkdir()
+        (workspace / "report.txt").write_bytes(body)
+    # The backend's own profile mounts its workspace from the process env.
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{default_workspace}:/workspace"]))
+    monkeypatch.delenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", raising=False)
+    monkeypatch.delenv("TERMINAL_CONTAINER_PERSISTENT", raising=False)
+    # Another profile mounts its own workspace, from its own policy.
+    _profile_with_own_workspace(hermes_home, "other", other_workspace)
+
+    own = client.get("/api/files/download", params={"path": "/workspace/report.txt"})
+    assert own.status_code == 200, own.text
+    assert own.content == b"default report"
+
+    scoped = client.get("/api/files/download", params={"path": "/workspace/report.txt", "profile": "other"})
+    assert scoped.status_code == 200, scoped.text
+    assert scoped.content == b"other report"
+
+    read = client.get("/api/files/read", params={"path": "/workspace/report.txt", "profile": "other"})
+    assert read.status_code == 200, read.text
+    assert base64.b64decode(read.json()["data_url"].split(",", 1)[1]) == b"other report"
+
+
+@pytest.mark.platforms("posix")
+def test_a_stream_ticket_resolves_a_container_path_in_the_requested_profile(
+    local_files_client, monkeypatch, tmp_path,
+):
+    """The Webapp mints a stream ticket for a clip whose session is unknown: the
+    ticket pins the file it names, so it must pin the REQUESTED profile's file,
+    not the backend's own (#85238)."""
+    client, home = local_files_client
+    monkeypatch.setattr(Path, "home", lambda: home)
+    hermes_home = home / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    workspace = tmp_path / "other-workspace"
+    workspace.mkdir()
+    (workspace / "clip.mp4").write_bytes(b"other clip")
+    # The backend's own profile mounts a different clip: a ticket that pins the
+    # launch profile's file answers with the wrong bytes.
+    launch_workspace = tmp_path / "launch-workspace"
+    launch_workspace.mkdir()
+    (launch_workspace / "clip.mp4").write_bytes(b"launch clip")
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{launch_workspace}:/workspace"]))
+    monkeypatch.delenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", raising=False)
+    monkeypatch.delenv("TERMINAL_CONTAINER_PERSISTENT", raising=False)
+    _profile_with_own_workspace(hermes_home, "other", workspace)
+    # The Webapp mints file tickets.
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
+
+    minted = client.post("/api/files/ticket", json={
+        "route": "stream", "path": "/workspace/clip.mp4", "profile": "other",
+    })
+    assert minted.status_code == 200, minted.text
+    # The ticket is the only credential now: it pins the file it names.
+    del client.headers[web_server._SESSION_HEADER_NAME]
+
+    response = client.get("/api/files/stream", params={
+        "path": "/workspace/clip.mp4", "profile": "other", "ticket": minted.json()["ticket"],
+    })
+
+    assert response.status_code == 200, response.text
+    assert response.content == b"other clip"
+
+
+@pytest.mark.platforms("posix")
+def test_managed_download_resolves_a_session_in_the_profile_that_owns_it(
+    local_files_client, monkeypatch, tmp_path,
+):
+    """A session id is looked up in the profile the request names: the file it
+    names resolves in that profile's sandbox, and a session the profile does not
+    own is refused."""
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    client, home = local_files_client
+    monkeypatch.setattr(Path, "home", lambda: home)
+    hermes_home = home / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    workspace = tmp_path / "other-workspace"
+    workspace.mkdir()
+    (workspace / "report.txt").write_bytes(b"other report")
+    session_cwd = tmp_path / "project"
+    session_cwd.mkdir()
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{workspace}:/workspace"]))
+    monkeypatch.delenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", raising=False)
+    monkeypatch.delenv("TERMINAL_CONTAINER_PERSISTENT", raising=False)
+    profile_home = _profile_with_own_workspace(hermes_home, "other", workspace)
+    for db_home in (hermes_home, profile_home):
+        db_home.mkdir(parents=True, exist_ok=True)
+        (db_home / "config.yaml").write_text("{}", encoding="utf-8")
+    for db_home, sid in ((hermes_home, "own-session"), (profile_home, "other-session")):
+        with open_persistence(profile_scope(home=db_home)) as db:
+            seed_session(db, sid, "gui", cwd=str(session_cwd))
+
+    owned = client.get("/api/files/download", params={
+        "path": "/workspace/report.txt", "profile": "other", "session_id": "other-session",
+    })
+    assert owned.status_code == 200, owned.text
+    assert owned.content == b"other report"
+
+    foreign = client.get("/api/files/download", params={
+        "path": "/workspace/report.txt", "profile": "other", "session_id": "own-session",
+    })
+    assert foreign.status_code == 404, foreign.text
 
 
 def test_managed_read_still_refuses_dotdot_in_container_path(forced_files_client, monkeypatch):
@@ -1291,6 +1426,35 @@ def test_managed_writes_allow_a_plain_chain_of_exactly_the_hop_bound(forced_file
     assert _refused_writes(client, previous) == (200, 200)
 
 
+@pytest.mark.require_symlinks
+def test_managed_writes_refuse_a_dangling_symlink_whose_target_is_outside_the_root(forced_files_client, tmp_path):
+    """A dangling link does not exist, so containment must use the path a write would publish."""
+    client, root = forced_files_client
+    root.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside-secret.txt"
+    link = root / "draft.txt"
+    link.symlink_to(outside)
+
+    assert _refused_writes(client, link) == (403, 403)
+    assert not outside.exists()
+    assert link.is_symlink()
+
+    saved = client.post("/api/fs/write-text", json={"path": str(link), "content": "EVIL"})
+    assert saved.status_code == 403
+    assert not outside.exists()
+    assert link.is_symlink()
+
+    inside = root / "created.txt"
+    alias = root / "alias.txt"
+    alias.symlink_to(inside)
+    created = client.post("/api/files/upload", json={
+        "path": str(alias), "data_url": "data:text/plain;base64,aGVsbG8=", "overwrite": True,
+    })
+    assert created.status_code == 200
+    assert inside.read_text() == "hello"
+    assert alias.is_symlink()
+
+
 @contextlib.contextmanager
 def _without_files_router():
     from hermes_cli import web_routers
@@ -1346,7 +1510,81 @@ def test_files_router_loads_and_guards_migration_stores_against_n1_file_safety(t
         assert files_mod._is_local_sensitive_path(readme) is False
 
 
+def test_a_listing_checks_every_store_when_file_safety_was_loaded_before_an_update(tmp_path, monkeypatch):
+    """A gateway updated in place mounts the new router on the ``agent.file_safety`` it loaded at boot."""
+    import agent
+    import agent.file_safety as real_file_safety
+
+    home = tmp_path / ".hermes"
+    (home / "backend_migration").mkdir(parents=True)
+    (home / "notes.txt").write_text("x", encoding="utf-8")
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    (keys / "id").write_text("x", encoding="utf-8")
+    (tmp_path / ".ssh").symlink_to(keys)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    booted = ModuleType("agent.file_safety")
+    vars(booted).update({k: v for k, v in vars(real_file_safety).items() if k != "stores_near"})
+    monkeypatch.setitem(sys.modules, "agent.file_safety", booted)
+    monkeypatch.setattr(agent, "file_safety", booted)
+
+    with _without_files_router():
+        router = importlib.import_module("hermes_cli.web_routers.files")
+        assert [e["name"] for e in router._fs_list_entries(home)] == ["notes.txt"]
+        assert router._fs_list_entries(keys) == []
+
+
 def test_files_router_does_not_swallow_missing_file_safety_module(monkeypatch):
     monkeypatch.setitem(sys.modules, "agent.file_safety", None)
     with _without_files_router(), pytest.raises(ModuleNotFoundError):
         importlib.import_module("hermes_cli.web_routers.files")
+
+
+@pytest.mark.parametrize(("size", "expected"), [((300, 200), (300, 200)), ((4000, 3000), (2048, 1536))])
+def test_a_pasted_heic_photo_is_stored_as_png(size, expected):
+    """An iPhone photo pasted on macOS arrives as HEIC bytes behind an ``image/png`` data URL; it is
+    transcoded to PNG instead of 400 "Unsupported image type", and only camera-sized shots shrink."""
+    pillow_heif = pytest.importorskip("pillow_heif")
+    from io import BytesIO
+
+    from PIL import Image
+
+    from hermes_cli.web_models import ChatImageUpload
+
+    pillow_heif.register_heif_opener()
+    heic = BytesIO()
+    Image.new("RGB", size, (120, 90, 40)).save(heic, format="HEIF")
+    data_url = "data:image/png;base64," + base64.b64encode(heic.getvalue()).decode()
+
+    data, mime, ext = _rt_chat_image_decode._decode_chat_image_upload(ChatImageUpload(data_url=data_url))
+
+    assert (mime, ext, data[:8]) == ("image/png", ".png", b"\x89PNG\r\n\x1a\n")
+    with Image.open(BytesIO(data)) as image:
+        assert image.size == expected
+
+
+def test_a_heic_paste_over_the_pixel_cap_is_refused_before_decoding(monkeypatch):
+    pillow_heif = pytest.importorskip("pillow_heif")
+    from io import BytesIO
+
+    from fastapi import HTTPException
+    from PIL import Image
+
+    from hermes_cli.web_models import ChatImageUpload
+
+    pillow_heif.register_heif_opener()
+    heic = BytesIO()
+    Image.new("RGB", (64, 64)).save(heic, format="HEIF")
+    monkeypatch.setattr(_rt_chat_image_decode, "_HEIF_MAX_DECODE_PIXELS", 64 * 64 - 1)
+    load_calls = []
+    monkeypatch.setattr(pillow_heif.HeifImageFile, "load", lambda self: load_calls.append(self.size))
+    monkeypatch.setattr(Image.Image, "load", lambda self: load_calls.append(self.size))
+    data_url = "data:image/png;base64," + base64.b64encode(heic.getvalue()).decode()
+
+    with pytest.raises(HTTPException) as refused:
+        _rt_chat_image_decode._decode_chat_image_upload(ChatImageUpload(data_url=data_url))
+    assert refused.value.status_code == 400
+    assert load_calls == []

@@ -8,6 +8,8 @@ import { RemoteFolderPicker } from './remote-picker'
 // A tiny backend filesystem: the picker reads it through readDesktopDir and
 // grows it through createRemoteDir, the same two calls it makes for real.
 const dirs = vi.hoisted(() => new Set<string>())
+// A Windows gateway's folders, set by the test that needs them: `/` lists its drives.
+const windowsDirs = vi.hoisted((): Record<string, string[]> => ({}))
 const picker = vi.hoisted(() => ({ current: null as DesktopFsRemotePicker | null }))
 
 const createRemoteDir = vi.hoisted(() =>
@@ -21,6 +23,10 @@ const createRemoteDir = vi.hoisted(() =>
 vi.mock('@/lib/desktop-fs', () => ({
   createRemoteDir,
   readDesktopDir: async (path: string) => {
+    if (windowsDirs[path]) {
+      return { entries: windowsDirs[path].map(dir => ({ isDirectory: true, name: dir, path: dir })) }
+    }
+
     const prefix = path === '/' ? '/' : `${path}/`
 
     const entries = [...dirs]
@@ -46,6 +52,7 @@ function openPicker(defaultPath: string) {
 
 beforeEach(() => {
   dirs.clear()
+  Object.keys(windowsDirs).forEach(path => delete windowsDirs[path])
   dirs.add('/home')
   dirs.add('/home/me')
   dirs.add('/home/me/existing')
@@ -73,6 +80,71 @@ describe('RemoteFolderPicker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Select folder' }))
 
     await expect(selection).resolves.toEqual(['/home/me/fresh-project'])
+  })
+
+  it('drops a New folder reply that lands after its pick closed, leaving the next pick where it is', async () => {
+    let finish!: (path: string) => void
+    createRemoteDir.mockImplementationOnce(
+      (path: string) =>
+        new Promise<string>(resolve => {
+          finish = () => {
+            dirs.add(path)
+            resolve(path)
+          }
+        })
+    )
+    render(<RemoteFolderPicker />)
+    void openPicker('/home/me')
+    await screen.findByText('existing')
+
+    fireEvent.click(screen.getByRole('button', { name: 'New folder' }))
+    const input = screen.getByRole('textbox', { name: 'Folder name' })
+    fireEvent.change(input, { target: { value: 'late' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(createRemoteDir).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    // The next pick (another machine's, say) starts elsewhere; the old reply must not move it.
+    const next = openPicker('/home')
+    await screen.findByText('me')
+    await act(async () => finish('/home/me/late'))
+    fireEvent.click(screen.getByRole('button', { name: 'Select folder' }))
+
+    await expect(next).resolves.toEqual(['/home'])
+  })
+
+  it("a newer pick settles the one it replaces and drops that pick's in-flight New folder", async () => {
+    let finish!: (path: string) => void
+    createRemoteDir.mockImplementationOnce(
+      (path: string) =>
+        new Promise<string>(resolve => {
+          finish = () => {
+            dirs.add(path)
+            resolve(path)
+          }
+        })
+    )
+    render(<RemoteFolderPicker />)
+    const older = openPicker('/home/me')
+    await screen.findByText('existing')
+
+    fireEvent.click(screen.getByRole('button', { name: 'New folder' }))
+    const input = screen.getByRole('textbox', { name: 'Folder name' })
+    fireEvent.change(input, { target: { value: 'late' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(createRemoteDir).toHaveBeenCalled())
+
+    // Another machine's pick opens over it without a Cancel in between.
+    const newer = openPicker('/home')
+    await expect(older).resolves.toEqual([])
+    await screen.findByText('me')
+    await act(async () => finish('/home/me/late'))
+
+    // The newer pick is idle (New folder usable) and still where it started.
+    expect((screen.getByRole('button', { name: 'New folder' }) as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Select folder' }))
+
+    await expect(newer).resolves.toEqual(['/home'])
   })
 
   it('rejects names that would escape the current folder without calling the backend', async () => {
@@ -105,6 +177,41 @@ describe('RemoteFolderPicker', () => {
     expect(screen.queryByRole('textbox', { name: 'Folder name' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Select folder' })).toBeTruthy()
     expect(createRemoteDir).not.toHaveBeenCalled()
+  })
+
+  it('moves from one Windows drive to another through the list of drives', async () => {
+    Object.assign(windowsDirs, {
+      '/': ['C:\\', 'Z:\\'],
+      'C:\\': ['C:\\Users'],
+      'C:\\Users': ['C:\\Users\\me'],
+      'C:\\Users\\me': ['C:\\Users\\me\\src'],
+      'Z:\\': ['Z:\\work']
+    })
+    render(<RemoteFolderPicker />)
+    const selection = openPicker('C:\\Users\\me')
+    const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement
+
+    await screen.findByText('src')
+    fireEvent.click(button('Users'))
+    await screen.findByText('me')
+    fireEvent.click(button('..'))
+    await screen.findByText('Users')
+    fireEvent.click(button('..'))
+    await screen.findByText('Z:/')
+    // The list of drives is not a folder.
+    expect([button('Select folder').disabled, button('New folder').disabled]).toEqual([true, true])
+
+    fireEvent.click(button('Z:/'))
+    await screen.findByText('work')
+    fireEvent.click(button('New folder'))
+    const input = screen.getByRole('textbox', { name: 'Folder name' })
+    fireEvent.change(input, { target: { value: 'fresh' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(createRemoteDir).toHaveBeenCalledWith('Z:\\fresh'))
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Folder name' })).toBeNull())
+    fireEvent.click(button('Select folder'))
+
+    await expect(selection).resolves.toEqual(['Z:\\fresh'])
   })
 
   it('surfaces a backend failure inline and keeps the picker where it was', async () => {

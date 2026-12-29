@@ -229,7 +229,7 @@ describe('Linux AppImage single-range differential downloads against R2-strict e
     servedImage = newImage
 
     const oldPath = path.join(dir, 'HermesBundled-0.23.5+canary.20261129T064533Z-linux-x86_64.AppImage')
-    const newName = 'HermesBundled-0.23.5+canary.20261129T161541Z-linux-x86_64.AppImage'
+    const newName = 'HermesBundled-0.23.5_canary.20261129T161541Z-linux-x86_64.AppImage'
     fs.writeFileSync(oldPath, oldImage.bytes, { mode: 0o755 })
     process.env.APPIMAGE = oldPath
 

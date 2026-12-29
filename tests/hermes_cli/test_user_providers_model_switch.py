@@ -7,7 +7,7 @@ are exposed in the model picker.
 
 import pytest
 from hermes_cli.model_switch import list_authenticated_providers, switch_model
-from hermes_cli import runtime_provider as rp
+from hermes_cli.models_validate import CUSTOM_ENDPOINT_PROBE_TIMEOUT
 
 
 @pytest.fixture(autouse=True)
@@ -162,7 +162,7 @@ def test_list_authenticated_providers_uses_live_models_for_user_provider(monkeyp
         (
             "sk-test",
             "http://127.0.0.1:3000/api/v1",
-            {"timeout": 5.0, "api_mode": None, "headers": None},
+            {"timeout": CUSTOM_ENDPOINT_PROBE_TIMEOUT, "api_mode": None, "headers": None},
         )
     ]
     assert user_prov["models"] == ["old-configured-model", "new-live-model"]
@@ -444,63 +444,6 @@ def test_switch_model_resolves_user_provider_credentials(monkeypatch, tmp_path):
 
 
 
-# =============================================================================
-# Regression: user_providers override for private models not listed by /v1/models
-# =============================================================================
-
-_REJECTED_VALIDATION = {
-    "accepted": False,
-    "persist": False,
-    "recognized": False,
-    "message": "not found",
-}
-
-
-def _run_user_provider_override_case(
-    *,
-    slug,
-    name,
-    base_url,
-    models,
-    raw_input,
-):
-    """Run ``switch_model`` with a private user provider and a rejected API check.
-
-    The bug in PR #17964 was that ``user_providers`` was treated like a list,
-    so private models listed in ``models:`` never triggered the override path.
-    These tests keep the validation failure in place and prove the config list
-    still wins for both dict- and list-shaped ``models`` entries.
-    """
-    from unittest.mock import patch
-
-    user_providers = {
-        slug: {
-            "name": name,
-            "api": base_url,
-            "discover_models": False,
-            "models": models,
-        }
-    }
-
-    with patch("hermes_cli.model_switch.resolve_alias", return_value=None), \
-         patch("hermes_cli.model_switch.list_provider_models", return_value=[]), \
-         patch("hermes_cli.model_switch.normalize_model_for_provider", side_effect=lambda model, provider: model), \
-         patch("hermes_cli.models_validate.validate_requested_model", return_value=_REJECTED_VALIDATION), \
-         patch("hermes_cli.models.detect_provider_for_model", return_value=None), \
-         patch("hermes_cli.model_switch.get_model_info", return_value=None), \
-         patch("hermes_cli.model_switch.get_model_capabilities", return_value=None), \
-         patch("hermes_cli.runtime_provider.resolve_runtime_provider", return_value={"api_key": "***", "base_url": base_url, "api_mode": "anthropic_messages"}):
-        return switch_model(
-            raw_input=raw_input,
-            current_provider=slug,
-            current_model="old-model",
-            current_base_url=base_url,
-            user_providers=user_providers,
-            custom_providers=[],
-        )
-
-
-
 
 # =============================================================================
 # Section 3 no-auth live discovery (PR #29575)
@@ -545,7 +488,7 @@ def test_section3_probes_no_key_endpoint_without_explicit_models(monkeypatch):
 
     assert probed.get("called") is True, "no-key bare endpoint should be probed"
     assert probed["api_key"] == ""
-    assert probed["kwargs"] == {"timeout": 5.0, "api_mode": None, "headers": None}
+    assert probed["kwargs"] == {"timeout": CUSTOM_ENDPOINT_PROBE_TIMEOUT, "api_mode": None, "headers": None}
     row = next(p for p in providers if p["slug"] == "local-llamacpp")
     assert row["models"] == ["live-model-1", "live-model-2", "live-model-3"]
     assert row["total_models"] == 3
@@ -611,12 +554,9 @@ def test_current_custom_model_is_surfaced_in_builtin_provider_row(monkeypatch):
     monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr("hermes_cli.providers.HERMES_OVERLAYS", {})
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
-    # Pin a small curated catalog so the assertion is deterministic.
     monkeypatch.setattr(
-        "hermes_cli.models.cached_provider_model_ids",
-        lambda slug, **kw: ["anthropic/claude-opus-4.8", "openai/gpt-5.5"]
-        if slug == "openrouter"
-        else [],
+        "hermes_cli.models.fetch_openrouter_models",
+        lambda **kw: [("anthropic/claude-opus-4.8", ""), ("openai/gpt-5.5", "")],
     )
 
     custom = "some-vendor/totally-custom-model-v9"

@@ -51,11 +51,10 @@ class TestProviderSelectionGate:
              patch.object(tt, "_HAS_OPENAI", True), \
              patch.object(tt, "_HAS_MISTRAL", False), \
              patch.object(tt, "_has_local_command", return_value=False), \
-             patch.object(tt, "_has_openai_audio_backend", return_value=False), \
              patch("hermes_cli.config.load_env",
                    return_value={"GROQ_API_KEY": "dotenv-secret"}):
-            # No "provider" key → explicit=False → auto-detect branch
-            assert tt._get_provider({"enabled": True}) == "groq"
+            # Groq runs only when picked (autodetect never bills a key); the pick sees dotenv.
+            assert tt._get_provider({"enabled": True, "provider": "groq"}) == "groq"
 
 
 class TestTranscribeCallSitesReadDotenv:

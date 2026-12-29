@@ -22,15 +22,17 @@ import { FadeScroll } from '@/components/ui/fade-scroll'
 import { RowButton } from '@/components/ui/row-button'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { MessageSquarePlus, MoreVertical, Plus } from '@/lib/icons'
+import { MessageSquarePlus, MoreHorizontal, Plus } from '@/lib/icons'
 import { botOnConnection } from '@/plugins/hermes-bots/canonical-group-capabilities'
 import { useCanonicalGroupLabels } from '@/plugins/hermes-bots/canonical-group-labels'
 import {
   $disbandedGatewayRooms,
   bindGatewayGroupRoom,
   disbandGatewayGroupRoom,
+  distinctGatewayRooms,
   type GatewayGroupRoom,
-  useGatewayGroupRooms
+  useGatewayGroupRoomRead,
+  useOtherMachineRooms
 } from '@/plugins/hermes-bots/canonical-group-registry'
 import { CanonicalGroupRow } from '@/plugins/hermes-bots/canonical-group-row'
 import { CreateGroupChatDialog } from '@/plugins/hermes-bots/create-dialog'
@@ -58,10 +60,12 @@ export interface GroupChatMatches {
  * room lives in the store of the agent that made it; this section is not one agent's, so it also
  * keeps the rooms it saw while another agent of this machine was the active one. A room's own agent
  * is the authority on it: once that agent's list no longer has it, or the agent itself is gone, it
- * goes. Agents never opened in this window list nothing here until they are.
+ * goes. Agents never opened in this window list nothing here until they are. The other machines' rooms
+ * are listed beside them, each on its own machine, whichever one the window is on.
  */
 function useSeenGatewayRooms(): GatewayGroupRoom[] {
-  const current = useGatewayGroupRooms()
+  const { rooms: current, unreadProfiles: unreadAgents } = useGatewayGroupRoomRead()
+  const elsewhere = useOtherMachineRooms()
   const connectionId = useValue(host.state.connectionId)
   const profile = useStore($activeGatewayProfile)
   const roster = useStore($lastRoster)
@@ -75,19 +79,24 @@ function useSeenGatewayRooms(): GatewayGroupRoom[] {
   // every render, and a subscriber would turn it into a loop.
   const earlier = $seenGroupRooms.get().filter(
     room =>
+      // A host-wide read lists every agent's rooms: one it left out is gone, unless that agent's
+      // rooms could not be read this time (then what was seen stays until a read reaches it).
+      (!unreadAgents || unreadAgents.includes(room.binding.profile)) &&
       room.binding.connectionId === connectionId &&
-      room.binding.profile !== profile &&
+      // The active agent's rooms come from the read, unless that agent is the one it missed.
+      (room.binding.profile !== profile || Boolean(unreadAgents?.includes(profile))) &&
       (!agents.size || agents.has(room.binding.profile)) &&
       !ids.has(room.room.room_id) &&
       !disbanded.has(room.key)
   )
 
   // Newest first, whichever agent is active: opening another agent does not reorder the rows.
-  const rooms = [...earlier, ...current].sort((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
+  const byRecency = (a: GatewayGroupRoom, b: GatewayGroupRoom) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key)
+  const rooms = [...earlier, ...current].sort(byRecency)
 
   useEffect(() => $seenGroupRooms.set(rooms))
 
-  return rooms
+  return elsewhere.length ? distinctGatewayRooms([...rooms, ...elsewhere]).sort(byRecency) : rooms
 }
 
 /** Bot Mode's hooks (the gateway room list polls): call only while that plugin is loaded. */
@@ -176,7 +185,7 @@ function GroupChatRowActions({ label, onDisband, onOpen }: GroupChatRowActionsPr
           size="icon-xs"
           variant="ghost"
         >
-          <MoreVertical aria-hidden />
+          <MoreHorizontal aria-hidden />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
@@ -214,7 +223,9 @@ function LegacyGroupChatRow({ active, group, label, members, onDisband, onOpen }
           >
             <Codicon className="portal-group-icon" name="organization" />
             <span className="portal-session-title">{group}</span>
-            <span className="portal-session-meta">{b.group.memberCount(members.length)}</span>
+            <span className="portal-session-meta" data-slot="group-chat-meta">
+              {b.group.memberCount(members.length)}
+            </span>
           </RowButton>
           <GroupChatRowActions label={label} onDisband={onDisband} onOpen={onOpen} />
         </div>

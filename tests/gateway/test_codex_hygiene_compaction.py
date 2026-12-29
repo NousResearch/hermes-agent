@@ -22,7 +22,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.conversation_compression import compress_context
+from agent.compaction.context_compressor import ContextCompressor
+from agent.compaction.conversation_compression import compress_context
 from agent.transports.codex_app_server_session import TurnResult
 from gateway.run import run_codex_hygiene_compaction
 from tests.fixtures.storage_seed import seed_session
@@ -62,13 +63,9 @@ class LiveCodexAgent:
         self.platform = "telegram"
         self._cached_system_prompt = "cached prompt"
         self._codex_session = session if session is not None else FakeCodexSession()
-        self.context_compressor = SimpleNamespace(
-            compression_count=0,
-            last_compression_rough_tokens=0,
-            last_prompt_tokens=100,
-            last_completion_tokens=10,
-            awaiting_real_usage_after_compression=False,
-        )
+        # A real engine: the gateway reads its count and pending-usage verdict through the typed snapshot.
+        self.context_compressor = ContextCompressor(model="gpt-4o", config_context_length=128_000, quiet_mode=True)
+        self.context_compressor.update_from_response({"prompt_tokens": 100, "completion_tokens": 10})
         self.local_compress_calls = 0
         self.warnings = []
 
@@ -352,7 +349,7 @@ def test_codex_compaction_releases_the_live_sessions_read_dedup(tmp_path, entry,
     """Both out-of-turn codex compaction entry points reset the read_file dedup under the LIVE
     session row id — the task_id the main turn hands to run_conversation — not the "default"
     bucket, so a post-compaction re-read returns content instead of a stub (#98206)."""
-    from tools import file_tools_read_tracking as tracking
+    from tools.builtin.files import tracking
 
     tracker = {
         "sess-1": {"dedup_generation_reads": {"/live/file.py"}},
@@ -418,3 +415,30 @@ def test_hygiene_worker_inherits_caller_contextvars(tmp_path):
         "hygiene worker lost the caller's ContextVars — under multiplex_profiles "
         "this is the UnscopedSecretError / lossy-truncation regression"
     )
+
+
+# ---------------------------------------------------------------------------
+# Manual /compress then the follow-up message: one compaction per real reading
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("hard_limit_reached, expected, calls", [
+    (False, "skipped:awaiting-usage", 0),
+    # The hard message-count valve keeps its override.
+    (True, "compacted", 1),
+])
+def test_hygiene_defers_to_the_live_compressors_pending_usage_verdict(tmp_path, hard_limit_reached, expected, calls):
+    """A just-compacted thread has no real reading yet: the gateway's stale pre-compaction figure (or the
+    never-shrinking mirror's estimate) must not start a second ``thread/compact/start``."""
+    agent = LiveCodexAgent(mode="hermes")
+    agent.context_compressor.awaiting_real_usage_after_compression = True
+    key = "tg:123"
+    gw, _ = _gateway(tmp_path, key, agent)
+
+    outcome = asyncio.run(run_codex_hygiene_compaction(
+        gw, key, agent.session_id, auto_mode="hermes", history=_history(), approx_tokens=345_000,
+        timeout_seconds=30.0, hard_limit_reached=hard_limit_reached,
+    ))
+
+    assert outcome == expected
+    assert agent._codex_session.compact_calls == calls
+    assert gw._agent_cache[key][0] is agent

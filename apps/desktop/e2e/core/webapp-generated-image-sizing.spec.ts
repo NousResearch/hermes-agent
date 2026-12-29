@@ -354,6 +354,40 @@ async function assertDesktopFitAndLightbox(page: Page, geometry: ViewportGeometr
   await expect(dialog).toBeHidden({ timeout: 5_000 })
 }
 
+test('switching dark themes during a generated image fade releases the placeholder canvas', async () => {
+  await withWebapp('generated-image-theme', async (sandbox, _provider, browser) => {
+    seedGeneratedImageSession(sandbox.hermesHome, sandbox.root, coreAppEnv(sandbox))
+    const page = await browser.newPage({ colorScheme: 'dark', reducedMotion: 'no-preference' })
+
+    try {
+      await page.goto(webappLaunchLink(sandbox))
+      const session = page.getByRole('button', { name: SESSION_TITLE }).first()
+      await expect(session).toBeVisible({ timeout: 120_000 })
+
+      // Deliver a peer window's theme pick when the placeholder starts fading, not on a timer.
+      await page.evaluate(() => {
+        const switchSkin = (event: TransitionEvent) => {
+          const target = event.target
+          if (!(target instanceof Element) || !target.matches('[data-slot="aui_generated-image"] > div:has(canvas)')) {
+            return
+          }
+          document.removeEventListener('transitionrun', switchSkin)
+          const key = 'hermes-desktop-theme-v2'
+          localStorage.setItem(key, 'noir')
+          window.dispatchEvent(new StorageEvent('storage', { key, newValue: 'noir' }))
+        }
+        document.addEventListener('transitionrun', switchSkin)
+      })
+      await session.click()
+      await waitForDecodedImages(page, ITEM_LABELS.length)
+      await expect(page.locator('html')).toHaveAttribute('data-hermes-theme', 'noir', { timeout: 5000 })
+      await expect(page.locator('[data-slot="aui_generated-image"] canvas')).toHaveCount(0, { timeout: 5000 })
+    } finally {
+      await page.close()
+    }
+  })
+})
+
 test('generated and inline images fit inside the chat viewport across viewports and expand in the lightbox', async () => {
   await withWebapp('generated-image-sizing', async (sandbox, _provider, browser) => {
     seedGeneratedImageSession(sandbox.hermesHome, sandbox.root, coreAppEnv(sandbox))

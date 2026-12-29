@@ -28,3 +28,19 @@ def test_a_custom_endpoint_carries_only_its_own_entrys_headers(monkeypatch, base
         ac.resolve_provider_client('custom', model='m', explicit_base_url=base_url, explicit_api_key='sk-x')
     assert created, 'no client was built'
     assert (created.get('default_headers') or {}).get('X-Route-Token') == sent
+
+
+def test_an_entry_authorization_in_any_case_is_the_only_one_sent(monkeypatch):
+    """The entry's Authorization replaces the global one and the SDK bearer whatever its spelling."""
+    from openai._models import FinalRequestOptions
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    config = {'model': {'default_headers': {'authorization': 'Bearer global-TEST'}},
+              'custom_providers': [{'name': 'routed', 'base_url': 'https://gw.example.com/v1',
+                                    'extra_headers': {'AUTHORIZATION': 'Bearer gw-TEST'}}]}
+    with patch('hermes_cli.config.load_config', return_value=config), \
+         patch('hermes_cli.config.load_config_readonly', return_value=config):
+        client, _ = ac.resolve_provider_client('custom', model='m', explicit_base_url='https://gw.example.com/v1',
+                                               explicit_api_key='sk-TEST')
+    assert client is not None
+    headers = client._build_headers(FinalRequestOptions(method='post', url='/chat/completions'))
+    assert headers.get_list('authorization') == ['Bearer gw-TEST']

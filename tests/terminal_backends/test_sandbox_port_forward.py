@@ -8,6 +8,7 @@ import threading
 
 import pytest
 
+from tests.loopback_ports import listen_port
 from tests.waiting import wait_until
 from terminal_backends import streams
 
@@ -26,9 +27,7 @@ def local_relay(monkeypatch):
 
 
 def _closed_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    return listen_port()  # nothing binds it: refused, and outside the range a neighbour's bind(0) draws from
 
 
 def _one_shot_server(reply: bytes, *, read_request: bool = False) -> int:

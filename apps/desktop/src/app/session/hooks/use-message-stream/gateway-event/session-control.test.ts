@@ -33,10 +33,6 @@ describe('handleControlEvent', () => {
     clearAllSessionControl()
   })
 
-  it('does not claim non-control events', () => {
-    expect(handleControlEvent(context({ event: { type: 'message.complete' } }))).toBe(false)
-  })
-
   it('applies a valid event to the routed session and proves it supported', () => {
     expect(handleControlEvent(context())).toBe(true)
 

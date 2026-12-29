@@ -4,10 +4,19 @@ import type { MutableRefObject } from 'react'
 import { useEffect } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $defaultProfileRoute } from '@/store/default-profile'
+import {
+  __resetTrackedDesktopChatSessionsForTests,
+  dispatchNativeNotification,
+  setNativeNotifyEnabled,
+  setNativeNotifyKind
+} from '@/store/native-notifications'
+import { __resetNativeNotifyBaselineForTests } from '@/store/notify-baseline'
 import { $newChatProfile, $newChatRoute } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import { $projectTree } from '@/store/projects'
-import { $currentCwdExplicit, applyConfiguredDefaultProjectDir, setSessions } from '@/store/session'
+import { $connection, $currentCwdExplicit, applyConfiguredDefaultProjectDir, getSessionOwnerHint, setSessions } from '@/store/session'
 
 import type { ClientSessionState } from '../../types'
 
@@ -91,6 +100,9 @@ describe('Quick Entry gateway compatibility', () => {
   afterEach(() => {
     cleanup()
     applyConfiguredDefaultProjectDir(null)
+    $connectionsRegistry.set(null)
+    $connection.set(null)
+    $defaultProfileRoute.set(null)
     $newChatProfile.set(null)
     $newChatRoute.set(null)
     $projectScope.set(ALL_PROJECTS)
@@ -154,5 +166,162 @@ describe('Quick Entry gateway compatibility', () => {
       ['prompt.submit', { session_id: 'runtime-quick', text: 'quick entry text' }]
     ])
     expect(pinnedOwnerCount()).toBe(0)
+  })
+
+  it('tracks the created Quick Entry runtime so unfocused turnDone alerts before navigation binds it', async () => {
+    __resetTrackedDesktopChatSessionsForTests()
+    __resetNativeNotifyBaselineForTests()
+    setNativeNotifyEnabled(true)
+    setNativeNotifyKind('turnDone', true)
+    const notify = vi.fn(async () => true)
+    window.hermesDesktop = { notify, notifySupported: () => Promise.resolve(true) } as never
+    vi.spyOn(globalThis.document, 'hasFocus').mockReturnValue(false)
+
+    try {
+      const requestGateway = vi.fn(async (method: string) =>
+        method === 'session.create' ? ({ session_id: 'runtime-qe-new', stored_session_id: 'stored-qe-new' } as never) : ({} as never)
+      )
+
+      let submit: SubmitTextToNewSession | null = null
+      render(<QuickEntryHarness onReady={value => (submit = value)} requestGateway={requestGateway} />)
+
+      await act(async () => {
+        await submit!('fast quick entry turn')
+      })
+
+      // Even before navigation binds the new chat into $activeSessionId, completion alerts on PC.
+      expect(dispatchNativeNotification({ kind: 'turnDone', sessionId: 'runtime-qe-new', title: 'done' })).toBe(true)
+      expect(notify).toHaveBeenCalledTimes(1)
+    } finally {
+      __resetTrackedDesktopChatSessionsForTests()
+      delete (window as { hermesDesktop?: unknown }).hermesDesktop
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('creates the new chat on the route captured before the create and stamps it on the row', async () => {
+    const { requestGatewayForAgent } = await import('@/store/gateway')
+    const route = { connectionId: 'ssh-homelab', profile: 'default' }
+    $newChatRoute.set(route)
+    vi.mocked(requestGatewayForAgent).mockImplementation((async (
+      _connection: null | string,
+      _profile: string,
+      method: string
+    ) =>
+      method === 'session.create'
+        ? { session_id: 'runtime-routed', stored_session_id: 'stored-routed' }
+        : {}) as never)
+
+    const requestGateway = vi.fn(async () => ({}) as never)
+    let submit: SubmitTextToNewSession | null = null
+    render(<QuickEntryHarness onReady={value => (submit = value)} requestGateway={requestGateway} />)
+
+    await act(async () => {
+      await expect(submit!('routed quick entry')).resolves.toEqual({
+        runtimeSessionId: 'runtime-routed',
+        sessionId: 'stored-routed'
+      })
+    })
+
+    expect(requestGatewayForAgent).toHaveBeenCalledWith(
+      'ssh-homelab',
+      'default',
+      'session.create',
+      expect.objectContaining({ profile: 'default' }),
+      undefined,
+      undefined,
+      { spawnPriority: 'foreground' }
+    )
+    expect(getSessionOwnerHint('stored-routed')).toEqual(route)
+  })
+
+  it('boots Quick Entry onto the saved default connection AND profile before a connection resolves', async () => {
+    const { requestGatewayForAgent } = await import('@/store/gateway')
+    $connectionsRegistry.set({
+      connections: [
+        { id: 'homelab', kind: 'remote', label: 'Homelab', tokenSet: true, tokenPreview: null },
+        { id: 'office', kind: 'ssh', label: 'Office', tokenSet: true, tokenPreview: null }
+      ],
+      primary: 'homelab',
+      secureTokenStorage: true,
+      version: 2
+    } as never)
+    $defaultProfileRoute.set({ connectionId: 'office', profile: 'work' })
+    $connection.set(null)
+    $newChatProfile.set(null)
+    $newChatRoute.set(null)
+    vi.mocked(requestGatewayForAgent).mockImplementation((async (
+      _connection: null | string,
+      _profile: string,
+      method: string
+    ) =>
+      method === 'session.create'
+        ? { session_id: 'runtime-qe-default', stored_session_id: 'stored-qe-default' }
+        : {}) as never)
+
+    const requestGateway = vi.fn(async () => ({}) as never)
+    let submit: SubmitTextToNewSession | null = null
+    render(<QuickEntryHarness onReady={value => (submit = value)} requestGateway={requestGateway} />)
+
+    await act(async () => {
+      await expect(submit!('saved default quick entry')).resolves.toEqual({
+        runtimeSessionId: 'runtime-qe-default',
+        sessionId: 'stored-qe-default'
+      })
+    })
+
+    expect(requestGatewayForAgent).toHaveBeenCalledWith(
+      'office',
+      'work',
+      'session.create',
+      expect.objectContaining({ profile: 'work' }),
+      undefined,
+      undefined,
+      { spawnPriority: 'foreground' }
+    )
+    expect(getSessionOwnerHint('stored-qe-default')).toEqual({ connectionId: 'office', profile: 'work' })
+  })
+
+  it('flushes active window presence synchronously before Quick Entry sends prompt.submit', async () => {
+    const { $gateway } = await import('@/store/gateway')
+    const { startPresenceReporter } = await import('@/store/presence')
+    const order: string[] = []
+    vi.spyOn(globalThis.document, 'hasFocus').mockReturnValue(true)
+    const channel = {
+      clientActivity: true,
+      clientActivityConnection: true,
+      connectionState: 'open',
+      request: vi.fn(async (method: string) => {
+        order.push(method)
+
+        return {}
+      })
+    }
+    $gateway.set(channel as never)
+    const stop = startPresenceReporter()
+
+    try {
+      const requestGateway = vi.fn(async (method: string) => {
+        order.push(method)
+
+        return method === 'session.create'
+          ? ({ session_id: 'runtime-qe-flush', stored_session_id: 'stored-qe-flush' } as never)
+          : ({} as never)
+      })
+
+      let submit: SubmitTextToNewSession | null = null
+      render(<QuickEntryHarness onReady={value => (submit = value)} requestGateway={requestGateway} />)
+
+      await act(async () => {
+        await submit!('hello quick entry')
+      })
+
+      expect(order.indexOf('client.activity')).toBeGreaterThanOrEqual(0)
+      expect(order.indexOf('client.activity')).toBeLessThan(order.indexOf('prompt.submit'))
+    } finally {
+      stop()
+      $gateway.set(null)
+      vi.restoreAllMocks()
+    }
   })
 })

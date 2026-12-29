@@ -3,6 +3,8 @@ import path from 'node:path'
 import { expect, test, vi } from 'vitest'
 
 import { createBackendJsonFetcher } from './backend-json-fetch'
+import { isSavedStateRefusedBoot } from './backend-start-failure'
+import { resolveProfileApiRequest } from './connection-config'
 import { createLocalGatewayDials, ensureLocalGateway, nativeGrantRoute, routedGatewayEndpoint, runGatewayEnsure } from './local-gateway'
 import { shortSocketTmpDir } from './local-gateway.test-helpers'
 
@@ -142,7 +144,8 @@ test.skipIf(process.platform === 'win32').each([0o700, 0o750, 0o701])('native HT
       ['/api/profiles', 'POST', 'native-profile-create'],
       ['/api/profiles?unused=1', 'post', 'native-profile-create'],
       ['/api/profiles', 'GET', 'native-http'],
-      ['/api/profiles/import', 'POST', 'native-http'],
+      ['/api/profiles/import', 'POST', 'native-profile-create'],
+      ['/api/profiles/import?profile=default', 'POST', 'native-profile-create'],
       ['/api/config', 'POST', 'native-http'],
       // Rename/delete of the launch profile ride the registry grant (#140345); its SOUL stays native-http.
       ['/api/profiles/default', 'PATCH', 'native-profile-registry'],
@@ -649,6 +652,30 @@ test('shared descriptor transport forwards configured headers and gatewayDescrip
   )
 })
 
+test('a paused save rechecks the actual routed profile and machine before sending the POST body', async () => {
+  const fetchJson = vi.fn(async (_url: string, _token: unknown, opts: { method?: string }) =>
+    opts.method === 'POST' ? { id: 'one' } : { install_id: 'machine', profile: 'ops' }
+  )
+  const send = createBackendJsonFetcher({
+    ensureNativeAccessToken: async () => null,
+    fetchJson,
+    fetchJsonViaOauthSession: vi.fn()
+  })
+  const path = '/api/cron/jobs/paused/9aa637eb-a515-472d-a6e1-48bc2047d077?profile=gris&expected_profile=ops&expected_install=machine'
+  const route = (backendProfile: string) => resolveProfileApiRequest('gris', path, {
+    backendProfile, profileRemoteOverride: true, requestMethod: 'POST'
+  }).requestPath
+  const descriptor = { baseUrl: 'https://example.invalid' }
+  const opts = { method: 'POST', body: { paused: true } }
+  await expect(send(descriptor, route('default'), opts)).rejects.toThrow()
+  expect(fetchJson).not.toHaveBeenCalled()
+  fetchJson.mockResolvedValueOnce({ install_id: 'another', profile: 'ops' })
+  await expect(send(descriptor, route('ops'), opts)).rejects.toThrow()
+  expect(fetchJson.mock.calls.every(([, , request]) => request.method !== 'POST')).toBe(true)
+  await expect(send(descriptor, route('ops'), opts)).resolves.toEqual({ id: 'one' })
+  expect(fetchJson.mock.calls.filter(([, , request]) => request.method === 'POST')).toHaveLength(1)
+})
+
 // A token-auth remote (the #112072 primary shape) keeps its access-proxy headers and session token,
 // and never gets a native gateway grant minted for a host that is not the local gateway.
 test('shared descriptor transport sends a remote token descriptor with its headers and no gateway grant', async () => {
@@ -714,6 +741,43 @@ test.skipIf(process.platform === 'win32')('a group-writable home mints through t
   }
 })
 
+// The runtime ticket client mints every Windows ticket and a group-writable POSIX home's. Its refusal
+// of a profile the owner does not serve (parked, standalone) is that profile's answer, as on the
+// socket path: the redial keeps the shared primary, and its served profiles keep minting.
+test('a Python-minted refusal of an unserved profile is named and keeps the shared primary', async () => {
+  const fs = await import('node:fs/promises')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const { configurePythonGatewayTicketClient, isStaleLocalGatewayError, mintLocalGatewayTicket, redialLocalGateway } = await import('./local-gateway')
+  const [primary, parked] = await Promise.all(['desktop-primary-', 'desktop-parked-'].map(async prefix => fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)))))
+  const endpointFor = (profile_id: string) => ({ profile_id, instance_id: 'owner', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none' })
+  let forgets = 0
+
+  configurePythonGatewayTicketClient(async ep => {
+    if (ep.profile_id === parked) {throw Object.assign(new Error('Gateway ticket bootstrap failed'), { reason: 'ticket_binding_rejected' })}
+
+    return 'python-grant'
+  })
+
+  const dial = (home: string) => redialLocalGateway({
+    ensure: async () => endpointFor(primary),
+    forget: () => { forgets += 1 },
+    use: () => mintLocalGatewayTicket(endpointFor(home))
+  })
+
+  try {
+    // POSIX: group write routes the mint through the runtime client; Windows always mints there.
+    await Promise.all([primary, parked].map(dir => fs.chmod(dir, 0o775)))
+    const refused = await dial(parked).catch(error => error)
+    expect([refused.message, isStaleLocalGatewayError(refused), forgets]).toEqual([`The gateway does not serve profile '${path.basename(parked)}' (${parked})`, false, 0])
+    expect(await dial(primary)).toBe('python-grant')
+    expect(forgets).toBe(0)
+  } finally {
+    configurePythonGatewayTicketClient(undefined as never)
+    await Promise.all([primary, parked].map(dir => fs.rm(dir, { recursive: true, force: true })))
+  }
+})
+
 test('a session write that names its owner only in the body gets a grant for that profile', () => {
   const url = 'http://127.0.0.1:1/api/sessions/s1'
   expect(nativeGrantRoute(url, { hidden: true, profile: 'p2' })).toBe('p2')
@@ -736,6 +800,34 @@ test('an ensure refusal names its remedy instead of only a status pointer', asyn
   await expect(ensureLocalGateway(async () => ({
     code: 3, stdout: JSON.stringify({ state: 'incompatible', reason_code: 'runtime_protocol', detail, endpoint: null })
   }))).rejects.toThrow(`Gateway incompatible (runtime_protocol). ${detail}. Use hermes gateway status for recovery.`)
+})
+
+test('only a startup refused over unreadable saved work is final; one that may clear stays retryable', async () => {
+  const failure = (reason_code: string) => ensureLocalGateway(async () => ({
+    code: 7, stdout: JSON.stringify({ state: 'inaccessible', reason_code, detail: 'why', endpoint: null })
+  })).then(() => null, (error: unknown) => error)
+
+  const refused = await failure('incompatible_saved_state')
+  expect(isSavedStateRefusedBoot(refused, { canonicalReattach: false })).toBe(true)
+  // The app is already open: its reconnect has to work once the saved work is restored.
+  expect(isSavedStateRefusedBoot(refused, { canonicalReattach: true })).toBe(false)
+  expect(isSavedStateRefusedBoot(await failure('runtime_exited'), { canonicalReattach: false })).toBe(false)
+  expect(isSavedStateRefusedBoot(await failure('deadline'), { canonicalReattach: false })).toBe(false)
+})
+
+test('a replacement refused over unreadable saved work ends the stale-owner restart poll', async () => {
+  const { createStaleGatewayRestarter } = await import('./local-gateway')
+  const endpoint = { profile_id: '/h', instance_id: 'old', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none', code_sha: 'old' }
+
+  const answers = [
+    { code: 0, stdout: JSON.stringify({ state: 'ready', endpoint, client_code_sha: 'new' }) },
+    { code: 7, stdout: JSON.stringify({ state: 'inaccessible', reason_code: 'incompatible_saved_state', detail: 'why', endpoint: null }) }
+  ]
+
+  const restartStale = createStaleGatewayRestarter(() => new Promise<void>(() => undefined), () => undefined)
+  // A third ensure would start the refusing gateway again; there is no answer left for it.
+  await expect(ensureLocalGateway(async () => answers.shift()!, undefined, restartStale)).rejects.toMatchObject({ reasonCode: 'incompatible_saved_state' })
+  expect(answers).toEqual([])
 })
 
 test('an elevated or other-session gateway is named with its remedy, not as authorization (#139845, #140252)', async () => {

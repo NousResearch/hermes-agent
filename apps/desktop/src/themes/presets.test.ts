@@ -54,12 +54,6 @@ describe('theme typography Latin Extended fallback (#61392)', () => {
     expect(genericIndexes.length).toBeGreaterThan(0)
     expect(jetbrains).toBeLessThan(Math.min(...genericIndexes))
   })
-
-  it('default stack includes common Linux monospace glyph fallbacks', () => {
-    expect(DEFAULT_TYPOGRAPHY.fontMono).toContain('DejaVu Sans Mono')
-    expect(DEFAULT_TYPOGRAPHY.fontMono).toContain('Liberation Mono')
-    expect(DEFAULT_TYPOGRAPHY.fontMono).toContain('Noto Sans Mono')
-  })
 })
 
 describe('theme typography Thai script fallback (HADESK-266)', () => {

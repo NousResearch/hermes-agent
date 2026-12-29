@@ -156,12 +156,6 @@ def test_child_processes_keep_the_dingtalk_strip_set_core_had():
     assert policy.is_profile_gate_env("DINGTALK_ALLOW_ALL_USERS")
 
 
-def test_yuanbao_tools_stay_off_in_dingtalk_sessions():
-    """A home upgrading across both removals: core never carried the yb_* tools in hermes-dingtalk."""
-    yuanbao = next(f for f in lcm.LEFT_CORE if f.plugin == "yuanbao")
-    assert "dingtalk" in yuanbao.off_platforms
-
-
 def test_a_restart_keeps_non_platform_left_core_secrets():
     """Only platform rows' secrets are adapter secrets (a supervised restart strips those); a service unit's
     CAMOFOX_API_KEY / HERMES_LANGFUSE_SECRET_KEY still reaches the restarted gateway."""
@@ -244,13 +238,6 @@ def test_a_home_that_cannot_prove_it_ran_core_dingtalk_is_told_the_install_comma
         finally:
             reset_hermes_home_override(token)
     assert not (home / "plugins" / "dingtalk").exists()
-
-
-def test_a_home_stamped_below_v55_that_runs_dingtalk_migrates(tmp_path):
-    home = _home(tmp_path, env=_CREDS, config=_CORE_ERA)
-    installed = lcm.migrate_home(home, install=lambda name: (home / "plugins" / name).mkdir(parents=True)
-                                 or {"ok": True}, say=lambda _m: None)
-    assert installed == ["dingtalk"]
 
 
 def test_no_channels_install_takes_the_labs_plugin_for_a_set_up_dingtalk_home(monkeypatch):

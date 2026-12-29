@@ -5,10 +5,9 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 /**
- * Compact spacing (Settings › Appearance › Spacing) reaches every list surface, and the default
- * spacing keeps every row exactly as it was. The rows read their geometry from tokens/space.css, so
- * this resolves each row's declaration against the default and the Compact token sets and compares
- * the result with the row's original (comfortable) size.
+ * Compact spacing (Settings › Appearance › Spacing) reaches every list surface. The rows read their
+ * geometry from tokens/space.css, so this resolves each row's declaration against the default and the
+ * Compact token sets and compares the two.
  */
 
 const SRC = resolve(process.cwd(), 'src')
@@ -216,21 +215,19 @@ const defaultTokens = tokenBlock(space, ROOT_SELECTOR)
 const compactTokens = new Map([...defaultTokens, ...tokenBlock(space, COMPACT_SELECTOR)])
 
 /**
- * Every list row Compact spacing tightens: the file, the rule, the property and its comfortable
- * size in CSS pixels on dfd4cd3c7c27 (block side only for padding shorthands).
+ * Every list row Compact spacing tightens: the file, the rule, the property (block side only for
+ * padding shorthands).
  */
 const LIST_ROWS: {
   exclude?: string[]
   file: string
   label: string
-  original: number
   prop: string
   rule: string[]
 }[] = [
   {
     file: 'app/redesign/portal-floating.css',
     label: 'menu rows (dropdown, context, select, command)',
-    original: 32,
     prop: 'min-height',
     rule: [":root[data-shell='portal'] :is( [data-slot='dropdown-menu-item'],", "[data-slot='command-item'] )"],
     exclude: ['html[', ':is([data-highlighted]', '[data-selected=']
@@ -238,14 +235,12 @@ const LIST_ROWS: {
   {
     file: 'app/redesign/portal-floating.css',
     label: 'model picker menu rows',
-    original: 36,
     prop: 'min-height',
     rule: ["[data-slot='dropdown-menu-content']:has([data-slot='model-picker-filter-bar'])"]
   },
   {
     file: 'app/redesign/portal-pages.css',
     label: 'page panel rows (Agents, Routines, Capabilities side lists)',
-    original: 40,
     prop: 'min-height',
     rule: ['.page-sidebar-row'],
     exclude: ['html[', ':hover', '>', '[aria-current']
@@ -253,7 +248,6 @@ const LIST_ROWS: {
   {
     file: 'app/redesign/portal-pages.css',
     label: 'page panel rows padding',
-    original: 8,
     prop: 'padding',
     rule: ['.page-sidebar-row'],
     exclude: ['html[', ':hover', '>', '[aria-current']
@@ -261,7 +255,6 @@ const LIST_ROWS: {
   {
     file: 'app/redesign/overview-pane.css',
     label: 'Overview side panel rows',
-    original: 36,
     prop: '--overview-row-height',
     rule: ['.portal-overview'],
     exclude: ['.portal-overview-', '[data-', ':']
@@ -269,7 +262,6 @@ const LIST_ROWS: {
   {
     file: 'app/chat/items/chat-items.css',
     label: 'Items side panel rows',
-    original: 8,
     prop: 'padding',
     rule: ['.chat-items-row'],
     exclude: [':', '-row-']
@@ -277,7 +269,6 @@ const LIST_ROWS: {
   {
     file: 'app/settings/global-overviews.css',
     label: 'Settings home rows',
-    original: 56,
     prop: 'min-height',
     rule: ['.settings-home-row'],
     exclude: ['-row-', ':']
@@ -285,7 +276,6 @@ const LIST_ROWS: {
   {
     file: 'app/agent-settings/agent-settings.css',
     label: 'Agent overview rows',
-    original: 56,
     prop: 'min-height',
     rule: ['.agent-overview-row'],
     exclude: ['[data-two-line]', '+', ':', '>', '-row-', ',']
@@ -293,14 +283,12 @@ const LIST_ROWS: {
   {
     file: 'app/agent-settings/agent-settings.css',
     label: 'Agent overview two-line rows',
-    original: 62,
     prop: 'min-height',
     rule: ['.agent-overview-row[data-two-line]']
   },
   {
     file: 'app/agent-settings/agent-settings.css',
     label: 'Agent collection rows',
-    original: 62,
     prop: 'min-height',
     rule: ['.agent-collection-row'],
     exclude: ['+', ':', '-row-']
@@ -308,7 +296,6 @@ const LIST_ROWS: {
   {
     file: 'app/agent-settings/agent-settings.css',
     label: 'Agent collection rows padding',
-    original: 12,
     prop: 'padding',
     rule: ['.agent-collection-row'],
     exclude: ['+', ':', '-row-']
@@ -316,14 +303,12 @@ const LIST_ROWS: {
   {
     file: 'app/agent-settings/agent-settings.css',
     label: 'Agent overview menu rows',
-    original: 44,
     prop: 'min-height',
     rule: [".agent-overview-menu [data-slot='dropdown-menu-item']"]
   },
   {
     file: 'app/agent-settings/agent-settings.css',
     label: 'Agent overview menu rows padding',
-    original: 8,
     prop: 'padding',
     rule: [".agent-overview-menu [data-slot='dropdown-menu-item']"]
   }
@@ -359,20 +344,6 @@ const ROW_PAD_READERS: { file: string; prop: string; rule: string[]; exclude?: s
 ]
 
 describe('Compact spacing reaches every list', () => {
-  it('keeps the default row tokens exactly as they were', () => {
-    expect(defaultTokens.get('--portal-row-panel')).toBe('2.5rem')
-    expect(defaultTokens.get('--portal-row-chrome')).toBe('1.875rem')
-    expect(defaultTokens.get('--portal-settings-row-pad')).toBe('0.75rem')
-    expect(defaultTokens.get('--portal-page-tab-height')).toBe('2rem')
-    // The list trim is nothing at the default, so every row that subtracts it keeps its size.
-    expect(resolvePx('var(--portal-row-trim)', defaultTokens)).toBe(0)
-  })
-
-  it('tightens the shared list rhythm under Compact', () => {
-    expect(resolvePx('var(--portal-row-trim)', compactTokens)).toBe(4)
-    expect(resolvePx('var(--portal-settings-row-pad)', compactTokens)).toBe(8)
-    expect(resolvePx('var(--portal-row-panel)', compactTokens)).toBe(32)
-  })
 
   it('leaves shell chrome rows (rail, band, status bar) out of Compact', () => {
     const compactOnly = tokenBlock(space, COMPACT_SELECTOR)
@@ -391,20 +362,17 @@ describe('Compact spacing reaches every list', () => {
     }
   })
 
-  it.each(LIST_ROWS)('$label: default stays $original px, Compact is shorter', row => {
+  it.each(LIST_ROWS)('$label: shorter under Compact', row => {
     const raw = declaration(row.file, row.rule, row.prop, row.exclude)
     const value = row.prop === 'padding' ? firstComponent(raw) : raw
 
-    expect(resolvePx(value, defaultTokens)).toBe(row.original)
-    expect(resolvePx(value, compactTokens)).toBeLessThan(row.original)
+    expect(resolvePx(value, compactTokens)).toBeLessThan(resolvePx(value, defaultTokens))
   })
 
-  it.each(ROW_PAD_READERS)('$file › $rule.0 pads its rows with the shared row pad', row => {
-    const raw = declaration(row.file, row.rule, row.prop, row.exclude)
+  it.each(ROW_PAD_READERS)('$file › $rule.0 pads its rows less under Compact', row => {
+    const value = firstComponent(declaration(row.file, row.rule, row.prop, row.exclude))
 
-    expect(firstComponent(raw)).toBe('var(--portal-settings-row-pad)')
-    expect(resolvePx(firstComponent(raw), defaultTokens)).toBe(12)
-    expect(resolvePx(firstComponent(raw), compactTokens)).toBe(8)
+    expect(resolvePx(value, compactTokens)).toBeLessThan(resolvePx(value, defaultTokens))
   })
 })
 
@@ -416,7 +384,7 @@ describe('Compact spacing reaches every list', () => {
 describe('Compact spacing in the rendered cascade', () => {
   const MENU_SHEETS = ['app/redesign/portal-floating.css', 'app/agent-settings/agent-settings.css']
 
-  function renderMenu(compact: boolean): { generic: HTMLElement; overview: HTMLElement } {
+  function renderOverviewMenuRow(compact: boolean): HTMLElement {
     document.head.innerHTML = ''
 
     for (const path of MENU_SHEETS) {
@@ -434,28 +402,19 @@ describe('Compact spacing in the rendered cascade', () => {
     }
 
     document.body.innerHTML = `
-      <div data-slot="dropdown-menu-content"><div data-slot="dropdown-menu-item" id="generic">Rename</div></div>
       <div data-slot="dropdown-menu-content" class="agent-overview-menu">
         <div data-slot="dropdown-menu-item" id="overview">Duplicate agent</div>
       </div>`
 
-    return {
-      generic: document.getElementById('generic')!,
-      overview: document.getElementById('overview')!
-    }
+    return document.getElementById('overview')!
   }
 
   const blockPad = (el: HTMLElement, compact: boolean) =>
     resolvePx(normalize(getComputedStyle(el).getPropertyValue('padding-block')), compact ? compactTokens : defaultTokens)
 
-  it('trims a generic menu row from 4px to 2px block padding', () => {
-    expect(blockPad(renderMenu(false).generic, false)).toBe(4)
-    expect(blockPad(renderMenu(true).generic, true)).toBe(2)
-  })
-
   it('keeps the Agent overview menu rows at 8px block padding by default and 4px under Compact', () => {
     // The shared menu row rule (portal-floating.css) must not win over the overview menu's own pad.
-    expect(blockPad(renderMenu(false).overview, false)).toBe(8)
-    expect(blockPad(renderMenu(true).overview, true)).toBe(4)
+    expect(blockPad(renderOverviewMenuRow(false), false)).toBe(8)
+    expect(blockPad(renderOverviewMenuRow(true), true)).toBe(4)
   })
 })

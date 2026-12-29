@@ -10,6 +10,11 @@
 
 import { atom } from 'nanostores'
 
+/** True while the disk door's FIRST scan is in flight. Boot code that must
+ *  not mistake a not-yet-registered plugin for a missing one (remembered-route
+ *  restore, a chat's plugin card) waits on this instead of on timing. */
+export const $diskPluginsScanPending = atom(false)
+
 export type PluginKind = 'bundled' | 'disk' | 'runtime'
 export type PluginStatus = 'disabled' | 'error' | 'loaded'
 
@@ -30,6 +35,8 @@ export interface PluginRecord {
   packageName?: string
   /** Where that package came from (catalog sidecar or git remote), when known. */
   packageOrigin?: PackageOrigin
+  /** That package's `plugin.yaml` version when the app copied this half (the package marker). */
+  packageVersion?: string
 }
 
 /** Where a disk plugin came from: a package half's marker origin, or the catalog entry a standalone plugin's

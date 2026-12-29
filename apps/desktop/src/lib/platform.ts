@@ -21,6 +21,27 @@ export const isWindowsPlatform = (): boolean =>
 export const isLinuxPlatform = (): boolean =>
   typeof navigator !== 'undefined' && /linux/i.test(navigator.platform || navigator.userAgent || '')
 
+/**
+ * Safari, and every browser on iPhone and iPad (Chrome and Firefox there are WebKit too).
+ *
+ * Read from the engine version: Chromium froze its `AppleWebKit/` token at 537.36, so any other
+ * number is WebKit itself. `CSS.supports('overflow-anchor', 'auto')` cannot tell them apart:
+ * WebKit answers yes, but does not hold the view when a `content-visibility: auto` row above it
+ * changes height.
+ */
+export const isWebKitEngine = (): boolean =>
+  typeof navigator !== 'undefined' && /AppleWebKit\/(?!537\.36)\d/.test(navigator.userAgent || '')
+
+/** The OS this window runs on, for telemetry rows measured in the renderer (the backend may run on
+ * another machine). Android reports `Linux` too, so it reads as not known. */
+export function rendererOsFamily(): 'linux' | 'macos' | 'windows' | undefined {
+  if (typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent || '')) {
+    return undefined
+  }
+
+  return isWindowsPlatform() ? 'windows' : isMacPlatform() ? 'macos' : isLinuxPlatform() ? 'linux' : undefined
+}
+
 /** Globals the Hermes web server injects into the page it serves. */
 export interface BrowserHostGlobals {
   __HERMES_AUTH_REQUIRED__?: boolean

@@ -16,10 +16,10 @@ from agent.redaction.gates import fold
 _GCLOUD = ("application_default_credentials.json", "credentials.db", "access_tokens.db", "legacy_credentials/**")
 _STORES = (
     (".docker", ("config.json",)),
-    (".kube", ("*",)),
-    (".aws", ("sso/cache/*", "cli/cache/*")),
+    (".kube", ("*", "cache/oidc-login/*", "configs/*", "config.d/*")),
+    (".aws", ("sso/cache/*", "cli/cache/*", "login/cache/*", "boto/cache/*")),
     (".azure", ("msal_token_cache.json", "accesstokens.json", "service_principal_entries.json")),
-    (".codex", ("auth.json",)),
+    (".codex", ("auth.json", ".credentials.json")),
     (".config/gh", ("hosts.yml",)),
     ("appdata/roaming/github cli", ("hosts.yml",)),
     (".config/gcloud", _GCLOUD),

@@ -258,3 +258,12 @@ def test_auth_labels(home, value):
 def test_docker_values(home, key, value):
     text = json.dumps({key: value})
     assert _output(_store(home, ".docker/config.json", text)) == json.dumps({key: MASK}, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("name", [
+    ".codex/.credentials.json", ".aws/login/cache/x.json", ".aws/boto/cache/x.json",
+    ".kube/cache/oidc-login/x", ".kube/configs/staging", ".kube/config.d/staging",
+])
+def test_store_locations(home, name):
+    text = json.dumps({"refresh_token": VALUE})
+    assert _output(_store(home, name, text)) == json.dumps({"refresh_token": MASK}, ensure_ascii=False)

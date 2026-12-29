@@ -1584,7 +1584,8 @@ def test_compress_session_history_works_when_auto_compaction_disabled():
 
 def test_session_compress_uses_compress_helper(monkeypatch):
     agent = types.SimpleNamespace()
-    server._sessions["sid"] = _session(agent=agent)
+    history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(4)]
+    server._sessions["sid"] = _session(agent=agent, history=history)
 
     monkeypatch.setattr(
         server,
@@ -1601,9 +1602,50 @@ def test_session_compress_uses_compress_helper(monkeypatch):
     assert resp["result"]["removed"] == 2
     assert resp["result"]["usage"] == {"total": 42, "compressions": 2}
     emit.assert_any_call("session.info", "sid", {"model": "x"})
-    # Final status.update clears the pinned "compressing" indicator so the
-    # status bar can revert to the neutral state when compaction finishes.
-    emit.assert_any_call("status.update", "sid", {"kind": "status", "text": "ready"})
+    # Manual /compress speaks the lifecycle's own kinds: the pinned ``compacting`` edge, then one
+    # terminal edge (``compacted`` on the wire) carrying the outcome's notice, which is the edge the TUI
+    # and Desktop clear their compacting state on. The stubbed helper changed nothing: a skip.
+    statuses = [c.args[2] for c in emit.call_args_list if c.args[0] == "status.update"]
+    assert statuses == [
+        {"kind": "compacting", "text": "⠋ compressing 4 messages…"},
+        {"kind": "compacted", "text": "Compression skipped: no messages were removed."},
+    ]
+
+
+def _compress_statuses(monkeypatch, compress):
+    history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i} " * 50} for i in range(6)]
+    session = _session(agent=types.SimpleNamespace(), history=history)
+    server._sessions["sid"] = session
+    monkeypatch.setattr(server, "_compress_session_history", lambda s, *_a, **_kw: compress(s))
+    monkeypatch.setattr(server, "_session_info", lambda _agent, *a: {"model": "x"})
+    with patch("tui_gateway.server._emit") as emit:
+        resp = server.handle_request({"id": "1", "method": "session.compress", "params": {"session_id": "sid"}})
+    return resp, [c.args[2] for c in emit.call_args_list if c.args[0] == "status.update"]
+
+
+def test_session_compress_commit_closes_with_compacted_token_notice(monkeypatch):
+    def shrink(session):
+        session["history"] = [{"role": "user", "content": "summary"}]
+        return 5, {}
+
+    resp, statuses = _compress_statuses(monkeypatch, shrink)
+
+    before, after = resp["result"]["before_tokens"], resp["result"]["after_tokens"]
+    assert statuses == [
+        {"kind": "compacting", "text": "⠋ compressing 6 messages…"},
+        {"kind": "compacted", "text": f"Compressed: ~{before:,} → ~{after:,} tokens"},
+    ]
+
+
+def test_session_compress_raise_closes_with_failed_notice(monkeypatch):
+    def boom(_session):
+        raise RuntimeError("summary provider down")
+
+    resp, statuses = _compress_statuses(monkeypatch, boom)
+
+    assert resp["error"]["code"] == 5005
+    assert [s["kind"] for s in statuses] == ["compacting", "compacted"]
+    assert statuses[1]["text"].startswith("⚠ Compression failed.")
 
 
 def test_session_compress_normalizes_messages_for_desktop_transcript(monkeypatch):

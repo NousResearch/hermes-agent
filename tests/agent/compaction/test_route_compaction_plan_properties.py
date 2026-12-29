@@ -29,6 +29,7 @@ from agent.compaction.session import CompactionSession
 from agent.compaction.turn.preflight_flow import _codex_native_auto_compaction, run_preflight_gate
 from agent.compaction.ui.display import compaction_banner
 from agent.compaction.context_compressor import ContextCompressor
+from agent.context_engine.contract import ContextEngine
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -167,7 +168,7 @@ def test_a_confirmed_smaller_window_reaches_the_plan_through_the_session_clamp(
 # -- single-owner parity through the real consumers ------------------------------------------------
 
 
-class _PluginEngine:
+class _PluginEngine(ContextEngine):
     """A plugin ``ContextEngine`` as the runtime sees one: contract fields and its own trigger check."""
 
     def __init__(self, window: int, threshold: int) -> None:
@@ -175,6 +176,17 @@ class _PluginEngine:
         self.threshold_tokens = threshold
         self.protect_first_n = 3
         self.protect_last_n = 6
+
+    @property
+    def name(self) -> str:
+        return "plugin"
+
+    def update_from_response(self, usage: dict[str, Any]) -> None:
+        return None
+
+    def compress(self, messages: list[dict[str, Any]], current_tokens: int | None = None, focus_topic: str | None = None,
+                 force: bool = False, memory_context: str = "", **_: Any) -> list[dict[str, Any]]:
+        return messages
 
     def should_compress(self, prompt_tokens: int | None = None) -> bool:
         return self.threshold_tokens > 0 and (prompt_tokens or 0) >= self.threshold_tokens
@@ -197,15 +209,26 @@ class _ReadOnlyTriggerEngine(_PluginEngine):
             raise AttributeError("read-only trigger")
 
 
-class _BrokenEngine:
-    """An engine whose every read fails, counting the reads."""
+class _BrokenEngine(_PluginEngine):
+    """A plugin engine whose window and trigger reads fail (a hosted proxy whose host died), counting them."""
 
     def __init__(self) -> None:
         object.__setattr__(self, "reads", 0)
 
-    def __getattr__(self, name: str) -> Any:
+    def _fail(self, name: str) -> Any:
         object.__setattr__(self, "reads", self.reads + 1)
         raise RuntimeError(f"engine read failed: {name}")
+
+    @property
+    def context_length(self) -> int:  # ty: ignore[incompatible-property-override]
+        return self._fail("context_length")
+
+    @property
+    def threshold_tokens(self) -> int:  # ty: ignore[incompatible-property-override]
+        return self._fail("threshold_tokens")
+
+    def __getattr__(self, name: str) -> Any:
+        return self._fail(name)
 
 
 _ROUTES = [("openai", "https://api.openai.com/v1"), ("openai-codex", "https://chatgpt.com/backend-api/codex"),

@@ -733,7 +733,8 @@ def _real_in_place_lease(vt, monkeypatch, tmp_path, sid, *, ttl, claim_return):
     monkeypatch.setattr(sqlite_coordination, "time", _LeaseClock(vt.clock, monotonic=False))
     monkeypatch.setattr(attestation, "time", _LeaseClock(vt.clock, monotonic=True))
     store, runner, _ = _real_lock(tmp_path, sid)
-    lease = cc._CompressionLease(object(), db=store, sid=sid, ttl=ttl, refresh_interval=None, commit_fence=None,
+    agent = SimpleNamespace(_active_compression_lock_holder=None)
+    lease = cc._CompressionLease(agent, db=store, sid=sid, ttl=ttl, refresh_interval=None, commit_fence=None,
                                  lifecycle=SimpleNamespace(complete=lambda **_kw: None), store=store)
     lease.holder = cc._compression_lock_holder(object())
     try_acquire, _ = cc._resolve_lock_api(store, store)

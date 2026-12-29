@@ -6,12 +6,14 @@ records for exits that never reach the local compressor (automatic gate, Codex r
 
 import json
 import logging
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
+from agent.compaction.host_defaults import CompactionHostDefaults
 from agent.compaction.context_compressor import ContextCompressor
 from agent.compaction.conversation_compression import compress_context
 from agent.compaction.persistence.store import CompressionCheckpointUnavailable
@@ -29,7 +31,7 @@ class _TodoStore:
         return ""
 
 
-class _Agent:
+class _Agent(CompactionHostDefaults):
     def __init__(self, compressor):
         self.context_compressor = compressor
         self.session_id = "session-effect-test"
@@ -38,10 +40,17 @@ class _Agent:
         self.provider = "test-provider"
         self.tools = []
         self._compression_feasibility_checked = True
+        self._compression_feasibility_route = None
         self._memory_manager = None
         self._session_db = None
         self._todo_store = _TodoStore()
         self._cached_system_prompt = None
+        # Always set on a real AIAgent (agent_init); the rest come from CompactionHostDefaults like AIAgent's.
+        self._hard_interrupt_requested = threading.Event()
+        self.api_mode = "chat_completions"
+        self.compression_checkpoint_required = False
+        self._persist_disabled = False
+        self._persist_user_message_idx = None
 
     def _emit_status(self, _message):
         pass
@@ -189,6 +198,7 @@ class _CodexSession:
 def _codex_agent(result, auto_mode):
     agent = SimpleNamespace(
         api_mode="codex_app_server", codex_app_server_auto_compaction=auto_mode, session_id="codex-session",
+        compression_checkpoint_required=False,
         platform="cli", model="gpt-test", provider="openai-codex", _cached_system_prompt="cached prompt",
         _codex_session=_CodexSession(result), _compression_activity_heartbeat_interval=0.1,
         context_compressor=SimpleNamespace(

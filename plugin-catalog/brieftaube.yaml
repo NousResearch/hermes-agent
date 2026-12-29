@@ -1,0 +1,42 @@
+name: brieftaube
+title: Brieftaube
+repo: https://github.com/Kynto-intel/Brieftaube
+sha: f86449531cd15a6fdf52731fcab01465e1f2084d
+version: "3.2.0"
+description: >-
+  Customer mail assistant for small shops: reads your IMAP mailbox, sorts customer mails by topic,
+  looks up the matching Shopify order (read only) and prepares the reply. Nothing is sent until you
+  click Confirm & send. Desktop pages for mailbox, drafts, customers, rules and setup, in English
+  and German. Disclosure: connects to your own mail server (IMAP, SMTP) and, if set up, your Shopify
+  shop; mail text and the order fields needed for a reply go to the model provider you choose.
+  Mailbox password and Shopify secret are stored in the profile .env through Hermes. Drafts and, only
+  after you start the customer files, unencrypted copies of customer mails are stored on your
+  computer. The optional automation adds a scheduled Hermes job that prepares drafts and never sends.
+  An agent tool can move a mail to the trash. No telemetry.
+maintainer: Kynto-intel
+tier: community
+category: desktop
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/Kynto-intel/Brieftaube#readme
+screenshots:
+  - https://raw.githubusercontent.com/Kynto-intel/Brieftaube/f86449531cd15a6fdf52731fcab01465e1f2084d/docs/screenshots/mailbox.png
+  - https://raw.githubusercontent.com/Kynto-intel/Brieftaube/f86449531cd15a6fdf52731fcab01465e1f2084d/docs/screenshots/draft.png
+  - https://raw.githubusercontent.com/Kynto-intel/Brieftaube/f86449531cd15a6fdf52731fcab01465e1f2084d/docs/screenshots/customer.png
+  - https://raw.githubusercontent.com/Kynto-intel/Brieftaube/f86449531cd15a6fdf52731fcab01465e1f2084d/docs/screenshots/topics.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - brieftaube_create_draft
+    - brieftaube_delete_mail
+    - brieftaube_list_mails
+    - brieftaube_mail_status
+    - brieftaube_prepare_reply
+    - brieftaube_read_mail
+    - brieftaube_triage
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - BRIEFTAUBE_MAIL_PROVIDER
+    - BRIEFTAUBE_MAIL_ADDRESS
+    - BRIEFTAUBE_MAIL_PASSWORD

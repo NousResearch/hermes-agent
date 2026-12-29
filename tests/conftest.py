@@ -679,16 +679,8 @@ def _neutralize_macos_keychain_creds(request, monkeypatch):
     return
 
 
-def _host_claude_code_credential_files() -> frozenset[Path]:
-    """The host's real Claude Code login file(s), resolved before any test patches HOME or the env."""
-    files = {Path.home() / ".claude" / ".credentials.json"}
-    override = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
-    if override:
-        files.add(Path(override).expanduser() / ".credentials.json")
-    return frozenset(files)
-
-
-_HOST_CLAUDE_CODE_CREDENTIAL_FILES = _host_claude_code_credential_files()
+# The host's real Claude Code login, resolved before any test patches HOME.
+_HOST_CLAUDE_CODE_CREDENTIAL_FILE = Path.home() / ".claude" / ".credentials.json"
 
 
 @pytest.fixture(autouse=True)
@@ -697,20 +689,20 @@ def _isolate_host_claude_code_login(tmp_path, monkeypatch):
 
     HOME is deliberately not redirected, so ``claude_code_credentials_path()`` would resolve to the
     host's ``~/.claude/.credentials.json`` (or ``$CLAUDE_CONFIG_DIR``) and ``load_pool("anthropic")``
-    would borrow that login whenever a test configures anthropic. Only those host paths are
-    redirected: tests that point ``CLAUDE_CONFIG_DIR`` or ``Path.home()`` at their own tmp dir keep
-    resolving to it.
+    would borrow that login whenever a test configures anthropic. An inherited ``CLAUDE_CONFIG_DIR``
+    is cleared, because it would win over a ``Path.home()`` patched by the test, and the host's home
+    login is redirected. Tests that point either at their own tmp dir keep resolving to it.
+
+    The import is not guarded: without the wrapper the host's login would be reachable again.
     """
-    try:
-        _mod = importlib.import_module("agent.anthropic_credentials")
-    except Exception:
-        return
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    _mod = importlib.import_module("agent.anthropic_credentials")
     resolve = _mod.claude_code_credentials_path
     isolated = tmp_path / "host-claude-config" / ".credentials.json"
 
     def _isolated_claude_code_credentials_path() -> Path:
         path = resolve()
-        return isolated if path in _HOST_CLAUDE_CODE_CREDENTIAL_FILES else path
+        return isolated if path == _HOST_CLAUDE_CODE_CREDENTIAL_FILE else path
 
     monkeypatch.setattr(_mod, "claude_code_credentials_path", _isolated_claude_code_credentials_path)
 

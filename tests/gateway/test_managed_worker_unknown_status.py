@@ -74,6 +74,22 @@ def test_unknown_worker_loss_publishes_error_status(tmp_path, monkeypatch):
     assert complete and complete[0]['status'] == 'error', published
 
 
+@pytest.mark.platforms("linux")
+def test_a_lost_worker_ends_the_wait_of_every_prompt_batched_into_its_turn(tmp_path, monkeypatch):
+    from gateway import session_managed_worker as managed
+    authority, ref, policy, claim, published, db = _authority_with_a_lost_worker(tmp_path, monkeypatch)
+
+    async def scenario():
+        row = dict(await claim(), batch_ids=('follower',))
+        with pytest.raises(managed.ManagedExecutionUnknown):
+            async with asyncio.timeout(30):
+                await managed.execute_managed(authority, ref, row, policy)
+    with db:
+        asyncio.run(scenario())
+    [complete] = [p for kind, p in published if kind == 'message.complete' and p.get('outcome') == 'unknown']
+    assert complete['batch_admission_ids'] == ['follower']
+
+
 def _kanban_loss_recorder(monkeypatch, policy, started, release, write_s):
     """Record the order of the board's worker_lost write (held until ``release``) and the
     admission's settlement."""

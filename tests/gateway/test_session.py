@@ -1282,7 +1282,7 @@ class TestGatewaySessionDbRecovery:
         child_attempts = []
         failed_old_2 = False
 
-        def _append(session_id, message):
+        def _append(session_id, message, owner_key=None):
             nonlocal failed_old_2
             if session_id == "parent":
                 raise CompressionClosed("parent", "child")

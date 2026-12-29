@@ -25,9 +25,12 @@ where they always did.
 """
 
 import asyncio
+import contextlib
+import json
 import sqlite3
 from datetime import datetime, timezone, UTC
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -681,7 +684,7 @@ def test_compression_child_write_stays_in_the_parents_profile_store(multiplex_ho
     assert not store._dirty_transcripts.get(parent_id)
 
     # 3. routing advanced onto the child
-    assert store._transcript_reroutes.get(parent_id) == child_id
+    assert store._follow_reroutes(parent_id) == child_id
     assert store._entries[key].session_id == child_id
 
     # 4. root was never touched
@@ -853,30 +856,236 @@ def test_undo_leaves_a_sibling_profiles_transcript_of_the_same_id_alone(
         assert bool(rows) is (other != key)
 
 
-def test_a_queued_write_keeps_its_profile_when_a_siblings_turn_drains_the_queue(shared_id_store, monkeypatch):
-    """The retry queue is per session id, so with a shared id the next turn may be the other profile's."""
+@contextlib.contextmanager
+def _turn(key):
+    """The session binding of a turn running under *key*, with no profile scope (a pool thread's view)."""
     from gateway.session_context import clear_session_vars, set_session_vars
+    tokens = set_session_vars(session_key=key, session_id="shared")
+    try:
+        yield
+    finally:
+        clear_session_vars(tokens)
 
-    first, second = shared_id_store._entries
-    resolve = shared_id_store._persistence_for_key
 
-    def append(key, text):
-        tokens = set_session_vars(session_key=key, session_id="shared")
-        try:
-            shared_id_store.append_to_transcript("shared", {"role": "user", "content": text})
-        finally:
-            clear_session_vars(tokens)
+def _say(store, key, *texts, session_id="shared"):
+    for text in texts:
+        with _turn(key):
+            store.append_to_transcript(session_id, {"role": "user", "content": text})
 
-    for failed, draining in ((first, second), (second, first)):
+
+def _stored(store, key, session_id="shared"):
+    """What *key*'s own database holds after the two seeded rows, whatever the store resolves."""
+    rows = SessionStore._persistence_for_key(store, key).messages.read_conversation(session_id)
+    return [m.content for m in rows if m.content not in (f"asked in {key}", "done")]
+
+
+def _spooled(home):
+    return sorted(json.loads(p.read_text(encoding="utf-8"))["data"]["message"]["content"]
+                  for p in (home / "pending_messages").glob("pending-*.json"))
+
+
+def _failing(store, monkeypatch, failing_key, exc):
+    """*failing_key*'s store refuses every append with *exc* (None: it cannot be opened at all)."""
+    def refuse(*_a, **_k):
+        raise exc
+
+    def resolve(key):
+        if key != failing_key:
+            return SessionStore._persistence_for_key(store, key)
+        return exc and SimpleNamespace(
+            messages=SimpleNamespace(append=refuse), capabilities=SimpleNamespace(full_text_search=True),
+            search=SimpleNamespace(rebuild_search_index=lambda: 1))
+    monkeypatch.setattr(store, "_persistence_for_key", resolve)
+
+
+def _home_of(key, homes):
+    return homes[1] if "fitness" in key else homes[0]
+
+
+def test_a_failing_store_neither_blocks_nor_borrows_a_siblings_transcript(
+        shared_id_store, multiplex_homes, monkeypatch):
+    """Two profiles share an id; one's store is down past the spool threshold. The other keeps saving,
+    each row lands in its own profile's files, and the outage replays in order once it is over."""
+    store = shared_id_store
+    for down, healthy in (list(store._entries), list(store._entries)[::-1]):
         with monkeypatch.context() as outage:
-            outage.setattr(shared_id_store, "_persistence_for_key", lambda _key: None)
-            append(failed, f"late in {failed}")
-        append(draining, f"next in {draining}")
+            _failing(store, outage, down, None)
+            _say(store, down, "d1", "d2", "d3", "d4")
+            _say(store, healthy, "h1", "h2")
+            assert _stored(store, healthy)[-2:] == ["h1", "h2"]
+        assert _spooled(_home_of(down, multiplex_homes)) == ["d1", "d2", "d3", "d4"]
+        assert _spooled(_home_of(healthy, multiplex_homes)) == []
+        _say(store, healthy, "h3")  # its own drain must not mark the sibling's backlog as replayed
+        _say(store, down, "d5")
+        assert _stored(store, down)[-5:] == ["d1", "d2", "d3", "d4", "d5"]
+        assert _stored(store, healthy)[-3:] == ["h1", "h2", "h3"]
 
-    for key in (first, second):
-        texts = [m.content for m in resolve(key).messages.read_conversation("shared")]
-        assert texts[2:] and all(text.endswith(key) for text in texts if text != "done")
-        assert {f"late in {key}", f"next in {key}"} <= set(texts)
+
+def test_a_replaced_store_diverts_only_its_own_profiles_rows(shared_id_store, multiplex_homes, monkeypatch):
+    from persistence.core.errors import StoreReplaced
+
+    store = shared_id_store
+    replaced, healthy = store._entries
+    with monkeypatch.context() as outage:
+        _failing(store, outage, replaced, None)
+        _say(store, replaced, "mine")
+    _failing(store, monkeypatch, replaced, StoreReplaced("replaced"))
+    _say(store, healthy, "theirs")
+    _say(store, replaced, "mine too")
+
+    own, other = _home_of(replaced, multiplex_homes), _home_of(healthy, multiplex_homes)
+    assert _stored(store, healthy) == ["theirs"]
+    assert _spooled(own) == ["mine", "mine too"] and _spooled(other) == []
+    diverted = "".join(p.read_text(encoding="utf-8") for p in (own / "sessions").glob("shared*.jsonl"))
+    assert "mine too" in diverted and "theirs" not in diverted
+    assert not list((other / "sessions").glob("shared*.jsonl"))
+
+
+def test_an_unresolvable_profile_keeps_its_rows_out_of_every_other_home(
+        shared_id_store, multiplex_homes, monkeypatch):
+    store, key = shared_id_store, "agent:fitness:local:dm:shared"
+    with monkeypatch.context() as outage:
+        outage.setattr(store, "_profile_home_for_key", lambda _key: None)
+        outage.setattr(store, "_MAX_PENDING_PER_SESSION", 3)
+        _say(store, key, "k1", "k2", "k3", "k4")
+        assert _spooled(multiplex_homes[0]) == []
+    _say(store, key, "k5")
+    assert _stored(store, key) == ["k1", "k2", "k3", "k4", "k5"]
+
+
+def test_a_home_that_appears_during_the_spool_is_not_replaced_by_the_callers(
+        shared_id_store, multiplex_homes, monkeypatch):
+    store, key = shared_id_store, "agent:fitness:local:dm:shared"
+    find, answers = store._profile_home_for_key, iter([None])
+    monkeypatch.setattr(store, "_profile_home_for_key", lambda k: next(answers, find(k)))
+    assert store._spool_for_owner("shared", {"role": "user", "content": "mine"}, key) is None
+    assert store._spool_for_owner("shared", {"role": "user", "content": "mine"}, key)
+    assert _spooled(multiplex_homes[0]) == [] and _spooled(multiplex_homes[1]) == ["mine"]
+
+
+def test_undo_leaves_a_siblings_queued_write_alone(shared_id_store, monkeypatch):
+    store = shared_id_store
+    waiting, other = store._entries
+    with monkeypatch.context() as outage:
+        _failing(store, outage, waiting, None)
+        _say(store, waiting, "waiting")
+        with _turn(other):
+            assert store.rewind_session("shared")["target_text"] == f"asked in {other}"
+    _say(store, waiting, "after")
+    assert _stored(store, waiting) == ["waiting", "after"]
+
+
+def test_a_write_queued_before_a_sibling_routes_the_id_stays_with_its_profile(shared_id_store, monkeypatch):
+    store = shared_id_store
+    waiting, other = store._entries
+    later = store._entries.pop(other)
+    with monkeypatch.context() as outage:
+        _failing(store, outage, waiting, None)
+        _say(store, waiting, "waiting")
+    store._entries[other] = later
+    _say(store, other, "next")
+    _say(store, waiting, "after")
+    assert _stored(store, waiting) == ["waiting", "after"]
+    assert _stored(store, other) == ["next"]
+
+
+def test_retrys_commit_hook_drops_only_its_own_profiles_queue(shared_id_store, monkeypatch):
+    """The hook runs outside the turn, so it names the route it rewrote."""
+    first, second = shared_id_store._entries
+    with monkeypatch.context() as outage:
+        outage.setattr(shared_id_store, "_persistence_for_key", lambda _key: None)
+        _say(shared_id_store, first, "kept")
+        _say(shared_id_store, second, "dropped")
+    shared_id_store._clear_dirty_transcript("shared", second)
+    for key, expected in ((first, ["kept", "after"]), (second, ["after"])):
+        _say(shared_id_store, key, "after")
+        assert _stored(shared_id_store, key) == expected
+
+
+@pytest.mark.parametrize("both", [False, True], ids=["one-compressed", "both-compressed"])
+def test_compression_moves_only_its_own_profile_to_the_child(shared_id_store, monkeypatch, both):
+    """A queued row reaches its own profile's child; the sibling's route, rows and reads stay put."""
+    store = shared_id_store
+    compressed, other = store._entries
+    with monkeypatch.context() as outage:
+        _failing(store, outage, compressed, None)
+        _say(store, compressed, "queued")
+    ids = {compressed: "child-1", other: "child-2" if both else "shared"}
+    for key, child in ids.items():
+        if child != "shared":
+            db = store._persistence_for_key(key)
+            seed_session(db, child, "local", parent_session_id="shared")
+            db.sessions.end("shared", "compression")
+
+    _say(store, other, "o1")
+    _say(store, compressed, "c1")
+    _say(store, compressed, "c2")  # still holding the parent id
+    _say(store, other, "o2")
+
+    assert {key: entry.session_id for key, entry in store._entries.items()} == ids
+    assert _stored(store, compressed, "child-1") == ["queued", "c1", "c2"]
+    assert _stored(store, other, ids[other]) == ["o1", "o2"]
+    for key, last in ((compressed, "c2"), (other, "o2")):
+        with _turn(key):
+            assert store.load_transcript("shared")[-1]["content"].endswith(last)
+
+    # The chat moves on to a second child by itself; a writer still holding the first id follows it.
+    db = store._persistence_for_key(compressed)
+    seed_session(db, "child-1b", "local", parent_session_id="child-1")
+    db.sessions.end("child-1", "compression")
+    store._entries[compressed].session_id = "child-1b"
+    _say(store, compressed, "c3")
+    assert _stored(store, compressed, "child-1b") == ["c3"]
+
+
+def test_index_repair_runs_on_the_store_whose_append_failed(shared_id_store, multiplex_homes, monkeypatch):
+    from persistence.core.errors import SearchIndexCorrupt
+
+    store = shared_id_store
+    for corrupt, sibling in (list(store._entries), list(store._entries)[::-1]):
+        store._fts_rebuild_last_attempt_at = None
+        db, repaired = store._persistence_for_key(corrupt), []
+
+        def append(*args, _db=db, _repaired=repaired):
+            if not _repaired:
+                raise SearchIndexCorrupt("messages_fts")
+            return _db.messages.append(*args)
+
+        fake = SimpleNamespace(
+            messages=SimpleNamespace(append=append), capabilities=db.capabilities,
+            search=SimpleNamespace(rebuild_search_index=lambda _r=repaired: _r.append(1) or 1))
+        token = set_hermes_home_override(str(_home_of(sibling, multiplex_homes)))
+        try:
+            with monkeypatch.context() as broken:
+                broken.setattr(store, "_persistence_for_key", lambda key, _f=fake, _c=corrupt: (
+                    _f if key == _c else SessionStore._persistence_for_key(store, key)))
+                _say(store, corrupt, "saved after repair")
+        finally:
+            reset_hermes_home_override(token)
+        assert repaired and "saved after repair" in _stored(store, corrupt)
+
+
+def test_a_boot_hold_back_is_drained_by_the_profile_whose_home_holds_it(
+        shared_id_store, multiplex_homes, monkeypatch):
+    """Boot recovery could not replay one profile's file. The sibling's next turn neither replays it nor
+    clears its mark, so that profile's next row still lands behind it."""
+    from gateway import shutdown_flush
+
+    store = shared_id_store
+    for held, other in (list(store._entries), list(store._entries)[::-1]):
+        token = set_hermes_home_override(str(_home_of(held, multiplex_homes)))
+        try:
+            shutdown_flush.spool_dropped_transcript_message("shared", {"role": "user", "content": "older"})
+        finally:
+            reset_hermes_home_override(token)
+        with monkeypatch.context() as boot:
+            boot.setattr("persistence_assembly.open_persistence", lambda *_a, **_k: SimpleNamespace(
+                messages=SimpleNamespace(append=MagicMock(side_effect=RuntimeError("locked"))), close=lambda: None))
+            shutdown_flush.recover_gateway_pending(SimpleNamespace(session_store=store, config=store.config))
+        _say(store, other, "unrelated")
+        _say(store, held, "newer")
+        assert _stored(store, held)[-2:] == ["older", "newer"]
+        assert "older" not in _stored(store, other)[-1:]
 
 
 def test_the_process_environment_is_not_a_bound_turn(shared_id_store, monkeypatch):

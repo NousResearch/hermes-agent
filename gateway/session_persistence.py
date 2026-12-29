@@ -234,7 +234,7 @@ class SessionPersistenceMixin(SessionStoreHost):
         """The non-default profile that owns *session_key*, or None (ambient store is authoritative:
         multiplexing off, or legacy ``agent:main``). Deliberately does NOT cover "that profile has
         no directory" — ownership and resolvability are separate questions for ``_persistence_for_key``."""
-        if not getattr(self.config, "multiplex_profiles", False):
+        if not getattr(getattr(self, "config", None), "multiplex_profiles", False):
             return None
         profile = self._profile_from_session_key(session_key)
         return None if not profile or profile == "default" else profile
@@ -320,9 +320,14 @@ class SessionPersistenceMixin(SessionStoreHost):
         return self._state.session_owner_hints.get(session_id)
 
     def _route_keys_for_session_id(self, session_id: str) -> list[str]:
-        """Every routing key that carries *session_id*, in index order."""
+        """Every routing key that carries *session_id*, in index order, then those whose profile's copy
+        of it moved on to a compression child: a late write by such a turn is still that profile's."""
+        reroutes = getattr(self, "_transcript_reroutes", None) or {}
         try:
-            return [key for key, entry in list(self._entries.items()) if entry.session_id == session_id]
+            entries = list(self._entries.items())
+            keys = [key for key, entry in entries if entry.session_id == session_id]
+            return keys + [key for key, entry in entries if reroutes and entry.session_id != session_id
+                           and self._transcript_queue_id(session_id, key) in reroutes]
         except (AttributeError, TypeError, RuntimeError):
             return []  # bare stores / foreign entry objects in suites
 
@@ -332,9 +337,43 @@ class SessionPersistenceMixin(SessionStoreHost):
         scope = get_hermes_home_override()
         if not scope:
             return False
-        home = (self._profile_home_for_key(session_key) if self._named_profile_for_key(session_key)
-                else getattr(self, "_routing_home", None))
+        home = self._home_for_key(session_key)
         return home is not None and Path(scope) == home
+
+    def _home_for_key(self, session_key: Optional[str]) -> Optional[Path]:
+        """The home whose store ``_persistence_for_key`` opens under multiplexing; None when unresolvable."""
+        return (self._profile_home_for_key(session_key) if self._named_profile_for_key(session_key)
+                else getattr(self, "_routing_home", None))
+
+    def _home_unresolved(self, session_key: Optional[str]) -> bool:
+        """Whether *session_key* names a profile whose home cannot be found (yet)."""
+        return bool(self._named_profile_for_key(session_key)) and self._profile_home_for_key(session_key) is None
+
+    def _transcript_queue_id(self, session_id: str, owner_key: Optional[str]) -> str:
+        """Key of one transcript's retry state (queue, failure count, spool marker, compression reroute):
+        the session id, qualified by the profile *owner_key* names. Profiles restored from one another
+        hold the same id in separate stores, and one's failing store must not touch the other's rows."""
+        return self._profile_queue_id(session_id, self._named_profile_for_key(owner_key))
+
+    @staticmethod
+    def _profile_queue_id(session_id: str, profile: Optional[str]) -> str:
+        return session_id if profile in (None, "default") else f"{profile}\0{session_id}"
+
+    @contextlib.contextmanager
+    def _owner_home_scope(self, owner_key: Optional[str]):
+        """Bind the home of the profile owning *owner_key* for the on-disk transcript fallbacks. Raises
+        when that home cannot be resolved: its rows must not be left in another profile's files."""
+        from agent.runtime_scope import bind_state, scope_for_profile
+        from hermes_constants import get_hermes_home
+        multiplexed = getattr(getattr(self, "config", None), "multiplex_profiles", False)
+        home = self._home_for_key(owner_key) if multiplexed else None
+        if home is None and self._named_profile_for_key(owner_key):  # one lookup: the home may appear any time
+            raise RuntimeError(f"no resolvable home for {owner_key}")
+        if home is None or Path(get_hermes_home()) == home:
+            yield
+            return
+        with bind_state(scope_for_profile(home), secrets={}, terminal=False):  # only file paths are read
+            yield
 
     def _persistence_for_session_id(self, session_id: Optional[str]):
         """The storage interface handle on the store holding *session_id*'s row (owner from the index or a

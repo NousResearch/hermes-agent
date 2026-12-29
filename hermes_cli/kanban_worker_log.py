@@ -100,7 +100,13 @@ def open_task_worker_log(task, board: Optional[str]):
     collide. Reached as ``kanban_db_dispatch._open_worker_log``."""
     from hermes_cli import kanban_db as _kb
     log_path = _kb.worker_log_path(task.id, board=board)
-    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_dir = log_path.parent
+    log_dir.mkdir(parents=True, exist_ok=True)
+    # Logs of finished cards and older rotated logs are never opened again, so only the folder can
+    # cover the world-readable ones an earlier release wrote. A linked folder is the user's own.
+    if not log_dir.is_symlink():
+        from hermes_cli.config_backend import drop_other_access
+        drop_other_access(log_dir)
     return open_worker_log(log_path)
 
 

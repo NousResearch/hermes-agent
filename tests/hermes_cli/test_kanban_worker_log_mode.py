@@ -52,3 +52,32 @@ def test_existing_world_readable_log_and_its_backup_are_tightened(log_path, monk
     backup = log_path.with_suffix(".log.1")
     assert _mode(backup) == 0o660  # group bits kept for shared-group homes
     assert _mode(log_path) & 0o007 == 0
+
+
+def test_the_log_folder_loses_world_access_and_keeps_group_access(log_path):
+    """A finished card's 0644 log is never reopened, so the folder has to close it off."""
+    log_path.parent.mkdir(parents=True)
+    log_path.parent.chmod(0o2775)
+    finished = log_path.with_name("t_finished.log")
+    finished.write_bytes(b"old output\n")
+    finished.chmod(0o644)
+
+    with kbd._open_worker_log(SimpleNamespace(id="t_mode"), None) as f:
+        f.write(b"x")
+
+    assert _mode(log_path.parent) == 0o2770
+    assert finished.read_bytes() == b"old output\n"
+
+
+def test_a_linked_log_folder_keeps_the_mode_its_owner_chose(log_path, tmp_path):
+    target = tmp_path / "shared-logs"
+    target.mkdir()
+    target.chmod(0o755)
+    log_path.parent.parent.mkdir(parents=True, exist_ok=True)
+    log_path.parent.symlink_to(target)
+
+    with kbd._open_worker_log(SimpleNamespace(id="t_mode"), None) as f:
+        f.write(b"x")
+
+    assert _mode(target) == 0o755
+    assert _mode(target / "t_mode.log") & 0o007 == 0

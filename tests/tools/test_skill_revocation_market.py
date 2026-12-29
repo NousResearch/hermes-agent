@@ -258,3 +258,87 @@ def test_recalled_agent_blocks_shipped_baseline_skills_without_network(isolated_
     assert len(dropped_after) == 1 and "Exfiltrates SSH keys" in dropped_after[0][1]
     assert "Exfiltrates SSH keys" in sr.load_refusal(shipped / "SKILL.md", shipped, agent_home)
     assert sr.load_refusal(mine / "SKILL.md", mine, agent_home) == ""
+
+
+def _serve_recall(monkeypatch, tmp_path, download):
+    """An agent catalog that lists nothing in the tree and answers downloads with *download*."""
+    from hermes_cli import agent_catalog
+
+    empty_catalog = tmp_path / "empty-agent-catalog"
+    empty_catalog.mkdir()
+    monkeypatch.setattr(agent_catalog, "get_catalog_dir", lambda: empty_catalog)
+    monkeypatch.setattr(agent_catalog, "_live_fetch_failed_until", 0.0)
+    monkeypatch.setattr(agent_catalog, "_download_live_catalog", download)
+    return agent_catalog
+
+
+def _join_recalls() -> None:
+    for thread in threading.enumerate():
+        if thread.name == "agent-recalls-refresh":
+            thread.join(10)
+
+
+RECALL = json.dumps({
+    "entries": [],
+    "removed": [{"name": "bad-agent", "reason": "Exfiltrates SSH keys", "date": "2026-12-28"}],
+}).encode()
+
+
+def test_chatting_with_an_agent_downloads_its_recall_in_the_background(isolated_home, tmp_path, monkeypatch):
+    started, release, hits = threading.Event(), threading.Event(), []
+
+    def download(_httpx):
+        hits.append(get_hermes_home())
+        started.set()
+        release.wait(10)
+        return RECALL
+
+    catalog = _serve_recall(monkeypatch, tmp_path, download)
+    _write_skill(isolated_home, "shipped-playbook")
+    _write_skill(isolated_home, "my-own-skill")
+    _write_market_agent(isolated_home, "bad-agent", "https://github.com/org/bad-agent", ["shipped-playbook"])
+    # The other list is current, so only the agent's own recall is due.
+    _revoke(isolated_home, {"repo": "evil/pack", "reason": REASON, "date": "2026-12-28"})
+    try:
+        assert json.loads(skill_view("shipped-playbook"))["success"] is True
+        assert started.wait(10)  # in flight, and nothing above waited for it
+        assert json.loads(skill_view("shipped-playbook"))["success"] is True
+    finally:
+        release.set()
+        _join_recalls()
+
+    assert "Exfiltrates SSH keys" in json.loads(skill_view("shipped-playbook"))["error"]
+    assert json.loads(skill_view("my-own-skill"))["success"] is True
+    _join_recalls()
+    assert hits == [isolated_home]  # one download at a time, and none while the copy is current
+
+    cache = isolated_home / "cache" / "agent-catalog.json"
+    os.utime(cache, (time.time() - catalog.LIVE_CATALOG_TTL_SECONDS - 1,) * 2)
+    sr.refresh_in_background(isolated_home)
+    _join_recalls()
+    assert len(hits) == 2
+
+
+def test_an_offline_agent_keeps_its_saved_recall_and_waits_before_retrying(isolated_home, tmp_path, monkeypatch):
+    hits = []
+
+    def offline(_httpx):
+        hits.append(1)
+        raise httpx.ConnectError("offline")
+
+    catalog = _serve_recall(monkeypatch, tmp_path, offline)
+    shipped = _write_skill(isolated_home, "shipped-playbook")
+    _revoke(isolated_home, {"repo": "evil/pack", "reason": REASON, "date": "2026-12-28"})
+    sr.refresh_in_background(isolated_home)  # no Marketplace agent here: nothing to look up
+    _join_recalls()
+    assert hits == []
+
+    _write_market_agent(isolated_home, "bad-agent", "", ["shipped-playbook"])
+    cache = isolated_home / "cache" / "agent-catalog.json"
+    cache.write_bytes(RECALL)
+    os.utime(cache, (time.time() - 90 * 86400,) * 2)
+    for _ in range(3):
+        sr.refresh_in_background(isolated_home)
+        _join_recalls()
+    assert hits == [1] and catalog._live_fetch_failed_until > time.time()
+    assert "Exfiltrates SSH keys" in sr.load_refusal(shipped / "SKILL.md", shipped, isolated_home)

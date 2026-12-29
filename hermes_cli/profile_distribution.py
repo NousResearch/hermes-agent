@@ -1039,18 +1039,24 @@ def _refuse_removed_distribution(name: str, repo: str) -> None:
         raise DistributionError(str(agent_catalog.RemovedAgentError(removed)))
 
 
+def _plan_unless_removed(source: str, workdir: Path, override_name: str | None) -> InstallPlan:
+    """:func:`plan_install`, refusing a recalled source before it is fetched and a recalled package after,
+    by the name its author gave it rather than the local profile's."""
+    _refuse_removed_distribution("", source)
+    plan = plan_install(source, workdir, override_name=override_name)
+    staged = read_manifest(plan.staged_dir)
+    _refuse_removed_distribution(staged.name if staged is not None else plan.manifest.name, plan.provenance)
+    return plan
+
+
 def install_distribution(
     source: str, name: Optional[str] = None, force: bool = False, create_alias: bool = False
 ) -> InstallPlan:
     """Install a distribution from *source* into a new profile; returns the resolved plan.
     Use :func:`plan_install` first to preview + prompt."""
     from hermes_cli.profiles import check_alias_collision, create_wrapper_script
-    _refuse_removed_distribution("", source)
     with tempfile.TemporaryDirectory(prefix="hermes_dist_install_") as tmp:
-        plan = plan_install(source, Path(tmp), override_name=name)
-        staged_manifest = read_manifest(plan.staged_dir)
-        staged_name = staged_manifest.name if staged_manifest is not None else plan.manifest.name
-        _refuse_removed_distribution(staged_name, plan.provenance)
+        plan = _plan_unless_removed(source, Path(tmp), name)
         _require_plugin_review(plan.manifest)
         if plan.existing and not force:
             raise DistributionError(
@@ -1111,7 +1117,7 @@ def update_distribution(
             "`hermes profile install <source> --name {canon} --force`."
         )
     with tempfile.TemporaryDirectory(prefix="hermes_dist_update_") as tmp:
-        plan = plan_install(existing_manifest.source, Path(tmp), override_name=canon)
+        plan = _plan_unless_removed(existing_manifest.source, Path(tmp), canon)
         _require_plugin_review(plan.manifest)
         plan.preserves_config = not force_config
         plan.left_out = _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest,

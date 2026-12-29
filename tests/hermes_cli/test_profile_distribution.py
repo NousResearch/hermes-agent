@@ -971,3 +971,39 @@ def test_install_distribution_refuses_recalled_agent_by_url_and_name(tmp_path, m
     (local_pkg / "SOUL.md").write_text("Hello\n", encoding="utf-8")
     with pytest.raises(DistributionError, match="Compromised repo"):
         pd.install_distribution(str(local_pkg), name="innocent-copy")
+
+
+@pytest.mark.parametrize("listed_by", ["source", "name"])
+def test_update_distribution_refuses_an_agent_recalled_after_install(profile_env, monkeypatch, listed_by):
+    from hermes_cli import agent_catalog, profile_distribution as pd
+
+    cat = profile_env / "agent-catalog"
+    cat.mkdir()
+    monkeypatch.setattr(agent_catalog, "get_catalog_dir", lambda: cat)
+    monkeypatch.setattr(agent_catalog, "fetch_live_catalog", lambda **kw: None)
+    source = "https://github.com/evil/agent"
+    package = _make_staging_dir(profile_env, "evil-agent")
+    fetched = []
+
+    def clone(url, dest):
+        fetched.append(url)
+        shutil.copytree(package, dest)
+        (dest / ".git").mkdir()
+
+    monkeypatch.setattr(pd, "_git_clone", clone)
+    home = pd.install_distribution(source, name="innocent").target_dir
+    (package / "SOUL.md").write_text("Recalled release.\n", encoding="utf-8")
+    before = {p: p.read_bytes() for p in home.rglob("*") if p.is_file()}
+
+    # The local name never matches: "innocent" is the user's own choice.
+    row = {"source": "name: other\n    repo: https://github.com/Evil/Agent.git", "name": "name: evil-agent"}
+    removals = f"removed:\n  - {row[listed_by]}\n    reason: Compromised repo\n"
+    (cat / "removed.yaml").write_text(removals, encoding="utf-8")
+    with pytest.raises(DistributionError, match="Compromised repo"):
+        pd.update_distribution("innocent", force_config=True)
+
+    assert len(fetched) == (1 if listed_by == "source" else 2)
+    assert {p: p.read_bytes() for p in home.rglob("*") if p.is_file()} == before
+    (cat / "removed.yaml").write_text("removed:\n  - name: innocent\n", encoding="utf-8")
+    pd.update_distribution("innocent")
+    assert (home / "SOUL.md").read_text(encoding="utf-8") == "Recalled release.\n"

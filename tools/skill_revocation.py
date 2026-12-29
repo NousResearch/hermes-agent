@@ -6,7 +6,8 @@ the ``hash`` ``tools.skills_guard.content_hash`` gives a skill, never a skill na
 
 The shipped list and the last saved online copy both apply. Reading them never touches the network:
 :func:`refresh` runs for installs and update checks, which are online anyway, and
-:func:`refresh_in_background` keeps the saved copy current for everything else.
+:func:`refresh_in_background` keeps the saved copy current for everything else, along with the agent
+catalog's removals for a home that holds a Marketplace agent.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ LIVE_URLS = (
     "https://hermes-assets.nousresearch.com/api/revoked-skills.json",
     "https://hermes-agent.nousresearch.com/docs/api/revoked-skills.json",
 )
+MARKET_RECEIPT = ".market-ownership.json"  # what a Marketplace agent shipped to the profile holding it
 REFRESH_SECONDS = 60 * 60
 # An install or update check asks for a copy at most this old.
 INSTALL_REFRESH_SECONDS = 5 * 60
@@ -67,6 +69,7 @@ _REPO_METADATA = ("source_url", "repo_url", "upstream_repo")
 
 _refresh_lock = threading.Lock()
 _fetch_failed_until = 0.0
+_recall_lock = threading.Lock()  # one agent catalog download at a time
 # (skills tree, home reading it) -> (file versions, its revoked installs)
 _installed_memo: dict[tuple[str, Path], tuple[tuple, list[_Install]]] = per_home({})
 # (skills tree, home reading it) -> (file versions, its revoked shipped agent skills)
@@ -224,11 +227,43 @@ def refresh_in_background(home: Optional[Path] = None, skill_md: Optional[Path] 
     """Start a refresh when the saved copy is stale, and return at once. Skips profiles that have no hub
     lock, no installed or shipped skill, and no Marketplace ``catalog_repo``."""
     root = _home(home)
+    _refresh_recalls_in_background(root)
     if (_refresh_lock.locked() or time.monotonic() < _fetch_failed_until
             or _is_fresh(_saved_path(root), REFRESH_SECONDS) or not _needs_refresh(root, skill_md)):
         return
     spawn_context_thread(refresh, name="revoked-skills-refresh", args=(root,),
                          kwargs={"max_age": REFRESH_SECONDS}).start()
+
+
+def _refresh_recalls_in_background(home: Path) -> None:
+    """Start an agent catalog download when *home*'s Marketplace agent has no current copy: chat reads
+    recalls offline, so an agent that is only chatted with would otherwise never learn of a new one."""
+    if _recall_lock.locked() or not (home / MARKET_RECEIPT).is_file():
+        return
+    from hermes_cli import agent_catalog  # health: allow PLC0415 -- only Marketplace profiles check recalls
+
+    if (time.time() < agent_catalog._live_fetch_failed_until
+            or _is_fresh(home / "cache" / "agent-catalog.json", agent_catalog.LIVE_CATALOG_TTL_SECONDS)):
+        return
+    spawn_context_thread(_refresh_recalls, name="agent-recalls-refresh", args=(home,)).start()
+
+
+def _refresh_recalls(home: Path) -> None:
+    from hermes_cli import agent_catalog  # health: allow PLC0415 -- only Marketplace profiles check recalls
+
+    if not _recall_lock.acquire(blocking=False):
+        return
+    try:
+        # health: allow HX016 -- a catalog download binds only the home, not secrets or terminal policy
+        token = set_hermes_home_override(str(home))
+        try:
+            agent_catalog.fetch_live_catalog()
+        finally:
+            reset_hermes_home_override(token)
+    except (OSError, ValueError, RuntimeError):
+        logger.debug("Agent recalls: refresh failed, using the saved copy", exc_info=True)
+    finally:
+        _recall_lock.release()
 
 
 # ── Matching ─────────────────────────────────────────────────────────────────
@@ -357,7 +392,7 @@ def _recall_revocation(owner: Path, home: Path) -> Optional[Revocation]:
 def list_version(home: Optional[Path] = None) -> tuple:
     """Changes when either list or a profile's Marketplace ownership/recall state does."""
     root = _home(home)
-    receipt = root / ".market-ownership.json"
+    receipt = root / MARKET_RECEIPT
     paths: list[Path] = [SHIPPED_LIST, _saved_path(root), root / "profile.yaml", receipt]
     if receipt.is_file():
         paths.extend(_recall_watch_paths(root, root))
@@ -444,7 +479,7 @@ def _market_installs(tree: str, home: Path) -> list[_Install]:
         return []
     owner = skills.parent
     profile_yaml = owner / "profile.yaml"
-    receipt = owner / ".market-ownership.json"
+    receipt = owner / MARKET_RECEIPT
     if not profile_yaml.is_file() or not receipt.is_file():
         return []
     saved_owner = _saved_path(owner)
@@ -579,7 +614,7 @@ class _Installed:
         if (found := self._market_trees.get(folder)) is None:
             parent, base = os.path.split(folder)
             above = self.market_trees(parent) if parent != folder else ()
-            owns = base == "skills" and os.path.isfile(os.path.join(parent, ".market-ownership.json"))
+            owns = base == "skills" and os.path.isfile(os.path.join(parent, MARKET_RECEIPT))
             found = self._market_trees[folder] = (folder, *above) if owns else above
         return found
 

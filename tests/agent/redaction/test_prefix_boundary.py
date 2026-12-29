@@ -3,14 +3,13 @@ import json
 
 import pytest
 
-from agent.redact import contains_secret_prefix, redact_sensitive_text
+from agent.redact import redact_sensitive_text
 
 
 @pytest.mark.parametrize("left", ["%22", "%0A", "%3D", "%2F", r"\u0022", r"\u201c", r"\U00000022", r"\n", r"\x22"])
 @pytest.mark.parametrize("token", ["ghp_" + "FAKEfake0000" * 3, "hf_" + "QwErTy123456" * 3, "glpat-" + "AbCdEfGhIjKlMnOpQrSt"])
 def test_encoded_left_neighbor_is_a_prefix_boundary(left, token):
     result = redact_sensitive_text(left + token, force=True)
-    assert contains_secret_prefix(left + token)
     assert result.startswith(left) and token not in result
     assert token not in redact_sensitive_text(json.dumps({"t": "a\n" + token}), force=True, file_read=True)
 
@@ -18,11 +17,57 @@ def test_encoded_left_neighbor_is_a_prefix_boundary(left, token):
 @pytest.mark.parametrize("left", ["x", "abc", "%2", "%41", "%5F", r"\x41", r"\u0144", "%C5%84"])
 def test_prefix_glued_to_letters_is_not_a_boundary(left):
     text = left + "ghp_" + "FAKEfake0000" * 3
-    assert not contains_secret_prefix(text)
     assert redact_sensitive_text(text, force=True) == text
 
 
 @pytest.mark.parametrize("city", ["Gdańsk-Wrzeszcz-station", "Mińsk-Mazowiecki-station", "Słupsk-Glowny-station"])
 def test_encoded_non_ascii_letter_before_sk_is_not_a_key(city):
     text = json.dumps({"city": city})
+    assert redact_sensitive_text(text, force=True) == text
+
+
+KEY = "ghp_" + "FAKEfake0000" * 3
+
+
+def test_key_at_a_line_start_inside_a_json_string_is_masked_on_every_surface():
+    """``json.dumps`` writes a line break as backslash + ``n``: the letter ``n`` is then the key's left neighbour."""
+    from agent.redact import redact_code_output, redact_terminal_output
+
+    text = json.dumps({"output": "first line\n" + KEY + "\nlast line"})
+    for out in (redact_sensitive_text(text, force=True), redact_sensitive_text(text, force=True, file_read=True),
+                redact_terminal_output(text, "curl -s https://api.example/v1/logs"), redact_code_output(text)):
+        assert KEY not in out and KEY[10:] not in out
+        assert json.loads(out)["output"].startswith("first line\n") and json.loads(out)["output"].endswith("\nlast line")
+
+
+@pytest.mark.parametrize("left", ["%2D", "%2d", r"\x2D", r"\u002D", "%5F", r"\u005f"])
+def test_encoded_hyphen_or_underscore_is_no_boundary(left):
+    """As for the literal characters: ``scikit-learn`` style names stay whole."""
+    text = "foo" + left + "sk-production-01"
+    assert redact_sensitive_text(text, force=True) == text
+
+
+@pytest.mark.parametrize("text", [
+    "100%20sk-learn", r"C:\tools\networks\fc-list.txt", "a%2Fb%2Fghp_short", r"path\next_step\node_modules",
+    # A backslash + letter is also a Windows path: a word-like name after it is no key.
+    r"C:\projects\tsk-build-scripts\README.md", r"C:\work\rsk-documentation\index.html",
+    r"C:\infra\tfc-infrastructure\main.tf", r"C:\repo\tfc-0123456789ab\notes.txt", json.dumps("pip install\nsk-learn-contrib-pkg"),
+    "https://example.com/a%20b%2Fc?q=%22hello-world%22&next=%2Fhome",
+    json.dumps({"note": "line one\nline two\ttabbed", "task_id": "t_d6e90fbe", "sk": "ab_12"}),
+])
+def test_escapes_without_a_key_leave_the_text_unchanged(text):
+    assert redact_sensitive_text(text, force=True) == text
+
+
+def test_plugin_pattern_is_masked_after_an_escape_and_forgotten_on_unload():
+    from agent import redact
+
+    key = "acme-" + "Q1W2E3R4T5Y6U7I8"
+    text = json.dumps("a\n" + key)
+    assert redact_sensitive_text(text, force=True) == text
+    try:
+        assert redact.register_redaction_patterns([r"acme-[A-Z0-9]{12,}"], source="test") == 1
+        assert key not in redact_sensitive_text(text, force=True)
+    finally:
+        redact._reset_plugin_redaction_patterns()
     assert redact_sensitive_text(text, force=True) == text

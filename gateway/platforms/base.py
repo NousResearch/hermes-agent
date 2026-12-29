@@ -779,11 +779,11 @@ def _sqlite_files(name: str) -> tuple[str, ...]:
 # Credential stores at the HERMES_HOME root, denied per-file so skills/, logs/ and agent-written
 # files stay deliverable (cache subdirs are allowlisted BEFORE this). A superset of the
 # agent/file_safety.py read+write denies so exfil never trails the read guard. google_token.json's mtime bumps every turn (defeats the
-# recency window); CREDENTIAL_STORE_DIRS and webapp/ (the Webapp's credential) are whole trees.
+# recency window); CREDENTIAL_STORE_DIRS, webapp/ (the Webapp's credential) and cli-logins/ (added CLI accounts) are whole trees.
 _ROOT_CREDENTIAL_PATHS = (
     *HOME_ENV_FILES, "auth.json", "auth.lock", "credentials", "config.yaml", ".anthropic_oauth.json",
     "google_token.json", "google_client_secret.json", "google_oauth_pending.json", os.path.join("auth", "google_oauth.json"),
-    "webhook_subscriptions.json", *SECRET_CACHE_STORES, PROXY_TOKEN_FILE, *CREDENTIAL_STORE_DIRS, "webapp",
+    "webhook_subscriptions.json", *SECRET_CACHE_STORES, PROXY_TOKEN_FILE, *CREDENTIAL_STORE_DIRS, "webapp", "cli-logins",
     # Whole conversation history (every secret ever pasted into a chat) and the copied browser
     # cookie/login store; sessions/ is the legacy transcript dir. SQLite sidecars are listed
     # too: WAL mode touches state.db-wal on every write, so recency trust alone would leak them.

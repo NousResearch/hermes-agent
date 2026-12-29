@@ -79,6 +79,23 @@ def test_other_profiles_sandbox_credentials_are_refused(tmp_path, monkeypatch):
         assert validate_media_delivery_path(str(sandbox / ".claude.json")) is None, owner
 
 
+@pytest.mark.parametrize("name", [".credentials.json", ".claude.json", "settings.json", "auth.json"])
+def test_logins_of_added_cli_accounts_are_refused(tmp_path, monkeypatch, name):
+    """Desktop's "Add another account" signs in to a folder of its own under the profile's ``cli-logins/``."""
+    root = tmp_path / "root"
+    monkeypatch.setenv("HERMES_HOME", str(root / "profiles" / "a"))
+    monkeypatch.setattr("gateway.platforms.base._HERMES_ROOT", root)
+    monkeypatch.setattr("gateway.media_policy.media_delivery_strict", lambda: False)
+    for owner in (root / "profiles" / "a", root / "profiles" / "b", root):
+        login = owner / "cli-logins" / "some-cli" / "account-x1" / name
+        plain = owner / "notes" / "cli-logins" / name
+        for path in (login, plain):
+            path.parent.mkdir(parents=True)
+            path.write_text("AUTH_TOKEN=placeholder", encoding="utf-8")
+        assert validate_media_delivery_path(str(login)) is None, owner
+        assert validate_media_delivery_path(str(plain)) == str(plain.resolve())
+
+
 @pytest.mark.parametrize("mount, media", [
     ("", "/root/.netrc"),
     ("", "/root/.ssh/id_rsa"),
@@ -86,6 +103,7 @@ def test_other_profiles_sandbox_credentials_are_refused(tmp_path, monkeypatch):
     ("", "/root/.hermes/profiles/work/auth.json"),
     ("", "/root/.hermes/profiles/work/home/.netrc"),
     ("", "/root/.hermes/home/.netrc"),
+    ("", "/root/.hermes/cli-logins/some-cli/account-x1/.credentials.json"),
     (".hermes/profiles", "/root/.hermes/profiles/work/auth.json"),
     (".hermes/profiles/work", "/root/.hermes/profiles/work/auth.json"),
     (".netrc", "/root/.netrc"),

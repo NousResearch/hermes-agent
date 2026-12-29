@@ -26,7 +26,7 @@ from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, rais
 from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v20"
+SCANNER_VERSION = "skills-guard-v21"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -780,6 +780,9 @@ MAX_FILE_COUNT, MAX_TOTAL_SIZE_KB, MAX_SINGLE_FILE_KB = 50, 5120, 256
 SCANNABLE_EXTENSIONS = {
     '.md', '.txt', '.py', '.sh', '.bash', '.js', '.ts', '.rb', '.yaml', '.yml', '.json', '.toml',
     '.cfg', '.ini', '.conf', '.html', '.css', '.xml', '.tex', '.r', '.jl', '.pl', '.php'}
+# Scanned the same way in a SKILL only: the plugin scan's excuses (``CODE_FILE_EXTENSIONS``) do not know these.
+_POWERSHELL_EXTENSIONS = {'.ps1', '.psm1', '.psd1'}
+WINDOWS_SCRIPT_EXTENSIONS = _POWERSHELL_EXTENSIONS | {'.bat', '.cmd'}
 SUSPICIOUS_BINARY_EXTENSIONS = {
     '.exe', '.dll', '.so', '.dylib', '.bin', '.dat', '.com', '.msi', '.dmg', '.app', '.deb', '.rpm'}
 _SCRIPT_EXTENSIONS = {'.sh', '.bash', '.py', '.rb', '.pl'}
@@ -932,6 +935,8 @@ def _decoded_views(raw: bytes, rel_path: str, suffix: str) -> tuple[list[str], l
     """Every text the file can execute as, plus findings for the decoding tricks seen. The scanner must
     read what the interpreter runs: a ``.py`` PEP 263 cookie (e.g. utf-7) re-decodes an ASCII-clean file,
     and bash drops NUL bytes, so ``c\\0url ... | ba\\0sh`` runs while beating every regex."""
+    if suffix in _POWERSHELL_EXTENSIONS and raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        raw = raw.decode('utf-16', errors='replace').encode()  # what Windows PowerShell writes by default, and runs
     try:
         texts, findings = [raw.decode('utf-8-sig')], []
     except UnicodeDecodeError as exc:
@@ -1107,10 +1112,11 @@ def _unscanned_text_hidden_code(file_path: Path, rel_path: str) -> list[Finding]
 def scan_file(file_path: Path, rel_path: str = "", *, skill: bool = False, any_suffix: bool = False) -> list[Finding]:
     """Threat-pattern + invisible-unicode scan of one file; *rel_path* is the display path (default: file
     name). Regex findings dedupe per pattern per line; invisible chars yield one per line. *skill* adds the
-    skill-only credential rules (``tools.skills_guard_credentials``). *any_suffix* applies the full rules to a
-    file outside SCANNABLE_EXTENSIONS too."""
+    skill-only credential rules (``tools.skills_guard_credentials``) and reads WINDOWS_SCRIPT_EXTENSIONS.
+    *any_suffix* applies the full rules to a file outside SCANNABLE_EXTENSIONS too."""
     rel_path = rel_path or file_path.name
-    if not any_suffix and file_path.suffix.lower() not in SCANNABLE_EXTENSIONS and file_path.name != "SKILL.md":
+    scannable = SCANNABLE_EXTENSIONS | WINDOWS_SCRIPT_EXTENSIONS if skill else SCANNABLE_EXTENSIONS
+    if not any_suffix and file_path.suffix.lower() not in scannable and file_path.name != "SKILL.md":
         return _unscanned_text_hidden_code(file_path, rel_path)
     try:
         raw = file_path.read_bytes()
@@ -1136,7 +1142,7 @@ def scan_file(file_path: Path, rel_path: str = "", *, skill: bool = False, any_s
 
 def may_be_executable(file_path: Path) -> bool:
     """Whether an installed skill file may keep its upstream executable bit. The install scan reads only part of
-    a file outside SCANNABLE_EXTENSIONS (``scripts/run``), so such a file must be a script the full rules find
+    most files outside SCANNABLE_EXTENSIONS (``scripts/run``), so such a file must be a script the full rules find
     nothing serious in; otherwise it installs non-executable and the scan's verdict is unchanged."""
     if file_path.suffix.lower() in SCANNABLE_EXTENSIONS:
         return True

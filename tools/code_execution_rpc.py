@@ -189,7 +189,8 @@ def _result_error(result) -> str:
         return ""
     # Hidden like the script's own output: ``tool_errors`` stands beside it in the same result.
     from agent.redact import redact_code_output  # health: allow PLC0415 -- not loaded with this module
-    return hidden_head(str(error), 300, redact_code_output)
+    # Never empty: the call did fail, also when its error is one long secret.
+    return hidden_head(str(error), 300, redact_code_output) or "(error text hidden: it is a secret)"
 
 
 def tool_errors_since(tool_call_log: list, start: int = 0) -> list:

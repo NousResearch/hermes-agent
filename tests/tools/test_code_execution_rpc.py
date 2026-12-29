@@ -456,6 +456,12 @@ class TestScriptCallLogHidesSecrets(unittest.TestCase):
             self.assertNotIn(self._TOKEN[:9], error, pad)
             self.assertTrue(error.startswith("y" * min(pad, 200)))
 
+    def test_a_failed_call_is_listed_when_its_whole_error_is_a_secret(self):
+        key = "-----BEGIN PRIVATE KEY-----\n" + "MIIEvQIBADANBgkq" * 40 + "\n-----END PRIVATE KEY-----"
+        _, error = self._entry("ls", key)
+        self.assertTrue(error)
+        self.assertNotIn("MIIEvQIBADANBgkq", error)
+
     def test_text_without_a_secret_and_an_opted_out_user_see_what_they_saw(self):
         self.assertEqual(self._entry("z" * 200, "e" * 400), (str({"command": "z" * 200})[:80], "e" * 300))
         preview, error = self._entry(self._TOKEN, self._TOKEN, enabled=False)

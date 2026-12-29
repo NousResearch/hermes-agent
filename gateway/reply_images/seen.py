@@ -61,9 +61,11 @@ def _whole(url: str) -> re.Pattern[str]:
 
 def _as_first_written(messages: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """Stored rows with every copy of a message at the place of its first one. A tool result shortened
-    in place keeps its row, and its original is archived as a later row with the same uid."""
+    in place keeps its row, and its original is archived as a later row with the same uid. A summary may
+    carry the uid of the row it was merged into, but it is later text and stays where it is."""
     places: dict[Any, int] = {}
-    placed = [(places.setdefault(row.get("message_uid") or at, at), row) for at, row in enumerate(messages)]
+    placed = [(at if is_compaction_summary_message(row) else places.setdefault(row.get("message_uid") or at, at), row)
+              for at, row in enumerate(messages)]
     return [row for _place, row in sorted(placed, key=lambda pair: pair[0])]
 
 

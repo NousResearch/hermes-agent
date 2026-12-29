@@ -320,6 +320,23 @@ async def test_a_summary_merged_into_the_users_row_does_not_hide_what_the_user_s
 
 
 @pytest.mark.asyncio
+async def test_a_summary_merged_into_an_old_row_does_not_speak_before_the_tool_did(stored):
+    """The summary takes over the uid of the user's row, but it was written after everything it sums up."""
+    adapter, store, session_id = stored
+    for row in (_user("find a cat"), _model(call="{}"), _tool(f"page with {SEEN}"), _model("found one")):
+        store.append_to_transcript(session_id, row)
+    asked, *_middle, reply = store.load_transcript(session_id)
+    carrier = {**asked, "content": f"{SUMMARY_PREFIX}\nThe picture is {SEEN}\n\n{_SUMMARY_END_MARKER}\n\nfind a cat",
+               "_compressed_summary": True}
+    store.persistence.messages.compact(
+        session_id, [NewMessage.from_live(carrier), NewMessage.from_live(reply)], carried_tail_count=1)
+
+    await _reply(adapter, f"![cat]({SEEN})")
+
+    assert adapter.pictures == [SEEN]
+
+
+@pytest.mark.asyncio
 async def test_a_tool_result_shortened_in_place_still_counts_where_it_stood(stored):
     """The prune archives the full result as a later row than the reply that repeated its address."""
     adapter, store, session_id = stored

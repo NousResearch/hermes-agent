@@ -71,14 +71,21 @@ class TestRegisterAndDispatch:
         assert reg.get_entry("noargs") is not None
 
     @pytest.mark.parametrize("default", [Path("/x"), {1}, float("nan")])
-    def test_register_rejects_schema_json_cannot_encode(self, default):
-        """One unencodable value would fail every request's tool list (kilocode#15921)."""
+    def test_register_leaves_out_only_the_tool_whose_schema_json_cannot_encode(self, default, caplog):
+        """One unencodable value would fail every request's tool list (kilocode#15921); the tools
+        registered around it keep working."""
+        def register(ctx_reg):
+            for name, value in (("before", "x"), ("bad3", default), ("after", "x")):
+                ctx_reg.register(name=name, toolset="plug", handler=_dummy_handler, schema={
+                    "name": name, "description": "x", "parameters": {
+                        "type": "object", "properties": {"p": {"type": "string", "default": value}}}})
         reg = ToolRegistry()
-        bad = {"name": "bad3", "description": "x", "parameters": {
-            "type": "object", "properties": {"p": {"type": "string", "default": default}}}}
-        with pytest.raises(ValueError, match="bad3.*JSON-serializable"):
-            reg.register(name="bad3", toolset="core", schema=bad, handler=_dummy_handler)
-        assert reg.get_entry("bad3") is None
+        with caplog.at_level(logging.ERROR):
+            register(reg)
+        assert "bad3" in caplog.text and "not JSON-serializable" in caplog.text
+        sent = reg.get_definitions({"before", "bad3", "after"})
+        assert [d["function"]["name"] for d in sent] == ["after", "before"]
+        json.dumps(sent, allow_nan=False)
 
 
     def test_cross_mcp_toolsets_do_not_overwrite_atomically(self, caplog):

@@ -97,14 +97,21 @@ def test_local_guard_unreadable_start_time_live_leader_is_best_effort(monkeypatc
 
 
 @pytest.mark.parametrize("kill", ["_kill_process_group_posix", "_force_kill_group_posix"])
-@pytest.mark.parametrize("returncode, signalled", [(None, True), (0, False)])
-def test_local_guard_without_baseline_signals_only_an_unreaped_leader(
-        monkeypatch, killpg_calls, kill, returncode, signalled):
-    """No spawn-time baseline: a child we have not reaped still holds its pid, so its group is ours;
-    a live process at the number of a reaped leader is a stranger's."""
+@pytest.mark.parametrize("returncode, pid_in_use, signalled", [
+    (None, True, True),   # not reaped: the child still holds its pid
+    (0, True, False),     # reaped, and a process has the number: a stranger's
+    (0, False, True),     # reaped, number free: what is left of the group is ours
+])
+def test_local_guard_without_baseline_asks_whether_the_pid_is_still_ours(
+        monkeypatch, killpg_calls, kill, returncode, pid_in_use, signalled):
     from terminal_backends import local
 
-    monkeypatch.setattr("gateway.status.get_process_start_time", lambda pid: RECORDED)
+    def fake_kill(_pid, _sig):
+        if not pid_in_use:
+            raise ProcessLookupError
+
+    monkeypatch.setattr(os, "kill", fake_kill)
+    monkeypatch.setattr("gateway.status.get_process_start_time", lambda pid: None)  # must not decide it
     proc = _fake_proc()
     del proc._hermes_pgid_start
     proc.poll = lambda: returncode

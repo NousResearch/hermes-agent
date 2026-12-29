@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 
+import psutil
 import pytest
 
 from terminal_backends.environment_processes import LongLivedProcessMixin
@@ -203,7 +204,7 @@ def test_stopping_an_exited_process_spares_the_process_that_got_its_pid(tmp_path
     other = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True,
                              start_new_session=True)
     assert other.stdout is not None
-    others = [int(pid) for pid in other.stdout.readline().split()]
+    others = [psutil.Process(int(pid)) for pid in other.stdout.readline().split()]
     if script is _MEMBER_WITHOUT_LEADER:
         other.wait(timeout=10)
     env = LocalEnvironment(cwd=str(tmp_path))
@@ -211,16 +212,16 @@ def test_stopping_an_exited_process_spares_the_process_that_got_its_pid(tmp_path
         env.start_process("svc", ["true"])
         exited = env._long_lived()["svc"]
         exited.wait(timeout=10)
-        exited.pid = exited._hermes_pgid = others[0]  # the kernel handed the freed number out again
+        exited.pid = exited._hermes_pgid = others[0].pid  # the kernel handed the freed number out again
 
         env.stop_process("svc")
 
-        other.poll()  # reap it if it was killed, so a zombie does not read as alive
-        assert [pid for pid in others if _wait_gone(pid, timeout=0.5)] == []
+        psutil.wait_procs(others, timeout=0.5)
+        assert [p.pid for p in others if not p.is_running() or p.status() == psutil.STATUS_ZOMBIE] == []
     finally:
-        for pid in others:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(pid, signal.SIGKILL)
+        for process in others:
+            with contextlib.suppress(psutil.NoSuchProcess):
+                process.kill()
         other.wait(timeout=10)
         other.stdout.close()
         env.cleanup()

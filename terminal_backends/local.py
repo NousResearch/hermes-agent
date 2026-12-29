@@ -1365,8 +1365,18 @@ def _leader_is_ours(pgid, expected_start, proc) -> bool:
     When the current reading is unreadable, keep the legacy best-effort behaviour rather
     than refusing to kill: only a LIVE leader with a different start time proves recycling.
     Without a baseline, ``proc`` decides: the kernel keeps a child's pid until we reap it,
-    so a live process at the number of a reaped leader is somebody else's."""
+    so a process at the number of a reaped leader is somebody else's."""
     if pgid is None:
+        return False
+    if expected_start is None:
+        if proc.poll() is None:
+            return True
+        try:
+            os.kill(pgid, 0)  # windows-footgun: ok — POSIX existence probe; a zombie leader counts too
+        except ProcessLookupError:
+            return True  # nobody took the number: what is left of the group is ours
+        except OSError:
+            pass
         return False
     from gateway.status import get_process_start_time, start_time_fingerprints_match
     try:
@@ -1378,8 +1388,6 @@ def _leader_is_ours(pgid, expected_start, proc) -> bool:
         # member of the group lives, so the group (if it still exists) is ours and its
         # reparented grandchildren still need the signal; an empty group is just ESRCH.
         return True
-    if expected_start is None:
-        return proc.poll() is None
     try:
         return start_time_fingerprints_match(expected_start, current)
     except (TypeError, ValueError):  # junk fingerprints: best-effort, never break signalling

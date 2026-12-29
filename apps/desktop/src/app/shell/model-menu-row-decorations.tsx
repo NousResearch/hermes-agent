@@ -2,6 +2,7 @@ import { isValidElement, type ReactElement, type ReactNode, useMemo } from 'reac
 
 import { ErrorBoundary } from '@/components/error-boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
+import { resolveModelBrandIcon } from '@/lib/brand-icon'
 
 /**
  * Model menu row decorations — a plugin's per-model mark inside the native
@@ -75,6 +76,14 @@ export function useModelMenuRowDecoration({ label, model, provider }: ModelMenuR
         }
       } catch {
         // Decline on throw: the next contribution, then the bare row, wins.
+      }
+    }
+
+    if (result.icon === undefined) {
+      const Brand = resolveModelBrandIcon(`${provider} ${model} ${label}`)
+
+      if (Brand) {
+        result.icon = <Brand aria-hidden title="" />
       }
     }
 

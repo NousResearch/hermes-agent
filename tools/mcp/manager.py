@@ -43,6 +43,7 @@ from tools.mcp.models import (
 )
 from tools.mcp.policy import _check_circuit_breaker
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
+from tools.mcp.server_icons import extract_server_icons
 from hermes_cli.profile_env import is_process_home
 
 logger = logging.getLogger("tools.mcp.client")
@@ -934,7 +935,6 @@ def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runt
             # stays attached after `session` closes so historical chat rows keep their mark.
             init_result = getattr(server, "initialize_result", None)
             if init_result is not None:
-                from tools.mcp.server_icons import extract_server_icons  # health: allow PLC0415 -- leaf helper
                 icon_url, icon_url_dark = extract_server_icons(init_result)
                 if icon_url:
                     entry["icon_url"] = icon_url

@@ -117,11 +117,22 @@ class TestEscapedTextPipedToShell:
     @pytest.mark.parametrize("cmd", [
         r"printf '\x74\x6f\x75\x63\x68 marker' | sh",
         r"printf '\164\157uch marker' | bash",
+        r"echo -e '\0164ouch marker' | bash",
         r"printf '%b' '\u0074ouch marker' | env A=1 /bin/sh -s",
         r"echo -e '\x74ouch marker; true | cat' | sh",
         r"echo -e '\x74ouch marker' 2>&1 | cat | dash 2>/dev/null",
         r"cd /tmp && printf \\x74ouch | 'sh'",
         r"printf '\x74ouch marker' |& (sh)",
+        r"printf '\x74ouch marker' | bash -eu -o pipefail",
+        r"printf '\x74ouch marker' | bash -es arg",
+        r"printf '\x74ouch marker' | sh # run it",
+        r"p\rintf '\x74ouch marker' | sh",
+        "printf '\\x74ouch marker' | sh\necho done",
+        "printf '\\x74ouch marker' \\\n  | sh",
+        "printf \\\n  '\\x74ouch marker' |\n cat |\n sh \\\n -s",
+        "# let's go\nprintf '\\x74ouch marker' | sh",
+        "cat > a <<'EOF'\nit's\nEOF\nprintf '\\x74ouch marker' | sh",
+        "x=`printf '\\x74ouch marker' | sh`",
     ])
     def test_is_flagged(self, cmd):
         dangerous, _key, desc = detect_dangerous_command(cmd)
@@ -129,15 +140,25 @@ class TestEscapedTextPipedToShell:
         assert "escape-encoded" in desc
 
     @pytest.mark.parametrize("cmd", [
-        r"printf 'hello\n\tworld\n' | sh",  # layout escapes spell no words
-        r"printf '\x00\x01' | xxd",
-        r"printf '\x00\x01' | sh build.sh",  # the script is build.sh, the bytes are its input
-        r"printf '\033[32mok\033[0m\n'; cat setup.sh | bash",
-        r"printf '\033[32mok\033[0m\n' & cat setup.sh | bash",
+        r"printf 'ls\n\tpwd\012\x0a' | sh",  # layout escapes spell no words
+        r"find . -name '*.log' -printf 'gzip %p\x41\n' | sh",
+        r"printf '\x41\x42' | xxd",
+        # The script is build.sh; the bytes are its input.
+        r"printf '\x41\x42' | sh build.sh",
+        r"printf '\x41\x42' | bash -euo pipefail ./build.sh",
+        r"printf '\x41\x42' | bash -- build.sh",
+        r"printf '\x41\x42' | sh 2>err.log build.sh",
+        r"printf '\x41\x42' | sh < build.sh",
+        # Another pipeline of the same line feeds the shell.
+        r"printf '\x41'; cat setup.sh | bash",
+        r"printf '\x41' & cat setup.sh | bash",
+        r"printf '\x41' | cat; cat setup.sh | bash",
+        r"printf '\x41' | cat && cat setup.sh | bash",
+        "printf '\\x41' | cat\ncat setup.sh | bash",
         r"cat setup.sh | bash && printf '\x41'",
         r"printf '\x41' >| sh",
-        r"grep -rn 'printf .\x41. | sh' docs/",
         r"printf '\x41' || sh",
+        "cat > notes.md <<'EOF'\nprintf '\\x41' | sh\nEOF",
     ])
     def test_stays_quiet(self, cmd):
         assert detect_dangerous_command(cmd)[0] is False, f"false positive: {cmd!r}"

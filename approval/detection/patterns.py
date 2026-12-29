@@ -1932,7 +1932,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         yield description
     if _is_shell_token_spliced_gateway_lifecycle(command):
         yield _GATEWAY_LIFECYCLE_SPLICE_DESCRIPTION
-    yield from escaped_output_findings(command, _mask_quoted_prose, _ESCAPED_OUTPUT_SINK_RE)
+    yield from escaped_output_findings(command, _command_detection_variants, _ESCAPED_OUTPUT_SINK_RE)
     if _HIDDEN_VARIATION_SELECTOR_RE.search(command):
         yield _INVISIBLE_UNICODE_DESCRIPTION
 

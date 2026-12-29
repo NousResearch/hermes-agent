@@ -214,6 +214,20 @@ def note_compression(authority, ref, live, agent=None) -> None:
         with contextlib.suppress(AttributeError, KeyError):  # a runner without an agent cache has none
             agent = authority.agent(ref)
     live.compression_count = carried_compression_count(live, agent) + 1
+    _store_compression_count(authority, ref, live.compression_count)
+
+
+def _store_compression_count(authority, ref, count: int) -> None:
+    """Keep the conversation's row at least at ``count`` (#146153): a compaction no local agent committed (the
+    gateway's own compress, whose compressor was never bound to the row) would otherwise be lost on restart,
+    when the live count is gone and the next agent restores the row's. Best-effort: the live count stands."""
+    from gateway.session_persistence import authority_persistence
+
+    with contextlib.suppress(Exception):  # health: allow BLE001 -- display bookkeeping never fails the commit
+        lineage = authority_persistence(authority).lineage
+        target = lineage.tip(ref.session_id)
+        if count > lineage.compression_count(target):
+            lineage.set_compression_count(target, count)
 
 
 def _transcript_mark(authority, ref) -> tuple:

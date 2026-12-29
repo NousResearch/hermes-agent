@@ -124,7 +124,9 @@ interface SidebarSessionsSectionProps {
    *  showed, so it decides Archive vs Unarchive. */
   onArchiveSession: (sessionId: string, session?: SessionInfo) => void
   onBranchSession?: (sessionId: string, profile?: string, session?: SessionInfo) => void
-  onTogglePin: (sessionId: string) => void
+  /** `session` is the clicked row: its (connection, profile) decides which same-id copy the
+   *  pin write targets. */
+  onTogglePin: (sessionId: string, session?: SessionInfo) => void
   onToggleUnread: (sessionId: string) => void
   onNewSessionInWorkspace?: (path: null | string, owner?: NewSessionOwner) => void
   /** Create a new session as a tile at a drop target (drag from a project "+"). */
@@ -298,7 +300,7 @@ export function SidebarSessionsSection({
         onArchive: () => onArchiveSession(session.id, session),
         onBranch: onBranchSession ? () => onBranchSession(session.id, session.profile, session) : undefined,
         onDelete: () => onDeleteSession(session.id, session),
-        onPin: () => onTogglePin(sessionPinId(session)),
+        onPin: () => onTogglePin(sessionPinId(session), session),
         onToggleUnread: () => onToggleUnread(session.id),
         onResume: () => onResumeSession(session.id, session),
         reorderable: draggable && !branchStem,

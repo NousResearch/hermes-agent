@@ -497,6 +497,8 @@ export const arRedesign: RedesignOverlay = {
       showAllCount: count => `إظهار كل المحادثات (${count})`
     },
     row: {
+      pinFailed: 'تعذر تثبيت المحادثة',
+      unpinFailed: 'تعذر إلغاء تثبيت المحادثة',
       ownedByProfile: profile => `تابعة للوكيل ${profile}`,
       copyIdFailed: 'فشل نسخ معرّف المحادثة',
       sessionActions: 'إجراءات المحادثة',

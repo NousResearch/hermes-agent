@@ -45,6 +45,7 @@ from terminal_backends.remote_common import (
     wait_remote_kills,
 )
 from terminal_backends.streams import exec_prefix
+from tools.context import refuse_after_dropped_question
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,7 @@ class _Foreground:
         self._closing = False
 
     def refuse_if_closing(self) -> None:
+        refuse_after_dropped_question()  # a prefix can ask the user (``ctx.request_approval``)
         if self._closing:
             raise EnvironmentConnectionError("The terminal sandbox is closed")
 

@@ -99,16 +99,16 @@ def codex_account_headers(access_token: str) -> dict[str, str]:
     return headers
 
 
-def _codex_compression_enabled() -> bool:
-    """``agent.codex_request_compression`` (default on)."""
+def codex_agent_flag(key: str) -> bool:
+    """A default-on ``agent.codex_*`` transport switch; off when the config cannot be read."""
     from hermes_cli.config_backend import ConfigBackendUnavailable
     try:
         from hermes_cli.config import cfg_get, load_config_readonly
-        return cfg_get(load_config_readonly(), "agent", "codex_request_compression", default=True) is not False
+        return cfg_get(load_config_readonly(), "agent", key, default=True) is not False
     # The caller drops its whole HTTP client on an exception, and a refused backend read is a
-    # SystemExit that would end the gateway turn worker; plain JSON is the safe answer for both.
-    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- unreadable config keeps plain JSON
-        logger.warning("Could not read agent.codex_request_compression; sending plain JSON", exc_info=True)
+    # SystemExit that would end the gateway turn worker; the plain HTTP request is the safe answer for both.
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- unreadable config keeps plain HTTP
+        logger.warning("Could not read agent.%s; leaving it off", key, exc_info=True)
         return False
 
 
@@ -124,7 +124,7 @@ def codex_request_compression_hooks(base_url: str, *, async_mode: bool = False) 
     raw body rides along for :func:`codex_zstd_replay_client_cls` to resend once as plain JSON.
     Uses the stdlib codec (Python 3.14+); custom endpoint URLs always get plain JSON.
     """
-    if not is_official_codex_base_url(base_url) or not _codex_compression_enabled():
+    if not is_official_codex_base_url(base_url) or not codex_agent_flag("codex_request_compression"):
         return None
     try:
         from compression import zstd

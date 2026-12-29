@@ -1693,7 +1693,7 @@ class GatewayBusySessionMixin:
         self, source: SessionSource, canonical_cmd: str, *alternatives: str
     ) -> Optional[str]:
         """Denial message if ``source`` cannot run ``canonical_cmd``, else None (both dispatch paths
-        use it so an in-flight agent can't bypass admin gating; no ``allow_admin_from`` → None)."""
+        use it so an in-flight agent can't bypass admin gating; a person with no ``allow_admin_from`` → None)."""
         from gateway.slash_access import display_command, policy_for_runner_source
         if not canonical_cmd:
             return None

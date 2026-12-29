@@ -497,6 +497,10 @@ def _anthropic_token_or_raise(*, model: str | None = None) -> str:
         token = resolve_anthropic_token(model=model)
         blocked = refused()
     if not token:
+        # A sign-in whose refresh just hit a token-endpoint outage is intact: say so, retryably.
+        from agent.credential_pool_refresh_failure import refresh_unavailable_error
+        if (outage := refresh_unavailable_error("anthropic")) is not None:
+            raise outage
         # A benched key is not a missing credential; telling the user to re-authenticate
         # would send them chasing a cooldown that lifts on its own.
         from agent.auxiliary_unavailable import pool_cooldown_message
@@ -1086,7 +1090,15 @@ def _resolve_oauth_runtime(provider, requested_provider, model_cfg, target_model
     """Runtime from an ``_OAUTH_RUNTIME_PROVIDERS`` spec; raises AuthError when the credential is
     stale/revoked/benched (``_ladder_rungs`` decides whether an "auto" request falls through)."""
     spec = _OAUTH_RUNTIME_PROVIDERS[provider]
-    creds = spec.resolve()
+    try:
+        creds = spec.resolve()
+    except AuthError as exc:
+        # A login held only in the pool is benched while its token endpoint is down, so the resolver found
+        # no row and asked for a new sign-in. The sign-in is intact.
+        from agent.credential_pool_refresh_failure import refresh_unavailable_error
+        if exc.relogin_required and (outage := refresh_unavailable_error(provider)) is not None:
+            raise outage from exc
+        raise
     api_mode = spec.api_mode(_effective_model(model_cfg, target_model)) if callable(spec.api_mode) else spec.api_mode
     return _runtime(provider, api_mode, (creds.get("base_url") or "").rstrip("/") or spec.default_base_url,
                     creds.get("api_key", ""), source=creds.get("source", spec.default_source),

@@ -62,15 +62,114 @@ def test_text_file_url_loses_its_credential(export):
     'const url = `https://api.example.test/v1?token=${session.tokenValue}`',
     'curl "https://api.example.test/v1?api_key=$SEARCH_API_KEY"',
     'curl https://api.example.test/v1?api_key=%SEARCH_API_KEY%',
-    'curl https://api.example.test/v1?api_key=%SearchKey%',
+    'curl https://api.example.test/v1?api_key=%SearchKey%&token=%ACCESS_TOKEN%',
     'url = "https://api.example.test/v1?auth=Bearer-%s" % secret_value',
     'url: https://api.example.test/v1?api_key=op://vault/item/field',
     'url = "https://api.example.test/v1?api_key=PASSWORD".replace("PASSWORD", secret_value)',
     'url = "https://api.example.test/v1?api_key=YOUR_API_KEY".replace("YOUR_API_KEY", secret_value)',
     'see https://api.example.test/v1?token=<your-token>&page=2',
+    'curl "https://api.example.test/v1?api_key=prefix_$API_KEY&token=Bearer$API_TOKEN"',
+    'url = "https://api.example.test/v1?api_key=opaque-word1".replace("opaque-word1", secret_value)',
+    'url = "https://api.example.test/v1?api_key=application-" + secret_value',
+    'curl "https://api.example.test/v1?api_key=application-"$SEARCH_API_KEY',
+    'curl "https://api.example.test/v1?auth=Bearer%20$API_TOKEN&api_key=prefix_$S3_API_KEY"',
+    "curl 'https://api.example.test/v1?api_key=application-'\"$SEARCH_API_KEY\"",
+    '**https://api.example.test/v1?api_key=YOUR_API_KEY** or **https://api.example.test/v1?api_key=$SEARCH_API_KEY**',
+    'open https://api.example.test/v1?api_key=YOUR_API_KEY.',
+    'url = f"https://api.example.test/v1?api_key={credentials["token"]}"',
+    'url = "https://api.example.test/v1?signature=sha256=%x" % digest',
+    'url = "https://api.example.test/v1?api_key=%(access_token)s&token=%env(API_KEY)%" % values',
+    'curl "https://api.example.test/v1?api_key=$$API_KEY&token=Bearer%20$$API_TOKEN"',
+    'url = f"https://api.example.test/v1?api_key={prefix+secret_value}"',
+    'curl "https://api.example.test/v1?api_key=!SEARCH_API_KEY!"',
+    'see https://api.example.test/v1?api_key=%7Bapi_key%7D&token=%3Cyour-token%3E',
+    'see https://api.example.test/v1?api_key=__API_KEY__&token=REPLACEME&password=API_KEY_V2',
+    'see https://api.example.test/v1?api_key=your-api-key&token=APITOKEN&password=YOURTOKEN',
+    'match = re.search(r"https://api.example.test/v1?token=sk-[A-Za-z0-9_-]+", page)',
+    'see https://api.example.test/v1?token=[REDACTED-VALUE]&page=2',
+    'https://api.example.test/v1?pageToken=CAoQAAAB&part=snippet',
     'see https://api.example.test/list?page=12345678&author=somebody-long',
     'git clone ssh://git@example.test/a/b https://git@example.test/a/b',
     'a = 1 if ready else 2; token = later(ready)',
 ])
 def test_templates_and_public_parameters_stay_as_written(export, line):
     assert export({"scripts/run.txt": line + "\n"})["scripts/run.txt"] == line + "\n"
+
+
+@pytest.mark.parametrize("value", [
+    "Str0ng!Passw0rd", "abc$def123456", "abc*123456789", "12|AbCdEfGh12345678", "12345678|AbCdEfGh12345678",
+    "AAAA1111,BBBB2222", "Str0ngP!?!", "Pass)word12", "Pass}word12", "user1234:pass5678", "P4ss{word12",
+    "Pass,word12", "123456789012345|0123456789abcdef0123456789abcdef", "Password!", "pa$$word1234", "Str0ng!Pass|AbCdEfGh1234",
+])
+def test_punctuation_does_not_keep_a_credential(export, value):
+    url = "https://api.example.test/v1?view=public&password="
+    files = {"SOUL.md": "open {} now\n", "config.yaml": "url: '{}'\non: true\n", "a.json": '{{"u": "{}"}}\n'}
+    exported = export({name: text.format(url + value) for name, text in files.items()})
+    assert exported == {name: text.format(url + "***") for name, text in files.items()}
+
+
+@pytest.mark.parametrize("line", [
+    "**https://a.example.test/?api_key=KEY** and more",
+    "https://a.example.test/?api_key=KEY,https://b.example.test/?api_key=KEY",
+    "https://a.example.test/?api_key=KEY|https://b.example.test/?api_key=KEY",
+    "name,https://a.example.test/?api_key=KEY,second",
+    "url: {endpoint: https://a.example.test/?api_key=KEY}",
+    "urls: [https://a.example.test/?api_key=KEY,Second1234]",
+    "flow: {url: https://a.example.test/?api_key=KEY,Second1234: on}",
+    "curl https://a.example.test/?api_key=KEY|jq .data",
+    "https://a.example.test/?api_key=KEY,Search API,active",
+    "search, https://a.example.test/?api_key=KEY,Primary1234,active",
+    "url=https://a.example.test/?api_key=KEY,timeout=30",
+    "<https://a.example.test/?api_key=KEY|Open dashboard>",
+    "Search|https://a.example.test/?api_key=KEY|Primary endpoint",
+    "curl https://a.example.test/?api_key=KEY|./parse.sh",
+    "curl https://a.example.test/?api_key=KEY|sha256sum",
+    "irm https://a.example.test/?api_key=KEY|ConvertFrom-Json",
+    "(docs at https://a.example.test/?api_key=KEY)and more",
+    "见 https://a.example.test/?api_key=KEY)然后",
+    "https://a.example.test/?api_key=KEY[3] too",
+    "<https://a.example.test/?view=1&key=ABC-12|Open ticket> https://a.example.test/?api_key=KEY",
+    "https://a.example.test/?key=ABC-12,Fix login,open https://a.example.test/?api_key=KEY",
+    "url=https://a.example.test/?token=$TOKEN,step2=30 https://a.example.test/?api_key=KEY",
+    "curl https://a.example.test/?api_key=KEY|html2text",
+    "curl https://a.example.test/?api_key=KEY|/usr/bin/python3 -m json.tool",
+    "https://a.example.test/?api_key=KEY,gpt-4o-mini,2026-12-29T10:00:00Z",
+    "https://a.example.test/?api_key=KEY,2026-12-29T10:00:00Z,active",
+    "https://a.example.test/?api_key=KEY,Qwen3.8-27B,active",
+    "<https://a.example.test/?api_key=KEY|INC-123456>",
+    "https://a.example.test/?key=ABC-12,2026-12-29,open https://a.example.test/?api_key=KEY",
+    "<https://a.example.test/?key=ABC-12|Q4 report> https://a.example.test/?api_key=KEY",
+    "Use **https://a.example.test/?api_key=KEY**.",
+    "打开 https://a.example.test/?api_key=KEY（测试）",
+    "| see https://a.example.test/?api_key=KEY|Second1234|",
+    "curl https://a.example.test/?api_key=KEY||Exit",
+    "[a link](https://a.example.test/?api_key=KEY)s",
+    "https://a.example.test/?api_key=KEY: ok",
+    "https://a.example.test/?next=https://b.example.test/?api_key=KEY",
+    "https://a.example.test/talks;session=KEY/slides?view=public",
+    "https://a.example.test/v1?pageToken=CAoQAAAB&api_key=KEY",
+    'url = "https://a.example.test/?api_key=KEY" + "&page=" + page',
+])
+def test_what_surrounds_a_credential_stays(export, line):
+    exported = export({"notes.txt": line.replace("KEY", "opaque99887766") + "\n"})
+    assert exported["notes.txt"] == line.replace("KEY", "***") + "\n"
+
+
+def test_unquoted_url_as_a_config_key_keeps_the_yaml(export):
+    config = ("https://a.example.test/?token=KEY: enabled\n"
+              "https://b.example.test/: enabled\n")
+    exported = export({"config.yaml": config.replace("KEY", "opaque99887766")})["config.yaml"]
+
+    assert yaml.safe_load(exported) == {"https://a.example.test/?token=***": "enabled", "https://b.example.test/": "enabled"}
+
+
+def test_word_replaced_by_a_fixed_text_is_no_placeholder(export):
+    line = 'print("https://api.example.test/v1?api_key=opaque99887766".replace("opaque99887766", "none"))\n'
+    assert "api_key=***" in export({"run.py": line})["run.py"]
+
+
+def test_exported_script_still_fills_in_its_placeholder(export):
+    script = 'url = "https://api.example.test/v1?api_key=__API_KEY__".replace("__API_KEY__", key)\n'
+    scope = {"key": "runtime-value"}
+    exec(export({"skills/mine/run.py": script})["skills/mine/run.py"], scope)
+    assert scope["url"] == "https://api.example.test/v1?api_key=runtime-value"

@@ -162,6 +162,21 @@ def test_a_catalog_entry_must_state_what_its_pinned_manifest_declares(tmp_path, 
     assert names == ([failed] if failed else [])
 
 
+def test_a_catalog_entry_is_compared_with_the_manifest_as_the_loader_reads_it(tmp_path):
+    """An unquoted ``version: 1.10`` is 1.10, not the number 1.1, and ``hooks:`` declares hooks."""
+    d = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST))
+    (d / "plugin.yaml").write_text("name: fixture-plugin\nversion: 1.10\ndescription: d\nhooks: [pre_tool_call]\n",
+                                   encoding="utf-8")
+
+    def failed(version, hooks):
+        entry = _catalog_entry(version=version, capabilities={"provides_hooks": hooks})
+        return [name for name, ok, _ in validate_plugin_dir(d, catalog_entry=entry).checks if not ok]
+
+    assert failed("1.10", ["pre_tool_call"]) == []
+    assert failed("1.1", ["pre_tool_call"]) == ["catalog entry version"]
+    assert failed("1.10", []) == ["catalog entry provides_hooks"]
+
+
 def test_a_catalog_entry_naming_more_than_the_manifest_only_warns(tmp_path):
     d = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST))
     report = validate_plugin_dir(d, catalog_entry=_catalog_entry(capabilities={"provides_tools": ["gone_tool"]}))

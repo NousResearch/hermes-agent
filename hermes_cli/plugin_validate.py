@@ -19,7 +19,6 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -30,7 +29,9 @@ from hermes_cli.plugin_validate_desktop import check_desktop_surface
 from hermes_cli.plugin_validate_private_imports import check_private_imports
 from hermes_cli.plugin_validate_locales import check_language_packs
 from hermes_cli.plugin_identity import _same_dir, bundled_plugins_dir, tree_key
-from hermes_cli.plugins_manifest import _CONFIG_SCHEMA_TYPES, MANIFEST_FILES, companion_providers, legacy_config_key
+from hermes_cli.plugins_manifest import (
+    _CONFIG_SCHEMA_TYPES, MANIFEST_FILES, companion_providers, legacy_config_key, package_manifest_version,
+)
 from hermes_cli._startup_fast import project_root_str
 from utils.files import read_regular_text
 
@@ -242,9 +243,9 @@ def _same_version(label: str, declared: str) -> bool:
         return False
 
 
-def _check_entry_version(report: ValidationReport, manifest: Mapping[str, Any], entry: Optional[PluginCatalogEntry]) -> None:
-    """The entry's ``version`` label is the pinned manifest's (catalog rule 14). Both are optional."""
-    version = str(manifest.get("version") or "").strip()
+def _check_entry_version(report: ValidationReport, plugin_dir: Path, entry: Optional[PluginCatalogEntry]) -> None:
+    """The entry's ``version`` label, when it has one, is the pinned manifest's (catalog rule 14)."""
+    version = package_manifest_version(plugin_dir)
     if entry is not None and entry.version and version:
         report.add("catalog entry version", _same_version(entry.version, version),
                    f"entry says {entry.version}, the pinned manifest {version}")
@@ -257,7 +258,7 @@ def _check_entry_capabilities(report: ValidationReport, manifest: dict, entry: O
     if entry is None:
         return
     for key in ("provides_tools", "provides_hooks", "provides_middleware", "requires_env"):
-        raw = manifest.get(key)
+        raw = manifest.get(key, manifest.get("hooks") if key == "provides_hooks" else None)  # as the loader reads it
         declared = {str(item.get("name") if isinstance(item, dict) else item)
                     for item in (raw if isinstance(raw, list) else ())}
         listed = set(getattr(entry.capabilities, key))
@@ -784,7 +785,7 @@ def validate_plugin_dir(
     _check_legacy_config_key(report, manifest, plugin_dir)
     _check_requires_env(report, manifest)
     _check_oauth(report, manifest, plugin_dir)
-    _check_entry_version(report, manifest, catalog_entry)
+    _check_entry_version(report, plugin_dir, catalog_entry)
     _check_entry_capabilities(report, manifest, catalog_entry)
     _check_loadable(report, plugin_dir, manifest)
     _check_python_dependencies(report, plugin_dir)
@@ -967,7 +968,7 @@ def _validate_portable_plugin(report: ValidationReport, plugin_dir: Path,
         bool(name),
         "name present" if name else "plugin.json missing required 'name'",
     )
-    _check_entry_version(report, manifest, catalog_entry)
+    _check_entry_version(report, plugin_dir, catalog_entry)
     from hermes_cli.agent_plugins import manifest_config_schema
     _check_config_spec(report, {"config_schema": manifest_config_schema(manifest)})
     for server_name, config in package.mcp_servers.items():

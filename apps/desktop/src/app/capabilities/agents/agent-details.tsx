@@ -302,13 +302,27 @@ interface DetailsProps {
   onClose: () => void
 }
 
-export function AgentDetails({ recipe, market, busy, setBusy, onClose }: DetailsProps) {
+interface ReleaseProps extends DetailsProps {
+  naming: [creating: boolean, setCreating: (value: boolean) => void]
+  title: [custom: string | undefined, setCustom: (value?: string) => void]
+}
+
+/** The machine's own release can replace the hosted one in an open sheet. All that was read for the old
+ *  release starts over, but the name the user typed for the new copy stays. */
+export function AgentDetails(props: DetailsProps) {
+  const naming = useState(false)
+  const title = useState<string>()
+  const { version, sha } = props.recipe
+  return <ReleaseDetails {...props} key={JSON.stringify([version, sha])} naming={naming} title={title} />
+}
+
+function ReleaseDetails({ recipe, market, busy, setBusy, onClose, naming, title }: ReleaseProps) {
   const copy = useMarketCopy()
   const connections = useConnectionsCopy()
   const { t } = useI18n()
   const [selected, setSelected] = useState<string>()
-  const [creating, setCreating] = useState(false)
-  const [custom, setCustom] = useState<string>()
+  const [creating, setCreating] = naming
+  const [custom, setCustom] = title
   const [created, setCreated] = useState<CatalogProfile[]>([])
   const [error, setError] = useState<string>()
   const [warnings, setWarnings] = useState<string[]>([])

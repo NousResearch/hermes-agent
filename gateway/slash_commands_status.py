@@ -393,7 +393,10 @@ class GatewayStatusCommandsMixin:
                     idle_seconds = 0.0
                 idle = f"{max(0.0, idle_seconds):.0f}s"
                 desc = summary.get("last_activity_desc", "")
-                detail_parts = [f"iter {iterations}", f"idle {idle}"]
+                detail_parts = [
+                    t("gateway.status.iteration_detail", iterations=iterations),
+                    t("gateway.status.idle_detail", idle=idle),
+                ]
                 if desc:
                     detail_parts.append(str(desc))
                 state = t("gateway.status.state_running_detail", detail=", ".join(detail_parts))

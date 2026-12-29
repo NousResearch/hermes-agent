@@ -876,3 +876,40 @@ async def test_status_sentinel_not_treated_as_running():
     # Must NOT show "Yes" — sentinel is pending, not running
     assert "Yes" not in result
     assert "Starting up" in result
+
+
+@pytest.mark.asyncio
+async def test_status_localizes_pending_and_running_detail(monkeypatch):
+    """The pending state, running-detail template, and iter/idle labels all render in the active locale."""
+    from agent import i18n
+    from gateway.run import _AGENT_PENDING_SENTINEL
+
+    monkeypatch.setenv("HERMES_LANGUAGE", "de")
+    i18n.reset_language_cache()
+    try:
+        pending_runner = _make_runner(_status_session_entry())
+        pending_runner._running_agents[build_session_key(_make_source())] = _AGENT_PENDING_SENTINEL
+        pending = await pending_runner._handle_message(_make_event("/status"))
+        assert "**Agent läuft:** Startet ⏳" in pending
+        pending_line = next(line for line in pending.splitlines() if "**Agent läuft:**" in line)
+        for english in ("Starting up", "Yes", "iter", "idle"):
+            assert english not in pending_line, pending_line
+
+        running_runner = _make_runner(_status_session_entry())
+        running_agent = SimpleNamespace(
+            get_activity_summary=lambda: {
+                "api_call_count": 3,
+                "max_iterations": 50,
+                "seconds_since_activity": 2.5,
+                "last_activity_desc": "calling web_search",
+            }
+        )
+        running_runner._running_agents[build_session_key(_make_source())] = running_agent
+        running = await running_runner._handle_message(_make_event("/status"))
+        expected = "**Agent läuft:** Ja ⚡ (Durchlauf 3/50, Leerlauf 2s, calling web_search)"
+        assert expected in running
+        running_line = next(line for line in running.splitlines() if "**Agent läuft:**" in line)
+        for english in ("Starting up", "Yes", "iter", "idle"):
+            assert english not in running_line, running_line
+    finally:
+        i18n.reset_language_cache()

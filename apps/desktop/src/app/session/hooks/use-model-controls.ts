@@ -28,6 +28,7 @@ import {
   $currentModel,
   $currentProvider,
   $currentReasoningEffortWire,
+  $freshDraftKey,
   getComposerModelSelection,
   getComposerSelectionGeneration,
   getComposerSelectionScope,
@@ -265,7 +266,8 @@ function shouldDiscardModelRefresh(opts: {
  * Store a pick for a chat that does not exist yet. A pick the backend flags (a tier that trains on
  * user data) is stored only after the confirm an existing chat's switch shows; until then Send keeps
  * the previous pick. An older backend lists no warnings and behaves as before. A newer pick, another
- * chat or a sent message moves the composer on, and a late answer then changes nothing.
+ * chat (also another new one) or a sent message moves the composer on, and a late answer then changes
+ * nothing.
  */
 function storeDraftPick(
   queryClient: QueryClient,
@@ -286,6 +288,7 @@ function storeDraftPick(
 
   const scope = getComposerSelectionScope()
   const generation = getComposerSelectionGeneration()
+  const draftKey = $freshDraftKey.get()
 
   return surfaceModelSwitchConfirm({
     confirmMessage: warning,
@@ -293,6 +296,7 @@ function storeDraftPick(
     isStale: () =>
       getComposerSelectionScope() !== scope ||
       getComposerSelectionGeneration() !== generation ||
+      $freshDraftKey.get() !== draftKey ||
       $activeSessionId.get() !== draftRuntimeId,
     model: selection.model,
     requestConfirmed: async () => {

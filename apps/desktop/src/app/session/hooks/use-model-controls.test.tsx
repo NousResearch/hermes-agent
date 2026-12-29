@@ -15,6 +15,7 @@ import {
   getComposerModelSelection,
   getCurrentModelSource,
   getNewChatModelSelection,
+  rotateFreshDraftKey,
   setComposerSelectionOwner,
   setConnection,
   setCurrentModel,
@@ -560,6 +561,18 @@ describe('useModelControls', () => {
       await expect(pending).resolves.toBe(false)
       expect(getNewChatModelSelection().model).toBe('newer')
       expect($currentModel.get()).toBe('newer')
+    })
+
+    it('drops a late confirmation once another new chat was started', async () => {
+      const { select } = draft({ [pick.model]: warning })
+      const answer = deferred<boolean>()
+      confirmMock.mockReturnValueOnce(answer.promise)
+      const pending = select(pick)
+      rotateFreshDraftKey()
+      answer.resolve(true)
+      await expect(pending).resolves.toBe(false)
+      expect(getNewChatModelSelection()).toMatchObject(previous)
+      expect($currentModel.get()).toBe(previous.model)
     })
 
     it('stores a listed pick immediately on an older backend without policy hints', async () => {

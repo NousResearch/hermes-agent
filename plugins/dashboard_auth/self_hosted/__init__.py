@@ -83,7 +83,7 @@ def _google_offline_access_params(issuer: str) -> dict[str, str]:
     repeat sign-in only when ``prompt=consent`` forces fresh consent (the same pair as
     ``tools/mcp/auth/coordinator``). Other issuers get no extra params; one that needs
     ``offline_access`` has it added to ``scopes`` by the operator."""
-    if urllib.parse.urlparse(issuer).netloc != "accounts.google.com":
+    if issuer != "https://accounts.google.com":
         return {}
     return {"access_type": "offline", "prompt": "consent"}
 

@@ -461,7 +461,11 @@ class TestStartLogin:
         assert params["code_challenge_method"] == "S256"
 
 
-    def test_non_google_issuer_url_unchanged(self, provider):
+    @pytest.mark.parametrize("issuer", [_ISSUER, "https://accounts.google.com/other"])
+    def test_non_google_issuer_url_unchanged(self, issuer):
+        provider = oidc_plugin.SelfHostedOIDCProvider(issuer=issuer, client_id=_CLIENT_ID)
+        provider._discovery = dict(_DISCOVERY_DOC)
+        provider._discovery_fetched_at = time.time()
         result = provider.start_login(
             redirect_uri="https://hermes.example/auth/callback"
         )

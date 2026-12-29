@@ -95,6 +95,8 @@ def test_status_and_profile_report_active_profile(monkeypatch, tmp_path, capsys,
     """Both commands identify the active profile even under a custom root."""
     cli_obj = _make_cli()
     profile_home = tmp_path if profile == "default" else tmp_path / "profiles" / profile
+    profile_home.mkdir(parents=True, exist_ok=True)
+    (profile_home / "config.yaml").write_text("{}", encoding="utf-8")
 
     monkeypatch.setenv("HERMES_HOME", str(profile_home))
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "unrelated-home")

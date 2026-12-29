@@ -13,6 +13,7 @@ NOTE: a failing action raises before the HAR is flushed -- you get no file.
 Fix the selector (try --headed to watch) and rerun.
 """
 import argparse
+import os
 import sys
 import time
 
@@ -46,6 +47,12 @@ def main() -> int:
                     help="fill:SEL:TEXT | press:SEL:KEY | click:SEL | goto:URL | sleep:SECS")
     ap.add_argument("--headed", action="store_true")
     args = ap.parse_args()
+
+    # A HAR holds live cookies and tokens. The browser driver writes it and inherits this
+    # mask, so a new file is never readable by other users; an existing one is tightened first.
+    os.umask(0o077)
+    if os.path.isfile(args.har_path):
+        os.chmod(args.har_path, 0o600)
 
     with sync_playwright() as p:
         browser = p.chromium.launch(channel="chromium", headless=not args.headed)

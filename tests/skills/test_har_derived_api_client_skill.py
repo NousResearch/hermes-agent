@@ -7,7 +7,12 @@ assets, and surfaces the User-Agent replay hint. Stdlib + pytest, no network.
 
 import importlib.util
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 SKILL_DIR = (
     Path(__file__).resolve().parents[2]
@@ -69,8 +74,6 @@ def test_derives_endpoint_and_filters_static(tmp_path, capsys):
     har = tmp_path / "t.har"
     har.write_text(json.dumps(_make_har()), encoding="utf-8")
 
-    import sys
-
     argv = sys.argv
     try:
         sys.argv = ["har_to_client.py", str(har), "--host", "example.com"]
@@ -90,3 +93,62 @@ def test_derives_endpoint_and_filters_static(tmp_path, capsys):
     assert "referer" not in out
     # replay hint carries the browser UA
     assert "User-Agent (send this): Mozilla/5.0 TestBrowser/1.0" in out
+
+
+# --- behavioral: capture output is private ----------------------------------
+
+# Stands in for Playwright: like the real driver, it writes the HAR itself when the context closes.
+_FAKE_PLAYWRIGHT = '''
+class _Page:
+    def goto(self, *args, **kwargs): pass
+    def on(self, *args): pass
+    def remove_listener(self, *args): pass
+
+class _Context:
+    def __init__(self, har_path): self.har_path, self.pages = har_path, []
+    def new_page(self): return _Page()
+    def close(self):
+        with open(self.har_path, "w", encoding="utf-8") as f:
+            f.write('{"log": {"entries": []}}')
+
+class _Browser:
+    contexts = []
+    def new_context(self, record_har_path=None, **kwargs): return _Context(record_har_path)
+    def close(self): pass
+
+class _Chromium:
+    def launch(self, **kwargs): return _Browser()
+    def connect_over_cdp(self, url): return _Browser()
+
+class _Playwright:
+    chromium = _Chromium()
+    def __enter__(self): return self
+    def __exit__(self, *exc): return False
+
+def sync_playwright(): return _Playwright()
+'''
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("script", ["har_capture.py", "har_capture_cdp.py"])
+@pytest.mark.parametrize("existing", [False, True], ids=["new-file", "replaces-a-shared-file"])
+def test_capture_writes_a_har_only_its_owner_can_read(tmp_path, script, existing):
+    """A HAR holds live cookies and tokens: both capturers leave it owner-only under an ordinary
+    022 umask, also when the output path already holds a file other users could read."""
+    fake = tmp_path / "fake" / "playwright"
+    fake.mkdir(parents=True)
+    (fake / "__init__.py").write_text("", encoding="utf-8")
+    (fake / "sync_api.py").write_text(_FAKE_PLAYWRIGHT, encoding="utf-8")
+    har = tmp_path / "out.har"
+    if existing:
+        har.write_text("old", encoding="utf-8")
+        har.chmod(0o644)
+
+    done = subprocess.run(
+        [sys.executable, "-B", str(SKILL_DIR / "scripts" / script), "http://127.0.0.1:9/", str(har), "--wait", "0"],
+        env={**os.environ, "PYTHONPATH": str(fake.parent)}, umask=0o022,
+        capture_output=True, text=True, timeout=60, check=False)
+
+    assert done.returncode == 0, done.stderr
+    assert json.loads(har.read_text(encoding="utf-8"))["log"]["entries"] == []
+    assert har.stat().st_mode & 0o777 == 0o600

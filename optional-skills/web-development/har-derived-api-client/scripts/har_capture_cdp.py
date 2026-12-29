@@ -21,6 +21,7 @@ Usage:
 import argparse
 import base64
 import json
+import os
 import sys
 import time
 
@@ -88,6 +89,12 @@ def main() -> int:
     ap.add_argument("--wait", type=float, default=3.0)
     ap.add_argument("--action", action="append", default=[])
     args = ap.parse_args()
+
+    # A HAR holds live cookies and tokens: a new file is never readable by other users, and an
+    # existing one is tightened before anything is written to it.
+    os.umask(0o077)
+    if os.path.isfile(args.har_path):
+        os.chmod(args.har_path, 0o600)
 
     entries = []
     pending = {}  # id(request) -> request

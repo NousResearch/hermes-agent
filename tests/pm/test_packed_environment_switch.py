@@ -1,6 +1,7 @@
 """SDK archives leave sys.path, and still count as loaded, when PM switches environments."""
 import json
 import os
+import py_compile
 import subprocess
 import sys
 import zipfile
@@ -30,6 +31,11 @@ def _environment(root: Path, *, packed: str | None = None, loose: str | None = N
             with zipfile.ZipFile(site / "packed_sdk.hpkg", "w") as archive:
                 for name, text in files.items():
                     archive.writestr(name, text)
+                source = root / "packed_sdk.py"
+                source.write_text(files["packed_sdk/__init__.py"], encoding="utf-8")
+                py_compile.compile(str(source), cfile=str(root / "packed_sdk.pyc"), doraise=True,
+                                   invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+                archive.write(root / "packed_sdk.pyc", "packed_sdk/__init__.pyc")
             (site / "_hermes_hpkg.pth").write_text("packed_sdk.hpkg\n", encoding="utf-8")
         else:
             for name, text in files.items():
@@ -47,6 +53,7 @@ def test_boot_onto_a_rebuilt_environment_drops_the_shipped_archives(tmp_path):
         "from pm import environments\n"
         "site.addsitedir(sys.argv[1])\n"
         "assert any(p.endswith('.hpkg') for p in sys.path)\n"
+        "sys.path.append('/elsewhere/user.hpkg')\n"
         "environments.payload_venv = lambda root: Path(sys.argv[2])\n"
         "environments._payload_manifest = lambda root: {}\n"
         "environments.activate_dependencies(Path(sys.argv[3]))\n"
@@ -59,7 +66,7 @@ def test_boot_onto_a_rebuilt_environment_drops_the_shipped_archives(tmp_path):
         [sys.executable, "-c", code, str(environments.site_packages(shipped)), str(rebuilt), str(root)],
         capture_output=True, text=True, env=env, timeout=30, check=False)
     assert run.returncode == 0, run.stderr
-    assert json.loads(run.stdout) == []
+    assert json.loads(run.stdout) == ["/elsewhere/user.hpkg"]
 
 
 @pytest.mark.parametrize(("replacement", "adopted"), [("1.0", True), ("2.0", False)])
@@ -76,6 +83,7 @@ def test_live_adoption_sees_a_loaded_packed_sdk(tmp_path, monkeypatch, replaceme
     try:
         import packed_sdk  # ty: ignore[unresolved-import]
         assert packed_sdk.__file__.startswith(archive)
+        assert packed_sdk.__file__.endswith(".pyc")
         assert environments_adopt.adopt(old, new, old) is adopted
         assert (archive in sys.path) is not adopted
     finally:

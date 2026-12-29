@@ -33,6 +33,9 @@ _INJECTION_REGEXES = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     r"\bsystem\s+prompt\s*:",
     r"<\s*system\s*>",
 ))
+# Every literal with any run of whitespace where it has a space, matched against lowercased text. This covers
+# the literals that end before a noun ("ignore all previous", "disregard your"), which the forms above need.
+_INJECTION_SPACED = tuple(re.compile(r"\s+".join(re.escape(word) for word in p.split())) for p in _INJECTION_PATTERNS)
 _SUPPORT_DIRS = ("references", "templates", "assets", "scripts")
 _SKILL_FILE_EXTS = {".md", ".py", ".yaml", ".yml", ".json", ".tex", ".sh"}
 
@@ -42,7 +45,8 @@ def _has_injection_pattern(content: str) -> bool:
     word- and whitespace-tolerant forms. It runs on every view, so it stays a handful of bounded regexes
     (about 10 ms on a 70 KB SKILL.md); the install-time Skills Guard table costs ten times that per view."""
     lowered = content.lower()
-    return any(p in lowered for p in _INJECTION_PATTERNS) or any(rx.search(content) for rx in _INJECTION_REGEXES)
+    return (any(p in lowered for p in _INJECTION_PATTERNS) or any(rx.search(lowered) for rx in _INJECTION_SPACED)
+            or any(rx.search(content) for rx in _INJECTION_REGEXES))
 
 
 def _json(payload: dict) -> str:

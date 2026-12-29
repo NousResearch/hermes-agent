@@ -415,6 +415,15 @@ class TestPairingEndpoints:
         assert "444" not in env.read_text() and os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
         assert bot._allowed_user_ids == {"111"}
 
+        # A user only the running process still lists is cleared from the live bot too.
+        PairingStore()._approve_user("telegram", "555", "")
+        env.write_text("TELEGRAM_ALLOWED_USERS=111\n")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111,555")
+        bot._allowed_user_ids.add("555")
+        assert self.client.post("/api/pairing/revoke",
+                                json={"platform": "telegram", "user_id": "555"}).status_code == 200
+        assert bot._allowed_user_ids == {"111"} and os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
+
     def test_unknown_profile_is_rejected(self):
         assert self.client.get("/api/pairing?profile=ghost").status_code == 404
 

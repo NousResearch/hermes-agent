@@ -23,7 +23,11 @@ import {
 // loopback gateway that bundles its launch profile's logs whenever a request names nobody.
 let server: any
 let url = ''
-let olderGateway = false
+// `strict` refuses an unknown param, as releases with a wire contract do; `lax` (v2026.9.11) ignores it,
+// and `ancient` has no capability probe either.
+let olderGateway: 'ancient' | 'lax' | 'strict' | null = null
+let probeFails = false
+let roster = ['default', 'work']
 let uploads: (string | undefined)[] = []
 
 const WIRES = { legacy: '', native: '&native_dial=fixture&ticket=one-use' }
@@ -35,7 +39,9 @@ beforeEach(async () => {
   await new Promise<void>(resolve => server.once('listening', resolve))
   vi.stubGlobal('window', globalThis)
   url = `ws://127.0.0.1:${server.address().port}/api/ws?token=t`
-  olderGateway = false
+  olderGateway = null
+  probeFails = false
+  roster = ['default', 'work']
   uploads = []
   server.on('connection', (socket: any) => {
     socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } }))
@@ -43,18 +49,22 @@ beforeEach(async () => {
       const { id, method, params } = JSON.parse(bytes.toString())
       const answer = (body: object) => socket.send(JSON.stringify({ jsonrpc: '2.0', id, ...body }))
 
-      if (method !== 'diagnostics.share_nous') {
+      if (method === 'gateway.capabilities' && (probeFails || olderGateway === 'ancient')) {
+        answer({ error: probeFails ? { code: 5000, message: 'busy' } : { code: -32601, message: 'unknown method' } })
+      } else if (method === 'gateway.capabilities') {
+        answer({
+          result: { per_session_exclusive_submit: true, ...(olderGateway ? {} : { diagnostics_profile: true }) }
+        })
+      } else if (method === 'profiles.list') {
+        answer({ result: { profiles: roster.map(name => ({ name, path: `/srv/${name}` })) } })
+      } else if (method !== 'diagnostics.share_nous') {
         answer({ result: { server_requests: [] } })
-
-        return
+      } else if (olderGateway === 'strict' && params.profile !== undefined) {
+        answer({ error: { code: 4000, message: 'invalid_params', data: { reason: 'invalid_params' } } })
+      } else {
+        uploads.push(olderGateway ? undefined : params.profile)
+        answer({ result: { ok: true, view_url: 'https://nas.example/view/u1' } })
       }
-
-      uploads.push(params.profile)
-      answer(
-        olderGateway && params.profile !== undefined
-          ? { error: { code: 4000, message: 'invalid_params', data: { reason: 'invalid_params' } } }
-          : { result: { ok: true, view_url: 'https://nas.example/view/u1' } }
-      )
     })
   })
 })
@@ -103,47 +113,74 @@ it.each([
   expect(uploads).toEqual(['work'])
 })
 
-it('leaves a dedicated remote to its socket: it may know the agent under another name', async () => {
-  const dedicated = { mode: 'remote', profile: 'mara', remoteProfile: 'work', source: 'profile' } as const
+const ownGateway = (over: Partial<HermesConnection> = {}) =>
+  ({ mode: 'remote', profile: 'mara', remoteKind: 'url', source: 'profile', ...over }) as const
 
-  expect(await uploadFor({ connectionId: null, profile: 'mara' }, dedicated)).toBe('done')
+it.each([
+  ['the mapped name', { remoteProfile: 'work' }, ['default', 'work'], 'done', ['work']],
+  ['its own name when that machine has it', {}, ['default', 'mara'], 'done', ['mara']],
+  ['nobody when that machine has one agent', {}, ['default'], 'done', [undefined]],
+  ['nothing when that machine has others only', {}, ['default', 'work'], 'error', []]
+] as const)("sends %s to a profile's own gateway", async (_what, over, served, phase, sent) => {
+  roster = [...served]
+
+  expect(await uploadFor({ connectionId: null, profile: 'mara' }, ownGateway(over))).toBe(phase)
+  expect(uploads).toEqual(sent)
+})
+
+it.each([
+  ['an SSH host', { remoteKind: 'ssh', remoteProfile: 'work' }],
+  ["a plugin's launcher", { launcher: { plugin: 'box' }, remoteProfile: 'work' }]
+] as const)('leaves %s to its socket, which runs as the agent', async (_what, over) => {
+  expect(await uploadFor({ connectionId: null, profile: 'mara' }, ownGateway(over))).toBe('done')
   expect(uploads).toEqual([undefined])
 })
 
-it.each(['native', 'legacy'] as const)(
-  'never sends a named agent as nobody to an older gateway (%s wire)',
-  async wire => {
-    olderGateway = true
+const OLDER = [
+  ['native', 'strict'],
+  ['native', 'lax'],
+  ['legacy', 'strict'],
+  ['legacy', 'lax'],
+  ['legacy', 'ancient']
+] as const
 
-    expect(await uploadFor({ connectionId: 'office', profile: 'work' }, globalRemote('work'), WIRES[wire])).toBe(
-      'error'
-    )
-    expect(uploads).toEqual(['work'])
-  }
-)
+it.each(OLDER)('sends nothing for a named agent to an older gateway (%s wire, %s)', async (wire, older) => {
+  olderGateway = older
 
-it.each(['native', 'legacy'] as const)('still uploads for `default` on an older gateway (%s wire)', async wire => {
-  olderGateway = true
-
-  expect(await uploadFor({ connectionId: null, profile: 'default' }, globalRemote('default'), WIRES[wire])).toBe('done')
-  expect(uploads).toEqual(['default', undefined])
+  expect(await uploadFor({ connectionId: 'office', profile: 'work' }, globalRemote('work'), WIRES[wire])).toBe('error')
+  expect(uploads).toEqual([])
 })
 
-it.each(['native', 'legacy'] as const)(
-  'still uploads for `default` on an older gateway whose window profile is another (%s wire)',
-  async wire => {
-    olderGateway = true
+it.each(OLDER)('still uploads for `default` on an older gateway (%s wire, %s)', async (wire, older) => {
+  olderGateway = older
+
+  expect(await uploadFor({ connectionId: null, profile: 'default' }, globalRemote('default'), WIRES[wire])).toBe('done')
+  expect(uploads).toEqual([undefined])
+})
+
+it.each(OLDER)(
+  'still uploads for `default` on an older gateway whose window profile is another (%s wire, %s)',
+  async (wire, older) => {
+    olderGateway = older
     vi.stubGlobal('hermesDesktop', { getConnection: async (profile: string) => globalRemote(profile) })
 
     expect(await uploadFor({ connectionId: null, profile: 'default' }, globalRemote('work'), WIRES[wire])).toBe('done')
-    expect(uploads).toEqual(['default', undefined])
+    expect(uploads).toEqual([undefined])
   }
 )
 
+it('sends nothing when the gateway could not say what it supports', async () => {
+  probeFails = true
+
+  expect(await uploadFor({ connectionId: null, profile: 'default' }, globalRemote('default'))).toBe('error')
+  expect(uploads).toEqual([])
+})
+
 it.each([
-  [false, 'done'],
-  [true, 'error']
-])('names the agent of another saved shared gateway (older: %s)', async (older, phase) => {
+  [null, 'done', ['research']],
+  ['lax', 'error', []],
+  ['strict', 'error', []]
+] as const)('names the agent of another saved shared gateway (older: %s)', async (older, phase, sent) => {
   olderGateway = older
   vi.stubGlobal('hermesDesktop', {
     getConnection: async (profile: string) => ({ mode: 'local', profile }),
@@ -161,5 +198,5 @@ it.each([
   expect(await uploadFor({ connectionId: 'lab', profile: 'research' }, { mode: 'local', profile: 'default' })).toBe(
     phase
   )
-  expect(uploads).toEqual(['research'])
+  expect(uploads).toEqual(sent)
 })

@@ -5,9 +5,11 @@ atomic extract that keeps the old/source mode, so each must narrow it the way th
 """
 
 import os
+import sqlite3
 import stat
 import zipfile
 from argparse import Namespace
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -35,6 +37,14 @@ def _mode(path):
     return stat.S_IMODE(path.stat().st_mode)
 
 
+def _make_db(path, page_size=4096):
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute(f"PRAGMA page_size={page_size}")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE t (v TEXT)")
+        conn.commit()
+
+
 def test_snapshot_restore(home):
     from hermes_cli.backup import create_quick_snapshot, restore_quick_snapshot
     snap_id = create_quick_snapshot(hermes_home=home)
@@ -44,6 +54,47 @@ def test_snapshot_restore(home):
     assert restore_quick_snapshot(snap_id, hermes_home=home)
 
     assert _mode(home / "config.yaml") == 0o660
+
+
+@pytest.mark.parametrize(("live_mode", "snapshot_mode", "expected"), [
+    (0o600, 0o644, 0o600), (None, 0o644, 0o600), (0o660, 0o660, 0o660), (0o644, 0o644, 0o640)])
+def test_snapshot_restore_never_widens_a_database(home, live_mode, snapshot_mode, expected):
+    """Snapshots written before they were made owner-only hold 0644 databases (#77470)."""
+    from hermes_cli.backup import create_quick_snapshot, restore_quick_snapshot
+    names = ("state.db", "projects.db")
+    for name in names:
+        _make_db(home / name)
+        os.chmod(home / name, live_mode or 0o600)
+    snap_id = create_quick_snapshot(hermes_home=home)
+    for name in names:
+        os.chmod(home / "state-snapshots" / snap_id / name, snapshot_mode)
+        if live_mode is None:
+            (home / name).unlink()
+
+    assert restore_quick_snapshot(snap_id, hermes_home=home)
+
+    assert {name: _mode(home / name) for name in names} == dict.fromkeys(names, expected)
+
+
+@pytest.mark.parametrize("name", ["state.db", "projects.db"])
+@pytest.mark.parametrize(("live_mode", "snapshot_mode"), [(0o600, 0o644), (0o660, 0o660)])
+def test_replacing_a_database_file_never_widens_it(home, tmp_path, monkeypatch, name, live_mode, snapshot_mode):
+    """The unlink+move fallback, for the session store and for the other databases."""
+    from hermes_cli.backup_restore import _safe_restore_db
+    from persistence.sqlite.admin import _backup, _doctor
+    for module in (_backup, _doctor):  # another account's processes on the test host are not the subject
+        monkeypatch.setattr(module, "foreign_state_db_holders", lambda _path: [])
+    snapshot, live = tmp_path / "snapshot.db", home / name
+    _make_db(snapshot, page_size=8192)
+    _make_db(live)  # SQLite cannot copy pages into a WAL database of another page size
+    os.chmod(snapshot, snapshot_mode)
+    os.chmod(live, live_mode)
+
+    assert _safe_restore_db(snapshot, live)
+
+    with closing(sqlite3.connect(live)) as conn:
+        assert conn.execute("PRAGMA page_size").fetchone()[0] == 8192, "the file was replaced"
+    assert _mode(live) == live_mode
 
 
 def test_backup_import(home, tmp_path, monkeypatch):

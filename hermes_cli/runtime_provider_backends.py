@@ -242,8 +242,11 @@ def _resolve_openrouter_runtime(
     cfg_base_url = model_cfg.get("base_url") if isinstance(model_cfg.get("base_url"), str) else ""
     cfg_api_key = next((v.strip() for v in (model_cfg.get("api_key"), model_cfg.get("api")) if isinstance(v, str) and v.strip()), "")
     requested_norm = (requested_provider or "").strip().lower()
-    # Aliases resolving to "custom" (ollama, vllm, …) follow bare-custom trust + routing rules.
-    if requested_norm and requested_norm != "custom" and rp._resolves_to_custom(requested_norm):
+    # Aliases resolving to "custom" (ollama, vllm, …) follow bare-custom trust + routing rules;
+    # OpenRouter aliases ("or") normalize once here so endpoint trust and labeling agree.
+    if requested_norm == "or":
+        requested_norm = "openrouter"
+    elif requested_norm and requested_norm != "custom" and rp._resolves_to_custom(requested_norm):
         requested_norm = "custom"
     base_url, use_config_base_url, is_openrouter_url, is_openrouter_context = _openrouter_endpoint(
         requested_norm, model_cfg, explicit_base_url,
@@ -276,10 +279,18 @@ def _resolve_openrouter_runtime(
     api_key = next((str(c or "").strip() for c in candidates if rp.has_usable_secret(c)), "") or entry_key
     source = "explicit" if (explicit_api_key or explicit_base_url) else "env/config"
     cfg_api_mode = rp._parse_api_mode(model_cfg.get("api_mode"))
-    # Explicit "custom" stays "custom" rather than relabeling to "openrouter".
+    # Generic relays (auto-selected or overriding provider: openrouter via --base-url / CUSTOM_BASE_URL)
+    # resolve as "custom" with credentials & api_mode unchanged so strict relays do not get cache_control.
     if requested_norm != "custom":
         _warn_model_key_withheld(model_cfg, base_url, api_key, use_config_base_url, is_openrouter_context)
-        return rp._runtime("openrouter", cfg_api_mode or rp._detect_api_mode_for_url(base_url) or "chat_completions", base_url,
+        if is_openrouter_context:
+            is_or_route = True
+        else:
+            from hermes_cli.route_identity import normalize_route_base_url
+            env_or_url = get_secret_str("OPENROUTER_BASE_URL", "").strip()
+            is_or_route = bool(env_or_url) and normalize_route_base_url(base_url) == normalize_route_base_url(env_or_url)
+        return rp._runtime("openrouter" if is_or_route else "custom",
+                           cfg_api_mode or rp._detect_api_mode_for_url(base_url) or "chat_completions", base_url,
                            api_key, source=source)
     # An explicit launch key is the operator's credential for this route and wins over the pool (R2-M1).
     if base_url and not rp.has_usable_secret(explicit_api_key):

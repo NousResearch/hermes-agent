@@ -117,6 +117,36 @@ def test_an_expensive_or_unpriced_video_starts_only_after_a_yes(gateway, cards, 
     assert len(cards.shown) == 3
 
 
+def test_a_call_stopped_while_the_price_is_looked_up_starts_nothing(gateway, cards):
+    from tools.context import bound_call_abandoned
+    gateway.estimate = {"status": "exact", "cost_usd": "0.42", "remaining_usd": None}
+    stopped = threading.Event()
+    stopped.set()
+    with bound_call_abandoned(stopped):
+        assert _generate()["success"] is False
+    assert len(gateway.priced) == 1 and gateway.submitted == []
+
+
+def test_a_card_withdrawn_because_nobody_is_in_the_chat_starts_the_video_as_before(gateway, monkeypatch):
+    from agent.managed_worker import UNWATCHED_CAUSE
+    from approval import gate
+    from approval.context import get_current_session_key
+    gateway.estimate = {"status": "exact", "cost_usd": "9", "remaining_usd": None}
+    monkeypatch.setenv("HERMES_EXEC_ASK", "1")
+    key, raised = get_current_session_key(), []
+
+    def withdraw(data):
+        raised.append(data["kind"])
+        threading.Timer(0.05, gate.withdraw_gateway_approval, (key, data["request_id"], UNWATCHED_CAUSE)).start()
+
+    gate.register_gateway_notify(key, withdraw)
+    try:
+        result = _generate()
+    finally:
+        gate.unregister_gateway_notify(key)
+    assert raised == ["spend"] and result["price"] == "$9.00" and len(gateway.submitted) == 1
+
+
 def test_nobody_is_asked_below_a_dollar_without_the_route_or_when_nobody_can_answer(gateway, cards, monkeypatch):
     gateway.estimate = {"status": "exact", "cost_usd": "0.99", "remaining_usd": "5"}
     assert _generate()["price"] == "$0.99"

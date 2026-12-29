@@ -16,6 +16,7 @@ from agent.runtime_cwd import process_cwd, scope_terminal_cwd
 from agent.session_client_env import tool_env, toolchain_environ
 from agent.turn_lineage import mark_turn_child_env
 from hermes_cli.profile_env import is_global_env
+from pm.environments import site_import_paths, site_packages
 from pm.user_facing import git_path_for_children
 from session_rules.local_create import is_secret_env_name
 from terminal_backends.local_env_policy import (
@@ -204,23 +205,22 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
     from terminal_backends.local_pythonpath import (
         _strip_hermes_owned_pythonpath, _validated_runtime_venv, _same_path,
     )
-    _runtime_path = None
+    _runtime_paths: list[str] = []
     if child_python == sys.executable:
         runtime_venv = _validated_runtime_venv(child_env)
         if runtime_venv is not None:
             from pathlib import Path
-            from pm.environments import site_packages
             candidate = site_packages(runtime_venv)
             # Restore only a dependency path the launcher actually supplied, not a newly
             # selected generation that this still-running interpreter has never loaded.
             if any(_same_path(Path(entry), candidate)
                    for entry in child_env.get("PYTHONPATH", "").split(os.pathsep) if entry):
-                _runtime_path = str(candidate)
+                # PYTHONPATH entries don't process .pth files, which is where packed SDKs are listed.
+                _runtime_paths = [entry for entry in site_import_paths(candidate)
+                                  if entry == str(candidate) or entry.endswith(".hpkg")]
     _strip_hermes_owned_pythonpath(child_env)
     _existing_pp = child_env.get("PYTHONPATH", "")
-    _pp_parts = [tmpdir]
-    if _runtime_path is not None:
-        _pp_parts.append(_runtime_path)
+    _pp_parts = [tmpdir, *_runtime_paths]
     if _uses_hermes_python_environment(child_python):
         from hermes_cli._startup_fast import project_root_str
         _pp_parts.append(project_root_str())

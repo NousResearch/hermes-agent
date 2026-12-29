@@ -30,7 +30,7 @@ def _make_baked_lark_site(tmp_path: Path) -> Path:
     (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: lark-oapi\nVersion: 1.7.5\n", encoding="utf-8")
     (dist / "WHEEL").write_text("Wheel-Version: 1.0\n", encoding="utf-8")
     (dist / "top_level.txt").write_text("lark_oapi\n", encoding="utf-8")
-    (dist / "RECORD").write_text("".join(f"{p.relative_to(site).as_posix()},,\n" for p in sorted(pkg.rglob("*.py"))),
+    (dist / "RECORD").write_text("".join(f"{p.relative_to(site).as_posix()},,\n" for p in sorted([*pkg.rglob("*.py"), *dist.iterdir()])),
                                  encoding="utf-8")
     subprocess.run(
         [sys.executable, "-I", "-m", "compileall", "-q", "-f",
@@ -54,23 +54,29 @@ def test_shared_install_can_read_archives_and_path_file_with_restrictive_umask(t
         assert (site / name).stat().st_mode & 0o777 == 0o644
 
 
-@pytest.mark.parametrize("conflict", ["shared", "extra-root", "missing-record", "unowned"])
-def test_packing_requires_exclusive_ownership_before_removing_a_tree(tmp_path, conflict):
+_RECORD = "lark_oapi-1.7.5.dist-info/RECORD"
+
+
+@pytest.mark.parametrize(("path", "text"), [
+    pytest.param("sibling-1.dist-info/RECORD", '"lark_oapi/other,client.py",,\n', id="shared"),
+    pytest.param("sibling-1.dist-info/RECORD", "{site}/lark_oapi/__init__.py,,\n", id="shared-absolute"),
+    pytest.param(_RECORD, "{record}sibling/__init__.py,,\n", id="extra-root"),
+    pytest.param(_RECORD, None, id="missing-record"),
+    pytest.param("lark_oapi/unclaimed.md", "outside the wheel", id="unowned"),
+    pytest.param("lark_oapi-1.7.5.dist-info/notes.txt", "outside the wheel", id="unowned-metadata"),
+    pytest.param("lark_oapi/__pycache__/notes.md", "outside the wheel", id="unowned-cache"),
+])
+def test_packing_requires_exclusive_ownership_before_removing_a_tree(tmp_path, path, text):
     from scripts.bundles import hpkg_packages
 
     site = _make_baked_lark_site(tmp_path)
-    record = site / "lark_oapi-1.7.5.dist-info" / "RECORD"
-    if conflict == "shared":
-        other = site / "sibling-1.dist-info"
-        other.mkdir()
-        (other / "RECORD").write_text('"lark_oapi/other,client.py",,\n', encoding="utf-8")
-    elif conflict == "extra-root":
-        with record.open("a", encoding="utf-8") as f:
-            f.write("sibling/__init__.py,,\n")
-    elif conflict == "missing-record":
-        record.unlink()
+    record = site / _RECORD
+    target = site / path
+    if text is None:
+        target.unlink()
     else:
-        (site / "lark_oapi" / "unclaimed.md").write_text("outside the wheel", encoding="utf-8")
+        target.parent.mkdir(exist_ok=True)
+        target.write_text(text.format(site=site, record=record.read_text(encoding="utf-8")), encoding="utf-8")
 
     with pytest.raises(ValueError, match="RECORD"):
         hpkg_packages.pack_pilot_site_packages(site, Path(sys.executable))
@@ -290,7 +296,7 @@ def test_pack_pilot_site_packages_packs_passive_marker_sdks_and_rejects_data_fil
             encoding="utf-8",
         )
         (dist / "RECORD").write_text("".join(
-            f"{p.relative_to(site).as_posix()},,\n" for p in pkg.rglob("*") if p.is_file()
+            f"{p.relative_to(site).as_posix()},,\n" for p in [*pkg.rglob("*"), dist / "METADATA"] if p.is_file()
         ), encoding="utf-8")
         subprocess.run(
             [sys.executable, "-I", "-m", "compileall", "-q", "-f",
@@ -335,7 +341,7 @@ def test_pack_site_package_hpkg_verifies_pep420_namespace_packages(tmp_path: Pat
     (dist / "METADATA").write_text(
         "Metadata-Version: 2.1\nName: mistralai\nVersion: 2.10.1\n", encoding="utf-8"
     )
-    (dist / "RECORD").write_text("mistralai/client/__init__.py,,\nmistralai/client/py.typed,,\n", encoding="utf-8")
+    (dist / "RECORD").write_text("mistralai/client/__init__.py,,\nmistralai/client/py.typed,,\nmistralai-2.10.1.dist-info/METADATA,,\n", encoding="utf-8")
     subprocess.run(
         [sys.executable, "-I", "-m", "compileall", "-q", "-f",
          "--invalidation-mode", "unchecked-hash", str(site / "mistralai")],

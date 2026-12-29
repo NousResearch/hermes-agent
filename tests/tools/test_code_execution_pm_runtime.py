@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import venv
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -67,3 +68,15 @@ def test_project_interpreter_keeps_runtime_dependencies_out(runtime_dependency, 
     ))
     assert result["status"] == "success", result
     assert "True user-dependency" in result["output"]
+
+
+def test_packed_dependency_imports_in_kernel(runtime_dependency, monkeypatch):
+    """Bundles pack SDKs into archives listed in a .pth file, which PYTHONPATH doesn't process."""
+    with zipfile.ZipFile(runtime_dependency / "packed_fixture.hpkg", "w") as archive:
+        archive.writestr("packed_fixture/__init__.py", "VALUE = 'packed-dependency'\n")
+    (runtime_dependency / "_hermes_hpkg.pth").write_text("packed_fixture.hpkg\n", encoding="utf-8")
+    monkeypatch.setattr(code_execution_tool, "_load_config", lambda: {"mode": "strict", "timeout": 15})
+    result = json.loads(code_execution_tool.execute_code(
+        "import packed_fixture\nprint(packed_fixture.VALUE)", task_id="pm-packed-import"))
+    assert result["status"] == "success", result
+    assert "packed-dependency" in result["output"]

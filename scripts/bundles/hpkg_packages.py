@@ -43,6 +43,7 @@ HPKG_MACOS_PACKAGES = HPKG_PILOT_PACKAGES + (
     "oauthlib",
 )
 HPKG_PTH_NAME = "_hermes_hpkg.pth"
+_INSTALLER_FILES = ("RECORD", "INSTALLER", "REQUESTED", "direct_url.json", "uv_cache.json")
 _DETERMINISTIC_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 _PEP552_UNCHECKED_HASH_FLAGS = 1
 # Non-executable typing/doc placeholders that pure-Python SDKs ship alongside .py sources
@@ -92,7 +93,10 @@ def _record_files(dist: Path) -> set[str]:
         for row in csv.reader(handle, strict=True):
             if len(row) != 3 or not row[0]:
                 raise ValueError(f"invalid ownership entry in {record}")
-            files.add(posixpath.normpath(row[0].replace("\\", "/")))
+            path = Path(row[0])
+            if path.is_absolute() and path.is_relative_to(dist.parent):  # installers may record either form
+                path = path.relative_to(dist.parent)
+            files.add(posixpath.normpath(str(path).replace("\\", "/")))
     return files
 
 
@@ -113,10 +117,16 @@ def _check_ownership(
     extra = {path.partition("/")[0] for path in files} - {name, dist.name}
     if extra:
         raise ValueError(f"{dist.name}/RECORD owns unexpected top-level entries: {sorted(extra)}")
-    installed = {path for path, _ in members if path.startswith(name + "/") and not path.endswith(".pyc")}
-    recorded = {path for path in files if path.startswith(name + "/") and "/__pycache__/" not in path}
-    if not installed or installed != recorded:
-        raise ValueError(f"{dist.name}/RECORD disagrees with {name}: {sorted(installed ^ recorded)[:5]}")
+    installed = {path for path, _ in members if not path.endswith(".pyc")}
+    recorded = {path for path in files if path.partition("/")[0] in (name, dist.name) and "/__pycache__/" not in path}
+    # RECORD need not list itself, and older installers omit the markers they write beside it.
+    differ = {path for path in installed ^ recorded if path not in {f"{dist.name}/{extra}" for extra in _INSTALLER_FILES}}
+    if not any(path.startswith(name + "/") for path in installed) or differ:
+        raise ValueError(f"{dist.name}/RECORD disagrees with the installed files: {sorted(differ)[:5]}")
+    for cached in (dist.parent / name).rglob("__pycache__/*"):
+        source = cached.parent.parent / (cached.name.partition(".")[0] + ".py")
+        if cached.suffix != ".pyc" or source.relative_to(dist.parent).as_posix() not in recorded:
+            raise ValueError(f"{dist.name}/RECORD does not own {cached.relative_to(dist.parent)}")
 
 
 def _cached_pyc_for_source(py_file: Path) -> Path:

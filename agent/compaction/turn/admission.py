@@ -210,11 +210,35 @@ def overflow_needs_pass(session: CompactionSession, request_tokens: int) -> bool
 # -- the agent's session, bookkeeping and flags ---------------------------------------------------------------
 
 
+def _declared_policy(engine: Any, *, raw_trigger: bool = False) -> CompactionPolicy:
+    """The policy an engine reports: ``route_plan.engine_policy`` (the built-in's snapshot, or the contract
+    fields), plus the window and trigger an engine outside the contract declares on itself. Without that, an
+    engine outside the contract would read as a 0-token window and the first overflow would clamp it to 0.
+    ``raw_trigger``: keep a declared trigger of 0 ("always due") instead of the computed default."""
+    from agent.compaction.policy import CompactionPolicy
+    from agent.compaction.route_plan import engine_policy
+    from agent.context_engine.contract import ContextEngine
+
+    policy = engine_policy(engine)
+    if isinstance(engine, ContextEngine):
+        return policy
+    try:
+        fields = vars(engine)
+    except TypeError:  # a slotted engine declares nothing on its instance
+        return policy
+    window, trigger = fields.get("context_length"), fields.get("threshold_tokens")
+    if not (isinstance(window, int) and not isinstance(window, bool) and window > 0):
+        return policy
+    declared = CompactionPolicy.from_config(None, window)
+    if isinstance(trigger, int) and not isinstance(trigger, bool) and (trigger > 0 or raw_trigger):
+        declared = replace(declared, threshold=max(0, trigger))
+    return declared
+
+
 def decision_session(agent: Any) -> CompactionSession:
     """The ``CompactionSession`` deciding for ``agent.context_compressor``, synced to the agent's
     ``compression.enabled`` (the engine's policy cannot know the agent turned compaction off, and the session's
     ``disabled`` verdict is the one every automatic caller reads)."""
-    from agent.compaction.route_plan import engine_policy
     from agent.compaction.session import CompactionSession
     from agent.context_engine.contract import ContextEngine
 
@@ -224,15 +248,20 @@ def decision_session(agent: Any) -> CompactionSession:
     # gets a one-shot session over the window and trigger it reports.
     engine = agent.context_compressor
     contract = isinstance(engine, ContextEngine)
-    session = engine.compaction_session if contract else CompactionSession(engine_policy(engine))
+    owned = engine.compaction_session if contract else None
+    # Only a real session decides (a spec'd double answers with a mock): anything else gets a one-shot one.
+    session = owned if isinstance(owned, CompactionSession) else CompactionSession(_declared_policy(engine))
     enabled = compaction_config(agent).compression_enabled
     threshold = session.policy.threshold
-    if not contract or type(engine).compaction_session is ContextEngine.compaction_session:
+    # Whether the engine's class (not the contract) defines its own ``compaction_session``; walking the MRO
+    # also holds for a spec'd test double whose class carries no contract attributes.
+    own_session = any("compaction_session" in vars(k) for k in type(engine).__mro__ if k is not ContextEngine)
+    if not contract or not own_session:
         # A plugin engine's trigger is the route plan's: ``0`` stays "always due" (the default session would
         # substitute a computed trigger) and one above the window is capped (a read-only or hosted trigger
         # cannot be lowered), so the overflow re-check never waves a rejected request through. The built-in
         # compressor and engines with their own ``compaction_session`` keep their policy.
-        threshold = resolve_route_compaction_plan(engine_policy(engine)).threshold_tokens
+        threshold = resolve_route_compaction_plan(_declared_policy(engine, raw_trigger=True)).threshold_tokens
     if session.policy.enabled is not enabled or session.policy.threshold != threshold:
         session.rebase(replace(session.policy, enabled=enabled, threshold=threshold))
     return session

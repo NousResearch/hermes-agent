@@ -475,12 +475,20 @@ def test_the_overflow_recheck_uses_the_route_plans_trigger_for_plugin_engines(
     from agent.compaction.route_plan import route_plan_for_agent
     from agent.compaction.turn.admission import decision_session, overflow_needs_pass
 
+    from agent.context_engine.contract import ContextEngine
+
     engine = kind(window, int(window * share))
     host = SimpleNamespace(context_compressor=engine, compression_enabled=True, api_mode="")
-    plan_threshold = route_plan_for_agent(host).threshold_tokens
     session = decision_session(host)
-    assert session.policy.threshold == plan_threshold <= window
-    assert overflow_needs_pass(session, tokens) is (tokens >= plan_threshold)
+    threshold = session.policy.threshold
+    assert session.policy.context_length == window  # the declared window, never a clamp to 0
+    if int(window * share) == 0:
+        assert threshold == 0  # always due
+    else:
+        assert 0 < threshold <= window
+    if isinstance(engine, ContextEngine):
+        assert threshold == route_plan_for_agent(host).threshold_tokens
+    assert overflow_needs_pass(session, tokens) is (tokens >= threshold)
 
 
 def test_optional_engine_hooks_are_checked_one_by_one(real_agent: Any) -> None:

@@ -166,6 +166,29 @@ def _install(name, init, schema):
     (plugin_dir / "config_schema.py").write_text(schema, encoding="utf-8")
 
 
+@pytest.mark.parametrize("storage", ["flat_json", "provider"])
+def test_an_unset_field_sends_its_native_default_as_a_string(client, storage):
+    """Regression for #172307: one boolean ``value`` makes a typed client reject the whole panel."""
+    _install("nativeprov", _INIT.replace('name = "ownprov"', 'name = "nativeprov"'), f"""
+from plugins.memory.config_schema import ProviderConfigSchema, ProviderField, ProviderFieldOption
+
+CONFIG_SCHEMA = ProviderConfigSchema(name="nativeprov", label="Native defaults", storage={storage!r}, fields=(
+    ProviderField(key="off", label="Off", kind="bool", default=False),
+    ProviderField(key="on", label="On", kind="bool", default=True),
+    ProviderField(key="limit", label="Limit", kind="number", default=3),
+    ProviderField(key="extra", label="Extra", kind="json", default={{"a": 1}}),
+    ProviderField(key="note", label="Note", default=None),
+    ProviderField(key="mode", label="Mode", kind="select", default=None, options=(ProviderFieldOption("a", "A"),)),
+))
+""")
+
+    fields = client.get("/api/memory/providers/nativeprov/config?surface=declared").json()["fields"]
+
+    assert {field["key"]: field["value"] for field in fields} == {
+        "off": "false", "on": "true", "limit": "3", "extra": '{"a": 1}', "note": "", "mode": ""}
+    assert fields[0]["is_set"] is False  # "false" is a non-empty string, but nothing is stored
+
+
 def test_storage_provider_without_a_writer_is_a_501_with_no_secret_saved(client):
     from hermes_cli.config import load_env
 

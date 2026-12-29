@@ -47,6 +47,9 @@ from hermes_cli.marketplace.ownership import (
     load_stage,
     profile_meta,
     read_bytes,
+    released_skills,
+    skill_dirs,
+    unreleased,
 )
 from hermes_cli.plugin_catalog import _normalize_repo
 from hermes_cli.profile_distribution import MANIFEST_FILENAME
@@ -204,6 +207,16 @@ def _merge_files(home: Path, old: Baseline, stage: Stage, merge: _Merge) -> Prin
         if local != new:
             merge.writes.append(_Write(key, before, incoming, key in stage.executable))
     return result
+
+
+def _shipped_skills(
+    home: Path, old: Baseline, files: Prints, resume: frozenset[str], released: set[str]
+) -> tuple[str, ...]:
+    """The skills a recall covers: those the package put here, edited and retired ones too. A folder that is
+    gone was deleted, so whatever is made in its place later is the user's."""
+    ours = {*old.shipped_skills, *skill_dirs(dict.fromkeys(resume, ""))}
+    left = {k for k in ours if (home / k / "SKILL.md").is_file()}
+    return tuple(sorted({*unreleased(left, released), *skill_dirs(files)}))
 
 
 def _routine_text(job: Job) -> dict[str, str]:
@@ -499,7 +512,7 @@ def _plan(
     old = (
         Baseline.parse(previous, catalog_id)
         if previous is not None
-        else Baseline(catalog_id, version, {}, {}, ())
+        else Baseline(catalog_id, version, {}, {}, (), ())
     )
     older = bool(old.version) and Version(new.version) < Version(old.version)
     if older != rollback:
@@ -551,7 +564,13 @@ def _plan(
         for row in changes:
             if row.pauses and row.id not in keep_running:
                 rows[row.id] = {**rows[row.id], **stop}
-    receipt = replace(new, files=files, routines=routines).serialize()
+    released = released_skills(marker)
+    receipt = replace(
+        new,
+        files=files,
+        routines=routines,
+        shipped_skills=_shipped_skills(home, old, files, merge.resume, released),
+    ).serialize()
     retired = [k for k, v in old.files.items() if v and k not in new.files]
     retired.extend(
         f"routine:{k}" for k, v in old.routines.items() if v and k not in new.routines
@@ -598,6 +617,7 @@ def _plan(
         {
             "fingerprint": fingerprint,
             "changes": sorted(merge.resume.union(merge.changes)),
+            "released": sorted(released),
         }
     )
     return _Plan(

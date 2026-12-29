@@ -11,7 +11,8 @@ import hermes_yaml as yaml
 from cron import jobs
 from hermes_cli.marketplace import lifecycle as market
 from hermes_cli import profile_distribution as dist
-from hermes_cli.marketplace.ownership import RECEIPT, read_baseline
+from hermes_cli.marketplace.ownership import RECEIPT, read_baseline, release_skill
+from tools import skill_revocation
 from tui_gateway.launch_profile_policy import profile_config_scope
 
 PULSE = "5a03f8a7b2a4"
@@ -885,3 +886,89 @@ def test_an_interval_without_a_display_is_readable_in_the_review(tmp_path):
     (row,) = review_apply(home, every("2.0.0", 15), tier="official").routines
     assert row.before == {"schedule": "every 120m"}
     assert row.after == {"schedule": "every 15m"}
+
+
+def shipping(tmp_path, version, *skills):
+    """A release from FIRST with exactly *skills*, all unchanged from any other release."""
+    stage = package(tmp_path, version, source=FIRST, prompt="Report")
+    shutil.rmtree(stage / "skills")
+    for path in skills:
+        put(stage, path, "same")
+    return stage
+
+
+def install_shipping(tmp_path, *skills):
+    home = install(tmp_path, shipping(tmp_path, "1.0.0", *skills))
+    put(home, "profile.yaml", f"catalog_id: x-pulse\ncatalog_repo: {FIRST}\n")
+    return home
+
+
+def blocked_after_recall(home, *skills):
+    revoked = {"repo": "first/agent", "reason": "Withdrawn", "date": "2026-12-28"}
+    put(home, "cache/revoked-skills.json", json.dumps({"revoked": [revoked]}))
+    return {
+        path
+        for path in skills
+        if skill_revocation.load_refusal(home / path, (home / path).parent, home)
+    }
+
+
+def drop_shipped(home, field):
+    """Turn the receipt into one written before *field* existed."""
+    receipt = json.loads((home / RECEIPT).read_text())
+    del receipt[field]
+    put(home, RECEIPT, json.dumps(receipt))
+
+
+@pytest.mark.parametrize("older_receipt", [False, True])
+def test_a_recall_still_blocks_shipped_skills_an_update_left_edited_or_retired(
+    tmp_path, older_receipt
+):
+    home = install_shipping(tmp_path, SKILL, OTHER)
+    if older_receipt:
+        drop_shipped(home, "shipped_skills")
+    put(home, SKILL, "same, and my own line")
+    mine = "skills/mine/SKILL.md"
+    put(home, mine, "mine")
+    added = "skills/added/SKILL.md"
+    review_apply(home, shipping(tmp_path, "2.0.0", SKILL, added, mine))
+    # A later release neither takes the edit back nor forgets where the skills came from.
+    review_apply(home, shipping(tmp_path, "3.0.0", SKILL, OTHER, added))
+    assert (home / SKILL).read_text() == "same, and my own line"
+    baseline = read_baseline(home)
+    assert baseline and baseline.files[SKILL] is baseline.files[OTHER] is None
+    assert blocked_after_recall(home, SKILL, OTHER, added, mine) == {
+        SKILL,
+        OTHER,
+        added,
+    }
+
+
+@pytest.mark.parametrize("when", ["after an update", "during an unfinished update"])
+def test_a_personal_skill_in_place_of_a_deleted_shipped_one_survives_updates_and_a_recall(
+    tmp_path, monkeypatch, when
+):
+    home = install_shipping(tmp_path, SKILL, OTHER)
+    new = shipping(tmp_path, "2.0.0", SKILL, OTHER)
+    put(home, OTHER, "edited")
+    if when == "after an update":
+        review_apply(home, new)
+    else:
+        with monkeypatch.context() as m:
+            m.setattr(market, "_commit", lambda home, p: market._publish(home, p.pending))
+            review_apply(home, new)
+    shutil.rmtree((home / OTHER).parent)
+    release_skill(home, (home / OTHER).parent)
+    put(home, OTHER, "personal")
+    review_apply(home, new)
+    review_apply(home, shipping(tmp_path, "3.0.0", SKILL, OTHER))
+    assert (home / OTHER).read_text() == "personal"
+    assert blocked_after_recall(home, SKILL, OTHER) == {SKILL}
+
+
+def test_a_skill_deleted_by_hand_is_no_longer_the_packages_after_an_update(tmp_path):
+    home = install_shipping(tmp_path, SKILL, OTHER)
+    shutil.rmtree((home / OTHER).parent)
+    review_apply(home, shipping(tmp_path, "2.0.0", SKILL, OTHER))
+    put(home, OTHER, "personal")
+    assert blocked_after_recall(home, SKILL, OTHER) == {SKILL}

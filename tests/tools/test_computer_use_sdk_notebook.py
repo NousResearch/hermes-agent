@@ -145,6 +145,7 @@ def test_dispatcher_closes_the_adopted_notebook_on_stop(backend):
     book = backend.notebook
     assert isinstance(book, Notebook) and book.target == {"pid": 41, "window_id": 12}
     book.state = {"kept": True}
+    backend.stop = lambda: None  # only the dispatcher closes the notebook here
     tool.release_computer_use_session(SESSION)
     assert book.owner is None and book.target is None and book.state == {}
     assert "click" not in {name for name, _ in backend.calls}

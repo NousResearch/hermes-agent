@@ -347,10 +347,12 @@ def _stop_backend(backend: ComputerUseBackend, call_lock: Optional[threading.RLo
     ``_backend_lock`` (unrelated sessions stay free). ``on_error`` absorbs the failure (never raises)."""
     try:
         with call_lock if call_lock is not None else contextlib.nullcontext():
-            backend.stop()
-            book = getattr(backend, "notebook", None)  # the dispatcher owns an adopted notebook too
-            if isinstance(book, Notebook):
-                book.close()
+            try:
+                backend.stop()
+            finally:
+                book = getattr(backend, "notebook", None)  # the dispatcher owns an adopted notebook too
+                if isinstance(book, Notebook):
+                    book.close()
     except Exception as e:
         on_error(e)
 

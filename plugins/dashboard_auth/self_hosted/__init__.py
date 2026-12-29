@@ -22,6 +22,7 @@ from typing import Any, Dict, Optional, Sequence
 
 import httpx
 
+from hermes_cli.config import FailedConfigRead, get_config_path
 from hermes_cli.dashboard_auth import InvalidCodeError, LoginStart, ProviderError, Session
 from plugins.dashboard_auth._shared import (
     DEFAULT_TOKEN_LEEWAY_SECONDS,
@@ -78,9 +79,30 @@ def _normalize_email(email: str) -> str:
 
 
 def _parse_allowed_emails(raw: Any) -> frozenset[str]:
-    """Normalized allowlist from a YAML list or a comma-separated string; empty = no list."""
-    items = raw.split(",") if isinstance(raw, str) else raw or ()
-    return frozenset(_normalize_email(str(item)) for item in items if str(item).strip())
+    """Normalized allowlist from a YAML list or a comma-separated string; ``None`` = no list.
+    A list that is set but names no address raises: read as "no list" it would admit everyone."""
+    if raw is None:
+        return frozenset()
+    items = raw.split(",") if isinstance(raw, str) else raw if isinstance(raw, (list, tuple)) else ()
+    emails = frozenset(_normalize_email(item) for item in items if isinstance(item, str) and "@" in item)
+    if not emails:
+        raise ValueError(
+            "dashboard.oauth.self_hosted.allowed_emails is set but names no email address. List at "
+            "least one, or remove the key to let in every account your identity provider admits")
+    return emails
+
+
+def _allowlist_may_be_lost(section: dict) -> bool:
+    """Whether *section* stands in for a config.yaml that could not be read and may have set
+    ``allowed_emails`` (comments count: only the raw text is left). Issuer and client id can come
+    from the environment, so the provider would otherwise start without the list."""
+    if not isinstance(section, FailedConfigRead):
+        return False
+    try:
+        text = get_config_path().read_text(encoding="utf-8-sig", errors="replace")  # config-reader: ok — only raw text survives a failed parse
+    except OSError:
+        return True
+    return "\x00" in text or "allowed_emails" in text  # NUL: UTF-16, which hides the key
 
 
 def _origin(url: str) -> tuple:
@@ -297,7 +319,7 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
         ``Session.access_token`` so the per-request ``verify_session`` re-verifies a real
         JWT; the opaque OAuth access token is not kept — the dashboard only needs identity."""
         email = str(claims.get("email", "") or "")
-        self._require_allowed_email(email)
+        self._require_allowed_email(email, claims)
         # Org/tenant is non-standard: accept common spellings, else join ``groups`` so
         # multi-tenant IDPs surface *something* (free-form string).
         org_id = claims.get("org_id") or claims.get("organization") or ""
@@ -309,12 +331,18 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
             display_name=str(claims.get("name") or claims.get("preferred_username") or claims.get("nickname") or email or ""),
             org_id=str(org_id or ""))
 
-    def _require_allowed_email(self, email: str) -> None:
+    def _require_allowed_email(self, email: str, claims: dict[str, Any]) -> None:
         """Refuse an account that is not on a configured allowlist. Runs on verified claims at every
         mint point (login, refresh, per-request verify). ``InvalidCodeError`` is the refusal each
         of them already answers: a 400 with a LOGIN_FAILURE audit in the callback,
         ``RefreshExpiredError`` on refresh, ``None`` from ``verify_session``."""
-        if self._allowed_emails and _normalize_email(email) not in self._allowed_emails:
+        if not self._allowed_emails:
+            return
+        # A provider that lets people type in any address says so here. The claim is optional in
+        # OIDC, so a provider that never sends it is taken at its word about ``email``.
+        if str(claims.get("email_verified", True)).strip().lower() != "true":
+            raise InvalidCodeError("sign-in rejected: the identity provider marks this email address as unverified")
+        if _normalize_email(email) not in self._allowed_emails:
             raise InvalidCodeError("sign-in rejected: this account may not use this dashboard")
 
 
@@ -340,6 +368,10 @@ def _settings() -> dict:
             "HERMES_DASHBOARD_OIDC_CLIENT_ID) or under "
             "dashboard.oauth.self_hosted.{issuer,client_id} in config.yaml. "
             f"(issuer set: {bool(issuer)}; client_id set: {bool(client_id)})")
+    if _allowlist_may_be_lost(oidc_cfg):
+        raise SkipRegistration(
+            "config.yaml could not be read and may limit who can sign in "
+            "(dashboard.oauth.self_hosted.allowed_emails). Fix the file, then restart.", level="warning")
     return {
         "issuer": issuer, "client_id": client_id,
         "scopes": setting("HERMES_DASHBOARD_OIDC_SCOPES", "scopes") or _DEFAULT_SCOPES,
@@ -347,7 +379,8 @@ def _settings() -> dict:
         "client_secret": setting("HERMES_DASHBOARD_OIDC_CLIENT_SECRET", "client_secret"),
         # Clock-skew tolerance for ID-token exp/nbf/iat (config.yaml only; default 60s, 0 = strict).
         "id_token_leeway": parse_leeway(oidc_cfg.get("id_token_leeway")),
-        "allowed_emails": oidc_cfg.get("allowed_emails")}
+        # A key left empty (``allowed_emails:``) is a list that names nobody, not an absent one.
+        "allowed_emails": (oidc_cfg["allowed_emails"] or []) if "allowed_emails" in oidc_cfg else None}
 
 
 def register(ctx) -> None:

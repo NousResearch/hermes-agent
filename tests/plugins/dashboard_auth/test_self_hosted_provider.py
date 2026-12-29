@@ -27,13 +27,17 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi.testclient import TestClient
 
 import plugins.dashboard_auth.self_hosted as oidc_plugin
+from hermes_cli import web_server
 from hermes_cli.dashboard_auth import (
     InvalidCodeError,
     ProviderError,
     RefreshExpiredError,
     Session,
+    clear_providers,
+    register_provider,
 )
 
 _ISSUER = "https://auth.example.com/application/o/hermes"
@@ -752,8 +756,8 @@ class TestSigninAllowlist:
         with pytest.raises(InvalidCodeError, match="sign-in rejected"):
             self._login(provider, rsa_keypair, email="bob@example.org")
 
-    def test_empty_list_admits_every_account(self, rsa_keypair):
-        provider = _make_provider(rsa_keypair, allowed_emails=[])
+    def test_no_list_admits_every_account(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair)
         session = self._login(provider, rsa_keypair, email="bob@example.org")
         assert isinstance(session, Session)
 
@@ -779,6 +783,15 @@ class TestSigninAllowlist:
         with pytest.raises(InvalidCodeError, match="sign-in rejected"):
             self._login(provider, rsa_keypair, email=None)
 
+    @pytest.mark.parametrize("verified, admitted", [
+        (True, True), ("true", True), (False, False), ("false", False), (None, False)])
+    def test_unverified_address_is_refused_only_with_a_list(self, rsa_keypair, verified, admitted):
+        token = _mint_id_token(
+            rsa_keypair, email="alice@example.org", extra_claims={"email_verified": verified})
+        listed = _make_provider(rsa_keypair, allowed_emails=["alice@example.org"])
+        assert (listed.verify_session(access_token=token) is not None) is admitted
+        assert _make_provider(rsa_keypair).verify_session(access_token=token) is not None
+
     def test_verify_session_returns_none_never_raises(self, rsa_keypair):
         # The per-request mint point must reject cleanly (None -> middleware 401 ->
         # refresh -> re-login), never raise through the provider scan as a 500.
@@ -801,6 +814,26 @@ class TestSigninAllowlist:
             with pytest.raises(RefreshExpiredError):
                 provider.refresh_session(refresh_token="rt_old")
 
+    def test_other_account_gets_no_session_through_the_real_routes(self, rsa_keypair, monkeypatch):
+        clear_providers()
+        register_provider(_make_provider(rsa_keypair, allowed_emails=["alice@example.org"]))
+        for name, value in (("bound_host", "fly-app.fly.dev"), ("bound_port", 443), ("auth_required", True)):
+            monkeypatch.setattr(web_server.app.state, name, value, raising=False)
+
+        def sign_in(email):
+            client = TestClient(web_server.app, base_url="https://fly-app.fly.dev")
+            start = client.get("/auth/login?provider=self-hosted", follow_redirects=False)
+            state = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(start.headers["location"]).query))["state"]
+            grant = _mock_post(200, {"id_token": _mint_id_token(rsa_keypair, email=email), "token_type": "Bearer"})
+            with patch("plugins.dashboard_auth.self_hosted.httpx.post", return_value=grant):
+                callback = client.get(f"/auth/callback?code=c&state={state}", follow_redirects=False)
+            return callback.status_code, client.get("/api/auth/me").status_code
+
+        try:
+            assert sign_in("alice@example.org") == (302, 200)
+            assert sign_in("bob@example.org") == (400, 401)
+        finally:
+            clear_providers()
 
 
 # ---------------------------------------------------------------------------
@@ -939,6 +972,28 @@ class TestPluginRegister:
         oidc_plugin.register(ctx)
         registered = ctx.register_dashboard_auth_provider.call_args.args[0]
         assert registered._allowed_emails == {"alice@example.org"}
+
+    @pytest.mark.parametrize("value", [[], "", " , ", [""], ["me"], None, False, True, 7, {"a@b.c": 1}])
+    def test_list_that_names_nobody_keeps_the_provider_off(self, patch_config, value):
+        patch_config({"self_hosted": {"issuer": _ISSUER, "client_id": _CLIENT_ID, "allowed_emails": value}})
+        ctx = MagicMock()
+        oidc_plugin.register(ctx)
+        ctx.register_dashboard_auth_provider.assert_not_called()
+        assert "allowed_emails" in oidc_plugin.LAST_SKIP_REASON
+
+    @pytest.mark.parametrize("text, registers", [
+        (b"dashboard:\n  oauth:\n    self_hosted:\n      allowed_emails: [me@example.org]\n bad: [\n", False),
+        ("a: [\n# allowed_emails".encode("utf-16"), False),
+        (b"model: [\n", True)])
+    def test_unreadable_config_does_not_drop_the_list(self, tmp_path, monkeypatch, text, registers):
+        # Real loader: issuer and client id come from the environment, the list from the file.
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setenv("HERMES_DASHBOARD_OIDC_ISSUER", _ISSUER)
+        monkeypatch.setenv("HERMES_DASHBOARD_OIDC_CLIENT_ID", _CLIENT_ID)
+        (tmp_path / "config.yaml").write_bytes(text)
+        ctx = MagicMock()
+        oidc_plugin.register(ctx)
+        assert ctx.register_dashboard_auth_provider.called is registers
 
     def test_absent_allowed_emails_keeps_allow_all(self, patch_config, monkeypatch):
         patch_config(

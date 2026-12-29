@@ -99,9 +99,10 @@ def test_numbered_launch_credential_goes_and_process_wide_names_stay(tmp_path, m
     assert (env["HOME"], env["USER"]) == ("/home/me", "me")
 
 
-def test_restarted_sibling_gateway_keeps_a_shell_key_it_needs_itself(tmp_path, monkeypatch):
+def test_restarted_sibling_gateway_keeps_what_the_shell_exported(tmp_path, monkeypatch):
     """An update restarts a sibling's gateway from the user's shell, whose exported key may be the
-    only copy: a name both configs declare, or a standard provider name, still reaches it."""
+    only copy: the gateway gets it also when the launch config names it and the sibling uses it
+    outside a credential field. Any other child for that profile keeps only what both declare."""
     from hermes_cli.gateway_restart_env import profile_gateway_restart_env
 
     shared = "  shared:\n    api_key_env: SHARED_CORP_CRED\n"
@@ -112,6 +113,8 @@ def test_restarted_sibling_gateway_keeps_a_shell_key_it_needs_itself(tmp_path, m
     needed = ("SHARED_CORP_CRED", "SHARED_CORP_CRED_2", "GROQ_API_KEY", "CORP_PROVIDER_CRED_2")
     for name in (*needed, "CORP_PROVIDER_CRED"):
         monkeypatch.setenv(name, "from-shell")
-    env = profile_gateway_restart_env(str(other))
+    restarted = profile_gateway_restart_env(str(other))
+    assert {name for name in (*needed, "CORP_PROVIDER_CRED") if restarted.get(name) != "from-shell"} == set()
+    env = strip_launch_profile_env(dict(os.environ), other)  # the rule is back once the restart env is built
     assert {name for name in needed if env.get(name) == "from-shell"} == set(needed)
     assert "CORP_PROVIDER_CRED" not in env

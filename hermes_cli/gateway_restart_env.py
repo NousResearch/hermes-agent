@@ -71,12 +71,14 @@ def profile_gateway_restart_env(home: Optional[str]) -> Optional[dict[str, str]]
     from agent.secret_scope import build_profile_secret_scope
     from hermes_constants import apply_scratch_tmp_env, get_default_hermes_root, get_routing_process_hermes_home
     from terminal_backends.local import strip_launch_profile_env
+    from terminal_backends.sibling_restart import restart_environment
     target = Path(home).resolve()
     if target != get_default_hermes_root().resolve() and target == get_routing_process_hermes_home().resolve():
         return None
     strip = _launch_bot_token_names()
     env = {k: v for k, v in os.environ.items() if k.upper() not in strip and k != "_HERMES_GATEWAY"}
-    strip_launch_profile_env(env, target)  # what the launch .env/sources supplied, and its gates (#113270)
+    with restart_environment():  # a key the launch config.yaml names stays: the shell's copy may be the only one
+        strip_launch_profile_env(env, target)  # what the launch .env/sources supplied, and its gates (#113270)
     env["HERMES_HOME"] = str(target)
     apply_scratch_tmp_env(env)
     env.update((k, v) for k, v in build_profile_secret_scope(target).items() if v is not None)

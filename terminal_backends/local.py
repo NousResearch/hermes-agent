@@ -34,6 +34,7 @@ from hermes_cli.process_identity import own_process_groups, release_process_grou
 from gateway import systemd_scope
 from gateway.status import _pid_exists
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, drop_bridge_markers
+from terminal_backends.sibling_restart import building_restart_environment
 from terminal_backends.local_env_policy import (
     _ALWAYS_STRIP_FOLDED, _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_BLOCKLIST,
     _HERMES_PROVIDER_ENV_FORCE_PREFIX, _NUMBERED_SIBLING_RE, _is_always_strip, _is_op_vault_auth,
@@ -737,12 +738,12 @@ def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *
     # A credential the launch config.yaml names (``api_key: ${VAR}``, ``api_key_env: VAR``) and the
     # launch environment itself supplied is in no .env, and the scrub only knows the names the
     # BOUND profile's config declares. Kept: a name the target's own (or the managed) config declares
-    # too and a standard provider name, which a sibling's restarted gateway may have from the user's
-    # shell alone (the scrub takes both from every other child), and process-wide names (``${HOME}``).
+    # too and a standard provider name (the scrub takes both from a child that is scrubbed), process-wide
+    # names (``${HOME}``), and all of them in the gateway an update restarts (``sibling_restart``).
     launch_declared = {name for name in _home_declared_key_env(launch_home)
                        if not is_global_env(name) and not _is_provider_env_blocklisted(name, frozenset())}
     target_declared = _home_declared_key_env(Path(target))
-    for key in {k.upper() for k in env} - managed_names:
+    for key in () if building_restart_environment() else {k.upper() for k in env} - managed_names:
         spellings = {key, _NUMBERED_SIBLING_RE.sub("", key)}  # ``<NAME>_2``.. is the same credential, as in the scrub
         if spellings & launch_declared and not spellings & target_declared:
             residue_names.add(key)

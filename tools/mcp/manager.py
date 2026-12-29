@@ -512,23 +512,19 @@ async def _discover_all(new_servers: dict[str, dict]) -> None:
     semaphore = asyncio.Semaphore(cap) if cap > 0 else None
 
     async def _connect_bounded(name: str, cfg: dict):
-        if semaphore is None:
-            return await _discover_and_register_server(name, cfg)
-        async with semaphore:
-            return await _discover_and_register_server(name, cfg)
-
-    results = await asyncio.gather(
-        *(_connect_bounded(name, cfg) for name, cfg in new_servers.items()),
-        return_exceptions=True)
-    for name, result in zip(new_servers, results):
+        async with semaphore or contextlib.nullcontext():
+            [result] = await asyncio.gather(_discover_and_register_server(name, cfg), return_exceptions=True)
+        # Record now, not after the slowest server: a pass timeout must not replace this outcome.
         if isinstance(result, BaseException):
-            command = new_servers.get(name, {}).get("command")
-            message = _note_connect_failure(name, result, new_servers.get(name))
+            command = cfg.get("command")
+            message = _note_connect_failure(name, result, cfg)
             logger.warning("Failed to connect to MCP server '%s'%s: %s%s",
                            name, f" (command={command})" if command else "", message,
                            _stderr_tail_note(name))
         else:
             _note_connect_success(name)
+
+    await asyncio.gather(*(_connect_bounded(name, cfg) for name, cfg in new_servers.items()))
 
 
 def _run_discovery_pass(new_servers: dict[str, dict]) -> None:

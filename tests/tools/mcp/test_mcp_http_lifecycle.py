@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -931,3 +932,19 @@ def test_http_header_auth_401_park_wake_reconcile_and_lazy_connect(hermes_home) 
         hermes_home.write_config({"mcp_servers": {}}, merge=False)
         reconcile_mcp_servers_with_config()
         assert registry.get_entry("mcp__auth_park__read_item") is None
+
+
+def test_discovery_timeout_keeps_the_error_a_server_already_failed_with(hermes_home, monkeypatch) -> None:
+    monkeypatch.delenv("MCP_TEST_UNSET_TOKEN", raising=False)
+    monkeypatch.setattr("tools.mcp.models._MCP_DISCOVERY_PASS_MAX_SEC", 3)
+    with socket.create_server(("127.0.0.1", 0)) as silent:  # accepts the TCP connection, never answers
+        hermes_home.write_config({"mcp_servers": {
+            "unset_env": {"url": "http://127.0.0.1:1/mcp", "headers": {"Authorization": "Bearer ${MCP_TEST_UNSET_TOKEN}"}},
+            "silent": {"url": f"http://127.0.0.1:{silent.getsockname()[1]}/mcp"},
+        }})
+        with pytest.raises(TimeoutError):
+            discover_mcp_tools()
+        errors = {row["name"]: row.get("error") or "" for row in get_mcp_status()}
+
+    assert "MCP_TEST_UNSET_TOKEN" in errors["unset_env"]
+    assert "timed out during discovery" in errors["silent"]

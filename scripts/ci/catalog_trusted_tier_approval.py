@@ -38,6 +38,7 @@ import base64
 import http.client
 import json
 import os
+import posixpath
 import re
 import sys
 import time
@@ -190,24 +191,26 @@ def _normalize_repo(url: str) -> str:
     text = url.strip()
     scp = _SCP_URL_RE.match(text)
     if scp:
-        host, path = scp.group(1), scp.group(2)
+        host, path = scp.group(1), re.split(r"[?#]", scp.group(2), maxsplit=1)[0]
     else:
         try:
             parts = urllib.parse.urlsplit(text) if "://" in text else None
         except ValueError:
             parts = None
         host, path = (parts.hostname or "", parts.path) if parts else ("", text)
-    host = host.lower().removeprefix("www.")
-    path = path.strip("/").removesuffix(".git").rstrip("/").lower()
+    host = host.lower().rstrip(".").removeprefix("www.")
+    path = posixpath.normpath("/" + urllib.parse.unquote(path)).strip("/").lower()
+    while path.endswith(".git"):
+        path = path.removesuffix(".git").rstrip("/")
     return f"{host}/{path}" if host else path
 
 
 def _blocked(removed_list: dict | str | None) -> set[str]:
-    """What ``removed.yaml`` refuses, as Hermes matches it: names exactly, repos in any spelling. A missing
+    """What ``removed.yaml`` refuses, as Hermes matches it: names in any case, repos in any spelling. A missing
     or broken list refuses nothing."""
     listed = removed_list.get("removed") if isinstance(removed_list, dict) else None
     rows = [row for row in (listed if isinstance(listed, list) else []) if isinstance(row, dict) and row.get("name")]
-    return ({f"name {row['name']}" for row in rows}
+    return ({f"name {str(row['name']).casefold()}" for row in rows}
             | {f"repo {_normalize_repo(str(row['repo']))}" for row in rows if row.get("repo")})
 
 

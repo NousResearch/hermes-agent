@@ -4,7 +4,7 @@ import json
 import time
 
 from persistence.core.errors import AuthorityRefusal
-from persistence.sqlite._schema_ddl import _MERGE_DISPLAY_META
+from persistence.sqlite._schema_ddl import _MERGE_DISPLAY_META, _sql_json_extract
 
 
 def escape_like(text: str) -> str:
@@ -103,7 +103,7 @@ def worker_next_title(holder, conn, session_id, payload):
     attempted = conn.execute(
         "SELECT 1 FROM worker_receipts r JOIN worker_executions w ON w.execution_id=r.execution_id "
         "WHERE w.session_id=? AND w.status='running' "
-        "AND json_extract(r.result_json,'$.title_candidate')=? LIMIT 1",
+        f"AND {_sql_json_extract('r.result_json', '$.title_candidate')}=? LIMIT 1",
         (session_id, candidate)).fetchone()
     if candidate != title and attempted is None:
         raise AuthorityRefusal('permission_denied')

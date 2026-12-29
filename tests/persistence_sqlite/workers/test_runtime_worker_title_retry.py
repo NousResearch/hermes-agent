@@ -14,6 +14,10 @@ def test_worker_title_collision_can_dedupe_without_poisoning_persistence(backend
     holder, store, scope = setup_store(backend.open(scope_a), tmp_path)
     try:
         set_session_title(holder, 'foreign', 'shared-title')
+        # A corrupt earlier receipt must neither hide a valid attempt nor authorize another title.
+        store.touch_session_activity('owned')
+        holder._execute_write(lambda conn: conn.execute(
+            "UPDATE worker_receipts SET result_json=? WHERE execution_id=?", ('{bad', scope['execution_id'])))
         # Call the real consumer: it catches ValueError, gets a suffix, then retries.
         assert _persist_session_title(store, 'owned', 'shared-title', source='llm') == 'shared-title #2'
         assert get_session(holder, 'owned')['title_source'] == 'llm'

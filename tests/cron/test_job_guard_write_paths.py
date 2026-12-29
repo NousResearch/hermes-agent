@@ -67,9 +67,17 @@ GREP = 'grep "systemctl --user restart hermes-gateway" steps.txt '
 @pytest.mark.parametrize("command", [
     *(GREP + pipe for pipe in (
         "| sh", "| /bin/sh", "| ./sh", "| /usr/bin/env sh", "| timeout 5 bash", "| sudo -u root /bin/bash -s",
-        "| busybox sh", "| nohup sh", "|& env A=1 nice -n 5 zsh")),
+        "| busybox sh", "| nohup sh", "|& env A=1 nice -n 5 zsh",
+        "| (/bin/sh)", "| { /bin/sh; }", "|(timeout 5 bash)", "|& (/bin/sh)", "| ! /bin/sh",
+        "| { echo hi; /bin/sh; }", "| (true && /bin/sh)", "| (cd /tmp; (true; /bin/sh))",
+        "| { (true); /bin/sh; }", "| 2>/dev/null /bin/sh", "| 2> /dev/null /bin/sh", "| 1>&2 /bin/sh",
+        "| &>/dev/null /bin/sh", "| env A=1 2>/dev/null /bin/sh", "'>' | /bin/sh")),
+    f"({GREP})|/bin/sh",
     "psql -c \"COPY t TO PROGRAM 'systemctl --user restart hermes-gateway'\"",
     "psql -c \"copy t from program 'systemctl --user restart hermes-gateway'\"",
+    "psql -c \"COPY t TO /* export */ PROGRAM 'systemctl --user restart hermes-gateway'\"",
+    "psql -c \"COPY t TO/* a /* b */ c */PROGRAM 'systemctl --user restart hermes-gateway'\"",
+    "psql -c \"COPY t TO -- x\nPROGRAM 'systemctl --user restart hermes-gateway'\"",
 ])
 def test_data_that_reaches_a_shell_is_judged(command):
     with pytest.raises(GatewayLifecycleBlocked):
@@ -80,13 +88,19 @@ def test_data_that_reaches_a_shell_is_judged(command):
     GREP, GREP + "| head", GREP + "| tee /tmp/steps.sh", GREP + "| grep -v bash", GREP + "| timeout 5 wc -l",
     GREP + "| timeout 5 grep -v bash", GREP + "| env LC_ALL=C grep -v bash", GREP + "| sudo tee /tmp/bash.log",
     GREP + "|| /bin/sh other.sh", GREP + "-e 'from program'",
+    GREP + "| (grep -v bash)", GREP + "| (head); /bin/sh other.sh", GREP + "| { head; } && /bin/sh other.sh",
+    GREP + "|| (/bin/sh other.sh)", GREP + "2>&1 | head", GREP + "| tee $(/bin/sh name.sh)", GREP + "$(ls | head -1) ./sh",
+    f"({GREP}| head); /bin/sh other.sh", GREP + "| head 2>&1; /bin/sh other.sh",
     "psql -c \"select 'systemctl restart hermes-gateway' as program\"",
+    "psql -c \"select * from log where program = 'x' and msg like '%systemctl restart hermes-gateway%'\"",
+    "psql -c \"select 1 from /* c */ logs where program_name = 'x' or program = 'systemctl restart hermes-gateway'\"",
+    "psql -c \"select 1 /* program */ from log -- systemctl restart hermes-gateway\"",
 ])
 def test_data_that_stays_data_is_allowed(command):
     check_gateway_lifecycle(command)
 
 
-@pytest.mark.parametrize("tail", ["| env ", "env ", "| ", "/", "| a/", "| env a/"])
+@pytest.mark.parametrize("tail", ["| env ", "env ", "| ", "/", "| a/", "| env a/", "|(", "{ ", "2> ", "; ("])
 def test_a_long_pipeline_is_judged_quickly(tail):
     started = time.monotonic()
     line = GREP + "| env " + tail * (50_000 // len(tail))

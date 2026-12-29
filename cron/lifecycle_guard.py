@@ -281,6 +281,7 @@ _SHELL_COMMAND_FLAGS = {"-c", "--command"}
 _MAX_REFERENCED_SCRIPT_BYTES = 1024 * 1024
 _MAX_REFERENCED_SCRIPT_DEPTH = 8
 _CONTROL_CHARS = frozenset(";&|()")
+_CONTROL_OPERATOR_RE = re.compile(r"\|\||&&|\|&|[;&|()]")  # shlex joins adjacent ones: `)|`, `|(`
 
 # FileProvider-backed subtrees (iCloud Drive, ~/Library/CloudStorage); one list shared with the reader.
 _CLOUD_PLACEHOLDER_MARKERS = script_reader.CLOUD_PLACEHOLDER_MARKERS
@@ -303,6 +304,10 @@ _PIPE_TO_INTERPRETER = re.compile(
 )
 # psql arguments are SQL, but `COPY ... TO/FROM PROGRAM '<command>'` runs a shell command.
 _SQL_PROGRAM_ARGUMENT = re.compile(r"(?i)\b(?:to|from)\s+program\b")
+# The same with SQL comments between the two words: they nest, so only the first `/*` and the last `*/`
+# are matched. A `--` comment ends at a newline, and a line cut inside its quotes is never masked.
+_SQL_COMMENTED_TARGET = re.compile(r"(?i)\b(?:to|from)\s*/\*")
+_SQL_COMMENTED_PROGRAM = re.compile(r"(?i)\*/\s*program\b")
 
 # How long one referenced-script read may take. A read the reader process cannot complete (it times
 # out, crashes or does not start) refuses the command, whether the command runs the file or only
@@ -749,14 +754,64 @@ def contains_launchctl_submit_command(command: str) -> bool:
     return False
 
 
+def _without_redirections(tokens: list[str]) -> list[str]:
+    """*tokens* without redirections and their targets (``2>/dev/null``, ``> f``, ``1>&2``, ``&>f``)."""
+    kept: list[str] = []
+    target_follows = False
+    for token in tokens:
+        if target_follows and token == "&":  # `>&2`: shlex splits the `&` off
+            continue
+        if target_follows and not (token and set(token) <= _CONTROL_CHARS):
+            target_follows = False
+        elif redirect := _REDIRECT_OPERATOR_RE.match(token):
+            target_follows = redirect.end() == len(token)
+            if kept[-1:] == ["&"]:  # `&>f`
+                kept.pop()
+        else:
+            target_follows = False
+            kept.append(token)
+    return kept
+
+
 def _pipes_into_interpreter(tokens: list[str]) -> bool:
-    """``_PIPE_TO_INTERPRETER`` for a command named by path (``| /bin/sh``) or run by another one
-    (``| timeout 5 bash``); an interpreter that is only an argument (``| nice grep bash``) is not run."""
-    for control, segment in pairwise(_split_segments(tokens, keep_controls=True)):
-        if control in (["|"], ["|&"]) and (index := _executed_command_index(segment)) is not None:
-            if _executable_name(segment[index]) in _SHELL_EXECUTABLES | {"xargs", "eval", "source"}:
+    """``_PIPE_TO_INTERPRETER`` for a command named by path (``| /bin/sh``), run by another one
+    (``| timeout 5 bash``), grouped (``| (cd /tmp; sh)``: every command of a group reads its input) or
+    behind a redirection; an interpreter that is only an argument (``| nice grep bash``) is not run."""
+    groups: list[bool] = []  # for each open `(` or `{`: whether piped data reaches it
+    fed, at_command = False, True
+    for segment in _split_segments(_without_redirections(tokens), keep_controls=True):
+        if segment[0] and set(segment[0]) <= _CONTROL_CHARS:
+            for operator in _CONTROL_OPERATOR_RE.findall(segment[0]):
+                if operator == "(":
+                    fed = fed and at_command  # after a command word it is `$(` or `<(`, not a group
+                    groups.append(fed)
+                elif operator == ")":
+                    fed = False
+                    del groups[-1:]
+                else:
+                    fed = operator in {"|", "|&"} or groups[-1:] == [True]
+                at_command = operator != ")"
+            continue
+        start = 0
+        while start < len(segment) and segment[start] in {"{", "!", "time"}:
+            if segment[start] == "{":
+                groups.append(fed)
+            start += 1
+        command = segment[start:]
+        at_command = not command
+        if command[:1] == ["}"]:
+            del groups[-1:]
+        elif fed and (index := _executed_command_index(command)) is not None:
+            if _executable_name(command[index]) in _SHELL_EXECUTABLES | {"xargs", "eval", "source"}:
                 return True
     return False
+
+
+def _sql_runs_program(argument: str) -> bool:
+    if _SQL_PROGRAM_ARGUMENT.search(argument):
+        return True
+    commented = _SQL_COMMENTED_TARGET.search(argument)
+    return commented is not None and _SQL_COMMENTED_PROGRAM.search(argument, commented.end()) is not None
 
 
 def _mask_data_sink_arguments(text: str) -> str:
@@ -790,7 +845,7 @@ def _mask_data_sink_arguments(text: str) -> str:
                 arguments = segment[index + 1 :]
                 if not any(
                     _DOT_COMMAND_ARGUMENT.match(argument)
-                    or (name == "psql" and _SQL_PROGRAM_ARGUMENT.search(argument))
+                    or (name == "psql" and _sql_runs_program(argument))
                     or any(marker in argument for marker in _UNSAFE_DATA_ARG_MARKERS)
                     for argument in arguments
                 ):

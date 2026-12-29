@@ -40,6 +40,8 @@ _QUOTED_VALUE_RE = re.compile(r"""(?<![\w.\-])([\w.\-]{1,100}+)(\\?["']?)(?:\s*+
 _QUOTED_PASSWORD_RE = re.compile(r"""(://[^\s/?#:"']*+:)([^\s/?#"']{8,})(?=@)""")
 _QUOTED_PARAM_RE = re.compile(r"""([?#&])([\w.~%\-\[\]]{1,100}+)=([^\s?&#"']{8,}+)""")
 _EXPANDS_RE = re.compile(r"[$`\\]")
+# Code for an inner shell, not a password: ``${name}``, ``$IFS``, ``$(call)``, a call in backticks, ``{rm,-rf,name}`` (no quote: JSON).
+_CODE_RE = re.compile(r"\$\{[^{}]++\}|\$IFS\b|\$\(|`[\w./\-]++`|\{[^{},\x22]*+,[^{}\x22]*+\}")
 # Where a quoted value is taken apart: operators, and characters written as a code (``%3B``, ``\x3B``, ``\u003B``).
 _CUT_RE = re.compile(r"(%[0-9A-Fa-f]{2}|\\++(?:x?[0-9A-Fa-f]{2}|[xuU]\{?[0-9A-Fa-f]{2,8})|[;&|<>(){}`$]++|\\++)")
 # With a slash these are part of a path or address: ``10.0.0.5:80/K8s``, ``~/K8s/*``.
@@ -95,7 +97,8 @@ def _mask_runs(text: str) -> str:
 
 def _mask_literal(value: str) -> str:
     """*value* is text for the shell: a ``;`` or ``$`` in it does not end a password, but may still matter to an inner shell."""
-    if not _is_password(unquote(value)):
+    plain = unquote(value)
+    if _CODE_RE.search(plain) or not _is_password(plain):
         return value
     parts = _CUT_RE.split(value)
     parts[::2] = [_mask_runs(_mask_glued(part, True)) for part in parts[::2]]
@@ -151,7 +154,8 @@ def _mask_quoted(command: str) -> str:
     def _mask_named(m: "re.Match[str]") -> str:
         mark = m[3][:1 + m[3].startswith("\\")]
         value = m[3][len(mark):-len(mark)]
-        if mark != "'" and m[2] + mark != '""' and _EXPANDS_RE.search(value):
+        is_json = m[2] + mark == '""' and ":" in m.string[m.end(2):m.start(3)]
+        if mark != "'" and not is_json and _EXPANDS_RE.search(value):
             return m[0]
         # Not a credential name: look inside, ``-d '{"password":"<value>"}'``.
         masked = _mask(value) if _key_has_secret_keyword(m[1]) else _QUOTED_VALUE_RE.sub(_mask_named, value)
@@ -217,6 +221,8 @@ def mask_for_review(command: str) -> str:
         word = m.group()
         if command.startswith("(", m.end()):
             return word  # a call is code, not a value
+        if command.endswith("${", 0, m.start()) and command.startswith("}", m.end()) and re.fullmatch(r"\w+", word):
+            return word  # the name of a variable; ``${NAME:-<key>}`` holds a value too
         # Every copy of a key is masked: the one after ``echo`` gives it away as well as the one after ``--token``.
         exposed = still_shown[word] < written[word]
         out, pos = [], 0

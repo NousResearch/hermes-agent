@@ -220,6 +220,34 @@ def test_expansions_names_and_other_parameters_stay(command):
     assert mask_for_review(command) == command
 
 
+@pytest.mark.parametrize("code", [
+    "rm${IFS}-rf${IFS}${s3Bucket}", "rm${IFS}-rf${IFS}${s3BkProdEu1aX9q}", "rm${IFS}-rf${IFS}prodEu1a",
+    "rm$IFS-rf$IFS$s3Bucket", "{rm,-rf,prodEu1a}", "$(s3Bk2x)", "`s3Bk2x`",
+])
+@pytest.mark.parametrize("command", ["DB_PASSWORD='{}'; eval \"$DB_PASSWORD\"", "curl 'https://h.example/?api_key={}'",
+                                     "psql 'postgres://bob" + ":{}@h.example/db'"])
+def test_what_an_inner_shell_expands_stays_next_to_a_password(command, code):
+    command = command.replace("{}", f"Xk9mP2q;aB3xK9pQ2w;{code}")
+    assert mask_for_review(command) == command
+
+
+def test_an_expansion_after_a_quoted_flag_is_not_json():
+    command = 'tool "--token" "$aB1cD2$eF3gH4"'
+    assert mask_for_review(command) == command
+
+
+@pytest.mark.parametrize("command", [
+    "export API_KEY=${{API_KEY:-{}}}", 'export API_KEY="${{API_KEY:-{}}}"', "curl -H \"Authorization: Bearer ${{TOKEN:-{}}}\" h",
+])
+def test_a_key_that_is_the_default_of_a_variable_is_masked(command):
+    assert KEY not in mask_for_review(command.format(KEY))
+
+
+def test_a_password_in_json_with_several_members_is_masked():
+    command = """aws x --secret-string '{"username":"bob","password":"%s"}'"""
+    assert mask_for_review(command % PUNCTUATED) == command % "***$***&***;***"
+
+
 def test_a_vendor_key_in_quotes_is_masked_with_its_prefix():
     assert mask_for_review(f"API_TOKEN='{KEY},AUTH_URL=https://h.example/x'") == "API_TOKEN='***,AUTH_URL=https://h.example/x'"
 

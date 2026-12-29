@@ -348,6 +348,19 @@ HOME_CREDENTIAL_FILES = (".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", ".g
 # and hidden by the dashboard Files API.
 HOME_CREDENTIAL_DIRS = (".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".codex", ".config/gh", ".config/gcloud")
 
+# Login files of the CLIs Hermes can borrow a login from, by the variable that moves their config folder.
+_RELOCATED_CLI_LOGINS = {
+    "CLAUDE_CONFIG_DIR": (".credentials.json", ".claude.json", "settings.json"),
+    "CODEX_HOME": ("auth.json",),
+}
+
+
+def relocated_cli_login_files() -> list[Path]:
+    """Claude Code's and Codex's login files where ``CLAUDE_CONFIG_DIR`` / ``CODEX_HOME`` put them (blank = unset,
+    as in their readers). Files, not the folder: the variable may name one that holds the user's own work."""
+    return [Path(folder) / name for env, names in _RELOCATED_CLI_LOGINS.items()
+            if (folder := os.environ.get(env, "").strip()) for name in names]
+
 
 # Basename globs (matched case-folded) that name credential material wherever it sits. Outbound uploads
 # refuse or skip them under every root, including operator-allowed ones (agent.outbound_files).

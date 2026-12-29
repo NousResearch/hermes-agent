@@ -126,3 +126,19 @@ def test_refused_terminal_policy_keeps_a_named_credential_in_the_reply(home):
         assert _Adapter.extract_local_files("See ~/.claude/settings.json") == ([], "See ~/.claude/settings.json")
     finally:
         reset_terminal_scope(token)
+
+
+@pytest.mark.parametrize("env, rel", [
+    ("CLAUDE_CONFIG_DIR", ".credentials.json"), ("CLAUDE_CONFIG_DIR", ".claude.json"),
+    ("CLAUDE_CONFIG_DIR", "settings.json"), ("CODEX_HOME", "auth.json"),
+])
+@pytest.mark.parametrize("folder", ["~/work-login", "~"])
+def test_logins_in_a_moved_cli_config_folder_are_refused(home, monkeypatch, env, rel, folder):
+    """The variable moves the login out of ``~/.claude`` / ``~/.codex``; other files in that folder still deliver."""
+    config_dir = home / folder.removeprefix("~").lstrip("/")
+    config_dir.mkdir(exist_ok=True)
+    for name in (rel, "report.pdf"):
+        (config_dir / name).write_text("AUTH_TOKEN=placeholder", encoding="utf-8")
+    monkeypatch.setenv(env, folder)
+    media = [(str(config_dir / rel), False), (str(config_dir / "report.pdf"), False)]
+    assert BasePlatformAdapter.filter_media_delivery_paths(media) == [(str((config_dir / "report.pdf").resolve()), False)]

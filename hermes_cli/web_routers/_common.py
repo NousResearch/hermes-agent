@@ -33,19 +33,18 @@ def client_error(text: Any) -> str:
 
 
 # Fields of an OAuth exchange a server or library may echo. General redaction does not know the one-time
-# codes, and leaves a lower-case ``access_token=x`` alone in a text that also holds a URL. A short value is a
-# word about the field (``code_verifier: mismatch``).
+# codes, and leaves a lower-case ``access_token=x`` alone in a text that also holds a URL. A plain word is what
+# is wrong with the field, not its value (``refresh_token: invalid_grant``, ``help?code=access_denied``).
 _SIGN_IN_VALUE_RE = re.compile(
-    r"""\b((?:access|refresh|id)_token|client_secret|device_code|device_auth_id|authorization_code|code_verifier)"""
-    r"""(["']?\s*[:=]\s*["']?)[^\s"'&,;)}\]]{12,}""",
+    r"""\b((?:access|refresh|id)_token|client_secret|device_code|device_auth_id|authorization_code|code_verifier"""
+    r"""|(?<=[?&])code)(["']?\s*[:=]\s*["']?)"""
+    r"""(?!(?-i:[A-Za-z][a-z]*(?:_[a-z]+)*)(?![\w+/=%~-]|\.\w))[^\s"'&,;)}\]]+""",
     re.IGNORECASE)
 
 
 def sign_in_error(text: Any) -> str:
-    """:func:`client_error` for a provider sign-in: also hides one-time codes and credentials in a URL."""
-    from agent.redact import redact_sensitive_text
-    redacted = redact_sensitive_text(str(text), force=True, redact_url_credentials=True)
-    return _SIGN_IN_VALUE_RE.sub(r"\1\2***", redacted)
+    """:func:`client_error` for a provider sign-in: also hides the one-time codes and tokens of the exchange."""
+    return _SIGN_IN_VALUE_RE.sub(r"\1\2***", client_error(text))
 
 
 @contextlib.contextmanager

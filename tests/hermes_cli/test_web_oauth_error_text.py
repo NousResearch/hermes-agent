@@ -96,8 +96,15 @@ def test_pending_poll_has_no_error_message(session):
     assert _poll("nous", sid).json()["error_message"] is None
 
 
-def test_reason_in_the_error_stays_readable(session):
-    message = "HTTP 400: invalid_grant (code_verifier: mismatch), see https://auth.example.test/device?user_code=ABCD-1234"
+@pytest.mark.parametrize("message", [
+    "HTTP 400: invalid_grant (code_verifier: mismatch), see https://auth.example.test/device?user_code=ABCD-1234",
+    "device_code: authorization_pending",
+    "Refused, device_code: Expired. Start again",
+    "See https://docs.example.test/help?code=access_denied",
+    "See https://docs.example.test/help?code=access_denied#device (device_code: expired!)",
+    "[Errno 13] Permission denied: '/home/u/.hermes/auth.json'",
+])
+def test_reason_in_the_error_stays_readable(session, message):
     sid, _sess = session("nous", "device_code", status="error", error_message=message)
     assert _poll("nous", sid).json()["error_message"] == message
 

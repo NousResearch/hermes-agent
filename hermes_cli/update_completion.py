@@ -549,6 +549,7 @@ def _finish(request: dict, result_path: Path) -> int:
     accept_worker_receipt(request.get("pm_receipt"), request["receipt"]["update_id"])
     update_receipt.record_stage("deps", "success")  # only a completed PM preparation reaches --prepared
     code, reason = 0, "source update completion"
+    interrupted = False
     try:
         if not _complete_selected(request):
             code, reason = 1, "local changes left in the stash; re-apply them by hand"
@@ -556,6 +557,7 @@ def _finish(request: dict, result_path: Path) -> int:
         # An operator interrupt is not a step failure, and the code already moved: the run is
         # ``interrupted`` (never "failed"), and the armed obligations finish the tail.
         code, reason = 130, "KeyboardInterrupt: interrupted after the code was updated"
+        interrupted = True
         update_receipt.finalize_interrupted_update_receipt(reason, exit_code=code)
     except SystemExit as exc:
         if exc.code not in (0, None):
@@ -577,7 +579,8 @@ def _finish(request: dict, result_path: Path) -> int:
         except Exception as exc:
             update_receipt.owe_followup(request["receipt"]["update_id"], "windows_resume",
                                         f"Windows gateway recovery failed: {exc}")
-        update_receipt.finalize_pending_update_receipt(code, reason)
+        if not interrupted:
+            update_receipt.finalize_pending_update_receipt(code, reason)
         terminal_receipt = _read_terminal_receipt(request)
         if terminal_receipt and terminal_receipt.get("outcome") == "success":
             code = 0  # an interrupt that landed after verification closed the run (review regression 3)

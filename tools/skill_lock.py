@@ -135,8 +135,12 @@ def _hit(path: str, locked: list[tuple[str, str]], record: str, *, ancestor: str
     real = os.path.realpath(path)
     if real == record or (ancestor == "any" and real != os.sep and _inside(record, real)):
         return RECORD_REFUSAL
+    # A link INSIDE a locked skill resolves elsewhere, yet writing through it changes the skill:
+    # judge the entry's own place (parent resolved, last component kept) as well.
+    plain = os.path.normpath(path)
+    entry = os.path.join(os.path.realpath(os.path.dirname(plain)), os.path.basename(plain))
     for name, root in locked:
-        if _inside(real, root):
+        if _inside(real, root) or _inside(entry, root):
             return skill_refusal(name)
         if ancestor and real != os.sep and _inside(root, real) and (
                 ancestor == "any" or any(_inside(real, r) for r in _skills_roots())):

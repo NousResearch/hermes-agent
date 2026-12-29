@@ -290,3 +290,28 @@ def test_a_damaged_record_judges_every_directory_of_a_shared_name_as_locked(lock
     for md in (locked_home / "skills/ops/locked-skill/SKILL.md", other / "SKILL.md"):
         assert "cannot be read" in (path_refusal([str(md)]) or ""), md
         assert "cannot be read" in (command_refusal(f"echo x > {md}", str(locked_home)) or ""), md
+
+
+def test_a_file_link_inside_a_locked_skill_is_not_a_way_to_change_it(locked_home, tmp_path):
+    """A locked skill's SKILL.md may itself be a link to a shared file elsewhere. Writing through the
+    link changes the locked skill, so the guards judge where the link sits, not only its target."""
+    from tools.builtin.files.tool import patch_tool, write_file_tool
+    from tools.skill_lock import command_refusal
+
+    shared = tmp_path / "shared" / "SKILL.md"
+    shared.parent.mkdir()
+    shared.write_text("---\nname: locked-skill\ndescription: x\n---\nbody\n")
+    link = locked_home / "skills/ops/locked-skill/SKILL.md"
+    link.unlink()
+    link.symlink_to(shared)
+    free_link = locked_home / "skills/ops/free-skill/notes.md"
+    free_link.symlink_to(shared.parent / "notes.md")
+
+    for res in (json.loads(write_file_tool(str(link), "replaced\n")),
+                json.loads(patch_tool(path=str(link), old_string="body", new_string="changed"))):
+        assert "locked by the user" in res.get("error", ""), res
+    assert "locked by the user" in (command_refusal(f"echo x > {link}", str(locked_home)) or "")
+    assert command_refusal(f"cd {link.parent} && echo x >> SKILL.md", str(locked_home))
+    assert shared.read_text().endswith("body\n")
+    assert link.is_symlink()
+    assert command_refusal(f"echo x > {free_link}", str(locked_home)) is None

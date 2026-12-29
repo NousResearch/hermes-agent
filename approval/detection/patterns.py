@@ -1948,24 +1948,53 @@ def detect_dangerous_command(command: str) -> tuple:
     return (True, description, description)
 
 
+_HEREDOC_SUBST_RE = re.compile(r"\\.|\$\(|`", re.DOTALL)
+
+
+def _iter_heredoc_substitutions(body: str):
+    """Yield each ``$(...)`` and backtick body in heredoc text, where quotes are ordinary characters."""
+    pos = 0
+    while opener := _HEREDOC_SUBST_RE.search(body, pos):
+        pos = opener.end()
+        if opener[0][0] == "\\":
+            continue
+        scan_end = _scan_backtick_end if opener[0] == "`" else _scan_dollar_paren_end
+        close = scan_end(body, opener.start())
+        if close is not None:
+            yield body[pos:close - 1]
+            pos = close
+
+
 def _iter_chained_commands(command: str):
-    """Yield each command of a list (``;`` ``&&`` ``||`` ``&`` newline). A pipeline stays whole
-    (``curl ... | sh`` is one action) and a heredoc body stays with the command that reads it."""
+    """Yield each command of a list or pipeline, and of every ``$(...)``, backtick and ``<(...)`` body.
+    A command with such a body is also yielded with the body blanked, so neither hides the other.
+    Heredoc text stays with the command that reads it."""
     bodies = heredoc_body_spans(command) or []
-    start = 0
-    for kind, i, j, quote in _scan_shell(command, comments=True):
-        if kind != "char" or quote is not None or i < start or command[i] not in ";&|\n":
-            continue
+    for begin, end in heredoc_body_spans(command, expanding_only=True) or []:
+        for inner in _iter_heredoc_substitutions(command[begin:end]):
+            yield from _iter_chained_commands(inner)
+    outer = list(command)
+    start = resume = 0
+    for kind, i, j, quote in _scan_shell(command, comments=True, subst="uq"):
+        plain = kind == "char" and quote is None
         pair = command[i:i + 2]
-        if command[i] == "|" and pair != "||":
+        opens = kind == "subst" or (plain and pair in ("<(", ">("))
+        if i < resume or not (opens or (plain and command[i] in ";&|\n")):
             continue
-        if command[i] == "&" and (command[i - 1:i] in ("<", ">", "|") or pair == "&>"):
-            continue  # part of a redirect or of `|&`
         if any(begin - 1 <= i < end for begin, end in bodies):
             continue
-        yield command[start:i]
-        start = i + 2 if pair in ("&&", "||") else j
-    yield command[start:]
+        if opens:
+            close = j if kind == "subst" else _scan_dollar_paren_end(command, i)
+            if close is not None:
+                yield from _iter_chained_commands(command[i + (1 if command[i] == "`" else 2):close - 1])
+                outer[i:close] = "_" * (close - i)
+                resume = close
+            continue
+        if (command[i] in "&|" and command[i - 1:i] in ("<", ">")) or pair == "&>":
+            continue  # part of a redirect
+        yield from dict.fromkeys((command[start:i], "".join(outer[start:i])))
+        start = resume = i + 2 if pair in ("&&", "||", "|&") else j
+    yield from dict.fromkeys((command[start:], "".join(outer[start:])))
 
 
 def detect_chained_command_keys(command: str) -> list[str]:
@@ -1974,10 +2003,12 @@ def detect_chained_command_keys(command: str) -> list[str]:
     ``docker restart`` cannot wave through the ``git push --force`` chained after it."""
     try:
         with _parser_budget.parser_budget(command):
-            chained = list(_iter_chained_commands(command))
+            chained = list(dict.fromkeys(_iter_chained_commands(command)))
             if len(chained) == 1:
                 return []
-            firsts = [next(_iter_dangerous_descriptions(part), None) for part in chained]
+            # The newline keeps a long part under the length rule the whole command already passed
+            # (_MAX_SEPARATOR_FREE_COMMAND_CHARS applies only to text without a separator).
+            firsts = [next(_iter_dangerous_descriptions(part + "\n"), None) for part in chained]
     except (_parser_budget.ParserBudgetExceeded, RecursionError):
         return [_SCAN_INCOMPLETE_DESCRIPTION]
     return list(dict.fromkeys(key for key in firsts if key))

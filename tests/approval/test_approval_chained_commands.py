@@ -47,6 +47,21 @@ def test_session_approval_does_not_cover_a_chained_command(guard, separator, mon
     assert cb.call_args[0][1] == PUSH_KEY
 
 
+@pytest.mark.parametrize("command", [
+    f"{RESTART} | {PUSH}", f"{RESTART} |& {PUSH}",
+    f"{RESTART} $({PUSH})", f'{RESTART} "$({PUSH})"', f"{RESTART} `{PUSH}`", f"{RESTART} <({PUSH})",
+    f'{PUSH} "$({RESTART})"',
+    f"{RESTART} <<EOF\nit's $({PUSH})\nEOF", f"{RESTART} <<EOF\n`{PUSH}`\nEOF",
+])
+def test_session_approval_does_not_cover_a_piped_or_substituted_command(command, monkeypatch):
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    approve_session(SESSION, RESTART_KEY)
+    cb = MagicMock(return_value="deny")
+    assert check_all_command_guards(command, "local", approval_callback=cb)["approved"] is False
+    cb.assert_called_once()
+    assert cb.call_args[0][1] == PUSH_KEY
+
+
 def test_cron_deny_blocks_a_command_chained_after_an_allowlisted_one(monkeypatch):
     monkeypatch.setenv("HERMES_CRON_SESSION", "1")
     monkeypatch.setattr(approval_context, "_get_cron_approval_mode", lambda: "deny")
@@ -64,6 +79,13 @@ def test_cron_deny_blocks_a_command_chained_after_an_allowlisted_one(monkeypatch
     f"cd /srv/web && {RESTART}; docker ps",
     f"{RESTART} 2>&1 | tail -5",
     f"{RESTART} &> restart.log",
+    f"{RESTART} >| restart.log",
+    "docker restart $(docker ps -q)",
+    f"{RESTART} && grep -E 'x|y' web.log",
+    f"{RESTART} && echo '$(x)'",
+    f"{RESTART} && echo {'x' * 5000}",
+    f"{RESTART} && cat > notes.md <<'EOF'\nnever run $({PUSH})\nEOF",
+    f"{RESTART} && cat > notes.md <<EOF\nit's up since $(date)\nEOF",
 ])
 def test_approved_command_with_harmless_neighbours_still_runs_unasked(command, monkeypatch):
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")

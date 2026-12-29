@@ -262,10 +262,11 @@ def iter_heredoc_bodies(command: str):
         command_start = body_cursor
 
 
-def heredoc_body_spans(command: str) -> list[tuple[int, int]] | None:
+def heredoc_body_spans(command: str, *, expanding_only: bool = False) -> list[tuple[int, int]] | None:
     """``(start, end)`` of every heredoc body, quoted delimiter or not, without its terminator line.
     ``None`` when an opener cannot be parsed or a body is unterminated: the caller cannot tell the
-    command's words from body text then."""
+    command's words from body text then. *expanding_only* leaves out quoted delimiters, whose
+    bodies the shell doesn't expand."""
     spans: list[tuple[int, int]] = []
     command_start = 0 if "<<" in command else len(command)
     while command_start < len(command):
@@ -277,7 +278,8 @@ def heredoc_body_spans(command: str) -> list[tuple[int, int]] | None:
             close_end = _find_heredoc_close(command, body_cursor, delimiter, strip_tabs, joins_continuations=not quoted)
             if close_end is None:
                 return None
-            spans.append((body_cursor, max(body_cursor, command.rfind("\n", body_cursor, close_end - 1) + 1)))
+            if not (expanding_only and quoted):
+                spans.append((body_cursor, max(body_cursor, command.rfind("\n", body_cursor, close_end - 1) + 1)))
             body_cursor = close_end
         command_start = body_cursor if specs else command_end + 1
     return spans

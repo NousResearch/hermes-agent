@@ -63,3 +63,17 @@ def test_a_held_key_is_benched_as_throttled_until_the_retry_after(tmp_path, monk
     benched = _bench(_pool(tmp_path, monkeypatch), error, "sk-or-test-key-0000")
     assert (benched.last_error_code, benched.failure_reason) == (429, "rate_limit")
     assert float(benched.last_error_reset_at) - now == pytest.approx(120, abs=15)
+
+
+@pytest.mark.parametrize("seconds", ["2", "120"])
+def test_an_idle_second_key_takes_over_at_once_and_a_sole_key_waits(tmp_path, monkeypatch, seconds):
+    from agent.agent_runtime_helpers import extract_api_error_context
+    from agent.credential_pool_model_cooldowns import first_429_rotates
+
+    context = extract_api_error_context(_ProviderError(402, _body({**_IN_FLIGHT, "headers": {"Retry-After": seconds}}), {}))
+    pool = _pool(tmp_path, monkeypatch)
+    held, *others = pool.entries()
+    assert others, "premise: the pool has a second key"
+    assert first_429_rotates(context, pool, held, "m", held.base_url)
+    monkeypatch.setattr(pool, "entries", lambda: [held])
+    assert not first_429_rotates(context, pool, held, "m", held.base_url)

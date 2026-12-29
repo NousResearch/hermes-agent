@@ -275,7 +275,7 @@ def _home_declared_key_env() -> frozenset:
     """Env names the bound profile's config.yaml points a credential at, upper-folded: pointer
     fields (``key_env``, ``api_key_env``, ``keyEnv``, ... :func:`_config_declared_key_envs`) and
     ``${VAR}`` refs in credential fields (:func:`_config_credential_env_refs`), ``mcp_servers``
-    skipped but for its ``headers``; the managed-scope file's names join them
+    skipped but for what Hermes' own HTTP client sends; the managed-scope file's names join them
     (:func:`_managed_declared_key_env`). A custom endpoint's key lives under a name the operator chose, which neither
     ``PROVIDER_REGISTRY`` nor ``OPTIONAL_ENV_VARS`` can know, so it reached terminal children and
     the persisted session snapshot (#147329). Provider tier, not internal: a credentialed child
@@ -623,7 +623,8 @@ def _config_credential_env_refs(node: Any) -> set:
     (``api_key: "prefix-${VAR}"``), parsed exactly as the config loader expands them.
     Must be the unexpanded config: the merged one already holds the value, not the name. The
     top-level ``mcp_servers`` block is skipped: its ``env:`` refs are what a server is meant to get.
-    Its ``headers`` are the exception: Hermes' own HTTP client sends them, no child reads them.
+    What Hermes' own HTTP client sends is the exception, no child reads it: a server's ``headers``,
+    the credential fields of its ``oauth`` block and the key passphrase in ``client_cert``.
     ``terminal.ssh_key`` is skipped too: it holds the path of an identity file
     (``${HOME}/.ssh/id_ed25519``), and withholding ``HOME`` leaves ``git`` unable to run."""
     from hermes_cli.config import _ENV_REF_RE, _env_ref_var_name
@@ -652,7 +653,13 @@ def _config_credential_env_refs(node: Any) -> set:
     names = walk(top)
     servers = node.get("mcp_servers")
     for server in servers.values() if isinstance(servers, dict) else ():
-        headers = server.get("headers") if isinstance(server, dict) else None
+        if not isinstance(server, dict):
+            continue
+        names |= walk(server.get("oauth"))
+        cert = server.get("client_cert")  # [cert path, key path, key passphrase]
+        if isinstance(cert, list) and len(cert) == 3 and isinstance(cert[2], str):
+            names |= ref_name(cert[2])
+        headers = server.get("headers")
         if isinstance(headers, dict):
             names |= set().union(*(ref_name(v) for v in headers.values() if isinstance(v, str)))
     # ``model.api`` is read as the main model's key (runtime_provider_backends); elsewhere ``api``

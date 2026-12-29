@@ -481,19 +481,38 @@ def _clamp_output_cap(st: _Recovery, _retry: TurnRetryState, available_out: int,
     exhausted = st.count_attempt("context_overflow", compression_exhausted=False)
     if exhausted is not None:
         return exhausted
-    # Also compress history so the retry doesn't spin on max_tokens alone; dropping the
-    # middle window makes the total fit. Compression must never turn an output-cap error
-    # fatal — on error, fall through and retry on max_tokens alone.
+    # Also compress history so the retry doesn't spin on max_tokens alone; dropping the middle window makes
+    # the total fit. The input already fits, so compression is optional here: the session's ``on_overflow``
+    # verdict (``compression.enabled``, then the latches past the elective cooldown) decides whether the pass
+    # may run at all, and a refusal of any kind retries on max_tokens alone, never fatal. No window is learned
+    # here (the input fits; the context-length path owns learning a stated window). Compression must never turn an
+    # output-cap error fatal: an error in the admission check (a plugin engine's latch hook) or in the pass
+    # falls through to the retry on max_tokens alone.
     try:
-        deferred, _shrank, _new_tokens = st.compress_scored_by_tokens(request_input_estimate, _retry)
-        if deferred is not None:
-            return deferred
+        if _output_cap_compression_admitted(st, request_input_estimate):
+            deferred, _shrank, _new_tokens = st.compress_scored_by_tokens(request_input_estimate, _retry)
+            if deferred is not None:
+                return deferred
     except Exception:
         logger.warning(
-            "%sOutput-cap compression hit an error; retrying on max_tokens only.", agent.log_prefix
+            "%sOutput-cap compression hit an error; retrying on max_tokens only.", agent.log_prefix, exc_info=True
         )
     _retry.restart_with_compressed_messages = True
     return st.done("break")
+
+
+def _output_cap_compression_admitted(st: _Recovery, request_tokens: int) -> bool:
+    """The agent's ``CompactionSession.on_overflow`` verdict on compressing after an output-cap rejection."""
+    from agent.compaction.turn.admission import decision_session, overflow_latch_admission, overflow_verdict
+
+    agent = st.agent
+    _policy, verdict = overflow_verdict(
+        decision_session(agent), "", request_tokens, now_monotonic=time.monotonic(), now_wall=time.time(),
+        admission=overflow_latch_admission(agent.context_compressor),
+    )
+    if not verdict.allow:
+        logger.info("%sOutput-cap retry without compression: %s", agent.log_prefix, verdict.reason)
+    return verdict.allow
 
 
 def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -> Optional[int]:
@@ -598,6 +617,84 @@ def _refused_recovery(st: _Recovery, decision: GuardDecision) -> Optional[Overfl
     )
 
 
+# The prompt size a provider's overflow error quotes, where it quotes one (never the maximum it names):
+# Anthropic/Bedrock "prompt is too long: N tokens > M maximum" and "input length and `max_tokens` exceed context
+# limit: N + K > M", OpenAI "your messages resulted in N tokens" and "(N in the messages, K in the completion)".
+_QUOTED_PROMPT_TOKENS = tuple(re.compile(p) for p in (
+    r"\bprompt\s+(?:is\s+)?too\s+long\s*:\s*(\d[\d,]*)\s+tokens?\s*>",
+    r"\binput\s+length\s+and\s+`?max_tokens`?\s+exceed\s+context\s+limit\s*:\s*(\d[\d,]*)\s*\+",
+    r"\bmessages\s+resulted\s+in\s+(\d[\d,]*)\s+tokens?\b",
+    r"\((\d[\d,]*)\s+in\s+the\s+messages\b",
+))
+
+
+def _quoted_prompt_tokens(error_msg: str) -> int:
+    """The prompt size *error_msg* quotes (see ``_QUOTED_PROMPT_TOKENS``), else 0."""
+    lowered = error_msg.lower()
+    for match in filter(None, (pattern.search(lowered) for pattern in _QUOTED_PROMPT_TOKENS)):
+        value = int(match.group(1).replace(",", ""))
+        if 0 < value <= 100_000_000:
+            return value
+    return 0
+
+
+def _prune_before_summary(st: _Recovery, error_msg: str) -> bool:
+    """Commit, alone, the tool-result prune the summary pass would make when the pruned request fits (#170560).
+
+    Built-in engine only (``ProactivePruneMixin.prune_for_overflow``: the pass's own plan, archived originals,
+    the fenced commit), never under ``compression.checkpoint_required`` (the summary pass checkpoints first).
+    It plans and commits under the session compression lock, like every compaction rewrite: while another
+    holder has it, the summary path's own contention handling answers instead.
+
+    The fit is the post-overflow re-check the rebuilt request faces (``overflow_needs_pass``), measured from the
+    provider's proof: the rejected request was at least the session's window and any prompt size the error
+    quoted, so the prune must free the gap from there down to the threshold. After a commit every recorded size
+    is re-priced the way the elective projection does (``_commit_projected_sizes``), so the rebuilt request is
+    not measured against a count of the rows the prune just shortened. Updates ``st.messages`` and
+    ``st.approx_tokens`` and returns True once committed."""
+    from agent.compaction.context_accounting import anchored_context_tokens
+    from agent.compaction.stubs import ProactivePruneMixin
+    from agent.compaction.turn.admission import compaction_config, decision_session, overflow_needs_pass
+    from agent.compaction.turn.preflight_flow import (
+        _commit_projected_sizes, _repriced_anchors, _session_compression_lock, publish_committed_prune,
+    )
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    agent, messages = st.agent, st.messages
+    engine = agent.context_compressor
+    if not isinstance(engine, ProactivePruneMixin) or compaction_config(agent).compression_checkpoint_required:
+        return False
+    session = decision_session(agent)
+    rejected = max(st.request_tokens(), session.policy.context_length, _quoted_prompt_tokens(error_msg))
+    before = estimate_messages_tokens_rough(messages)
+
+    def fits(rows: list[dict[str, Any]]) -> bool:
+        return not overflow_needs_pass(session, rejected - (before - estimate_messages_tokens_rough(rows)))
+
+    with _session_compression_lock(agent) as locked:
+        if not locked:
+            return False
+        try:
+            pruned, count = engine.prune_for_overflow(messages, accept=fits)
+        except Exception:  # health: allow BLE001 -- the prune is optional; the summary pass still recovers
+            # Also an engine class loaded before ``hermes update`` (the compressor loads with the agent, this
+            # module on the first turn): it has no ``prune_for_overflow``, and the summary pass runs as it did then.
+            logger.debug("%sOverflow prune unavailable; summarizing instead", agent.log_prefix, exc_info=True)
+            return False
+        if not count or pruned is messages:
+            return False
+        # The anchor priced (or not) the rows as they were: ``messages`` is the pre-prune list, untouched.
+        anchor = agent._usage_anchor
+        priced = anchor if anchored_context_tokens(messages, anchor) is not None else None
+        _commit_projected_sizes(agent, engine, anchor, *_repriced_anchors(agent, priced, messages, pruned))
+    st.messages = publish_committed_prune(
+        agent, messages, pruned, count, st.effective_task_id, overflow_reason=st.overflow_reason,
+    )
+    st.approx_tokens = estimate_messages_tokens_rough(st.messages)
+    agent._buffer_diagnostic_status(COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE.format(before=before, after=st.approx_tokens))
+    return True
+
+
 def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: str) -> OverflowVerdict:
     """Context-length error. Two shapes: "prompt too long" = INPUT overflows the window
     (shrink context_length + compress); "max_tokens too large" = input fits but
@@ -673,6 +770,17 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
     # The session's verdict decides whether a recovery pass may run at all.
     if st.recovery_verdict is not None and (refused := _refused_recovery(st, st.recovery_verdict)) is not None:
         return refused
+    # Its first stage needs no summary: when the deterministic prune the pass would make fits on its own, commit
+    # it and resend (#170560). No attempt is spent; the resend counts toward the retry limit.
+    if _prune_before_summary(st, error_msg):
+        stopped = restart_after_compression(
+            agent, _retry, messages=st.messages, conversation_history=st.conversation_history,
+            api_call_count=st.api_call_count,
+        )
+        if stopped is not None:
+            return st.done("return", stopped)
+        st.provider_overflow_recovery_pending = True
+        return st.done("break")
     exhausted = st.count_attempt("context_overflow", compression_exhausted=True)
     if exhausted is not None:
         return exhausted

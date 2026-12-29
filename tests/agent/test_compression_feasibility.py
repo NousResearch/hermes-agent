@@ -55,6 +55,9 @@ def _make_agent(
     agent.tools = []
 
     compressor = MagicMock(spec=ContextCompressor)
+    # Instance attributes every ContextCompressor sets in __init__ (a spec mock only knows the class's).
+    compressor.max_tokens = None
+    compressor.tail_mode = "legacy"
     compressor.context_length = main_context
     compressor.threshold_tokens = int(main_context * threshold_percent)
     compressor.summary_target_ratio = 0.20

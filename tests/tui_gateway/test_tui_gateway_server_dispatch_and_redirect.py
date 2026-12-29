@@ -16,6 +16,7 @@ import sys
 import threading
 import types
 from tests.tui_gateway import test_tui_gateway_server as _base
+from tests.fixtures.context_engine_doubles import HookEngine
 
 _neuter_agent_prewarm_timer = _base._neuter_agent_prewarm_timer
 _reap_leaked_notification_pollers = _base._reap_leaked_notification_pollers
@@ -125,6 +126,7 @@ def test_session_compress_reports_aborted_summary_without_success(monkeypatch):
         context_compressor=compression_state,
         _cached_system_prompt="",
         tools=None,
+        _pending_context_engine_compression_notification=None,  # CompactionHostDefaults slot
     )
     history = [{"role": "user", "content": f"m{i}"} for i in range(6)]
     server._sessions["sid"] = _session(agent=agent, history=history)
@@ -153,6 +155,7 @@ def test_session_compress_reports_aborted_summary_without_success(monkeypatch):
         assert statuses[-1] == {
             "kind": "compacted",
             "text": "Compression skipped (aborted): no messages were removed.",
+            "outcome": "skipped",
         }
         assert result["removed"] == 0
         assert result["summary"]["aborted"] is True
@@ -171,9 +174,9 @@ def test_session_compress_syncs_session_key_after_rotation(monkeypatch):
     events = []
     agent = types.SimpleNamespace(
         session_id="rotated-id",
-        context_compressor=types.SimpleNamespace(
-            on_session_start=lambda *_args, **_kwargs: events.append("notify")
-        ),
+        context_compressor=HookEngine(lambda *_args, **_kwargs: events.append("notify")),
+        # Slots the real AIAgent always has (init / CompactionHostDefaults).
+        platform=None, _gateway_session_key=None, _pending_context_engine_compression_notification=None,
     )
     server._sessions["sid"] = _session(agent=agent)
     server._sessions["sid"]["session_key"] = "old-key"
@@ -222,9 +225,9 @@ def test_session_compress_sync_failure_discards_lcm_notification(monkeypatch):
     events = []
     agent = types.SimpleNamespace(
         session_id="rotated-id",
-        context_compressor=types.SimpleNamespace(
-            on_session_start=lambda *_args, **_kwargs: events.append("notify")
-        ),
+        context_compressor=HookEngine(lambda *_args, **_kwargs: events.append("notify")),
+        # Slots the real AIAgent always has (init / CompactionHostDefaults).
+        platform=None, _gateway_session_key=None, _pending_context_engine_compression_notification=None,
     )
     server._sessions["sid"] = _session(agent=agent)
     server._sessions["sid"]["session_key"] = "old-key"

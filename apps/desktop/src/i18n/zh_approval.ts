@@ -49,6 +49,11 @@ export const zhApproval: Partial<ApprovalCopy> = {
     title: '允许此文件更改？',
     partial: '此更改过长，无法完整显示：中间部分已省略。'
   },
+  spend: {
+    title: '开始生成这个付费视频吗？',
+    timedOutSystemLine:
+      '审批超时——视频未开始，也未扣费。如果仍需要，请让 Hermes 重试。'
+  },
   schedule: {
     title: '安排此任务？',
     allowSession: '在此对话中允许',

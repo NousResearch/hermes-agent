@@ -264,6 +264,14 @@ def _reset_env_loader() -> None:
     el = loaded_module("hermes_cli.env_loader")
     if el is None:
         return
+    # A dotenv load writes os.environ itself, so no monkeypatch undoes it: put back what each name held
+    # before, unless something else has changed it since.
+    for name, (baseline, value, _pass) in el.dotenv_publication_record().items():
+        if os.environ.get(name) == value:
+            if baseline is None:
+                del os.environ[name]
+            else:
+                os.environ[name] = baseline
     for name in (
         "_WARNED_KEYS", "_WARNED_UTF32_PATHS", "_SCOPED_SKIP_LOGGED",
         "_WARNED_UNREADABLE_PATHS", "_SECRET_SOURCES", "_SOURCE_SUPPLIED_NAMES",
@@ -440,6 +448,10 @@ def _reset_relay_and_pools() -> None:
             rpc_disp = loaded_module("tui_gateway.rpc_dispatch")
             if rpc_disp is not None and hasattr(rpc_disp, "_pool"):
                 rpc_disp._pool = new_pool
+    sched = loaded_module("cron.scheduler")
+    if sched is not None:
+        # One pool per home a file ticked; they otherwise live until the worker exits.
+        sched.discard_parallel_pools(list(sched._parallel_pools))
     bg = loaded_module("agent.subagents.background")
     if bg is not None and getattr(getattr(bg, "_executor", None), "_shutdown", False):
         # A test that joined its worker with ``_executor.shutdown()`` and kept the global would get

@@ -1111,17 +1111,47 @@ def merge_streaming_fences(chunks: list[str]) -> list[str]:
     return result
 
 
-def balance_fences_across_chunks(chunks: list[str]) -> list[str]:
+def after_carried_fence_close(text: str, carry: str) -> Optional[str]:
+    """Text after the first line of *text* when that line is the closer of *carry*, the fence carried over
+    from the previous chunk (whose synthetic close already ended it), else None. Reopening the fence for
+    its own closer would send an empty code block. *text* must start at a source line start."""
+    first, _, rest = text.lstrip("\n").partition("\n")
+    closes = not first.strip().strip("`") and fence_step(first.strip(), carry) is None
+    return rest.lstrip("\n") if closes else None
+
+
+def before_trailing_fence_open(text: str, carry: Optional[str] = None) -> Optional[str]:
+    """*text* without its last line when a fence opens on that line, else None (also when nothing precedes
+    it): closing that opener would send an empty code block. *carry* is the fence open where *text* starts."""
+    head, _, last = text.rstrip().rpartition("\n")
+    opens = head.strip() and fence_step(last.strip(), None) and fence_opener_after(head, carry) is None
+    return head.rstrip("\n") if opens else None
+
+
+def balance_fences_across_chunks(chunks: list[str], source: str = "") -> list[str]:
     """Close orphaned ``` fences at each chunk boundary and reopen (with the
-    original language tag) on the next, so every chunk is fence-balanced alone."""
+    original language tag) on the next, so every chunk is fence-balanced alone.
+    A boundary next to a fence line leaves no empty block; *source* (the text the chunks were cut
+    from) tells a closing fence line from literal backticks after a mid-line cut."""
     if len(chunks) <= 1:
         return chunks
     out: list[str] = []
     carry: Optional[str] = None
-    for chunk in chunks:
+    pos = 0
+    for i, chunk in enumerate(chunks):
+        pos = max(source.find(chunk, pos), pos)
+        at_line_start = source[max(pos - 1, 0):pos] == "\n"
+        pos += len(chunk)
+        if carry is not None and at_line_start and (rest := after_carried_fence_close(chunk, carry)) is not None:
+            carry, chunk = None, rest  # the previous chunk's synthetic close ended the block
+            if not chunk.strip():
+                continue
         body = f"{carry}\n{chunk}" if carry is not None else chunk
-        carry = fence_opener_after(chunk, carry)
-        out.append(f"{body}\n{fence_run(carry)}" if carry is not None else body)
+        carry = opener = fence_opener_after(chunk, carry)
+        if i + 1 < len(chunks) and (head := before_trailing_fence_open(body)) is not None and (
+                body[len(head):].strip() == opener):
+            body, opener = head, None  # the next chunk's reopened fence repeats this line exactly
+        out.append(f"{body}\n{fence_run(opener)}" if opener is not None else body)
     return out
 
 
@@ -1236,7 +1266,7 @@ def split_text_fence_aware(text, limit, len_fn=None, *, prefer_paragraphs=True,
         chunks = _chunk_markdown_paragraphs(text, limit, len_fn)
     else:
         chunks = _chunk_newline_preferred(text, limit, len_fn or len)
-    return balance_fences_across_chunks(chunks) if balance_fences else chunks
+    return balance_fences_across_chunks(chunks, text) if balance_fences else chunks
 
 
 def _chunk_markdown_paragraphs(text, max_chars, len_fn=None):

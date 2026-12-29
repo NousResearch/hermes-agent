@@ -207,13 +207,50 @@ def carried_compression_count(live, agent=None) -> int:
     return max(carried if isinstance(carried, int) else 0, own if isinstance(own, int) else 0)
 
 
-def note_compression(authority, ref, live, agent=None) -> None:
+def note_compression(authority, ref, live, agent=None, *, committed_target=None) -> None:
     """A committed (never an exact-retried) compress: one more compaction than the evicted agent saw
     (``agent``: the session's agent when the caller already holds it, e.g. one an eviction released)."""
     if agent is None:
         with contextlib.suppress(AttributeError, KeyError):  # a runner without an agent cache has none
             agent = authority.agent(ref)
     live.compression_count = carried_compression_count(live, agent) + 1
+    _store_compression_count(authority, ref, live, committed_target)
+
+
+def _compression_count_target(authority, ref) -> str:
+    """The row holding the conversation's stored compaction count: the active transcript (compression tip)."""
+    from gateway.session_tui_reads import _context_id
+    return _context_id(authority, ref)
+
+
+def stored_compression_count(authority, ref) -> int:
+    """The compactions the active transcript's row recorded (``_store_compression_count`` writes it): what a
+    snapshot read with no agent since a restart, whose live count is gone, reports. 0 when unreadable, never raises:
+    a display read never fails the resume it rides on."""
+    from gateway.session_persistence import authority_persistence
+    with contextlib.suppress(Exception):
+        return authority_persistence(authority).lineage.compression_count(_compression_count_target(authority, ref))
+    return 0
+
+
+def _store_compression_count(authority, ref, live, committed_target) -> None:
+    """Keep the active transcript's row at least at the live count (#146153): a compaction no local agent committed
+    (the gateway's own compress, whose compressor was never bound to the row) would otherwise be lost on restart,
+    when the live count is gone and the next agent restores the row's. ``committed_target`` is the transcript a
+    canonical compress receipt names (after a reset it is not the logical id's tip); that commit counts from the
+    stored value when it leads a live count a restart left cold. Best-effort: the live count stands."""
+    from gateway.session_persistence import authority_persistence
+
+    with contextlib.suppress(Exception):  # health: allow BLE001 -- display bookkeeping never fails the commit
+        lineage = authority_persistence(authority).lineage
+        target = committed_target or _compression_count_target(authority, ref)
+        stored = lineage.compression_count(target)
+        # Only a new canonical receipt uses an unbound compressor. A background agent
+        # may already have counted its own commit before publishing the live frame.
+        if committed_target:
+            live.compression_count = max(live.compression_count, stored + 1)
+        if live.compression_count > stored:
+            lineage.set_compression_count(target, live.compression_count)
 
 
 def _transcript_mark(authority, ref) -> tuple:
@@ -437,8 +474,10 @@ def snapshot_usage(authority, ref, agent) -> dict | None:
     if row is None:
         return None
     live = authority.sessions.get(ref.session_id)
+    # The live count leads while this process holds one; after a restart only the row remembers the compactions.
+    count = max(carried_compression_count(live, agent), stored_compression_count(authority, ref))
     stats = {**_stored_stats(row.as_session_row()), **compacted_context(authority, ref, live, agent),
-             "compression_count": carried_compression_count(live, agent)}
+             "compression_count": count}
     # The stored row has no allowance, but this process may already know one: the session's own reply
     # headers on a still-built agent, else the account snapshot the pickers cached. A reopened window-plan
     # chat therefore paints its gauge (and keeps its show/hide row) before the first turn runs.
@@ -446,6 +485,9 @@ def snapshot_usage(authority, ref, agent) -> dict | None:
     if gauge is not None:
         stats["plan_gauge"] = gauge
     usage = tui_usage(stats)
+    # A stored row is a known count even with no compressor bound (``tui_usage`` keys it on one): reported beside the
+    # row's totals, never alone, so a client never paints the count over zeroed totals.
+    usage["compressions"] = count
     # An agent built but not used yet restores the saved clock itself; with none, the store answers.
     warm_until = safe_warm_until(agent) if agent is not None else stored_warm_until(authority, ref)
     if warm_until is not None:

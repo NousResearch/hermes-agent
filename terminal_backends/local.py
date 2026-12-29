@@ -48,7 +48,7 @@ from terminal_backends.plugin_secret_env import plugin_secret_env
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
 from terminal_backends.environment_session_env import (
-    _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
+    _DROP_CONFIRMATION_ALIASES, _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
 from terminal_backends.local_secret_handoff import SecretHandoff, profile_secret_names
 from terminal_backends.remote_common import COMMAND_ENV_VAR, bash_argv, bash_env_argv
 from hermes_cli._startup_fast import project_root_str
@@ -1125,6 +1125,16 @@ def _append_dropped_path_entries(cmd_string: str, parent_path: str) -> str:
     return restore + "\n" + cmd_string
 
 
+def _prepare_background_command(cmd_string: str, parent_path: str, shell: str) -> str:
+    """The foreground's PATH and alias repairs for a background login *shell*, which has no snapshot.
+    bash parses line by line and execs the last command in place (the job keeps its own pid and name);
+    zsh parses the whole string first, so only ``eval`` makes it see the repaired aliases. ``eval`` keeps
+    a zsh parent that ignores SIGTERM, so a command naming none of the four keeps running in place."""
+    if os.path.basename(shell) not in ("bash", "bash.exe") and re.search(r"\b(rm|cp|mv|ln)\b", cmd_string):
+        cmd_string = f"eval {shlex.quote(cmd_string)}"
+    return f"{_DROP_CONFIRMATION_ALIASES}; " + (_append_dropped_path_entries("", parent_path) or "\n") + cmd_string
+
+
 # --- Process-group teardown (POSIX) ---
 def _group_is_alive(proc, pgid: int) -> bool:
     """Reap the wrapper and probe whether any member of ``pgid`` is still alive."""
@@ -1245,10 +1255,10 @@ def _complete_posix_group_item(item: _PendingPosixGroupKill, *, sweep: bool, sto
         _stop_foreground_scope_unit(item.proc)
 
 
-def _sleep_until_earliest(earliest_due: float | None) -> None:
+def _sleep_until_earliest(earliest_due: float | None, pause: float = 0.05) -> None:
     if earliest_due is None:
         return
-    sleep_s = min(0.05, max(0.0, earliest_due - time.monotonic()))
+    sleep_s = min(pause, max(0.0, earliest_due - time.monotonic()))
     if sleep_s > 0:
         time.sleep(sleep_s)
 
@@ -1276,9 +1286,12 @@ def _finish_posix_group_kills(
     term_grace_s: float = 1.0,
     kill_wait_s: float = 2.0,
     stop_scopes: bool = False,
+    fast_poll: bool = False,
 ) -> None:
     """Phase 2+3 of POSIX group teardown: share one TERM grace wait across all ``items``, fan out
     SIGKILL to survivors, share one exit wait, then sweep escaped descendants and stop scopes."""
+    # Only capped ripgrep searches opt in. Keep terminal cleanup timing unchanged.
+    pause = 0.001 if fast_poll else 0.05
     waiting = list(items)
     escalated: list[tuple[_PendingPosixGroupKill, float]] = []
 
@@ -1299,7 +1312,8 @@ def _finish_posix_group_kills(
                 earliest_due = due if earliest_due is None else min(earliest_due, due)
         waiting = still_waiting
         if waiting:
-            _sleep_until_earliest(earliest_due)
+            _sleep_until_earliest(earliest_due, pause)
+            pause = min(0.05, pause * 2)
 
     while escalated:
         now = time.monotonic()
@@ -1367,7 +1381,7 @@ def _leader_is_ours(pgid, expected_start) -> bool:
         return True
 
 
-def _kill_process_group_posix(proc) -> None:
+def _kill_process_group_posix(proc, *, fast_poll: bool = False) -> None:
     """TERM the group, wait, KILL, then sweep setsid escapees. Descendants are
     snapshotted BEFORE the first signal — once the wrapper dies they reparent to
     init — and we wait on the group, not the wrapper, which can exit before
@@ -1376,7 +1390,7 @@ def _kill_process_group_posix(proc) -> None:
     time still matches the spawn-time baseline — a recycled PGID is never killed."""
     pending = _start_posix_group_term(proc)
     if pending is not None:
-        _finish_posix_group_kills([pending])
+        _finish_posix_group_kills([pending], fast_poll=fast_poll)
 
 
 def _force_kill_group_posix(proc) -> None:

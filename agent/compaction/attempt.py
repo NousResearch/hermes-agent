@@ -713,11 +713,15 @@ class RefillWatch:
     def note_over_threshold(self, tokens: int, threshold: int, window: int = 0) -> None:
         """A threshold crossing at ``tokens``; score the compaction it would replace (once).
 
-        A crossing at or past the whole context ``window`` lifts the pause: the request can no longer be
-        sent as is, and a provider that truncates silently never rejects it, so nothing else would start
-        recovery. Pausing is only safe while the request still fits."""
+        A crossing at or past the whole context ``window`` never leaves the pause tripped, whether it was
+        tripped earlier or by this very crossing: the request can no longer be sent as is, and a provider
+        that truncates silently never rejects it, so nothing else would start recovery. Pausing is only
+        safe while the request still fits."""
+        self._score_crossing(tokens, threshold)
         if self.tripped and window > 0 and tokens >= window:
             self.strikes, self.tripped, self.warned = 0, False, False
+
+    def _score_crossing(self, tokens: int, threshold: int) -> None:
         if not self._armed:
             return
         self._armed = False
@@ -747,6 +751,16 @@ class RefillWatch:
 
 # Lane-private store roles for the durable lineage counters (the shared store roles live in ``protocols``). Judged on
 # the class like every store capability (``class_provides``): an auto-created instance attribute is not a method.
+@runtime_checkable
+class _CompressionCountReader(Protocol):
+    def get_compression_count(self, session_id: str) -> Any: ...
+
+
+@runtime_checkable
+class _CompressionCountWriter(Protocol):
+    def set_compression_count(self, session_id: str, count: int) -> Any: ...
+
+
 @runtime_checkable
 class _FallbackStreakReader(Protocol):
     def get_compression_fallback_streak(self, session_id: str) -> Any: ...
@@ -799,6 +813,9 @@ def _legacy(role: type, verb: Callable[[Any], Any]) -> Callable[[Any], Any]:
 
 # Each durable per-session read or write: (the verb on a writer's storage interface handle, the legacy store's method).
 _DURABLE_VERBS: dict[str, tuple[Callable[[Any], Any], Callable[[Any], Any]]] = {
+    "get_compression_count": (
+        lambda store: store.lineage.compression_count,
+        _legacy(_CompressionCountReader, lambda db: db.get_compression_count)),
     "get_compression_fallback_streak": (
         lambda store: store.lineage.compression_fallback_streak,
         _legacy(_FallbackStreakReader, lambda db: db.get_compression_fallback_streak)),
@@ -814,6 +831,9 @@ _DURABLE_VERBS: dict[str, tuple[Callable[[Any], Any], Callable[[Any], Any]]] = {
     "increment_compression_overload_streak": (
         lambda store: store.lineage.increment_compression_overload_streak,
         _legacy(_OverloadStreakIncrementer, lambda db: db.increment_compression_overload_streak)),
+    "set_compression_count": (
+        lambda store: store.lineage.set_compression_count,
+        _legacy(_CompressionCountWriter, lambda db: db.set_compression_count)),
     "set_compression_fallback_streak": (
         lambda store: store.lineage.set_compression_fallback_streak,
         _legacy(_FallbackStreakWriter, lambda db: db.set_compression_fallback_streak)),
@@ -860,6 +880,60 @@ class DurableStateMixin:
         _persistence: Any
         _session_id: str
         _fallback_compression_streak: int
+        compression_count: int
+        _ineffective_compression_count: int
+
+    # Committed compactions whose count write failed (an owner that did not take the verb, a locked store): the next
+    # successful write still stores them (#146153). Kept apart from ``compression_count``, which ``compress()``
+    # also advances for attempts the caller then refuses. Per bound session.
+    _unsaved_committed_compactions: int = 0
+
+    def _restore_compression_count(self, *, carry: bool) -> None:
+        """Restore the committed-compaction count from the bound row (#146153).
+
+        Binding another session takes that row's count: a resumed or rebuilt compressor continues it instead of
+        counting from 0. With ``carry`` (the same session again, or a commit this compressor just made) the
+        count never drops: the higher of memory and row wins and a higher memory count is written back. No row
+        (unbound, or no store) leaves memory as it was."""
+        if not carry:
+            self._unsaved_committed_compactions = 0
+        found, stored = self._durable_read("get_compression_count", "compression count", int, 0)
+        if not found:
+            return
+        stored = stored or 0
+        if not carry or stored > self.compression_count:
+            self.compression_count = stored
+        elif self.compression_count > stored and self._durable_write(
+                "set_compression_count", "compression count", self.compression_count):
+            # Memory holds every committed compaction whose own write failed: this write stored them.
+            self._unsaved_committed_compactions = 0
+
+    def carry_compression_count(self, count: int) -> None:
+        """A rotated child continues its parent's compaction count (#146153): never lower than ``count``."""
+        if count > self.compression_count:
+            self.compression_count = count
+            self.sync_durable_compression_count()
+
+    def _persist_ineffective_compression_count(self) -> None:
+        self._durable_write("set_compression_ineffective_count", "compression ineffective count", self._ineffective_compression_count)
+
+    def sync_durable_compression_count(self) -> None:
+        """Merge memory and the bound row's committed-compaction count (a rotation's carry); never lowers either."""
+        self._restore_compression_count(carry=True)
+
+    def record_committed_compaction_count(self) -> None:
+        """Count one committed compaction on the bound row (#146153): the row's count plus one becomes the count.
+
+        The row, not memory, is the base: ``compress()`` counts every attempt it summarizes, including one the
+        caller then refused or rolled back, and only committed compactions belong on the row. When the row cannot
+        be read or written (unbound, or a store that does not take the write) memory keeps ``compress()``'s count,
+        and the compaction waits in ``_unsaved_committed_compactions`` for the next write that succeeds."""
+        found, stored = self._durable_read("get_compression_count", "compression count", int, 0)
+        count = (stored or 0) + 1 + self._unsaved_committed_compactions
+        if found and self._durable_write("set_compression_count", "compression count", count):
+            self.compression_count, self._unsaved_committed_compactions = count, 0
+        else:
+            self._unsaved_committed_compactions += 1
 
     def _store_interface(self) -> Any:
         """The bound store's storage interface handle when it is a writer's beside it, else None."""

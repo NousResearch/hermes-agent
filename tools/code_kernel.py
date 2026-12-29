@@ -77,6 +77,8 @@ _STDERR_END_WAIT_S = 2.0
 # Shared by both generated runners (which define _CAPTURE_LIMIT first): exec one request in the
 # persistent GLOBALS namespace, build the payload. `__name__` is `__main__` as on the per-call path.
 RUNNER_CELL_SOURCE = '''\
+import linecache
+
 GLOBALS = {"__name__": "__main__", "__builtins__": __builtins__}
 # Only terminal-initiated cwd changes override Python's own os.chdir between cells.
 _LAST_TERMINAL_CWD = None
@@ -198,6 +200,10 @@ def run_cell(request, execution_count):
     # the last cell, so a fix that "still fails" is not mistaken for a wrong fix.
     stale_modules = _scan_edited_modules(True)
     started_in = ""
+    # A per-cell name registered in linecache lets inspect.getsource() and tracebacks read a
+    # cell's code back in later cells; one shared "<cell>" name had no source to show.
+    code, filename = request["code"], "<cell-%d>" % execution_count
+    linecache.cache[filename] = (len(code), None, io.StringIO(code, newline=None).readlines(), filename)
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             # The session's terminal cwd moves the cell, not the kernel. Only a CHANGED terminal
@@ -207,11 +213,12 @@ def run_cell(request, execution_count):
                 _move_to_terminal_cwd(terminal_cwd)
                 _LAST_TERMINAL_CWD = terminal_cwd
             started_in = _starting_directory()
-            exec(compile(request["code"], "<cell>", "exec"), GLOBALS)
+            exec(compile(code, filename, "exec"), GLOBALS)
     except SystemExit as exc:
         status, trace = "exit", "SystemExit: " + repr(exc.code)
-    except BaseException:
-        status, trace = "error", traceback.format_exc()
+    except BaseException as exc:
+        # Drop this runner frame: the model should see its own code, not the kernel's exec call.
+        status, trace = "error", "".join(traceback.format_exception(type(exc), exc, exc.__traceback__.tb_next))
     _scan_edited_modules(False)  # modules this cell imported are watched from now on
     stdout_text, stdout_clipped = _clip(out.getvalue())
     stderr_text, stderr_clipped = _clip(err.getvalue())
@@ -1166,8 +1173,13 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
         published = _sanitize_cell_spill(kernel, cell_spill, str(payload.get("stdout_spill_after") or ""))
         if published:
             result["stdout_spill_path"] = published
+            saved = f"FULL output saved to {published} ;"
+            if payload.get("stdout_spill_after"):  # the runner's file stops at its cap, more followed
+                result["stdout_spill_capped"] = True
+                saved = (f"Only the start of the output was saved to {published}: the file is INCOMPLETE, "
+                         "so treat it as partial;")
             result["warning"] = (
-                f"Cell stdout exceeded the inline cap; head shown. FULL output saved to {published} ; "
+                f"Cell stdout exceeded the inline cap; head shown. {saved} "
                 f"{saved_output_advice(published)} "
                 "(Kernel state persists: printing a narrower slice next call is often cheaper.)"
             )

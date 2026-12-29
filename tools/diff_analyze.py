@@ -12,7 +12,7 @@ import re
 from typing import Dict, List, Optional
 
 
-def _run_git(args: List[str], cwd: Optional[str] = None) -> Dict[str, any]:
+def _run_git(args: list[str], cwd: Optional[str] = None) -> dict[str, any]:
     """Run a git command and return the result."""
     try:
         result = subprocess.run(
@@ -20,7 +20,10 @@ def _run_git(args: List[str], cwd: Optional[str] = None) -> Dict[str, any]:
             cwd=cwd or os.getcwd(),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
+            check=False,
         )
         return {
             "success": result.returncode == 0,
@@ -35,7 +38,7 @@ def _run_git(args: List[str], cwd: Optional[str] = None) -> Dict[str, any]:
         }
 
 
-def _parse_numstat(numstat_output: str) -> Dict[str, int]:
+def _parse_numstat(numstat_output: str) -> dict[str, int]:
     """Parse git diff --numstat output for accurate per-file line counts.
 
     Each line: ``insertions\\tdeletions\\tpath``
@@ -62,7 +65,7 @@ def _parse_numstat(numstat_output: str) -> Dict[str, int]:
     return stats
 
 
-def _analyze_diff_details(diff_output: str) -> List[Dict[str, str]]:
+def _analyze_diff_details(diff_output: str) -> list[dict[str, str]]:
     """Analyze individual file changes in diff."""
     files = []
     current_file = None
@@ -102,7 +105,7 @@ def diff_analyze(
     summary: bool = True,
     cwd: Optional[str] = None,
     task_id: Optional[str] = None,
-) -> str:  # noqa: D205
+) -> str:
     """
     Analyze Git diffs between commits, branches, or working tree.
 
@@ -141,31 +144,54 @@ def diff_analyze(
     else:
         range_spec = ""
 
-    # Fetch unified diff for context / file_changes
+    # Fetch unified diff for context / file_changes. UTF-8 decoding with replacement keeps
+    # non-cp1252 content from failing on Windows; a real git failure is returned as an error
+    # instead of masquerading as a successful empty diff.
     if range_spec:
         result = _run_git(["diff", "--no-color", range_spec], repo_root)
     else:
-        result = _run_git(["diff", "--no-color"], repo_root)
-        if not result["success"] or not result.get("stdout"):
-            result = _run_git(["diff", "--no-color", "HEAD"], repo_root)
-    diff_output = result.get("stdout", "") if result["success"] else ""
+        first = _run_git(["diff", "--no-color"], repo_root)
+        result = first
+        if not first["success"] or not first.get("stdout"):
+            fallback = _run_git(["diff", "--no-color", "HEAD"], repo_root)
+            if fallback["success"] or not first["success"]:
+                result = fallback
+    if not result["success"]:
+        return json.dumps({
+            "success": False,
+            "error": f"git diff failed: {result.get('error') or result.get('stderr') or 'unknown error'}",
+            "stderr": result.get("stderr", ""),
+            "returncode": result.get("returncode"),
+        }, ensure_ascii=False)
+    diff_output = result.get("stdout", "")
 
     # Fetch --numstat for accurate line-count stats
     if range_spec:
         numstat_result = _run_git(["diff", "--numstat", range_spec], repo_root)
     else:
-        numstat_result = _run_git(["diff", "--numstat"], repo_root)
-        if not numstat_result["success"] or not numstat_result.get("stdout"):
-            numstat_result = _run_git(["diff", "--numstat", "HEAD"], repo_root)
-    numstat_output = numstat_result.get("stdout", "") if numstat_result["success"] else ""
+        first_ns = _run_git(["diff", "--numstat"], repo_root)
+        numstat_result = first_ns
+        if not first_ns["success"] or not first_ns.get("stdout"):
+            fallback_ns = _run_git(["diff", "--numstat", "HEAD"], repo_root)
+            if fallback_ns["success"] or not first_ns["success"]:
+                numstat_result = fallback_ns
+    if not numstat_result["success"]:
+        return json.dumps({
+            "success": False,
+            "error": (
+                "git diff --numstat failed: "
+                f"{numstat_result.get('error') or numstat_result.get('stderr') or 'unknown error'}"
+            ),
+            "stderr": numstat_result.get("stderr", ""),
+            "returncode": numstat_result.get("returncode"),
+        }, ensure_ascii=False)
+    numstat_output = numstat_result.get("stdout", "")
 
     if file_filter and diff_output:
         filtered_lines = []
         pattern = file_filter.replace("*", ".*").replace("?", ".")
         for line in diff_output.split("\n"):
-            if re.search(pattern, line) or line.startswith("diff") or line.startswith("index"):
-                filtered_lines.append(line)
-            elif any(ext in line for ext in file_filter.split(",")):
+            if re.search(pattern, line) or line.startswith("diff") or line.startswith("index") or any(ext in line for ext in file_filter.split(",")):
                 filtered_lines.append(line)
         diff_output = "\n".join(filtered_lines)
 
@@ -173,7 +199,7 @@ def diff_analyze(
     
     file_changes = _analyze_diff_details(diff_output) if not summary else []
     
-    file_types: Dict[str, int] = {}
+    file_types: dict[str, int] = {}
     for fc in file_changes:
         ext = os.path.splitext(fc["file"])[1] if "." in fc["file"] else "no_ext"
         file_types[ext] = file_types.get(ext, 0) + 1
@@ -202,6 +228,7 @@ def check_diff_analyze_requirements() -> bool:
             ["git", "--version"],
             capture_output=True,
             timeout=5,
+            check=False,
         )
         return result.returncode == 0
     except Exception:

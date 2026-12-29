@@ -5,10 +5,14 @@ Secrets Detect Tool - Scan for hardcoded secrets
 Scans files and directories for hardcoded secrets like API keys, passwords, and private keys.
 """
 
+import fnmatch
 import json
+import logging
 import os
 import re
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 
 SECRET_PATTERNS = [
@@ -52,8 +56,55 @@ def _should_exclude(file_path: str) -> bool:
     return False
 
 
-def _scan_file(file_path: str, custom_patterns: Optional[List[tuple]] = None) -> List[Dict[str, str]]:
-    """Scan a single file for secrets."""
+def _compile_exclude_patterns(patterns: Optional[list[str]]) -> list[re.Pattern]:
+    """Compile user ``exclude_patterns`` safely.
+
+    Each entry is tried as a regex first; when that fails (e.g. the documented glob
+    ``*.test.py`` raises ``nothing to repeat``) it is translated as an fnmatch glob so
+    documented glob examples work instead of crashing the scan. Unusable entries are
+    logged and skipped rather than raising.
+    """
+    compiled: list[re.Pattern] = []
+    for pat in patterns or []:
+        if not isinstance(pat, str) or not pat:
+            continue
+        try:
+            compiled.append(re.compile(pat))
+        except re.error:
+            try:
+                compiled.append(re.compile(fnmatch.translate(pat)))
+            except re.error as exc:  # pragma: no cover - fnmatch.translate rarely fails
+                logger.warning("secrets_detect: ignoring invalid exclude pattern %r: %s", pat, exc)
+    return compiled
+
+
+def _is_excluded_by_custom(file_path: str, exclude_compiled: Optional[list[re.Pattern]]) -> bool:
+    return any(rx.search(file_path) for rx in (exclude_compiled or []))
+
+
+def _secret_span(match: "re.Match") -> tuple:
+    """Return the (start, end) span of the credential value inside *match*.
+
+    Patterns are written as ``(label group(s)) ... (value group)``: the last non-empty
+    capturing group is the secret value (so the variable/key label stays readable in
+    context). Patterns without groups (bearer token, private-key header, certificate)
+    mask the whole match.
+    """
+    if match.lastindex:
+        for idx in range(match.lastindex, 0, -1):
+            start, end = match.span(idx)
+            if start >= 0 and end > start:
+                return start, end
+    return match.start(), match.end()
+
+
+def _scan_file(file_path: str, custom_patterns: Optional[list[tuple]] = None) -> list[dict[str, str]]:
+    """Scan a single file for secrets.
+
+    Every detected credential span in the file is masked BEFORE any context is built,
+    so neither the matched credential (not even a prefix) nor a nearby/adjacent secret
+    can leak into the serialized result.
+    """
     findings = []
     
     try:
@@ -70,29 +121,46 @@ def _scan_file(file_path: str, custom_patterns: Optional[List[tuple]] = None) ->
         if custom_patterns:
             all_patterns.extend(custom_patterns)
         
+        raw_matches = []
         for pattern, secret_type, severity in all_patterns:
-            matches = re.finditer(pattern, content, re.MULTILINE)
+            try:
+                matches = re.finditer(pattern, content, re.MULTILINE)
+            except re.error:
+                continue
             for match in matches:
-                line_num = content[:match.start()].count("\n") + 1
-
-                # Mask the matched credential in context — use the full match
-                # span (not capture groups) so patterns without groups are handled.
-                match_len = match.end() - match.start()
-                mask_len = max(2, match_len // 2)
-                masked_value = match.group()[:mask_len] + "*" * (match_len - mask_len)
-
-                ctx_start = max(0, match.start() - 30)
-                ctx_end = min(len(content), match.end() + 30)
-                raw_ctx = content[ctx_start:match.start()] + masked_value + content[match.end():ctx_end]
-                context = raw_ctx.replace("\n", " ")
-
-                findings.append({
+                if match.end() <= match.start():
+                    continue
+                sec_start, sec_end = _secret_span(match)
+                raw_matches.append({
+                    "sec_start": sec_start,
+                    "sec_end": sec_end,
+                    "full_start": match.start(),
+                    "full_end": match.end(),
                     "type": secret_type,
                     "severity": severity,
-                    "file": file_path,
-                    "line": line_num,
-                    "context": context[:100],
                 })
+
+        # Mask EVERY detected secret span in a same-length copy of the content. Using
+        # same-length replacement keeps original offsets valid for line/context slicing.
+        masked_chars = list(content)
+        for item in raw_matches:
+            for i in range(item["sec_start"], item["sec_end"]):
+                masked_chars[i] = "*"
+        masked_content = "".join(masked_chars)
+
+        for item in raw_matches:
+            line_num = content[:item["full_start"]].count("\n") + 1
+            ctx_start = max(0, item["full_start"] - 30)
+            ctx_end = min(len(masked_content), item["full_end"] + 30)
+            context = masked_content[ctx_start:ctx_end].replace("\n", " ")
+
+            findings.append({
+                "type": item["type"],
+                "severity": item["severity"],
+                "file": file_path,
+                "line": line_num,
+                "context": context[:100],
+            })
     
     except Exception:
         pass
@@ -102,7 +170,7 @@ def _scan_file(file_path: str, custom_patterns: Optional[List[tuple]] = None) ->
 
 MAX_FILES_LIMIT = 1000
 
-def _scan_directory(dir_path: str, max_depth: int = 5, custom_patterns: Optional[List] = None, exclude_custom: Optional[List[str]] = None) -> tuple:
+def _scan_directory(dir_path: str, max_depth: int = 5, custom_patterns: Optional[list] = None, exclude_custom: Optional[list[Any]] = None) -> tuple:
     """Scan a directory for secrets.
 
     Returns:
@@ -110,6 +178,10 @@ def _scan_directory(dir_path: str, max_depth: int = 5, custom_patterns: Optional
     """
     findings = []
     files_scanned = 0
+    if exclude_custom and all(hasattr(p, "search") for p in exclude_custom):
+        exclude_compiled = list(exclude_custom)
+    else:
+        exclude_compiled = _compile_exclude_patterns(exclude_custom)
     
     for root, dirs, files in os.walk(dir_path):
         depth = root[len(dir_path):].count(os.sep)
@@ -127,14 +199,8 @@ def _scan_directory(dir_path: str, max_depth: int = 5, custom_patterns: Optional
                 
             file_path = os.path.join(root, file)
             
-            if exclude_custom:
-                excluded = False
-                for pat in exclude_custom:
-                    if re.search(pat, file_path):
-                        excluded = True
-                        break
-                if excluded:
-                    continue
+            if _is_excluded_by_custom(file_path, exclude_compiled):
+                continue
             
             if not _should_exclude(file_path):
                 findings.extend(_scan_file(file_path, custom_patterns=custom_patterns))
@@ -145,11 +211,11 @@ def _scan_directory(dir_path: str, max_depth: int = 5, custom_patterns: Optional
 
 def secrets_detect(
     path: str,
-    patterns: Optional[List[str]] = None,
-    exclude_patterns: Optional[List[str]] = None,
+    patterns: Optional[list[str]] = None,
+    exclude_patterns: Optional[list[str]] = None,
     severity: str = "all",
     task_id: Optional[str] = None,
-) -> str:  # noqa: D205
+) -> str:
     """
     Scan files for hardcoded secrets like API keys, passwords, and private keys.
 
@@ -196,23 +262,24 @@ def secrets_detect(
                 re.compile(p)
                 custom_patterns.append((p, "Custom Pattern", "high"))
             except re.error:
-                pass
+                logger.warning("secrets_detect: ignoring invalid custom pattern %r", p)
+
+    # Compile/validate exclude patterns once: regex first, fnmatch glob fallback so the
+    # documented example '*.test.py' works and malformed regexes never crash the scan.
+    exclude_compiled = _compile_exclude_patterns(exclude_patterns)
     
     all_findings = []
     files_scanned = 0
     
     if os.path.isfile(path):
-        excluded = False
-        if exclude_patterns:
-            for pat in exclude_patterns:
-                if re.search(pat, path):
-                    excluded = True
-                    break
+        excluded = _is_excluded_by_custom(path, exclude_compiled)
         if not excluded and not _should_exclude(path):
             all_findings = _scan_file(path, custom_patterns=custom_patterns)
             files_scanned = 1
     else:
-        all_findings, files_scanned = _scan_directory(path, custom_patterns=custom_patterns, exclude_custom=exclude_patterns)
+        all_findings, files_scanned = _scan_directory(
+            path, custom_patterns=custom_patterns, exclude_custom=exclude_compiled
+        )
     
     severity_filter = severity.upper() if severity != "all" else "ALL"
     if severity_filter != "ALL":

@@ -1,0 +1,18 @@
+name: aipg-community
+repo: https://github.com/speteai/hermes-aipg-provider
+sha: 2d8f3bfec27ff68e529cf1ce802f18bf1a77c8a4
+subdir: ""
+description: "AI Power Grid (aipowergrid.io) model provider through its OpenAI-compatible API: live model list; for gpt-oss-120b it adds a short note after tool results, because that model otherwise sometimes reports a step as done without doing it. Community-written, not from the AIPG team. Disclosure — model provider; AIPG_API_KEY and all prompts, tool schemas and tool results go to api.aipowergrid.io and are processed in plain text on computers run by independent operators; usage is billed per token from the user's prepaid grid balance (the plugin makes no payments). Community-written, not from the AIPG team. No tools, hooks, middleware, telemetry or file access."
+maintainer: speteai
+tier: community
+category: models
+requires_hermes: ">=0.23.1"
+docs_url: https://github.com/speteai/hermes-aipg-provider#readme
+version: "1.0.2"
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - AIPG_API_KEY

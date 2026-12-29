@@ -1,0 +1,19 @@
+# First public listing, from the public edition at 15180c4. A listing lands
+# only when a maintainer merges the catalog PR.
+name: byparr-mcp
+repo: https://github.com/apoapostolov/hermes-agent-awesome-plugins
+sha: 15180c46f5f3dca9ae75ba2953e1d4d086cb3850
+subdir: public/byparr-mcp
+description: "Portable MCP companion to byparr-tools: a dependency-free stdio server that exposes solver_get, solver_cookies, solver_load and solver_status to Codex, mcporter and other MCP clients, so a FlareSolverr-compatible solver you run yourself is reachable outside Hermes. The solver URL is forwarded from the plugin Settings page as BYPAAR_BASE_URL and defaults to the local solver port. Disclosure — The MCP server opens outbound HTTP connections to the solver address you configure and, through your own solver's browser, to the URLs the agent asks it to fetch; targets that resolve to loopback, private, link-local or cloud-metadata addresses are refused before the solver is called, but redirects the solver's browser follows are not re-checked. Cookie values are returned only when showValues is true. Challenges are solved by your own solver; the plugin contacts no hosted solver service."
+maintainer: apoapostolov
+tier: community
+category: tools
+docs_url: https://github.com/apoapostolov/hermes-agent-awesome-plugins/tree/main/public/byparr-mcp
+image: https://raw.githubusercontent.com/apoapostolov/hermes-agent-awesome-plugins/15180c46f5f3dca9ae75ba2953e1d4d086cb3850/public/byparr-mcp/docs/hero.png
+version: "0.2.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

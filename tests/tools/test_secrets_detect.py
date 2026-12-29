@@ -240,3 +240,62 @@ class TestFilesScannedCount:
         data = json.loads(output)
         assert data["success"] is True
         assert data["summary"]["files_scanned"] == 0
+
+
+class TestCredentialMaskingNoLeak:
+    def test_no_prefix_or_adjacent_secret_serializes(self, tmp_path):
+        """Neither the matched credential prefix nor a neighboring secret may leak."""
+        from tools.secrets_detect import secrets_detect
+        secret1 = "".join(("sk_", "live_", "ABCDEFGHIJKLMNOPQRSTUVWX123456"))
+        secret2 = "supersecretpassword98765"
+        # Both secrets are on one line, inside each other's +/-30 char context window.
+        p = tmp_path / "leak.py"
+        p.write_text(f"API_KEY = '{secret1}' PASSWORD = '{secret2}'\n")
+        data = json.loads(secrets_detect(str(p)))
+        assert data["success"] is True
+        assert data["total_findings"] >= 2
+        blob = json.dumps(data)
+        for secret in (secret1, secret2):
+            assert secret not in blob
+            assert secret[:10] not in blob
+            assert secret[-10:] not in blob
+        for finding in data["findings"]:
+            assert "*" in finding["context"]
+
+    def test_password_prefix_does_not_leak(self, tmp_path):
+        from tools.secrets_detect import secrets_detect
+        secret = "hunter2isabadpassword"
+        p = tmp_path / "pw.py"
+        p.write_text(f"password = '{secret}'\n")
+        data = json.loads(secrets_detect(str(p)))
+        assert data["success"] is True
+        blob = json.dumps(data)
+        assert secret not in blob
+        assert secret[:6] not in blob
+
+
+class TestExcludePatterns:
+    def test_documented_glob_exclude_pattern_works(self, tmp_path):
+        from tools.secrets_detect import secrets_detect
+        (tmp_path / "config.test.py").write_text("PASSWORD = 'secretpassword123'\n")
+        (tmp_path / "app.py").write_text("PASSWORD = 'anotherpassword123'\n")
+        data = json.loads(secrets_detect(str(tmp_path), exclude_patterns=["*.test.py"]))
+        assert data["success"] is True
+        files = {os.path.basename(f["file"]) for f in data["findings"]}
+        assert "config.test.py" not in files
+        assert "app.py" in files
+
+    def test_invalid_regex_exclude_pattern_does_not_crash(self, tmp_path):
+        from tools.secrets_detect import secrets_detect
+        (tmp_path / "app.py").write_text("PASSWORD = 'anotherpassword123'\n")
+        data = json.loads(secrets_detect(str(tmp_path), exclude_patterns=["[unclosed", "*.test.py"]))
+        assert data["success"] is True
+        assert data["total_findings"] >= 1
+
+    def test_single_file_glob_exclude(self, tmp_path):
+        from tools.secrets_detect import secrets_detect
+        p = tmp_path / "config.test.py"
+        p.write_text("PASSWORD = 'secretpassword123'\n")
+        data = json.loads(secrets_detect(str(p), exclude_patterns=["*.test.py"]))
+        assert data["success"] is True
+        assert data["total_findings"] == 0

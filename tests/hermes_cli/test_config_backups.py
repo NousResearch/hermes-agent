@@ -117,6 +117,63 @@ def test_backups_written_before_the_fix_lose_world_access(tmp_path: Path, monkey
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("source_mode", "expected"), [(0o644, 0o640), (0o660, 0o660), (0o600, 0o600)])
+def test_container_backups_lose_world_access_and_keep_group_access(tmp_path: Path, monkeypatch, source_mode, expected):
+    # The live file may be shared with another service user in a container, so only its copies are
+    # narrowed, and only by the world bits (#157943).
+    monkeypatch.setattr("hermes_constants._detect_container", lambda: True)
+    cfg = tmp_path / "config.yaml"
+    legacy = tmp_path / "config.yaml.bak.20260101-000000"
+    older = tmp_path / "backups" / "config" / "config.yaml.pre-setup.20260101-000000"
+    older.parent.mkdir(parents=True)
+    for path in (cfg, legacy, older):
+        path.write_text("api_key: secret\n")
+        path.chmod(source_mode)
+
+    dest = backup_config(cfg, "good")
+
+    assert dest is not None
+    for copy in (dest, older, older.with_name(legacy.name)):
+        assert copy.stat().st_mode & 0o777 == expected, copy
+    assert cfg.stat().st_mode & 0o777 == source_mode
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("backed_up", ["config.yaml", ".env"])
+def test_a_container_backup_narrows_older_copies_of_every_config_file(tmp_path: Path, monkeypatch, backed_up):
+    # Routine backups are of config.yaml only, and a .env backup sweeps old config.yaml copies in.
+    monkeypatch.setattr("hermes_constants._detect_container", lambda: True)
+    root = tmp_path / "backups" / "config"
+    root.mkdir(parents=True)
+    live = tmp_path / backed_up
+    legacy = tmp_path / "config.yaml.bak.20260101-000000"
+    older = [root / f"{name}.pre-docker-migrate.20260101-000000" for name in ("config.yaml", ".env")]
+    for path in (live, legacy, *older):
+        path.write_text("API_KEY: secret\n")
+        path.chmod(0o644)
+
+    assert backup_config(live, "good") is not None
+
+    assert {p.name: oct(p.stat().st_mode & 0o777) for p in (*older, root / legacy.name)} == {
+        p.name: "0o640" for p in (*older, legacy)}
+    assert live.stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("name", "value"), [("HERMES_MANAGED", "nixos"), ("HERMES_SKIP_CHMOD", "1")])
+def test_backups_keep_their_mode_where_hermes_must_not_chmod(tmp_path: Path, monkeypatch, name, value):
+    monkeypatch.setattr("hermes_constants._detect_container", lambda: True)
+    monkeypatch.setenv(name, value)
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("api_key: secret\n")
+    cfg.chmod(0o644)
+
+    dest = backup_config(cfg, "good")
+
+    assert dest is not None and dest.stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.platforms("posix")
 def test_backup_pass_never_chmods_through_a_planted_link(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("hermes_constants.get_managed_system", lambda *a, **k: None)
     monkeypatch.setattr("hermes_constants._container_or_chmod_skipped", lambda: False)

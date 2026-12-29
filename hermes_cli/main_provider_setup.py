@@ -502,6 +502,36 @@ def _custom_provider_base_url_config_value(provider_info, resolved_base_url=""):
     return str(provider_info.get("base_url_ref", "") or "").strip() or str(resolved_base_url or "").strip()
 
 
+def _resolve_provider_name(cfg, name: str, base_url: str) -> tuple[str, list]:
+    """Name to save *base_url* under, plus the rows that already hold *name* for another URL.
+
+    A name alone never selects an entry: its stored key belongs to the URL it was entered for.
+    ``name``, ``name-2``, ... form one family, so saving a URL again finds its own entry."""
+    import re
+    family = re.compile(re.escape(name) + r"(-\d+)?", re.IGNORECASE)
+    wanted = str(base_url).strip().rstrip("/").casefold()
+    taken, clashes = set(), []
+    for row in _saved_custom_providers(cfg):
+        _, key, entry = row
+        if not isinstance(entry, dict):
+            continue
+        row_name = str(entry.get("name") or key).strip()
+        taken.add(row_name.casefold())
+        if not family.fullmatch(row_name):
+            continue
+        url = str(entry.get("api") or entry.get("url") or entry.get("base_url") or "")
+        if url.strip().rstrip("/").casefold() == wanted:
+            return row_name, []
+        if row_name.casefold() == name.casefold():
+            clashes.append(row)
+    if not clashes:
+        return name, []
+    suffix = 2
+    while f"{name}-{suffix}".casefold() in taken:
+        suffix += 1
+    return f"{name}-{suffix}", clashes
+
+
 def _update_legacy_custom_provider(cfg, base_url, name, model, context_length, api_mode, key_env) -> bool:
     """Update a matching ``custom_providers`` row in place. Rows are never moved to ``providers:``
     here: ``save_config`` restores ``${VAR}`` references only at the path they were loaded from."""
@@ -528,11 +558,11 @@ def _update_legacy_custom_provider(cfg, base_url, name, model, context_length, a
 
 
 def _save_custom_provider(base_url, api_key="", model="", context_length=None, name=None, api_mode=None,
-                          key_env="", provider_key=""):
+                          key_env="", provider_key="", replace=False):
     """Save a custom endpoint to the canonical ``providers`` mapping.
 
-    Existing entries are selected by stable provider key/name, never URL alone: separate named
-    providers can intentionally share an endpoint. *key_env* means the caller already wrote the
+    An entry is reused only for the same name *and* URL. A taken name gets a ``-2`` suffix unless
+    *replace* drops the old entry, which takes its credential and headers with it. *key_env* means the caller already wrote the
     key to ``.env``; the entry references it instead of inlining the secret.
 
     See #69449.
@@ -540,6 +570,14 @@ def _save_custom_provider(base_url, api_key="", model="", context_length=None, n
     from hermes_cli.config import load_config, save_config
     cfg = load_config()
     name = name or _auto_provider_name(base_url)
+    if not provider_key:
+        resolved, clashes = _resolve_provider_name(cfg, name, base_url)
+        if replace and clashes:
+            container, key, _ = clashes[0]
+            container.pop(key)
+            provider_key = key if isinstance(container, dict) else ""
+        else:
+            name = resolved
     if _update_legacy_custom_provider(cfg, base_url, name, model, context_length, api_mode, key_env):
         save_config(cfg)
         return
@@ -549,20 +587,15 @@ def _save_custom_provider(base_url, api_key="", model="", context_length=None, n
         providers = {}
     provider_key = str(provider_key or "").strip()
     if not provider_key:
-        matching_keys = [
+        exact_keys = [
             key for key, candidate in providers.items()
             if isinstance(candidate, dict)
             and str(candidate.get("name") or key).strip().casefold() == name.casefold()
-        ]
-        exact_url_keys = [
-            key for key in matching_keys
-            if str(providers[key].get("api") or providers[key].get("url") or providers[key].get("base_url") or "")
+            and str(candidate.get("api") or candidate.get("url") or candidate.get("base_url") or "")
             .strip().rstrip("/").casefold() == str(base_url).strip().rstrip("/").casefold()
         ]
-        if len(exact_url_keys) == 1:
-            provider_key = exact_url_keys[0]
-        elif len(matching_keys) == 1:
-            provider_key = matching_keys[0]
+        if exact_keys:
+            provider_key = exact_keys[0]
         else:
             slug = provider_key = custom_provider_slug(name).removeprefix("custom:")
             suffix = 2

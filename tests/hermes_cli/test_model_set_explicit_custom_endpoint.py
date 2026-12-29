@@ -48,8 +48,9 @@ def _read(home):
 
 
 def _endpoint_urls(cfg):
-    rows = list(cfg.get("custom_providers") or []) + list((cfg.get("providers") or {}).values())
-    return {str(r.get("base_url") or "") for r in rows if isinstance(r, dict)}
+    from hermes_cli.config import get_compatible_custom_providers
+
+    return {str(r.get("base_url") or "") for r in get_compatible_custom_providers(cfg)}
 
 
 @pytest.mark.parametrize("layout", sorted(LAYOUTS))

@@ -1,6 +1,9 @@
 """Saving and removing custom endpoints through the keyed ``providers:`` map."""
 
+import pytest
+
 from hermes_cli import main_provider_setup as setup
+from hermes_cli import model_setup_flows_custom as flows
 from hermes_cli.config import get_config_path, load_config, save_config
 from hermes_cli.model_switch_providers import _save_discovered_models_to_config
 
@@ -68,3 +71,50 @@ def test_saving_a_legacy_row_updates_it_in_place_and_keeps_env_references(monkey
     cfg = load_config()
     assert cfg["custom_providers"][0]["model"] == "m"
     assert not cfg.get("providers")
+
+
+@pytest.mark.parametrize("second", ["https://example.invalid/team-b/v1", "https://other.invalid/v1"])
+def test_a_taken_name_never_hands_its_key_to_another_url(second):
+    setup._save_custom_provider(URL, api_key="sk-first", name="Demo")
+    first = load_config()["providers"]["demo"]
+    for _ in range(2):  # saving the second URL again must not create a third entry
+        setup._save_custom_provider(second, name="Demo")
+    providers = load_config()["providers"]
+    assert providers["demo"] == first
+    assert set(providers) == {"demo", "demo-2"}
+    assert providers["demo-2"] == {"name": "Demo-2", "api": second}
+
+
+@pytest.mark.parametrize("answer, replaced", [("", False), ("1", False), ("2", True)])
+def test_wizard_asks_before_reusing_a_taken_name(monkeypatch, answer, replaced):
+    setup._save_custom_provider(URL, api_key="sk-first", name="Demo")
+    monkeypatch.setattr(flows, "_radiolist", lambda *a, **k: None)
+    monkeypatch.setattr("builtins.input", lambda prompt="": answer)
+    other = "https://other.invalid/v1"
+    name, replace = flows._resolve_name_clash("Demo", other)
+    assert (name, replace) == (("Demo", True) if replaced else ("Demo-2", False))
+    setup._save_custom_provider(other, name=name, replace=replace)
+    providers = load_config()["providers"]
+    if replaced:
+        assert providers == {"demo": {"name": "Demo", "api": other}}
+    else:
+        assert providers["demo"]["api"] == URL and providers["demo-2"]["api"] == other
+
+
+def test_wizard_does_not_ask_for_the_same_url_and_cancel_writes_nothing(monkeypatch):
+    setup._save_custom_provider(URL, name="Demo")
+    asked = []
+    monkeypatch.setattr(flows, "_radiolist", lambda *a, **k: asked.append(a) or -1)
+    assert flows._resolve_name_clash("Demo", URL) == ("Demo", False) and not asked
+    assert flows._resolve_name_clash("Demo", "https://other.invalid/v1") is None and asked
+
+
+def test_replacing_a_legacy_row_keeps_the_other_rows_env_references(monkeypatch):
+    monkeypatch.setenv("OTHER_KEY", "fake-secret-value")
+    path = get_config_path()
+    path.write_text("custom_providers:\n- name: Demo\n  base_url: " + URL + "\n"
+                    "- name: Other\n  base_url: https://x.invalid/v1\n  api_key: ${OTHER_KEY}\n")
+    setup._save_custom_provider("https://new.invalid/v1", name="Demo", replace=True)
+    text = path.read_text()
+    assert "${OTHER_KEY}" in text and "fake-secret-value" not in text
+    assert [r["name"] for r in load_config()["custom_providers"]] == ["Other"]

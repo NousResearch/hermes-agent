@@ -605,7 +605,7 @@ def test_model_flow_custom_persists_selected_api_mode(monkeypatch):
     )
     monkeypatch.setattr(
         "hermes_cli.main_provider_setup._save_custom_provider",
-        lambda base_url, api_key="", model="", context_length=None, name=None, api_mode=None, key_env="": captured_provider.update(
+        lambda base_url, api_key="", model="", context_length=None, name=None, api_mode=None, key_env="", replace=False: captured_provider.update(
             {
                 "base_url": base_url,
                 "api_key": api_key,
@@ -772,8 +772,8 @@ def test_save_custom_provider_keeps_named_shared_url_entries_separate(monkeypatc
     assert saved["providers"]["beta"]["default_model"] == "model-b"
 
 
-def test_save_custom_provider_reuses_unique_named_arbitrary_key(monkeypatch):
-    """A display name identifies its existing keyed entry even when its URL changes."""
+def test_save_custom_provider_never_moves_a_named_entry(monkeypatch):
+    """A display name alone never moves an entry, or its key, to another URL."""
     from hermes_cli.main_provider_setup import _save_custom_provider
 
     saved = {}
@@ -788,11 +788,9 @@ def test_save_custom_provider_reuses_unique_named_arbitrary_key(monkeypatch):
 
     _save_custom_provider("https://new.example/v1", model="selected", name="Friendly Alpha")
 
-    assert set(saved["providers"]) == {"endpoint-prod-7f3a", "beta"}
-    assert saved["providers"]["endpoint-prod-7f3a"] == {
-        "name": "Friendly Alpha", "api": "https://new.example/v1", "transport": "anthropic_messages",
-        "key_env": "ALPHA_KEY", "models": {"curated": {"context_length": 8192}},
-        "default_model": "selected",
+    assert saved["providers"]["endpoint-prod-7f3a"]["api"] == "https://old.example/v1"
+    assert saved["providers"]["friendly-alpha-2"] == {
+        "name": "Friendly Alpha-2", "api": "https://new.example/v1", "default_model": "selected",
     }
 
 

@@ -43,7 +43,7 @@ _SAFE_ENV_PREFIXES = ("PATH", "HOME", "USER", "LANG", "LC_", "TERM", "TMPDIR", "
 # or a database URL with a password in it still withholds one. A bare "PASS" substring would hit
 # COMPASS_DIR (session_rules.local_create); other URL schemes stay, a package index may need its login.
 _DB_URL_PASSWORD_RE = re.compile(
-    r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|rediss?|amqps?)(?:\+\w+)?://[^:/@\s]*:[^/\s]+@", re.IGNORECASE)
+    r"\s*(?:postgres(?:ql)?|mysql|mariadb|mongodb|rediss?|amqps?)(?:\+\w+)?://[^:/?#@\s]*:[^/?#\s]+@", re.IGNORECASE)
 
 # Non-secret runtime-location flags that repo-root modules a sandbox script
 # imports may read at import time. HERMES_DELEGATED_CHILD_CONTEXT must ride
@@ -69,7 +69,7 @@ _WINDOWS_ESSENTIAL_ENV_VARS = frozenset({
 
 def _is_safe_prefixed(name: str, value: str) -> bool:
     return (name.startswith(_SAFE_ENV_PREFIXES) and not name.upper().endswith("_PASS")
-            and not _DB_URL_PASSWORD_RE.search(value))
+            and not _DB_URL_PASSWORD_RE.match(value))
 
 
 def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain=frozenset()):

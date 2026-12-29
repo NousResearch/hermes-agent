@@ -10,7 +10,7 @@ from tests.tools._child_env_fixtures import run_code
 from tools.code_execution_env import _scrub_child_env
 
 WITHHELD = {
-    "USER_PASS": "hunter2TEST", "home_x_pass": "hunter2TEST", "HOMELAB_PASS": "hunter2TEST",
+    "USER_PASS": "hunter2TEST", "HOME_x_Pass": "hunter2TEST", "HOMELAB_PASS": "hunter2TEST",
     "USERS_DB_URL": "postgres://app:hunter2TEST@db/app", "HOME_DB": "postgresql+psycopg://app:p%40TEST@db/app",
     "USER_CACHE": "redis://:hunter2TEST@cache:6379/0", "USER_MONGO": "mongodb+srv://u:hunter2TEST@c.example/d",
     "TERM_QUEUE": "AMQPS://u:hunter2TEST@mq/vhost", "USER_ODD": "mysql://u:p@TEST:x@db/app",
@@ -18,14 +18,15 @@ WITHHELD = {
 KEPT = {
     "USER": "alice", "HOME_COMPASS_DIR": "/srv/compass", "TERMINAL_PASSTHROUGH": "on", "USER_PASSENGER_HOST": "h",
     "USERS_DB_URL_RO": "postgres://db.example/app", "USER_CACHE_URL": "redis://cache:6379/0",
-    "HOME_DB_PEER": "postgres://app@db:5432/app", "CONDA_CHANNEL_ALIAS": "https://u:login@conda.example/ch",
+    "HOME_DB_PEER": "postgres://app@db:5432/app", "USER_DB_QUERY": "postgres://db:5432?application_name=a@b",
+    "HOME_DOCS": "https://docs.example/?example=postgres://u:p@db/app", "CONDA_CHANNEL_ALIAS": "https://u:login@conda.example/ch",
 }
 
 
 @pytest.mark.platforms("linux", "macos")
 def test_script_gets_no_prefixed_password(child_env, monkeypatch):  # health: allow F811 -- pytest fixture name doubles as the test parameter, the shape every file in tests/tools uses
     from terminal_backends.env_passthrough import register_env_passthrough
-    values = {name: value for name, value in {**WITHHELD, **KEPT}.items() if name != "home_x_pass"}
+    values = {**WITHHELD, **KEPT}
     for name, value in values.items():
         monkeypatch.setenv(name, value)
     register_env_passthrough(["HOMELAB_PASS", "USER_CACHE"])

@@ -64,7 +64,9 @@ def _validate_plugin_isolation(config: dict[str, Any], issues: list[ConfigIssue]
     """``plugins.isolation`` must name a mode. An unknown value runs third-party plugins in the plugin
     host (``isolation_mode`` fails closed), which can refuse plugins the user meant to run in-process,
     so say which value is wrong here, where doctor and the startup check both look."""
-    plugins = config.get("plugins", {})
+    plugins = config.get("plugins")
+    if plugins is None:
+        return
     if not isinstance(plugins, Mapping):
         _issue(issues, "error", "plugins must be a mapping. Third-party plugins run in the plugin host.",
                "Use plugins: {isolation: host} to run plugins in a separate process")

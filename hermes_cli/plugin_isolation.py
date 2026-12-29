@@ -132,7 +132,9 @@ def _plugins_config(config: Optional[Mapping[str, Any]] = None) -> Optional[Mapp
     if config is None:
         from hermes_cli.config import load_config_readonly
         config = load_config_readonly() or {}
-    section = config.get("plugins", {}) if isinstance(config, Mapping) else {}
+    section = config.get("plugins") if isinstance(config, Mapping) else None
+    if section is None:  # ``plugins:`` with nothing under it sets nothing; ``None`` means a malformed section
+        return {}
     return section if isinstance(section, Mapping) else None
 
 

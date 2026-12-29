@@ -5,6 +5,7 @@ import logging
 import pytest
 
 from hermes_cli.config import validate_config_structure
+from hermes_cli.config_layers import read_yaml_layers
 from hermes_cli.plugin_isolation import (
     HOST_PROCESS_ENV,
     ISOLATION_HOST,
@@ -71,3 +72,16 @@ def test_malformed_plugins_section_uses_the_host_and_reports_the_shape(section, 
     assert isolation_mode() == ISOLATION_HOST
     assert any(issue.severity == "error" and "plugins must be a mapping" in issue.message
                for issue in validate_config_structure())
+
+
+def test_an_empty_plugins_section_is_unset_not_malformed(tmp_path, monkeypatch, caplog):
+    """``plugins:`` with nothing under it. ``load_config`` drops the null; a reader of the raw layers sees it."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("plugins:\n", encoding="utf-8")
+    layers = read_yaml_layers(tmp_path)
+    assert layers["plugins"] is None
+
+    with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+        assert isolation_mode() == isolation_mode(layers) == ISOLATION_IN_PROCESS
+    assert not caplog.records
+    assert not any("plugins" in issue.message for issue in validate_config_structure(layers))

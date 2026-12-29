@@ -14,7 +14,7 @@ let root
 let tempDir
 let umask
 beforeEach(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-notary-test-'))
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-key-file-test-'))
   tempDir = path.join(root, 'tmp')
   fs.mkdirSync(tempDir)
   umask = process.umask(0o022)

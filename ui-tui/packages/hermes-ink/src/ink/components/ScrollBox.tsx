@@ -1,6 +1,6 @@
 import '../global.d.ts'
 
-import React, { type PropsWithChildren, type Ref, useImperativeHandle, useRef, useState } from 'react'
+import React, { type PropsWithChildren, type Ref, useCallback, useImperativeHandle, useRef, useState } from 'react'
 import type { Except } from 'type-fest'
 
 import { markScrollActivity } from '../../bootstrap/state.js'
@@ -10,9 +10,39 @@ import { markCommitStart } from '../reconciler.js'
 import type { Styles } from '../styles.js'
 
 import Box from './Box.js'
+
+const MAX_SCROLL_GEOMETRY = 1_000_000_000
+
+const validUnsignedGeometry = (value: number): boolean =>
+  Number.isFinite(value) && value >= 0 && value <= MAX_SCROLL_GEOMETRY
+
+const validClampMaximum = (value: number): boolean => value === Number.POSITIVE_INFINITY || validUnsignedGeometry(value)
+
+const validSignedGeometry = (value: number): boolean => Number.isFinite(value) && Math.abs(value) <= MAX_SCROLL_GEOMETRY
+
+const safeUnsignedGeometry = (value: number | undefined): number =>
+  value !== undefined && validUnsignedGeometry(value) ? value : 0
+
+const safeSignedGeometry = (value: number | undefined): number =>
+  value !== undefined && validSignedGeometry(value) ? value : 0
+
 export type ScrollBoxHandle = {
   scrollTo: (y: number) => void
   scrollBy: (dy: number) => void
+  /**
+   * Offset the committed viewport after content above it changes height.
+   * Unlike scrollTo, this preserves pending input, sticky state, anchor seeks,
+   * and the manual-scroll timestamp.
+   */
+  adjustScrollTop: (dy: number) => void
+  /**
+   * Put a scrolled-up viewport back on the content it showed before a reflow.
+   * Not a user move: the scroll intent and manual-scroll timestamp stay as
+   * they are, and the next paint does not read the jump as reaching the bottom.
+   */
+  restoreScrollTop: (y: number) => void
+  /** Counts scrollTo/scrollBy/scrollToElement/scrollToBottom calls: moves somebody asked for, not the renderer's. */
+  getScrollIntent: () => number
   /**
    * Scroll so `el`'s top is at the viewport top (plus `offset`). Unlike
    * scrollTo which bakes a number that's stale by the time the throttled
@@ -33,6 +63,8 @@ export type ScrollBoxHandle = {
    */
   getFreshScrollHeight: () => number
   getViewportHeight: () => number
+  /** Laid-out width in columns, read from Yoga. */
+  getViewportWidth: () => number
   /**
    * Absolute screen-buffer row of the first visible content line (inside
    * padding). Used for drag-to-scroll edge detection.
@@ -49,9 +81,9 @@ export type ScrollBoxHandle = {
   isSticky: () => boolean
   /**
    * Subscribe to scroll viewport changes. Fires for imperative scroll changes
-   * (scrollTo/scrollBy/scrollToBottom) and for renderer-computed scroll bounds
-   * changes such as content growth or terminal resize. Callers use this to
-   * keep virtualized ranges aligned with the currently visible viewport.
+   * (scrollTo/scrollBy/adjustScrollTop/scrollToBottom) and for renderer-computed
+   * scroll bounds changes such as content growth or terminal resize. Callers
+   * use this to keep virtualized ranges aligned with the visible viewport.
    */
   subscribe: (listener: () => void) => () => void
   /**
@@ -85,7 +117,7 @@ export type ScrollBoxProps = Except<Styles, 'textWrap' | 'overflow' | 'overflowX
  */
 function ScrollBox({ children, ref, stickyScroll, ...style }: PropsWithChildren<ScrollBoxProps>): React.ReactNode {
   const domRef = useRef<DOMElement>(null)
-  // scrollTo/scrollBy bypass React: they mutate scrollTop on the DOM node,
+  // Imperative position changes bypass React: they mutate scrollTop on the DOM node,
   // mark it dirty, and call the root's throttled scheduleRender directly.
   // The Ink renderer reads scrollTop from the node — no React state needed,
   // no reconciler overhead per wheel event. The microtask defer coalesces
@@ -96,6 +128,7 @@ function ScrollBox({ children, ref, stickyScroll, ...style }: PropsWithChildren<
   const [, forceRender] = useState(0)
   const listenersRef = useRef(new Set<() => void>())
   const manualScrollAtRef = useRef(0)
+  const scrollIntentRef = useRef(0)
   const renderQueuedRef = useRef(false)
 
   const notify = () => {
@@ -127,10 +160,48 @@ function ScrollBox({ children, ref, stickyScroll, ...style }: PropsWithChildren<
   useImperativeHandle(
     ref,
     (): ScrollBoxHandle => ({
+      adjustScrollTop(dy: number) {
+        const el = domRef.current
+
+        if (!el || !validSignedGeometry(dy)) {
+          return
+        }
+
+        const current = safeUnsignedGeometry(el.scrollTop)
+        const next = Math.max(0, current + Math.floor(dy))
+        const compensation = safeSignedGeometry(el.scrollTopCompensation) + (next - current)
+
+        if (next === current || !validUnsignedGeometry(next) || !validSignedGeometry(compensation)) {
+          return
+        }
+
+        el.scrollTop = next
+        el.scrollTopCompensation = compensation
+        scrollMutated(el)
+      },
+      restoreScrollTop(y: number) {
+        const el = domRef.current
+        const next = Math.floor(y)
+
+        if (!el || !validUnsignedGeometry(next) || (el.scrollTop === next && el.stickyScroll === false)) {
+          return
+        }
+
+        el.stickyScroll = false
+        el.pendingScrollDelta = undefined
+        el.scrollAnchor = undefined
+        el.scrollTop = next
+        // All of it is compensation, so positional bottom-follow stays off for this paint.
+        el.scrollTopCompensation = next
+        scrollMutated(el)
+      },
+      getScrollIntent() {
+        return scrollIntentRef.current
+      },
       scrollTo(y: number) {
         const el = domRef.current
 
-        if (!el) {
+        if (!el || !validSignedGeometry(y)) {
           return
         }
 
@@ -138,7 +209,9 @@ function ScrollBox({ children, ref, stickyScroll, ...style }: PropsWithChildren<
         // breaks stickiness. Render code checks ?? precedence.
         el.stickyScroll = false
         manualScrollAtRef.current = Date.now()
+        scrollIntentRef.current++
         el.pendingScrollDelta = undefined
+        el.scrollTopCompensation = undefined
         el.scrollAnchor = undefined
         el.scrollTop = Math.max(0, Math.floor(y))
         scrollMutated(el)
@@ -146,13 +219,15 @@ function ScrollBox({ children, ref, stickyScroll, ...style }: PropsWithChildren<
       scrollToElement(el: DOMElement, offset = 0) {
         const box = domRef.current
 
-        if (!box) {
+        if (!box || !validSignedGeometry(offset)) {
           return
         }
 
         box.stickyScroll = false
         manualScrollAtRef.current = Date.now()
+        scrollIntentRef.current++
         box.pendingScrollDelta = undefined
+        box.scrollTopCompensation = undefined
         box.scrollAnchor = {
           el,
           offset
@@ -162,14 +237,21 @@ function ScrollBox({ children, ref, stickyScroll, ...style }: PropsWithChildren<
       scrollBy(dy: number) {
         const el = domRef.current
 
-        if (!el) {
+        if (!el || !validSignedGeometry(dy)) {
+          return
+        }
+
+        const pending = safeSignedGeometry(el.pendingScrollDelta) + Math.floor(dy)
+
+        if (!validSignedGeometry(pending)) {
           return
         }
 
         el.stickyScroll = false
         manualScrollAtRef.current = Date.now()
+        scrollIntentRef.current++
         el.scrollAnchor = undefined
-        el.pendingScrollDelta = (el.pendingScrollDelta ?? 0) + Math.floor(dy)
+        el.pendingScrollDelta = pending
         scrollMutated(el)
       },
       scrollToBottom() {
@@ -180,30 +262,39 @@ function ScrollBox({ children, ref, stickyScroll, ...style }: PropsWithChildren<
         }
 
         el.pendingScrollDelta = undefined
+        el.scrollTopCompensation = undefined
         el.stickyScroll = true
+        scrollIntentRef.current++
         markDirty(el)
         notify()
         forceRender(n => n + 1)
       },
       getScrollTop() {
-        return domRef.current?.scrollTop ?? 0
+        return safeUnsignedGeometry(domRef.current?.scrollTop)
       },
       getPendingDelta() {
         // Accumulated-but-not-yet-drained delta. useVirtualScroll needs
         // this to mount the union [committed, committed+pending] range —
         // otherwise intermediate drain frames find no children (blank).
-        return domRef.current?.pendingScrollDelta ?? 0
+        return safeSignedGeometry(domRef.current?.pendingScrollDelta)
       },
       getScrollHeight() {
-        return domRef.current?.scrollHeight ?? 0
+        return safeUnsignedGeometry(domRef.current?.scrollHeight)
       },
       getFreshScrollHeight() {
         const content = domRef.current?.childNodes[0] as DOMElement | undefined
 
-        return content?.yogaNode?.getComputedHeight() ?? domRef.current?.scrollHeight ?? 0
+        const height = content?.yogaNode?.getComputedHeight()
+
+        return validUnsignedGeometry(height ?? Number.NaN)
+          ? height!
+          : safeUnsignedGeometry(domRef.current?.scrollHeight)
       },
       getViewportHeight() {
-        return domRef.current?.scrollViewportHeight ?? 0
+        return safeUnsignedGeometry(domRef.current?.scrollViewportHeight)
+      },
+      getViewportWidth() {
+        return safeUnsignedGeometry(domRef.current?.yogaNode?.getComputedWidth())
       },
       getViewportTop() {
         return domRef.current?.scrollViewportTop ?? 0
@@ -232,6 +323,26 @@ function ScrollBox({ children, ref, stickyScroll, ...style }: PropsWithChildren<
           return
         }
 
+        if (min === undefined && max === undefined) {
+          el.scrollClampMin = undefined
+          el.scrollClampMax = undefined
+
+          return
+        }
+
+        if (
+          min === undefined ||
+          max === undefined ||
+          !validUnsignedGeometry(min) ||
+          !validClampMaximum(max) ||
+          min > max
+        ) {
+          el.scrollClampMin = undefined
+          el.scrollClampMax = undefined
+
+          return
+        }
+
         el.scrollClampMin = min
         el.scrollClampMax = max
       }
@@ -242,6 +353,17 @@ function ScrollBox({ children, ref, stickyScroll, ...style }: PropsWithChildren<
 
     []
   )
+
+  // Stable: a new callback per render detaches the box during every commit, which is when the
+  // renderer reports the last step of a scroll, and listeners would read offset 0 there.
+  const attach = useCallback((el: DOMElement | null) => {
+    domRef.current = el
+
+    if (el) {
+      el.scrollTop = safeUnsignedGeometry(el.scrollTop)
+      el.notifyScrollChange = notify
+    }
+  }, [])
 
   // Structure: outer viewport (overflow:scroll, constrained height) >
   // inner content (flexGrow:1, flexShrink:0 — fills at least the viewport
@@ -256,14 +378,7 @@ function ScrollBox({ children, ref, stickyScroll, ...style }: PropsWithChildren<
   // commit, which is too late for the first frame.
   return (
     <ink-box
-      ref={(el: DOMElement | null) => {
-        domRef.current = el
-
-        if (el) {
-          el.scrollTop ??= 0
-          el.notifyScrollChange = notify
-        }
-      }}
+      ref={attach}
       style={{
         flexWrap: 'nowrap',
         flexDirection: style.flexDirection ?? 'row',

@@ -446,6 +446,34 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
         self.assertEqual(other["status"], "error", other)
         self.assertIn("NameError", other.get("error", ""))
 
+    def test_one_session_id_in_two_profiles_is_two_kernels(self):
+        """Restored profiles can hold the same session id; each keeps its own variables and home."""
+        from approval.gate import clear_session
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        def run(home, code, **kwargs):
+            token = set_hermes_home_override(home)
+            try:
+                return self._run_as("same-id", code, task_id="turn", **kwargs)
+            finally:
+                reset_hermes_home_override(token)
+
+        show = "import os\nprint(globals().get('held', 'nothing'), os.environ['HERMES_HOME'])"
+        with tempfile.TemporaryDirectory() as root, _kernel_config():
+            home_a, home_b = Path(root, "a"), Path(root, "b")
+            home_a.mkdir()
+            home_b.mkdir()
+            run(home_a, "held = 'from-a'")
+            other = run(home_b, show)
+            run(home_b, "held = 'from-b'", reset=True)
+            back = run(home_a, show)
+            self.assertEqual(other["output"].strip().split(maxsplit=1), ["nothing", str(home_b)], other)
+            self.assertFalse(other["kernel"]["reused"])
+            self.assertEqual(back["output"].strip().split(maxsplit=1), ["from-a", str(home_a)], back)
+            self.assertTrue(back["kernel"]["reused"])
+            clear_session("same-id")  # the caller may not be bound to either profile
+            self.assertEqual(len(_KERNELS), 0)
+
     def test_delegated_children_get_their_own_kernels(self):
         """A delegated child runs in a COPY of the parent's context and
         inherits the parent's approval session key — the naive owner

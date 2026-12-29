@@ -355,8 +355,6 @@ class TestGlobalAllowPrivateUrls:
 @pytest.mark.parametrize("process, own, allowed", [
     ("true", "false", False),
     (None, "true", True),
-    ("true", None, True),   # a profile that sets none takes the process's value
-    ("true", "", True),
 ])
 def test_served_profile_env_value_decides_its_own_checks(tmp_path, monkeypatch, process, own, allowed):
     """A served profile's ``.env`` is only in its secret scope, not in ``os.environ``."""
@@ -385,7 +383,15 @@ from hermes_cli.env_loader import load_hermes_dotenv
 load_hermes_dotenv(hermes_home=root)  # what every entry point runs first
 from agent.runtime_scope import bind_state, scope_for_profile
 from agent.secret_scope import build_profile_secret_scope, set_multiplex_active, set_secret_scope
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from utils import url_safety
+if sys.argv[2] == "reload":  # the line is added to the launch .env while the process runs
+    from hermes_cli.config import reload_env
+    (root / ".env").write_text("HERMES_ALLOW_PRIVATE_URLS=" + sys.argv[3] + "\\n", encoding="utf-8")
+    reload_env()
+elif sys.argv[2] == "save":
+    from hermes_cli.config import save_env_value
+    save_env_value("HERMES_ALLOW_PRIVATE_URLS", sys.argv[3])
 warnings = []
 class _Keep(logging.Handler):
     def emit(self, record):
@@ -395,12 +401,21 @@ url_safety.logger.addHandler(_Keep())
 def ask(home):
     with bind_state(scope_for_profile(home)):
         return url_safety._global_allow_private_urls()
+def ask_under_home_only(home):
+    token = set_hermes_home_override(str(home))
+    try:
+        return url_safety._global_allow_private_urls()
+    finally:
+        reset_hermes_home_override(token)
 out = {}
 if sys.argv[1] == "scope-only":  # a binder that stamps the served home on the scope and sets no home override
     token = set_secret_scope(build_profile_secret_scope(served), profile_home=str(served))
     out["served"] = url_safety._global_allow_private_urls()
     token.reset()
     out["launch"] = url_safety._global_allow_private_urls()
+elif sys.argv[1] == "home-only":  # a home override and no scope bound
+    out = {"launch": url_safety._global_allow_private_urls(), "served": ask_under_home_only(served),
+           "again": ask_under_home_only(served)}
 else:
     set_multiplex_active(True)
     out = {"launch": ask(root), "served": ask(served), "again": ask(served)}
@@ -408,9 +423,12 @@ print(json.dumps({**out, "warnings": warnings}))
 """
 
 
-def _gateway_answers(tmp_path, *, started=None, launch=None, own=None, config=None, mode="multiplex"):
+def _gateway_answers(tmp_path, *, started=None, launch=None, own=None, config=None, managed=None,
+                     mode="multiplex", later=("none", "")):
     """Start a fresh process as a gateway would start: *started* in its environment, *launch* in the launch
-    profile's ``.env``; the served profile has *own* in its ``.env`` and *config* in its ``config.yaml``."""
+    profile's ``.env``, *managed* in the managed ``.env``; the served profile has *own* in its ``.env`` and
+    *config* in its ``config.yaml``. *later* is a (reload|save, value) change of the launch ``.env`` made
+    while the process runs."""
     root = tmp_path / ".hermes"
     served = root / "profiles" / "served"
     served.mkdir(parents=True)
@@ -421,11 +439,13 @@ def _gateway_answers(tmp_path, *, started=None, launch=None, own=None, config=No
     (served / "config.yaml").write_text(
         f"security:\n  allow_private_urls: {config}\n" if config else "{}\n", encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if k != "HERMES_ALLOW_PRIVATE_URLS"}
-    env.update(HERMES_HOME=str(root), HOME=str(tmp_path))
+    (tmp_path / "managed").mkdir()
+    (tmp_path / "managed" / ".env").write_text(line(managed) if managed else "", encoding="utf-8")
+    env.update(HERMES_HOME=str(root), HOME=str(tmp_path), HERMES_MANAGED_DIR=str(tmp_path / "managed"))
     if started:
         env["HERMES_ALLOW_PRIVATE_URLS"] = started
     repo = str(Path(__file__).resolve().parents[2])
-    done = subprocess.run([sys.executable, "-c", _GATEWAY_PROBE, mode], env=env, cwd=repo,
+    done = subprocess.run([sys.executable, "-c", _GATEWAY_PROBE, mode, *later], env=env, cwd=repo,
                           capture_output=True, text=True, timeout=120, check=False)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1]), served
@@ -440,21 +460,39 @@ def _gateway_answers(tmp_path, *, started=None, launch=None, own=None, config=No
     ({"launch": "true", "own": "true"}, True, True),
     ({"launch": "true", "config": "true"}, True, True),
     ({"started": "true", "own": "false"}, True, False),
+    ({"started": "false", "launch": "true"}, True, False),
+    ({"started": "true", "launch": "false"}, False, True),
+    # the line reaches the process later, through a reload or a save
+    ({"later": ("reload", "true")}, True, False),
+    ({"later": ("save", "true")}, True, False),
+    ({"later": ("reload", "false"), "config": "true"}, False, True),
+    ({"started": "true", "later": ("save", "true")}, True, True),
+    ({"started": "false", "later": ("save", "true"), "config": "true"}, True, False),
+    # a home override with no scope bound reads that home's own values too
+    ({"launch": "true", "mode": "home-only"}, True, False),
+    ({"launch": "true", "own": "true", "mode": "home-only"}, True, True),
+    ({"started": "true", "own": "false", "mode": "home-only"}, True, False),
+    ({"managed": "false", "config": "true", "mode": "home-only"}, False, False),
+    ({"managed": "true", "mode": "home-only"}, True, True),
+    ({"managed": "false", "config": "true"}, False, False),
 ])
 def test_launch_env_file_value_counts_for_the_launch_profile_only(tmp_path, given, launch_allowed, served_allowed):
     answers, _ = _gateway_answers(tmp_path, **given)
     assert (answers["launch"], answers["served"], answers["again"]) == (launch_allowed, served_allowed, served_allowed)
 
 
-def test_served_profile_is_told_once_which_setting_to_add(tmp_path):
-    answers, served = _gateway_answers(tmp_path, launch="true")
+@pytest.mark.parametrize("given", [
+    {"launch": "true"}, {"later": ("reload", "true")}, {"launch": "true", "mode": "home-only"},
+])
+def test_served_profile_is_told_once_which_setting_to_add(tmp_path, given):
+    answers, served = _gateway_answers(tmp_path, **given)
     assert len(answers["warnings"]) == 1
     assert str(served) in answers["warnings"][0] and "security.allow_private_urls: true" in answers["warnings"][0]
 
 
 @pytest.mark.parametrize("given", [
     {"started": "true"}, {"launch": "true", "own": "true"}, {"launch": "true", "config": "true"},
-    {"launch": "false"}, {},
+    {"launch": "false"}, {}, {"launch": "true", "own": "true", "mode": "home-only"},
 ])
 def test_no_warning_when_nothing_was_dropped(tmp_path, given):
     assert _gateway_answers(tmp_path, **given)[0]["warnings"] == []

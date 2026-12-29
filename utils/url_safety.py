@@ -196,16 +196,19 @@ def _allow_private_urls_env() -> str:
     try:
         # health: allow HX018 -- a served profile's own value of this policy key is only in its secret scope
         # health: allow PLC0415 -- lazy like the config reads here: agent/ imports this module
-        from agent.secret_scope import current_secret_scope
-        # health: allow HX018 -- only the dotenv loader knows which process values a .env file published
+        from agent.secret_scope import current_secret_scope, override_home_secret
+        # health: allow HX018 -- only the dotenv loader knows what the process was started with
         # health: allow PLC0415 -- lazy like the config reads here: hermes_cli imports this module
-        from hermes_cli.env_loader import environ_before_dotenv
+        from hermes_cli.env_loader import started_with
     except ImportError:
         return os.getenv("HERMES_ALLOW_PRIVATE_URLS", "")  # early import: no profile scope can be bound yet
-    own = (current_secret_scope() or {}).get("HERMES_ALLOW_PRIVATE_URLS")
-    if own or _served_home() is None:
-        return own or os.getenv("HERMES_ALLOW_PRIVATE_URLS", "")
-    return environ_before_dotenv("HERMES_ALLOW_PRIVATE_URLS") or ""
+    if _served_home() is None:
+        return (current_secret_scope() or {}).get("HERMES_ALLOW_PRIVATE_URLS") or os.getenv("HERMES_ALLOW_PRIVATE_URLS", "")
+    scope = current_secret_scope()
+    # A home override with no scope bound (an ACP task's overlay home): that home's own mapping, managed
+    # ``.env`` included, as a bound scope would hold it.
+    own = override_home_secret("HERMES_ALLOW_PRIVATE_URLS") if scope is None else scope.get("HERMES_ALLOW_PRIVATE_URLS")
+    return own or started_with("HERMES_ALLOW_PRIVATE_URLS") or ""
 
 
 def _served_home() -> Optional[str]:

@@ -125,6 +125,10 @@ _DOTENV_LOCK = threading.RLock()
 # ``environ_before_dotenv`` cannot serve: it peels back only what dotenv passes published, so a value
 # code or a save wrote later would read as launch-supplied and a deleted .env line would never drop.
 _LAUNCH_ENVIRON: dict[str, str] | None = None
+# The same copy, never handed to ``.env`` (``disown_launch_value``): what the process was started with, for a
+# policy value a served profile takes from systemd/Docker/the shell but not from the launch profile's
+# ``.env``, whatever a later save, reload or config bridge published. Empty until that first load.
+_START_ENVIRON: dict[str, str] = {}
 
 # Per-process credentials a parent mints and injects into the child's environment (the Desktop shell /
 # a link-style launcher spawns `hermes dashboard` with a fresh HERMES_DASHBOARD_SESSION_TOKEN and keeps
@@ -582,6 +586,8 @@ def _capture_launch_environ() -> None:
     with _DOTENV_LOCK:
         if _LAUNCH_ENVIRON is None:
             _LAUNCH_ENVIRON = dict(os.environ)
+        if not _START_ENVIRON:
+            _START_ENVIRON.update(os.environ)
 
 
 def _reload_published_names(env: dict[str, str]) -> frozenset[str]:
@@ -635,6 +641,14 @@ def launch_supplied(name: str) -> bool:
             return False
         launch = (_LAUNCH_ENVIRON or {}).get(name)
         return launch is not None and os.environ.get(name) in (launch, cleaned_credential(name, launch))
+
+
+def started_with(name: str) -> str | None:
+    """*name* as this process was started with it, before its first dotenv load. Unlike
+    :func:`environ_before_dotenv` a value a save, a reload or the config bridge published later is not
+    one. While no dotenv load has run nothing was published, so ``os.environ`` answers."""
+    with _DOTENV_LOCK:
+        return (_START_ENVIRON or os.environ).get(name)
 
 
 def environ_before_dotenv(name: str) -> str | None:

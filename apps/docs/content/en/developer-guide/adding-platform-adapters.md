@@ -1068,6 +1068,11 @@ the text of a final reply or cron report for up to 24 hours and sends it once, m
 writes. It is dropped if the conversation was reset or deleted, and only the newest 20 per chat are sent. Attachments
 are not kept.
 
+The gateway also flushes held texts on each admitted inbound message, and recognizes iLink's wording (`session not
+ready` with `ret=-2`, or `must send the bot a message first`) when the refusal is not tagged, so existing adapter builds
+keep their replies. Tag the refusal and call the method yourself anyway: a bare `session not ready` from another
+platform is not the same refusal.
+
 ### Token Locks
 
 If the adapter holds a persistent connection with a unique credential, take a scoped lock so two profiles cannot use the same credential at once. `BasePlatformAdapter` provides the helpers: `_acquire_platform_lock(scope, identity, resource_desc)` returns `False` when another gateway already holds the credential, and records a retryable fatal error naming the conflict, so `connect()` only has to return. `_release_platform_lock()` releases whatever lock the adapter took.

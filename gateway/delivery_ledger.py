@@ -435,7 +435,13 @@ def claim_after_peer_wrote(platform: str, chat_id: str, *, profile: Optional[str
                           attempts=row.attempts, not_before=now, drop=oid not in wanted)
                  for oid, row in waiting.items() if oid not in wanted[1:]])
     if dropped := len(waiting) - len(wanted):
-        logger.info("%s: dropped %d held text(s): too old, conversation ended or over the limit", platform, dropped)
+        expired = sum(1 for row in waiting.values() if now - row.created_at > STALE_AFTER_SECONDS)
+        if expired:
+            logger.warning("%s: dropped %d held text(s): waited longer than %ss",
+                           platform, expired, STALE_AFTER_SECONDS)
+        if dropped - expired:
+            logger.info("%s: dropped %d held text(s): conversation ended or over the limit",
+                        platform, dropped - expired)
     return [{**_claimed_dict(row), "marker": PEER_WAIT_MARKER, "held_since": waiting[row.obligation_id].created_at}
             for row in claimed]
 

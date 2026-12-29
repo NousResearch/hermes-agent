@@ -1,10 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
-import type { CatalogPluginReport, CatalogSetup } from '@/api/profiles'
+import type { CatalogPluginReport, CatalogProfile, CatalogSetup } from '@/api/profiles'
 import * as hermes from '@/hermes'
 import { queryClient } from '@/lib/query-client'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -225,6 +225,29 @@ it.each([
   // Closing still works, and nothing reopens it.
   await click('Close')
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+})
+
+it('drops a selected starter when the open copy is recalled, and keeps it dropped', async () => {
+  const profile = 'copy-a'
+  mount([profile])
+  const receipt = (extra: Partial<CatalogProfile>) => {
+    act(() => {
+      queryClient.setQueryData(['market-agents', connectionId, `${connectionId}::work`], {
+        entries: [entry],
+        installed: [{ id, name: profile, version: '2.0', ...extra }]
+      })
+    })
+  }
+  await button('Start chat')
+  receipt({ starters: [...paper.starters] })
+  await click(paper.starters[0].label)
+  await button('Open draft')
+  receipt({ recalled: 'Security problem' })
+  await button('Start chat')
+  expect(screen.queryByText(paper.starters[0].label)).toBeNull()
+  receipt({ starters: [...paper.starters] })
+  expect((await button(paper.starters[0].label)).getAttribute('aria-pressed')).toBe('false')
+  expect(await button('Start chat')).toBeTruthy()
 })
 
 function simulateReview(onInstall: () => void) {

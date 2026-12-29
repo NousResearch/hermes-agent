@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation, useNavigationType } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -10,6 +10,7 @@ import { queryClient } from '@/lib/query-client'
 
 import { paper, rows, tutor } from './agent-fixtures'
 import { AgentsTab } from './agents-tab'
+import { useAgentCatalog } from './catalog'
 
 const api = vi.hoisted(() => ({
   installed: [] as CatalogProfile[],
@@ -253,6 +254,51 @@ it('prefers the hosted feed and shows the community source, pin and documentatio
   expect(sheet.getByText(tutor.shaShort)).toBeTruthy()
   expect(api.add).not.toHaveBeenCalled()
 })
+
+it('lists the machine’s own release of a bundled agent and the hosted release of any other', async () => {
+  const ref = 'a'.repeat(40)
+  const release = (row: AgentCatalogRow, version: string, pin: string): AgentCatalogRow => ({
+    ...row,
+    version,
+    plugins: [{ name: 'art', ref: pin, required: true }],
+    starters: [{ label: `Starter ${version}`, prompt: 'Go' }]
+  })
+  const newest = { ...paper, name: 'newest', title: 'Newest' }
+  fetchCatalog.mockResolvedValueOnce(
+    Response.json([
+      { ...release(paper, '2.0', 'b'.repeat(40)), featured: 1 },
+      release(tutor, '2.0', 'b'.repeat(40)),
+      newest
+    ])
+  )
+  const entries = [release(paper, '1.0', ref), release(tutor, '1.0', ref)]
+  const { result } = renderHook(() => useAgentCatalog(entries, []), {
+    wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  })
+  await waitFor(() => expect(result.current.cards).toHaveLength(3))
+  const [bundled, community, unknown] = result.current.cards
+  expect(bundled).toMatchObject({ id: paper.name, version: '1.0', plugins: [{ name: 'art', ref }], featured: 1 })
+  expect(bundled.starters.map(starter => starter.label)).toEqual(['Starter 1.0'])
+  expect(community).toMatchObject({ id: tutor.name, version: '2.0', plugins: [{ ref: 'b'.repeat(40) }] })
+  // An older machine does not have this one yet. It stays listed.
+  expect(unknown.id).toBe('newest')
+})
+
+it('keeps the plugin pin the machine will install when only a bundled agent’s pin moved', async () => {
+  const pinned = (ref: string): AgentCatalogRow => ({
+    ...paper,
+    version: '1.0',
+    plugins: [{ name: 'art', ref, required: true }]
+  })
+  fetchCatalog.mockResolvedValueOnce(Response.json([pinned('b'.repeat(40))]))
+  const entries = [pinned('a'.repeat(40))]
+  const { result } = renderHook(() => useAgentCatalog(entries, []), {
+    wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  })
+  await waitFor(() => expect(result.current.cards).toHaveLength(1))
+  expect(result.current.cards[0].plugins).toEqual([{ name: 'art', ref: 'a'.repeat(40), required: true }])
+})
+
 it('shows what each MCP server runs, contacts and is sent, and who wrote the agent, before it is added', async () => {
   const mcpServers = [
     {

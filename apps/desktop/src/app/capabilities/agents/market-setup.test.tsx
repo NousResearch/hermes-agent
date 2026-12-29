@@ -13,6 +13,7 @@ import { pageStorage } from '@/test/page-storage'
 
 import { paper, tutor } from './agent-fixtures'
 import { AgentsTab } from './agents-tab'
+import { parseAgentCatalog } from './catalog'
 
 const original = { bridge: window.hermesDesktop, scope: $apiRequestScope.get(), registry: $connectionsRegistry.get() }
 const catalog = '/api/profiles/catalog'
@@ -184,6 +185,18 @@ it('leads with starters, discloses cost before Add and keeps the draft without i
   )
   expect(rpc).not.toHaveBeenCalled()
   expect(await button('Review plugin')).toBeTruthy()
+})
+
+it('adds the machine’s bundled release while the hosted feed lists a newer one', async () => {
+  const own = { ...entry, version: '1.0', bundled: true, repo: '', sha: '' }
+  const hosted = { ...own, version: '2.0', plugins: [{ name: 'art', ref: 'b'.repeat(40), required: false }] }
+  queryClient.setQueryData(['public-catalog', 'agents'], parseAgentCatalog([hosted]))
+  mount([], name => ({ ...setup(name), version: '1.0' }), queryClient, connectionId, undefined, own)
+  // The sheet starts again on the machine's release, so look the button up each time.
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Add agent' }).disabled).toBe(false))
+  await click('Add agent')
+  await waitFor(() => expect(posts()).toHaveLength(1))
+  expect(posts()[0].body).toMatchObject({ id, expected_version: '1.0' })
 })
 
 function simulateReview(onInstall: () => void) {

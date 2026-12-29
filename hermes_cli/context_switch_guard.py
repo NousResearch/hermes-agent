@@ -17,22 +17,36 @@ def _append_warning(result: ModelSwitchResult, text: str) -> None:
 
 
 def _threshold_tokens(compressor: Any, model: str, context_length: int, provider: str = "") -> int:
-    """The trigger the compressor WILL use after the switch (cap, model_thresholds and small-window
-    floor included), so the warning quotes the real number; duck-typed engines keep the plain ratio."""
-    preview = getattr(compressor, "preview_threshold_tokens", None)
-    if callable(preview):
-        return int(preview(model, context_length, provider))
-    return max(int(context_length * float(getattr(compressor, "threshold_percent", 0.5))), MINIMUM_CONTEXT_LENGTH)
+    """The trigger the engine WILL use after the switch, as the hypothetical route plan for the new window.
+
+    The built-in compressor previews its own trigger (cap, model_thresholds and small-window floor
+    included), so the warning quotes the number it installs; any other engine keeps its own ratio, floored
+    at the minimum context. Either way the plan resolver caps the trigger to the new window."""
+    from agent.compaction.context_compressor import ContextCompressor
+    from agent.compaction.host_views import engine_threshold_percent
+    from agent.compaction.route_plan import hypothetical_route_plan
+
+    percent = engine_threshold_percent(compressor) or 0.5
+    if isinstance(compressor, ContextCompressor):
+        previewed = int(compressor.preview_threshold_tokens(model, context_length, provider))
+    else:
+        previewed = max(int(context_length * percent), MINIMUM_CONTEXT_LENGTH)
+    return hypothetical_route_plan(context_window=context_length, threshold_percent=percent,
+                                   threshold_tokens=previewed).threshold_tokens
 
 
 def _estimate_tokens(agent: Any, messages: Optional[list[dict]]) -> Optional[int]:
-    cc = getattr(agent, "context_compressor", None)
+    from agent.compaction.host_views import agent_engine
+    from agent.compaction.route_plan import engine_policy
+    from agent.compaction.ui.display import context_snapshot
+
+    cc = agent_engine(agent)
     if cc is None:
         return None
 
     if messages is not None:
-        protect = (
-            int(getattr(cc, "protect_first_n", 3)) + int(getattr(cc, "protect_last_n", 20)) + 1)
+        policy = engine_policy(cc)
+        protect = policy.protect_first_n + policy.protect_last_n + 1
         if len(messages) <= protect:
             return None
         try:
@@ -46,8 +60,10 @@ def _estimate_tokens(agent: Any, messages: Optional[list[dict]]) -> Optional[int
         except Exception:
             pass
 
-    # session_prompt_tokens is a lifetime sum, not occupancy (#126343): never a fallback here.
-    last = int(getattr(cc, "last_prompt_tokens", 0) or 0)
+    # session_prompt_tokens is a lifetime sum, not occupancy (#126343): never a fallback here. The snapshot
+    # carries no figure right after a compaction, when the last reading priced the pre-compaction prompt.
+    snapshot = context_snapshot(agent, compressor=cc)
+    last = snapshot.prompt_tokens if snapshot is not None else 0
     return last if last > 0 else None
 
 
@@ -62,12 +78,16 @@ def merge_preflight_compression_warning(
     configured_provider: str | None = None,
     configured_base_url: str | None = None) -> None:
     """If the next user message will likely preflight-compress, append a warning."""
+    from agent.compaction.context_compressor import ContextCompressor
+    from agent.compaction.host_views import agent_engine, compaction_config_of
+    from agent.compaction.ui.display import context_snapshot
+
     if not result.success or agent is None:
         return
-    if not getattr(agent, "compression_enabled", True):
+    if not compaction_config_of(agent).compression_enabled:
         return
 
-    cc = getattr(agent, "context_compressor", None)
+    cc = agent_engine(agent)
     if cc is None:
         return
 
@@ -79,7 +99,8 @@ def merge_preflight_compression_warning(
     def _or_agent(value, attr):
         return value if value is not None else getattr(agent, attr, None)
 
-    old_ctx = int(getattr(cc, "context_length", 0) or 0)
+    current = context_snapshot(agent, compressor=cc)
+    old_ctx = current.context_window if current is not None else 0
     new_ctx = resolve_display_context_length(
         result.new_model,
         result.target_provider,
@@ -102,7 +123,8 @@ def merge_preflight_compression_warning(
     if estimate < new_threshold:
         return
 
-    if int(getattr(cc, "_ineffective_compression_count", 0) or 0) >= 2:
+    # The built-in compressor stops compacting after two ineffective passes: no preflight compression follows.
+    if isinstance(cc, ContextCompressor) and cc._ineffective_compression_count >= 2:
         return
 
     parts: list[str] = []

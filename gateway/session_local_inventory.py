@@ -162,6 +162,13 @@ def _policy_inventory_key(policy):
     )
 
 
+def _context_window(agent) -> int:
+    """The agent's route window as its ``ContextSnapshot`` (the route plan) reports it; 0 when unknown."""
+    from agent.compaction.ui.display import context_snapshot
+    snapshot = context_snapshot(agent)
+    return snapshot.context_window if snapshot is not None else 0
+
+
 def _agent_inventory_key(agent):
     if agent is None:
         return None
@@ -170,7 +177,6 @@ def _agent_inventory_key(agent):
         t['function']['name'] for t in tools
         if isinstance(t, dict) and isinstance(t.get('function'), dict) and 'name' in t['function']
     ) if isinstance(tools, (list, tuple)) else None
-    compressor = getattr(agent, 'context_compressor', None)
     enabled = getattr(agent, 'enabled_toolsets', None)
     from agent.voice_turn_route import next_turn_view
     view = next_turn_view(agent)  # what ``session_inventory`` names the provider from
@@ -181,7 +187,7 @@ def _agent_inventory_key(agent):
         tool_names, getattr(agent, '_cached_system_prompt', '') or '',
         getattr(agent, 'provider', None), getattr(agent, 'requested_provider', None),
         getattr(agent, 'base_url', None), getattr(agent, 'model', None),
-        getattr(compressor, 'context_length', None) if compressor is not None else None,
+        _context_window(agent) or None,
         tuple(sorted(str(x) for x in enabled)) if isinstance(enabled, (list, tuple, set, frozenset)) else None,
     )
 
@@ -271,9 +277,8 @@ def session_inventory(authority, policy, agent, cwd):
             info["provider"] = _session_provider(next_turn_view(agent), config if policy is not None else None)
             info["tools"] = _grouped(getattr(agent, "tools", None))
             info["system_prompt"] = getattr(agent, "_cached_system_prompt", "") or ""
-            compressor = getattr(agent, "context_compressor", None)
-            if compressor is not None and getattr(compressor, "context_length", None):
-                info["context_length"] = compressor.context_length
+            if window := _context_window(agent):
+                info["context_length"] = window
             enabled = list(getattr(agent, "enabled_toolsets", None) or [])
         else:
             info["provider"] = str((config.get("model") or {}).get("provider") or "")
@@ -480,9 +485,9 @@ def agent_inventory(agent) -> dict:
     with contextlib.suppress(Exception):
         info["tools"] = _grouped(getattr(agent, "tools", None))
     info["system_prompt"] = getattr(agent, "_cached_system_prompt", "") or ""
-    compressor = getattr(agent, "context_compressor", None)
-    if compressor is not None and getattr(compressor, "context_length", None):
-        info["context_length"] = compressor.context_length
+    with contextlib.suppress(Exception):
+        if window := _context_window(agent):
+            info["context_length"] = window
     return info
 
 

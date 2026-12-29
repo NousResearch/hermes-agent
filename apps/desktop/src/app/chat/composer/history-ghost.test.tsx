@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useRef } from 'react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
 import type { HermesGateway } from '@/hermes'
 import type { ChatMessage } from '@/lib/chat-messages'
@@ -63,6 +63,33 @@ const nextFrame = () =>
     await new Promise(resolve => window.requestAnimationFrame(resolve))
   })
 
+// useResizeObserver keeps one observer for the whole file, so it is stubbed before the first render.
+let notifyResize: ResizeObserverCallback = () => undefined
+const observed = new Set<Element>()
+
+const resize = (element: Element) => {
+  expect(observed).toContain(element)
+  notifyResize([{ target: element } as unknown as ResizeObserverEntry], {} as ResizeObserver)
+}
+
+beforeAll(() => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: ResizeObserverCallback) {
+        notifyResize = callback
+      }
+      observe = (element: Element) => void observed.add(element)
+      unobserve = (element: Element) => void observed.delete(element)
+      disconnect = () => observed.clear()
+    }
+  )
+})
+
+afterAll(() => {
+  vi.unstubAllGlobals()
+})
+
 beforeEach(() => {
   setComposerAutopredict(true)
 })
@@ -104,6 +131,26 @@ it.each(['disconnect', 'pick'])('clears the painted suffix on %s without editing
   expect(screen.queryByText('ate on A')).toBeNull()
   expect(editor.textContent).toBe('priv')
   expect(editor.ownerDocument.activeElement).toBe(editor)
+})
+
+it('follows the editor when it is resized under an unchanged suggestion', async () => {
+  vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList)
+  const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(400)
+  const gateway = { socketIdentity: {}, request: vi.fn().mockResolvedValue({ entries: ['private on A'] }) }
+  render(<Composer gateway={gateway as unknown as HermesGateway} />)
+  const editor = screen.getByRole('textbox')
+  editor.focus()
+  editor.textContent = 'priv'
+  window.getSelection()!.collapse(editor.firstChild, 4)
+  await nextFrame()
+  await nextFrame()
+  const overlay = screen.getByText('ate on A').parentElement!
+  expect(overlay.style.width).toBe('400px')
+
+  width.mockReturnValue(250)
+  act(() => resize(editor))
+
+  expect(overlay.style.width).toBe('250px')
 })
 
 const pendingSaveGateway = () => {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/devices"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/identity"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/permissions"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/repository/postgres"
@@ -156,4 +157,26 @@ func tokenRevoke(ctx context.Context, env environment, args []string) error {
 		return errors.New("-id must be a token ID")
 	}
 	return withStore(ctx, env, func(s *postgres.Store) error { return s.RevokeToken(ctx, id) })
+}
+
+func gatewayAdd(ctx context.Context, env environment, args []string) error {
+	f := newFlags(env, "gateway add")
+	user := f.String("user", "", "user ID")
+	name := f.String("name", "home", "name of the gateway")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	id, err := uuid.Parse(*user)
+	if err != nil {
+		return errors.New("-user must be a user ID")
+	}
+	return withStore(ctx, env, func(s *postgres.Store) error {
+		g, secret, err := (&devices.Service{Store: s}).AddGateway(ctx, id, *name)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(env.err, "gateway %s created; its token is shown only now:\n", g.ID)
+		fmt.Fprintln(env.out, secret)
+		return nil
+	})
 }

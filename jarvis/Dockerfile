@@ -6,7 +6,7 @@ RUN go mod download
 COPY . .
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -o /out/ \
-      -ldflags "-s -w -X github.com/gustavoz65/hermes-agent/jarvis/internal/app.Version=${VERSION}" \
+      -ldflags "-s -w -X github.com/gustavoz65/hermes-agent/jarvis/internal/app.Version=${VERSION} -X main.version=${VERSION}" \
       ./cmd/api ./cmd/worker ./cmd/gateway \
  && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/jarvis ./cmd/cli
 

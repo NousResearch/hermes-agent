@@ -35,6 +35,7 @@ func commands() map[string]command {
 		"user list":    {"", "list users", userList},
 		"user permit":  {"-user ID -permissions a,b", "replace the tool permissions of a user", userPermit},
 		"token issue":  {"-user ID [-name N] [-scopes a,b] [-ttl 720h]", "issue an API token (shown once)", tokenIssue},
+		"gateway add":  {"-user ID -name NAME", "register a device gateway and print its token (shown once)", gatewayAdd},
 		"token revoke": {"-id ID", "revoke an API token", tokenRevoke},
 	}
 }

@@ -10,6 +10,9 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -93,6 +96,192 @@ def test_derives_endpoint_and_filters_static(tmp_path, capsys):
     assert "referer" not in out
     # replay hint carries the browser UA
     assert "User-Agent (send this): Mozilla/5.0 TestBrowser/1.0" in out
+
+
+# --- behavioral: credentials stay out of the summary ------------------------
+
+_LONG = "tok-TEST-" + "Ab3" * 60  # longer than the 120 characters a header is cut at
+
+
+def _entry(url: str, headers: dict, *, method="GET", post=None, response="{}", query=()) -> dict:
+    return {
+        "_resourceType": "fetch",
+        "request": {
+            "method": method, "url": url,
+            "queryString": [{"name": n, "value": v} for n, v in query],
+            "headers": [{"name": n, "value": v} for n, v in headers.items()],
+            "postData": {"mimeType": post[0], "text": post[1]} if post else {},
+        },
+        "response": {"status": 200, "content": {"mimeType": "application/json", "text": response}},
+    }
+
+
+def _summary(har: Path, entries: list, *args: str) -> str:
+    har.write_text(json.dumps({"log": {"entries": entries}}), encoding="utf-8")
+    done = subprocess.run([sys.executable, "-B", str(DERIVE), str(har), *args],
+                          capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+@pytest.fixture
+def members_site():
+    """A site whose login answers with a token in the body and a session cookie; /v1/me wants both."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def _reply(self, status, body, **headers):
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name.replace("_", "-"), value)
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self._reply(200, {"user": "alice", "access_token": _LONG}, Set_Cookie="sid=cookie-TEST-81; Path=/")
+
+        def do_GET(self):
+            signed_in = (self.headers["Authorization"], self.headers["Cookie"]) == (f"Bearer {_LONG}", "sid=cookie-TEST-81")
+            self._reply(*((200, {"plan": "gold"}) if signed_in else (401, {"error": "sign in"})))
+
+        def log_message(self, *args): pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+
+
+# What SKILL.md tells the model to write: no credential in it, only the path and the endpoint.
+_CLIENT = """
+import json, sys, urllib.request
+path, endpoint = sys.argv[1:]
+headers = json.load(open(path, encoding="utf-8"))[endpoint]
+print(urllib.request.urlopen(urllib.request.Request(endpoint.split(" ")[1], headers=headers), timeout=15).read().decode())
+"""
+
+
+def test_client_signs_in_from_the_login_file_also_without_the_recording(tmp_path, members_site):
+    """A login whose token comes from an earlier response body: the summary shows none of the
+    values, and a client that loads the login file is signed in, also once the HAR is deleted."""
+    login_body = json.dumps({"user": "alice", "password": "pw-TEST-1"})
+    with urllib.request.urlopen(urllib.request.Request(f"{members_site}/login", login_body.encode()), timeout=15) as reply:
+        cookie, issued = reply.headers["Set-Cookie"].partition(";")[0], reply.read().decode()
+    signed_in = {"Authorization": f"Bearer {json.loads(issued)['access_token']}", "Cookie": cookie}
+    har = tmp_path / "out.har"
+    out = _summary(har, [
+        _entry(f"{members_site}/login", {}, method="POST", post=("application/json", login_body), response=issued),
+        _entry(f"{members_site}/v1/me", signed_in, response='{"plan": "gold"}'),
+    ])
+
+    for value in (_LONG[:20], "cookie-TEST-81", "pw-TEST-1"):
+        assert value not in out
+    assert '"user": "alice"' in out
+    login_file = tmp_path / "out.login.json"
+    assert str(login_file) in out
+    assert "authorization, cookie" in out
+    endpoint = f"GET {members_site}/v1/me"
+    assert f"=== {endpoint}  " in out
+    for _ in range(2):  # the second round runs without the recording
+        done = subprocess.run([sys.executable, "-c", _CLIENT, str(login_file), endpoint],
+                              capture_output=True, text=True, timeout=60, check=False)
+        assert json.loads(done.stdout or "{}") == {"plan": "gold"}, done.stderr
+        har.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("secret", ["s3cr", "tok-TEST-1", _LONG], ids=["short", "usual", "long"])
+@pytest.mark.parametrize("max_body", ["12", "600"])
+@pytest.mark.parametrize("case", [
+    {"headers": {"X-Api-Key": "%s"}},
+    {"headers": {"X-CSRF-Token": "%s"}},
+    {"query": [("access_token", "%s")]},
+    {"query": [("key", "%s")]},
+    {"query": [("next", "/me?access_token=%s&page=2")]},
+    {"post": ("application/json", '{"user": {"password": "%s", "newPassword": "%s"}}')},
+    {"post": ("text/plain", '{"token": {"value": "%s"}}')},
+    {"post": ("application/x-www-form-urlencoded", "user%%5Bpassword%%5D=%s&password_confirmation=%s")},
+    {"post": ("application/json", '{"query": "mutation { login(password: \\"%s\\") }"}')},
+    {"post": ("application/json", '{"variables": "{\\"tokens\\": [\\"a\\", \\"%s\\"]}"}')},
+    {"post": ("multipart/form-data; boundary=b", '--b\r\nname="password"\r\n\r\n%s\r\n--b--')},
+    {"response": '{"data": [{"client_secret": "%s"}], "sessionId": "%s"}'},
+    {"response": '<input name="csrf" value="%s">'},
+], ids=lambda case: next(iter(case)))
+def test_summary_never_shows_a_credential_value(tmp_path, case, max_body, secret):
+    """Whatever carries it and however long it is, a credential value is not printed, not even the
+    start of one that --max-body cuts."""
+    def fill(part):
+        if isinstance(part, str):
+            return part.replace("%s", secret).replace("%%", "%")
+        if isinstance(part, dict):
+            return {k: fill(v) for k, v in part.items()}
+        return [tuple(map(fill, p)) for p in part] if isinstance(part, list) else tuple(map(fill, part))
+
+    kwargs = {"headers": {}, **{k: fill(v) for k, v in case.items()}}
+    out = _summary(tmp_path / "out.har", [_entry("https://api.example.com/v1/x", **kwargs)], "--max-body", max_body)
+
+    assert secret[:4] not in out.replace(str(tmp_path), "")
+
+
+def test_a_login_header_value_is_hidden_wherever_it_shows_up_again(tmp_path):
+    """The value is recognised under a neutral name, in a path and in another header; ordinary
+    values stay readable, and every hidden header is in the login file."""
+    token, jwt = "tok-TEST-0123", "eyJhbGciOiJ0ZXN0In0.eyJzdWIiOiJ0ZXN0In0.c2ln"
+    out = _summary(tmp_path / "out.har", [
+        _entry("https://api.example.com/v1/start", {}, response=json.dumps(
+            {"access": token, "refresh": jwt, "sess": "s:cookie-TEST-81", "token_count": 7, "cut": "\ud83d"})),
+        _entry(f"https://api.example.com/v1/u/{token}/token:list", {"Authorization": f"Bearer {token}", "X-Echo": token,
+               "Accept": "application/json", "Cookie": "lang=en-US", "cookie": "sid=s%3Acookie-TEST-81"}, response='{"lang": "en-US"}'),
+        _entry(f"https://api.example.com/v1/u/{token}/token:list", {}),  # a later call without the login
+    ])
+
+    for value in (token, jwt, "cookie-TEST-81"):
+        assert value not in out
+    assert "GET https://api.example.com/v1/u/[hidden]/token:list" in out
+    for kept in ('"token_count": 7', '"lang": "en-US"', "accept: application/json"):
+        assert kept in out
+    saved = json.loads((tmp_path / "out.login.json").read_text(encoding="utf-8"))
+    assert saved == {"GET https://api.example.com/v1/u/[hidden]/token:list":
+                     {"authorization": f"Bearer {token}", "x-echo": token, "cookie": "lang=en-US; sid=s%3Acookie-TEST-81"}}
+
+
+def test_show_secrets_prints_the_values_and_writes_no_file(tmp_path):
+    out = _summary(tmp_path / "out.har", [
+        _entry("https://api.example.com/v1/x", {"Authorization": "Bearer tok-TEST-1"}, response="<b>raw</b>")], "--show-secrets")
+
+    assert "authorization: Bearer tok-TEST-1" in out
+    assert "<b>raw</b>" in out
+    assert not (tmp_path / "out.login.json").exists()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("existing", ["none", "shared-file", "link"])
+def test_login_file_is_private_and_never_written_through_a_link(tmp_path, existing):
+    login_file, other = tmp_path / "out.login.json", tmp_path / "other.txt"
+    other.write_text("other", encoding="utf-8")
+    other.chmod(0o644)
+    if existing == "link":
+        login_file.symlink_to(other)
+    elif existing == "shared-file":
+        login_file.hardlink_to(other)
+
+    _summary(tmp_path / "out.har", [_entry("https://api.example.com/v1/x", {"Cookie": "sid=cookie-TEST-81"})])
+
+    assert not login_file.is_symlink()
+    assert login_file.stat().st_mode & 0o777 == 0o600
+    assert "cookie-TEST-81" in login_file.read_text(encoding="utf-8")
+    assert other.read_text(encoding="utf-8") == "other"
+
+
+def test_summary_is_still_printed_when_the_login_file_cannot_be_written(tmp_path):
+    (tmp_path / "out.login.json").mkdir()
+
+    out = _summary(tmp_path / "out.har", [_entry("https://api.example.com/v1/x", {"Cookie": "sid=cookie-TEST-81"})])
+
+    assert "NOT saved for the client" in out
+    assert "=== GET https://api.example.com/v1/x" in out
+    assert "cookie-TEST-81" not in out
+    assert not list(tmp_path.glob(".login-*"))
 
 
 # --- behavioral: capture output is private ----------------------------------

@@ -424,6 +424,90 @@ class TestPairingEndpoints:
                                 json={"platform": "telegram", "user_id": "555"}).status_code == 200
         assert bot._allowed_user_ids == {"111"} and os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
 
+    @staticmethod
+    def _telegram_bot(*users):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(platform=SimpleNamespace(value="telegram"), _allowed_user_ids=set(users))
+
+    @staticmethod
+    def _run_gateway(monkeypatch, primary, **secondary):
+        from types import SimpleNamespace
+
+        import gateway.run as gateway_run
+
+        runner = SimpleNamespace(adapters={"telegram": primary}, _primary_profile_name="default",
+                                 _profile_adapters={name: {"telegram": bot} for name, bot in secondary.items()})
+        monkeypatch.setattr(gateway_run, "_gateway_runner_ref", lambda: runner)
+
+    @staticmethod
+    def _allowed(home):
+        for line in (home / ".env").read_text().splitlines():
+            if line.startswith("TELEGRAM_ALLOWED_USERS="):
+                return line.partition("=")[2].strip("'\"")
+        return None
+
+    def _approve(self, user_id, profile=None):
+        from gateway.pairing import PairingStore
+
+        code = PairingStore(profile=profile).generate_code("telegram", user_id, "")
+        r = self.client.post("/api/pairing/approve", json={"platform": "telegram", "code": code, "profile": profile})
+        assert r.status_code == 200, r.text
+
+    def _revoke(self, user_id, profile=None):
+        r = self.client.post("/api/pairing/revoke",
+                             json={"platform": "telegram", "user_id": user_id, "profile": profile})
+        assert r.status_code == 200, r.text
+
+    @pytest.mark.platforms("posix")  # creating a symlink needs a privilege on Windows
+    @pytest.mark.parametrize("launched", [False, True])
+    def test_revoke_reaches_the_bot_of_a_linked_profile_folder(self, monkeypatch, tmp_path, launched):
+        from hermes_constants import get_hermes_home
+
+        root, real = get_hermes_home(), tmp_path / "elsewhere"
+        real.mkdir()
+        (real / "config.yaml").write_text("{}\n")
+        (real / ".env").write_text("TELEGRAM_ALLOWED_USERS=222\n")
+        (root / "profiles").mkdir(exist_ok=True)
+        (root / "profiles" / "work").symlink_to(real)
+        root_bot, work_bot = self._telegram_bot("333"), self._telegram_bot("222", "333")
+        self._run_gateway(monkeypatch, root_bot, work=work_bot)
+        if launched:
+            monkeypatch.setenv("HERMES_HOME", str(root / "profiles" / "work"))
+            monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "222")
+        profile = None if launched else "work"
+        self._approve("333", profile)
+
+        self._revoke("333", profile)
+        assert self._allowed(real) == "222"
+        assert (root_bot._allowed_user_ids, work_bot._allowed_user_ids) == ({"333"}, {"222"})
+
+    @pytest.mark.parametrize(("home", "primary", "reached"), [
+        ("other", "default", True),           # a launch home that is no profile folder
+        ("other", "custom", True),            # the same on a single-profile gateway
+        ("profiles/work", "work", True),      # a single-profile gateway of a named profile
+        ("profiles/work", "default", False),  # a launch profile with no bot of its own
+    ])
+    def test_revoke_reaches_the_primary_bots_only_for_their_own_profile(self, monkeypatch, tmp_path, home, primary,
+                                                                       reached):
+        import gateway.run as gateway_run
+        from gateway.pairing import PairingStore
+
+        root = tmp_path / ".hermes"
+        launch = root / home
+        launch.mkdir(parents=True)
+        (launch / "config.yaml").write_text("{}\n")
+        monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: root)
+        monkeypatch.setenv("HERMES_HOME", str(launch))
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111")
+        bot = self._telegram_bot("111", "444")
+        self._run_gateway(monkeypatch, bot)
+        gateway_run._gateway_runner_ref()._primary_profile_name = primary
+        PairingStore()._approve_user("telegram", "444", "")
+
+        self._revoke("444")
+        assert bot._allowed_user_ids == ({"111"} if reached else {"111", "444"})
+
     def test_unknown_profile_is_rejected(self):
         assert self.client.get("/api/pairing?profile=ghost").status_code == 404
 

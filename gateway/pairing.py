@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from gateway.whatsapp_identity import expand_whatsapp_aliases, normalize_whatsapp_identifier
-from hermes_constants import get_hermes_dir, get_hermes_home
+from hermes_constants import get_hermes_dir, get_hermes_home, hermes_home_key, profile_name_for_home
 from utils import atomic_json_write, file_cache_version
 
 logger = logging.getLogger(__name__)
@@ -178,11 +178,18 @@ def _iter_live_gateway_adapters():
         runner = _gateway_runner_ref()
     if runner is None:
         return
-    from hermes_cli.profiles import get_active_profile_name
-    active = get_active_profile_name()
-    mapping = (getattr(runner, "_profile_adapters", None) or {}).get(active)
-    if mapping is None and active == getattr(runner, "_primary_profile_name", active):
-        mapping = getattr(runner, "adapters", None)
+    from hermes_cli.profile_env import is_process_home
+    from hermes_cli.profiles import get_profile_dir
+    # Matched by directory: the runner keys the maps by folder name, and that folder may be a link.
+    home = get_hermes_home()
+    mapping = next((adapters for name, adapters in list((getattr(runner, "_profile_adapters", None) or {}).items())
+                    if hermes_home_key(get_profile_dir(name)) == hermes_home_key(home)), None)
+    if mapping is None:
+        # The primary map is the default profile's, or the launch profile's on a single-profile gateway.
+        name, launched = profile_name_for_home(home), is_process_home(home)
+        primary = getattr(runner, "_primary_profile_name", None) or "default"
+        if (name == "default" or (name is None and launched)) if primary == "default" else launched:
+            mapping = getattr(runner, "adapters", None)
     for adapter in (mapping or {}).values():
         if adapter is not None:
             yield adapter

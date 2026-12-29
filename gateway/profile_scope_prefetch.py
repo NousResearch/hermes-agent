@@ -136,9 +136,11 @@ def authorization_scope(profile_home: Path, *, hydrate_secrets: bool = True, sna
     outside a body that prepared *profile_home*, while its secret-source pull is still needed: bind the
     newest loaded snapshot for it and refresh it off the loop. ``snapshot=False`` (or no snapshot): bind
     as main did, a pending home pulled inline (waiting for a pull already in flight); see
-    :func:`authorize_under` for when each is the answer. An attempted-but-unloaded home never pulls inline
-    here: its warning-only command-helper retry runs off the loop (#170910). Every bind of loaded policy
-    records it, unless a failure invalidated the home meanwhile (its epoch moved)."""
+    :func:`authorize_under` for when each is the answer. A home whose helper retry is in flight or
+    pending (#166299) never pulls inline here: its retry runs off the loop (#170910), and a prepared
+    result (``_LAST_PREPARED``) is bound even on the snapshot-less deny fallback so a deny after an
+    awaited preparation cannot trigger a synchronous fetch. Every bind of loaded policy records it,
+    unless a failure invalidated the home meanwhile (its epoch moved)."""
     from gateway.run import _profile_runtime_scope
     from hermes_scope import current_state
     home = Path(profile_home)
@@ -146,8 +148,16 @@ def authorization_scope(profile_home: Path, *, hydrate_secrets: bool = True, sna
     with _LAST_LOCK:
         epoch = _LAST_EPOCH.get(key, 0)
     ready, retry_pending = _authorization_scope_state(home)
-    last = None if ready or not snapshot else _last_prepared(home)
+    # A generation-bound preparation result (a worker preparation, or the newest ready bind) is the
+    # freshest policy there is: bind it even when *snapshot* is False, so a deny after an awaited
+    # preparation never falls back to a synchronous external fetch on the loop (#170910 P1). Only
+    # true pending policy (nothing prepared) keeps the no-snapshot inline wait.
+    last = None if ready else _last_prepared(home)
     if last is not None:
+        _refresh_off_loop(home)
+    elif retry_pending and _on_loop():
+        # An unawaited sync path cannot wait for the retry: hand it to the off-loop preparation so
+        # the helper runs in a worker and the next check binds its snapshot.
         _refresh_off_loop(home)
     secrets, terminal = last if last is not None else (None, None)
     # An attempted-but-unloaded home's helper retry runs off the loop only (#170910): never pull it

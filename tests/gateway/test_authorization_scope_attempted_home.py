@@ -153,3 +153,169 @@ async def test_authorization_scope_ready_reads_ready_and_retry_state_under_one_l
     monkeypatch.setattr(env_loader, "_SECRET_SOURCE_RECORD_LOCK", CountingLock())
     assert psp.authorization_scope_ready(attempted_home) is False
     assert len(entries) == 1, entries
+
+
+@pytest.mark.asyncio
+async def test_inflight_retry_never_hydrates_on_loop_and_recovers(tmp_path, monkeypatch):
+    """#170910 P1: while a retry helper runs on another thread the attempted marker is gone; the
+    loop-side deny path must still see retry_pending and never hydrate inline (both hydrate flags),
+    an unrelated loop heartbeat keeps ticking before the barrier releases, and the corrected helper
+    then applies without a process restart."""
+    import asyncio
+    import time
+
+    from agent.secret_sources import registry
+    from gateway import profile_scope_prefetch as psp
+    from hermes_cli import env_loader
+    from hermes_constants import hermes_home_key
+
+    root = tmp_path / "hermes_home"
+    home = root / "profiles" / "b"
+    home.mkdir(parents=True)
+    payload1 = root / "out1.txt"
+    payload1.write_text("NOT a KEY=VALUE map yet\n", encoding="utf-8")
+    payload2 = root / "out2.txt"
+    payload2.write_text("AFTER_BARRIER_TOKEN=applied\n", encoding="utf-8")
+    release = root / "release"
+    helper = root / "helper.sh"
+    helper.write_text(f"#!/bin/sh\ncat {payload1}\n", encoding="utf-8")
+    helper.chmod(0o755)
+    (home / "config.yaml").write_text(
+        "secrets:\n  command:\n    enabled: true\n    command: " + str(helper) + "\n", encoding="utf-8")
+    (home / ".env").write_text("B_ONLY_TOKEN=b-token\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    registry._reset_registry_for_tests()
+    env_loader.reset_secret_source_cache()
+    try:
+        env_loader.hydrate_profile_secret_sources(home)  # warning-only: attempted, not applied
+        key = hermes_home_key(home)
+        assert key in env_loader._ATTEMPTED_HOMES
+
+        # The retry pass blocks in the helper on the release file, then returns a real map.
+        helper.write_text(
+            f"#!/bin/sh\nwhile [ ! -f {release} ]; do sleep 0.01; done\ncat {payload2}\n", encoding="utf-8")
+        helper.chmod(0o755)
+        calls: list[int] = []
+        real = env_loader.hydrate_profile_secret_sources
+
+        def spy(h):
+            calls.append(threading.get_ident())
+            return real(h)
+
+        monkeypatch.setattr(env_loader, "hydrate_profile_secret_sources", spy)
+        from tests.waiting import async_wait_until
+        worker = threading.Thread(target=spy, args=(home,), daemon=True)
+        worker.start()
+        await async_wait_until(lambda: key in env_loader._HYDRATING_HOMES, timeout=5,
+                               what="retry to enter its in-flight window")
+        assert key in env_loader._HYDRATING_HOMES, "retry never entered its in-flight window"
+        assert env_loader.secret_sources_retry_pending(home) is True
+        assert env_loader.secret_sources_ready(home) is False
+        assert env_loader.secret_sources_scope_state(home) == (False, True)
+
+        safety = threading.Timer(2.0, lambda: release.write_text("go", encoding="utf-8"))
+        safety.start()
+        calls.clear()
+        loop_thread = threading.get_ident()
+        ticks = 0
+        stop = False
+
+        async def heartbeat():
+            nonlocal ticks
+            while not stop:
+                ticks += 1
+                await asyncio.sleep(0)  # yielding turns proves the loop is not blocked by the helper
+
+        beat = asyncio.create_task(heartbeat())
+        t0 = time.monotonic()
+        verdicts = [psp.authorize_under(home, lambda: False, hydrate_secrets=False),
+                    psp.authorize_under(home, lambda: False, hydrate_secrets=True)]
+        elapsed = time.monotonic() - t0
+        for _ in range(50):
+            await asyncio.sleep(0)
+        stop = True
+        await beat
+        assert verdicts == [False, False]
+        assert worker.is_alive(), "barrier released before the assertions ran"
+        assert ticks > 0, "event loop did not heartbeat while the retry was in flight"
+        assert elapsed < 0.5, f"deny path blocked the loop for {elapsed:.3f}s"
+        assert [tid for tid in calls if tid == loop_thread] == [], calls
+
+        release.write_text("go", encoding="utf-8")
+        worker.join(timeout=10)
+        assert not worker.is_alive()
+        assert key in env_loader._APPLIED_HOMES
+        assert env_loader.get_secret_source_values(home).get("AFTER_BARRIER_TOKEN") == "applied"
+        assert env_loader.secret_sources_scope_state(home) == (True, False)
+        await async_wait_until(lambda: not psp._REFRESHING, timeout=5, what="off-loop refresh to settle")
+    finally:
+        env_loader.reset_secret_source_cache()
+        registry._reset_registry_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hydrate_secrets", [False, True])
+async def test_mixed_report_after_prepared_deny_does_not_hydrate_on_loop(
+    tmp_path, monkeypatch, hydrate_secrets
+):
+    """#170910 P1 second entry: a retry whose report is mixed (warning-only command plus a failing
+    source) clears the attempted marker; the deny settlement must bind the generation-bound prepared
+    result instead of re-running the helper inline on the event loop, and the failed source stays
+    retryable."""
+    import asyncio
+
+    from agent.secret_sources import registry
+    from gateway import profile_scope_prefetch as psp
+    from hermes_cli import env_loader
+    from hermes_constants import hermes_home_key
+
+    root = tmp_path / "hermes_home"
+    home = root / "profiles" / "b"
+    home.mkdir(parents=True)
+    payload1 = root / "out1.txt"
+    payload1.write_text("NOT a KEY=VALUE map yet\n", encoding="utf-8")
+    helper = root / "helper.sh"
+    helper.write_text(f"#!/bin/sh\ncat {payload1}\n", encoding="utf-8")
+    helper.chmod(0o755)
+    base_config = "secrets:\n  command:\n    enabled: true\n    command: " + str(helper) + "\n"
+    (home / "config.yaml").write_text(base_config, encoding="utf-8")
+    (home / ".env").write_text("B_ONLY_TOKEN=b-token\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.delenv("BWS_ACCESS_TOKEN", raising=False)
+    registry._reset_registry_for_tests()
+    env_loader.reset_secret_source_cache()
+    try:
+        env_loader.hydrate_profile_secret_sources(home)  # warning-only: attempted, not applied
+        key = hermes_home_key(home)
+        assert key in env_loader._ATTEMPTED_HOMES
+
+        (home / "config.yaml").write_text(
+            base_config + "  bitwarden:\n    enabled: true\n    project_id: proj\n", encoding="utf-8")
+        calls: list[int] = []
+        real = env_loader.hydrate_profile_secret_sources
+
+        def spy(h):
+            calls.append(threading.get_ident())
+            return real(h)
+
+        monkeypatch.setattr(env_loader, "hydrate_profile_secret_sources", spy)
+        loop_thread = threading.get_ident()
+
+        await psp.await_authorization_ready(home)  # off-loop preparation sees the mixed report
+        assert calls and all(tid != loop_thread for tid in calls), calls
+        assert key not in env_loader._ATTEMPTED_HOMES
+        assert key not in env_loader._APPLIED_HOMES
+        assert env_loader.secret_sources_ready(home) is False
+
+        calls.clear()
+        verdict = psp.authorize_under(home, lambda: False, hydrate_secrets=hydrate_secrets)
+        assert verdict is False
+        assert [tid for tid in calls if tid == loop_thread] == [], calls
+        # Failed-source retryability: still neither applied nor settled after the deny.
+        assert key not in env_loader._APPLIED_HOMES
+        assert env_loader.secret_sources_ready(home) is False
+        from tests.waiting import async_wait_until
+        await async_wait_until(lambda: not psp._REFRESHING, timeout=5, what="off-loop refresh to settle")
+    finally:
+        env_loader.reset_secret_source_cache()
+        registry._reset_registry_for_tests()

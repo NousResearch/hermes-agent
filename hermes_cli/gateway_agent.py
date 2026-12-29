@@ -1475,6 +1475,8 @@ class GatewayAgent:
                 extra["jobs"] = payload["jobs"]
             if payload.get("why") and callback_accepts(callback, "why"):
                 extra["why"] = payload["why"]
+            if payload.get("explanation") and callback_accepts(callback, "explanation"):
+                extra["explanation"] = payload["explanation"]
             if payload.get("optional") and callback_accepts(callback, "optional"):
                 extra["optional"] = True
             if callback_accepts(callback, "settled"):

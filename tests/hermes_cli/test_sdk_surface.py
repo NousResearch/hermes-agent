@@ -25,7 +25,7 @@ async def register(request: ApprovalRequest):
     global seen
     assert isinstance(request, ApprovalRequest) and not hasattr(request, 'session_key')
     assert request.allowed_choices == ('once', 'deny') and request.pattern_keys == ('rule',)
-    seen = f'{os.getpid()} {request.command} {request.description}'
+    seen = f'{os.getpid()} {request.command} {request.description} {request.explanation}'
     answer = request.respond('once')
     if request.pattern_key == 'stale':
         return replace(answer, request_digest='wrong')
@@ -88,6 +88,7 @@ def test_approval_display_and_correlated_decision(installed):
             surface="cli",
             allow_session=False,
             allow_permanent=False,
+            explain=lambda: "What it does: sends it.",
         )
         return result["choice"], result["failure"]
 
@@ -95,6 +96,7 @@ def test_approval_display_and_correlated_decision(installed):
     seen = resolve_session_env("s")["SEEN"]
     assert seen is not None
     assert seen.startswith(f"{pid} send ") and " share " in seen and _TOKEN not in seen
+    assert seen.endswith(" What it does: sends it.")
     assert decide("stale") == decide("wrong-id") == ("deny", "stale")
     assert decide("scope") == ("deny", "invalid")
     assert decide("malformed") == ("deny", "error")

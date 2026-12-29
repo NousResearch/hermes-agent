@@ -1639,6 +1639,23 @@ async def test_shortened_card_preview_says_where_the_full_command_is():
 
 
 @pytest.mark.anyio
+async def test_card_says_what_the_command_does_above_it():
+    adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
+    adapter._app, adapter._send_card = object(), AsyncMock()
+    texts = []
+    module = sys.modules[TeamsAdapter.__module__]
+    with patch.object(module, "ExecuteAction", lambda **kw: kw), \
+            patch.object(module, "TextBlock", lambda text="", **kw: SimpleNamespace(text=text)), \
+            patch.object(module, "AdaptiveCard") as card:
+        card.return_value.with_version.return_value.with_body.side_effect = lambda body: texts.extend(
+            block.text for block in body) or MagicMock()
+        await adapter.send_exec_approval(chat_id="c1", command="rm -rf build", session_key="s1",
+                                         description="recursive delete", explanation="What it does: deletes files.")
+    assert "wants to run a command" in texts[0]
+    assert texts[1] == "What it does: deletes files." and "rm -rf build" in texts[2]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("kind", ["card", "media"])
 async def test_cards_and_media_go_through_app_send_with_the_cached_service_url(kind):
     """They used ``App.activity_sender``, which microsoft-teams-apps 2.1.1 removed. The namespace has no

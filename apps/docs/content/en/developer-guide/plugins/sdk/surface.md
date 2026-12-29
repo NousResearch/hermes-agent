@@ -51,6 +51,7 @@ ApprovalRequest(
     surface: str,
     timeout_seconds: float,
     allowed_choices: tuple[ApprovalChoice, ...],
+    explanation: str = '',
 )
 ```
 

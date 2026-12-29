@@ -4964,11 +4964,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
     # Payload lives in plain content (embeds can be invisible on web/mobile). Properties: wording is read per send.
     @property
     def _EA_HEADER(self) -> str:
-        return (f"⚠️ **{ea_t('gateway.exec_approval.header')}**\n\n"
-                f"{ea_t('platform.discord.approval.question')}\n\n"
-                f"**{ea_t('platform.discord.approval.requested_command_label')}**\n")
+        return f"⚠️ **{ea_t('gateway.exec_approval.header')}**\n\n{ea_t('platform.discord.approval.question')}\n\n"
 
-    _EA_CODE_OPEN = "```bash\n"
+    @property
+    def _EA_CODE_OPEN(self) -> str:  # ty: ignore[incompatible-property-override]  # its label is translated per send
+        return f"**{ea_t('platform.discord.approval.requested_command_label')}**\n```bash\n"
+
     _EA_CODE_CLOSE = "\n```\n"
 
     @property
@@ -4980,8 +4981,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         line = t("gateway.exec_approval.smart_deny_line")
         label, sep, rest = line.partition(":")
         return "\n\n" + (f"**{label}:**{rest}" if sep else f"**{line}**")
-    # The reason shares the 2000-char content cap with the command; unbounded it would starve
-    # the command preview to zero and push the content past the cap.
+    # The reason shares the 2000-char content cap with the command; unbounded it would starve the preview to zero.
     _EA_REASON_BUDGET = 300
     _EA_CARD_CAP = MAX_MESSAGE_LENGTH
 

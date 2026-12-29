@@ -46,6 +46,7 @@ from approval.detection.patterns import (
     detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete, SMART_MANUAL_ONLY_DESCRIPTIONS,
 )
 from approval.detection.remote_vcs import detect_remote_writes
+from approval.explain import explainer
 from approval.expired_rules import forget_session as _forget_expired_rules, rule_proposal_field
 from approval.floors import (
     _command_matches_permanent_allowlist, _hardline_block_result, _has_allowlist_shell_operator,
@@ -1412,6 +1413,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
              else "smart_escalated" if smart
              else None if approval_context._get_approval_mode() == "smart" else "manual")
     why_text = prompt_reason(layer, pending=description, **(why() if why else {})) if layer else None
+    explain = explainer(spec.noun, kind, command, description, pattern_keys)  # what allowing it would do
 
     def deny(template: str, outcome: str, **fmt) -> dict:
         breaker = ""
@@ -1449,7 +1451,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     if spec.transport:
         attempt = _present_with_selected_transport(
             command=command, description=description, pattern_key=pattern_key, pattern_keys=pattern_keys,
-            session_key=session_key, allow_session=not one_shot, allow_permanent=allow_permanent,
+            session_key=session_key, allow_session=not one_shot, allow_permanent=allow_permanent, explain=explain,
             surface=approval_context.gateway_approval_surface() if (is_gateway or is_ask) else "cli",
         )
         choice, denied = _transport_choice(attempt, pattern_key=pattern_key, description=description)
@@ -1484,7 +1486,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             # Neither a once-only answer nor a card read from another account record shares a parallel call's prompt;
             # nor does a job card (two cards naming one job can list different jobs: a follower would adopt the other's ticks).
             decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway",
-                                               coalesce=not once_only and kind == "command",
+                                               coalesce=not once_only and kind == "command", explain=explain,
                                                identity=command + (effect.decision_scope() if effect else ""))
             if decision.get("notify_failed"):
                 return _denied(spec.notify_failed, pattern_key=pattern_key,
@@ -1533,7 +1535,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
     choice = prompt_dangerous_approval(prompt_command, prompt_description, allow_permanent=allow_permanent,
                                        allow_session=not one_shot, smart_denied=smart_denied, kind=kind, jobs=jobs,
-                                       approval_callback=approval_callback, why=why_text, pattern_key=pattern_key)
+                                       approval_callback=approval_callback, why=why_text, explain=explain, pattern_key=pattern_key)
     approval_context._fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
     if choice == "timeout":
         return deny(spec.cli_timeout, "timeout")

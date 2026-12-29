@@ -2639,24 +2639,24 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def send_exec_approval(
         self, chat_id: str, command: str, session_key: str, description: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None, allow_permanent: bool = True, allow_session: bool = True,
-        smart_denied: bool = False, request_id: Optional[str] = None, audience: str = "",
-    ) -> SendResult:
+        smart_denied: bool = False, request_id: Optional[str] = None, audience: str = "", explanation: str = "") -> SendResult:
         """Interactive exec-approval prompt; a press resolves via ``approval.gate.resolve_gateway_approval``.
-        Text and choice set are shared; adapters render them natively in ``_send_exec_approval_prompt``.
-        A preview that cannot hold the whole command is preceded by the full command; when that cannot
-        be sent, the card offers Deny only — nobody approves a command they could not read."""
+        Text and choice set are shared; adapters render them natively in ``_send_exec_approval_prompt``. A preview
+        that cannot hold the whole command is preceded by the full command; when that cannot be sent, the card
+        offers Deny only (#62359). ``explanation`` (what the command does) never changes that outcome."""
         description = ea_default_reason_text() if description is None else description
         command = str(command or "")
         actions = self._exec_approval_actions(
             allow_permanent=allow_permanent, allow_session=allow_session, smart_denied=smart_denied)
-        text, truncated = render_exec_approval(self, command, description, smart_denied, True, audience)
+        text, truncated = render_exec_approval(self, command, description, smart_denied, True, audience, explanation=explanation)
         # The request was created Deny-only; Approve goes live once the card or the full command shows it whole.
         if not await card_shows_whole_command(self, chat_id, session_key, request_id, command, metadata, truncated):
-            text = render_exec_approval(self, command, description, smart_denied, False, audience)[0]
+            text = render_exec_approval(self, command, description, smart_denied, False, audience, explanation=explanation)[0]
             actions = [row for row in actions if row[1] == "deny"]
         return await self._send_exec_approval_prompt(ExecApprovalPrompt(
             chat_id=chat_id, session_key=session_key, metadata=metadata, command=command, description=description,
-            smart_denied=smart_denied, request_id=request_id, text=text, actions=actions, kind=approval_kind()))
+            smart_denied=smart_denied, request_id=request_id, text=text, actions=actions, kind=approval_kind(),
+            explanation=explanation))
 
     async def _send_exec_approval_prompt(self, prompt: ExecApprovalPrompt) -> SendResult:
         """Render ``prompt`` with the platform's native buttons; the default has none."""

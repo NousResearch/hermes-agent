@@ -48,6 +48,8 @@ class ApprovalRequest:
     surface: str
     timeout_seconds: float
     allowed_choices: tuple[ApprovalChoice, ...]
+    explanation: str = ""
+    """What the command does in plain words, or empty (`approvals.explain`)."""
 
     def respond(self, choice: ApprovalChoice) -> ApprovalDecision:
         """Return the human's choice. Hermes checks scope, deadline and correlation."""

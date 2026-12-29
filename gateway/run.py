@@ -577,14 +577,14 @@ def _redact_approval_command(cmd: str | None) -> str:
 
 def _format_exec_approval_fallback(
     command: str, description: str, command_prefix: str, *, allow_permanent: bool = True,
-    allow_session: bool = True, smart_denied: bool = False, audience: str = "") -> str:
-    """Render the text fallback from approval capabilities, not platform names. Same words as
-    the button card (``BasePlatformAdapter._format_exec_approval``), plus the typed ``/approve``
-    steps a surface without buttons needs. The command is never cut: ``/approve`` must only ever
-    answer a command the user could read in full (#62359)."""
+    allow_session: bool = True, smart_denied: bool = False, audience: str = "", explanation: str = "") -> str:
+    """Render the text fallback from approval capabilities, not platform names. Same words as the button card
+    (``BasePlatformAdapter._format_exec_approval``), plus the typed ``/approve`` steps a surface without buttons
+    needs. The command is never cut: ``/approve`` must only ever answer a command the user could read in full (#62359)."""
     from gateway.platforms.base_exec_approval import (
         approval_timeout_seconds, ea_fenced_t, ea_header_text, ea_reason_label_text, ea_t, format_approval_deadline_line)
     heading = t("gateway.exec_approval.smart_deny_heading") if smart_denied else f"⚠️ **{ea_header_text()}**"
+    heading += f"\n\n{explanation}\n" if explanation else ""  # what the command does, read before it
 
     choices = [ea_t("gateway.exec_approval.text_choice_once", prefix=command_prefix)]
     if not smart_denied and allow_session:

@@ -28,10 +28,14 @@ logger = logging.getLogger("approval.gate")
 class _ApprovalEntry:
     """One pending dangerous-command approval inside a gateway session."""
     __slots__ = ("authority", "cancelled", "card_deny_only", "data", "ended", "event", "expired", "identity", "include",
-                 "name_required", "observers", "owner", "reason", "result", "settle", "text_deny_only", "typed_number")
+                 "name_required", "observers", "on_screen", "owner", "reason", "result", "settle", "text_deny_only",
+                 "typed_number")
 
     def __init__(self, data: dict):
         self.owner = None
+        # False while a plugin or a model writes the prompt's explanation line: identical calls join the request, but
+        # an answer that names no request must not reach a command nobody has seen yet (:func:`live_entries`).
+        self.on_screen = True
         # A stop withdrew a required approval beside this suggestion: an unnamed approve must not answer it.
         self.name_required = False
         # What ``/approve <number>`` calls this entry, once a reply listed it
@@ -71,10 +75,10 @@ class _ApprovalEntry:
 
 
 def live_entries(queue: list) -> list:
-    """The entries of *queue* an answer can still reach, oldest first. One whose asker stopped waiting stays
-    queued until its waiter next polls (about a second), only so that its card is marked expired: an answer
-    in that window belongs to a live request. Caller holds ``approval.gate._lock``."""
-    return [e for e in queue if e.ended is None or not e.ended()]
+    """The entries of *queue* an answer can still reach, oldest first: on screen, and still waited for. One whose
+    asker stopped waiting stays queued until its waiter next polls (about a second), only so that its card is
+    marked expired: an answer in that window belongs to a live request. Caller holds ``approval.gate._lock``."""
+    return [e for e in queue if e.on_screen and (e.ended is None or not e.ended())]
 
 
 def _identity_digest(text) -> str:
@@ -163,8 +167,11 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
     so the caller must issue a fresh prompt. Hooks fire with ``coalesced=True``
     so observers see the follower's lifecycle without a duplicate prompt."""
     _ctx._fire_approval_hook("pre_approval_request", **payload, coalesced=True)
-    # The leader's captured timeout (when stamped), so a config edit mid-wait can't end the follower first.
-    state = _poll_event(leader.event, session_key, timeout_s=leader.data.get("timeout_s"),
+    # The leader's captured timeout (when stamped), so a config edit mid-wait can't end the follower first; plus the
+    # ceiling of approvals.explain_timeout, as the leader's own clock starts once its line is written.
+    timeout_s = leader.data.get("timeout_s")
+    state = _poll_event(leader.event, session_key,
+                        timeout_s=timeout_s if timeout_s is None or leader.on_screen else timeout_s + 30,
                         interrupt_log="Coalesced approval wait interrupted — "
                                       "returning deny for session %s")
     if state == "set" and leader.result is None and leader.expired:
@@ -187,7 +194,7 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
 
 def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *, surface: str = "gateway",
                             identity: str | None = None, coalesce: bool = True,
-                            ended: Callable[[], bool] | None = None) -> dict:
+                            ended: Callable[[], bool] | None = None, explain=None) -> dict:
     """Enqueue *approval_data*, notify the user, and block until resolved or timed
     out. Shared by the terminal command guard, the execute_code guard, the plugin
     escalation gate, and MCP elicitation. Returns ``{"resolved", "choice",
@@ -207,7 +214,11 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
 
     *ended* turns true when whoever asked stopped waiting: the prompt then takes no answer and expires, so
     a later bare ``/approve`` answers a live request; already true, nothing is asked. Pass it only with ``coalesce=False``: a follower's own
-    request may outlive the leader's."""
+    request may outlive the leader's.
+
+    *explain* (``approval.explain.explainer``) writes the prompt's ``explanation`` line. A follower shows nothing, so
+    it is not asked for one. While a plugin or a model writes it, the answer time has not started, a typed answer
+    passes the request by, and a turn that ends withdraws it before anyone is asked."""
     from approval import gate as _approval
     from agent.terminal_approval_batch import approval_published, preparing_terminal_approval, register_prepared_approval
 
@@ -238,6 +249,11 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     # hooks still run, and must wait this same timeout rather than re-read a since-edited config.
     timeout_s = entry.data["timeout_s"] = _ctx._get_approval_timeout()
 
+    if explain is not None and not explain.asks_someone():
+        if line := explain():  # a built-in sentence takes no time: the request is on screen once it is queued
+            entry.data["explanation"] = line
+        explain = None
+
     def _enqueue() -> None:
         register_prepared_approval(session_key, entry)
         _approval._gateway_queues.setdefault(session_key, []).append(entry)
@@ -255,6 +271,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
                                and list(e.data.get("pattern_keys") or []) == keys
                                and _same_answerers(e.authority, entry.authority)), None)
             if leader is None:
+                entry.on_screen = explain is None
                 _enqueue()
                 break
         adopted = _await_coalesced_leader(session_key, leader, payload)
@@ -302,6 +319,18 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
                 except Exception:
                     logger.debug("approval settle hook failed", exc_info=True)
         return choice
+
+    if explain is not None:
+        line = explain()
+        if (stopped := is_interrupted()) or entry.event.is_set():  # nobody is asked: the turn, session or batch ended
+            entry.cancelled = _cancel_cause("interrupted" if stopped else "set", entry)
+            entry.event.set()  # followers wake with the cause too
+            _drop_entry("interrupted" if stopped else "set")
+            return {"resolved": True, "choice": "deny", "reason": None, "cancelled": entry.cancelled}
+        with _approval._lock:
+            if line:  # on the entry, so a client that re-reads the pending prompt shows it too
+                entry.data["explanation"] = line
+            entry.on_screen = True
 
     from approval.human_input_hooks import human_input_request
     with human_input_request("approval", prompt=payload["command"], session_key=session_key) as human:

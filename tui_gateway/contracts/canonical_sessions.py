@@ -154,6 +154,8 @@ class CanonicalPendingPrompt(Result):
     restored: bool | None = None
     # Approvals: which policy asked and what the chat's and profile's saved choices already cover.
     why: str | None = None
+    # Approvals: one line saying what the command does (approval/explain.py). Absent when there is none.
+    explanation: str | None = None
     # A connector approval's effect summary (tools/connectors/effects.py::redact_effect), so a resumed
     # viewer redraws the same card. Absent for every other prompt and from an owner that predates it.
     effect: dict[str, JsonValue] | None = None

@@ -64,6 +64,7 @@ def approval_presenter(
             "surface": request.surface,
             "timeout_seconds": request.timeout_seconds,
             "allowed_choices": request.allowed_choices,
+            "explanation": request.explanation,
         }
         return decode(callback(display))
 

@@ -417,6 +417,20 @@ function PluginRestartInlineNotice({ onRestart, restarting }: { onRestart: () =>
   )
 }
 
+function PluginIdWarning({ plugin }: { plugin: null | PluginRecord }) {
+  const { t } = useI18n()
+
+  if (!plugin?.folder || plugin.folder === plugin.id || plugin.status !== 'loaded') {
+    return null
+  }
+
+  return (
+    <div className="mt-0.5 text-[length:var(--conversation-caption-font-size)] break-words text-ds-warning">
+      {t.skills.plugins.folderIdWarning(plugin.id, plugin.folder)}
+    </div>
+  )
+}
+
 function PackageRow({
   pkg,
   scope,
@@ -452,6 +466,8 @@ function PackageRow({
   const desktop = pkg.desktop
   const agent = pkg.agent
 
+  const desktopFailed = desktop?.status === 'error' || Boolean(desktop?.error)
+  const description = desktopFailed ? desktop?.error : pkg.description
   const desktopOn = desktop ? desktop.status !== 'disabled' : false
   const agentOn = agent?.status === 'enabled'
   const agentToggleable = Boolean(agent?.key)
@@ -487,18 +503,19 @@ function PackageRow({
                   {server.name}: {p.serverStates[server.state]}
                 </Pill>
               ))}
-              {desktop?.status === 'error' && <Pill tone="primary">{d.failed}</Pill>}
+              {desktopFailed && <Pill tone="primary">{d.failed}</Pill>}
             </div>
-            {(desktop?.status === 'error' ? desktop.error : pkg.description) && (
+            {description && (
               <div
                 className={cn(
                   'mt-0.5 text-[length:var(--conversation-caption-font-size)] break-words',
-                  desktop?.status === 'error' ? 'text-(--ui-danger,#f87171)' : 'text-(--ui-text-tertiary)'
+                  desktopFailed ? 'text-(--ui-danger,#f87171)' : 'text-(--ui-text-tertiary)'
                 )}
               >
-                {desktop?.status === 'error' ? desktop.error : pkg.description}
+                {description}
               </div>
             )}
+            <PluginIdWarning plugin={desktop} />
             <PluginPageAccess plugin={desktop} pluginName={pkg.name} />
             {unavailableServers.map(server =>
               server.sentence ? (
@@ -1000,8 +1017,12 @@ export const PluginsTab = memo(function PluginsTab({
 
   const installedEntries = useMemo(() => {
     const updateKeys = new Set<string>()
+    const errors = new Map<string, string>()
 
     for (const pkg of packages) {
+      if (pkg.desktop?.error) {
+        errors.set(pkg.key, pkg.desktop.error)
+      }
       if (pkg.agent?.update_available) {
         updateKeys.add(pkg.key)
       }
@@ -1022,6 +1043,7 @@ export const PluginsTab = memo(function PluginsTab({
     ).map(entry => ({
       ...entry,
       id: `installed:${entry.identifier}`,
+      installedError: errors.get(entry.identifier),
       updateAvailable: updateKeys.has(entry.identifier)
     }))
   }, [packages])

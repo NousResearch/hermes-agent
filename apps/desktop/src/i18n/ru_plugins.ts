@@ -98,6 +98,8 @@ export const ruPluginsTab = {
   pageBlurb:
     'Плагин может расширять приложение, агента или оба сразу — у каждой части свой переключатель.',
   restartRequired: 'Нужен перезапуск',
+  folderIdWarning: (id: string, folder: string) =>
+    `Папка «${folder}» экспортирует идентификатор «${id}». Настройка включения сохраняется для папки.`,
   restartRequiredTip: 'Перезапустите Hermes, чтобы этот плагин начал действовать.',
   restartRequiredToast: (name: string) => `Плагин ${name} включён. Перезапустите Hermes, чтобы он начал действовать.`,
   restartRequiredBanner: (count: number, names: string) =>

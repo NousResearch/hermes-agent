@@ -23,6 +23,8 @@ export const zhHantCapabilities = {
       ...zhHantDesktopHalf,
       pageBlurb: '外掛可以擴充本應用程式、代理，或兩者 — 每一部分都有自己的開關。',
       restartRequired: '需要重新啟動',
+      folderIdWarning: (id: string, folder: string) =>
+        `資料夾「${folder}」匯出的 ID 為「${id}」。開關設定依資料夾儲存。`,
       restartRequiredTip: '重新啟動 Hermes 後此外掛才會生效。',
       restartRequiredToast: (name: string) => `${name} 已開啟。重新啟動 Hermes 後生效。`,
       restartRequiredBanner: (count: number, names: string) =>

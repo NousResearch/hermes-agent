@@ -22,7 +22,7 @@ import type { ProfileScope } from '@/api/client'
 import { getProfiles } from '@/api/profiles'
 import { getSkills, setSkillEnabled } from '@/api/skills'
 import { getToolsets, setToolsetEnabled } from '@/api/toolsets'
-import { $pluginDecisions } from '@/contrib/plugins-store'
+import { $livePluginDecisions as $pluginDecisions } from '@/contrib/plugins-store'
 
 /** Skills for a profile scope — omit `profile` for the app-wide active one. */
 export const skills = {
@@ -68,6 +68,6 @@ export const pluginDecisions: ReadableAtom<Record<string, boolean>> = {
   off: () => $pluginDecisions.off(),
   subscribe: listener => $pluginDecisions.subscribe((value, oldValue) => listener(frozen(value), oldValue)),
   get value() {
-    return frozen($pluginDecisions.value)
+    return frozen($pluginDecisions.get())
   }
 }

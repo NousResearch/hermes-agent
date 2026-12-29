@@ -62,6 +62,8 @@ export const jaPluginsTab = {
   pageBlurb:
     'プラグインはこのアプリ、エージェント、または両方を拡張できます。それぞれに独立したスイッチがあります。',
   restartRequired: '再起動が必要',
+  folderIdWarning: (id: string, folder: string) =>
+    `フォルダー「${folder}」から ID「${id}」をエクスポートしています。オン・オフの設定はフォルダーごとに保存されます。`,
   restartRequiredTip: 'このプラグインを有効にするには Hermes を再起動してください。',
   restartRequiredToast: (name: string) => `${name} をオンにしました。反映するには Hermes を再起動してください。`,
   restartRequiredBanner: (count: number, names: string) =>

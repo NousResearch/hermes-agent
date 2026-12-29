@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
-import acp
 from acp.schema import AgentMessageChunk, TextContentBlock, UserMessageChunk
 
+from acp_adapter import wire as acp_wire
 from acp_adapter.events import _build_plan_update_from_todo_result
 from acp_adapter.tools import build_tool_complete, build_tool_start, coerce_tool_args
 from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
@@ -120,7 +120,7 @@ def _user_history_updates(message: dict[str, Any]):
                 content=TextContentBlock(type="text", text=text),
                 field_meta={"hermes": {"contentRefused": True}},
             )
-        yield acp.update_agent_message_text(notice)
+        yield acp_wire.update_agent_message_text(notice)
         return
     if (chunk := _history_message_chunk("user", message)) is not None:
         yield chunk
@@ -138,7 +138,7 @@ def _history_replay_updates(history: list[dict[str, Any]]):
         elif role == "assistant":
             thought = _history_reasoning_text(message)
             if thought:
-                yield acp.update_agent_thought_text(thought)
+                yield acp_wire.update_agent_thought_text(thought)
             if (chunk := _history_message_chunk(role, message)) is not None:
                 yield chunk
             tool_calls = message.get("tool_calls")

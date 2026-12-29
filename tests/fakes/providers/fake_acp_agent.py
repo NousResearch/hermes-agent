@@ -34,7 +34,15 @@ import time
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+
+class LegacySetSessionModelRequest(BaseModel):
+    """``session/set_model`` as pre-1.0 SDKs defined it (the SDK dropped the model at 1.0)."""
+    model_config = ConfigDict(populate_by_name=True)
+    session_id: str = Field(alias="sessionId")
+    model_id: str = Field(alias="modelId")
+    field_meta: dict[str, Any] | None = Field(default=None, alias="_meta")
 
 PROTOCOL_VERSION = 1
 TOOLS_MARKER = "Available tools"
@@ -214,7 +222,8 @@ class Agent:
             "session/new": schema.NewSessionRequest,
             "session/load": schema.LoadSessionRequest,
             "session/prompt": schema.PromptRequest,
-            "session/set_model": schema.SetSessionModelRequest,
+            # Removed from the SDK at 1.0; Hermes still speaks it to pre-stabilization agents.
+            "session/set_model": LegacySetSessionModelRequest,
             "session/set_config_option": schema.SetSessionConfigOptionSelectRequest,
             "session/cancel": schema.CancelNotification,
         }

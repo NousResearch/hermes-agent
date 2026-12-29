@@ -2,9 +2,9 @@
 tombstones, and ACP Stop/Close cancellation of unacked & in-flight submissions."""
 import asyncio
 
-import acp
 import pytest
 
+from acp_adapter import wire as acp_wire
 from hermes_cli.gateway_client import GatewayClientError
 from tests.acp_adapter import test_retained_identity_retirement as base
 from tests.acp_adapter.test_retained_identity_retirement import _acp, _settled
@@ -42,7 +42,7 @@ async def test_stop_cancels_unacked_queued_prompt_behind_other_surface(owner, tm
     await asyncio.wait_for(started.wait(), 5)
     try:
         with pytest.raises(GatewayClientError, match='ack lost'):
-            await agent.prompt([acp.text_block('B')], owner.sid)
+            await agent.prompt([acp_wire.text_block('B')], owner.sid)
         await agent.cancel(owner.sid)
         hold.set()
         await _settled(owner, 2)
@@ -92,9 +92,9 @@ async def test_stop_and_close_tombstone_delayed_inflight_submit_before_interrupt
     owner.authority.runner._handle_message = slow
     owner.authority.interrupt = fast
     owner.wire.rpc = wire
-    first = asyncio.create_task(agent.prompt([acp.text_block('A')], owner.sid))
+    first = asyncio.create_task(agent.prompt([acp_wire.text_block('A')], owner.sid))
     await asyncio.wait_for(started.wait(), 5)
-    second = asyncio.create_task(agent.prompt([acp.text_block('B')], owner.sid))
+    second = asyncio.create_task(agent.prompt([acp_wire.text_block('B')], owner.sid))
     await asyncio.wait_for(sending.wait(), 5)
     try:
         await asyncio.wait_for(getattr(agent, action)(owner.sid), 5)
@@ -146,9 +146,9 @@ async def test_stop_and_close_cancel_already_queued_inflight_prompt_before_inter
     owner.authority.runner._handle_message = slow
     owner.authority.interrupt = fast
     owner.wire.rpc = wire
-    first = asyncio.create_task(agent.prompt([acp.text_block('A')], owner.sid))
+    first = asyncio.create_task(agent.prompt([acp_wire.text_block('A')], owner.sid))
     await asyncio.wait_for(started.wait(), 5)
-    second = asyncio.create_task(agent.prompt([acp.text_block('B')], owner.sid))
+    second = asyncio.create_task(agent.prompt([acp_wire.text_block('B')], owner.sid))
     await asyncio.wait_for(queued.wait(), 5)
     try:
         stop = asyncio.create_task(getattr(agent, action)(owner.sid))
@@ -201,7 +201,7 @@ async def test_close_returns_once_a_prompt_that_wakes_after_it_lets_its_turn_go(
     owner.authority.runner._handle_message = slow
     owner.authority.interrupt = fast
     agent._after_ack, agent._project = held_after_ack, completion_is_last
-    first = asyncio.create_task(agent.prompt([acp.text_block('A')], owner.sid))
+    first = asyncio.create_task(agent.prompt([acp_wire.text_block('A')], owner.sid))
     try:
         await asyncio.wait_for(acked.wait(), 5)
         agent._changed.wait_for = close_is_waiting
@@ -240,9 +240,9 @@ async def test_stop_cancels_acked_queued_sibling_before_interrupting_running_tur
 
     owner.authority.runner._handle_message = slow
     owner.authority.interrupt = fast
-    first = asyncio.create_task(agent.prompt([acp.text_block('A')], owner.sid))
+    first = asyncio.create_task(agent.prompt([acp_wire.text_block('A')], owner.sid))
     await asyncio.wait_for(started.wait(), 5)
-    second = asyncio.create_task(agent.prompt([acp.text_block('B')], owner.sid))
+    second = asyncio.create_task(agent.prompt([acp_wire.text_block('B')], owner.sid))
     await async_wait_until(lambda: len(agent._inflight) == 2, timeout=5, what='both acked')
     try:
         await asyncio.wait_for(agent.cancel(owner.sid), 5)
@@ -287,7 +287,7 @@ async def test_stop_outage_preserves_unacked_ownership_and_confirmed_cancel_reti
     await asyncio.wait_for(started.wait(), 5)
     try:
         with pytest.raises(GatewayClientError, match='ack lost'):
-            await agent.prompt([acp.text_block('B')], owner.sid)
+            await agent.prompt([acp_wire.text_block('B')], owner.sid)
         with pytest.raises(GatewayClientError, match='cancel outage'):
             await agent.cancel(owner.sid)
         assert owner.sid in agent._unacked
@@ -303,7 +303,7 @@ async def test_stop_outage_preserves_unacked_ownership_and_confirmed_cancel_reti
         assert owner.executed == ['A']
 
         # Sending the exact same text 'B' again must get a fresh input_id and execute.
-        res = await asyncio.wait_for(agent.prompt([acp.text_block('B')], owner.sid), 5)
+        res = await asyncio.wait_for(agent.prompt([acp_wire.text_block('B')], owner.sid), 5)
         assert res.stop_reason == 'end_turn'
         assert owner.executed == ['A', 'B']
     finally:
@@ -374,9 +374,9 @@ async def test_stop_and_close_withdraw_acked_queued_prompt_before_interrupting_u
     owner.authority.runner._handle_message = slow
     owner.authority.interrupt = fast
     owner.wire.rpc = wire
-    first = asyncio.create_task(agent.prompt([acp.text_block('A')], owner.sid))
+    first = asyncio.create_task(agent.prompt([acp_wire.text_block('A')], owner.sid))
     await asyncio.wait_for(started.wait(), 5)
-    second = asyncio.create_task(agent.prompt([acp.text_block('B')], owner.sid))
+    second = asyncio.create_task(agent.prompt([acp_wire.text_block('B')], owner.sid))
     await asyncio.wait_for(queued.wait(), 5)
     await async_wait_until(lambda: len(agent._inflight) == 1, timeout=5, what='B acked')
     try:
@@ -418,11 +418,11 @@ async def test_stop_cancels_concurrent_media_staging_while_another_submit_is_in_
         return await rpc(method, **kw)
 
     owner.wire.rpc = wire
-    first = asyncio.create_task(agent.prompt([acp.text_block('A')], owner.sid))
+    first = asyncio.create_task(agent.prompt([acp_wire.text_block('A')], owner.sid))
     await asyncio.wait_for(sending_a.wait(), 5)
     try:
         monkeypatch.setattr(gateway_media, 'stage_user_content', delayed_stage)
-        second = asyncio.create_task(agent.prompt([acp.text_block('B')], owner.sid))
+        second = asyncio.create_task(agent.prompt([acp_wire.text_block('B')], owner.sid))
         await asyncio.wait_for(staging_b.wait(), 5)
         await asyncio.wait_for(agent.cancel(owner.sid), 5)
         release_a.set()
@@ -460,7 +460,7 @@ async def test_late_transport_failure_after_confirmed_tombstone_does_not_resurre
         return await rpc(method, **kw)
 
     owner.wire.rpc = wire
-    first = asyncio.create_task(agent.prompt([acp.text_block('A')], owner.sid))
+    first = asyncio.create_task(agent.prompt([acp_wire.text_block('A')], owner.sid))
     await asyncio.wait_for(sending.wait(), 5)
     try:
         await asyncio.wait_for(agent.cancel(owner.sid), 5)
@@ -470,7 +470,7 @@ async def test_late_transport_failure_after_confirmed_tombstone_does_not_resurre
         assert owner.sid not in agent._unacked
         assert owner.sid not in agent._unacked_inputs
 
-        res = await asyncio.wait_for(agent.prompt([acp.text_block('A')], owner.sid), 5)
+        res = await asyncio.wait_for(agent.prompt([acp_wire.text_block('A')], owner.sid), 5)
         assert seen_ids[0] != seen_ids[1]
         assert res.stop_reason == 'end_turn'
         assert owner.executed == ['A']
@@ -517,7 +517,7 @@ async def test_stop_falls_back_cleanly_against_older_owner_rejecting_input_ids(
     owner.authority.runner._handle_message = slow
     owner.authority.interrupt = fast
     owner.wire.rpc = wire
-    first = asyncio.create_task(agent.prompt([acp.text_block('A')], owner.sid))
+    first = asyncio.create_task(agent.prompt([acp_wire.text_block('A')], owner.sid))
     await asyncio.wait_for(started.wait(), 5)
     # Seed a stale unacked input so Stop sends input_ids + admission_ids to the older owner.
     agent._record_unacked_input(owner.sid, 'stale-older-owner-iid')
@@ -577,7 +577,7 @@ async def test_stop_and_close_of_acked_transferred_steer_leave_receiving_turn_ru
     owner.wire.rpc = wire
     await rpc('prompt.submit', session_id=owner.sid, input_id='other-a', text='A')
     await asyncio.wait_for(started.wait(), 5)
-    prompt_b = asyncio.create_task(agent.prompt([acp.text_block('B')], owner.sid))
+    prompt_b = asyncio.create_task(agent.prompt([acp_wire.text_block('B')], owner.sid))
     try:
         await async_wait_until(lambda: len(agent._inflight) == 1, timeout=5, what='B acked')
         b_aid = next(aid for sid, aid in agent._inflight if sid == owner.sid)
@@ -652,7 +652,7 @@ async def test_older_owner_fallback_cancels_prompt_acked_before_invalid_params(
     owner.authority.runner._handle_message = slow
     owner.authority.interrupt = fast
     owner.wire.rpc = wire
-    first = asyncio.create_task(agent.prompt([acp.text_block('A')], owner.sid))
+    first = asyncio.create_task(agent.prompt([acp_wire.text_block('A')], owner.sid))
     await asyncio.wait_for(sending.wait(), 5)
     try:
         await asyncio.wait_for(agent.cancel(owner.sid), 5)
@@ -712,7 +712,7 @@ async def test_older_owner_fallback_scopes_deferred_cancel_to_stopped_input_id(
     owner.wire.rpc = wire
 
     async def send(text):
-        return (await asyncio.wait_for(agent.prompt([acp.text_block(text)], owner.sid), 5)).stop_reason
+        return (await asyncio.wait_for(agent.prompt([acp_wire.text_block(text)], owner.sid), 5)).stop_reason
 
     first = asyncio.create_task(send('A'))
     try:
@@ -781,9 +781,9 @@ async def test_older_owner_fallback_cancels_queued_before_started_when_running_a
     owner.authority.runner._handle_message = slow
     owner.authority.interrupt = fast
     owner.wire.rpc = wire
-    a = asyncio.create_task(agent.prompt([acp.text_block('A')], owner.sid))
+    a = asyncio.create_task(agent.prompt([acp_wire.text_block('A')], owner.sid))
     await asyncio.wait_for(started.wait(), 5)
-    b = asyncio.create_task(agent.prompt([acp.text_block('B')], owner.sid))
+    b = asyncio.create_task(agent.prompt([acp_wire.text_block('B')], owner.sid))
     await async_wait_until(lambda: len(agent._inflight) == 1, timeout=5, what='B ack')
     try:
         await asyncio.wait_for(getattr(agent, action)(owner.sid), 5)
@@ -861,7 +861,7 @@ async def test_older_owner_fallback_defers_late_running_ack_until_queued_withdra
     prompts = 'A' + queued_texts
     try:
         for n, text in enumerate(prompts):
-            tasks.append(asyncio.create_task(agent.prompt([acp.text_block(text)], owner.sid)))
+            tasks.append(asyncio.create_task(agent.prompt([acp_wire.text_block(text)], owner.sid)))
             await asyncio.wait_for(started.wait(), 5)
             await async_wait_until(lambda: len(agent._inflight) == n, timeout=5, what='ack')
         await asyncio.wait_for(agent.cancel(owner.sid), 5)
@@ -931,10 +931,10 @@ async def test_older_owner_fallback_withdraws_late_acked_queued_before_interrupt
     owner.authority.runner._handle_message = slow
     owner.authority.interrupt = fast
     owner.wire.rpc = wire
-    first = asyncio.create_task(agent.prompt([acp.text_block('A')], owner.sid))
+    first = asyncio.create_task(agent.prompt([acp_wire.text_block('A')], owner.sid))
     await asyncio.wait_for(started.wait(), 5)
     await async_wait_until(lambda: len(agent._inflight) == 1, timeout=5, what='A ack')
-    second = asyncio.create_task(agent.prompt([acp.text_block('B')], owner.sid))
+    second = asyncio.create_task(agent.prompt([acp_wire.text_block('B')], owner.sid))
     await asyncio.wait_for(queued.wait(), 5)
     try:
         await asyncio.wait_for(agent.cancel(owner.sid), 5)
@@ -997,7 +997,7 @@ async def test_older_owner_fallback_of_transferred_steer_never_interrupts_receiv
     b_aid = None
     try:
         for n, text in enumerate(['B', 'C'], 1):
-            tasks.append(asyncio.create_task(agent.prompt([acp.text_block(text)], owner.sid)))
+            tasks.append(asyncio.create_task(agent.prompt([acp_wire.text_block(text)], owner.sid)))
             await async_wait_until(lambda: len(agent._inflight) == n, timeout=5, what=text)
             if text == 'B':
                 b_aid = agent._admissions[owner.sid]

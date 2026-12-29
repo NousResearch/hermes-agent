@@ -127,6 +127,12 @@ def test_correction_drained_after_the_interrupt_but_never_dispatched_stays_unrea
     assert not any(TRANSFER in text for text in transcript), transcript
 
 
+def _gateway_stop(agent):
+    """``/stop``: the hard interrupt, then the soft one that releases the running turn."""
+    agent.hard_interrupt()
+    agent.interrupt()
+
+
 @pytest.mark.parametrize("stopped_by_user", [True, False])
 def test_a_plain_steer_nobody_read_is_cancelled_by_the_users_stop_only(tmp_path, stopped_by_user):
     """A chat steer (text, or a photo's note) lands during a tool and the turn ends before the next model
@@ -142,7 +148,7 @@ def test_a_plain_steer_nobody_read_is_cancelled_by_the_users_stop_only(tmp_path,
         return _mock_response(content="4", finish_reason="stop")
 
     _DURING_TOOL.append(lambda: agent.steer("PLAIN_STEER"))
-    _DURING_TOOL.append(agent.hard_interrupt if stopped_by_user else lambda: _watchdog_abort(agent, []))
+    _DURING_TOOL.append(lambda: _gateway_stop(agent) if stopped_by_user else _watchdog_abort(agent, []))
     agent._interruptible_api_call = model_call
     try:
         result = agent.run_conversation("do the task")

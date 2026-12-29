@@ -577,7 +577,10 @@ class InterruptControlMixin:
             if not (tool_reason == _REASON_GATEWAY_SHUTDOWN and getattr(self, "_interrupt_requested", False)
                     and getattr(self, "_tool_interrupt_reason", None) in USER_INTERRUPT_REASONS):
                 self._interrupt_message = message
-                self._tool_interrupt_reason = tool_interrupt_reason
+                # Nor does a soft interrupt after the user's Stop (the gateway releasing the stopped
+                # turn sends one): it would read as an ordinary interrupt and keep the unread steers.
+                if hard_cancel or not is_user_stop(self):
+                    self._tool_interrupt_reason = tool_interrupt_reason
             self._interrupt_requested = True
             self._turn_user_intervened = True
             # The turn record and the log must agree on WHO asked for the stop (#112647).

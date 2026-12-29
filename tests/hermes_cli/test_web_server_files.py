@@ -5,6 +5,7 @@ import base64
 import contextlib
 import importlib
 import json
+import shutil
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -1212,7 +1213,7 @@ def _spy_render(spy):
 
 
 def _route_delete(client, seeded, spy):
-    spy(_rt_files.shutil, "rmtree")
+    spy(shutil, "rmtree")
     return client.request("DELETE", "/api/files", json={"path": str(seeded.parent), "recursive": True})
 
 
@@ -1314,6 +1315,39 @@ def test_managed_writes_refuse_sensitive_paths(forced_files_client):
 
     plain = _seed_file(client, root, "plain.txt")
     assert client.request("DELETE", "/api/files", json={"path": str(plain)}).status_code == 200
+
+
+def _delete_tree(client, path):
+    return client.request("DELETE", "/api/files", json={"path": str(path), "recursive": True}).status_code
+
+
+@pytest.mark.parametrize("client_fixture", ["local_files_client", "forced_files_client"])
+def test_recursive_delete_refuses_a_folder_that_holds_a_home_or_credential_store(client_fixture, request, monkeypatch):
+    """#116866: a direct delete of ~/.ssh or a Hermes .env is refused, so deleting the folder
+    above it is refused too. Any other folder, a project with its own .env included, still deletes."""
+    client, root = request.getfixturevalue(client_fixture)
+    user_home = root / "users" / "me"
+    hermes = root / "state" / "hermes"
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setenv("HERMES_HOME", str(hermes))
+    kept = [user_home / "notes.txt", user_home / ".config" / "gh" / "hosts.yml",
+            hermes / "platforms" / "pairing" / "p.json", hermes / "profiles" / "work" / "SOUL.md"]
+    project = root / "code" / "app"
+    leftover = hermes / "profiles" / "leftover"
+    for file in (*kept, project / ".env", project / "config.yaml", leftover / "logs" / "a.log"):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("x")
+        if file.name == "notes.txt":  # no credential store in the home folder yet
+            assert _delete_tree(client, user_home) == 403
+
+    for folder in (user_home, user_home.parent, user_home / ".config", hermes / "platforms",
+                   hermes / "profiles" / "work", hermes / "profiles", hermes, hermes.parent):
+        assert _delete_tree(client, folder) == 403, folder
+    assert all(file.is_file() for file in kept)
+
+    for folder in (project, leftover):
+        assert _delete_tree(client, folder) == 200, folder
+        assert not folder.exists()
 
 
 @pytest.mark.require_symlinks

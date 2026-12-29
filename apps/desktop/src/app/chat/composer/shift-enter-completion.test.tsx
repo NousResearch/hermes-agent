@@ -87,7 +87,12 @@ async function openEmojiList(text: string) {
   return { container, editor, onSubmit }
 }
 
+// jsdom ships Safari's vendor string; this file tests the Chromium path (the WebKit path has its
+// own tests in webkit-shift-enter.test.tsx).
+const originalVendor = Object.getOwnPropertyDescriptor(window.navigator, 'vendor')
+
 beforeEach(() => {
+  Object.defineProperty(window.navigator, 'vendor', { configurable: true, value: 'Google LLC' })
   setReactionsEnabled(true)
   vi.stubGlobal(
     'fetch',
@@ -106,6 +111,11 @@ afterEach(() => {
   mainComposerScope.clear()
   setReactionsEnabled(false)
   window.document.documentElement.removeAttribute('data-hermes-desktop-host')
+  if (originalVendor) {
+    Object.defineProperty(window.navigator, 'vendor', originalVendor)
+  } else {
+    delete (window.navigator as { vendor?: string }).vendor
+  }
   vi.unstubAllGlobals()
 })
 
@@ -133,5 +143,17 @@ describe('Shift+Enter with a completion list open', () => {
 
     expect(shiftSpace.defaultPrevented).toBe(false)
     expect(composerPlainText(editor)).toBe('hello :smi')
+  })
+
+  it('on WebKit inserts a line break instead of taking the row', async () => {
+    Object.defineProperty(window.navigator, 'vendor', { configurable: true, value: 'Apple Computer, Inc.' })
+    const { editor } = await openEmojiList('hello :smi')
+
+    const shiftEnter = createEvent.keyDown(editor, { key: 'Enter', shiftKey: true })
+    fireEvent(editor, shiftEnter)
+
+    expect(shiftEnter.defaultPrevented).toBe(true)
+    expect(composerPlainText(editor)).toContain('\n')
+    expect(composerPlainText(editor)).not.toContain('😄')
   })
 })

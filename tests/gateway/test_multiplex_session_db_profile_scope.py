@@ -1088,6 +1088,33 @@ def test_a_boot_hold_back_is_drained_by_the_profile_whose_home_holds_it(
         assert "older" not in _stored(store, other)[-1:]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", ["fitness", None])
+async def test_undo_confirmed_by_a_button_rewinds_the_profile_that_asked(
+        shared_id_store, profile):
+    """A relay button press resolves the confirmation on the read loop, where no profile scope is bound."""
+    from approval import slash_confirm
+    from gateway.run import GatewayRunner
+    from gateway.session import AsyncSessionStore
+
+    key = f"agent:{profile or 'main'}:local:dm:shared"
+    source = SessionSource(platform=Platform.LOCAL, chat_id="shared", chat_type="dm", user_id="u", profile=profile)
+    runner = object.__new__(GatewayRunner)
+    runner.config, runner.adapters = shared_id_store.config, {}
+    runner.session_store = shared_id_store
+    runner._read_user_config = lambda: {"approvals": {"destructive_slash_confirm": True}}
+    runner._session_key_for_source = lambda _source: key
+
+    async def undo(event):
+        return (await AsyncSessionStore(shared_id_store).rewind_session("shared"))["target_text"]
+
+    handled, prompt = await runner._hm_confirm_destructive(
+        MessageEvent(text="/undo", source=source, message_id="m"), "undo", "", undo)
+    assert handled and prompt
+    pending = slash_confirm.get_pending(key)
+    assert await slash_confirm.resolve(key, pending["confirm_id"], "once") == f"asked in {key}"
+
+
 def test_the_process_environment_is_not_a_bound_turn(shared_id_store, monkeypatch):
     first, second = shared_id_store._entries
     monkeypatch.setenv("HERMES_SESSION_KEY", second)

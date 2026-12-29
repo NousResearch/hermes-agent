@@ -786,7 +786,7 @@ def clear_row_recall_origin(agent: Any, msg: dict[str, Any]) -> None:
 
 
 _TAG_RE = re.compile(r"<\s{0,8}(/?)\s{0,8}memory-context\s{0,8}>", re.IGNORECASE)
-_TAG_LINE_RE = re.compile(rf"^[ \t]*{_TAG_RE.pattern}[ \t]*\r?$", re.IGNORECASE | re.MULTILINE)
+_TAG_LINE_RE = re.compile(rf"(?:^|[\r\n])[ \t>]*{_TAG_RE.pattern}", re.IGNORECASE)
 _NOTE_LEAD_RE = re.compile(r"\[System note:\s*(?=The following is recalled memory context\b)", re.IGNORECASE)
 
 
@@ -795,8 +795,9 @@ def relabel_imitated_memory_block(text: str) -> str:
 
     Recalled memory rides inside the user turn, so the model cannot tell the real block from one that arrived in
     the message (a webhook payload, a paste). Only the tag names and the note's lead change; no word is dropped.
-    A message that only mentions a tag in a sentence (not alone on its line, no open/close pair) stays as typed; in
-    one that holds a block every tag is renamed, so none is left to pair with the real block that follows."""
+    A message that only mentions a tag inside a line stays as typed. An open/close pair, the note, or a tag that
+    starts a line (also in a ``>`` quote, also with text after it) counts as a block, and then every tag is
+    renamed, so none is left to pair with the real block that follows."""
     text, notes = _NOTE_LEAD_RE.subn("[Quoted in the message, not recalled by Hermes: ", text)
     slashes = "".join(m[1] or "<" for m in _TAG_RE.finditer(text))
     if notes or "</" in slashes or _TAG_LINE_RE.search(text):

@@ -439,8 +439,86 @@ def test_edit_custom_provider_accepts_unresolved_url_template(
     assert raw_entry["model"] == "new-model"
 
 
+@pytest.fixture
+def edit_saved_provider(tmp_path, monkeypatch):
+    from hermes_cli.main import _edit_custom_provider
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("hermes_cli.curses_ui.curses_radiolist", _raise_menu)
+
+    def edit(choice=1, *, name="", url="", key="", context=""):
+        monkeypatch.setattr("builtins.input", lambda _prompt="": str(choice))
+        _set_edit_inputs(monkeypatch, [name, url, "", context], api_key=key)
+        _edit_custom_provider(load_config())
+        return read_raw_config()
+
+    return edit
+
+
+def test_edit_selects_exact_legacy_row(edit_saved_provider, capsys):
+    common = {"name": "Gateway", "base_url": "https://gateway.invalid/v1"}
+    cfg = load_config()
+    cfg["custom_providers"] = [
+        {**common, "model": "first-model"},
+        {**common, "model": "first-model"},  # hidden duplicate shifts the source index
+        {**common, "model": "second-model"},
+    ]
+    cfg["model"] = {"provider": "custom:gateway", "default": "first-model"}
+    save_config(cfg)
+
+    saved = edit_saved_provider(2, name="Renamed")
+    assert [row["name"] for row in saved["custom_providers"]] == ["Gateway", "Gateway", "Renamed"]
+    assert saved["model"]["provider"] == "custom:gateway"
+    menu = capsys.readouterr().out
+    assert "first-model" in menu and "second-model" in menu
+
+
+@pytest.mark.parametrize("schema", ["custom_providers", "providers"])
+def test_edit_separates_gateway_credentials(edit_saved_provider, schema):
+    cfg = load_config()
+    rows = [{"name": name, "base_url": f"https://gateway.invalid/{name}/v1"} for name in ("a", "b")]
+    cfg[schema] = rows if schema == "custom_providers" else {r["name"]: r for r in rows}
+    save_config(cfg)
+
+    edit_saved_provider(1, key="first-test-key")
+    saved = edit_saved_provider(2, key="second-test-key")[schema]
+    first, second = saved if isinstance(saved, list) else saved.values()
+    assert first["key_env"] != second["key_env"]
+    assert get_env_value(first["key_env"]) == "first-test-key"
+    assert get_env_value(second["key_env"]) == "second-test-key"
+
+
+@pytest.mark.parametrize("discover", [False, "false", "NO", "0"])
+def test_edit_skips_disabled_discovery(edit_saved_provider, monkeypatch, discover):
+    cfg = load_config()
+    cfg["providers"] = {"local": {"api": "https://old.invalid", "discover_models": discover}}
+    save_config(cfg)
+    monkeypatch.setattr(
+        "hermes_cli.models.probe_api_models",
+        lambda *a, **kw: pytest.fail("discovery is disabled"),
+    )
+    saved = edit_saved_provider(url="https://new.invalid")
+    assert saved["providers"]["local"]["api"] == "https://new.invalid"
+
+
+@pytest.mark.parametrize("target", ["small", {"name": "small", "supports_vision": True}])
+def test_edit_preserves_model_allowlist(edit_saved_provider, target):
+    cfg = load_config()
+    catalog = ["large", target]
+    cfg["providers"] = {
+        "local": {"api": "https://local.invalid", "default_model": "small", "models": catalog},
+    }
+    save_config(cfg)
+
+    renamed = edit_saved_provider(name="Renamed")["providers"]["local"]
+    assert renamed["models"] == catalog
+    updated = edit_saved_provider(context="32k")["providers"]["local"]
+    expected = {"id": target} if isinstance(target, str) else target
+    assert updated["models"] == ["large", {**expected, "context_length": 32000}]
+
+
 def test_parse_context_length_input():
-    from hermes_cli.main import _parse_context_length_input
+    from hermes_cli.main_provider_setup import _parse_context_length_input
 
     assert _parse_context_length_input("128k") == 128000
     assert _parse_context_length_input("32K") == 32000

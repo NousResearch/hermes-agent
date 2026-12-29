@@ -39,7 +39,8 @@ import {
   legacyParams,
   mayNameDialedProfile,
   PARENT_ATTACH_REQUIRED,
-  refusesParams
+  refusesParams,
+  sendNamingAgent
 } from './method-wire-rules'
 import {
   type AttachSnapshotFence,
@@ -109,7 +110,7 @@ export type GatewaySessionWire = 'canonical' | 'legacy'
 export type GatewaySocketRole = 'primary' | 'secondary'
 
 /** The resolved connection a dial is for: where its backend runs. */
-export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
+export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedPrimary' | 'sharedRemote'>
 
 /** Only a remote connection (URL, SSH, Hermes Cloud) reaches another machine; a plugin-launched
  *  profile backend runs on this one. */
@@ -824,7 +825,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
 
     if (!boundStop) {
-      return this.dispatchRequest<T>(method, params, timeoutMs, deadline, generation, signal)
+      return sendNamingAgent(method, params, this.dialTarget(), named =>
+        this.dispatchRequest<T>(method, named, timeoutMs, deadline, generation, signal))
     }
 
     // A new Stop supersedes one buffered for the same session, so the attach it may trigger sends only it;

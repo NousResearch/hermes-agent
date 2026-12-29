@@ -2,6 +2,8 @@
 
 import { jsonRpcErrorReason, JsonRpcGatewayError } from '@hermes/shared'
 
+import type { HermesConnection } from '@/global'
+
 /** The gateway refused the request's shape before running it: 4000 on the legacy door, `invalid_params` on the owner's. */
 export const refusesParams = (error: unknown): boolean =>
   (error instanceof JsonRpcGatewayError && error.code === 4000) || jsonRpcErrorReason(error) === 'invalid_params'
@@ -46,6 +48,35 @@ const UNSCOPED = new Set(['gateway.capabilities', 'machine.facts', 'ping', 'runt
 
 /** Whether a request naming no chat may name the agent its socket was dialed for. */
 export const mayNameDialedProfile = (method: string): boolean => !method.startsWith('client.') && !UNSCOPED.has(method)
+
+// Hands one agent's own files to someone else: unnamed on a shared gateway, it would send the launch profile's.
+const NAMES_ITS_AGENT = new Set(['diagnostics.share_nous'])
+
+/** Send a request, naming the agent its socket was dialed for when the method must (see NAMES_ITS_AGENT). Only a
+ *  shared gateway is told: a dedicated one may know the agent under another name (`remoteProfile`), and its socket
+ *  already selects it. An older gateway takes no `profile`: a named agent's request fails there, while `default`
+ *  goes out as it always did. */
+export function sendNamingAgent<T>(
+  method: string,
+  params: Record<string, unknown>,
+  target: null | Pick<HermesConnection, 'profile' | 'sharedPrimary' | 'sharedRemote'>,
+  send: (params: Record<string, unknown>) => Promise<T>
+): Promise<T> {
+  const { profile: asked, ...unnamed } = params
+  const profile = asked ?? (target?.sharedPrimary || target?.sharedRemote ? target.profile?.trim() : '')
+
+  if (!profile || !NAMES_ITS_AGENT.has(method)) {
+    return send(params)
+  }
+
+  return send({ ...params, profile }).catch((error: unknown) => {
+    if (profile !== 'default' || !refusesParams(error)) {
+      throw error
+    }
+
+    return send(unnamed)
+  })
+}
 
 // Canonical-only keys. The legacy `hermes serve` contract refuses an unknown key as version skew
 // (4000), so they are stripped on a non-canonical dial. `prompt.submit` keeps its `submission_id`

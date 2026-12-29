@@ -1257,7 +1257,7 @@ def _submit_dispatch(record: dict[str, Any], runner: Callable[[], dict[str, Any]
         record["_approval_lease"] = lease
 
     def _worker() -> None:
-        from terminal_backends.process_owner import pin_conversation_home
+        from terminal_backends.process_owner import pin_conversation_home  # health: allow PLC0415 -- as the terminal_backends imports below: the package loads the tool environments
         result: dict[str, Any] = {}
         status = "error"
         pin_conversation_home()  # this thread's own context: the unit may outlive a rename of its profile

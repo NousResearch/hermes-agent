@@ -352,14 +352,38 @@ def test_a_renamed_profile_keeps_its_jobs(reg, monkeypatch, two_profiles, old_na
         reg.kill_process(running.id)
 
 
-def test_filesystem_without_directory_ids_goes_by_the_path(reg, monkeypatch, two_profiles):
-    """No id to compare: profiles are still told apart, and a renamed one keeps its jobs."""
+def _directory_ids(monkeypatch, answer):
+    """Profile homes report ``answer(path) -> (device, inode)``."""
     from types import SimpleNamespace
 
     from terminal_backends import process_owner
 
-    numberless = lambda path: SimpleNamespace(st_dev=os.stat(path).st_dev, st_ino=0)  # noqa: E731
-    monkeypatch.setattr(process_owner, "os", SimpleNamespace(stat=numberless, path=os.path))
+    def stat(path):
+        device, inode = answer(path)
+        return SimpleNamespace(st_dev=device, st_ino=inode)
+    monkeypatch.setattr(process_owner, "os", SimpleNamespace(stat=stat, path=os.path))
+
+
+def test_directory_id_is_the_device_and_the_inode(reg, monkeypatch, two_profiles):
+    """Two homes on different filesystems can share an inode number (every btrfs subvolume root is 256),
+    and a remount gives the same home another device number."""
+    device = {"mine": 7, "other": 8}
+    _directory_ids(monkeypatch, lambda path: (device[os.path.basename(path)], 256))
+    with two_profiles("mine"):
+        sess = reg.spawn_local(_WAITS, task_id="conv", session_key="conv")
+    try:
+        with two_profiles("other"):
+            assert _status(monkeypatch, sess) == ["not_found"]
+        device["mine"] = 9
+        with two_profiles("mine"):
+            assert _status(monkeypatch, sess) == ["running"]
+    finally:
+        reg.kill_process(sess.id)
+
+
+def test_filesystem_without_directory_ids_goes_by_the_path(reg, monkeypatch, two_profiles):
+    """No id to compare: profiles are still told apart, and a renamed one keeps its jobs."""
+    _directory_ids(monkeypatch, lambda path: (1, 0))
     with two_profiles("old") as old:
         sess = reg.spawn_local(_WAITS, task_id="conv", session_key="conv")
     try:

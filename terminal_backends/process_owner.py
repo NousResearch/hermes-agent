@@ -52,5 +52,8 @@ def started_in_this_profile(session: Any) -> bool:
     by its ids alone, and so is one whose recorded home is gone: a renamed profile keeps its jobs."""
     theirs, _, home = getattr(session, "owner_home", "").partition("|")
     mine, _, here = conversation_home().partition("|")
-    same = theirs == mine if theirs and mine else home == here  # one directory, whatever its name
+    if home == here:  # unless another directory has the name now; a remount renumbers the device only
+        same = not (theirs and mine) or theirs.rpartition(":")[2] == mine.rpartition(":")[2]
+    else:
+        same = bool(theirs) and theirs == mine  # one directory under a new name
     return same or not os.path.isdir(home)  # "" is no directory either

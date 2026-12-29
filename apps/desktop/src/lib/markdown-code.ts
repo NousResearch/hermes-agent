@@ -246,8 +246,12 @@ export function shikiLanguageForFilename(path: string | undefined): string {
 
   const base = (path || '').replace(/\\/g, '/').split('/').pop() || ''
 
-  // A bare dotfile (`.envrc`) names its format after the dot.
-  return DOTENV_NAME_RE.test(base) ? 'dotenv' : SHIKI_LANGUAGE_BY_EXTENSION[base.slice(1).toLowerCase()] || ''
+  if (DOTENV_NAME_RE.test(base)) {
+    return 'dotenv'
+  }
+
+  // A bare dotfile (`.envrc`) names its format after the dot; `csh` has no dot to drop.
+  return (base.startsWith('.') && SHIKI_LANGUAGE_BY_EXTENSION[base.slice(1).toLowerCase()]) || ''
 }
 
 /** Prose files (`.txt`, Markdown, anything without a grammar) soft-wrap in the

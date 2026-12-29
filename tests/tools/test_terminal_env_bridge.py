@@ -117,15 +117,42 @@ def test_defaults_backfill_when_neither_config_nor_env_selects_backend():
     assert os.environ["TERMINAL_ENV"] == "local"
 
 
+def test_last_good_backend_overrides_stale_env_while_config_is_broken(monkeypatch):
+    """config.yaml broken after a good load: the backend it last selected stays in force, so commands
+    do not move from the container to the host because the environment still says ``local``."""
+    from hermes_cli.config import load_config
+
+    _write_config("terminal:\n  backend: docker\n  docker_image: config/image:1\n")
+    load_config()
+    _write_config("terminal:\n  backend: docker\n  docker_image: [unclosed\n")
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+
+    config = terminal_tool._get_env_config()
+
+    assert (config["env_type"], config["docker_image"]) == ("docker", "config/image:1")
+
+
+def test_managed_backend_overrides_env_without_a_user_terminal_section(tmp_path, monkeypatch):
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text("terminal:\n  backend: docker\n")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    _write_config("agent:\n  max_turns: 100\n")
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_DOCKER_IMAGE", "env/image:2")
+
+    config = terminal_tool._get_env_config()
+
+    assert (config["env_type"], config["docker_image"]) == ("docker", "env/image:2")
 
 
 def test_bridge_config_failure_does_not_crash(monkeypatch):
-    import hermes_cli.config as config_mod
+    from hermes_cli import config_effective
 
     monkeypatch.setattr(
-        config_mod,
-        "read_raw_config",
-        lambda: (_ for _ in ()).throw(RuntimeError("config read failed")),
+        config_effective,
+        "load_user_config_effective",
+        lambda **kwargs: (_ for _ in ()).throw(RuntimeError("config read failed")),
     )
     monkeypatch.setenv("TERMINAL_ENV", "ssh")
     monkeypatch.setenv("TERMINAL_SSH_HOST", "example.test")

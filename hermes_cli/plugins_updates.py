@@ -34,9 +34,6 @@ from hermes_cli.plugins_provenance import (
 _FETCH_TIMEOUT = 10.0
 _MAX_FEED_BYTES = 1 * 1024 * 1024
 _FULL_GIT_SHA_RE = re.compile(r"[0-9a-fA-F]{40}")
-_SEMVER_TAG_RE = re.compile(
-    r"^v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$"
-)
 
 
 def _version_is_newer(latest: str, current: str) -> Optional[bool]:
@@ -455,22 +452,28 @@ def _parse_ls_remote_refs(output: str) -> tuple[str, Optional[str]]:
     if not head_sha:
         return "", None
 
-    candidates: list[tuple[Version, str]] = []
-    for tag in lightweight.keys() | peeled.keys():
-        target_sha = peeled.get(tag) or lightweight.get(tag)
-        if target_sha != head_sha:
-            continue
-        match = _SEMVER_TAG_RE.fullmatch(tag)
-        if not match:
-            continue
-        normalized = match.group(1)
-        try:
-            parsed = Version(normalized)
-        except InvalidVersion:
-            continue
-        candidates.append((parsed, normalized))
+    from hermes_cli.bundle_migration.git_safety import parse_semver
 
-    best_version = max(candidates, key=lambda item: item[0])[1] if candidates else None
+    candidates = []
+    for tag in lightweight.keys() | peeled.keys():
+        if (peeled.get(tag) or lightweight.get(tag)) != head_sha or not tag.isascii():
+            continue
+        # Git tags use SemVer. PEP 440 interprets 1.0.0-1 as a post-release.
+        normalized = tag.removeprefix("v")
+        release, _, build = normalized.partition("+")
+        prerelease = release.partition("-")[2]
+        if any(part.isdigit() and len(part) > 1 and part.startswith("0") for part in prerelease.split(".")):
+            continue
+        if build and "" in build.split("."):
+            continue
+        try:
+            parsed = parse_semver(tag)
+        except ValueError:  # numeric identifier exceeds Python's integer conversion limit
+            continue
+        if parsed is not None:
+            candidates.append((parsed, normalized))
+    # Build metadata has no precedence. Break equal ranks deterministically.
+    best_version = max(candidates)[1] if candidates else None
     return head_sha, best_version
 
 

@@ -695,3 +695,18 @@ def test_default_fetch_follows_https_redirect(feed_redirect_server):
     base, visited = feed_redirect_server
     assert default_fetch(base + "/secure") == "version: 1.2.0\n"
     assert visited == ["/secure", "/feed"]
+
+
+@pytest.mark.parametrize(("tags", "expected"), [
+    (["v1.0.0-1", "1.0.0"], "1.0.0"),
+    (["v1.0.0-alpha.2", "1.0.0-alpha.10", "1.0.0-alpha.beta"], "1.0.0-alpha.beta"),
+    (["1.0.0-alpha.10", "1.0.0-alpha.2"], "1.0.0-alpha.10"),
+    (["1.0.0+build.2", "1.0.0+build.1"], "1.0.0+build.2"),
+    (["1.0.0-01", "v1.0.0+bad..build", "vv1.2.3"], None),
+])
+def test_git_release_tag_precedence(tags, expected):
+    from hermes_cli.plugins_updates import _parse_ls_remote_refs
+
+    sha = "a" * 40
+    refs = [f"{sha}\tHEAD", *(f"{sha}\trefs/tags/{tag}" for tag in tags)]
+    assert _parse_ls_remote_refs("\n".join(refs)) == (sha, expected)

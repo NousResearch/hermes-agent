@@ -75,6 +75,28 @@ def _is_small_text_file(path: Path) -> bool:
         return False
 
 
+# A web URL and its query or fragment parameters. The value ends where Markdown, YAML, JSON or code goes on.
+_URL_RE = re.compile(r"(?:https?|wss?|ftp)://[^\s\"'<>`]+", re.IGNORECASE)
+_URL_PARAM_RE = re.compile(r"([?#&;])([\w.~+%-]+)=([^#&;)\],|\\]+)")
+_LITERAL_PARAM_RE = re.compile(r"[\w.~+%/=:@-]{8,}")
+
+
+def _mask_url_params(text: str) -> str:
+    """Mask a literal credential in a URL (``https://mcp.example.com/mcp?api_key=…``). The text redactor
+    keeps query parameters, which a live sign-in or pre-signed link needs; an archive meant for sharing
+    does not. Only literals: ``${VAR}``, ``{token}`` and ``%s`` hold no secret, and a plugin or skill
+    script would stop working without them."""
+    from agent.redact import _is_sensitive_url_param
+    from agent.redact_db_url import _is_userinfo_placeholder
+
+    def param(match: re.Match) -> str:
+        mark, name, value = match.groups()
+        literal = _LITERAL_PARAM_RE.fullmatch(value) and not _is_userinfo_placeholder(value)
+        return f"{mark}{name}=***" if literal and _is_sensitive_url_param(name) else match[0]
+
+    return _URL_RE.sub(lambda url: _URL_PARAM_RE.sub(param, url[0]), text)
+
+
 def _masked_envelopes(node):
     """*node* with the value of every ``{"encoding", "value"}`` secret envelope masked."""
     if isinstance(node, list):
@@ -310,7 +332,7 @@ def scrub_export_secrets(staged: Path) -> None:
         # takes ``1password:<md5>`` for a password.
         if path == staged / "skills" / ".bundled_manifest" and _BUNDLED_MANIFEST_RE.fullmatch(text):
             continue
-        masked = _mask_secret_envelopes(text)
+        masked = _mask_url_params(_mask_secret_envelopes(text))
         redacted = _scrub_config(masked) if _is_config_yaml(path) else redact_sensitive_text(masked, force=True)
         if redacted == text:
             continue

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type ComponentProps } from "react";
 import { ExternalLink, RefreshCw, Trash2, Eye, EyeOff } from "lucide-react";
 import type { Translations } from "@/i18n/types";
 import { Link } from "react-router";
@@ -251,6 +251,15 @@ function MemoryProviderSetupHint({
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** The setup hint, or for a provider `plugins.disabled` turns off, how to turn it back on. */
+function MemoryProviderSetup(props: ComponentProps<typeof MemoryProviderSetupHint>) {
+  const notice = props.provider.setup?.parked_notice;
+  if (!notice) return <MemoryProviderSetupHint {...props} />;
+  return (
+    <p className="border border-destructive/50 px-3 py-2 text-xs text-destructive">{notice}</p>
   );
 }
 
@@ -614,7 +623,7 @@ export default function PluginsPage() {
                   )}
 
                   {selectedMemoryName && selectedMemoryInfo && (
-                    <MemoryProviderSetupHint
+                    <MemoryProviderSetup
                       installing={memorySetupBusy}
                       onInstall={() => void onSetupMemoryProvider()}
                       provider={withOpenedSetup(selectedMemoryInfo, memoryConfig)}

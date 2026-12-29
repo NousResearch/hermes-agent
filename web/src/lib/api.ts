@@ -52,6 +52,7 @@ export type {
   WebhookSignature,
   WebhooksResponse,
 } from "./api-webhooks";
+import type { MemoryProviderSetupInfo } from "@/lib/memory-provider-setup";
 import type {
   MessagingCatalogInstallResult,
   MessagingPlatformTestResult,
@@ -1646,20 +1647,6 @@ export interface MemoryStatus {
   active: string;
   providers: MemoryProviderInfo[];
   builtin_files: { memory: number; user: number };
-}
-
-export interface MemoryProviderExternalDependency {
-  name: string;
-  install: string;
-  check: string;
-}
-
-export interface MemoryProviderSetupInfo {
-  pip_dependencies: string[];
-  python_dependencies_declared?: boolean;
-  external_dependencies: MemoryProviderExternalDependency[];
-  required_env: string[];
-  dependencies_installed: boolean;
 }
 
 export interface MemoryProviderSetupResult {

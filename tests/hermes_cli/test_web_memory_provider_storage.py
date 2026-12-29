@@ -277,14 +277,31 @@ def test_opening_provider_settings_runs_a_dependency_check_only_for_an_enabled_o
     (home / "plugins" / "ownprov" / "plugin.yaml").write_text(
         f"name: ownprov\nexternal_dependencies:\n  - name: sidecar\n    check: {json.dumps(check)}\n",
         encoding="utf-8")
-    if parked:
-        _park(home, "ownprov")
+    _park(home, "ownprov" if parked else "another", provider="ownprov")
 
     resp = client.get("/api/memory/providers/ownprov/config")
 
     assert resp.status_code == 200, resp.text
     opened = resp.json()["setup"]
     assert marker.exists() is opened["dependencies_installed"] is not parked
+    # "Not checked" must not read as "not installed": both responses a client reads say the provider is off.
+    row = next(p for p in client.get("/api/memory").json()["providers"] if p["name"] == "ownprov")
+    for notice in (row["setup"]["parked_notice"], opened.get("parked_notice")):
+        assert ("plugins.disabled lists it" in (notice or "")) is parked
+    assert (row["status"] == "unavailable") is parked
+
+
+def test_a_parked_provider_with_an_unreadable_dependency_declaration_still_says_it_is_off(client):
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    (home / "plugins" / "ownprov" / "pyproject.toml").write_text("not toml [", encoding="utf-8")
+    _park(home, "ownprov")
+
+    row = next(p for p in client.get("/api/memory").json()["providers"] if p["name"] == "ownprov")
+
+    assert row["setup"]["dependencies_installed"] is False
+    assert "plugins.disabled lists it" in row["setup"]["parked_notice"]
 
 
 def test_a_secondary_profile_panel_names_that_profile_and_its_refused_save_changes_nothing(client, monkeypatch):

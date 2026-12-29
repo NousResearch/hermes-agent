@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MemoryProviderConfig, MemoryProviderSetupInfo } from "@/lib/api";
+import type { MemoryProviderConfig } from "@/lib/api";
 import {
   isNotActiveYet,
   needsCredentials,
@@ -8,6 +8,7 @@ import {
   withOpenedSetup,
   withSetupResult,
   type MemoryProviderInfo,
+  type MemoryProviderSetupInfo,
 } from "@/lib/memory-provider-setup";
 
 describe("memory provider preparation", (): void => {

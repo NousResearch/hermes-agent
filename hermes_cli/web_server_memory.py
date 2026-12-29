@@ -325,11 +325,9 @@ def _memory_provider_is_configured(name: str, provider: Any) -> bool:
 
 
 def _memory_provider_status(row: dict[str, Any], setup: dict[str, Any], configured: bool, schema_fields: list) -> str:
-    from plugins.memory import parked_provider_notice
-
     if row["missing"]:
         return "missing"
-    if parked_provider_notice(row["name"]):  # plugins.disabled parks it: it will not load
+    if setup.get("parked_notice"):  # plugins.disabled parks it: it will not load
         return "unavailable"
     if not setup.get("dependencies_installed", True):
         return "unavailable"
@@ -350,9 +348,12 @@ def _missing_memory_provider(name: str) -> dict[str, Any]:
 
 def _evaluated_status_row(row: dict[str, Any]) -> dict[str, Any]:
     """The status row of one provider, loaded and with its dependency checks run."""
+    from plugins.memory import parked_provider_notice
+
     name, missing = row["name"], row["missing"]
     provider = None if missing else _load_memory_provider(name)
-    setup = _memory_provider_setup_info(name)
+    # The notice tells a client "turned off, not checked" from "dependencies not installed".
+    setup = {**_memory_provider_setup_info(name), "parked_notice": parked_provider_notice(name)}
     configured = False if missing else _memory_provider_is_configured(name, provider)
     schema_fields = [] if missing else _normalize_memory_provider_schema(name, provider)
     return {
@@ -369,16 +370,17 @@ def _not_loaded_status_row(row: dict[str, Any]) -> dict[str, Any]:
     """The status row of a provider that is not turned on, from its manifest alone. ``not_loaded`` says
     that ``available``, ``configured`` and ``setup.dependencies_installed`` were not looked up: the
     provider's settings route answers those once the user opens it."""
-    from plugins.memory import memory_provider_turned_off
+    from plugins.memory import parked_provider_notice
 
     name = row["name"]
+    notice = parked_provider_notice(name)
     return {
         "name": name,
         "description": row["description"],
         "available": False,
         "configured": False,
-        "status": "unavailable" if memory_provider_turned_off(name) else "needs_config",
-        "setup": _memory_provider_setup_info(name, run_checks=False),
+        "status": "unavailable" if notice else "needs_config",
+        "setup": {**_memory_provider_setup_info(name, run_checks=False), "parked_notice": notice},
         "not_loaded": True,
     }
 

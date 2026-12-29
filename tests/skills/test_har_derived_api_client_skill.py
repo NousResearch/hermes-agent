@@ -108,8 +108,9 @@ class _Context:
     def __init__(self, har_path): self.har_path, self.pages = har_path, []
     def new_page(self): return _Page()
     def close(self):
+        import json, os
         with open(self.har_path, "w", encoding="utf-8") as f:
-            f.write('{"log": {"entries": []}}')
+            json.dump({"log": {"entries": []}, "modeWhenWritten": oct(os.fstat(f.fileno()).st_mode & 0o777)}, f)
 
 class _Browser:
     contexts = []
@@ -129,26 +130,62 @@ def sync_playwright(): return _Playwright()
 '''
 
 
-@pytest.mark.platforms("posix")
-@pytest.mark.parametrize("script", ["har_capture.py", "har_capture_cdp.py"])
-@pytest.mark.parametrize("existing", [False, True], ids=["new-file", "replaces-a-shared-file"])
-def test_capture_writes_a_har_only_its_owner_can_read(tmp_path, script, existing):
-    """A HAR holds live cookies and tokens: both capturers leave it owner-only under an ordinary
-    022 umask, also when the output path already holds a file other users could read."""
+def _capture(tmp_path, script: str, har: Path) -> subprocess.CompletedProcess:
+    """Run a capture script as a real child process, under an ordinary 022 umask."""
     fake = tmp_path / "fake" / "playwright"
     fake.mkdir(parents=True)
     (fake / "__init__.py").write_text("", encoding="utf-8")
     (fake / "sync_api.py").write_text(_FAKE_PLAYWRIGHT, encoding="utf-8")
+    return subprocess.run(
+        [sys.executable, "-B", str(SKILL_DIR / "scripts" / script), "http://127.0.0.1:9/", str(har), "--wait", "0"],
+        env={**os.environ, "PYTHONPATH": str(fake.parent)}, umask=0o022,
+        capture_output=True, text=True, timeout=60, check=False)
+
+
+_CAPTURERS = pytest.mark.parametrize("script", ["har_capture.py", "har_capture_cdp.py"])
+
+
+@pytest.mark.platforms("posix")
+@_CAPTURERS
+@pytest.mark.parametrize("existing", [False, True], ids=["new-file", "replaces-a-shared-file"])
+def test_capture_writes_a_har_only_its_owner_can_read(tmp_path, script, existing):
+    """A HAR holds live cookies and tokens: both capturers leave it owner-only under an ordinary
+    022 umask, also when the output path already holds a file other users could read."""
     har = tmp_path / "out.har"
     if existing:
         har.write_text("old", encoding="utf-8")
         har.chmod(0o644)
 
-    done = subprocess.run(
-        [sys.executable, "-B", str(SKILL_DIR / "scripts" / script), "http://127.0.0.1:9/", str(har), "--wait", "0"],
-        env={**os.environ, "PYTHONPATH": str(fake.parent)}, umask=0o022,
-        capture_output=True, text=True, timeout=60, check=False)
+    done = _capture(tmp_path, script, har)
 
     assert done.returncode == 0, done.stderr
     assert json.loads(har.read_text(encoding="utf-8"))["log"]["entries"] == []
     assert har.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.platforms("posix")
+def test_local_capture_driver_creates_the_har_private(tmp_path):
+    """``har_capture.py`` does not write the HAR itself: the driver does, and it must create the
+    file private rather than have it tightened once the content is already in it."""
+    har = tmp_path / "out.har"
+
+    done = _capture(tmp_path, "har_capture.py", har)
+
+    assert done.returncode == 0, done.stderr
+    assert json.loads(har.read_text(encoding="utf-8"))["modeWhenWritten"] == "0o600"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root writes through a read-only mode")
+@_CAPTURERS
+def test_capture_still_refuses_to_replace_a_read_only_file(tmp_path, script):
+    """Tightening an existing file only removes other users' access: a HAR its owner made read-only
+    is still refused, as before, and keeps its content."""
+    har = tmp_path / "kept.har"
+    har.write_text("kept", encoding="utf-8")
+    har.chmod(0o444)
+
+    done = _capture(tmp_path, script, har)
+
+    assert done.returncode != 0
+    assert har.read_text(encoding="utf-8") == "kept"

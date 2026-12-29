@@ -13,11 +13,21 @@ NOTE: a failing action raises before the HAR is flushed -- you get no file.
 Fix the selector (try --headed to watch) and rerun.
 """
 import argparse
+import contextlib
 import os
+import stat
 import sys
 import time
 
 from playwright.sync_api import sync_playwright
+
+
+def _owner_only(path: str) -> None:
+    """Drop group/other access from an existing HAR file. The owner's own bits stay, so a file
+    made read-only on purpose still refuses the write; another user's file is left as it is."""
+    if os.path.isfile(path):
+        with contextlib.suppress(PermissionError):
+            os.chmod(path, stat.S_IMODE(os.stat(path).st_mode) & 0o700)
 
 
 def run_action(page, spec: str) -> None:
@@ -49,10 +59,8 @@ def main() -> int:
     args = ap.parse_args()
 
     # A HAR holds live cookies and tokens. The browser driver writes it and inherits this
-    # mask, so a new file is never readable by other users; an existing one is tightened first.
+    # mask, so the file it creates is not readable by other users.
     os.umask(0o077)
-    if os.path.isfile(args.har_path):
-        os.chmod(args.har_path, 0o600)
 
     with sync_playwright() as p:
         browser = p.chromium.launch(channel="chromium", headless=not args.headed)
@@ -70,6 +78,7 @@ def main() -> int:
                 pass  # some pages never fully idle; the trailing --wait covers it
         time.sleep(args.wait)
         context.close()  # flushes the HAR
+        _owner_only(args.har_path)  # a file that was already there, or a folder whose ACL beats the mask
         browser.close()
     print(f"HAR written: {args.har_path}")
     return 0

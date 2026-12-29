@@ -2,15 +2,17 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { setApiRequestProfile } from '@/api/client'
 import type { McpServers } from '@/lib/mcp-servers'
 import { queryClient } from '@/lib/query-client'
+import { $activeGatewayProfile } from '@/store/profile'
 import { $notifications, clearNotifications } from '@/store/notifications'
 
 import { useMcpServers } from './use-mcp-servers'
 
 const runProbe = vi.fn()
 
-vi.mock('./use-mcp-probes', () => ({ useMcpProbes: () => ({ probes: {}, runProbe, setProbe: vi.fn() }) }))
+vi.mock('./use-mcp-probes', () => ({ useMcpProbes: () => ({ probes: {}, resetForProfileSwitch: vi.fn(), runProbe, setProbe: vi.fn() }) }))
 const completeMcpOAuth = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/mcp-oauth-host', () => ({ completeMcpOAuth }))
@@ -204,4 +206,67 @@ it('a retry takes down the earlier notice, whose Sign out would delete the new s
   completeMcpOAuth.mockResolvedValue({ tools: [] })
   await act(() => result.current.authenticate('srv'))
   expect(offers()).toHaveLength(0)
+})
+
+it('a fixed MCP owner keeps its unsaved draft when the foreground chat profile changes', async () => {
+  const prior = $activeGatewayProfile.get()
+  try {
+    const { result } = await openPage({ mine: { command: 'a' } })
+    const edited = JSON.stringify({ mcpServers: { mine: { command: 'edited' } } })
+    act(() => result.current.setDraft(edited))
+    act(() => $activeGatewayProfile.set(prior === 'other-chat' ? 'third-chat' : 'other-chat'))
+
+    expect(result.current.draft).toEqual(edited)
+    expect(result.current.profilePending).toBe(false)
+  } finally {
+    cleanup()
+    $activeGatewayProfile.set(prior)
+  }
+})
+
+it('an actual owner switch keeps writes gated after a failed read until a successful retry', async () => {
+  const prior = $activeGatewayProfile.get()
+  let failed = false
+  const api = vi.fn(async ({ method, path, profile }) => {
+    if (path === '/api/config') {
+      if (failed) throw new Error('timed out')
+      return { mcp_servers: { [profile]: { command: 'read' } } }
+    }
+    return { ok: true, tools: [] }
+  })
+  vi.stubGlobal('hermesDesktop', { api })
+
+  try {
+    act(() => {
+      $activeGatewayProfile.set('mcp-old')
+      setApiRequestProfile('mcp-old')
+    })
+    const { result, rerender } = renderHook(({profile}: { profile?: string }) => useMcpServers({ gateway: null, profile }), {
+      initialProps: { profile: 'mcp-old' } as { profile?: string },
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    })
+
+    await waitFor(() => expect(result.current.names).toEqual(['mcp-old']))
+    act(() => result.current.setDraft(JSON.stringify({ mcpServers: { stale: { command: 'old' } } })))
+    failed = true
+    act(() => rerender({ profile: 'mcp-new' }))
+    await waitFor(() => expect(result.current.configFailed).toBe(true))
+
+    expect(result.current.profilePending).toBe(true)
+    await act(async () => result.current.setServerEnabled('stale', false))
+    expect(api.mock.calls.some(([request]) => request.method === 'PUT')).toBe(false)
+    expect(result.current.draft).not.toContain('stale')
+
+    failed = false
+    act(() => result.current.refetchConfig())
+    await waitFor(() => {
+      expect(result.current.profilePending).toBe(false)
+      expect(result.current.names).toEqual(['mcp-new'])
+    })
+    await waitFor(() => expect(result.current.draft).toContain('mcp-new'))
+  } finally {
+    cleanup()
+    $activeGatewayProfile.set(prior)
+    setApiRequestProfile(prior)
+  }
 })

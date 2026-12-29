@@ -410,13 +410,13 @@ To be asked in the turns you type as well, turn it on per tool:
 ```yaml
 approvals:
   ask_in_local_turns:
-    execute_code: true   # ask before each execute_code script in the turns I type
+    execute_code: true   # execute_code scripts in the turns I type go through approval too
     browser_exec: true   # the same for browser_exec
 ```
 
-Both entries are off by default, and nothing above changes until one is set. With an entry on, a turn you typed is decided the way a messaging turn is: under `manual` the prompt shows the whole script and a denied or unanswered script never runs; under `smart` the reviewer reads the script first and may approve it without a prompt; YOLO and `mode: off` still skip it. Allowing it for the session covers every later script of that tool in the session, not only the one shown. **Always** adds the tool's name to the profile's `command_allowlist`, which every session of that profile shares: it ends the prompt in messaging and API sessions too, and an entry already there keeps the prompt from appearing. Each profile reads its own value, and an administrator can pin it in the [managed scope](./managed-scope.md). The key adds no prompt anywhere else: cron jobs, `-q` runs, subagents and side tasks are decided as before.
+Both entries are off by default, and nothing above changes until one is set. With an entry on, a turn you typed is decided the way a messaging turn is: under `manual` the prompt carries the whole script (the classic CLI shows its first lines and a **Show full command** choice) and a denied or unanswered script never runs; under `smart` the reviewer reads the script first and may approve it without a prompt; YOLO and `mode: off` still skip it. Allowing it for the session covers every later script of that tool in the session, not only the one shown. **Always** saves the tool's name in the profile's `command_allowlist` (when the file can be written), which every session of that profile shares: it ends the prompt in messaging and API sessions too, and an entry already there keeps the prompt from appearing. Each profile reads its own value, and an administrator can pin it in the [managed scope](./managed-scope.md). The key adds no prompt anywhere else: cron jobs, `-q` runs, subagents and side tasks are decided as before.
 
-[`approvals.tools`](#per-tool-approval-policy-approvalstools) is the stricter choice: `execute_code: ask` there asks before every call in every session, YOLO included, an answer covers only that exact script, and the call is blocked where nobody can answer (cron jobs, `-q` runs).
+[`approvals.tools`](#per-tool-approval-policy-approvalstools) is the stricter choice: `execute_code: ask` there needs a person's answer for every script not yet allowed, in every session and under YOLO too. A session or Always answer covers only that exact script, and a script nobody has allowed is blocked where nobody can answer (cron jobs, `-q` runs).
 
 ### Text sent to a background process [#process-stdin]
 

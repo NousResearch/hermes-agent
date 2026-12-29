@@ -446,8 +446,11 @@ def _deny_rules_unverifiable(config) -> bool:
 
 
 def asks_in_local_turns(tool: str) -> bool:
-    """``approvals.ask_in_local_turns.<tool>``: whether a local viewer's own turn still asks for the whole script."""
-    return is_truthy_value(cfg_get(_get_approval_config(), "ask_in_local_turns", tool))
+    """``approvals.ask_in_local_turns.<tool>``: whether a local viewer's own turn still asks for the whole script.
+    Only ``true`` (or its text spellings) opts in: a list, mapping or number there is not a setting, so it reads
+    as off like a missing key instead of adding a prompt nobody asked for."""
+    value = cfg_get(_get_approval_config(), "ask_in_local_turns", tool)
+    return isinstance(value, (bool, str)) and is_truthy_value(value)
 
 
 def _get_approval_mode() -> str:

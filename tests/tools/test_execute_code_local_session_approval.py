@@ -444,8 +444,13 @@ ON, OFF = "  ask_in_local_turns:\n    execute_code: true\n", "  ask_in_local_tur
 @pytest.mark.parametrize("files,asks", [
     ({"user": ""}, False), ({"user": OFF}, False), ({"user": ON}, True),
     ({"user": "  ask_in_local_turns: true\n"}, False),
+    ({"user": "  ask_in_local_turns:\n    execute_code: [false]\n"}, False),
+    ({"user": "  ask_in_local_turns:\n    execute_code: {enabled: false}\n"}, False),
+    ({"user": "  ask_in_local_turns:\n    execute_code: 2\n"}, False),
+    ({"user": "  ask_in_local_turns:\n    execute_code: 'yes'\n"}, True),
     ({"user": OFF, "managed": ON}, True), ({"user": ON, "managed": OFF}, False),
-], ids=["unset", "off", "on", "bare-true", "managed-on-wins", "managed-off-wins"])
+], ids=["unset", "off", "on", "bare-true", "list", "mapping", "number", "text-yes", "managed-on-wins",
+        "managed-off-wins"])
 def test_the_key_is_read_from_config_yaml_and_the_managed_scope_pins_it(config_files, files, asks):
     config_files(**files)
     assert approval_context.asks_in_local_turns("execute_code") is asks

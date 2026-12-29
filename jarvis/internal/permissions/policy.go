@@ -19,6 +19,7 @@ type Effect string
 // Effects.
 const (
 	Read        Effect = "read"
+	Internal    Effect = "internal" // only the agent's own records, which the user can see and undo
 	Write       Effect = "write"
 	Destructive Effect = "destructive"
 )
@@ -79,12 +80,12 @@ func Decide(r Request) Decision {
 			return Decision{Deny, fmt.Sprintf("missing permission %s", p)}
 		}
 	}
-	d := Decision{Allow, "read-only action"}
+	d := Decision{Allow, "changes nothing outside the agent's own records"}
 	switch {
 	case r.Rule != "":
 		d = Decision{r.Rule, "rule set by the user"}
 	case r.RiskFree:
-	case r.Effect != Read:
+	case r.Effect != Read && r.Effect != Internal:
 		d = Decision{Ask, "this action changes something"}
 	}
 	if r.Effect == Destructive && d.Verdict == Allow && !r.RiskFree {

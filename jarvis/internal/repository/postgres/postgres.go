@@ -112,13 +112,22 @@ func translate(err error) error {
 	}
 	switch pg.Code {
 	case "23505":
-		return fmt.Errorf("%w: %s", apperr.ErrConflict, pg.ConstraintName)
+		return &constraintError{apperr.ErrConflict, pg}
 	case "23503":
-		return fmt.Errorf("%w: %s", apperr.ErrNotFound, pg.ConstraintName)
+		return &constraintError{apperr.ErrNotFound, pg}
 	default:
 		return err
 	}
 }
+
+// constraintError keeps the database error for violates and hides its text, which may hold data.
+type constraintError struct {
+	kind error
+	pg   *pgconn.PgError
+}
+
+func (e *constraintError) Error() string   { return e.kind.Error() + ": " + e.pg.ConstraintName }
+func (e *constraintError) Unwrap() []error { return []error{e.kind, e.pg} }
 
 // violates reports whether err breaks the named constraint.
 func violates(err error, constraint string) bool {

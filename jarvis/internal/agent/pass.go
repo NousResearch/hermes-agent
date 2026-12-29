@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -194,7 +195,7 @@ func (p *pass) exhausted() string {
 // recall attaches relevant memories to the message that started the run, once.
 func (p *pass) recall(ctx context.Context) error {
 	last := &p.messages[len(p.messages)-1]
-	if p.engine.Recaller == nil || p.run.Iterations > 0 || last.Role != llm.RoleUser || last.Kind != conversation.KindMessage || last.Context != "" {
+	if p.engine.Recaller == nil || !slices.Contains(p.principal.Permissions, permissions.MemoryRead) || p.run.Iterations > 0 || last.Role != llm.RoleUser || last.Kind != conversation.KindMessage || last.Context != "" {
 		return nil
 	}
 	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)

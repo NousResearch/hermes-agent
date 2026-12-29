@@ -86,7 +86,9 @@ func migratedTemplate(ctx context.Context, base string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, err = postgres.Migrate(ctx, pool, migrations.FS)
+	if _, err = postgres.Migrate(ctx, pool, migrations.FS); err == nil {
+		_, err = postgres.New(pool).EnsureVector(ctx)
+	}
 	pool.Close()
 	if err != nil {
 		return "", err

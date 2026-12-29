@@ -71,6 +71,27 @@ func (p *Provider) Complete(ctx context.Context, req llm.Request, onEvent llm.St
 	return resp, nil
 }
 
+// Embedder decorates an embedder the same way. Placeholders are not restored: vectors have no text.
+type Embedder struct {
+	next llm.Embedder
+	pii  bool
+}
+
+// WrapEmbedder always removes credentials; pii also masks personal data.
+func WrapEmbedder(next llm.Embedder, pii bool) *Embedder { return &Embedder{next, pii} }
+
+// Model implements llm.Embedder.
+func (e *Embedder) Model() string { return e.next.Model() }
+
+// Embed implements llm.Embedder.
+func (e *Embedder) Embed(ctx context.Context, kind llm.EmbedKind, texts []string) ([][]float32, error) {
+	masked := make([]string, len(texts))
+	for i, t := range texts {
+		masked[i] = newMask(e.pii).hide(t)
+	}
+	return e.next.Embed(ctx, kind, masked)
+}
+
 func emitNonEmpty(f llm.StreamFunc, kind llm.EventKind, s string) {
 	if s != "" {
 		f.Emit(kind, s)

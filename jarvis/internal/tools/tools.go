@@ -207,7 +207,7 @@ func validate(t Tool, d Definition) error {
 		return errors.New("the ID must look like group.action, with at most 64 characters")
 	case d.Description == "":
 		return errors.New("a description is required")
-	case !slices.Contains([]permissions.Effect{permissions.Read, permissions.Write, permissions.Destructive}, d.Effect):
+	case !slices.Contains([]permissions.Effect{permissions.Read, permissions.Internal, permissions.Write, permissions.Destructive}, d.Effect):
 		return fmt.Errorf("unknown effect %q", d.Effect)
 	case !slices.Contains([]Location{Local, Remote, Device}, d.Location):
 		return fmt.Errorf("unknown location %q", d.Location)

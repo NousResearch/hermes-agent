@@ -127,6 +127,14 @@ def test_a_readable_path_stays_as_written(hermes_home, capsys, url: str) -> None
     assert _listed_targets(capsys)["s"] == url
 
 
-def test_text_around_a_masked_url_stays() -> None:
-    shown = redact_mcp_probe_text(f"refused (see https://m.test/s/{_OPAQUE}). Retry 'https://m.test/{_OPAQUE}/sse', then ask.")
-    assert shown == "refused (see https://m.test/s/***). Retry 'https://m.test/***/sse', then ask."
+@pytest.mark.parametrize("value", [_OPAQUE, "kJxQ-zLmVb-nTrwY-pcHds-QwErT"], ids=["run", "urlsafe"])
+@pytest.mark.parametrize("text", [
+    "refused (see https://m.test/s/{}). Retry 'https://m.test/{}/sse', then ask.",
+    "refused \u201chttps://m.test/s/{}\u201d",
+    "refused `https://m.test/s/{}`",
+    "https://m.test/team's/{}/mcp",
+    "https://m.test/s/{},https://m.test/s/{}",
+    '{{\\"url\\": \\"https://m.test/s/{}\\"}}',
+], ids=["sentence", "curly-quotes", "backticks", "apostrophe-in-path", "two-urls", "escaped-json"])
+def test_only_the_value_in_a_url_is_replaced(text: str, value: str) -> None:
+    assert redact_mcp_probe_text(text.format(value, value)) == text.format("***", "***")

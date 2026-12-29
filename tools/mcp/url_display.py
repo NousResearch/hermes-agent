@@ -10,7 +10,10 @@ and loads newer modules beside them, so a name added to those would fail there.
 
 import re
 
-_URL_PATH_RE = re.compile(r"(https?://[^\s/?#'\"<>]+)(/[^\s?#'\"<>]*)", re.IGNORECASE)
+_URL_PATH_RE = re.compile(r'(https?://[^\s/?#"<>]+)(/[^\s?#"<>]*)', re.IGNORECASE)
+# Matches the value itself, not "up to a closing character": quotes, brackets and commas may follow a URL
+# in prose, and an apostrophe may also be part of its path.
+_VALUE_RE = re.compile(r"[A-Za-z0-9_-](?:[A-Za-z0-9_.~%+=-]*[A-Za-z0-9_=-])?")
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 _LONG_RUN_RE = re.compile(r"[A-Za-z0-9]{16,}")
 # base64url draws "-" and "_" too, which can cut a generated value into runs shorter than the one above.
@@ -33,13 +36,8 @@ def _looks_random(segment: str) -> bool:
     return mixed >= 2 and mixed * 2 >= len(atoms)
 
 
-def _mask_segment(part: str) -> str:
-    core = part.rstrip(").,;:!]}")  # prose that follows a URL ends its last segment
-    return "***" + part[len(core):] if _looks_random(core) else part
-
-
 def _mask_path(match: "re.Match[str]") -> str:
-    return match.group(1) + "/".join(_mask_segment(part) for part in match.group(2).split("/"))
+    return match.group(1) + _VALUE_RE.sub(lambda m: "***" if _looks_random(m.group()) else m.group(), match.group(2))
 
 
 def mask_url_path_values(text: str) -> str:

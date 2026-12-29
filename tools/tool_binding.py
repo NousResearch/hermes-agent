@@ -60,22 +60,31 @@ def bind_policy(name) -> None:
         _current.set(_Binding(name, registry.get_entry(name)))
 
 
-def expect_prompt() -> None:
-    """A plugin's approval request starts: a prompt of an earlier request in this context does not count."""
-    _prompted.set(False)
+def expect_prompt():
+    """A plugin's approval request starts; ``prompt_seen`` ends it with what this returns."""
+    return _prompted.set(False)
+
+
+def prompt_seen(token) -> bool:
+    """Whether the request was put to a person. A request made while another one's prompt is open (a hook
+    of that prompt calling a tool) leaves the outer one's answer as it was."""
+    seen = _prompted.get()
+    _prompted.reset(token)
+    return seen
 
 
 def note_prompt(answerer=None) -> None:
-    """The approval gate goes on to ask (approval/gate.py). A saved grant, a bypass and an unattended mode
-    return before this, and an automated answerer (a subagent's auto-approve callback) is not a person."""
+    """The approval gate puts its question to a person now (approval/gate.py): a gateway card, or a CLI prompt
+    unless an automated answerer (a subagent's auto-approve callback) takes it. A saved grant, a setting that
+    turns approvals off and an unattended mode return before this."""
     if not getattr(answerer, "_is_auto_approve", False):
         _prompted.set(True)
 
 
-def note_asked(name: str) -> None:
-    """A person approved this call just now: hold it to the registration they were asked about."""
+def note_asked() -> None:
+    """A person approved the call being checked just now: hold it to the registration they were asked about."""
     bound = _current.get()
-    if _prompted.get() and isinstance(bound, _Binding) and bound.name == name:
+    if isinstance(bound, _Binding):
         _current.set(replace(bound, asked=True))
 
 

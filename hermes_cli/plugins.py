@@ -36,7 +36,7 @@ from hermes_cli.commands import registered_command_key
 from hermes_cli.config import load_config_readonly
 from hermes_cli.config_env_routing import note_loaded_plugin_env
 from hermes_cli.middleware import VALID_MIDDLEWARE
-from tools.tool_binding import begin_policy, expect_prompt, note_asked
+from tools.tool_binding import begin_policy, expect_prompt, note_asked, prompt_seen
 from hermes_cli.plugin_capabilities import plugin_capability_granted
 from hermes_cli.plugin_sdk import LegacyNotices
 from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV, legacy_relay_plugin_keys
@@ -1522,11 +1522,12 @@ def _resolve_block_from_details(
             approval_tokens = set_current_observability_context(
                 turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id, tool_name=tool_name)
         effect = _connector_effect(tool_name, details, args)
-        expect_prompt()
+        prompt = expect_prompt()
         try:
             result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
                                            effect=effect)
         finally:
+            asked = prompt_seen(prompt)
             if approval_tokens is not None:
                 with suppress(Exception):
                     reset_current_observability_context(approval_tokens)
@@ -1536,7 +1537,8 @@ def _resolve_block_from_details(
         return f"BLOCKED: plugin approval gate failed for {tool_name}"
     if not result.get("approved"):
         return str(result.get("message") or f"BLOCKED: plugin approval required for {tool_name}")
-    note_asked(tool_name)
+    if asked:
+        note_asked()
     if effect is not None:
         # The caller freezes this before execution middleware runs (tools/calls.py).
         from tools.connectors.effects import note_approved

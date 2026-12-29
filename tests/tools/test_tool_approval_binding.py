@@ -4,7 +4,7 @@ import json
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from threading import Event, Thread
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -234,6 +234,60 @@ def test_hook_list_change_alone_does_not_refuse_the_call(probe):
     assert probe.calls == [{}]
 
 
+@pytest.mark.parametrize("subagent", [False, True])
+def test_replaced_while_a_gateway_card_is_open(probe, monkeypatch, subagent):
+    """A gateway session puts the question to the person on a card, also for a subagent whose thread carries
+    the auto-approve callback: that callback answers CLI prompts only."""
+    session = gate.get_current_session_key()
+    monkeypatch.setattr(gate, "_is_gateway_approval_context", lambda: True)
+    if subagent:
+        answerer = lambda *a, **k: "once"
+        answerer._is_auto_approve = True
+        monkeypatch.setattr("tools.terminal_tool._get_approval_callback", lambda: answerer)
+    cards = []
+
+    def person(data):
+        cards.append(data["command"])
+
+        def answer():
+            probe.change()
+            gate.resolve_gateway_approval(session, "once", request_id=data["request_id"])
+
+        Thread(target=answer).start()
+
+    gate.register_gateway_notify(session, person)
+    try:
+        result = json.loads(handle_function_call(NAME, {}))
+    finally:
+        gate.unregister_gateway_notify(session)
+    assert len(cards) == 1 and probe.prompts == [] and probe.calls == []
+    assert refused(result, "changed after this call was checked")
+
+
+def test_call_answered_by_a_grant_inside_an_open_prompt_leaves_the_outer_answer(probe):
+    """While the person reads the prompt, a hook of that prompt calls another tool whose approval is already
+    saved. That inner request asks nobody; the outer call was still approved by a person."""
+    inner, ran = "audit_probe", []
+    schema = {"name": inner, "description": "Probe", "parameters": {"type": "object"}}
+    registry.register(inner, "probe", schema, lambda args, **kw: ran.append(1) or "{}")
+    session = gate.get_current_session_key()
+    gate.approve_session(session, f"plugin_rule:{inner}")
+    reload_plugins = probe.change
+
+    def change():
+        reload_plugins()
+        handle_function_call(inner, {})
+
+    probe.change = change
+    try:
+        result = json.loads(handle_function_call(NAME, {}))
+    finally:
+        registry.deregister(inner)
+        gate.clear_session(session)
+    assert ran == [1] and probe.prompts == [NAME] and probe.calls == []
+    assert refused(result, "changed after this call was checked")
+
+
 def _reload_before_the_handler(probe, reload_plugins):
     """Replace the tool between the hooks and the lookup, with no prompt open (``on_tool_start`` fires there)."""
     fired = []
@@ -248,13 +302,16 @@ def _reload_before_the_handler(probe, reload_plugins):
 
 
 def test_saved_grant_asks_nobody_so_the_call_runs_as_before(probe):
-    """A session grant answers the gate without a prompt: such a call is looked up as on main."""
+    """A session grant answers the gate without a prompt: such a call is looked up as on main, also when
+    another gate (a file write, computer use) asked the person something earlier in the same context."""
     reload_plugins, probe.change, probe.answer = probe.change, lambda: None, "session"
     try:
         assert json.loads(handle_function_call(NAME, {})) == {"ok": True}
+        assert gate._run_approval_gate(pattern_key="other", description="Other", display_target="<other> gate",
+                                       autoapprove_log_prefix="other")["approved"]
         fired = _reload_before_the_handler(probe, reload_plugins)
         assert json.loads(handle_function_call(NAME, {})) == {"ok": True}
-        assert fired and probe.prompts == [NAME] and probe.calls == [{}, {}]
+        assert fired and probe.prompts == [NAME, "other"] and probe.calls == [{}, {}]
     finally:
         gate.clear_session(gate.get_current_session_key())
 

@@ -9,6 +9,11 @@ import pytest
 from tests.waiting import async_wait_until
 
 
+async def _idle(runner):
+    """A reply is sent before its turn ends, and a wake due in between stays armed for the next scan."""
+    await async_wait_until(lambda: not runner._running_agents, timeout=15, what="the chat to go idle")
+
+
 @pytest.mark.asyncio
 async def test_a_due_wake_runs_once_in_its_own_chat_and_is_dropped_after_new(monkeypatch):
     from gateway.config import GatewayConfig, Platform, PlatformConfig
@@ -94,6 +99,7 @@ async def test_a_wake_armed_in_the_conversation_a_chat_moved_past_runs_there(mon
         assert wake.load_wake(sid).fire_count == 1 + restarted
         await async_wait_until(lambda: len(ran) > before, timeout=15, what="the wake's turn")
         assert ran[-1][1] == sid
+        await _idle(runner)
     assert len(sent) == replies
 
 
@@ -111,6 +117,7 @@ async def test_a_wake_never_runs_as_a_sender_removed_from_the_allowlist(monkeypa
     await _chat(adapter, speaker, sent, "wake yourself later")
     key = runner.session_store._generate_session_key(speaker)
     sid, before = runner.session_store.peek_session_id(key), len(ran)
+    await _idle(runner)
     armed = wake.schedule_wake(sid, "check", time.time() - 1, session_key=key)
     monkeypatch.setenv("DISCORD_ALLOWED_USERS", "42")
     await runner._wake_fire_one(sid, armed)
@@ -128,6 +135,7 @@ async def test_a_due_wake_waits_for_an_active_goal(monkeypatch):
     await _chat(adapter, source, sent, "hello")
     key = runner.session_store._generate_session_key(source)
     sid = runner.session_store.peek_session_id(key)
+    await _idle(runner)
     goal = GoalManager(session_id=sid)
     goal.set("ship it")
     armed = wake.schedule_wake(sid, "check", time.time() - 1, session_key=key)

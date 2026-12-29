@@ -47,6 +47,20 @@ from cron.lifecycle_guard import contains_gateway_lifecycle_command
     "(Get-ScheduledTask -TaskName Hermes_Gateway) | Unregister-ScheduledTask -Confirm:$false",
     "Get-ScheduledTask -TaskName Hermes_Gateway* | ForEach-Object { Stop-ScheduledTask -InputObject $_ }",
     "Stop-ScheduledTask -InputObject (Get-ScheduledTask -TaskName Hermes_Gateway)",
+    # ...over several lines, and as a later statement of a block
+    "Get-ScheduledTask -TaskName Hermes_Gateway |\n  Where-Object { $_.State -eq 'Running' } |\n  Stop-ScheduledTask",
+    "Get-ScheduledTask -TaskName Hermes_Gateway |\r\n  Where-Object State -eq Running |\r\n  Stop-ScheduledTask",
+    "Get-ScheduledTask -TaskName Hermes_Gateway | ForEach-Object { Write-Host $_; Stop-ScheduledTask -InputObject $_ }",
+    "Get-ScheduledTask -TaskName Hermes_Gateway | ForEach-Object {\n  Write-Host $_\n  Stop-ScheduledTask -InputObject $_\n}",
+    # PowerShell and batch line continuations
+    "Stop-ScheduledTask `\n  -TaskName Hermes_Gateway",
+    "schtasks ^\n  /end ^\r\n  /tn Hermes_Gateway",
+    # A group or a descriptor redirect before the task name does not end the command.
+    "schtasks /end /s $(hostname) /tn Hermes_Gateway",
+    "schtasks /end 2>&1 /tn Hermes_Gateway",
+    "Stop-ScheduledTask -CimSession (New-CimSession) -TaskName Hermes_Gateway",
+    "Stop-ScheduledTask -CimSession (New-CimSession -Name (hostname)) -TaskName Hermes_Gateway",
+    "Get-ScheduledTask -TaskName Hermes_Gateway 2>&1 | Stop-ScheduledTask",
     # case-insensitive, and the hyphen/dot spellings of the label
     "SCHTASKS /END /TN HERMES_GATEWAY",
     "schtasks /end /tn hermes-gateway",
@@ -78,6 +92,12 @@ def test_windows_scheduled_task_gateway_ops_are_blocked(command):
     "Stop-ScheduledTask -TaskName BackupJob -PassThru | Out-File hermes_gateway.log",
     "Get-Content hermes_gateway.log | Select-String Disable-ScheduledTask",
     "Get-ScheduledTask -TaskName Hermes_Gateway || Stop-ScheduledTask -TaskName BackupJob",
+    # Nor is one on the next line, or after a block or group that is already closed.
+    "Get-ScheduledTask -TaskName Hermes_Gateway\nStop-ScheduledTask -TaskName BackupJob",
+    "Get-ScheduledTask -TaskName Hermes_Gateway\nGet-ScheduledTask -TaskName BackupJob | Stop-ScheduledTask",
+    "Get-ScheduledTask -TaskName Hermes_Gateway | ForEach-Object { $_.State }; Stop-ScheduledTask -TaskName BackupJob",
+    "Stop-ScheduledTask -CimSession (New-CimSession) -TaskName BackupJob; Get-ScheduledTask -TaskName Hermes_Gateway",
+    "schtasks /end /tn BackupJob 2>&1 & schtasks /query /tn Hermes_Gateway",
 ])
 def test_benign_and_unrelated_scheduled_task_commands_are_not_blocked(command):
     assert not contains_gateway_lifecycle_command(command), f"should allow: {command!r}"
@@ -95,9 +115,14 @@ def test_windows_branch_matches_the_other_platforms_for_the_same_intent():
     "systemctl disable --now " * 2600,
     "hermes_gateway | " * 3800,
     "-m hermes_cli -p x " * 3000,
+    "hermes_gateway { " * 3800,
+    "hermes_gateway |\n" * 3800,
+    "hermes_gateway {" + "\n" * 60000,
+    "schtasks (" * 6000,
+    "systemctl reload (x) " * 3000,
 ], ids=[
     # Short ids: pytest puts the id in an environment variable, and Windows refuses one over 32,767 characters.
-    "schtasks", "systemctl", "pipes", "module",
+    "schtasks", "systemctl", "pipes", "module", "blocks", "pipe-lines", "blank-lines", "open-groups", "groups",
 ])
 def test_long_line_without_a_match_is_scanned_quickly(line):
     """The scan holds the GIL, so it must not go cubic on a line within the 64 KiB budget."""

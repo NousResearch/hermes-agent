@@ -281,6 +281,12 @@ class TestGatewayLifecyclePattern:
         "python -um hermes_cli.main gateway stop",
         "python -Im hermes_cli.main gateway restart",
         'subprocess.run([sys.executable, "-uBm", "hermes_cli.main", "gateway", "stop"])',
+        # PowerShell and batch line continuations.
+        "python -m hermes_cli.main `\n  gateway stop",
+        "python -m hermes_cli.main ^\r\n  gateway stop",
+        # A group or a descriptor redirect before the unit does not end the command.
+        "systemctl --user reload 2>&1 hermes-gateway",
+        "systemctl --user disable $(echo -q) --now hermes-gateway",
     ])
     def test_module_spelling_and_systemctl_stop_verbs_are_blocked(self, text):
         assert _contains_gateway_lifecycle_command(text), f"Should match: {text!r}"
@@ -306,6 +312,11 @@ class TestGatewayLifecyclePattern:
         "python -m unrelated_module gateway stop",
         "python -m hermes_cli.other gateway stop",
         "python -um hermes_cli.main gateway status",
+        "systemctl --user reload nginx 2>&1 & systemctl --user status hermes-gateway",
+        "systemctl --user reload $(cat unit); systemctl --user status hermes-gateway",
+        # Markdown code at a line end is not a line continuation, and a group in prose is still a word.
+        "Look at `hermes gateway`\nrestart counts",
+        "Report how often the Hermes (v2) gateway restart happened",
     ])
     def test_module_spelling_and_systemctl_negative_controls_stay_allowed(self, text):
         assert not _contains_gateway_lifecycle_command(text), f"Should NOT match: {text!r}"
@@ -388,6 +399,7 @@ class TestProfileFlagGatewayLifecycle:
         "python -m hermes_cli.main -p zeus gateway restart",
         "python3 -m hermes_cli --profile=zeus gateway stop",
         "python -um hermes_cli.main -p zeus gateway restart",
+        "python -m hermes_cli.main -p zeus ^\n  gateway restart",
         # Python argv lists, where quotes and commas sit between the words.
         'subprocess.run([sys.executable, "-m", "hermes_cli.main", "-p", "zeus", "gateway", "restart"])',
         'subprocess.run(["hermes", "--profile=zeus", "gateway", "stop"])',
@@ -412,6 +424,7 @@ class TestProfileFlagGatewayLifecycle:
         "hermes --profile=venus gateway stop",
         "hermes -p venus -v gateway restart",
         "python -m hermes_cli.main -p venus gateway restart",
+        "python -m hermes_cli.main -p venus ^\n  gateway restart",
         'subprocess.run([sys.executable, "-m", "hermes_cli.main", "-p", "venus", "gateway", "restart"])',
     ])
     def test_sibling_allowed(self, text):

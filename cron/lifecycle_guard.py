@@ -86,14 +86,17 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     # Branch F: Windows Scheduled Task ops, the analog of B/C: `hermes_cli/gateway_windows.py` runs the
     # gateway as the task `Hermes_Gateway[_<profile>]`. The task name may precede or follow the op flag, and
     # the cmdlets accept it from a pipeline, where the cmdlet must lead a later stage (or a block in one):
-    # elsewhere its name is only an argument (`| Select-String Stop-ScheduledTask`). `/change` counts only
+    # elsewhere its name is only an argument (`| Select-String Stop-ScheduledTask`). A pipeline goes on after a
+    # newline that follows `|`, and in a block the cmdlet may lead a later statement. `/change` counts only
     # with `/disable` (a stop that survives a boot, like launchctl `disable`); `/run`, `/create` and queries
     # stay allowed, as `start` does.
-    # Lookaheads keep the words order-free without nesting a wildcard three deep (cubic on a long line).
+    # Lookaheads keep the words order-free without nesting a wildcard three deep (cubic on a long line). A
+    # name-first match starts at the last name before the cmdlet, so a line of names is not scanned from each.
     r"|(?:\bschtasks\b(?=[^\n;|&)]*\bhermes[_.\-]?gateway)"
     r"(?:[^\n;|&)]*/(?:end|delete)\b|(?=[^\n;|&)]*/change\b)[^\n;|&)]*/disable\b))"
     r"|(?:\b(?:stop|unregister|disable)-scheduledtask\b[^\n;|&)]*\bhermes[_.\-]?gateway)"
-    r"|(?:\bhermes[_.\-]?gateway[^\n;&]*(?<!\|)[|{]\s*(?:stop|unregister|disable)-scheduledtask\b)"
+    r"|(?:\bhermes[_.\-]?gateway(?:(?!hermes[_.\-]?gateway)[^\n;&]|(?<=\|)\r?\n)*"
+    r"(?:(?<!\|)[|{]\s*|\{(?:[^{};\n]*+[;\n][ \t]*+)+)(?:stop|unregister|disable)-scheduledtask\b)"
 )
 
 # Branch E: process killers whose TARGET is the interpreter image hosting the gateway. A supervised
@@ -261,6 +264,13 @@ def contains_host_interpreter_kill(text: str) -> bool:
 # positives across genuinely separate lines.
 _SHELL_LINE_CONTINUATION = re.compile(r"\\\r?\n[ \t]*")
 
+# PowerShell (a backtick after whitespace; without it, Markdown code at a line end would join) and batch (`^`)
+# continue a line too. A POSIX shell does not, so joining there would hide the next line's command from the
+# token passes: only the extra look in `_one_command_view` joins them.
+_WINDOWS_LINE_CONTINUATION = re.compile(r"(?:(?<=[ \t])`|\^)\r?\n[ \t]*")
+# A balanced group (one level of nesting) or a descriptor redirect (`2>&1`): its `)` or `&` ends no command.
+_GROUP_OR_FD_REDIRECT = re.compile(r"\((?:[^()\n]|\([^()\n]*\))*+\)|[\d*]?>&\d")
+
 # Python argv-list punctuation (`subprocess.run(["launchctl", "bootout", ...])`) separates exec'd
 # words with brackets/commas. Stripped only for the token-join re-scan, never from raw text.
 # See #68289.
@@ -415,6 +425,13 @@ def _names_own_profile_lifecycle(text: str) -> bool:
     return bool(named) and _named_profile_is_current(named)
 
 
+def _one_command_view(text: str) -> str:
+    """*text* with Windows continuations joined, and groups and descriptor redirects reduced to a `.` (a word, so
+    `Hermes (v2) gateway restart` in prose does not become adjacent). Looked at beside the text, never instead of
+    it: a group can hold the target."""
+    return _GROUP_OR_FD_REDIRECT.sub(".", _WINDOWS_LINE_CONTINUATION.sub(" ", text))
+
+
 def _contains_launchctl_gateway_lifecycle(normalized_text: str) -> bool:
     """Order-independent companion to Branch B — see the verbs regex comment."""
     return bool(_LAUNCHCTL_LIFECYCLE_VERBS_RE.search(normalized_text)) and bool(
@@ -464,6 +481,9 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
     # allowed.
     if _names_own_profile_lifecycle(normalized):
         return True
+    view = _one_command_view(normalized)
+    if view != normalized and (_GATEWAY_LIFECYCLE_PATTERN.search(view) or _names_own_profile_lifecycle(view)):
+        return True
     # Token-aware pass. Tokens are also re-joined with Python argv-list punctuation stripped, since
     # `subprocess.run(["launchctl", "bootout", ...])` separates argv words with commas/brackets.
     # Token-aware second pass (#80269): re-run the pattern on shell-tokenized segments where quotes/escapes
@@ -490,8 +510,8 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
 def first_gateway_lifecycle_match(text: str) -> Optional[str]:
     """The command-shaped span ``contains_gateway_lifecycle_command`` keys on, for rejection text.
 
-    Covers the raw and shell-tokenized regex passes; None when only the profile-flag, split-label
-    launchctl or interpreter-kill pass fired (callers then fall back to a generic message).
+    Covers the raw and shell-tokenized regex passes; None when only the profile-flag, one-command
+    view, split-label launchctl or interpreter-kill pass fired (callers then fall back to a generic message).
     """
     from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 

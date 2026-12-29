@@ -1321,19 +1321,39 @@ def _scan_extra_root(root: Path, skill_files, tier: int, log_fmt: str,
     return rows
 
 
-def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict[str, list[tuple[str, str]]]) -> None:
-    """Index rows under each entry's ``load_name`` (what skill_view accepts)."""
+def _fallback_path(entry: dict, roots: list[tuple[int, Path]]) -> Optional[str]:
+    """The path that lists *entry* when its name cannot be shown, or None when the path reads back as
+    another name (agent.skills_index_delta) or skill_view would load something else by it."""
+    path = entry["path_name"]
+    # skill_view reads any ":" as plugin:skill, before it looks at the disk.
+    if not path or "," in path or ":" in path or path != path.strip():
+        return None
+    # The catalog lists SKILL.md files only; skill_view also takes a flat <path>.md.
+    from tools.skills_tool import _collect_skill_candidates  # health: allow PLC0415 -- skills_tool registers tools at import; needed only for a flagged name
+    found = _collect_skill_candidates(path, None, [d for tier, d in roots if tier <= entry["tier"]])
+    return path if all(skill_dir for skill_dir, _ in found) else None
+
+
+def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict[str, list[tuple[str, str]]],
+                           roots: list[tuple[int, Path]]) -> bool:
+    """Index rows under each entry's ``load_name`` (what skill_view accepts). True when a row depended on
+    flat ``<name>.md`` files, which the prompt cache key does not track."""
     from agent.skill_utils import TIER_PROJECT
+    used_fallback = False
     for entry in (e for e in visible_entries if e["load_name"]):
         desc = entry.get("description", "")
         if entry["tier"] == TIER_PROJECT:
             desc = f"[project] {desc}".strip()
         category = _index_label(entry.get("category")) or "general"
-        path = entry["path_name"]
-        if path and ("," in path or ": " in path):  # agent.skills_index_delta would read it back as other names
-            path = None
-        if name := _index_label(entry["load_name"], path):
+        if category.lstrip().startswith("- ") or "[names only]:" in category:  # its header would read as skill rows
+            category = "general"
+        name = _index_label(entry["load_name"])
+        if name is None:
+            used_fallback = True
+            name = _index_label(_fallback_path(entry, roots))
+        if name:
             skills_by_category.setdefault(category, []).append((name, desc))
+    return used_fallback
 
 
 # Everything str.splitlines() ends a line on. An index row is one physical line (the turn-delta
@@ -1381,18 +1401,19 @@ def _index_description(desc: str) -> str:
     """*desc* for its index row; one that carries instructions is replaced, the skill stays listed."""
     shown, findings = _index_field(desc)
     if not findings:
-        return shown
+        return shown if _HIDDEN_RE.sub("", shown).strip() else ""  # "- name: " would read back as the name "name:"
     logger.warning("Skill description left out of the skills index (%s): %r", ", ".join(findings), desc)
     return "[BLOCKED: description contained potential prompt injection]"
 
 
 @lru_cache(maxsize=4096)
-def _index_label(*candidates: Optional[str]) -> Optional[str]:
-    """The first candidate name the index can show unchanged (skill_view needs the exact text), else None."""
-    for name in filter(None, candidates):
-        if _index_field(name) == (name, []):
-            return name
-        logger.warning("Skill or category name cannot be shown in the skills index: %r", name)
+def _index_label(name: Optional[str]) -> Optional[str]:
+    """*name* if the index can show it unchanged (skill_view needs the exact text), else None."""
+    if not name:
+        return None
+    if _index_field(name) == (name, []):
+        return name
+    logger.warning("Skill or category name cannot be shown in the skills index: %r", name)
     return None
 
 
@@ -1499,8 +1520,9 @@ def _build_skills_system_prompt_inner(
         tuple(sorted(compact_categories or ())),
         _oneshot_prompt_variant(), tuple(plugin_rows), tuple(gateway_rows), get_skill_desc_limit(),
     )
-    # App presence and runtime environments are not in the key. An index with an app-gated row (any tier) is
-    # re-derived on every build; one with environment-gated rows is reused only while every tag it saw keeps
+    # App presence, flat <name>.md files and runtime environments are not in the key. An index with an app-gated
+    # row (any tier) or a name that needed _fallback_path is re-derived on every build; one with
+    # environment-gated rows is reused only while every tag it saw keeps
     # its verdict (kanban is context-dependent and never memoized; the other detectors answer from cache).
     with _SKILLS_PROMPT_CACHE_LOCK:
         # Transfer ownership once. The worker cannot publish into this batch after the pop.
@@ -1578,7 +1600,7 @@ def _build_skills_system_prompt_inner(
         for entry, ok in rows], skills_dir.parent)
     visible_entries = [e for e in resolve_skill_catalog(loadable)
                        if e["visible"] and e["status"] != "shadowed" and not is_disabled_entry(e, disabled)]
-    _label_visible_entries(visible_entries, skills_by_category)
+    used_fallback = _label_visible_entries(visible_entries, skills_by_category, [*extra_roots, (TIER_LOCAL, skills_dir)])
     # Qualified names (gateway:guide, plugin:skill) cannot collide with on-disk load_names. Gateway rows go
     # first because skill_view resolves a managed gateway name before a plugin skill of the same name.
     listed = {name for entries in skills_by_category.values() for name, _ in entries}
@@ -1605,7 +1627,7 @@ def _build_skills_system_prompt_inner(
         logger.debug("Skills changed while the index was built; not caching it")
         return result
     with _SKILLS_PROMPT_CACHE_LOCK:
-        _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated, tuple(verdicts.items()))
+        _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated or used_fallback, tuple(verdicts.items()))
         _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
         while len(_SKILLS_PROMPT_CACHE) > _SKILLS_PROMPT_CACHE_MAX:
             _SKILLS_PROMPT_CACHE.popitem(last=False)

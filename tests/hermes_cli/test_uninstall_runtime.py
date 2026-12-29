@@ -47,7 +47,8 @@ def install(tmp_path, monkeypatch):
     (checkout / ".git").mkdir()
     for name in ("python-3.14.9+20261021-linux-arm64/bin/python", "agent-browser-0.26.0-linux-x64/f", "chromium-1254/f",
                  f"fetch-{'0' * 64}/a.zip", ".staging-abcd1234/f", ".install.lock",
-                 "whispercpp-cpu-b5130-win32-arm64/f", ".previous-uv-0.13.4-linux-x64/uv", "tirith-0.4.2-linux-arm64/f"):
+                 "whispercpp-cpu-b5130-win32-arm64/f", ".previous-uv-0.13.4-linux-x64/uv", "tirith-0.4.2-linux-arm64/f",
+                 "agent-browser-0.26.0/f"):
         _write(home / "tools" / name)
     _write(home / "tools" / "facts.json", '{"schema": 1, "packages": {}}')
     for name in ("archive-v0/a", "simple-v27/b", "CACHEDIR.TAG", ".lock", ".seeded"):
@@ -105,6 +106,7 @@ def test_only_install_takes_its_runtime_and_the_dry_run_says_so(install, capsys)
 def test_files_the_user_put_there_stay(install, capsys):
     mine = [_write(install.home / name) for name in (
         "tools/box-cli/bin/box", "tools/python-notes.txt", "tools/chromium-1254-notes.txt", "tools/chromium-1254+backup/f",
+        "tools/chromium-158.0.8127.88/f", "tools/venv-3.14-linux-x64/f", "tools/termux-docker-1.0-linux-arm64/f",
         "cache/uv/.install.lock", "tools/.previous-mine/f",
         "tools/node-26-mine/f", "cache/uv/notes.txt", "cache/uv/my-project-v1/f", "installs/notes.txt",
         "environments/mine/pyvenv.cfg")]
@@ -259,12 +261,14 @@ def test_a_linked_file_inside_the_state_is_not_opened(install, tmp_path, linked)
 
 @pytest.mark.platforms("posix")
 @pytest.mark.parametrize("linked", ["active.json", f"{GENERATION}.lease"])
-def test_an_environment_with_a_linked_record_stays(install, tmp_path, linked):
+def test_an_environment_with_a_linked_record_stays(install, tmp_path, capsys, linked):
     environment = install.home / "environments" / "documents"
     target = tmp_path / "elsewhere"
     if linked == "active.json":
         (environment / linked).rename(target)
     (environment / linked).symlink_to(target)
+    _run(dry_run=True)
+    assert f"Keep {environment}: {environment / linked} is a link" in capsys.readouterr().out
     _run()
     assert (environment / GENERATION / "venv" / "pyvenv.cfg").is_file()
     assert target.exists() == (linked == "active.json")

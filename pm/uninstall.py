@@ -28,7 +28,8 @@ from pm.environments import install_key, store_root
 from pm.filesystem import is_junction, lock_path, long_root, remove_tree
 from pm.install_states import _install_lock, _is_orphan, _remove_contents, _unlink_locks
 from pm.operations import _reclaim, _selection
-from pm.package import InstallError
+from pm.package import InstallError, StatePackage
+from pm.packages import TermuxDocker
 from pm.registry import all_packages, get_package
 from pm.store import ALL_TARGETS
 
@@ -43,7 +44,7 @@ _UV_CACHE = re.compile(
     r"|\.seed-(marker-)?[a-z0-9_]{8}|\.seed-link-[0-9a-f]{32}|" + _ASIDE)
 _PNPM_CACHE = re.compile(r"store|cache|state|" + _ASIDE)
 _PARTIALS = re.compile(r"\.locks|[0-9a-f]{64}\.(part|ranges)|" + _ASIDE)
-_VERSION = r"b?\d+(\.\d+)*"
+_VERSION = r"b?\d+(\.\d+)*(\+[0-9a-z]+)?"
 # Packages PM no longer registers; an upgraded store may still hold them.
 _RETIRED = (*RETIRED_DEFAULTS, "tirith")
 _STORE_SCRATCH = (r"facts\.(json|corrupt)|\.install\.lock|\.publish-[a-z0-9_]{8}|fetch-[0-9a-f]{64}"
@@ -93,6 +94,14 @@ class _Folder:
             (ours if self.owned.fullmatch(child.name) and not _is_link(child) else rest).append(child)
         return ours, rest
 
+    def link(self, root: Path) -> Path | None:
+        """A link the folder is behind, or one in place of a lock, lease or selection PM would open."""
+        if behind := _behind_link(self.path, root):
+            return behind
+        return next((child for child in sorted(self.path.iterdir()) if _is_link(child)
+                     and self.owned.fullmatch(child.name)
+                     and child.name.endswith((".lock", ".lease", "active.json"))), None)
+
 
 def _is_link(path: Path) -> bool:
     return path.is_symlink() or is_junction(path)
@@ -105,15 +114,16 @@ def _behind_link(path: Path, root: Path) -> Path | None:
 
 
 def _spelling(name: str, target: str) -> str:
-    """A package's entry names as a pattern, with the build suffix only where the package keeps it."""
+    """A package's entry names as a pattern. Chromium's hold a bare revision, not its version."""
     spell = get_package(name).store_entry if name in all_packages() else f"{name}-{{}}-{{}}".format
-    build = r"(\+[0-9a-z]+)?" if "+" in spell("0+1", target) else ""
-    return re.escape(spell("@", target)).replace("@", _VERSION + build)
+    version = _VERSION if "+" in spell("0+1", target) else r"\d+"
+    return re.escape(spell("@", target)).replace("@", version)
 
 
 def _store_entries() -> re.Pattern[str]:
-    entry = "|".join(sorted({_spelling(name, target) for name in (*all_packages(), *_RETIRED)
-                             for target in ALL_TARGETS}) + [r"chromium_headless_shell-\d+"])
+    names = [name for name in all_packages() if not isinstance(get_package(name), (StatePackage, TermuxDocker))]
+    entry = "|".join(sorted({_spelling(name, target) for name in (*names, *_RETIRED) for target in ALL_TARGETS})
+                     + [r"chromium_headless_shell-\d+", r"agent-browser-\d+(\.\d+)*"])
     return re.compile(rf"{_STORE_SCRATCH}|(\.previous-(stage-)?)?({entry})")
 
 
@@ -130,8 +140,7 @@ def _shared_folders(root: Path) -> Iterator[_Folder]:
             continue
         for environment in sorted(environments.iterdir()) if environments.is_dir() else ():
             with contextlib.suppress(InstallError, OSError):
-                if _is_link(environment) or (
-                        not _is_link(environment / "active.json") and _selection(environment)):
+                if _is_link(environment) or _is_link(environment / "active.json") or _selection(environment):
                     yield _Folder(environment, _SIDE_ENVIRONMENT)
 
 
@@ -208,12 +217,10 @@ def plan_removal(project_root: Path, home: Path) -> RuntimeRemoval:
         for folder in _shared_folders(root):
             if not folder.path.is_dir():
                 continue
-            if link := _behind_link(folder.path, root):
+            if link := folder.link(root):
                 keep.append(f"{folder.path}: {link} is a link")
             elif reason := _why_shared(others, unclear):
                 keep.append(f"{folder.path}: {reason}")
-            elif _is_link(folder.path / ".install.lock"):
-                keep.append(f"{folder.path}: its lock file is a link")
             else:
                 ours, rest = folder.entries()
                 shared += [folder.path] if ours else []
@@ -271,8 +278,6 @@ def _remove_entry(entry: Path) -> str | None:
     """
     try:
         if _GENERATION.fullmatch(entry.name):
-            if _is_link(entry.with_name(f"{entry.name}.lease")):
-                return "its lease file is a link"
             _reclaim(entry)  # leaves one a running process holds
             return "a running process still uses it" if entry.exists() else None
         if not entry.is_dir():
@@ -347,8 +352,8 @@ def _remove_shared(plan: RuntimeRemoval, cleared: set[Path], held: bool) -> tupl
         if not reason and (held or back or not locked):
             reason = "a running Hermes process may still use it"
         for folder in folders:
-            if reason or _behind_link(folder.path, plan.root):
-                kept.append(f"{folder.path}: {reason or 'it is behind a link now'}")
+            if reason or folder.link(plan.root):
+                kept.append(f"{folder.path}: {reason or 'it is or holds a link now'}")
                 continue
             stuck = _remove_folder(folder)
             kept += stuck

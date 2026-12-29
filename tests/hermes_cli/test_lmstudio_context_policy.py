@@ -20,7 +20,7 @@ class _JsonResponse:
     def __exit__(self, *_args):
         return False
 
-    def read(self):
+    def read(self, size=-1):
         return self._body
 
 

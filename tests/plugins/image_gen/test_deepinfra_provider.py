@@ -45,7 +45,7 @@ def test_list_models_filters_by_image_gen_tag(monkeypatch):
     class _Resp:
         def __enter__(self): return self
         def __exit__(self, *a): return False
-        def read(self):
+        def read(self, size=-1):
             return json.dumps({"data": [
                 {"id": "vendor/chat", "metadata": {"tags": ["chat"]}},
                 {"id": "vendor/img", "metadata": {

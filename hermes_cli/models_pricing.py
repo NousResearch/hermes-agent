@@ -9,13 +9,13 @@ intercepting.
 
 from __future__ import annotations
 
-import json
 import os
 import threading
 import time
 import urllib.request
 from typing import Any, Optional
 from hermes_cli.models_reasoning_caps import _seed_reasoning_caps
+from utils.response_body import read_json_limited
 
 
 # Cache: maps model_id → {"prompt": str, "completion": str} per endpoint
@@ -197,7 +197,7 @@ def _get_json(url: str, headers: dict[str, str], timeout: float, opener=None) ->
     try:
         req = urllib.request.Request(url, headers=headers)
         with (opener or _urlopen_model_catalog_request)(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode())
+            return read_json_limited(resp)
     except Exception:
         return None
 

@@ -203,7 +203,7 @@ def test_fetch_api_models_sends_extra_headers_to_models_probe(monkeypatch):
         def __exit__(self, exc_type, exc, tb):
             return False
 
-        def read(self):
+        def read(self, size=-1):
             return json.dumps({"data": [{"id": "proxy-model"}]}).encode()
 
     def fake_urlopen(request, timeout=0):

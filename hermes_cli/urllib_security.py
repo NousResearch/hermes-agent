@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import http.client
 import logging
 import ssl
 import urllib.error
@@ -97,6 +98,9 @@ class SafeCredentialRedirectHandler(urllib.request.HTTPRedirectHandler):
         # permits arbitrary secret-bearing names.
         if _credential_scope(urllib.parse.urljoin(req.full_url, newurl)) != self._original_scope:
             _strip_headers(redirected, self._cross_origin_safe_headers)
+        # urllib reads the redirect reply's whole body, of any size, just to throw it away; closed, it reads empty.
+        if isinstance(fp, http.client.HTTPResponse):
+            fp.close()
         return redirected
 
 

@@ -45,7 +45,7 @@ class TestFetchOpenRouterModels:
             def __exit__(self, exc_type, exc, tb):
                 return False
 
-            def read(self):
+            def read(self, size=-1):
                 # opus-4.6 advertises tools → kept
                 # nano-image has explicit supported_parameters that OMITS tools → dropped
                 # qwen3.7-max advertises tools → kept

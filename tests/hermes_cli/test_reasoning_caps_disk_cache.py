@@ -45,7 +45,7 @@ def _response(body: bytes):
         def __exit__(self, exc_type, exc, tb):
             return False
 
-        def read(self):
+        def read(self, size=-1):
             return body
 
     return _Resp()

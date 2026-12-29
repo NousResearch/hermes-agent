@@ -1,12 +1,11 @@
 """Native Anthropic provider profile."""
 
-import json
 import logging
 import urllib.request
 
 from hermes_cli.urllib_security import open_credentialed_url
 from providers import register_provider
-from providers.base import ProviderProfile
+from providers.base import ProviderProfile, read_catalog_json
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +27,7 @@ class AnthropicProfile(ProviderProfile):
             for k, v in headers.items():
                 req.add_header(k, v)
             with open_credentialed_url(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode())
+                return read_catalog_json(resp)
 
         try:
             from hermes_cli.config import get_custom_provider_extra_headers

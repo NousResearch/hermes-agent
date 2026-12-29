@@ -15,7 +15,6 @@ malformed).
 from __future__ import annotations
 
 import contextvars
-import json
 import logging
 import os
 import threading
@@ -24,6 +23,8 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+from utils.response_body import read_json_limited
 
 
 logger = logging.getLogger("hermes_cli.models")
@@ -168,7 +169,7 @@ def _fetch_reasoning_caps_catalog(url: str, timeout: float) -> Optional[Caps]:
     try:
         req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": hermes_user_agent()})
         with m._urlopen_model_catalog_request(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode())
+            payload = read_json_limited(resp)
     except Exception:
         return None
     return _seed_reasoning_caps(url, payload.get("data"))

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, NamedTuple, Optional
 from agent.secret_scope import get_secret_str
 from hermes_cli.urllib_security import url_origin
+from utils.response_body import read_json_limited, read_limited
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("hermes_cli.models")
@@ -249,7 +250,7 @@ def probe_ollama_local_models(
         request_headers = {"User-Agent": hermes_user_agent(), **(headers or {})}
         req = urllib.request.Request(root.rstrip("/") + "/api/tags", headers=request_headers)
         with _urlopen_model_catalog_request(req, timeout=timeout) as resp:
-            models = _parse_ollama_tags(json.loads(resp.read().decode()))
+            models = _parse_ollama_tags(read_json_limited(resp))
     except (ValueError, OSError, TimeoutError, http.client.HTTPException, urllib.error.URLError,
             json.JSONDecodeError, UnicodeDecodeError):
         models = None
@@ -397,7 +398,7 @@ def _lmstudio_fetch_raw_models(
     request = urllib.request.Request(server_root + "/api/v1/models", headers=_lmstudio_request_headers(api_key))
     try:
         with _urlopen_model_catalog_request(request, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode())
+            payload = read_json_limited(resp)
     except urllib.error.HTTPError as exc:
         if exc.code in {401, 403}:
             from hermes_cli.auth import AuthError
@@ -547,7 +548,7 @@ def ensure_lmstudio_model_loaded(
             method="POST",
         )
         with _urlopen_model_catalog_request(load_request, timeout=timeout) as resp:
-            response_body = resp.read()
+            response_body = read_limited(resp)
     except Exception:
         return _result(None, load_attempted=True)
 

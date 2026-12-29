@@ -21,7 +21,7 @@ from typing import Any, Optional
 from agent.reasoning_effort import EFFORT_LADDER
 from hermes_cli.version_info import hermes_user_agent
 from providers import register_provider
-from providers.base import LazyHeaders, ProviderProfile, _profile_user_agent
+from providers.base import LazyHeaders, ProviderProfile, _profile_user_agent, read_catalog_json
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +203,7 @@ def _fetch_catalog_items(*, api_key: str = "", base_url: str = "", timeout: floa
     req.add_header("User-Agent", _profile_user_agent())  # Router's WAF rejects the default urllib UA
     try:
         with open_credentialed_url(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode())
+            data = read_catalog_json(resp)
     except Exception as exc:
         logger.debug("router: catalog fetch failed: %s", exc)
         return None

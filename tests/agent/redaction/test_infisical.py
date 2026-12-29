@@ -50,3 +50,26 @@ def test_token_after_a_json_escaped_line_break_is_masked():
 def test_other_text_starting_with_st_dot_is_unchanged(text):
     assert redact_sensitive_text(text, force=True) == text
     assert redact_terminal_output(text, "cat notes.txt") == text
+
+
+def test_infisical_static_service_token():
+    """``st.<uuid>.<32 hex>.<32 hex>`` (Infisical static service token, #135822) is masked in
+    prose, KEY= assignment and URL-query contexts — the contexts a terminal echo leaks today.
+    The dotted SHAPE is the discriminator, never a bare ``st.``: URL hosts such as
+    ``247wallst.com`` and truncated ``st.`` fragments must stay byte-identical."""
+    token = ("st." + "0f1e2d3c-4b5a-4978-8796-a5b4c3d2e1f0"
+             + ".0123456789abcdef0123456789abcdef"
+             + ".fedcba9876543210fedcba9876543210")
+    assert len(token) == 105
+    for line in (
+        f"echo {token}",                                    # prose (terminal echo)
+        f"MY_VALUE={token}",                                # KEY= assignment, non-secret key name
+        f"curl 'https://api.example.com/v3/secrets?cursor={token}'",  # URL query param
+    ):
+        assert token not in redact_sensitive_text(line), line
+        assert token not in redact_terminal_output(line, "echo"), line
+    for benign in (
+        "read https://247wallst.com/markets today",         # URL host ending in ``st.``
+        "st.0f1e2d3c-4b5a-4978-8796-a5b4c3d2e1f0.deadbeef",  # truncated: one segment short
+    ):
+        assert redact_sensitive_text(benign) == benign

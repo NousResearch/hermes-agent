@@ -915,12 +915,15 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             self._clarify_state, clarify_id,
             "[whatsapp_cloud] clarify tap with no matching state (clarify_id=%s) — likely stale; falling back to text",
         )
-        if not session_key:
-            return False
         clarify_gateway = _optional_module(
             "approval.clarify_gateway", "[whatsapp_cloud] clarify resolver unavailable; falling back to text dispatch"
         )
         if clarify_gateway is None:
+            return False
+        # A reconnect builds a new adapter without this map while the question still waits under its id.
+        if not session_key and (pending := clarify_gateway.get_pending(clarify_id)):
+            session_key = pending.session_key
+        if not session_key:
             return False
         if choice == "other":
             # Flip the entry into text-capture mode so the gateway's text intercept resolves the
@@ -1063,6 +1066,10 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         # resolver unblocks the waiting agent, so don't also start a fresh turn.
         if msg_type_str == "interactive" and await self._dispatch_interactive_reply(raw_message, contacts_by_waid):
             return None
+        # Still here with one of our prompts' ids = a stale tap. Its title is a turn's text, but must not
+        # answer whatever prompt waits now ("1" would pick choice 1 of a different question).
+        stale_tap = msg_type_str == "interactive" and str(
+            _interactive_inner(raw_message).get("id") or "").strip().startswith(tuple(self._INTERACTIVE_HANDLERS))
         extract = _BODY_BY_KIND.get(msg_type_str)
         body = str(extract(raw_message) or "") if extract else ""
         chat_id = sender_id = str(raw_message.get("from") or "").strip()
@@ -1118,6 +1125,7 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             raw_message=raw_message, message_id=wamid, reply_to_message_id=reply_to_id,
             reply_to_text=reply_to_text, reply_to_is_own_message=reply_to_is_own,
             media_urls=media_urls, media_types=media_types, media_text_inlined=media_text_inlined,
+            allow_gateway_control=not stale_tap,
         )
 
 

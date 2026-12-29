@@ -31,6 +31,10 @@ export interface OwnerTranscript {
  *  belong to the focused chat, not the one it was opened in. */
 export const ReportOwnerFollowsFocus = createContext(false)
 
+/** The exact owner of the preview tab a report renders in (its stamped
+ *  connection and profile), when the tab recorded one. */
+export const ReportOwnerRoute = createContext<SessionOwnerRoute | undefined>(undefined)
+
 type Rotated = Parameters<typeof latestSessionId>[1]
 
 /** `[connectionId, profile, storedId]` a tail-paging key names; a bare (unscoped) key names no owner. */

@@ -1,5 +1,5 @@
 import { ChevronRight } from 'lucide-react'
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
@@ -14,7 +14,7 @@ import { ExternalLink } from '@/lib/external-link'
 import { cn } from '@/lib/utils'
 
 import { previewSelectAllScopeProps } from './preview-select-all'
-import { useOwnerMessages } from './report-owner-messages'
+import { ReportOwnerRoute, useOwnerMessages } from './report-owner-messages'
 import { type Retrieval, retrievalsBySource } from './report-retrievals'
 
 // A cited report is a Markdown file that ends with a grounded `Sources` list
@@ -348,7 +348,7 @@ function CitedReport({
   sources: Map<string, CitationSource | null>
 }) {
   const { t } = useI18n()
-  const transcript = useOwnerMessages(sessionId)
+  const transcript = useOwnerMessages(sessionId, useContext(ReportOwnerRoute))
   const messages = transcript?.messages ?? null
   const complete = transcript?.complete ?? false
   const retrievals = useMemo(() => messages && retrievalsBySource(messages, sources), [messages, sources])

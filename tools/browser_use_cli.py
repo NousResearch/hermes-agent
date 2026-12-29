@@ -9,6 +9,7 @@ The harness speaks CDP to whatever ``browser.session`` resolved for the call: an
 import contextlib
 import contextvars
 import functools
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 from urllib.parse import urlsplit
 
+from agent.image_replay import retain_tool_image
 from hermes_cli import browser_connect
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
@@ -44,8 +46,9 @@ from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_
 from utils import is_truthy_value
 from approval.gate import check_execute_code_guard
 from browser.exec_workspace import UnshowableWorkspaceFile, WorkspaceSnapshot
-from tools.context import clear_current_thread_interrupt
+from tools.context import clear_current_thread_interrupt, hard_stop_pending
 from tools.registry import tool_error
+from tools.results import policy_stop_fields
 
 logger = logging.getLogger(__name__)
 
@@ -356,8 +359,11 @@ def _native_screenshot_result(result: dict[str, Any], path: str) -> Optional[dic
         data_url = _resize_image_for_vision(Path(path), mime_type="image/png",
                                             max_base64_bytes=resolve_embed_target_bytes(),
                                             max_dimension=_EMBED_MAX_DIMENSION, force_jpeg=True)
+        data_url, replay_hint = retain_tool_image(data_url)  # turns rebuilt from the DB re-attach it
         text = json.dumps(result, ensure_ascii=False)
         attached = text + "\n\nThe screenshot from this call is attached — inspect it with your native vision."
+        if replay_hint:
+            attached += f"\n\n{replay_hint}"
         return {"_multimodal": True, "text_summary": text, "meta": {"screenshot_path": path, "native_vision": True},
                 "content": [{"type": "text", "text": attached}, {"type": "image_url", "image_url": {"url": data_url}}]}
     except Exception as e:
@@ -757,12 +763,13 @@ def _daemon_lock(daemon: tuple[str, ...]) -> threading.Lock:
     return _DAEMON_LOCKS[hash(daemon) % len(_DAEMON_LOCKS)]
 
 
-def register_driven_daemon(daemon: tuple[str, ...], owner: str) -> None:
+def register_driven_daemon(daemon: tuple[str, ...], owner: Optional[str]) -> None:
     """Track ``daemon`` for the call about to drive it; waits out a teardown stopping it (the call's CLI then
     starts a fresh one)."""
     with _daemon_lock(daemon), _driven_daemons_lock:
         _driven_daemons[daemon] = hermes_home_key()
-        _daemon_owners.setdefault(daemon, set()).add(owner)
+        if owner:
+            _daemon_owners.setdefault(daemon, set()).add(owner)
         _daemon_calls_in_flight[daemon] = _daemon_calls_in_flight.get(daemon, 0) + 1
         _daemon_last_use[daemon] = time.monotonic()
 
@@ -1042,6 +1049,9 @@ def _no_code_error(code: str) -> Optional[str]:
     return None
 
 
+_STOPPED_BEFORE_START = "browser_exec did not run: a stop was requested before it started."
+
+
 def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
                   task_id: Optional[str]) -> tuple[Optional[str], Optional[dict[str, Optional[str]]]]:
     """``(refusal, pins)``: the tool error refusing ``code`` (a blocked URL, an unshowable workspace file, or no
@@ -1067,18 +1077,30 @@ def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
                           "this call would run. Remove or fix that file and retry."), None
     if not guard.get("approved", False):
         return tool_error(guard.get("message") or "browser_exec blocked by approval guard.",
-                          user_summary=guard.get("user_summary")), None
+                          user_summary=guard.get("user_summary"), **policy_stop_fields(guard)), None
     if guard.get("user_approved"):  # a stale interrupt from the approval wait must not kill the approved run
         clear_current_thread_interrupt()
+    if hard_stop_pending():  # an explicit stop is not stale, whatever approved the code
+        return tool_error(_STOPPED_BEFORE_START), None
     # Configured decisions that review nothing (YOLO, mode off, cron/unattended policy, a session grant) stay as
     # they were: no pin.
     reviewed = shown is not None and (guard.get("user_approved") or guard.get("smart_approved"))
     return None, (shown.digests() if reviewed else None)
 
 
+def _own_conversation_tab(env: dict, conversation: Optional[str]) -> None:
+    """Make ``conversation`` the tab owner of an unnamed call. Those calls share one daemon, where each owner keeps
+    its own tab: on a shared browser no conversation reads or navigates another's page (#141692)."""
+    if conversation:
+        # Hashed: the harness puts part of any owner that is not plain hex into the tab's title, where the page
+        # can read it.
+        env["BH_OWNER"] = hashlib.sha256(conversation.encode()).hexdigest()[:20]
+
+
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
-                 task_id: Optional[str] = None, local: bool = False):
-    """Run Python code through the browser-use CLI, and return its output"""
+                 task_id: Optional[str] = None, local: bool = False, conversation: Optional[str] = None):
+    """Run Python code through the browser-use CLI, and return its output. ``conversation`` (default
+    ``task_id``) owns the tab a call without ``session`` drives."""
     from agent.redact import redact_sensitive_text
     from tools.context import hosted_tool_refusal
     from tools.registry import tool_error, tool_result
@@ -1109,6 +1131,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
                               "dashes, or underscores (e.g. 'r7k2').")
         env["BU_NAME"] = session
+    else:
+        _own_conversation_tab(env, conversation or task_id)
     env, route_err, local_sidecar, generation = _route_exec_current(
         env, session, task_id, bool(local), local_sidecar, route_key)
     if route_err:
@@ -1155,7 +1179,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             return {"error_result": tool_error(
                 f"Nothing was run: {exc}. Retry the same call in a few seconds.", retryable=True)}
         try:  # from here on the lease and this call's registration are released however setup ends
-            register_driven_daemon(daemon, harness_owner(env))
+            # Only a named session's teardown reads the owners; the shared daemon would collect one per conversation.
+            register_driven_daemon(daemon, harness_owner(env) if session else None)
             if daemon[-1] not in _UNEXPIRED_DAEMON_NAMES:  # its idle expiry runs on the janitor, on every route
                 session_lifecycle.start_cleanup_thread()
             targets_log = _create_targets_log()
@@ -1166,6 +1191,9 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             from agent.periodic_scheduler import schedule
             owning = schedule(lambda: _own_harness_daemon_until_owned(env), _OWN_DURING_CALL_S)
             try:
+                # Browser setup can take seconds, and the CLI never polls the interrupt once started.
+                if hard_stop_pending():
+                    return {"error_result": tool_error(_STOPPED_BEFORE_START)}
                 return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
             except subprocess.TimeoutExpired:
                 return {"error_result": tool_error(
@@ -1252,8 +1280,8 @@ _HEADER_VISION = (
 )
 
 _TEXT_FIRST = (
-    "page_list() to read the page and its controls, click_ref(ref) and fill_ref(ref, text) to act on them, and js() for "
-    "extracting data."
+    "page_info() for state, js() for reading/extracting DOM text, fill_input(selector, text) for inputs, and "
+    "js(\"document.querySelector('…').click()\") for clicks."
 )
 
 # The non-native header states a transport fact (screenshots do not ride back inside THIS
@@ -1283,12 +1311,11 @@ _HELPERS_DIGEST = (
     "navigates the current tab, wait_for_load() after navigation, page_info() summarizes the current page "
     "state, js(expr) evaluates a JS expression and returns its value (js('document.title'); wrap function "
     "bodies as js('(() => {...})()') — a bare '() => {...}' returns the function itself, uncalled), "
-    "page_list(find='') returns the page's visible text and controls in order, each control with a ref (kfdqw12 button \"Save\"); "
-    "click_ref('kfdqw12') and fill_ref('kfdqw13', text) (also picks a select's option by label) act with real input and "
-    "return what changed, so print that instead of listing again; refs last across calls until the page "
-    "navigates or redraws the control. fill_input(selector, text) types by CSS selector, click_at_xy(x, y) clicks viewport "
-    "coordinates, capture_screenshot() saves and prints a screenshot path, cdp('Domain.method', **kwargs) is "
-    "raw CDP. ensure_real_tab() recovers from a stale/internal tab. Login walls: never guess "
+    "fill_input(selector, text) types into inputs, click_at_xy(x, y) clicks viewport coordinates, "
+    "capture_screenshot() saves and prints a screenshot path, cdp('Domain.method', **kwargs) is raw CDP — "
+    "cdp('Accessibility.getFullAXTree')['nodes'] lists every element's role/name/backendDOMNodeId (filter "
+    "in Python before printing; it is thousands of nodes), then cdp('DOM.getBoxModel', backendNodeId=n) "
+    "gives click coordinates. ensure_real_tab() recovers from a stale/internal tab. Login walls: never guess "
     "credentials; see the vault note below if present, otherwise stop and ask the user."
 )
 
@@ -1330,7 +1357,7 @@ BROWSER_EXEC_SCHEMA: dict[str, Any] = {
         "type": "object",
         "properties": {
             "code": {"type": "string", "description": "Python using the pre-imported browser helpers."},
-            "session": {"type": "string", "description": "Named isolated browser session — its own daemon and (on cloud backends) own browser, so concurrent tasks don't share tabs. Reuse the same name on every related call; omit for the shared default session."},
+            "session": {"type": "string", "description": "Named isolated browser session — its own daemon and (on cloud backends) own browser, so concurrent tasks don't share tabs. Reuse the same name on every related call; omit it to drive this conversation's own tab."},
             "timeout_s": {"type": "integer", "default": _DEFAULT_TIMEOUT_S,
                           "description": "Max seconds to wait for the code to finish.", "maximum": _MAX_TIMEOUT_S},
         },
@@ -1362,6 +1389,8 @@ def _handle_browser_exec(args: dict, **kw):
             code=args.get("code", ""), session=args.get("session", "") or "",
             timeout_s=args.get("timeout_s", _DEFAULT_TIMEOUT_S), task_id=kw.get("task_id"),
             local=bool(args.get("local", False)),
+            # task_id is new on every turn of some surfaces (hermes -q, kanban workers); the session id is not.
+            conversation=kw.get("session_id"),
         ), lambda: browser_backend_name(local_engine=_exec_local_engine.get()))
     finally:
         _exec_local_engine.reset(token)

@@ -18,9 +18,9 @@ from unittest.mock import patch
 import pytest
 
 from agent import turn_context as tc
-from agent.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
-from agent.compaction.turn_compaction_guard import TurnCompactionGuard
-from agent.compaction.turn_preflight import PreflightGateVerdict, run_preflight_compression
+from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
+from agent.compaction.turn.preflight_flow import PreflightGateVerdict, run_preflight_compression
 from persistence.conversation.messages import ConversationRequest, NewMessage
 from persistence.conversation.sessions import NewSession
 from persistence_assembly import open_persistence, profile_scope
@@ -100,7 +100,7 @@ def _run_gate(
         before = _stored(db, "s")
         if foreign_lock:
             assert db.coordination.try_acquire_compression_lock(session_id="s", holder="other", ttl_seconds=300)
-        with patch("agent.context_compressor.get_model_context_length", return_value=40_000):
+        with patch("agent.compaction.context_compressor.get_model_context_length", return_value=40_000):
             comp = ContextCompressor(model="test", quiet_mode=True, protect_first_n=1, protect_last_n=4)
         comp.bind_session_state(session_db=db, session_id="s", persistence=db)
         comp._threshold_tokens = threshold
@@ -114,6 +114,7 @@ def _run_gate(
         agent = SimpleNamespace(
             context_compressor=comp, compression_enabled=True, model="test", provider=provider,
             base_url="https://openrouter.ai/api/v1", _compression_feasibility_checked=True, tools=None,
+            _compression_feasibility_route=None, _last_compression_timed_out=None,
             _emit_status=lambda _m: None, _compress_context=_summary, session_id="s",
             iteration_budget=SimpleNamespace(refund=lambda: None), _interrupt_requested=False,
             compression_checkpoint_required=False, _emit_warning=lambda _m: None, max_tokens=4096,
@@ -121,7 +122,7 @@ def _run_gate(
             _usage_anchor=None, _turn_base_usage_anchor=None, _turn_preflight_display_snapshot=None,
         )
         if anchor_prefix:
-            from agent.usage_anchor import capture_usage_anchor
+            from agent.compaction.context_accounting import capture_usage_anchor
 
             agent._usage_anchor = capture_usage_anchor(last_prompt_tokens, 0, before[:anchor_prefix])
         v = PreflightGateVerdict(
@@ -234,7 +235,7 @@ def test_projection_preserves_moa_prepared_request_on_continue():
 
 
 def test_projection_skips_kwargs_only_plugin_engine():
-    from agent.compaction.turn_preflight import _proactive_tool_result_prune
+    from agent.compaction.turn.preflight_flow import _proactive_tool_result_prune
 
     called = []
 
@@ -282,7 +283,7 @@ def test_projection_commits_under_an_anchored_gap_that_still_fits():
 
 def _gap(anchor: dict | None, rows: list[dict]) -> int:
     """Provider-vs-rough excess an anchored reading of ``rows`` carries."""
-    from agent.usage_anchor import anchored_context_tokens
+    from agent.compaction.context_accounting import anchored_context_tokens
     from agent.model_metadata import estimate_messages_tokens_rough
 
     reading = anchored_context_tokens(rows, anchor)
@@ -291,7 +292,7 @@ def _gap(anchor: dict | None, rows: list[dict]) -> int:
 
 
 def _first_reading_gap(before: list[dict], prompt_tokens: int, priced: int) -> int:
-    from agent.usage_anchor import capture_usage_anchor
+    from agent.compaction.context_accounting import capture_usage_anchor
 
     return _gap(capture_usage_anchor(prompt_tokens, 0, before[:priced]), before)
 
@@ -400,7 +401,7 @@ def test_moa_route_leaves_the_elective_summary_untouched():
 
 
 def _run_post_tool(*, provider: str = "openrouter", plugin_user_context: str = ""):
-    from agent.compaction.turn_preflight import compress_after_tool_results
+    from agent.compaction.turn.preflight_flow import compress_after_tool_results
 
     home = Path(os.environ["HERMES_HOME"])
     db = open_persistence(profile_scope(home=home), eager=True)
@@ -409,7 +410,7 @@ def _run_post_tool(*, provider: str = "openrouter", plugin_user_context: str = "
         db.sessions.create(NewSession(session_id="s", source="cli"))
         db.messages.append_batch("s", [NewMessage.from_live(m) for m in _transcript("continue")])
         before = _stored(db, "s")
-        with patch("agent.context_compressor.get_model_context_length", return_value=40_000):
+        with patch("agent.compaction.context_compressor.get_model_context_length", return_value=40_000):
             comp = ContextCompressor(model="test", quiet_mode=True, protect_first_n=1, protect_last_n=4)
         comp.bind_session_state(session_db=db, session_id="s", persistence=db)
         comp._threshold_tokens = 20_000
@@ -421,6 +422,7 @@ def _run_post_tool(*, provider: str = "openrouter", plugin_user_context: str = "
         agent = SimpleNamespace(
             context_compressor=comp, compression_enabled=True, model="test", provider=provider,
             base_url="https://openrouter.ai/api/v1", _compression_feasibility_checked=True, tools=None,
+            _compression_feasibility_route=None, _last_compression_timed_out=None,
             _emit_status=lambda _m: None, _compress_context=_summary, session_id="s",
             _interrupt_requested=False, compression_checkpoint_required=False, _emit_warning=lambda _m: None,
             max_tokens=4096, prefill_messages=[], ephemeral_system_prompt=None, _session_db=db, persistence=db,

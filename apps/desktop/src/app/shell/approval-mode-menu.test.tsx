@@ -62,6 +62,7 @@ function Harness({
   return (
     <MemoryRouter>
       <StatusbarControls items={[item]} />
+      <output>{item.title}</output>
     </MemoryRouter>
   )
 }
@@ -79,8 +80,12 @@ describe('approval mode statusbar item', () => {
     try {
       $sessionStates.set({ a: { ...createClientSessionState('one'), yolo: true }, b: createClientSessionState('two') })
       $activeSessionId.set('a')
-      render(<Harness requestGateway={requestGateway} />)
-      await screen.findByRole('button', { name: bypass })
+      const { rerender } = render(<Harness gatewayState="closed" requestGateway={requestGateway} />)
+      expect(screen.getByRole('button', { name: 'Unknown' })).toBeTruthy()
+      rerender(<Harness requestGateway={requestGateway} />)
+      await screen.findByRole('button', { name: bypass }, { timeout: 2000 })
+      const prefix = value === 'off' ? '' : 'YOLO on for this session · '
+      expect(screen.getByRole('status').textContent).toBe(`${prefix}Approval mode: ${normal}`)
       act(() => $activeSessionId.set('b'))
       expect(screen.getByRole('button', { name: normal })).toBeTruthy()
       act(() => {

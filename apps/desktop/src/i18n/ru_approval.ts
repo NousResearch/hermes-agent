@@ -3,6 +3,8 @@ import type { ApprovalCopy } from './types_approval'
 export const ruApproval: Partial<ApprovalCopy> = {
   gatewayDisconnected: 'Шлюз Hermes не подключён',
   sendFailed: 'Не удалось отправить ответ на подтверждение',
+  alreadyAnswered: 'На этот запрос уже ответили. Ваш выбор не подтверждён.',
+  permanentUnconfirmed: 'На этот запрос уже ответили. Постоянный доступ не подтверждён.',
   run: 'Выполнить',
   command: 'Команда',
   moreOptions: 'Больше опций подтверждения',

@@ -1,10 +1,12 @@
 """The state.db DDL text, the SQL fragments it is built from, and the FTS layout checks that compare a database's stored tables with it."""
 
+import functools
 import logging
 import re
 import sqlite3
 from typing import Sequence
 
+from persistence.authority.vocabulary import STEERING
 from persistence.housekeeping.maintenance import (
     SESSION_CHANGE_JOURNAL, SESSION_CHANGE_JOURNAL_ROWS, SESSION_PROJECTION_FIELDS, SESSIONS_LIST_REVISION_KEY,
     SESSIONS_LIST_REVISION_TRIGGERS,
@@ -126,10 +128,11 @@ def _first_segments_not_marked_with_their_parent(cursor: sqlite3.Cursor) -> list
 # v35: data-only — re-bind a continued subagent's ``_delegate_from`` to the row's own parent (same place).
 SCHEMA_VERSION = 35
 
-# Nullable columns a read-only open may find missing (a store its gateway, still on the previous release, has
-# not reconciled). They only say when a running turn started, so a reader answers NULL instead of failing.
+# Columns a read-only open may find missing (a store its gateway, still on the previous release, has not
+# reconciled). ``turn_started_at`` only says when a running turn started, so a reader answers NULL instead of
+# failing; ``compression_count`` (#146153) is a counter every reader coerces from NULL to 0.
 READER_OPTIONAL_COLUMNS = {
-    "sessions": frozenset({"turn_started_at"}),
+    "sessions": frozenset({"turn_started_at", "compression_count"}),
     "session_admissions": frozenset({"started_at"}),
 }
 
@@ -254,6 +257,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     compression_ineffective_count INTEGER NOT NULL DEFAULT 0,
     compression_recovery_deadline REAL,
     compression_overload_streak INTEGER NOT NULL DEFAULT 0,
+    -- Committed compactions of this session (#146153): the compressor restores it on bind.
+    compression_count INTEGER NOT NULL DEFAULT 0,
     profile_name TEXT,
     transport_profile TEXT,
     rewind_count INTEGER NOT NULL DEFAULT 0,
@@ -369,6 +374,14 @@ CREATE INDEX IF NOT EXISTS session_admissions_pending
 -- The WHERE is built from CRON_PRINCIPAL_ID, the literal the run queries inline, so they cannot drift.
 CREATE INDEX IF NOT EXISTS idx_session_admissions_cron_request
     ON session_admissions(principal_id, request_id, target_session_id) WHERE principal_id = '{CRON_PRINCIPAL_ID}';
+-- Settled rows stay for good, so the lookups below scanned a table that only grows. Open rows are a handful:
+-- a query meets the partial index only when it repeats ``status != 'terminal'`` itself.
+CREATE INDEX IF NOT EXISTS idx_session_admissions_open
+    ON session_admissions(status, principal_id, target_session_id) WHERE status != 'terminal';
+CREATE INDEX IF NOT EXISTS idx_session_admissions_steering
+    ON session_admissions(outcome, owner_epoch) WHERE status = 'terminal' AND outcome = '{STEERING}';
+CREATE INDEX IF NOT EXISTS idx_session_admissions_request
+    ON session_admissions(request_id, principal_id, target_session_id);
 CREATE TABLE IF NOT EXISTS worker_executions (
     execution_id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE RESTRICT,
@@ -383,6 +396,8 @@ CREATE TABLE IF NOT EXISTS worker_executions (
 -- inside the write transaction; without this each probe scanned the whole (only-growing) table.
 CREATE INDEX IF NOT EXISTS idx_worker_executions_session_status
     ON worker_executions(session_id, status);
+CREATE INDEX IF NOT EXISTS idx_worker_executions_open
+    ON worker_executions(status, owner_epoch) WHERE status != 'terminal';
 CREATE TABLE IF NOT EXISTS worker_receipts (
     execution_id TEXT NOT NULL REFERENCES worker_executions(execution_id) ON DELETE RESTRICT,
     sequence INTEGER NOT NULL CHECK (sequence > 0),
@@ -580,8 +595,10 @@ def create_state_meta_value_indexes(cursor: sqlite3.Cursor) -> None:
     # Existing history is indexed on the post-readiness housekeeping tick, never at launch.
     from persistence.sqlite.conversation._store.uid_projection import create_uid_index_if_empty
     from persistence.sqlite.conversation._store.rare_rows import create_rare_rows
+    from persistence.sqlite.conversation._store.reply_hold_rows import create_reply_holds
     if create_uid_index_if_empty(cursor):
         create_rare_rows(cursor)
+        create_reply_holds(cursor)
 
 _LIST_REVISION_NOW = f"(SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = '{SESSIONS_LIST_REVISION_KEY}')"
 
@@ -1234,3 +1251,35 @@ def _drop_orphan_fts_shadow_tables(cursor: sqlite3.Cursor, families: Sequence[st
         )
         repaired.append(family)
     return repaired
+
+
+def execute_schema_columns(schema_sql: str) -> dict[str, dict[str, str]]:
+    """Execute the DDL in an in-memory database and read PRAGMA table_info (no regex)."""
+    ref = sqlite3.connect(":memory:")
+    try:
+        ref.executescript(schema_sql)
+        table_columns: dict[str, dict[str, str]] = {}
+        for (tbl,) in ref.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        ).fetchall():
+            cols: dict[str, str] = {}
+            info = ref.execute(f'PRAGMA table_info("{tbl}")').fetchall()
+            for _cid, col_name, col_type, notnull, default, pk in info:
+                # Reconstruct the type expression for ALTER TABLE ADD COLUMN
+                parts = [col_type] if col_type else []
+                if notnull and not pk:
+                    parts.append("NOT NULL")
+                if default is not None:
+                    parts.append(f"DEFAULT {default}")
+                cols[col_name] = " ".join(parts)
+            table_columns[tbl] = cols
+    finally:
+        ref.close()
+    return table_columns
+
+
+@functools.cache
+def declared_columns() -> dict[str, tuple[str, ...]]:
+    """SCHEMA_SQL's column names per table, one answer for every store this process opens. Never read from a
+    profile's ``schema_columns.json``: one wrong file would then judge every other profile's store."""
+    return {table: tuple(cols) for table, cols in execute_schema_columns(SCHEMA_SQL).items()}

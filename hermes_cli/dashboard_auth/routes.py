@@ -279,6 +279,8 @@ def _start_upstream_login(request: Request, name: str, p, *, audit_failure: bool
     server-controlled channel surviving the round trip (IDPs echo back only code+state), so it
     carries the provider's registry key *name* plus ``extra_pkce``, over whatever the provider's
     own payload says for those fields."""
+    if name == "nous" and webapp_sign_in.applies(request):
+        webapp_sign_in.warn_lost_lan_address(request)
     try:
         ls = p.start_login(redirect_uri=_redirect_uri(request))
     except ProviderError as e:

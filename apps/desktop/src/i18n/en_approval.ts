@@ -4,6 +4,8 @@ export const enApproval: ApprovalCopy = {
   gatewayDisconnected:
     'Hermes is offline right now. The command is still waiting for your answer (until the approval timeout). Reconnect, then send it again.',
   sendFailed: 'Could not send your answer',
+  alreadyAnswered: 'Already answered. Your choice was not confirmed.',
+  permanentUnconfirmed: 'Already answered. Permanent access was not confirmed.',
   reconnect: 'Reconnect',
   timedOutSystemLine:
     'Approval timed out — the command was not run. Ask Hermes to try again, or raise the limit in Settings → Safety → Approval timeout.',

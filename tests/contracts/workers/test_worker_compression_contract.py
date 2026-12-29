@@ -208,6 +208,20 @@ def test_compression_counters_land_on_the_lineage_counters(backend, scope_a):
     assert _call(store, epoch, 7, "compression_session_context", target_session_id=SESSION)["compression_recovery_deadline"] == -5.0
 
 
+
+def test_compression_count_lands_on_the_lineage_counter(backend, scope_a):
+    """``compression.count`` (#146153): the committed-compaction count a resumed compressor restores."""
+    store, epoch = _setup(backend, scope_a)
+    assert store.lineage.compression_count(SESSION) == 0
+    _call(store, epoch, 1, "set_compression_count", count=5)
+    assert store.lineage.compression_count(SESSION) == 5
+    for kwargs in ({"count": -1}, {"count": True}, {"count": None}, {"count": 1.0}):
+        with refused("invalid_params"):
+            _call(store, epoch, 2, "set_compression_count", **kwargs)
+    assert (store.lineage.compression_count(SESSION), last_sequence(backend, scope_a, epoch)) == (5, 1)
+    _call(store, epoch, 2, "set_compression_count", count=0)
+    assert store.lineage.compression_count(SESSION) == 0
+
 def test_compression_watermark_reads_the_active_watermark_and_replays_it(backend, scope_a):
     store, epoch = _setup(backend, scope_a)
     assert _call(store, epoch, 1, "compression_watermark") == 0

@@ -3,6 +3,8 @@ import type { ApprovalCopy } from './types_approval'
 export const jaApproval: Partial<ApprovalCopy> = {
   gatewayDisconnected: 'Hermes ゲートウェイが接続されていません',
   sendFailed: '承認応答を送信できませんでした',
+  alreadyAnswered: 'このリクエストは回答済みです。今回の選択は確認できませんでした。',
+  permanentUnconfirmed: 'このリクエストは回答済みです。常に許可されたかどうかは確認できませんでした。',
   run: '実行',
   command: 'コマンド',
   moreOptions: 'その他の承認オプション',

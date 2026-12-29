@@ -6,6 +6,11 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
+# Re-exported API; in-tree callers import agent.compaction._in_place directly (its docstring says why).
+from agent.compaction._in_place import (
+    IN_PLACE_DEPRECATION_WARNING,
+    in_place_compaction,
+)
 
 FALLBACK_CONTEXT_LENGTH = 256_000  # when neither config nor the provider row knows the window
 _MIN_CONTEXT = 64_000  # trigger never sits below this unless the window is smaller
@@ -157,31 +162,64 @@ class CompactionPolicy:
 
 # Where providers state their window in an overflow error, most specific first (vLLM's
 # `max_model_len`, OpenAI's "maximum context length is N", "N tokens > M maximum", Gemini's
-# "supports up to N"); an error about the output cap alone names no window.
-_STATED = tuple(
-    re.compile(p)
-    for p in (
-        r"max_model_len\s*(?:is\s*)?[:=(]?\s*(\d{4,})",
-        r"maximum model length\s*(?:is\s*)?[:=(]?\s*(\d{4,})",
-        r"(?:max(?:imum)?|limit)\s*(?:context\s*)?(?:length|size|window)?\s*(?:is|of|:)?\s*(\d{4,})",
-        r"context\s*(?:length|size|window)\s*(?:is|of|:)?\s*(\d{4,})",
-        r"(\d{4,})\s*(?:token)?\s*(?:context|limit)",
-        r">\s*(\d{4,})\s*(?:max|limit|token)",
-        r"(\d{4,})\s*(?:max(?:imum)?)\b",
-        r"supports?\s+(?:only\s+)?up\s+to\s+(\d{4,})",
-    )
-)
+# "supports up to N"). An error that also talks about an output or throughput quota
+# (TPM, "output tokens") is read only through context-anchored wordings, so the quota figure is
+# never mistaken for the window.
+_MODEL_VALUE = r"\s*(?:is\s*)?[:=(]?\s*(\d{4,})"
+_MODEL_LEN = ("max_model_len" + _MODEL_VALUE, "maximum model length" + _MODEL_VALUE)
+_QUOTA_WORDS = re.compile(r"\b(?:output\s+(?:limits?|tokens?)|tokens?\s*(?:per\s+minute|/\s*min(?:ute)?)|tpm)\b")
+_Q_VALUE = r"\s*(?:(?:is|of)\s*)?[:=]?\s*(\d{4,8})\b"
+_Q_MAXIMUM = r"\bmax(?:imum)?\s+context(?:\s+(?:length|size|window|limit))?"
+_Q_PROMPT = r"\bprompt\s+(?:is\s+)?too\s+long\s*:\s*\d+\s+tokens?\s*>\s*(\d{4,8})\s+"
+_Q_END = r"(?=\s*(?:$|[.;,\n]))"
+_STATED_WITH_QUOTA = tuple(re.compile(p) for p in (*_MODEL_LEN, *(
+    _Q_MAXIMUM + _Q_VALUE, r"\bcontext\s+limit" + _Q_VALUE,
+    r"(?:^|[.:;,\n])\s*(?:model\s+)?context\s+window" + _Q_VALUE,
+    _Q_PROMPT + _Q_MAXIMUM + _Q_END, _Q_PROMPT + r"(?P<bare>max(?:imum)?)" + _Q_END,
+)))
+_STATED = tuple(re.compile(p) for p in (*_MODEL_LEN, *(
+    r"(?:max(?:imum)?|limit)\s*(?:context\s*)?(?:length|size|window)?\s*(?:is|of|:)?\s*(\d{4,})",
+    r"context\s*(?:length|size|window)\s*(?:is|of|:)?\s*(\d{4,})",
+    r"(\d{4,})\s*(?:token)?\s*(?:context|limit)",
+    r">\s*(\d{4,})\s*(?:max|limit|token)",  # "250000 tokens > 200000 maximum"
+    r"(\d{4,})\s*(?:max(?:imum)?)\b",  # "200000 maximum"
+    r"supports?\s+(?:only\s+)?up\s+to\s+(\d{4,})",
+    # llama.cpp "available|max context size (N tokens)", Kimi "the model's context length (N tokens)", LM Studio "context
+    # length of only N tokens". A bare "context length (N tokens) exceeds ..." is the request's own size, not the window.
+    r"(?:(?:available|max(?:imum)?|model['’]s)\s+context\s+(?:length|size|window)\s*\(|context\s+length\s+of\s+only)\s*(\d{4,})\b",
+    r"\bn_ctx\s*[:=(]\s*(\d{4,})",  # LM Studio "(n_keep: 14558 >= n_ctx: 8192)", "n_keep (15028) >= n_ctx (7424)"
+    r"max(?:imum)?(?:\s+allowed)?\s+input\s+length\s+(?:of\s+)?(\d{4,})",  # Together, DeepInfra
+    r"less\s+than\s+max_seq_len\s*\(\s*(\d{4,})",  # SiliconFlow
+    r"range\s+of\s+input\s+length\s+should\s+be\s*\[\s*\d+\s*,\s*(\d{4,})\s*\]",  # DashScope
+    r"`inputs`\s+must\s+have\s+less\s+than\s+(\d{4,})\s+tokens",  # HF TGI
+)))
+
+# A cap on how MANY messages one request may carry, whatever their size. OpenAI (16,384) and Azure OpenAI
+# (2,048): "Invalid 'messages': array too long. Expected an array with maximum length 16384, but got ...";
+# the Responses API names 'input'. The quotes keep 'tools' and 'messages[3].tool_calls' out: compacting
+# history cannot shorten those.
+MESSAGE_COUNT_LIMIT = re.compile(r"'(?:messages|input)': array too long")
 
 
 def stated_window(message: str) -> int | None:
-    """The window a provider's overflow error states (1,024 to 10M tokens), if it states one."""
+    """The window a provider's overflow error states (1,024 to 10M tokens), if it states one.
+
+    The single parser for provider-stated windows: ``CompactionSession.on_overflow`` clamps with
+    it and ``agent.model_metadata.parse_context_limit_from_error`` delegates to it."""
     lowered = message.lower()
-    if "context" not in lowered and any(w in lowered for w in ("output limit", "output tokens", "output token")):
-        return None
-    for pattern in _STATED:
-        match = pattern.search(lowered)
-        if match is not None:
-            limit = int(match.group(1))
-            if 1024 <= limit <= 10_000_000:
-                return limit
+    if MESSAGE_COUNT_LIMIT.search(lowered):
+        return None  # "maximum length 2048" counts messages; read as tokens it would shrink a 1M window to 2K
+    patterns = _STATED_WITH_QUOTA if _QUOTA_WORDS.search(lowered) else _STATED
+    for match in filter(None, (pattern.search(lowered) for pattern in patterns)):
+        # A bare prompt maximum can echo the TPM/output cap: trust it only when its value is
+        # distinct from the surrounding quota details.
+        if match.lastgroup == "bare":
+            surrounding = lowered[:match.start()] + " " + lowered[match.end():]
+            if re.search(rf"\b{match.group(1)}\b", surrounding):
+                continue
+        if re.match(r"\s*(?:char|byte)", lowered[match.end(1):]):  # a text or payload cap, not a token window
+            continue
+        limit = int(match.group(1))
+        if 1024 <= limit <= 10_000_000:
+            return limit
     return None

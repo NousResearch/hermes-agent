@@ -10,6 +10,7 @@ import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-vi
 import { markSessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
 import { I18nProvider } from '@/i18n'
 import { registerAppLocale, resetAppLocaleRegistry } from '@/i18n/registry'
+import { $desktopBoot, completeDesktopBoot } from '@/store/boot'
 import { NEW_SESSION_DRAFT_KEY } from '@/store/composer'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -43,6 +44,7 @@ function mockMotion(matches: boolean) {
 }
 
 beforeEach(() => {
+  completeDesktopBoot()
   $shellChoice.set(true)
   mockMotion(false)
 })
@@ -328,5 +330,22 @@ describe('PortalComposer placeholder rotation gating (HADESK-878)', () => {
     act(() => void vi.advanceTimersByTime(9_600))
     expect(readPlaceholder(view.container).text).toContain('Give Hermes a task')
     expect(readPlaceholder(view.container).animated).toBe(true)
+  })
+
+  it('says Hermes is starting once a launch takes long, until it is up', () => {
+    vi.useFakeTimers()
+    $desktopBoot.set({ ...$desktopBoot.get(), running: true })
+    const view = render(<ComposerFixture messagesEmpty={atom(false)} scopeKey="session-42" />)
+    const text = () => readPlaceholder(view.container).text
+
+    // A gateway that already runs is connected by now.
+    act(() => void vi.advanceTimersByTime(900))
+    expect(text()).toBe('Ask Hermes anything')
+
+    act(() => void vi.advanceTimersByTime(200))
+    expect(text()).toBe('Starting Hermes...')
+
+    act(() => completeDesktopBoot())
+    expect(text()).toBe('Ask Hermes anything')
   })
 })

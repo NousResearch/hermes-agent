@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 
 from hypothesis import given
 from hypothesis import strategies as st
 
-from agent.compaction.context_compressor_budget import (
+from agent.compaction.attempt import (
     _append_text_to_content,
     _bullets,
     _compact_fallback_turn,
@@ -17,26 +16,23 @@ from agent.compaction.context_compressor_budget import (
     _pending_tool_round,
     resolve_model_threshold,
 )
-from agent.compaction.context_compressor_salvage import (
-    _fresh_compaction_message_copy,
+from agent.compaction.assembly import _fresh_compaction_message_copy
+from agent.compaction.summary import (
+    _TIMEOUT_COOLDOWN_LADDER,
+    _is_summary_refusal,
+    _timeout_cooldown_rung,
+    _short_error_text,
     _strip_persistence_markers,
     drop_shadowed_checkpoints,
     salvage_grown_transcript,
     stamp_db_persisted_markers,
-)
-from agent.compaction.context_compressor_summary_errors import (
-    _TIMEOUT_COOLDOWN_LADDER,
-    _is_summary_refusal,
-    _next_timeout_cooldown,
-    _short_error_text,
 )
 from session_rules.turns import _DB_PERSISTED_MARKER
 
 
 @given(steps=st.integers(min_value=1, max_value=20))
 def test_timeout_cooldown_ladder_is_monotonic_and_capped(steps: int):
-    stub = SimpleNamespace()
-    rungs = [_next_timeout_cooldown(stub) for _ in range(steps)]
+    rungs = [_timeout_cooldown_rung(strike) for strike in range(1, steps + 1)]
     assert rungs == sorted(rungs)
     assert all(r in _TIMEOUT_COOLDOWN_LADDER for r in rungs)
     if steps >= len(_TIMEOUT_COOLDOWN_LADDER):

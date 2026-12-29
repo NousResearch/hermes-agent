@@ -2350,7 +2350,7 @@ def remove_job(job_id: str) -> bool:
             from cron.notepad import clear_notepad
             clear_notepad(canonical_id)
         except Exception:
-            logger.warning("Job %s was removed, but its notes are still in cron/notepad.db", canonical_id, exc_info=True)
+            logger.warning("Job %s was removed, but clearing its notes in cron/notepad.db failed", canonical_id, exc_info=True)
         # Prune the fire-fence lock entry so the registry doesn't grow monotonically.
         _fence_key = f"{_current_cron_store().cron_dir.resolve()}::{canonical_id}"
         with _fire_fence_locks_guard:

@@ -141,8 +141,12 @@ def _reply_keys(row: dict[str, Any]) -> tuple[Any, ...]:
             call_id and tool and (call_id, tool), call_id)
 
 
-def _restore_lost(row: dict[str, Any], before: dict[str, Any]) -> None:
+def _restore_lost(row: dict[str, Any], before: dict[str, Any], lost: dict[str, dict[str, Any]]) -> None:
+    """Give *row*, a copy of the unfinished result *before*, back its word, and remember it under the copy's own uid:
+    a later rotation keeping that uid carries this copy, not the original, so its copy is known wherever it lies."""
     row.update({field: before[field] for field in ("content", "effect_disposition") if field in before})
+    if row.get(MESSAGE_UID):
+        lost[row[MESSAGE_UID]] = row
 
 
 def _distinct(before: dict[str, Any], row: dict[str, Any], receipts_kept: bool) -> bool:
@@ -153,7 +157,7 @@ def _distinct(before: dict[str, Any], row: dict[str, Any], receipts_kept: bool) 
     return any(a != b for a, b in own)
 
 
-def _keep_lost_replies(original: _Attempt, copy: _Attempt) -> None:
+def _keep_lost_replies(original: _Attempt, copy: _Attempt, lost: dict[str, dict[str, Any]]) -> None:
     """Results are carried with their call and may be shortened on the way, which cuts what said a reply was lost. So
     the original's word on those stands and only a further result settles the call. The copy's text is no evidence
     either way: a shortened result can read like a finished one. A copy keeping its own uid was already given back its
@@ -177,10 +181,12 @@ def _keep_lost_replies(original: _Attempt, copy: _Attempt) -> None:
             left.remove(before)
             carried.remove(result)
             if is_unfinished_tool_result(before):
-                _restore_lost(result, before)
+                _restore_lost(result, before, lost)
 
 
-def _replace_carried(known: dict[tuple[str, Any], list[_Attempt]], segment: list[_Attempt]) -> None:
+def _replace_carried(
+    known: dict[tuple[str, Any], list[_Attempt]], segment: list[_Attempt], lost: dict[str, dict[str, Any]],
+) -> None:
     """Let each call *segment* carried over stand for its original in *known*: the copy is what a later result answers.
 
     The original goes with its own results, which could otherwise settle an identical earlier attempt; its lost replies
@@ -190,7 +196,7 @@ def _replace_carried(known: dict[tuple[str, Any], list[_Attempt]], segment: list
     for copy in segment:
         original = next((known[name][0] for name in copy.names if named[name] == 1 and len(known.get(name, ())) == 1), None)
         if original is not None:
-            _keep_lost_replies(original, copy)
+            _keep_lost_replies(original, copy, lost)
             for name in original.names:
                 known[name].remove(original)
             copy.names = tuple(dict.fromkeys((*copy.names, *original.names)))
@@ -239,7 +245,7 @@ def saved_transcript(store: Any, sid: str, session_id: str) -> list[dict[str, An
                     if uid:
                         lost[uid] = outcome
                 elif uid in lost:
-                    _restore_lost(outcome, lost[uid])
+                    _restore_lost(outcome, lost[uid], lost)
                 if saved:
                     saved[-1].rows.append(outcome)
                 else:
@@ -250,7 +256,7 @@ def saved_transcript(store: Any, sid: str, session_id: str) -> list[dict[str, An
                 saved[-1].rows.append(attempt.rows[0])
             else:
                 saved.append(attempt)
-        _replace_carried(known, saved)
+        _replace_carried(known, saved, lost)
         evidence += saved
     return [row for attempt in evidence for row in attempt.rows]
 

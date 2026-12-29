@@ -5,8 +5,25 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-import urllib.request
-import urllib.error
+
+
+@pytest.fixture(autouse=True)
+def _public_dns_for_rest_tests(monkeypatch):
+    """Resolve the documented test hostnames to a public IP so preflight is deterministic offline.
+
+    Security tests that need DNS failure/rebinding override ``_getaddrinfo`` themselves.
+    """
+    import socket
+    from utils import url_safety
+
+    original = url_safety._getaddrinfo
+
+    def fake_getaddrinfo(hostname, port=None):
+        if hostname in ("example.com", "public.example", "rebind.example"):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 0))]
+        return original(hostname, port)
+
+    monkeypatch.setattr(url_safety, "_getaddrinfo", fake_getaddrinfo)
 
 
 # ---------------------------------------------------------------------------
@@ -146,54 +163,78 @@ class TestCsvProcessBasic:
 # ---------------------------------------------------------------------------
 # rest_api_call tests
 # ---------------------------------------------------------------------------
+def _mock_response(status=200, body=b"{}", content_type="application/json", reason="OK"):
+    resp = MagicMock()
+    resp.status_code = status
+    resp.reason_phrase = reason
+    resp.headers = {"Content-Type": content_type}
+    resp.content = body
+    return resp
+
+
+class _FakeSSRFClient:
+    def __init__(self, response=None, error=None):
+        self.response = response
+        self.error = error
+        self.calls = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def request(self, method, url, headers=None, json=None):
+        self.calls.append({"method": method, "url": url, "headers": headers, "json": json})
+        if self.error is not None:
+            raise self.error
+        return self.response
+
+
+def _fake_client(response=None, error=None):
+    client = _FakeSSRFClient(response=response, error=error)
+    return client, patch("utils.url_safety.create_ssrf_safe_client", return_value=client)
+
+
 class TestRestApiCall:
     def test_success(self):
-        resp = MagicMock()
-        resp.status = 200
-        resp.headers = {"Content-Type": "application/json"}
-        resp.read.return_value = json.dumps({"ok": True}).encode()
-        resp.__enter__ = MagicMock(return_value=resp)
-        resp.__exit__ = MagicMock(return_value=False)
-
-        with patch("tools.rest_api_call.urllib.request.urlopen", return_value=resp):
+        client, patcher = _fake_client(_mock_response(body=json.dumps({"ok": True}).encode()))
+        with patcher:
             from tools.rest_api_call import rest_api_call
 
             result = json.loads(rest_api_call("https://example.com/api"))
             assert result["success"]
             assert result["status_code"] == 200
+            assert client.calls[0]["method"] == "GET"
+            assert client.calls[0]["url"] == "https://example.com/api"
 
     def test_http_error(self):
-        error = urllib.error.HTTPError(
-            "https://example.com/api", 404, "Not Found", {}, b""
+        client, patcher = _fake_client(
+            _mock_response(status=404, body=b"", reason="Not Found")
         )
-        error.read = MagicMock(return_value=b"")
-
-        with patch("tools.rest_api_call.urllib.request.urlopen", side_effect=error):
+        with patcher:
             from tools.rest_api_call import rest_api_call
 
             result = json.loads(rest_api_call("https://example.com/api"))
             assert not result["success"]
             assert result["status_code"] == 404
+            assert client.calls
 
     def test_url_error(self):
-        error = urllib.error.URLError("DNS failure")
-
-        with patch("tools.rest_api_call.urllib.request.urlopen", side_effect=error):
+        client, patcher = _fake_client(error=RuntimeError("DNS failure"))
+        with patcher:
             from tools.rest_api_call import rest_api_call
 
             result = json.loads(rest_api_call("https://example.com/api"))
             assert not result["success"]
             assert "URL error" in result["error"]
+            assert client.calls
 
     def test_post_with_body(self):
-        resp = MagicMock()
-        resp.status = 201
-        resp.headers = {"Content-Type": "application/json"}
-        resp.read.return_value = json.dumps({"created": True}).encode()
-        resp.__enter__ = MagicMock(return_value=resp)
-        resp.__exit__ = MagicMock(return_value=False)
-
-        with patch("tools.rest_api_call.urllib.request.urlopen", return_value=resp):
+        client, patcher = _fake_client(
+            _mock_response(status=201, body=json.dumps({"created": True}).encode())
+        )
+        with patcher:
             from tools.rest_api_call import rest_api_call
 
             result = json.loads(
@@ -205,6 +246,8 @@ class TestRestApiCall:
             )
             assert result["success"]
             assert result["status_code"] == 201
+            assert client.calls[0]["method"] == "POST"
+            assert client.calls[0]["json"] == {"key": "value"}
 
     def test_path_traversal_rejected(self, tmp_path):
         """CSV path traversal must be rejected by csv_process."""
@@ -214,14 +257,10 @@ class TestRestApiCall:
         assert err is not None
 
     def test_non_json_response(self):
-        resp = MagicMock()
-        resp.status = 200
-        resp.headers = {"Content-Type": "text/html"}
-        resp.read.return_value = b"<html>hello</html>"
-        resp.__enter__ = MagicMock(return_value=resp)
-        resp.__exit__ = MagicMock(return_value=False)
-
-        with patch("tools.rest_api_call.urllib.request.urlopen", return_value=resp):
+        _, patcher = _fake_client(
+            _mock_response(body=b"<html>hello</html>", content_type="text/html")
+        )
+        with patcher:
             from tools.rest_api_call import rest_api_call
 
             result = json.loads(rest_api_call("https://example.com"))
@@ -230,39 +269,28 @@ class TestRestApiCall:
 
     def test_ssl_verify_disabled_is_refused(self):
         """verify_ssl=False is no longer honored; TLS verification is always enforced."""
-        resp = MagicMock()
-        resp.status = 200
-        resp.headers = {"Content-Type": "application/json"}
-        resp.read.return_value = b"{}"
-        resp.__enter__ = MagicMock(return_value=resp)
-        resp.__exit__ = MagicMock(return_value=False)
-
-        with patch("tools.rest_api_call.urllib.request.urlopen", return_value=resp) as mock_urlopen:
+        client, patcher = _fake_client(_mock_response())
+        with patcher:
             from tools.rest_api_call import rest_api_call
 
             result = json.loads(rest_api_call("https://example.com/api", verify_ssl=False))
             assert result["success"] is False
             assert "verify_ssl" in result["error"]
-            mock_urlopen.assert_not_called()
+            assert client.calls == []
 
-    def test_default_call_uses_verified_tls_context(self):
-        import ssl
-        resp = MagicMock()
-        resp.status = 200
-        resp.headers = {"Content-Type": "application/json"}
-        resp.read.return_value = b"{}"
-        resp.__enter__ = MagicMock(return_value=resp)
-        resp.__exit__ = MagicMock(return_value=False)
-
-        with patch("tools.rest_api_call.urllib.request.urlopen", return_value=resp) as mock_urlopen:
+    def test_uses_ssrf_safe_client_with_redirect_revalidation(self):
+        with patch(
+            "utils.url_safety.create_ssrf_safe_client", side_effect=_fake_client_capture
+        ) as mock_factory:
             from tools.rest_api_call import rest_api_call
 
             result = json.loads(rest_api_call("https://example.com/api"))
             assert result["success"] is True
-            ctx = mock_urlopen.call_args.kwargs.get("context")
-            assert ctx is not None
-            assert ctx.verify_mode == ssl.CERT_REQUIRED
-            assert ctx.check_hostname is True
+            kwargs = mock_factory.call_args.kwargs
+            assert kwargs["public_only"] is True
+            assert kwargs["follow_redirects"] is True
+            assert kwargs["trust_env"] is False
+            assert kwargs["timeout"] == 30
 
     def test_verify_ssl_removed_from_schema(self):
         from tools.rest_api_call import REST_API_CALL_SCHEMA
@@ -270,6 +298,12 @@ class TestRestApiCall:
         assert "verify_ssl" not in props
         assert "http" in REST_API_CALL_SCHEMA["description"].lower()
         assert "verification" in REST_API_CALL_SCHEMA["description"].lower()
+        assert "ssrf" in REST_API_CALL_SCHEMA["description"].lower()
+
+
+def _fake_client_capture(*args, **kwargs):
+    client = _FakeSSRFClient(response=_mock_response(body=b"{}"))
+    return client
 
 
 class TestRestApiUrlPolicy:
@@ -279,12 +313,12 @@ class TestRestApiUrlPolicy:
         from tools.rest_api_call import rest_api_call
         secret = tmp_path / "secret.txt"
         secret.write_text("TOP_SECRET_FILE_CONTENT")
-        with patch("tools.rest_api_call.urllib.request.urlopen") as mock_urlopen:
+        with patch("utils.url_safety.create_ssrf_safe_client") as mock_factory:
             result = json.loads(rest_api_call(secret.as_uri()))
         assert result["success"] is False
         assert "scheme" in result["error"].lower()
         assert "TOP_SECRET_FILE_CONTENT" not in json.dumps(result)
-        mock_urlopen.assert_not_called()
+        mock_factory.assert_not_called()
 
     def test_disallowed_schemes_rejected(self):
         from tools.rest_api_call import rest_api_call
@@ -295,11 +329,11 @@ class TestRestApiUrlPolicy:
             "gopher://example.com/",
             "javascript:alert(1)",
         ):
-            with patch("tools.rest_api_call.urllib.request.urlopen") as mock_urlopen:
+            with patch("utils.url_safety.create_ssrf_safe_client") as mock_factory:
                 result = json.loads(rest_api_call(url))
             assert result["success"] is False, url
             assert "scheme" in result["error"].lower(), (url, result)
-            mock_urlopen.assert_not_called()
+            mock_factory.assert_not_called()
 
     def test_localhost_private_link_local_metadata_rejected(self):
         from tools.rest_api_call import rest_api_call
@@ -312,24 +346,151 @@ class TestRestApiUrlPolicy:
             "http://169.254.169.254/latest/meta-data/",
             "http://metadata.google.internal/computeMetadata/v1/",
             "http://printer.local/",
+            "http://2130706433/",
+            "http://127.1/",
         ):
-            with patch("tools.rest_api_call.urllib.request.urlopen") as mock_urlopen:
+            with patch("utils.url_safety.create_ssrf_safe_client") as mock_factory:
                 result = json.loads(rest_api_call(url))
             assert result["success"] is False, url
             assert "blocked" in result["error"].lower() or "not allowed" in result["error"].lower(), (url, result)
-            mock_urlopen.assert_not_called()
+            mock_factory.assert_not_called()
 
     def test_public_https_url_allowed(self):
-        resp = MagicMock()
-        resp.status = 200
-        resp.headers = {"Content-Type": "application/json"}
-        resp.read.return_value = b'{"ok": true}'
-        resp.__enter__ = MagicMock(return_value=resp)
-        resp.__exit__ = MagicMock(return_value=False)
-        with patch("tools.rest_api_call.urllib.request.urlopen", return_value=resp):
+        _, patcher = _fake_client(_mock_response(body=b'{"ok": true}'))
+        with patcher:
             from tools.rest_api_call import rest_api_call
             result = json.loads(rest_api_call("https://example.com/api"))
         assert result["success"] is True
+
+    def test_unresolved_hostname_blocked(self, monkeypatch):
+        """check_url UNRESOLVED (DNS failure) is not SAFE: preflight refuses the request."""
+        import socket
+        from utils import url_safety
+
+        def fail_dns(hostname, port=None):
+            raise socket.gaierror("NXDOMAIN")
+
+        monkeypatch.setattr(url_safety, "_getaddrinfo", fail_dns)
+        from tools.rest_api_call import rest_api_call
+        with patch("utils.url_safety.create_ssrf_safe_client") as mock_factory:
+            result = json.loads(rest_api_call("https://no-such-host.invalid/api"))
+        assert result["success"] is False
+        assert "blocked" in result["error"].lower()
+        mock_factory.assert_not_called()
+
+
+class TestRestApiSsrfRegression:
+    """Regression tests for preflight-only SSRF bypasses: redirect and DNS rebinding."""
+
+    @staticmethod
+    def _start_server(routes):
+        import http.server
+        import threading
+
+        requested = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                requested.append(self.path)
+                status, headers, body = routes.get(self.path, (404, {}, b"not found"))
+                self.send_response(status)
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                return
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        return server, requested
+
+    def test_dns_rebinding_to_loopback_blocked_at_connect(self, monkeypatch):
+        """Preflight sees a public IP; connect-time resolution returns loopback -> blocked, no connection."""
+        import socket
+        from utils import url_safety
+
+        server, requested = self._start_server({
+            "/secret": (200, {"Content-Type": "text/plain"}, b"TOP_SECRET_LOOPBACK"),
+        })
+        port = server.server_address[1]
+        original_getaddrinfo = url_safety._getaddrinfo
+
+        def rebinding_getaddrinfo(hostname, port_arg=None):
+            if hostname == "rebind.example":
+                if port_arg is None:
+                    ip = "93.184.216.34"  # preflight: looks public
+                else:
+                    ip = "127.0.0.1"  # connect: rebinding to loopback
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port_arg or 0))]
+            return original_getaddrinfo(hostname, port_arg)
+
+        monkeypatch.setattr(url_safety, "_getaddrinfo", rebinding_getaddrinfo)
+        try:
+            from tools.rest_api_call import rest_api_call
+
+            result = json.loads(rest_api_call(f"http://rebind.example:{port}/secret"))
+            assert result["success"] is False
+            error_lower = result["error"].lower()
+            assert "blocked" in error_lower or "public" in error_lower or "private" in error_lower
+            assert "TOP_SECRET_LOOPBACK" not in json.dumps(result)
+            assert requested == []
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_redirect_to_loopback_blocked(self, monkeypatch):
+        """A 302 from a public host to 127.0.0.1 is revalidated and blocked before the secret is read."""
+        import socket
+        import httpcore._backends.sync as sync_backend
+        from utils import url_safety
+
+        routes = {}
+        server, requested = self._start_server(routes)
+        port = server.server_address[1]
+        routes["/start"] = (302, {"Location": f"http://127.0.0.1:{port}/secret"}, b"")
+        routes["/secret"] = (200, {"Content-Type": "text/plain"}, b"TOP_SECRET_LOOPBACK")
+
+        original_getaddrinfo = url_safety._getaddrinfo
+
+        def public_getaddrinfo(hostname, port_arg=None):
+            if hostname == "public.example":
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port_arg or 0))]
+            return original_getaddrinfo(hostname, port_arg)
+
+        monkeypatch.setattr(url_safety, "_getaddrinfo", public_getaddrinfo)
+
+        original_connect_tcp = sync_backend.SyncBackend.connect_tcp
+
+        def local_dial(self, host, dial_port, timeout=None, local_address=None, socket_options=None):
+            if host == "93.184.216.34":
+                # Test harness: the "public" host is served by our local test server.
+                return original_connect_tcp(
+                    self, "127.0.0.1", port, timeout=timeout,
+                    local_address=local_address, socket_options=socket_options,
+                )
+            return original_connect_tcp(
+                self, host, dial_port, timeout=timeout,
+                local_address=local_address, socket_options=socket_options,
+            )
+
+        monkeypatch.setattr(sync_backend.SyncBackend, "connect_tcp", local_dial)
+        try:
+            from tools.rest_api_call import rest_api_call
+
+            result = json.loads(rest_api_call(f"http://public.example:{port}/start"))
+            assert result["success"] is False
+            error_lower = result["error"].lower()
+            assert "blocked" in error_lower or "public" in error_lower or "private" in error_lower
+            assert "TOP_SECRET_LOOPBACK" not in json.dumps(result)
+            # The redirect target was never requested: only /start reached the server.
+            assert requested == ["/start"]
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 class TestCsvWorkingDir:
@@ -410,7 +571,7 @@ class TestCsvWorkingDir:
 
         monkeypatch.setattr(mod, "csv_process", spy)
         from tools.registry import registry
-        raw = registry.dispatch(
+        registry.dispatch(
             "csv_process",
             {"operation": "read", "file_path": "data.csv", "working_dir": str(tmp_path)},
             task_id="task-42",
@@ -423,8 +584,8 @@ class TestApiDataToolsetScope:
     """Opt-in `api` / `data` toolsets, never in the core schema or platform bundles."""
 
     def test_api_and_data_tools_are_opt_in_not_core(self):
-        import tools.csv_process  # noqa: F401  (registers csv_process)
-        import tools.rest_api_call  # noqa: F401  (registers rest_api_call)
+        import tools.csv_process
+        import tools.rest_api_call
         from tools.toolsets import TOOLSETS, _HERMES_CORE_TOOLS, resolve_toolset
 
         assert "rest_api_call" not in _HERMES_CORE_TOOLS

@@ -39,7 +39,7 @@ def _resolve_csv_path(file_path: str, working_dir: Optional[str] = None) -> tupl
             f"project root."
         )
     except Exception as e:
-        return None, f"Invalid path: {str(e)}"
+        return None, f"Invalid path: {e!s}"
     try:
         from agent.file_safety import get_read_block_error
         blocked = get_read_block_error(str(abs_path))
@@ -59,7 +59,7 @@ def _validate_csv_path(file_path: str, working_dir: Optional[str] = None) -> Opt
 def csv_process(
     operation: str,
     file_path: str,
-    columns: Optional[List[str]] = None,
+    columns: Optional[list[str]] = None,
     filter_condition: Optional[str] = None,
     output_path: Optional[str] = None,
     working_dir: Optional[str] = None,
@@ -179,14 +179,14 @@ def csv_process(
         })
 
 
-def _select_columns(rows: List[Dict[str, str]], columns: Optional[List[str]]) -> List[Dict[str, str]]:
+def _select_columns(rows: list[dict[str, str]], columns: Optional[list[str]]) -> list[dict[str, str]]:
     """Select only the specified columns."""
     if not columns:
         return rows
     return [{col: row.get(col, "") for col in columns if col in row} for row in rows]
 
 
-def _filter_rows(rows: List[Dict[str, str]], condition: Optional[str]) -> List[Dict[str, str]]:
+def _filter_rows(rows: list[dict[str, str]], condition: Optional[str]) -> list[dict[str, str]]:
     """Filter rows based on a condition like 'age > 25' or 'status == active'."""
     if not condition:
         return list(rows)
@@ -201,7 +201,7 @@ def _filter_rows(rows: List[Dict[str, str]], condition: Optional[str]) -> List[D
         return list(rows)
 
 
-def _evaluate_condition(row: Dict[str, str], condition: str) -> bool:
+def _evaluate_condition(row: dict[str, str], condition: str) -> bool:
     """Evaluate a simple condition against a row."""
     match = re.match(r"(\w+)\s*(==|!=|>=|<=|>|<)\s*(.+)", condition.strip())
     if not match:
@@ -228,7 +228,7 @@ def _evaluate_condition(row: Dict[str, str], condition: str) -> bool:
     return True
 
 
-def _aggregate(rows: List[Dict[str, str]], columns: Optional[List[str]]) -> Dict[str, Any]:
+def _aggregate(rows: list[dict[str, str]], columns: Optional[list[str]]) -> dict[str, Any]:
     """Aggregate data - calculate counts, sums, averages for numeric columns."""
     if not columns:
         columns = list(rows[0].keys()) if rows else []

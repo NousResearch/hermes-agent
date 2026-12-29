@@ -5,15 +5,17 @@ REST API Call Tool - Make HTTP requests to external services
 Provides the ability to make REST API calls to external HTTP services.
 Supports GET, POST, PUT, DELETE, PATCH methods with headers, query parameters,
 and JSON body. Returns response as JSON.
+
+Security: only public http(s) destinations are allowed. Requests go through the
+shared SSRF-safe httpx client (utils.url_safety.create_ssrf_safe_client), which
+resolves/validates/dials the IP at connect time and revalidates every redirect
+hop, so redirect-to-loopback and DNS-rebinding/TOCTOU targets are blocked.
 """
 
 import ipaddress
 import json
-import ssl
-import urllib.request
-import urllib.error
 import urllib.parse
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 
 _BLOCKED_HOSTNAMES = frozenset({
@@ -29,7 +31,8 @@ def _validate_url(url: str) -> Optional[str]:
     Only http/https are accepted (file://, data:, ftp:, gopher:, etc. are refused so
     the tool cannot read local files or other schemes). Localhost, private, loopback,
     link-local, reserved, multicast and cloud-metadata hosts/addresses are blocked,
-    and the shared always-blocked URL floor is consulted as defense in depth.
+    and the shared public-only URL policy must return SAFE (UNRESOLVED/DNS failure is
+    blocked too). The SSRF-safe client re-checks every connect and redirect hop.
     """
     if not isinstance(url, str) or not url.strip():
         return "Invalid URL: empty URL"
@@ -62,19 +65,38 @@ def _validate_url(url: str) -> Optional[str]:
     ):
         return f"Blocked URL host '{host}': private/loopback/link-local/reserved addresses are not allowed."
     try:
-        from utils.url_safety import check_url, UrlVerdict
-        if check_url(url) is UrlVerdict.BLOCKED:
-            return "Blocked URL: target is a private/internal/metadata or ambiguous URL."
-    except Exception:
-        pass
+        from utils.url_safety import UrlVerdict, check_url
+    except Exception as exc:
+        return f"Blocked URL: URL safety policy unavailable ({exc})."
+    try:
+        verdict = check_url(url, public_only=True)
+    except Exception as exc:
+        return f"Blocked URL: URL safety check failed ({exc})."
+    if verdict is not UrlVerdict.SAFE:
+        verdict_text = getattr(verdict, "value", str(verdict))
+        return (
+            "Blocked URL: target is not a public, safe http(s) destination "
+            f"(policy verdict: {verdict_text}); private/internal/metadata/unresolved "
+            "targets are refused."
+        )
     return None
+
+
+def _parse_response_body(response_body: bytes, content_type: str) -> Any:
+    """Parse a JSON response body, falling back to a decoded raw string."""
+    if "application/json" in content_type:
+        try:
+            return json.loads(response_body.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            pass
+    return {"raw": response_body.decode("utf-8", errors="replace")}
 
 
 def rest_api_call(
     url: str,
     method: str = "GET",
-    headers: Optional[Dict[str, str]] = None,
-    body: Optional[Dict[str, Any]] = None,
+    headers: Optional[dict[str, str]] = None,
+    body: Optional[dict[str, Any]] = None,
     timeout: int = 30,
     verify_ssl: bool = True,
     task_id: Optional[str] = None,
@@ -114,63 +136,46 @@ def rest_api_call(
         headers["Content-Type"] = "application/json"
 
     try:
-        req = urllib.request.Request(
-            url,
-            method=method.upper(),
-            headers=headers,
-        )
+        # The SSRF-safe client validates/resolves/dials at connect time and revalidates
+        # every redirect hop, closing the preflight-only bypass and DNS-rebinding TOCTOU.
+        # trust_env=False keeps environment proxies from bypassing the guarded transport.
+        from utils.url_safety import create_ssrf_safe_client
 
-        if body is not None:
-            req.data = json.dumps(body).encode("utf-8")
-
-        # TLS verification is always on (no insecure opt-out).
-        context = ssl.create_default_context()
-        context.check_hostname = True
-        context.verify_mode = ssl.CERT_REQUIRED
-
-        with urllib.request.urlopen(req, timeout=timeout, context=context) as response:
-            response_body = response.read()
+        with create_ssrf_safe_client(
+            public_only=True,
+            follow_redirects=True,
+            timeout=timeout,
+            trust_env=False,
+        ) as client:
+            response = client.request(
+                method.upper(),
+                url,
+                headers=headers,
+                json=body if body is not None else None,
+            )
+            status_code = response.status_code
             content_type = response.headers.get("Content-Type", "")
+            parsed_body = _parse_response_body(response.content, content_type)
 
-            if "application/json" in content_type:
-                try:
-                    result = json.loads(response_body.decode("utf-8"))
-                except json.JSONDecodeError:
-                    result = {"raw": response_body.decode("utf-8", errors="replace")}
-            else:
-                result = {"raw": response_body.decode("utf-8", errors="replace")}
+            if status_code >= 400:
+                return json.dumps({
+                    "success": False,
+                    "error": f"HTTP {status_code}: {response.reason_phrase}",
+                    "status_code": status_code,
+                    "body": parsed_body,
+                }, ensure_ascii=False)
 
             return json.dumps({
                 "success": True,
-                "status_code": response.status,
+                "status_code": status_code,
                 "headers": dict(response.headers),
-                "body": result,
+                "body": parsed_body,
             }, ensure_ascii=False)
-
-    except urllib.error.HTTPError as e:
-        error_body = e.read()
-        try:
-            error_json = json.loads(error_body.decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            error_json = {"raw": error_body.decode("utf-8", errors="replace")}
-
-        return json.dumps({
-            "success": False,
-            "error": f"HTTP {e.code}: {e.reason}",
-            "status_code": e.code,
-            "body": error_json,
-        }, ensure_ascii=False)
-
-    except urllib.error.URLError as e:
-        return json.dumps({
-            "success": False,
-            "error": f"URL error: {str(e.reason)}",
-        }, ensure_ascii=False)
 
     except Exception as e:
         return json.dumps({
             "success": False,
-            "error": f"Unexpected error: {str(e)}",
+            "error": f"URL error: {e!s}",
         }, ensure_ascii=False)
 
 
@@ -185,9 +190,11 @@ REST_API_CALL_SCHEMA = {
         "Make REST API calls to external HTTP services. Supports GET, POST, PUT, DELETE, "
         "PATCH methods with headers and JSON body. Use for interacting with REST APIs, "
         "webhooks, and HTTP services.\n\n"
-        "Only http:// and https:// URLs are allowed: file://, data:, ftp: and other schemes "
-        "are refused, as are localhost, private, link-local and cloud-metadata targets. "
-        "TLS certificate verification is always enforced (no insecure opt-out).\n\n"
+        "Only public http:// and https:// URLs are allowed: file://, data:, ftp: and other schemes "
+        "are refused, as are localhost, private, link-local, unresolved and cloud-metadata targets. "
+        "Requests use the shared SSRF-safe client, which validates the destination at connect time "
+        "and revalidates every redirect hop. TLS certificate verification is always enforced "
+        "(no insecure opt-out).\n\n"
         "Returns:\n"
         "- success: boolean indicating if request succeeded\n"
         "- status_code: HTTP status code\n"

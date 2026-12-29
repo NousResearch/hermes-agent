@@ -270,3 +270,56 @@ def test_a_long_pasted_key_leaves_no_line_in_the_built_summary():
     summary = _compressor()._build_static_fallback_summary(turns, reason="test outage")
     assert "## User Messages" in summary and "> Then deploy." in summary
     assert not [line for line in _KEY_LINES if line in summary]
+
+
+_FOOTER = "Resolve any relative paths against that directory, then run them with the terminal tool using the absolute path."
+_AUTO_LOADED = (
+    '[IMPORTANT: The "deploy" skill is auto-loaded. Follow its instructions for this session.]\n\n'
+    f"BODY-LINE api_key={SECRET}\n\n{_FOOTER}"
+)
+_SKILL_TURNS = {
+    "skill": (
+        '[IMPORTANT: The user has invoked the "deploy" skill, indicating they want you to follow its instructions. '
+        "The full skill content is loaded below.]\n\nBODY-LINE\n\n"
+        "The user has provided the following instruction alongside the skill invocation: {typed}"
+    ),
+    "bundle": (
+        '[IMPORTANT: The user has invoked the "/deploy /check" skill bundle, loading 2 skills.]\n\n'
+        "Skills loaded: deploy, check\nUser instruction: {typed}\n\n[Loaded as part of the bundle]\nBODY-LINE"
+    ),
+    "auto-load": _AUTO_LOADED + "\n\n{typed}",
+}
+
+
+@pytest.mark.parametrize("scaffold", list(_SKILL_TURNS))
+@pytest.mark.parametrize("count", [6, 30])
+@pytest.mark.parametrize("head", [
+    _PUTTY_HEAD + "Private-Lines: 30\n", f"-----BEGIN OPENSSH {_PRIVATE}-----\n",
+], ids=["PuTTY", "no END line"])
+def test_a_private_key_typed_with_a_skill_reaches_no_part_of_the_summary(head, count, scaffold):
+    """A skill turn is reduced to what the user typed; that text keeps its line breaks until the key is redacted."""
+    from session_rules.turns import register_auto_load_scaffold
+
+    register_auto_load_scaffold(_AUTO_LOADED)  # as the gateway does: the skill text has to be found unredacted
+    typed = "Use this key:\n" + head + "\n".join(_KEY_LINES[:count]) + "\n\nThen deploy."
+    turns = [{"role": "user", "content": _SKILL_TURNS[scaffold].replace("{typed}", typed)}, {"role": "assistant", "content": "ok"}]
+    c = _compressor()
+    outputs = {
+        "quote": _build_verbatim_user_section(turns),
+        "fallback": c._build_static_fallback_summary(turns, reason="test outage"),
+        "focus": c._derive_auto_focus_topic(turns),
+        "task": c._latest_user_task_snapshot(turns),
+        "language": c._user_language_reference(turns),
+    }
+    for name, text in outputs.items():
+        assert "Use this key:" in text, name
+        assert not [line for line in _KEY_LINES if line[:24] in text], name
+        assert "BODY-LINE" not in text, name
+    assert "> Then deploy." in outputs["quote"] and "Then deploy." in outputs["task"]
+
+
+def test_a_long_request_typed_with_a_skill_is_the_task_not_the_skill_body():
+    """Line breaks count towards the task cap; past it the snapshot still shows the request."""
+    typed = "Check these hosts:\n" + "\n\n\n\n".join(f"host-{i}" for i in range(400))
+    snapshot = _compressor()._latest_user_task_snapshot([{"role": "user", "content": _SKILL_TURNS["skill"].replace("{typed}", typed)}])
+    assert "Check these hosts:" in snapshot and "BODY-LINE" not in snapshot

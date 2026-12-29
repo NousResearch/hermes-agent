@@ -92,6 +92,18 @@ def test_text_file_url_loses_its_credential(export):
     'git clone ssh://git@example.test/a/b https://git@example.test/a/b',
     'a = 1 if ready else 2; token = later(ready)',
     'see https://api.example.test/v1?api_key=@@API_TOKEN@@&token=YOUR_OAUTH2_TOKEN&password=YOUR_S3_KEY&secret=API_KEY_1',
+    'url = f"https://api.example.test/v1?api_key=sk-{secret_value}&token={first if ready else second}"',
+    'x = {"u": f"https://api.example.test/v1?api_key={creds.token}"}',
+    'curl "https://api.example.test/v1?auth=Bearer%20${API_TOKEN}&api_key=Bearer${API_KEY}&token=$(cat keyfile)"',
+    'curl https://api.example.test/v1?auth=Bearer%20%API_TOKEN%&token=$${API_TOKEN}',
+    'local url = "https://api.example.test/v1?api_key=application-" .. secret_value',
+    'url = f"https://api.example.test/v1?api_key=v{version}-{secret_value}&token=bot{bot_id}:{secret_value}"',
+    'url = "https://api.example.test/v1?api_key=app{}-{}".format(app_id, secret_value)',
+    'url = f"https://api.example.test/v1?auth=user{user_id}{sep}{secret_value}&x=1"',
+    'curl https://api.example.test/v1?api_key=%%API_KEY%%&token=%%(token)s',
+    'url = "https://api.example.test/v1?api_key=%{api_key}" % { api_key: key }',
+    'curl "https://api.example.test/v1?access_token=1234567890%7C${APP_SECRET}&auth=admin%3A${API_PASSWORD}"',
+    'url = f"https://api.example.test/v1?auth=Bearer%20{token}&signature=sha256%3D{digest}&token=Bearer%20%s" % value',
 ])
 def test_templates_and_public_parameters_stay_as_written(export, line):
     assert export({"scripts/run.txt": line + "\n"})["scripts/run.txt"] == line + "\n"
@@ -101,6 +113,8 @@ def test_templates_and_public_parameters_stay_as_written(export, line):
     "Str0ng!Passw0rd", "abc$def123456", "abc*123456789", "12|AbCdEfGh12345678", "12345678|AbCdEfGh12345678",
     "AAAA1111,BBBB2222", "Str0ngP!?!", "Pass)word12", "Pass}word12", "user1234:pass5678", "P4ss{word12",
     "Pass,word12", "123456789012345|0123456789abcdef0123456789abcdef", "Password!", "pa$$word1234", "Str0ng!Pass|AbCdEfGh1234",
+    "P4ss{word(12", "P4ss{word?12", "P4ss{word}12", "foo%Ab%xyz1", "my%pass%word", "my%s!12345", "Str0ng%d!99", "Str0ng$(pass)",
+    "Str0ng${pass}",
 ])
 def test_punctuation_does_not_keep_a_credential(export, value):
     url = "https://api.example.test/v1?view=public&password="
@@ -154,6 +168,18 @@ def test_punctuation_does_not_keep_a_credential(export, value):
 def test_what_surrounds_a_credential_stays(export, line):
     exported = export({"notes.txt": line.replace("KEY", "opaque99887766") + "\n"})
     assert exported["notes.txt"] == line.replace("KEY", "***") + "\n"
+
+
+@pytest.mark.parametrize("line, value", [
+    ("open https://a.example.test/?password=P4ss{word12 (old) }", "P4ss{word12"),
+    ("open https://a.example.test/?password=P4ss{word?12&x={y}", "P4ss{word?12"),
+    ("https://a.example.test/?password=P4ss{word12,https://b.example.test/?x={y}", "P4ss{word12"),
+    ("flow: {url: https://a.example.test/?password=P4ss{word}12}", "P4ss{word}12"),
+    ('curl "https://a.example.test/?api_key=abc-defghij-" "$next"', "abc-defghij-"),
+    ('url = "https://a.example.test/?api_key=abc-defghij-"\n+ other', "abc-defghij-"),
+])
+def test_text_behind_a_value_makes_it_no_template(export, line, value):
+    assert export({"notes.txt": line + "\n"})["notes.txt"] == line.replace(value, "***") + "\n"
 
 
 def test_unquoted_url_as_a_config_key_keeps_the_yaml(export):

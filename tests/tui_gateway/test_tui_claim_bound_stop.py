@@ -67,12 +67,8 @@ class _DbRowPause:
 
 
 def _wait_for(predicate, what: str) -> None:
-    deadline = time.monotonic() + _WAIT_S
-    while time.monotonic() < deadline:
-        if predicate():
-            return
-        time.sleep(0.01)
-    raise AssertionError(f"timed out waiting for {what}")
+    from tests.waiting import wait_until
+    wait_until(predicate, timeout=_WAIT_S, what=what)
 
 
 def _idle(session) -> bool:

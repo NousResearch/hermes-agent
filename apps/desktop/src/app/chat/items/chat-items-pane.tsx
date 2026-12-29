@@ -14,12 +14,10 @@ import { PixelIcon } from '@/components/ui/pixel-icon'
 import type { CronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ExternalLink, hostPathLabel, urlSlugTitleLabel, useLinkTitle } from '@/lib/external-link'
-import { localPreviewTarget } from '@/lib/local-preview'
 import type { PixelIconName } from '@/lib/pixel-icon-registry'
 import { artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 import { closeChatItems } from '@/store/chat-items'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
-import { openPreview } from '@/store/preview'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 
 import { PageTabs } from '../../redesign/page-header'
@@ -31,6 +29,7 @@ import { selectRoutine } from '../../routines/routines-store'
 import { useChatOwner } from '../use-chat-owner'
 
 import { type ChatItemsCopy, type ChatItemsTab, useChatItemsCopy } from './chat-items-copy'
+import { openItemPreview } from './open-item-preview'
 import { type ChatItems, useChatItems } from './use-chat-items'
 
 /** Rows a section of the All view shows before "See all" (1083:8349). */
@@ -91,14 +90,6 @@ function ArtifactRow({ artifact, onOpen }: { artifact: ArtifactRecord; onOpen: (
 }
 
 function FileRow({ chat, item }: { chat: IndexedChat | undefined; item: IndexedItem }) {
-  const open = () => {
-    const target = localPreviewTarget(item.value)
-
-    if (target) {
-      openPreview(target)
-    }
-  }
-
   return (
     <div className="flex items-center [&>.chat-items-row]:min-w-0 [&>.chat-items-row]:flex-1">
       <ItemRow
@@ -110,7 +101,7 @@ function FileRow({ chat, item }: { chat: IndexedChat | undefined; item: IndexedI
           )
         }
         meta={`${itemTypeTag(item).toUpperCase()} · ${formatItemTime(item.timestamp)}`}
-        onOpen={open}
+        onOpen={() => void openItemPreview(item)}
         title={item.label}
         trailing={<PixelIcon name="chevron-right" />}
       />

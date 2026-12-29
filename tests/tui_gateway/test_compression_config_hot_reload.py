@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from tui_gateway import server
 
 
@@ -278,7 +278,7 @@ def test_live_prune_result_floor_matches_fresh_build(monkeypatch, raw):
 
 @pytest.mark.parametrize("write_fails", [True, False])
 def test_post_archive_noop_names_the_actual_reason(tmp_path, monkeypatch, write_fails):
-    from agent.context_compressor import _estimate_msg_budget_tokens
+    from agent.compaction.context_compressor import _estimate_msg_budget_tokens
     from tests.agent.test_proactive_prune_archive import _compressor, _round
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -318,7 +318,7 @@ def test_removing_threshold_restores_derived_default(monkeypatch):
 
 
 def test_removing_context_length_reinfers_from_model_metadata(monkeypatch):
-    import agent.context_compressor as cc_mod
+    import agent.compaction.context_compressor as cc_mod
 
     session, compressor = _neutral_session()
     assert compressor.context_length == 600_000
@@ -359,7 +359,7 @@ def test_removing_enabled_restores_true(monkeypatch):
 
 
 def test_removing_codex_native_compaction_restores_route_default(monkeypatch):
-    from agent.compaction.native_compaction import native_compaction_context_management
+    from agent.compaction.modes.native import native_compaction_context_management
 
     session, _ = _neutral_session()
     agent = session["agent"]
@@ -376,7 +376,7 @@ def test_removing_codex_native_compaction_restores_route_default(monkeypatch):
 
 @pytest.mark.parametrize("compression", [{}, {"codex_responses_compact_threshold": None}])
 def test_removing_codex_native_threshold_follows_local_trigger(monkeypatch, caplog, compression):
-    from agent.compaction.native_compaction import native_compaction_context_management
+    from agent.compaction.modes.native import native_compaction_context_management
 
     session, _ = _neutral_session()
     agent = session["agent"]
@@ -409,5 +409,5 @@ def test_apply_live_compression_config_is_self_contained():
     )
     _apply_live_compression_config(agent, {"compression": {"enabled": True}})
     assert agent.compression_enabled is True
-    from agent.compaction.native_compaction import native_compaction_context_management
+    from agent.compaction.modes.native import native_compaction_context_management
     assert native_compaction_context_management(agent, is_codex_backend=False) is None

@@ -10,13 +10,14 @@
 
 import { isAgentToolsOnlyConnection } from '@hermes/shared'
 
-import { machinePlanCopy } from '@/app/settings/machine-version-copy'
+import { blockedMachineNotice, machinePlanCopy } from '@/app/settings/machine-version-copy'
 import type { DesktopConnectionUpdateResult, DesktopRegistryConnection } from '@/global'
 import { translateNow } from '@/i18n'
 import { currentShellWording, resolveTranslations } from '@/i18n/registry'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { $connectionsRegistry, refreshConnectionsRegistry } from '@/store/connections'
 import {
+  blockedMachines,
   recheckAfterUpdate,
   refreshMachineVersion,
   uncheckedMachines,
@@ -60,7 +61,10 @@ async function fanOutOne(
   const version = await refreshMachineVersion(connection, { interactive: true })
   const plan = updateAllPlan([connection], { [connection.id]: version })
 
-  if (uncheckedMachines(plan).length) {
+  const unchecked = uncheckedMachines(plan)
+  const blocked = blockedMachines(plan)
+
+  if (unchecked.length || blocked.length) {
     const locale = getRuntimeI18nLocale()
     const copy = machinePlanCopy(
       locale,
@@ -68,7 +72,13 @@ async function fanOutOne(
       resolveTranslations(locale).settings.connections
     )
 
-    notify({ title: connection.label, message: copy.updateAllUnknown })
+    for (const machine of unchecked) {
+      notify({ title: machine.label, message: copy.updateAllUnknown })
+    }
+
+    for (const machine of blocked) {
+      notify(blockedMachineNotice(machine, copy))
+    }
   }
 
   if (plan.run.length === 0) {

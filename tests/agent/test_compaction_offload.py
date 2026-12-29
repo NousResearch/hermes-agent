@@ -17,11 +17,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.compaction import prepared_compaction as pc
-from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
+from agent.compaction.modes import prepared as pc
+from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from tools.results import ARCHIVE_POINTER_SEP
-from agent.compaction.prepared_compaction import PreparedCompaction
-from agent.compaction.conversation_compression_manual import CompressRequest, compress_now
+from agent.compaction.modes.prepared import PreparedCompaction
+from agent.compaction.modes.manual import CompressRequest, compress_now
 
 _SUMMARY = "## Goal\nRead the files.\n## Progress\nRead them."
 
@@ -52,12 +52,12 @@ def summarizer():
     _call.archived_at_call = []
     prompts.archived_at_call = _call.archived_at_call
 
-    with patch("agent.context_compressor.call_llm", side_effect=_call):
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=_call):
         yield prompts
 
 
 def _compressor(session_id="s1"):
-    with patch("agent.context_compressor.get_model_context_length", return_value=200_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=200_000):
         c = ContextCompressor(model="test/model", quiet_mode=True, protect_first_n=2, protect_last_n=4)
     c._session_id = session_id
     return c
@@ -137,7 +137,7 @@ def test_an_aborted_summary_writes_no_archive(home):
     msgs = _transcript()
     c = _compressor()
     c.abort_on_summary_failure = True
-    with patch("agent.context_compressor.call_llm", side_effect=RuntimeError("summary model down")):
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=RuntimeError("summary model down")):
         out = c.compress(msgs, current_tokens=c.threshold_tokens + 1)
     assert not any(m.get(COMPRESSED_SUMMARY_METADATA_KEY) for m in out)
     assert not _archived(home)
@@ -169,7 +169,7 @@ def test_prepared_pass_summarizes_the_original_results_and_writes_nothing(home):
 
 
 def test_manual_compress_now_summarizes_originals_then_archives_what_it_drops(home, summarizer):
-    from agent.compaction.conversation_compression_manual import compress_now, parse_compress_args
+    from agent.compaction.modes.manual import compress_now, parse_compress_args
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_read import conversation
     from tests.fixtures.storage_seed import seed_messages, seed_session

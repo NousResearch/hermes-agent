@@ -235,7 +235,7 @@ class TestAnthropicSummaryThinkingBinding:
         from agent.turn_api_request import build_request_payload
 
         kw, history = self._summary_request(anthropic_agent, monkeypatch)
-        from agent.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
+        from agent.compaction.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
         history.append({"role": "user", "content": MAX_ITERATIONS_SUMMARY_REQUEST})
         anthropic_agent._empty_content_retries = 0
         loop = build_request_payload(

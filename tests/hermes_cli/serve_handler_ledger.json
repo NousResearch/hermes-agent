@@ -2,10 +2,10 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 398
+   "undecided": 395
   },
   "rpc": {
-   "authority": 133,
+   "authority": 134,
    "keep-host-wide": 1,
    "undecided": 184
   },
@@ -221,10 +221,7 @@
   {"current_path": "hermes_cli.web_routers.webapp:launch_page", "decision": "undecided", "handler": "GET /webapp/launch", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.webapp:child_window_page", "decision": "undecided", "handler": "GET /webapp/window", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_server_dashboard:mount_spa.<locals>.no_frontend", "decision": "undecided", "handler": "GET /{full_path:path}", "kind": "http", "ref": ""},
-  {"current_path": "fastapi.applications:FastAPI.setup.<locals>.swagger_ui_html", "decision": "undecided", "handler": "GET HEAD /docs", "kind": "http", "ref": ""},
-  {"current_path": "fastapi.applications:FastAPI.setup.<locals>.swagger_ui_redirect", "decision": "undecided", "handler": "GET HEAD /docs/oauth2-redirect", "kind": "http", "ref": ""},
-  {"current_path": "fastapi.applications:FastAPI.setup.<locals>.openapi", "decision": "undecided", "handler": "GET HEAD /openapi.json", "kind": "http", "ref": ""},
-  {"current_path": "fastapi.applications:FastAPI.setup.<locals>.redoc_html", "decision": "undecided", "handler": "GET HEAD /redoc", "kind": "http", "ref": ""},
+  {"current_path": "fastapi.applications:FastAPI.setup.<locals>.openapi", "decision": "undecided", "handler": "GET HEAD /api/openapi.json", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:stream_managed_file", "decision": "undecided", "handler": "HEAD /api/files/stream", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_download", "decision": "undecided", "handler": "HEAD /api/fs/download", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:rename_profile_endpoint", "decision": "undecided", "handler": "PATCH /api/profiles/{name}", "kind": "http", "ref": ""},
@@ -530,6 +527,7 @@
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "groups.send", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "groups.state", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "groups.stop", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "groups.workspace.set", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "handoff.fail", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "handoff.request", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "handoff.state", "kind": "rpc", "ref": ""},

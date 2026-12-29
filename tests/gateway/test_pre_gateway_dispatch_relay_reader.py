@@ -45,6 +45,7 @@ async def _relay(tmp_path, monkeypatch, media=None):
     from gateway.run import GatewayRunner
     from gateway.session_authority import SessionAuthority, initialize_session_authority
 
+    monkeypatch.setattr("utils.url_safety._global_allow_private_urls", lambda: True)  # the media host is loopback
     monkeypatch.setattr(SessionAuthority, "_schedule", lambda self, ref: None)  # rows stay queued
     outgoing, ready, admissions = [], asyncio.Queue(), []
     descriptor = CapabilityDescriptor(1, "telegram", "Fixture", 4096, False, True, False, "plain", "chars")

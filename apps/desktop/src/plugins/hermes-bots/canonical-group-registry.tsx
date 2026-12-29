@@ -2,6 +2,7 @@ import * as sdk from '@hermes/plugin-sdk'
 import { atom, host, useQuery, useValue } from '@hermes/plugin-sdk'
 import { useEffect, useMemo } from 'react'
 
+import { clearCanonicalGroupDraft } from './canonical-group-draft'
 import type { CanonicalGroupMessages } from './canonical-group-locales'
 import { disbandCanonicalGroup, discoverCanonicalGroups, listAllCanonicalRooms, listCanonicalRooms } from './canonical-groups'
 import type { CanonicalGroupBinding, CanonicalGroupRoute, CanonicalRoom, CanonicalRoomMember } from './canonical-groups'
@@ -48,7 +49,9 @@ export function forgetCanonicalGroup({ connectionId, profile, roomId }: Canonica
     $groupChats.set(remaining)
   }
 
-  $disbandedGatewayRooms.set(new Set($disbandedGatewayRooms.get()).add(canonicalGroupKey({ connectionId, profile }, roomId)))
+  const roomKey = canonicalGroupKey({ connectionId, profile }, roomId)
+  clearCanonicalGroupDraft(roomKey)
+  $disbandedGatewayRooms.set(new Set($disbandedGatewayRooms.get()).add(roomKey))
   $canonicalGroupBindings.set(Object.fromEntries(Object.entries($canonicalGroupBindings.get()).filter(([, binding]) =>
     binding.connectionId !== connectionId || binding.profile !== profile || binding.roomId !== roomId)))
   refreshGatewayGroupRooms()

@@ -7,6 +7,8 @@ import re
 from functools import lru_cache
 from typing import Any
 
+from session_rules.tool_result_pairing import AMBIGUOUS, UNPAIRED
+
 WEB_STUB_TOOLS = frozenset({
     "web_search", "web_extract", "browser_navigate", "browser_click", "browser_snapshot",
     "browser_type", "browser_scroll", "browser_vision",
@@ -175,17 +177,17 @@ def web_result_stub(name, args, content, content_len, line_count):
     return summarize_web_result(name, args, content)[0]
 
 
-def _fallback_web_tool(msg: dict[str, Any], calls: dict[str, tuple]) -> tuple[str, str] | None:
+def _fallback_web_tool(msg: dict[str, Any], call: tuple[str, str]) -> tuple[str, str] | None:
     if msg.get("role") != "tool":
         return None
-    call_id = msg.get("tool_call_id")
-    call = calls.get(call_id) if isinstance(call_id, str) else None
+    if call is AMBIGUOUS:
+        return "", ""
     names = (msg.get("name"), msg.get("tool_name"))
-    if call and call[0] != "unknown":
+    if call[0] != "unknown":
         if not is_web_stub_tool(call[0]):
             return None
         return ("", "") if any(name not in (None, "", call[0]) for name in names) else call
-    if call or any(isinstance(name, str) and is_web_stub_tool(name) for name in names):
+    if any(isinstance(name, str) and is_web_stub_tool(name) for name in names):
         return "", ""
     content = msg.get("content")
     if isinstance(content, str) and any(content.startswith(_web_wrapper_edges(tool)[0]) for tool in WEB_STUB_TOOLS):
@@ -193,9 +195,9 @@ def _fallback_web_tool(msg: dict[str, Any], calls: dict[str, tuple]) -> tuple[st
     return None
 
 
-def fallback_web_result(msg: dict[str, Any], calls: dict[str, tuple]) -> tuple[str, str] | None:
+def fallback_web_result(msg: dict[str, Any], call: tuple[str, str]) -> tuple[str, str] | None:
     """Use the paired call and runtime effect evidence before exposing an outcome."""
-    match = _fallback_web_tool(msg, calls)
+    match = _fallback_web_tool(msg, call)
     if match is None:
         return None
     name, args = match
@@ -210,6 +212,11 @@ def fallback_web_result(msg: dict[str, Any], calls: dict[str, tuple]) -> tuple[s
     return summarize_web_result(name, parsed_args, content, msg.get("effect_disposition"))
 
 
-def fallback_summary_turns(turns: list[dict[str, Any]], calls: dict[str, tuple]) -> list[dict[str, Any]]:
+def fallback_summary_turns(
+    turns: list[dict[str, Any]], calls: dict[int, tuple[str, str]],
+) -> list[dict[str, Any]]:
     """Exclude Web tool bodies from deterministic anchor and skill-marker scans."""
-    return [{**msg, "content": ""} if _fallback_web_tool(msg, calls) is not None else msg for msg in turns]
+    return [
+        {**msg, "content": ""} if _fallback_web_tool(msg, calls.get(i, UNPAIRED)) is not None else msg
+        for i, msg in enumerate(turns)
+    ]

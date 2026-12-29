@@ -110,6 +110,7 @@ class GatewayGoalCommandsMixin:
                     edit_revision=event.edit_revision if kickoff else None,  # an edited /goal: own admission id
                     channel_prompt=event.channel_prompt if kickoff else None,
                     auto_skill=event.auto_skill if kickoff else None,
+                    attachment_note=event.attachment_note if kickoff else None,
                     inherit_channel_pin=not kickoff,
                     media_urls=list(event.media_urls) if media else [],
                     media_types=list(event.media_types) if media else [],
@@ -312,6 +313,8 @@ class GatewayGoalCommandsMixin:
                 for key in ("chat_id", "chat_type", "thread_id", "user_id", "user_name", "profile"):
                     route[key] = str(getattr(src, key, "") or "")
                 route = {k: v for k, v in route.items() if v}
+                if getattr(src, "is_bot", False) is True:
+                    route["is_bot"] = "true"  # a slash-command tick runs with its setter's permissions
         except Exception:
             route = {}
         from hermes_cli.heartbeat import HeartbeatManager

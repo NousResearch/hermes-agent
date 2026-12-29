@@ -59,8 +59,15 @@ CLI `show --json` and `kanban_show` expose the persisted contract.
 The shared `complete_task` boundary covers worker tools, CLI, review approval and
 dashboard completion. It reads classic branch protection and active ruleset
 required contexts, paginates exact-head check runs and legacy statuses, then
-re-reads the PR head/base. Optional failed/skipped telemetry does not veto accepted
-required checks. Missing, pending, failed, cancelled, timed-out, stale, skipped or
+re-reads the PR head/base. When a required check ran more than once on that head
+(a rerun, or a workflow re-triggered under `cancel-in-progress`), only the newest
+run of the same workflow and trigger counts, so a cancelled earlier attempt never
+vetoes its green rerun and a queued rerun keeps the card pending. Checks with the
+same name from different workflows must all pass, and when `gh` cannot read which
+workflow a run belongs to (Actions read access), every run counts. A required gate job that failed only
+because its run was cancelled (its check suite concluded `cancelled`) also reads
+as pending until the replacement run reports. Optional failed/skipped telemetry does not
+veto accepted required checks. Missing, pending, failed, cancelled, timed-out, stale, skipped or
 neutral **required** evidence cannot complete the card. Neither can zero-run
 acceptance, unreadable policy or GitHub API failures. A repository without required
 checks needs a local-only contract. `gh` must be authenticated with read access to
@@ -443,12 +450,22 @@ what put it there. A subsequent *re-block for the same reason* did: after a task
 is blocked → unblocked → re-blocked for the same cause `BLOCK_RECURRENCE_LIMIT`
 times (default `2`), the unblock-loop breaker stops sending it back to `blocked`
 — where a cron would just keep unblocking it — and routes it to `triage` for
-orchestration attention. This is a deterministic DB guard, not an LLM judgment call, and
+a person. This is a deterministic DB guard, not an LLM judgment call, and
 a task's body text cannot opt out of it: the recurrence counter deliberately
 survives each unblock (it resets only on a successful `complete`). To keep an
 unblocked task in the work pool, resolve *why it keeps re-blocking* (unfinished
 parent, missing input, unmet capability) before unblocking, or raise
 `BLOCK_RECURRENCE_LIMIT` if the loop is expected.
+
+A card parked this way is **held**: automatic decomposition, `specify --all`,
+`decompose --all`, moving several selected cards on the board, scheduled jobs (with
+their scripts) and the `kanban_unblock` tool leave it alone and make no model call
+for it. A person releases it by naming that one card:
+`hermes kanban unblock <id>` sends it back to work as it is, `specify <id>` or
+`decompose <id>` rewrites it first, and the board's **Specify**, **Decompose** and
+**→ ready** buttons do the same. Editing or commenting does not release it. After
+`unblock` or **→ ready**, the same block holds the card again at once; a rewrite
+gives it a fresh block count.
 :::
 
 ## Enabling tools for a chat agent [#enabling-tools-for-a-chat-profile]
@@ -823,6 +840,11 @@ The kanban board has two ways to handle a task you drop into the Triage column:
 
 **Auto (default)** — `kanban.auto_decompose: true`. The gateway-embedded dispatcher runs the **decomposer** on each tick, capped by `kanban.auto_decompose_per_tick` (default 3 tasks per tick) so a bulk-load of triage tasks doesn't burst-spend the auxiliary LLM. The decomposer uses the built-in decomposition prompt plus the `auxiliary.kanban_decomposer` model path, reads your installed agents + their descriptions, and asks the LLM to produce a JSON task graph: which tasks to spawn, who they go to, and which depend on which. The original triage task becomes the parent of every leaf in the graph, so it stays alive until the whole graph completes - and then promotes back to `ready` so its assignee (`kanban.orchestrator_profile`, else the assignee the task already had, else the active default agent) can judge completion and add more tasks if the work isn't done. This is the "drop a one-liner, walk away" flow.
 
+If automatic decomposition fails (the model is unreachable, or its reply is unusable), the card stays in Triage
+and the dispatcher waits before trying it again: 5 minutes, doubling up to one hour, even across a gateway
+restart. Each failure is recorded on the card as an `auto_decompose_failed` event. Editing the card makes the
+next tick try it again, and **⚗ Decompose** or `hermes kanban decompose <id>` runs it straight away.
+
 A completed built-in fan-out is recorded atomically with its child graph. Moving
 that root back to Triage does not create another graph; ordinary prerequisite
 links do not prevent a task's first decomposition. The completion marker survives
@@ -1115,7 +1137,7 @@ The resulting graph is committed atomically: dispatchers and dashboard readers s
 
 ## `/kanban` slash command [#kanban-slash-command]
 
-Every `hermes kanban <action>` verb is also reachable as `/kanban <action>` — from inside an interactive `hermes chat` session **and** from any gateway platform (Telegram, Discord, Slack, WhatsApp, Signal, Matrix, Mattermost, email, SMS). Both surfaces call the exact same `hermes_cli.kanban.run_slash()` entry point that reuses the `hermes kanban` argparse tree, so the argument surface, flags, and output format are identical across CLI, `/kanban`, and `hermes kanban`. You don't have to leave the chat to drive the board.
+Every `hermes kanban <action>` verb is also reachable as `/kanban <action>` — from inside an interactive `hermes chat` session **and** from any gateway platform (Telegram, Discord, Slack, WhatsApp, Signal, Matrix, Mattermost, email, SMS). Both surfaces call the exact same `hermes_cli.kanban.run_slash()` entry point that reuses the `hermes kanban` argparse tree, so the argument surface, flags, and output format are identical across CLI, `/kanban`, and `hermes kanban`. The one exception: on a platform with an admin list, a non-admin who holds `kanban` does not get the forms that use files or processes on the machine running Hermes, `dispatch` among them, and cannot have files attached (see [Admins vs Regular Users](../messaging/index.md#admins-vs-regular-users)). You don't have to leave the chat to drive the board.
 
 ```
 /kanban list

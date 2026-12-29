@@ -15,7 +15,8 @@ from agent.reasoning_effort import (
     kimi_supported_efforts, requested_effort, tokenhub_effort,
 )
 from agent.message_metadata import DATA_USE, MESSAGE_UID, data_use_requirement
-from agent.message_sanitization import normalize_finish_reason as _normalize_finish_reason
+from agent.message_sanitization import PROVIDER_ERROR_FINISH_REASONS, normalize_finish_reason as _normalize_finish_reason
+from session_rules.replay_blocks import without_closed_summary_reasoning
 from session_rules.turns import coalesce_tool_call_id
 from agent.moonshot_schema import is_moonshot_model, sanitize_moonshot_tools
 from agent.request_compat import resolve_request_compat
@@ -539,6 +540,12 @@ def _relabel_message_images(msg: Any, sanitized: dict | None) -> dict | None:
     return {**base, "content": parts} if changed else sanitized
 
 
+def failed_finish_reason(response: Any) -> str | None:
+    """The finish reason with which the provider says this reply failed, or None."""
+    reason = _normalize_finish_reason(getattr(response.choices[0], "finish_reason", None))
+    return reason if reason in PROVIDER_ERROR_FINISH_REASONS else None
+
+
 class ChatCompletionsTransport(ProviderTransport):
     """Transport for api_mode='chat_completions'."""
 
@@ -565,10 +572,13 @@ class ChatCompletionsTransport(ProviderTransport):
             carriers = carriers | {"reasoning_details"}
         strip_reasoning = frozenset({"reasoning_content", "reasoning", "reasoning_details"}) - carriers
         mistral_ids = _route_requires_mistral_tool_ids(provider, kwargs.get("model"), kwargs.get("base_url"))
-        sanitized_pairs = [(m, _sanitize_message(m, strip_extra_content, strip_reasoning, native_type,
-                                                 mistral_tool_ids=mistral_ids))
-                           for m in messages]
-        if "claude" in str(kwargs.get("model") or "").lower():
+        claude = "claude" in str(kwargs.get("model") or "").lower()
+        # Claude reads a closed summary carrier's replayed thinking as reasoning extraction (#152513).
+        wire = without_closed_summary_reasoning(messages) if claude else messages
+        sanitized_pairs = [(m, _sanitize_message(w, strip_extra_content, strip_reasoning, native_type,
+                                                 mistral_tool_ids=mistral_ids) or (w if w is not m else None))
+                           for m, w in zip(messages, wire)]
+        if claude:
             sanitized_pairs = [(m, _relabel_message_images(m, s)) for m, s in sanitized_pairs]
         sanitized_pairs = _reconcile_chat_tool_ids(sanitized_pairs, mistral_tool_ids=mistral_ids)
         if all(s is None for _, s in sanitized_pairs):
@@ -796,6 +806,8 @@ class ChatCompletionsTransport(ProviderTransport):
         """Check that response has valid choices and is not a router failure shim."""
         if response is None or not getattr(response, "choices", None):
             return False
+        if failed_finish_reason(response):
+            return False  # the provider says this reply failed: retry it, never keep it as the answer
         return not is_router_timeout_shim(response)
 
     def extract_cache_stats(self, response: Any) -> dict[str, int] | None:

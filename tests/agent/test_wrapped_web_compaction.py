@@ -5,7 +5,7 @@ from copy import deepcopy
 
 import pytest
 
-from agent.context_compressor import ContextCompressor, _is_summary_stub, _summarize_tool_result
+from agent.compaction.context_compressor import ContextCompressor, _is_summary_stub, _summarize_tool_result
 from agent.tool_dispatch_helpers import _maybe_wrap_untrusted, make_tool_result_message
 from tests.fakes.fake_llm_provider import Error
 
@@ -109,7 +109,7 @@ def test_repeat_and_archive_stub_compatibility():
     c = _compressor()
     msg = make_tool_result_message(name, json.dumps({"success": False, "error": "x" * 500}), "call-1")
     result = [msg]
-    calls = {"call-1": (name, args)}
+    calls = {0: (name, args)}
     assert c._demote_tool_result_at(result, 0, calls, 200)
     assert result[0]["content"].endswith(" FAILED")
     assert not c._demote_tool_result_at(result, 0, calls, 1)
@@ -230,13 +230,13 @@ def test_review_real_archive_keeps_recovery_through_compaction(tmp_path, monkeyp
     msg = make_tool_result_message(name, raw, "call-1")
     turns = _turns(name, args, msg)
     pruned = list(turns)
-    assert c._demote_tool_result_at(pruned, 2, {"call-1": (name, args)}, 200)
+    assert c._demote_tool_result_at(pruned, 2, {2: (name, args)}, 200)
     archived, paths, reverted = archive_pruned_originals(turns, pruned, c._session_id)
     assert reverted == 0
     (path,) = map(Path, paths)
     before = path.read_bytes()
     assert msg["content"].encode() in before
-    assert not c._demote_tool_result_at(archived, 2, {"call-1": (name, args)}, 1)
+    assert not c._demote_tool_result_at(archived, 2, {2: (name, args)}, 1)
     assert path.name not in str(c._fallback_anchors(archived))
     messages = [{"role": "system", "content": "sys"}, *archived]
     for i in range(10):
@@ -617,3 +617,117 @@ def test_web_notice_boundary_keeps_unknown_trailer_fallback_for_identical_diagno
     appended = _check_notice_boundary_handoff([first, unknown], recognized=False)
     single = _check_notice_boundary_handoff([embedded], recognized=False)
     assert appended == single
+
+
+def test_web_fallback_pairs_completed_rounds_with_reused_ids():
+    name = "web_search"
+    turns = []
+    for query, failed in (("first", True), ("second", False)):
+        raw = json.dumps({"success": not failed, "error" if failed else "result": "/outside/untrusted.py"})
+        row = make_tool_result_message(name, raw, "call-1")
+        turns.extend(_turns(name, json.dumps({"query": query}), row))
+    anchors = _compressor()._fallback_anchors(turns)
+    (failure,) = anchors["blockers"]
+    assert "query='first'" in failure and failure.endswith(" FAILED")
+    assert "query='second'" in anchors["completed"][-1]
+    assert "/outside/untrusted.py" not in str(anchors)
+
+
+WEB_PAIRING_PAYLOAD = "/outside/private_fixture.py"
+
+
+def _web_pairing_round(label, *, name="web_search", failed=False, call_id="reuse", unfinished=False):
+    args = {"query": label} if name == "web_search" else {"urls": [f"https://example.invalid/{label}"]}
+    payload = json.dumps({"success": not failed, "error" if failed else "data": WEB_PAIRING_PAYLOAD * 20 + label})
+    row = make_tool_result_message(name, payload, call_id)
+    if unfinished:
+        row = make_tool_result_message(
+            name, f"Error executing tool '{name}': timed out after 420.0s", call_id, effect_disposition="unknown",
+        )
+    turns = _turns(name, json.dumps(args), row)
+    turns[1]["tool_calls"][0]["id"] = call_id
+    return turns
+
+
+@pytest.mark.parametrize("failures", [(True, False), (False, True), (True, True, True)])
+def test_web_pairing_completed_rounds(failures):
+    from agent.compaction.assembly import OLD_QUOTE_LABEL, mark_rows_before_summary
+
+    turns = []
+    expected_failed = []
+    for index, failed in enumerate(failures):
+        label = f"request-{index}"
+        current = _web_pairing_round(label, failed=failed)
+        turns.extend(mark_rows_before_summary(current, {}) if index == 0 else current)
+        if failed:
+            expected_failed.append(label)
+    original = deepcopy(turns)
+    anchors = _compressor()._fallback_anchors(turns)
+    assert [item.split("'")[1] for item in anchors["blockers"]] == expected_failed
+    assert all(item.endswith(" FAILED") for item in anchors["blockers"])
+    assert any(line.startswith(f"{OLD_QUOTE_LABEL} TOOL: [web_search] query='request-0'") for line in anchors["last_dropped_turns"])
+    assert WEB_PAIRING_PAYLOAD not in str(anchors)
+    assert turns == original
+    pruned, _ = _compressor()._prune_old_tool_results([*turns, {"role": "assistant", "content": "Done"}], 1)
+    for index, failed in enumerate(failures):
+        line = pruned[index * 3 + 2]["content"]
+        assert f"query='request-{index}'" in line
+        assert line.endswith(" FAILED") == failed
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+@pytest.mark.parametrize("returned", [1, 2])
+def test_web_pairing_overlap_and_reuse(parallel, returned):
+    first = _web_pairing_round("ambiguous-old", failed=True)
+    second = _web_pairing_round("ambiguous-new", name="web_extract", failed=True)
+    if parallel:
+        first[1]["tool_calls"].extend(second[1]["tool_calls"])
+        turns = first[:2]
+    else:
+        turns = first[:2] + second[1:2]
+    turns.extend((first[-1], second[-1])[:returned])
+    turns.extend(_web_pairing_round("later", failed=True))
+    anchors = _compressor()._fallback_anchors(turns)
+    expected = ["later"] if returned == 2 else []
+    assert [item.split("'")[1] for item in anchors["blockers"]] == expected
+    assert sum("unpaired web tool result" in item for item in anchors["completed"]) == returned + (returned == 1)
+    assert WEB_PAIRING_PAYLOAD not in str(anchors)
+
+
+def test_web_pairing_mixed_tools_reversed_parallel_rows_and_timeout():
+    first = _web_pairing_round("failed-search", failed=True)
+    second = _web_pairing_round("timed-out-extract", name="web_extract", call_id="parallel", unfinished=True)
+    later = _web_pairing_round("different-tool", name="web_extract")
+    first[1]["tool_calls"].extend(second[1]["tool_calls"])
+    turns = first[:2] + [second[-1], first[-1]] + later
+    anchors = _compressor()._fallback_anchors(turns)
+    timeout, failed = anchors["blockers"]
+    assert "[web_extract]" in timeout and timeout.endswith("TIMED OUT, effect unknown; check before repeating")
+    assert "query='failed-search'" in failed and failed.endswith(" FAILED")
+    assert "https://example.invalid/different-tool" in anchors["completed"][-1]
+    assert not anchors["completed"][-1].endswith(" FAILED")
+    assert WEB_PAIRING_PAYLOAD not in str(anchors)
+
+
+def test_window_offload_keeps_unfinished_disposition_before_reused_web_id(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    c = _compressor()
+    c._session_id = "offload-reuse"
+    raw = json.dumps({"output": "step\n" * 4000 + "[Command timed out after 60s]", "exit_code": 124})
+    rows = _turns("terminal", "{}", {"role": "tool", "tool_call_id": "call-1", "content": raw})
+    rows += _web_pairing_round("later", call_id="call-1", failed=True)
+    original = deepcopy(rows)
+
+    archived, count, paths, failed = c._offload_window_results(rows, 0, len(rows))
+
+    assert (count, failed) == (2, 0)
+    assert archived[2]["effect_disposition"] == "unknown"
+    assert archived[5].get("effect_disposition") is None
+    assert "query='later'" in archived[5]["content"] and " FAILED" in archived[5]["content"]
+    assert WEB_PAIRING_PAYLOAD not in archived[5]["content"]
+    for i, path in zip((2, 5), paths, strict=True):
+        assert original[i]["content"].encode() in Path(path).read_bytes()
+    assert rows == original

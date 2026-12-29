@@ -10,14 +10,14 @@ from typing import Any
 import pytest
 
 from agent.auxiliary_client import AuxiliaryExplicitCancellation, aux_interrupt_protection
-from agent.context_compressor import ContextCompressor
-from agent.conversation_compression import (
+from agent.compaction.context_compressor import ContextCompressor
+from agent.compaction.conversation_compression import (
     CompressionCommitFence,
     _run_summary_dispatch,
     _working_attempt_is_current,
     compress_context,
 )
-from agent.compaction.native_compaction import (
+from agent.compaction.modes.native import (
     try_native_manual_compaction,
     wrap_compress_with_native_manual,
 )
@@ -80,7 +80,7 @@ def _make_agent(
         _is_using_custom_context_engine=False,
         _ephemeral_system_prompt=None,
         _prompt_builder_snapshot=None,
-        commit_memory_session=lambda *_a, **_kw: None,
+        flush_memory_session=lambda *_a, **_kw: None,
         _db_message_count=0,
         _last_flushed_message_count=0,
     )

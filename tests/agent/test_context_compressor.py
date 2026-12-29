@@ -1,4 +1,4 @@
-"""Tests for agent/context_compressor.py — compression logic, thresholds, and fallbacks."""
+"""Tests for agent/compaction/context_compressor.py — compression logic, thresholds, and fallbacks."""
 
 import json
 import re
@@ -10,8 +10,8 @@ import openai
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from agent import context_compressor
-from agent.context_compressor import (
+from agent.compaction import context_compressor
+from agent.compaction.context_compressor import (
     ContextCompressor,
     HISTORICAL_TASK_HEADING,
     SUMMARY_PREFIX,
@@ -87,7 +87,7 @@ class TestLegacyClarifyResults:
            ["staging", "production"]) for notice in _HISTORICAL_HEADLESS_RESPONSES],
     ])
     def test_answers_reach_summary_after_repeated_pruning(self, fake_llm, shape, answer, expected):
-        import agent.context_compressor as module
+        import agent.compaction.context_compressor as module
 
         if shape == "current":
             expected = answer  # Explicit status wins even for notice-like answer text.
@@ -795,7 +795,7 @@ class TestNonStringContent:
         ]
 
         # Non-standard str message shape cannot be produced via OpenAI SDK wire parsing.
-        with patch("agent.context_compressor.call_llm", return_value=fake_response):
+        with patch("agent.compaction.context_compressor.call_llm", return_value=fake_response):
             summary = c._generate_summary(messages)
 
         assert summary.startswith(f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\n")
@@ -1081,7 +1081,7 @@ class TestAuthFailureAborts:
         msgs = self._msgs(12)
         # OpenAI SDK never returns None; only a misbehaving adapter raises this.
         with patch(
-            "agent.context_compressor.call_llm",
+            "agent.compaction.context_compressor.call_llm",
             side_effect=RuntimeError("Auxiliary compression: LLM returned None response"),
         ):
             result = c.compress(msgs, current_tokens=999999, force=True)
@@ -1260,7 +1260,7 @@ class TestStreamingClosedFailure:
         fake_clock.set_monotonic(1000.0)
         fake_clock.install(context_compressor)
         c = ContextCompressor(model="main-model", quiet_mode=True, config_context_length=100_000)
-        with patch("agent.context_compressor.call_llm", side_effect=err):
+        with patch("agent.compaction.context_compressor.call_llm", side_effect=err):
             result = c._generate_summary(self._msgs())
         assert result is None
         return c
@@ -1579,7 +1579,7 @@ class TestCompressWithClient:
         summary_msg = next(
             m for m in result if (m.get("content") or "").startswith(SUMMARY_PREFIX)
         )
-        from agent.context_compressor import _SUMMARY_END_MARKER
+        from agent.compaction.context_compressor import _SUMMARY_END_MARKER
 
         assert summary_msg["role"] == "user"
         assert summary_msg["content"].rstrip().endswith(_SUMMARY_END_MARKER.strip())
@@ -1616,7 +1616,7 @@ class TestCompressWithClient:
         summary_msg = next(
             m for m in result if (m.get("content") or "").startswith(SUMMARY_PREFIX)
         )
-        from agent.context_compressor import _SUMMARY_END_MARKER
+        from agent.compaction.context_compressor import _SUMMARY_END_MARKER
 
         assert summary_msg["role"] == "assistant"
         assert summary_msg["content"].rstrip().endswith(_SUMMARY_END_MARKER.strip())
@@ -1681,7 +1681,7 @@ class TestCompressWithClient:
         Mirrors test_double_collision_merges_summary_into_list_tail_content so
         the merged tail message genuinely carries preserved content ("msg 6").
         """
-        from agent.context_compressor import _SUMMARY_END_MARKER
+        from agent.compaction.context_compressor import _SUMMARY_END_MARKER
 
         c = ContextCompressor(
             model="test", quiet_mode=True, protect_first_n=2, protect_last_n=3,
@@ -1731,7 +1731,7 @@ class TestCompressWithClient:
         anchor and carry-forward summary find) and the wrapper + stale tail
         content leaks into the next summarizer prompt.
         """
-        from agent.context_compressor import (
+        from agent.compaction.context_compressor import (
             SUMMARY_PREFIX,
             _SUMMARY_END_MARKER,
             _MERGED_PRIOR_CONTEXT_HEADER,
@@ -2183,7 +2183,7 @@ class TestLazyContextResolution:
         """
 
         with patch(
-            "agent.context_compressor.get_model_context_length",
+            "agent.compaction.context_compressor.get_model_context_length",
             return_value=200_000,
         ) as mock_get:
             c = ContextCompressor(model="test/model", quiet_mode=False)
@@ -3011,7 +3011,7 @@ class TestMinTailUserMessages:
         # The anchored tail legitimately exceeds the budget (and the 8-message
         # floor is a minimum, not a cap): the guarantee is the stronger
         # invariant by design.
-        from agent.context_compressor import _estimate_msg_budget_tokens
+        from agent.compaction.context_compressor import _estimate_msg_budget_tokens
         accumulated = sum(_estimate_msg_budget_tokens(m) for m in tail)
         assert accumulated > c.tail_token_budget
 
@@ -3050,7 +3050,7 @@ class TestTailTokenBudgetCeiling:
         cut = c._find_tail_cut_by_tokens(messages, head_end=1)
         tail = messages[cut:]
 
-        from agent.context_compressor import _estimate_msg_budget_tokens
+        from agent.compaction.context_compressor import _estimate_msg_budget_tokens
         tail_tokens = sum(_estimate_msg_budget_tokens(message) for message in tail)
         assert tail_tokens <= int(c.tail_token_budget * 1.5)
         assert any(message.get("content") == "latest request" for message in tail)
@@ -3219,7 +3219,7 @@ class TestPreLlmFeasibilityCheck:
                 compressor.compress(list(msgs), force=False)
             mock_gen.assert_not_called()
             # Mirror the boundary wrapper's bookkeeping
-            # (agent/conversation_compression.py: record_completed_compaction
+            # (agent/compaction/conversation_compression.py: record_completed_compaction
             # call after a made-progress boundary).
             assert compressor._last_compression_made_progress is True
             compressor.record_completed_compaction(

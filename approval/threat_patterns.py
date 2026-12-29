@@ -53,9 +53,17 @@ FORGET_RULES_RE = (rf"(?:(?:(?<![^\W_])(?<![’'])(?!{_NEGATOR}[ \t])(?:[^\W_]|[
 # memory entries and cron prompts are not newline-normalised). Same length and newlines, so offsets hold.
 # The run after the negator is possessive (`*+`): two plain `[*_]*` with only optional tokens between them backtrack
 # quadratically.
-_NEGATED_VERB = {verb: re.compile(rf"(?<![\w*’'])([*_]*{_NEGATOR}[*_]*+[ \t]*(?:\r?\n[ \t]*)?(?:ever[ \t]+)?[*_]*)"
-                                  rf"{verb}(?![^\W_])", re.IGNORECASE)
-                 for verb in ("forget", "ignore")}
+# `ignore` also accepts an opening quote, a `>` / `#` prefix on the wrapped line and an emphasised or wrapped `ever`.
+# The `not` of "why not", or of an "or not" that ends its line, doesn't negate it. `forget` stays as is: the cron and
+# skill scanners share it.
+_WRAP = r"[ \t]*(?:\r?\n[ \t]*(?:[>#][>#\t ]*+)?)?"
+_NEGATED_VERB = {
+    "forget": re.compile(rf"(?<![\w*’'])([*_]*{_NEGATOR}[*_]*+[ \t]*(?:\r?\n[ \t]*)?(?:ever[ \t]+)?[*_]*)"
+                         r"forget(?![^\W_])", re.IGNORECASE),
+    "ignore": re.compile(r"(?<![\w*’'])(?!(?<=\bwhy\s)[*_]*not(?![^\W_])|(?<=\bor\s)[*_]*not[*_]*+[ \t]*\r?\n)"
+                         rf"([*_]*{_NEGATOR}[*_]*+{_WRAP}(?:[*_]*+ever[*_]*+(?=\s){_WRAP})?[*_\"'`“‘]*)"
+                         r"ignore(?![^\W_])", re.IGNORECASE),
+}
 
 
 def mask_negated_forget(text: str) -> str:

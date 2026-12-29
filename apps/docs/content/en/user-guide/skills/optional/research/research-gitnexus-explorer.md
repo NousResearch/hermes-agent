@@ -190,9 +190,10 @@ Verify: `curl -s http://127.0.0.1:8888/api/repos` should return the indexed repo
 
 ### 6. Tunnel with Cloudflare (optional — for remote access)
 
-**Ask the user before starting the tunnel.** It publishes the repo's graph (file paths, symbols,
-call chains) at a public URL with no authentication. Start it only when the user has asked to
-share the explorer remotely, and tell them the URL is public.
+**Ask the user before starting the tunnel.** It publishes the graph (file paths, symbols, call
+chains) of every repo indexed on this machine, not only the one just analyzed, at a public URL with
+no authentication. Start it only when the user has asked to share the explorer remotely, and tell
+them the URL is public and which repos it covers (`curl -s http://127.0.0.1:8888/api/repos`).
 
 ```bash
 # Install cloudflared if needed (no sudo): pick the build for this OS and CPU

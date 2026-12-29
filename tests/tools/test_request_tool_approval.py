@@ -71,11 +71,14 @@ class TestRequestToolApproval:
         monkeypatch.setattr(approval, "prompt_dangerous_approval", lambda *a, **k: "deny")
         monkeypatch.setattr(approval_prompt, "prompt_dangerous_approval", lambda *a, **k: "deny")
         events = []
-        monkeypatch.setattr(
-            lifecycle,
-            "invoke_hook",
-            lambda hook_name, **kwargs: events.append((hook_name, kwargs)) or [],
-        )
+
+        def invoke_hook(hook_name, **kwargs):
+            # A command an earlier file left running reports its output here too, on its own thread.
+            if "approval" in hook_name:
+                events.append((hook_name, kwargs))
+            return []
+
+        monkeypatch.setattr(lifecycle, "invoke_hook", invoke_hook)
         tokens = approval_context.set_current_observability_context(
             turn_id="turn-1",
             tool_call_id="call-1",

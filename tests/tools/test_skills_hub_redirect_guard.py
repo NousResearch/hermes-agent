@@ -1,5 +1,7 @@
 """Skills Hub GETs re-check every redirect hop, inside and outside a resolution session (#63919)."""
 
+import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import httpx
@@ -101,7 +103,7 @@ def test_blocked_github_hop_is_not_retried(transport, monkeypatch):
     monkeypatch.setattr(hub, "is_safe_url", lambda url: "169.254" not in url)
     monkeypatch.setattr(hub, "check_website_access", lambda _url: None)
     sleeps = []
-    monkeypatch.setattr("tools.skills_hub_github.time.sleep", sleeps.append)
+    monkeypatch.setattr("tools.skills_hub_github.time", SimpleNamespace(time=time.time, sleep=sleeps.append))
     api = "https://api.github.com/repos/o/r"
     routes[api] = httpx.Response(302, headers={"location": METADATA})
 
@@ -124,7 +126,7 @@ def test_dns_failure_stays_retryable(transport, monkeypatch):
     monkeypatch.setattr(url_safety, "_proxy_is_configured", lambda: False)
     monkeypatch.setattr(hub, "check_website_access", lambda _url: None)
     sleeps = []
-    monkeypatch.setattr("tools.skills_hub_github.time.sleep", sleeps.append)
+    monkeypatch.setattr("tools.skills_hub_github.time", SimpleNamespace(time=time.time, sleep=sleeps.append))
 
     with pytest.raises(httpx.ConnectError) as exc_info:
         hub._skills_hub_http_get("https://api.github.com/repos/o/r")

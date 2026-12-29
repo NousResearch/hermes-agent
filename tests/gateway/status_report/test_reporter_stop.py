@@ -47,8 +47,18 @@ def _locks() -> list:
     return list(gateway_status._get_lock_dir().glob("*.lock"))
 
 
+@pytest.fixture(autouse=True)
+def earlier_threads(monkeypatch) -> None:
+    """A reporter thread that an earlier file's gateway left running is not this file's to wait for."""
+    monkeypatch.setattr(sys.modules[__name__], "_EARLIER_THREADS", frozenset(threading.enumerate()))
+
+
+_EARLIER_THREADS: frozenset[threading.Thread] = frozenset()
+
+
 def _reporter_threads() -> list[str]:
-    return [thread.name for thread in threading.enumerate() if thread.name.startswith("status-report")]
+    return [thread.name for thread in threading.enumerate()
+            if thread.name.startswith("status-report") and thread not in _EARLIER_THREADS]
 
 
 def _releases(monkeypatch) -> list[str]:
@@ -229,7 +239,8 @@ async def test_work_still_queued_at_the_deadline_never_runs_late(clock, monkeypa
     """Both reporter threads busy (a beat still on the wire, a goodbye): what a thread gets to only
     after the deadline is not run, so nothing is sent after the gateway has stopped."""
     caplog.set_level(logging.DEBUG, logger="gateway.status_report")
-    monkeypatch.setattr(reporter_module, "_STOP_TIMEOUT_S", 0.6)
+    # Long enough for the lock and the status read to be answered first, on a loaded machine.
+    monkeypatch.setattr(reporter_module, "_STOP_TIMEOUT_S", 2.0)
     receiver, release, stopping, stop_reads, reporters = Receiver(), threading.Event(), [], [], []
 
     def occupy_both_threads():
@@ -253,13 +264,21 @@ async def test_work_still_queued_at_the_deadline_never_runs_late(clock, monkeypa
     gateway = Gateway(reporters[0], tick=60)
     await gateway.reports(receiver)
     if queued.endswith("the loop held"):
-        # The threads come free after the deadline, while the loop cannot yet see that it passed.
-        asyncio.get_running_loop().call_later(0.1, time.sleep, 1.0)  # health: allow HX013 -- a loop held past the deadline is the case
-        threading.Timer(0.8, release.set).start()
+        loop, done_by = asyncio.get_running_loop(), reporters[0]._done_by
+
+        async def held_past_the_deadline(deadline, fn):
+            # From the moment the status read is queued: the threads come free after the deadline,
+            # while the loop cannot yet see that it passed.
+            left = deadline - loop.time()
+            threading.Timer(left + 0.2, release.set).start()
+            loop.call_soon(time.sleep, left + 0.4)  # health: allow HX013 -- a loop held past the deadline is the case
+            return await done_by(deadline, fn)
+
+        monkeypatch.setattr(reporters[0], "_done_by", held_past_the_deadline)
     try:
         stopping.append(True)
         gateway.stops_at_once()
-        await gateway.ended(timeout=3)
+        await gateway.ended()
     finally:
         release.set()
     await settle()

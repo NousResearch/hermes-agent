@@ -226,16 +226,75 @@ def _tar_filter(member, dest: str):
 
     if member.issym():
         if os.path.isabs(member.linkname):
-            raise tarfile.AbsoluteLinkError(member)
+            raise _tar_error(tarfile, "AbsoluteLinkError", member)
         name = member.name.rstrip("/")
         placed = os.path.realpath(os.path.join(dest, name))
         link_dir = os.path.dirname(name)
         target = os.path.realpath(os.path.join(dest, link_dir, member.linkname))
         for path in (placed, target):
             if os.path.commonpath([path, dest]) != dest:
-                raise tarfile.LinkOutsideDestinationError(member, path)
+                raise _tar_error(tarfile, "LinkOutsideDestinationError", member, path)
+        return _clear_ownership(member, tarfile)
+    return _data_filter_compat(member, dest, tarfile)
+
+
+def _tar_error(tarfile_mod, kind: str, *args):
+    """The stdlib's typed filter error on 3.12+, ExtractError on interpreters without it."""
+    cls = getattr(tarfile_mod, kind, None)
+    if cls is None or cls is tarfile_mod.ExtractError:
+        return tarfile_mod.ExtractError(*args)
+    return cls(*args)
+
+
+def _clear_ownership(member, tarfile_mod):
+    """`member.replace(...)` is 3.12+; below that, copy and clear the ownership fields."""
+    if hasattr(member, "replace"):
         return member.replace(deep=False, uid=None, gid=None, uname=None, gname=None, mode=None)
-    return tarfile.data_filter(member, dest)
+    import copy as _copy
+
+    out = _copy.copy(member)
+    out.uid = out.gid = 0
+    out.uname = out.gname = ""
+    out.mode = None
+    return out
+
+
+def _data_filter_compat(member, dest: str, tarfile_mod):
+    """tarfile.data_filter for interpreters below 3.12: refuse absolute names, anything that
+    escapes *dest*, and device/fifo members; strip ownership and setuid/setgid bits."""
+    if hasattr(tarfile_mod, "data_filter"):
+        return tarfile_mod.data_filter(member, dest)
+    if os.path.isabs(member.name) or member.name.startswith("/"):
+        raise _tar_error(tarfile_mod, "AbsolutePathError", member)
+    target = os.path.realpath(os.path.join(dest, member.name))
+    if os.path.commonpath([target, dest]) != dest:
+        raise _tar_error(tarfile_mod, "OutsideDestinationError", member, target)
+    if member.isdev() or member.isfifo():
+        raise _tar_error(tarfile_mod, "FilterError", f"refused special file: {member.name}")
+    if member.islnk():
+        link = os.path.realpath(os.path.join(dest, member.linkname))
+        if os.path.commonpath([link, dest]) != dest:
+            raise _tar_error(tarfile_mod, "OutsideDestinationError", member, link)
+    import copy as _copy
+
+    out = _copy.copy(member)
+    out.uid = out.gid = 0
+    out.uname = out.gname = ""
+    if member.mode is not None:
+        # stdlib data_filter: keep the execute bit when the archive set it.
+        out.mode = member.mode & (0o755 if (member.isdir() or (member.mode & 0o111)) else 0o644)
+    return out
+
+
+def _extract_filter_supported() -> bool:
+    """True when this interpreter's tarfile.TarFile.extractall takes the filter= kwarg (3.12+)."""
+    import inspect
+    import tarfile
+
+    try:
+        return "filter" in inspect.signature(tarfile.TarFile.extractall).parameters
+    except (TypeError, ValueError):
+        return False
 
 def extract_tar(archive: Path | IO[bytes], dest: Path) -> None:
     """Extract a tarball (a path, or an open stream such as a .deb's data.tar)
@@ -248,7 +307,13 @@ def extract_tar(archive: Path | IO[bytes], dest: Path) -> None:
     real_dest = os.path.realpath(dest)
     opened = tarfile.open(archive) if isinstance(archive, (str, os.PathLike)) else tarfile.open(fileobj=archive)
     with opened as tf:
-        tf.extractall(dest, filter=lambda member, path: _tar_filter(member, real_dest))  # noqa: S202 -- callable filter: _tar_filter enforces containment (data_filter plus in-tree links)
+        if _extract_filter_supported():
+            tf.extractall(dest, filter=lambda member, path: _tar_filter(member, real_dest))  # noqa: S202 -- callable filter: _tar_filter enforces containment (data_filter plus in-tree links)
+        else:
+            # Python < 3.12 has no filter= kwarg: sanitize every member first and extract
+            # only those, so the containment policy still runs before anything is written.
+            members = [_tar_filter(member, real_dest) for member in tf.getmembers()]
+            tf.extractall(dest, members=members)  # noqa: S202 -- every member was filtered above
 
 
 def extract(archive: Path, dest: Path) -> None:

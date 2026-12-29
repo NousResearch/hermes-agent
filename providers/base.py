@@ -26,12 +26,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-
-def read_catalog_json(response: Any) -> Any:
-    """The JSON body of a model-list response, for ``fetch_models`` overrides; ``ValueError`` past the size limit."""
-    return read_json_limited(response)
-
-
 # Sentinel for "omit temperature entirely" (Kimi: server manages it)
 OMIT_TEMPERATURE = object()
 
@@ -782,7 +776,7 @@ class ProviderProfile:
 
         try:
             with open_credentialed_url(req, timeout=timeout) as resp:
-                data = read_catalog_json(resp)
+                data = read_json_limited(resp)
             items = data if isinstance(data, list) else data.get("data", [])
             from hermes_cli.chat_catalog import chat_catalog_ids
 

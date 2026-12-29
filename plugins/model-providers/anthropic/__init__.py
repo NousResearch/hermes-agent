@@ -5,7 +5,8 @@ import urllib.request
 
 from hermes_cli.urllib_security import open_credentialed_url
 from providers import register_provider
-from providers.base import ProviderProfile, read_catalog_json
+from providers.base import ProviderProfile
+from utils.response_body import read_json_limited
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +28,7 @@ class AnthropicProfile(ProviderProfile):
             for k, v in headers.items():
                 req.add_header(k, v)
             with open_credentialed_url(req, timeout=timeout) as resp:
-                return read_catalog_json(resp)
+                return read_json_limited(resp)
 
         try:
             from hermes_cli.config import get_custom_provider_extra_headers

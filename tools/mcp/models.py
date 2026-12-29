@@ -27,6 +27,18 @@ if TYPE_CHECKING:
 logger = logging.getLogger("tools.mcp.client")
 
 
+@dataclass(frozen=True, slots=True)
+class BreakerCall:
+    """A rejected call can contain credentials. Keep only a digest of its arguments."""
+
+    tool_name: str
+    args_digest: str
+
+    @classmethod
+    def from_args(cls, tool_name: str, args: dict) -> BreakerCall:
+        return cls(tool_name, _canonical_digest(args))
+
+
 @dataclass
 class MCPRuntimeStore:
     """Single typed runtime state container owned by ``MCPManager`` (replaces 20 module globals)."""
@@ -48,13 +60,7 @@ class MCPRuntimeStore:
     error_counts: dict[ServerKey, int] = field(default_factory=dict)
     breaker_opened_at: dict[ServerKey, float] = field(default_factory=dict)
     errors_all_application: dict[ServerKey, bool] = field(default_factory=dict)
-    # While the breaker is open on application strikes only, every tool that struck in the current
-    # streak. The open state then short-circuits THOSE tools, not the whole server: the transport is
-    # healthy, so the model's recovery route via the server's other tools must stay open (#47851);
-    # #10447's protection against retry storms on the failing calls themselves is preserved. A set, not
-    # the most recent striker: scoping to one tool lets a model alternating between two broken tools
-    # un-block each with the other's strikes; every struck tool stays blocked instead.
-    breaker_application_tool: dict[ServerKey, set[str]] = field(default_factory=dict)
+    breaker_application_calls: dict[ServerKey, dict[BreakerCall, float]] = field(default_factory=dict)
     trust_levels: dict[ServerKey, str] = field(default_factory=dict)
     tool_read_only_hints: dict[ServerKey, dict[str, bool]] = field(default_factory=dict)
     cost_policies: dict[ServerKey, CostPolicy] = field(default_factory=dict)
@@ -99,6 +105,7 @@ _JSONRPC_METHOD_NOT_FOUND = -32601
 _MCP_LIST_MAX_PAGES = 50
 _CONNECT_RETRY_BASE_BACKOFF_SEC, _CONNECT_RETRY_MAX_BACKOFF_SEC = 30.0, 600.0
 _CIRCUIT_BREAKER_THRESHOLD, _CIRCUIT_BREAKER_COOLDOWN_SEC = 3, 60.0
+_MAX_REJECTED_CALLS = 64
 _TRUST_FULL, _TRUST_UNTRUSTED = "full", "untrusted"
 _LOCK_UNAVAILABLE: Any = object()
 _MCP_DISCOVERY_PASS_MAX_SEC = 300
@@ -109,23 +116,26 @@ _connect_server_claim: contextvars.ContextVar[Optional[Callable[[Any], None]]] =
 )
 
 
-def _bump_server_error(server_name: str, *, application: bool = False, tool_name: Optional[str] = None) -> None:
-    """Count a failure; at the threshold (re)stamp the breaker-open time.
-    *application*: the call completed and the payload was an error (transport is fine); *tool_name*
-    (application strikes only) scopes the resulting open state to the rejected tools (#47851) —
-    collected across the streak, since only tools that actually struck deserve blocking."""
+def _bump_server_error(server_name: str, *, application: bool = False, call_key: Optional[BreakerCall] = None) -> None:
+    """Count consecutive failures. A single transport failure makes the pause server-wide."""
     with _store.lock:
         key = _resolve_server_key(server_name)
         n = _store.error_counts.get(key, 0) + 1
         _store.error_counts[key] = n
         all_application = application and (n == 1 or _store.errors_all_application.get(key, False))
         _store.errors_all_application[key] = all_application
+        now = time.monotonic()
         if not all_application:
-            _store.breaker_application_tool.pop(key, None)
-        if application and tool_name:
-            _store.breaker_application_tool.setdefault(key, set()).add(tool_name)
+            _store.breaker_application_calls.pop(key, None)
+        elif call_key is not None:
+            # Reinsert repeats so eviction always drops the least recent rejection.
+            calls = _store.breaker_application_calls.setdefault(key, {})
+            calls.pop(call_key, None)
+            calls[call_key] = now
+            if len(calls) > _MAX_REJECTED_CALLS:
+                del calls[next(iter(calls))]
         if n >= _CIRCUIT_BREAKER_THRESHOLD:
-            _store.breaker_opened_at[key] = time.monotonic()
+            _store.breaker_opened_at[key] = now
 
 
 def _reset_server_error(server_name: str) -> None:
@@ -134,7 +144,7 @@ def _reset_server_error(server_name: str) -> None:
         _store.error_counts[key] = 0
         _store.breaker_opened_at.pop(key, None)
         _store.errors_all_application.pop(key, None)
-        _store.breaker_application_tool.pop(key, None)
+        _store.breaker_application_calls.pop(key, None)
 
 
 def _mcp_registry_scope() -> Optional[str]:
@@ -475,7 +485,7 @@ def _check_call_admission(server) -> None:
 
 _KEYED_LEDGERS = (
     "servers", "scope_keys", "tool_scopes", "adopted_identities",
-    "connect_errors", "breaker_application_tool",
+    "connect_errors", "breaker_application_calls",
     "lazy_configs", "lazy_fingerprints", "lazy_tool_names",
     "connect_retry_after", "connect_failures", "connect_retry_identity", "error_counts",
     "breaker_opened_at", "errors_all_application", "trust_levels",

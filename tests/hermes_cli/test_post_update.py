@@ -456,6 +456,31 @@ def test_migration_backups_are_owner_only_even_from_a_world_readable_source(tmp_
         assert dest.stat().st_mode & 0o777 == 0o600, dest
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("container", "managed", "backup_mode", "restored_mode"), [
+    (True, "", 0o640, 0o664), (False, "", 0o600, 0o600), (False, "nixos", 0o644, 0o644)])
+def test_migration_backups_lose_world_access_and_a_container_restore_keeps_the_live_mode(
+        tmp_path, monkeypatch, container, managed, backup_mode, restored_mode):
+    """A container's live files may be shared with another service user; their backups are not (#157997)."""
+    monkeypatch.setattr("hermes_constants._detect_container", lambda: container)
+    monkeypatch.setenv("HERMES_MANAGED", managed)
+    live = tmp_path / ".env"
+    live.write_text("A=before\n")
+    live.chmod(0o644)
+
+    backups = post_update._backup_existing([live])
+
+    assert backups[live].stat().st_mode & 0o777 == backup_mode
+    live.write_text("A=half-migrated\n")
+    live.chmod(0o664)
+    assert post_update._restore_backups(backups) == [live]
+    assert live.read_text() == "A=before\n"
+    assert live.stat().st_mode & 0o777 == restored_mode
+    live.unlink()
+    post_update._restore_backups(backups)
+    assert live.stat().st_mode & 0o777 == backup_mode
+
+
 def test_a_store_update_rebuilds_plugin_packages_once_per_install_and_stays_owed_until_verified(tmp_path, monkeypatch):
     """A Store (MSIX) update starts a new install key with no dependency environment, so plugins whose
     packages were built for the old key stopped importing (#168426). Driven through boot maintenance for

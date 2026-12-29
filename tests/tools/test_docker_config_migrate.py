@@ -292,3 +292,20 @@ def test_docker_config_migrate_second_boot_preserves_env_byte_for_byte(tmp_path:
     # config.yaml is untouched by the second boot, and no new backup is made.
     assert config_path.read_bytes() == config_after_first
     assert sorted((tmp_path / "backups" / "config").glob("config.yaml.pre-docker-migrate.*")) == first_boot_backups
+
+
+@pytest.mark.platforms("posix")
+def test_docker_config_migrate_narrows_the_backup_but_not_the_restored_file(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("hermes_constants._detect_container", lambda: True)
+    module = _load_script_module()
+    env_path = tmp_path / ".env"
+    env_path.write_text("A=before\n", encoding="utf-8")
+    env_path.chmod(0o644)
+
+    backups = module._backup_existing([env_path])
+    env_path.write_text("A=half-migrated\n", encoding="utf-8")
+    module._restore_backups(backups)
+
+    assert backups[env_path].stat().st_mode & 0o777 == 0o640
+    assert env_path.read_text(encoding="utf-8") == "A=before\n"
+    assert env_path.stat().st_mode & 0o777 == 0o644

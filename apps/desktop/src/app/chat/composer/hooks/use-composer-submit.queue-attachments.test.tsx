@@ -111,7 +111,9 @@ describe('a typed /queue or /steer with an attachment while a turn runs', () => 
 
     await act(async () => hook.result.current.submitDraft())
 
-    expect(onSteer).toHaveBeenCalledExactlyOnceWith('match this', 'steer', undefined, [expect.objectContaining(image)])
+    expect(onSteer).toHaveBeenCalledExactlyOnceWith(
+      'match this', 'steer', undefined, [expect.objectContaining(image)], expect.any(Function)
+    )
     expect(editor.textContent).toBe('')
     expect(onSubmit.mock.calls.map(([text, options]) => [text, options?.fromQueue, options?.attachments])).toEqual(
       taken ? [] : [['match this', true, [expect.objectContaining(image)]]]

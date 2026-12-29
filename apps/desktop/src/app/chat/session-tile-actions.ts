@@ -79,6 +79,7 @@ import {
   stopInterruptParams
 } from '../session/hooks/use-prompt-actions/stop-turn'
 import { useSubmitPrompt } from '../session/hooks/use-prompt-actions/submit'
+import { noteImageSteer } from '../session/hooks/use-prompt-actions/unread-steers'
 import {
   isDeepTruncateRefusal,
   markSessionRecentlyInterrupted,
@@ -495,7 +496,8 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       rawText: string,
       mode: 'interrupt' | 'steer' = 'interrupt',
       voiceAside?: VoiceAside,
-      images: ComposerAttachment[] = []
+      images: ComposerAttachment[] = [],
+      onUnread?: (queueKey: string) => void
     ): Promise<boolean> => {
       const text = rawText.trim()
       const sessionId = runtimeIdRef.current
@@ -585,6 +587,11 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
 
         if (result?.status === 'redirected' || result?.status === 'queued') {
           mutate(state => bindAcceptedCorrection(state, messageId, result.submission_id))
+
+          if (onUnread) {
+            const [runtimeId, storedSessionId] = [runtimeIdRef.current ?? sessionId, storedIdRef.current]
+            noteImageSteer({ bubbleId: messageId, onUnread, runtimeId, storedSessionId, submissionId: result.submission_id })
+          }
         }
 
         if (result?.status === 'redirected') {

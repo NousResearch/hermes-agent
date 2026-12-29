@@ -82,12 +82,14 @@ export interface ChatBarProps {
   onPickImages?: () => void
   onRemoveAttachment?: (id: string) => void
   /** `voiceAside`: a voice chat heard the correction said aloud (lib/voice-aside.ts). `attachments`: images
-   *  the running turn gets with the words; only the `steer` mode carries them. */
+   *  the running turn gets with the words; only the `steer` mode carries them. `onUnread`: a Stop dropped
+   *  them before the turn read them, so put the message back in the queue at this key. */
   onSteer?: (
     text: string,
     mode?: 'interrupt' | 'steer',
     voiceAside?: VoiceAside,
-    attachments?: ComposerAttachment[]
+    attachments?: ComposerAttachment[],
+    onUnread?: (queueKey: string) => void
   ) => Promise<boolean> | boolean
   /** Delivers words to the running turn mid-turn with no new user turn (gateway session.steer);
    *  `voiceAside` when a voice chat heard them said aloud (lib/voice-aside.ts). */

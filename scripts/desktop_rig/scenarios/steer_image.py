@@ -5,7 +5,9 @@ composer, types a line and presses Enter, then reads the backend's own state.db:
 image path landed, how many rows hold the words, and what the bubble shows before and after a reload.
 ``RIG_MACHINE=<label>`` runs the chat on a remote machine (``up --machine "<label>=REF"``);
 ``RIG_STEER_BUTTON=1`` stays in Interrupt mode and presses the Steer button instead of Enter;
-``RIG_TILE=1`` sends from a split pane.
+``RIG_TILE=1`` sends from a split pane; ``RIG_TEXT=1`` sends the words without the picture.
+``RIG_CASE`` picks what happens next: ``stop`` presses Stop before the model read the message, reloads and then
+presses Resume; ``final`` sends while a plain answer is written; ``undo`` takes the message back and resends it.
 
     just desktop-rig shoot --run "$RUN" scripts/desktop_rig/scenarios/steer_image.py \\
         --expect "head.landed_in=running turn" --expect "head.rows_with_words=1"
@@ -26,6 +28,9 @@ EDITORS = (f"[...document.querySelectorAll('{EDITOR}')].filter(e => e.getBoundin
 VISIBLE = f"{EDITORS}.at(-1)"  # with a split open: the right pane's
 CHIPS = '[data-slot="composer-attachment"]'
 STEER = 'button[aria-label="Steer the current run"]'
+RESUME = "[...document.querySelectorAll('button')].find(b => b.innerText.trim() === 'Resume')"
+QUEUE = "(document.body.innerText.match(/\\d+ Queued[^\\n]*/) || [''])[0]"
+SHOWS_NOTE = "/OUT-OF-BAND USER MESSAGE|look at it yourself with vision_analyze/.test(document.body.innerText)"
 STEPS = 8
 
 
@@ -97,10 +102,62 @@ def _busy(leg) -> bool:
                          ".some(s => s.busy))()"))
 
 
+def _settle(leg) -> None:
+    deadline = time.monotonic() + 120
+    quiet = 0
+    while quiet < 4 and time.monotonic() < deadline:
+        time.sleep(1)
+        quiet = 0 if _busy(leg) else quiet + 1
+
+
+def _reload(leg) -> None:
+    leg.eval("location.reload()")
+    time.sleep(4)
+    leg.assert_redesign_shell(timeout=120)
+    leg.wait_for(f"!!{VISIBLE}", 60, "the composer")
+
+
+def _words_in(leg, token: str, words: str) -> int:
+    return sum(row["role"] == "user" and words in (row["content"] or "") for row in _rows(leg, token))
+
+
+def _stop(leg, token: str, words: str) -> None:
+    time.sleep(1.5)
+    leg.click(selector='button[aria-label="Stop"]')
+    _settle(leg)
+    leg.record("after_stop", {"rows": _words_in(leg, token, words), "bubble": _bubble(leg, words), "queue": leg.eval(QUEUE)})
+    leg.shot("3-stopped")
+    _reload(leg)
+    time.sleep(8)  # long enough for an unasked send to show
+    leg.record("after_reload", {"rows": _words_in(leg, token, words), "bubble": _bubble(leg, words), "queue": leg.eval(QUEUE)})
+    leg.shot("4-reloaded")
+    if leg.eval(f"!!{RESUME}"):
+        leg.eval(f"{RESUME}.click()")
+        time.sleep(3)
+        _settle(leg)
+    leg.record("after_resume", {"rows": _words_in(leg, token, words), "bubble": _bubble(leg, words), "queue": leg.eval(QUEUE)})
+    leg.shot("5-resumed")
+
+
+def _undo(leg, words: str) -> None:
+    _type(leg, "/undo 1")
+    _enter(leg)
+    leg.wait_for(f"{VISIBLE}.innerText.includes({json.dumps(words)})", 30, "the message back in the composer")
+    time.sleep(1)
+    leg.record("draft", leg.eval(f"{VISIBLE}.innerText")[:400])
+    leg.shot("2b-undone")
+    _type(leg, " ")
+    _enter(leg)
+    time.sleep(3)
+    _settle(leg)
+
+
 def run(leg) -> None:
     token = f"r{int(time.time())}"
     words = f"use these colors {token}"
     button = os.environ.get("RIG_STEER_BUTTON", "") != ""
+    case = os.environ.get("RIG_CASE", "")
+    text_only = os.environ.get("RIG_TEXT", "") != ""
     # The homes start without a busy mode; every backend of this leg reads Steer from here on.
     for config in glob.glob(str(leg.out_dir.parent / "legs" / leg.name / "**" / ".hermes" / "config.yaml"), recursive=True):
         path = Path(config)
@@ -117,10 +174,11 @@ def run(leg) -> None:
 
     picture = leg.out_dir / f"{leg.name}-palette.png"
     _png(picture)
-    _type(leg, f"restyle the page {token} [[tool-loop: {STEPS}]]")
+    work = {"stop": "[[slow: 25]]", "final": "[[slow: 10]]"}.get(case, f"[[tool-loop: {STEPS}]]")
+    _type(leg, f"restyle the page {token} {work}")
     _enter(leg)
     deadline = time.monotonic() + 120
-    while _steps(_rows(leg, token)) < 2:
+    while _steps(_rows(leg, token)) < (0 if "slow" in work else 2) or not _busy(leg):
         if time.monotonic() > deadline:
             raise TimeoutError(f"[{leg.name}] the turn never finished two steps")
         time.sleep(0.2)
@@ -132,9 +190,11 @@ def run(leg) -> None:
         leg.eval(f"(async () => (await import('/src/store/session-states.ts')).openSessionTile({json.dumps(stored)}, 'right', 'workspace'))()")
         time.sleep(2)
         leg.wait_for(f"{EDITORS}.length >= 2", 20, "the split pane's composer")
-    _drop(leg, picture)
+    time.sleep(1)
+    if not text_only:
+        _drop(leg, picture)
     # The fake model loops on the newest message: two more steps show the turn going on after it.
-    _type(leg, f"{words} [[tool-loop: 2]]")
+    _type(leg, words if case else f"{words} [[tool-loop: 2]]")
     leg.shot("1-attached")
     if button:
         offered = leg.eval(f"!!document.querySelector('{STEER}')")
@@ -147,11 +207,12 @@ def run(leg) -> None:
     time.sleep(1.5)
     leg.record("bubble_after_send", _bubble(leg, words))
     leg.shot("2-just-after-send")
-    deadline = time.monotonic() + 120
-    quiet = 0
-    while quiet < 4 and time.monotonic() < deadline:
-        time.sleep(1)
-        quiet = 0 if _busy(leg) else quiet + 1
+    if case == "stop":
+        _stop(leg, token, words)
+        return
+    _settle(leg)
+    if case == "undo":
+        _undo(leg, words)
 
     rows = _rows(leg, token)
     at = [i for i, row in enumerate(rows) if row["role"] == "user" and words in (row["content"] or "")]
@@ -165,11 +226,10 @@ def run(leg) -> None:
         leg.record("display_kind", row["display_kind"])
         leg.record("stored", (row["content"] or "")[:900])
     leg.record("bubble_settled", _bubble(leg, words))
+    leg.record("shows_the_model_note", leg.eval(SHOWS_NOTE))
     leg.shot("3-settled")
 
-    leg.eval("location.reload()")
-    time.sleep(4)
-    leg.assert_redesign_shell(timeout=120)
+    _reload(leg)
     leg.wait_for(f"document.body.innerText.includes({json.dumps(words)})", 60, "the chat after a reload")
     time.sleep(3)
     leg.record("bubble_reloaded", _bubble(leg, words))

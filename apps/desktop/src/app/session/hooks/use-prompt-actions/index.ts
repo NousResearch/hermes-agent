@@ -101,6 +101,7 @@ import {
 } from './stop-turn'
 import { captureSubmissionDestination } from './submission-destination'
 import { useSubmitPrompt } from './submit'
+import { noteImageSteer } from './unread-steers'
 import { uploadServerOwnedImage } from './upload-server-image'
 import {
   blobToDataUrl,
@@ -988,7 +989,8 @@ export function usePromptActions({
       rawText: string,
       mode: 'interrupt' | 'steer' = 'interrupt',
       voiceAside?: VoiceAside,
-      images: ComposerAttachment[] = []
+      images: ComposerAttachment[] = [],
+      onUnread?: (queueKey: string) => void
     ): Promise<boolean> => {
       const text = sanitizeComposerInput(rawText).trim()
 
@@ -1097,6 +1099,11 @@ export function usePromptActions({
 
           if (result?.status === 'redirected' || result?.status === 'queued') {
             updateSessionState(id, state => bindAcceptedCorrection(state, messageId, result.submission_id))
+
+            if (onUnread && messageId) {
+              const { storedSessionId } = target
+              noteImageSteer({ bubbleId: messageId, onUnread, runtimeId: id, storedSessionId, submissionId: result.submission_id })
+            }
           }
 
           if (result?.status === 'redirected') {

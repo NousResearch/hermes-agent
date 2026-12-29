@@ -951,6 +951,14 @@ export function useComposerSubmit({
     const hasTerminalTransport = frozen.displayText !== frozen.transportText
     const canonical = serverOwnsComposerQueue(sessionId ?? activeQueueSessionKey)
 
+    const enqueue = (key: string, stopped?: true) =>
+      void enqueueQueuedPrompt(key, {
+        text: frozen.displayText,
+        attachments: images,
+        ...(stopped && { stopped }),
+        ...(hasTerminalTransport ? { displayText: frozen.displayText, frozenTransport: frozen.transportText } : {})
+      })
+
     const keep = () => {
       if (!activeQueueSessionKey) {
         loadIntoComposer(frozen.displayText, images)
@@ -964,17 +972,15 @@ export function useComposerSubmit({
           storedSessionId: activeQueueSessionKey
         })
       } else {
-        enqueueQueuedPrompt(activeQueueSessionKey, {
-          text: frozen.displayText,
-          attachments: images,
-          ...(hasTerminalTransport ? { displayText: frozen.displayText, frozenTransport: frozen.transportText } : {})
-        })
+        enqueue(activeQueueSessionKey)
       }
     }
 
     void Promise.resolve()
       .then(() =>
-        images.length ? onSteer(frozen.transportText, 'steer', undefined, images) : onSteer(frozen.transportText, mode)
+        images.length
+          ? onSteer(frozen.transportText, 'steer', undefined, images, key => enqueue(key, true))
+          : onSteer(frozen.transportText, mode)
       )
       .then(accepted => {
         if (!accepted) {

@@ -99,7 +99,7 @@ def iter_user_prompt_records(sessions: Iterable[dict[str, Any]]) -> Iterator[dic
                 "index": index,
                 "created_at": _format_timestamp(message.get("timestamp"), session_id),
                 "role": "user",
-                "text": _message_text(message.get("content")),
+                "text": _shown_text(message),
             }
             if (message_id := message.get("id")) is not None:
                 record["message_id"] = message_id
@@ -131,7 +131,7 @@ def _append_session_messages(lines: list[str], session: dict[str, Any], *, headi
         role = str(message.get("role") or "unknown")
         timestamp = _format_timestamp(message.get("timestamp"), _session_id(session))
         suffix = f" - {timestamp}" if timestamp else ""
-        text = _message_text(message.get("content"))
+        text = _shown_text(message)
         if role == "tool":
             tool_name = str(message.get("tool_name") or message.get("name") or "tool")
             lines += [
@@ -146,6 +146,13 @@ def _append_session_messages(lines: list[str], session: dict[str, Any], *, headi
 
 def _messages(session: dict[str, Any]) -> list[dict[str, Any]]:
     return [message for message in session.get("messages") or [] if isinstance(message, dict)]
+
+
+def _shown_text(message: dict[str, Any]) -> str:
+    """A message as the chat shows it: a mid-turn steer reads as the user's words and images."""
+    from session_rules.turns import typed_prompt_content
+    content = message.get("content")
+    return _message_text(typed_prompt_content(content, message) if message.get("role") == "user" else content)
 
 
 def _message_text(content: Any) -> str:

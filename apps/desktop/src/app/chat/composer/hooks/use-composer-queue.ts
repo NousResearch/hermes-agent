@@ -823,7 +823,11 @@ export function useComposerQueue({
       // Images ride `session.steer` only; a redirect refuses them.
       const accepted = await Promise.resolve(
         entry.attachments.length
-          ? onSteer(resolved.transportText, 'steer', undefined, entry.attachments)
+          ? onSteer(resolved.transportText, 'steer', undefined, entry.attachments, key => {
+              const { attachments, displayText, text } = entry
+              const frozenTransport = resolved.transportText === text ? undefined : resolved.transportText
+              enqueueQueuedPrompt(key, { attachments, displayText, frozenTransport, stopped: true, text })
+            })
           : onSteer(resolved.transportText, mode)
       )
 
@@ -835,7 +839,8 @@ export function useComposerQueue({
       }
 
       drainFailuresRef.current.delete(id)
-      removeQueuedPrompt(activeQueueSessionKey, id)
+      // The bubble still shows the images' previews.
+      removeQueuedPrompt(activeQueueSessionKey, id, { retainPreviewUrls: true })
       // A steer is the same "keep it moving" intent as a manual send — a park
       // from an earlier Stop must not hold back what's left of the queue.
       unparkQueuedPrompts(activeQueueSessionKey)

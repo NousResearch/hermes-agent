@@ -447,8 +447,9 @@ def _take_cloud_fallback_note(env: dict) -> dict:
 
 
 def _short_reason(reason: str) -> str:
-    """A provider error fit for a tool result: secrets masked first, so a cut never leaves half of one."""
-    masked = redact_sensitive_text(reason, force=True)
+    """A provider error fit for a tool result: secrets masked first, so a cut never leaves half of one. Credentials
+    in its URLs go too: nobody has to open those."""
+    masked = redact_sensitive_text(reason, force=True, redact_url_credentials=True)
     return masked if len(masked) <= _CLOUD_FALLBACK_REASON_CHARS else masked[:_CLOUD_FALLBACK_REASON_CHARS] + "…"
 
 

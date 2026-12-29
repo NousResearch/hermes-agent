@@ -78,19 +78,27 @@ class TestCloudProviderRuntimeFallback:
         assert "invalid session" in session["fallback_reason"]
 
 
+def _cloud_provider_fails(monkeypatch, error: str) -> Mock:
+    """``browser_exec`` with a cloud provider that refuses to start a session, and a stub local browser."""
+    _reset_session_state(monkeypatch)
+    provider = Mock()
+    provider.name = "acme-cloud"
+    provider.create_session.side_effect = RuntimeError(error)
+    monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: provider)
+    monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: None)
+    monkeypatch.setattr(browser_launcher, "get_browser", lambda key: SimpleNamespace(cdp_url=_LOCAL_CDP))
+    monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY", Mock(get=lambda task_id: None))
+    return provider
+
+
 @pytest.mark.platforms("posix")
 @pytest.mark.parametrize("times_out", [False, True])
 def test_browser_exec_reports_the_fallback(monkeypatch, tmp_path, times_out):
     """The user picked a cloud browser: a call that ran in a local one says so, every time, without the provider's
     secrets, and the note stays out of the harness's environment. A script that timed out may have acted there too."""
-    _reset_session_state(monkeypatch)
-    provider = Mock()
-    provider.name = "acme-cloud"
-    provider.create_session.side_effect = RuntimeError("429 for key sk-" + "a1B2" * 12 + " " + "x" * 2000)
-    monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: provider)
-    monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: None)
-    monkeypatch.setattr(browser_launcher, "get_browser", lambda key: SimpleNamespace(cdp_url=_LOCAL_CDP))
-    monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY", Mock(get=lambda task_id: None))
+    provider = _cloud_provider_fails(
+        monkeypatch, "429 for key sk-" + "a1B2" * 12 + " url: /v1/sessions?token=abc123def456 "
+        "wss://host.example/cdp?apiKey=opaquevalue123 " + "x" * 2000)
     cli = tmp_path / "browser-use"
     end = "sleep 30" if times_out else "exit 0"
     cli.write_text(f"#!/bin/sh\ncat > /dev/null\nenv | grep -c CLOUD_FALLBACK\n{end}\n", encoding="utf-8")
@@ -107,4 +115,5 @@ def test_browser_exec_reports_the_fallback(monkeypatch, tmp_path, times_out):
         note = result["cloud_fallback"]
         assert "acme-cloud" in note and "local browser" in note and "429" in note
         assert "a1B2a1B2a1B2" not in note and len(note) < 600
+        assert "/v1/sessions" in note and "abc123def456" not in note and "opaquevalue123" not in note
     assert provider.create_session.call_count == 1

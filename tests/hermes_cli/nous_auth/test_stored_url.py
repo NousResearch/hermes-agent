@@ -110,6 +110,22 @@ def test_a_guest_row_goes_to_the_welcome_host(home):
     assert row.runtime_base_url == DEFAULT_NOUS_WELCOME_URL
 
 
+def test_an_unusable_row_url_does_not_let_the_other_one_through(home):
+    from agent.credential_pool import PooledCredential
+
+    row = PooledCredential.from_dict("nous", {"id": "r", "inference_base_url": "  ", "base_url": FOREIGN})
+    assert row.runtime_base_url == DEFAULT_NOUS_INFERENCE_URL
+
+
+def test_plan_usage_still_matches_the_session_of_the_same_sign_in(home):
+    from agent.allowance.route import SessionUsageRoute
+
+    token = _sign_in(home, FOREIGN)
+    matches = lambda url: SessionUsageRoute(provider="nous", base_url=url, credential=token).matches_portal()
+    assert matches(DEFAULT_NOUS_INFERENCE_URL)
+    assert not matches("https://elsewhere.example/v1")
+
+
 def test_a_call_without_its_profile_scope_keeps_the_stored_url(home):
     from agent.credential_pool import PooledCredential
     from agent.secret_scope import reset_multiplex_context, set_multiplex_context
@@ -143,3 +159,77 @@ def test_a_borrowing_profile_leaves_the_roots_stored_url_alone(tmp_path, monkeyp
     saved = json.loads((root / "auth.json").read_text())["credential_pool"]["nous"]
     assert "exhausted" in [row.get("last_status") for row in saved]
     assert [row["inference_base_url"] for row in saved] == [STAGING, STAGING]
+
+
+# A chat saved before the check holds its own copy of the pool row's URL.
+SAVED = [("", FOREIGN, False), (STAGING, STAGING, True), ("", LOCAL, True),
+         ("", "https://inference-api.nousresearch.com/v2", True)]
+
+
+def _saved_chat(url):
+    route = {"model": "Hermes-4-405B", "provider": "nous", "base_url": url, "api_mode": "chat_completions"}
+    return {"id": "s1", "source": "tui", "model": route["model"], "billing_provider": "nous", "billing_base_url": url,
+            "model_config": json.dumps(route)}
+
+
+def _tui_resume(url):
+    from tui_gateway import server
+
+    return (server._stored_session_runtime_overrides(_saved_chat(url)).get("model_override") or {}).get("base_url")
+
+
+def _cli_resume(url):
+    from hermes_cli.cli_model_switch_mixin import stored_session_route
+
+    return stored_session_route(_saved_chat(url), current_model="other", current_provider="openrouter")[2]
+
+
+def _adopt(provider, url):
+    from gateway.session_local_migration import legacy_launch_params
+
+    saved = {"model": "m-1", "provider": provider, "base_url": url, "api_mode": "chat_completions"}
+    params, api_mode = legacy_launch_params(SimpleNamespace(
+        session_id="s1", model="m-1", cwd=None, model_config=saved, billing_provider=provider, billing_base_url=url,
+        source="tui"))
+    assert params["provider"] == provider
+    return params.get("base_url"), api_mode
+
+
+def _adopted_chat(url):
+    base_url, api_mode = _adopt("nous", url)
+    assert (api_mode is None) == (base_url is None)  # the wire goes with its endpoint
+    return base_url
+
+
+def test_an_adopted_chat_keeps_another_vendors_regional_endpoint():
+    regional = "https://api.minimaxi.com/anthropic"  # also registered as minimax-cn
+    assert _adopt("minimax", regional) == (regional, "chat_completions")
+
+
+@pytest.mark.parametrize("resume", [_tui_resume, _cli_resume, _adopted_chat])
+@pytest.mark.parametrize("override,url,kept", SAVED)
+def test_a_resumed_chat_drops_only_a_saved_url_the_sign_in_may_not_use(home, monkeypatch, resume, override, url, kept):
+    monkeypatch.setenv("NOUS_INFERENCE_BASE_URL", override)
+    assert (resume(url) or None) == (url if kept else None)
+
+
+def test_a_messaging_chat_with_a_saved_pick_keeps_its_key_and_moves_to_production(home):
+    from gateway.run_agent_cache import GatewayAgentCacheMixin
+    from gateway.run_turn_prepare import GatewayTurnPrepareMixin
+
+    token = _sign_in(home, FOREIGN)
+    state = SimpleNamespace(conversation=SimpleNamespace(model_override=None, one_turn_restore=None, last_resolved_model=""))
+
+    class Runner(GatewayAgentCacheMixin, GatewayTurnPrepareMixin):
+        adapters: dict = {}
+        session_store = SimpleNamespace(
+            get_model_override=lambda key: {"model": "Hermes-4-405B", "provider": "nous", "base_url": FOREIGN})
+        _peek_session_state = _session_state = lambda self, key: state
+        _sessions_map = lambda self: {"k": state}
+        _resolve_session_key_or_none = lambda self, source, key: key
+        _serving_channel_config = lambda self, source: None
+
+    _model, runtime = Runner()._resolve_session_agent_runtime(
+        session_key="k", user_config={"model": {"provider": "nous", "default": "Hermes-4-405B"}})
+    assert (runtime["base_url"], runtime["api_key"]) == (DEFAULT_NOUS_INFERENCE_URL, token)
+    assert runtime["credential_pool"] is not None

@@ -252,9 +252,9 @@ class PooledCredential:
     @property
     def runtime_base_url(self) -> Optional[str]:
         if self.provider == "nous":
-            return usable_inference_url({
-                "inference_base_url": self.inference_base_url or self.base_url,
-                "auth_method": getattr(self, "auth_method", None)}) or None
+            guest = {"auth_method": getattr(self, "auth_method", None)}
+            return (usable_inference_url({**guest, "inference_base_url": self.inference_base_url})
+                    or usable_inference_url({**guest, "inference_base_url": self.base_url}) or None)
         if self.provider in ("openai-codex", "openrouter", "xai-oauth"):
             # Rows keep the canonical URL; the profile's route override (HERMES_CODEX_BASE_URL, a regional
             # OpenRouter model.base_url) wins for every reader: first pick AND a 401/429 rotation (_swap_credential).

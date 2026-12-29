@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from hermes_constants import OPENROUTER_BASE_URL
 from hermes_cli.auth_constants import DEFAULT_CODEX_BASE_URL, DEFAULT_NOUS_INFERENCE_URL
+from hermes_cli.nous_auth.stored_url import usable_inference_url
 from hermes_cli.runtime_provider_backends import current_env_binding as _current_env_binding
 
 
@@ -174,6 +175,7 @@ class SessionUsageRoute:
             state = get_provider_auth_state("nous") or {}
         except Exception:  # health: allow BLE001 -- an unreadable Portal grant cannot attest a session
             return False
-        endpoint = str(state.get("inference_base_url") or DEFAULT_NOUS_INFERENCE_URL).rstrip("/")
+        stored = str(state.get("inference_base_url") or DEFAULT_NOUS_INFERENCE_URL)
+        endpoints = {url.rstrip("/") for url in (stored, usable_inference_url(state)) if url}
         return bool(self.credential and self.credential in (state.get("agent_key"), state.get("access_token"))
-                    and self.base_url == endpoint)
+                    and self.base_url in endpoints)

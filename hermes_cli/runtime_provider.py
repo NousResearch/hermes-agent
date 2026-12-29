@@ -424,6 +424,8 @@ def is_foreign_provider_endpoint(provider: Optional[str], base_url: Optional[str
     Only registered providers are judged: a custom or proxy URL is never another provider's canonical one.
     openai-codex also drops any URL on another provider's inference host (the same rule its
     ``model.base_url`` override follows), so a saved route cannot pair the Codex bearer with that vendor.
+    nous drops a URL its own sign-in may not use: a chat saved before that check copied it from the pool
+    row. A local relay stays.
     """
     key = str(provider or "").strip().lower()
     pconfig = PROVIDER_REGISTRY.get(key)
@@ -432,6 +434,8 @@ def is_foreign_provider_endpoint(provider: Optional[str], base_url: Optional[str
         return False
     if any(url == (other.inference_base_url or "").rstrip("/") for other in PROVIDER_REGISTRY.values()):
         return True
+    if key == "nous" and not _loopback_hostname((base_url_hostname(url) or "").lower()):
+        return usable_inference_url({"inference_base_url": url}) != url
     return key == "openai-codex" and _is_other_provider_inference_host(key, url)
 
 

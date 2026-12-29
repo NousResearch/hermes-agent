@@ -198,7 +198,7 @@ def _adopt_peer_rotated_key(agent: Any, pool: Any, episode: dict[str, Any], *, f
 def _approved_nous_route(agent: Any, entry: Any) -> bool:
     """A synchronized row may carry a stored inference URL; a retry may only move the key onto the
     route the agent already uses, the user's ``NOUS_INFERENCE_BASE_URL`` override, or an allowlisted
-    Nous host. A non-canonical stored URL keeps the current route (the swap is refused)."""
+    Nous host. Any other URL keeps the current route (the swap is refused)."""
     from hermes_cli.auth_nous import _nous_inference_env_override, _validate_nous_inference_url_from_network
     from hermes_cli.route_identity import normalize_route_base_url
     url = getattr(entry, "runtime_base_url", None)

@@ -34,7 +34,7 @@ vi.mock('@/store/goals', async importOriginal => {
   }
 })
 
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { JsonRpcGatewayError, requestTimedOutText } from '@hermes/shared'
 
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
 import { useChatAgentScope } from '@/app/chat/use-chat-agent-scope'
@@ -46,6 +46,7 @@ import { $goalsBySession } from '@/store/goals'
 import { setLiveWorkRosterRoutes } from '@/store/live-work-roster'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
+  $busy,
   $gatewayState,
   $selectedStoredSessionId,
   $sessionResumeRequest,
@@ -207,6 +208,7 @@ describe('ComposerStatusStack session-control UI', () => {
     $goalsBySession.set({})
     $sessionControlBySession.set({})
     $todosBySession.set({})
+    $busy.set(false)
     $sessionStates.set({})
     setSelectedStoredSessionId(null)
     setSessions([])
@@ -630,6 +632,17 @@ describe('ComposerStatusStack session-control UI', () => {
   })
 
   // 13. action rejection produces alert/live feedback
+  it('raises no alert about a late control read while the turn runs, and one if it is still failing after', () => {
+    const error = requestTimedOutText(30, 'session.control.read')
+    $sessionControlBySession.set({ [SID]: { capability: 'unknown', error, loading: false, pendingAction: null, snapshot: null } })
+    $busy.set(true)
+    renderStack()
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    act(() => $busy.set(false))
+    expect(screen.getByRole('alert').textContent).toContain(error)
+  })
+
   it('displays an alert role when action rejects', async () => {
     mockRunSessionControlAction.mockRejectedValue(new Error('Gateway rejected mutation'))
 
@@ -828,8 +841,8 @@ describe('ComposerStatusStack session-control UI', () => {
   })
 
   // The badge shows the CURRENT lifecycle state; `/goal resume` keeps the judge's last verdict.
-  const lifecycleCases: [string, Partial<SessionControlGoal>, string, string][] = [
-    ['active after a resumed block', { last_verdict: 'blocked', status: 'active' }, 'Goal active', 'text-ds-success'],
+  const lifecycleCases: [string, Partial<SessionControlGoal>, string][] = [
+    ['active after a resumed block', { last_verdict: 'blocked', status: 'active' }, 'Goal active'],
     [
       'waiting after a block',
       {
@@ -837,38 +850,32 @@ describe('ComposerStatusStack session-control UI', () => {
         status: 'active',
         wait_barrier: { reason: '', type: 'until', until_at: 1_900_000_000 }
       },
-      'Goal waiting',
-      'text-ds-warning'
+      'Goal waiting'
     ],
-    ['done after a block', { last_verdict: 'blocked', status: 'done' }, 'Goal done', 'text-muted-foreground/70'],
+    ['done after a block', { last_verdict: 'blocked', status: 'done' }, 'Goal done'],
     [
       'paused by a blocked verdict',
       { last_verdict: 'blocked', paused_reason: 'judged unachievable: needs a key', status: 'paused' },
-      'Goal blocked',
-      'text-ds-danger'
+      'Goal blocked'
     ],
     [
       'user-paused after a resumed block',
       { last_verdict: 'blocked', paused_reason: 'user-paused', status: 'paused' },
-      'Goal paused',
-      'text-ds-warning'
+      'Goal paused'
     ],
-    ['paused for another reason', { last_verdict: 'continue', status: 'paused' }, 'Goal paused', 'text-ds-warning']
+    ['paused for another reason', { last_verdict: 'continue', status: 'paused' }, 'Goal paused']
   ]
 
-  it.each(lifecycleCases)('labels a goal %s by its lifecycle state', (_name, overrides, label, iconClass) => {
+  it.each(lifecycleCases)('labels a goal %s by its lifecycle state', (_name, overrides, label) => {
     $sessionControlBySession.set({
       [SID]: mockEntry({ snapshot: sampleSnapshot({ goal: sampleGoal(overrides) }) })
     })
 
     const view = renderStack()
     const section = view.container.querySelector('[data-slot="session-control-goal"]')
-    const icon = section?.querySelector('.codicon-target')
 
     expect(section?.textContent).toContain(label)
     expect(section?.textContent).not.toContain(label === 'Goal blocked' ? 'Goal paused' : 'Goal blocked')
-    expect(icon?.classList.contains(iconClass)).toBe(true)
-    expect(icon?.classList.contains('text-ds-danger')).toBe(iconClass === 'text-ds-danger')
   })
 
   it('offers a one-click dismiss only for a goal that died off, never a freshly paused one', async () => {

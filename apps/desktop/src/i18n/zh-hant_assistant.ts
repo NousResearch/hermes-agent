@@ -49,7 +49,6 @@ export const zhHantAssistant = {
       loadingResponse: 'Hermes 正在載入回覆',
       waitingForModel: model => `正在等待 ${model}`,
       waitingForResponse: '正在等待回覆',
-      waitingFirstToken: model => `正在等待 ${model} · 第一個權杖`,
       waitingSlowModel: model => `正在等待 ${model} · 耗時較平時更長`,
       waitingSlowResponse: '耗時較平時更長',
       stillThinking: '仍在思考',
@@ -304,6 +303,11 @@ export const zhHantAssistant = {
         title: '免費模型無法讀取此聊天',
         body: '此聊天包含來自已連接應用程式的結果，而免費模型可能會用你的資料進行訓練。升級方案後即可使用不訓練的模型，或開始一個不含該結果的新聊天。'
       },
+      errorProviderMissing: {
+        title: '尚未連接 AI 供應商',
+        body: '請先連接一個，然後重新傳送訊息。',
+        action: '連接供應商'
+      },
       errorConnectProvider: '使用其他服務商',
       errorSignInAgain: provider => `重新登入 ${provider}`,
       errorOauthExpired: provider => `你的 ${provider} 登入已過期或被撤銷。請重新登入以繼續聊天。`,
@@ -345,6 +349,8 @@ export const zhHantAssistant = {
     approval: {
       gatewayDisconnected: 'Hermes 閘道未連線',
       sendFailed: '無法傳送核准回應',
+      alreadyAnswered: '此要求已有回覆，無法確認這次的選擇是否生效。',
+      permanentUnconfirmed: '此要求已有回覆，無法確認永久授權是否生效。',
       run: '執行',
       command: '指令',
       moreOptions: '更多核准選項',
@@ -385,6 +391,30 @@ export const zhHantAssistant = {
         deny: '不允許',
         askFailed: '無法儲存你的選擇'
       },
+      fileEdit: {
+        title: '允許此檔案變更？',
+        partial: '此變更過長，無法完整顯示：中間部分已省略。'
+      },
+      schedule: {
+        title: '排定此工作？',
+        allowSession: '在此對話中允許',
+        alwaysAllowMenu: '一律允許新工作…',
+        alwaysTitle: '一律允許新的排程工作？',
+        alwaysDescription:
+          'Hermes 將不經詢問直接建立排程工作。從 config.yaml 的 command_allowlist 移除 cron_create 即可重新開啟詢問。',
+        timedOutSystemLine:
+          '審核已逾時 — 工作未建立。請讓 Hermes 再試一次，或在 設定 → 安全 → 審核逾時 中提高上限。',
+        editTitle: '修改此工作？',
+        editTimedOutSystemLine:
+          '審核已逾時 — 工作未修改。請讓 Hermes 再試一次，或在 設定 → 安全 → 審核逾時 中提高上限。',
+        batchTitle: '排定這些工作？',
+        batchSelected: (kept: number, total: number) => `已選 ${kept}/${total}`,
+        batchNone: '至少選擇一個工作才能允許',
+        savedJob: (name: string) => `已儲存「${name}」`,
+        undo: '復原',
+        undone: '已刪除',
+        undoFailed: '無法刪除'
+      },
       runsOn: {
         device: '在你的電腦上執行',
         deviceHint: '透過此應用程式執行，在代理自己的機器或沙盒之外。只核准你希望在這台電腦上執行的操作。',
@@ -415,6 +445,7 @@ export const zhHantAssistant = {
       notReady: '澄清請求尚未就緒',
       gatewayDisconnected: 'Hermes 閘道未連線',
       sendFailed: '無法傳送澄清回應',
+      alreadyClosed: '此問題已關閉，Hermes 可能沒有使用您的回答。如果仍然需要，請以訊息傳送。',
       loadingQuestion: '正在載入問題…',
       other: '其他（輸入您的答案）',
       placeholder: '輸入您的答案…',
@@ -462,11 +493,19 @@ export const zhHantAssistant = {
       failedOne: '1 個步驟失敗',
       failedMany: count => `${count} 個步驟失敗`,
       statusRunning: '執行中',
+      delegateDone: (done, total) => `已完成 ${done}/${total}`,
+      delegateRunning: count => `${count} 個執行中`,
+      delegateWaiting: count => `${count} 個等待中`,
+      delegateCancelled: count => `${count} 個已取消`,
       statusError: '錯誤',
       statusRecovered: '已復原',
       statusDone: '完成',
       resultUnavailable: '結果無法使用',
       resultInterrupted: '已中斷',
+      connectorOutcome: {
+        unknown: '結果不明',
+        unknownDetail: '沒有收到回應，因此此動作可能已在應用程式中完成。如果它會變更應用程式中的內容，請先在應用程式中確認，再重試。'
+      },
       memoryWriteNoted: '已記下記憶寫入',
       previewSummary: size => `目前為預覽（共 ${size}）`,
       previewSummaryUnknown: '目前為預覽',
@@ -485,7 +524,8 @@ export const zhHantAssistant = {
         ran: '已執行',
         running: '正在執行',
         ranCode: '已執行程式碼',
-        runningCode: '正在撰寫腳本'
+        runningCode: '正在撰寫腳本',
+        blocked: '已阻擋'
       },
       prefixes: {
         browser: '瀏覽器',
@@ -498,6 +538,28 @@ export const zhHantAssistant = {
         prefixedDone: (prefix, action) => `${prefix}${action}`,
         runningPrefixedTool: (prefix, action) => `正在執行${prefix}${action}`,
         runningTool: action => `正在執行 ${action}`
+      },
+      cronRow: {
+        savedNotScheduled: '已儲存，但未排程',
+        running: '正在安排工作',
+        leftOut: name => `未選取「${name}」`,
+        leftOutUnnamed: '未選取工作',
+        proposed: name => `已提議「${name}」`,
+        proposedUnnamed: '已提議工作',
+        done: {
+          create: name => `已安排「${name}」`,
+          update: name => `已更新「${name}」`,
+          remove: name => `已移除「${name}」`,
+          pause: name => `已暫停「${name}」`,
+          resume: name => `已恢復「${name}」`
+        },
+        unnamed: {
+          create: '已安排工作',
+          update: '已更新工作',
+          remove: '已移除工作',
+          pause: '已暫停工作',
+          resume: '已恢復工作'
+        }
       },
       titles: {
         browser_click: { done: '已點擊頁面元素', pending: '正在點擊頁面元素', pendingAction: '正在點擊' },

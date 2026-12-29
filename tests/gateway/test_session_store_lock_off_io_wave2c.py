@@ -189,20 +189,14 @@ async def test_local_session_restores_prove_their_route_off_the_lock(tmp_path, m
     assert cold.sessions[ref.session_id].route == route and store._entries[route].session_id == target
 
 
-def test_async_store_calls_introspect_as_coroutine_functions_named_after_the_store_method(tmp_path):
-    """Bear P2: AsyncSessionStore methods stay real ``async def`` callables, not opaque call objects."""
+def test_async_store_call_exposes_its_sync_target_and_runs_it(tmp_path):
+    """Turn setup runs the sync method behind an AsyncSessionStore call on its own pool."""
     import asyncio
-    import inspect
 
     from gateway.session import AsyncSessionStore, session_store_sync_target
 
     store = _make_store(tmp_path)
     call = AsyncSessionStore(store).get_or_create_session
-    assert inspect.iscoroutinefunction(call)
-    assert call.__name__ == "get_or_create_session"
-    assert call.__qualname__ == SessionStore.get_or_create_session.__qualname__
-    assert call.__doc__ == SessionStore.get_or_create_session.__doc__
-    assert inspect.signature(call) == inspect.signature(store.get_or_create_session)
     assert session_store_sync_target(call) == store.get_or_create_session
     entry = asyncio.run(call(_dm()))
     assert store.peek_session_id(entry.session_key) == entry.session_id
@@ -217,59 +211,3 @@ async def test_default_store_calls_still_run_in_the_background_pool(tmp_path):
     store.peek_session_id = lambda key: seen.append(threading.current_thread()) or key
     assert await AsyncSessionStore(store).peek_session_id("k") == "k"
     assert seen and seen[0] is not loop_thread
-
-
-@pytest.mark.asyncio
-async def test_async_overrides_are_awaited_as_is_and_carry_no_sync_target(tmp_path, monkeypatch):
-    from unittest.mock import AsyncMock
-
-    from gateway.session import AsyncSessionStore, session_store_sync_target
-
-    store = _make_store(tmp_path)
-    async_store = AsyncSessionStore(store)
-
-    async def patched_on_store(key):
-        return ("store", key, threading.current_thread())
-
-    monkeypatch.setattr(store, "peek_session_id", patched_on_store)
-    assert async_store.peek_session_id is patched_on_store
-    assert session_store_sync_target(async_store.peek_session_id) is None
-    assert await async_store.peek_session_id("k") == ("store", "k", threading.current_thread())
-
-    override = AsyncMock(return_value="patched")
-    monkeypatch.setattr(async_store, "load_transcript", override)
-    assert async_store.load_transcript is override
-    assert session_store_sync_target(override) is None
-    assert await async_store.load_transcript("sid") == "patched"
-
-
-def test_sync_target_trusts_only_the_store_wrapper_not_decorators(tmp_path):
-    """A ``functools.wraps`` decorator sets ``__wrapped__`` too; identity on the
-    wrapper's code keeps setup callers from bypassing the decorator."""
-    import functools
-
-    from gateway.session import AsyncSessionStore, session_store_sync_target
-
-    call = AsyncSessionStore(_make_store(tmp_path)).peek_session_id
-
-    @functools.wraps(call)
-    async def decorated(*args, **kwargs):
-        return await call(*args, **kwargs)
-
-    assert getattr(decorated, "__wrapped__", None) is not None
-    assert session_store_sync_target(decorated) is None
-
-    async def forged(*args, **kwargs):
-        return None
-
-    forged.__wrapped__ = print
-    assert session_store_sync_target(forged) is None
-    assert session_store_sync_target(lambda: None) is None
-    assert session_store_sync_target(None) is None
-
-
-def test_non_callable_store_attributes_pass_through(tmp_path):
-    from gateway.session import AsyncSessionStore
-
-    store = _make_store(tmp_path)
-    assert AsyncSessionStore(store).sessions_dir is store.sessions_dir

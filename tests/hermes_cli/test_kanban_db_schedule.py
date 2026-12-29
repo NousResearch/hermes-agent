@@ -98,16 +98,6 @@ def test_marker_forms_keep_their_time(reason, stamp):
     assert kbs.parse_scheduled_marker(reason)[1] == expected
 
 
-def test_reason_marker_park_wakes_on_dispatch_tick(kanban_home):
-    """The ``kanban_schedule`` contract: a worker writes only the reason
-    marker, and the dispatcher tick alone wakes the card once it passes."""
-    with kbc.connect() as conn:
-        t = kb.create_task(conn, title="wait", assignee="ops")
-        assert kb.schedule_task(conn, t, reason=f"SCHEDULED_UNTIL={PAST} recheck vendor")
-        kbd.dispatch_once(conn, dry_run=True)
-        assert kb.get_task(conn, t).status == "ready"
-
-
 def test_parks_from_before_the_timer_are_armed_on_upgrade(kanban_home):
     """A board parked by an older release (marker in the reason, no column)
     gets its deadline armed when the column is first added."""

@@ -26,7 +26,8 @@ from agent.agent_runtime_helpers import _rebuild_primary_client
 from agent.client_lifecycle import ClientLifecycleMixin
 from agent.moa_loop import MoAClient, _RefAccounting
 from agent.turn_api_call import handle_api_interrupt
-from agent.turn_usage import flush_pending_moa_usage, record_response_usage, retire_moa_facade
+from agent.moa_accounting import retire_moa_facade
+from agent.turn_usage import flush_pending_moa_usage, record_response_usage
 from agent.usage_pricing import CanonicalUsage, CostResult
 from run_agent import AIAgent
 
@@ -73,6 +74,7 @@ def _make_agent(client, compressor: _FakeCompressor | None = None, *, model: str
         _session_db_created=True,
         _ensure_db_session=MagicMock(),
         session_api_calls=0,
+        _usage_anchor=None,
         session_prompt_tokens=0,
         session_completion_tokens=0,
         session_total_tokens=0,

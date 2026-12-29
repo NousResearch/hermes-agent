@@ -10,11 +10,13 @@ import {
   type DragEvent as ReactDragEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState
 } from 'react'
 
+import { followTriggerPick, isEmptySlashArgumentStage, slashMenuFinished } from '@/app/chat/composer/composer-utils'
 import { ComposerDirectiveActions } from '@/app/chat/composer/directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from '@/app/chat/composer/drop-affordance'
 import {
@@ -27,7 +29,7 @@ import {
   releaseActiveComposer
 } from '@/app/chat/composer/focus'
 import { useAtCompletions } from '@/app/chat/composer/hooks/use-at-completions'
-import { rebuildAroundCaret, triggerKeyUpHandler } from '@/app/chat/composer/hooks/use-composer-trigger'
+import { rebuildAroundCaret, triggerKeyUpHandler, triggerMouseUpHandler } from '@/app/chat/composer/hooks/use-composer-trigger'
 import { useComposerUndo } from '@/app/chat/composer/hooks/use-composer-undo'
 import { useEmojiCompletions } from '@/app/chat/composer/hooks/use-emoji-completions'
 import { useSlashCompletions } from '@/app/chat/composer/hooks/use-slash-completions'
@@ -64,6 +66,7 @@ import {
 } from '@/app/chat/hooks/use-composer-actions'
 import { uploadComposerAttachment } from '@/app/session/hooks/use-prompt-actions'
 import { hermesDirectiveFormatter } from '@/components/assistant-ui/directive-text'
+import { registerInlineEditor } from '@/components/assistant-ui/thread/use-thread-resize-pin'
 import {
   StickyHumanMessageContainer,
   StopGlyph,
@@ -86,8 +89,9 @@ import { notify, notifyError, readableError } from '@/store/notifications'
 import { $terminalBackend } from '@/store/session'
 import { ambientRequestFor } from '@/store/session-gone-latch'
 import { isSessionRemote, requestForOwnedSession } from '@/store/session-states'
-import { useForcedTextDirection } from '@/store/text-direction'
+import { useEditorTextDirection } from '@/store/text-direction'
 import { notifyThreadEditClose } from '@/store/thread-scroll'
+import { trackUnsentInput } from '@/store/unsent-input'
 import { isSecondaryWindow } from '@/store/windows'
 
 interface UserEditComposerProps {
@@ -101,8 +105,9 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
   const copy = t.assistant.thread
   const aui = useAui()
   const draft = useAuiState(s => s.composer.text)
-  const textDirection = useForcedTextDirection()
+  const textDirection = useEditorTextDirection()
   const rootRef = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => (rootRef.current ? registerInlineEditor(rootRef.current) : undefined), [])
   const editorRef = useRef<HTMLDivElement | null>(null)
   const touchPointer = useStore($touchPointer)
   const tapFocus = useMemo(() => (touchPointer ? touchTapFocusHandlers() : undefined), [touchPointer])
@@ -111,11 +116,17 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
   // mount-time snapshot can incorrectly classify every later blur as dirty.
   const initialDraftRef = useRef<string | null>(null)
   const draftRef = useRef(draft)
+  useEffect(
+    () => trackUnsentInput(() => initialDraftRef.current !== null && draftRef.current !== initialDraftRef.current),
+    []
+  )
   const composingRef = useRef(false)
   const dragDepthRef = useRef(0)
   const [dragActive, setDragActive] = useState(false)
   const [trigger, setTrigger] = useState<TriggerState | null>(null)
   const [triggerActive, setTriggerActive] = useState(0)
+  // True once the user arrowed or pointed to a row, so a refreshed list follows that row (followTriggerPick).
+  const [triggerActiveExplicit, setTriggerActiveExplicit] = useState(false)
   const [triggerItems, setTriggerItems] = useState<readonly Unstable_TriggerItem[]>([])
   // See index.tsx: set in keydown when the open popover consumes a nav/control
   // key so the matching keyup skips refreshTrigger (timing-immune vs reading
@@ -318,7 +329,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     const before = textBeforeCaret(editor)
     const typed = detectTrigger(before ?? composerPlainText(editor))
     // A `/` source with no adapter offers no menu (the onboarding chat before its setup ends).
-    const detected = typed?.kind === '/' && !slash.adapter ? null : typed
+    const detected = typed?.kind === '/' && (!slash.adapter || slashMenuFinished(typed.query)) ? null : typed
 
     if (detected) {
       const rect = editor.getBoundingClientRect()
@@ -336,6 +347,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     // current selection instead of snapping back to the first item.
     if (detected?.kind !== trigger?.kind || detected?.query !== trigger?.query) {
       setTriggerActive(0)
+      setTriggerActiveExplicit(false)
     }
   }, [slash.adapter, trigger])
 
@@ -343,6 +355,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     setTrigger(null)
     setTriggerItems([])
     setTriggerActive(0)
+    setTriggerActiveExplicit(false)
   }, [])
 
   const triggerAdapter: Unstable_TriggerAdapter | null =
@@ -364,9 +377,15 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     setTriggerItems(triggerAdapter.search(trigger.query))
   }, [trigger, triggerAdapter])
 
-  useEffect(() => {
-    setTriggerActive(idx => Math.min(idx, Math.max(0, triggerItems.length - 1)))
-  }, [triggerItems.length])
+  const [seenItems, setSeenItems] = useState(triggerItems)
+
+  if (seenItems !== triggerItems) {
+    const next = followTriggerPick(seenItems, triggerItems, triggerActive, triggerActiveExplicit)
+
+    setSeenItems(triggerItems)
+    setTriggerActive(next.activeIndex)
+    setTriggerActiveExplicit(next.activeExplicit)
+  }
 
   const triggerLoading =
     trigger?.kind === '@'
@@ -437,7 +456,11 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
 
       // Bank BEFORE the insert — insertInlineRefsIntoEditor mutates in place, so
       // recording after it would snapshot the state we're trying to undo to.
-      const undone = withUndoPoint(() => insertInlineRefsIntoEditor(editor, refs) !== null)
+      const undone = withUndoPoint(beforeEdit => {
+        beforeEdit()
+
+        return insertInlineRefsIntoEditor(editor, refs) !== null
+      })
 
       if (!undone) {
         return false
@@ -787,6 +810,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
       if (event.key === 'ArrowDown') {
         event.preventDefault()
         triggerKeyConsumedRef.current = true
+        setTriggerActiveExplicit(true)
         setTriggerActive(idx => (idx + 1) % triggerItems.length)
 
         return
@@ -795,6 +819,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
       if (event.key === 'ArrowUp') {
         event.preventDefault()
         triggerKeyConsumedRef.current = true
+        setTriggerActiveExplicit(true)
         setTriggerActive(idx => (idx - 1 + triggerItems.length) % triggerItems.length)
 
         return
@@ -845,7 +870,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     }
 
     // A typed link finished with a space chips like a pasted one.
-    if (withUndoPoint(() => chipTypedUrlOnSpace(event))) {
+    if (withUndoPoint(beforeEdit => chipTypedUrlOnSpace(event, beforeEdit))) {
       event.preventDefault()
       rememberInitialDraft()
       syncDraftFromEditor(event.currentTarget)
@@ -854,7 +879,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     }
 
     // Same for a bare `@path`.
-    if (withUndoPoint(() => chipTypedPathOnSpace(event))) {
+    if (withUndoPoint(beforeEdit => chipTypedPathOnSpace(event, beforeEdit))) {
       event.preventDefault()
       rememberInitialDraft()
       syncDraftFromEditor(event.currentTarget)
@@ -885,13 +910,16 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
           onDrop={handleDrop}
           ref={rootRef}
         >
-          {trigger && (
+          {trigger && !isEmptySlashArgumentStage(trigger, triggerItems.length > 0) && (
             <ComposerTriggerPopover
               activeIndex={triggerActive}
               items={triggerItems}
               kind={trigger.kind}
               loading={triggerLoading}
-              onHover={setTriggerActive}
+              onHover={(index, moved) => {
+                setTriggerActive(index)
+                setTriggerActiveExplicit(explicit => explicit || Boolean(moved))
+              }}
               onPick={replaceTriggerWithChip}
               placement={triggerPlacement}
             />
@@ -937,7 +965,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
               onInput={handleInput}
               onKeyDown={handleKeyDown}
               onKeyUp={handleKeyUp}
-              onMouseUp={refreshTrigger}
+              onMouseUp={triggerMouseUpHandler(refreshTrigger)}
               onPaste={handlePaste}
               ref={editorRef}
               role="textbox"

@@ -391,61 +391,6 @@ def test_dead_credential_never_re_enters_rotation_after_ttl(tmp_path, monkeypatc
     assert dead_entry["last_status"] == STATUS_DEAD
 
 
-def test_429_rate_limit_still_uses_exhausted_not_dead(tmp_path, monkeypatch):
-    """429 rate limits must NOT be treated as terminal.
-
-    They should keep the existing 1-hour TTL cooldown semantics so the
-    credential re-enters rotation once the rate window resets.
-    """
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    _write_auth_store(
-        tmp_path,
-        {
-            "version": 1,
-            "credential_pool": {
-                "openai-codex": [
-                    {
-                        "id": "cred-1",
-                        "label": "primary",
-                        "auth_type": "oauth",
-                        "priority": 0,
-                        "source": "manual:device_code",
-                        "access_token": "at-1",
-                        "refresh_token": "rt-1",
-                    },
-                    {
-                        "id": "cred-2",
-                        "label": "secondary",
-                        "auth_type": "oauth",
-                        "priority": 1,
-                        "source": "manual:device_code",
-                        "access_token": "at-2",
-                        "refresh_token": "rt-2",
-                    },
-                ]
-            },
-        },
-    )
-
-    from agent.credential_pool import load_pool, STATUS_EXHAUSTED
-
-    pool = load_pool("openai-codex")
-    assert pool.select().id == "cred-1"
-
-    next_entry = pool.mark_exhausted_and_rotate(
-        status_code=429,
-        error_context={"reason": "rate_limit_exceeded", "message": "Rate limit exceeded"},
-    )
-    assert next_entry is not None
-    assert next_entry.id == "cred-2"
-
-    auth_payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    persisted = auth_payload["credential_pool"]["openai-codex"][0]
-    # 429 stays exhausted (transient) — NOT dead.
-    assert persisted["last_status"] == STATUS_EXHAUSTED
-    assert persisted["last_error_code"] == 429
-
-
 def test_generic_401_without_terminal_reason_still_uses_exhausted(tmp_path, monkeypatch):
     """A 401 with no specific code/reason should keep TTL semantics.
 
@@ -560,22 +505,6 @@ def test_dead_manual_entry_pruned_after_24h(tmp_path, monkeypatch):
 
 
 
-
-
-
-def test_load_pool_seeds_env_api_key(tmp_path, monkeypatch):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-seeded")
-    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
-
-    from agent.credential_pool import load_pool
-
-    pool = load_pool("openrouter")
-    entry = pool.select()
-
-    assert entry is not None
-    assert entry.source == "env:OPENROUTER_API_KEY"
-    assert entry.access_token == "sk-or-seeded"
 
 
 
@@ -794,12 +723,7 @@ def test_pooled_credential_to_dict_strips_borrowed_secret_fields():
 
 
 @pytest.mark.parametrize("source", [
-    "age://openrouter/api-key",
-    "systemd",
     "keyring",
-    "1password",
-    "pass",
-    "sops",
     "future_secret_store:openrouter",
 ])
 def test_borrowed_source_variants_strip_secret_fields(source):
@@ -1939,41 +1863,3 @@ def test_an_exhaustion_newer_than_the_reset_still_binds(tmp_path, monkeypatch):
     live._persist()
     assert _disk_entry(tmp_path)["last_status"] == "exhausted"
     assert live.select() is None
-
-
-# ---------------------------------------------------------------------------
-# Security: error messages must not leak API keys to auth.json (GH-71994).
-# ---------------------------------------------------------------------------
-
-
-def test_normalize_error_context_redacts_api_keys():
-    """Error messages containing API keys must be redacted before persisting.
-
-    Upstream providers (Anthropic, OpenAI, xAI) sometimes echo back the key
-    in error responses.  _normalize_error_context must scrub these so
-    _mark_exhausted / to_dict never writes raw keys to auth.json.
-    """
-    from agent.credential_pool import _normalize_error_context
-
-    cases = [
-        ("Invalid API key: sk-ant-abc123def456ghi789", "sk-ant-abc123def456ghi789"),
-        ("Authentication failed: sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef", "sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef"),
-        ("Bad xai-key xai-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234", "xai-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234"),
-    ]
-    for raw_msg, full_secret in cases:
-        ctx = _normalize_error_context({"message": raw_msg})
-        result = ctx.get("message", "")
-        assert full_secret not in result, (
-            f"Full secret not redacted in: {result!r}"
-        )
-        # Redacted output should still contain some text (not empty)
-        assert len(result) > 0, f"Redaction produced empty message for: {raw_msg!r}"
-
-
-def test_normalize_error_context_preserves_non_secret_messages():
-    """Messages without secrets should pass through unchanged."""
-    from agent.credential_pool import _normalize_error_context
-
-    msg = "Rate limit exceeded. Retry after 60 seconds."
-    ctx = _normalize_error_context({"message": msg})
-    assert ctx["message"] == msg

@@ -290,6 +290,12 @@ def _is_fork(origin_url: Optional[str]) -> bool:
     """Check if the origin remote points to a fork (not the official repo)."""
     if not origin_url:
         return False
+    from hermes_cli.source_releases import OFFICIAL_REPOSITORY, github_repository
+
+    # A token-bearing https origin (`https://user:token@github.com/NousResearch/hermes-agent`) is official.
+    repository = github_repository(origin_url)
+    if repository:
+        return repository.lower() != OFFICIAL_REPOSITORY.lower()
 
     def _norm(url: str) -> str:
         url = url.rstrip("/")
@@ -917,6 +923,22 @@ def _enclosing_repo_of_checkout(git_cmd, root: Path) -> Optional[str]:
     return None if same else found
 
 
+#: Printed last when an update stops because GitHub never answered. The Desktop hand-off scripts
+#: (scripts/desktop-update/) match "GitHub couldn't be reached" to show it in the update window
+#: instead of a bare "Update failed (exit 1)": a retry minutes later is the whole fix.
+GITHUB_UNREACHABLE_NOTICE = ("Update failed: GitHub couldn't be reached. There may be an outage, or your"
+                             " internet connection isn't working. Try again later.")
+
+# curl's and ssh's own sentences for "nothing answered". ``unable to access`` alone is not one: git wraps
+# a 403, a bad certificate and a proxy refusal in it too, and trying again later fixes none of those.
+_NO_ANSWER_TEXT = (
+    "Could not resolve host", "Failed to connect to", "Couldn't connect to server", "Could not connect to server",
+    "Connection timed out", "Operation timed out", "Operation too slow", "Connection reset by peer",
+    "Connection was reset", "Connection was aborted",  # Git for Windows
+    "Empty reply from server", "Network is unreachable", "No route to host",
+    "timed out after",  # _git_run's own NETWORK_GIT_TIMEOUT_SECONDS text
+)
+
 # Ordered (predicate, diagnosis): curl reports HTTP errors as ``unable to access '<url>': ... error: 429``,
 # so rate-limit/outage checks must run BEFORE the generic "unable to access" check. An anonymous fetch
 # answered with HTTP 401 ("could not read Username") is GitHub during an outage (or a renamed/private
@@ -924,6 +946,8 @@ def _enclosing_repo_of_checkout(git_cmd, root: Path) -> Optional[str]:
 _FETCH_FAILURE_RULES = (
     (lambda s: _has_http_code(s, "429") or "rate limit" in s.lower(),
      "✗ GitHub is rate limiting requests or having an outage (HTTP 429) — try again in 5 minutes."),
+    (lambda s: "timed out after" in s,  # _git_run's own NETWORK_GIT_TIMEOUT_SECONDS text
+     "✗ GitHub did not answer in time — a stalled connection or an outage."),
     (lambda s: _has_http_code(s, "500", "502", "503", "504"),
      "✗ GitHub appears to be having an outage — try again in a few minutes (https://www.githubstatus.com)."),
     (lambda s: "Could not resolve host" in s or "unable to access" in s,
@@ -950,10 +974,48 @@ def _classify_fetch_failure(stderr: str) -> str:
     return next((message for matches, message in _FETCH_FAILURE_RULES if matches(stderr)), "✗ Failed to fetch updates from origin.")
 
 
-def _print_fetch_failure(stderr: str, *, git_cmd=None, root: Optional[Path] = None) -> None:
+def github_unreachable(failure) -> bool:
+    """Whether a failure means GitHub did not answer: a timeout, no route/DNS, or a GitHub-side outage.
+
+    ``failure`` is git stderr or an exception; a wrapped exception is judged by its cause chain
+    (source_releases re-raises a git timeout as ``ValueError(...) from exc``). A rate limit, a
+    rejected credential, a refused request or a local error is not "unreachable": each has its own fix.
+    """
+    import socket
+    import ssl
+    import urllib.error
+
+    seen = set()
+    while failure is not None and id(failure) not in seen:
+        seen.add(id(failure))
+        if isinstance(failure, str):
+            if _has_http_code(failure, "429") or "rate limit" in failure.lower():
+                return False
+            # An anonymous fetch answered with a login prompt is GitHub during an outage (rules above).
+            return (_has_http_code(failure, "500", "502", "503", "504") or "could not read Username" in failure
+                    or any(text in failure for text in _NO_ANSWER_TEXT))
+        if isinstance(failure, subprocess.TimeoutExpired):
+            return True
+        if isinstance(failure, subprocess.CalledProcessError):
+            output = failure.stderr or failure.output or ""
+            return github_unreachable(output.decode("utf-8", "replace") if isinstance(output, bytes) else str(output))
+        if isinstance(failure, urllib.error.HTTPError):
+            return failure.code >= 500
+        if isinstance(failure, urllib.error.URLError):
+            # A bad certificate, or a proxy's own 4xx refusal, is not fixed by trying again later.
+            return not (isinstance(failure.reason, ssl.SSLCertVerificationError)
+                        or "Tunnel connection failed: 4" in str(failure.reason))
+        if isinstance(failure, (TimeoutError, ConnectionError, socket.gaierror)):
+            return True
+        failure = failure.__cause__ or failure.__context__
+    return False
+
+
+def _print_fetch_failure(stderr: str, *, git_cmd=None, root: Optional[Path] = None, updating: bool = False) -> None:
     """Print the classified diagnosis plus bounded raw stderr for diagnosis. With *root*, a checkout
     git rejects (no fetch can ever work; the ZIP fallback cannot tell user edits apart) gets the
-    installer repair instead."""
+    installer repair instead. An ``updating`` run GitHub never answered ends on
+    :data:`GITHUB_UNREACHABLE_NOTICE` (the line the Desktop window shows)."""
     stderr = (stderr or "").strip()
     damaged = root is not None and _checkout_rejected_by_git(stderr, git_cmd, Path(root))
     print(_damaged_checkout_message(Path(root)) if damaged else _classify_fetch_failure(stderr))
@@ -963,6 +1025,8 @@ def _print_fetch_failure(stderr: str, *, git_cmd=None, root: Optional[Path] = No
             print(f"  {line}")
         if len(lines) > 15:
             print(f"  ... ({len(lines) - 15} more lines omitted)")
+    if updating and not damaged and github_unreachable(stderr):
+        print(f"✗ {GITHUB_UNREACHABLE_NOTICE} No update was applied.")
 
 
 def _probe_fork_bomb(argv: list) -> Optional[bool]:

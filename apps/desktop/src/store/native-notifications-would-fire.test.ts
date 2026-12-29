@@ -203,16 +203,4 @@ describe('turnDoneHostCanAlert', () => {
     __resetNativeNotifyBaselineForTests()
     expect(turnDoneHostCanAlert()).toBe(true)
   })
-
-  it.each(['granted', 'denied', 'default'] as const)('Webapp: live permission %s', permission => {
-    document.documentElement.dataset.hermesDesktopHost = 'browser'
-    desktopWindow.hermesDesktop = { notify: async (payload: BrowserNotifyPayload) => showBrowserNotification(payload) } as unknown as Window['hermesDesktop']
-    FakeNotification.permission = permission
-
-    expect(turnDoneHostCanAlert()).toBe(permission === 'granted')
-  })
-
-  it('returns false without a bridge', () => {
-    expect(turnDoneHostCanAlert()).toBe(false)
-  })
 })

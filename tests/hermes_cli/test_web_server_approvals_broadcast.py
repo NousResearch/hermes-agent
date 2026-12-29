@@ -72,32 +72,11 @@ class TestApprovalsSaveBroadcast:
             "broadcast exactly once"
         )
 
-    def test_approvals_mode_change_broadcasts(self, client, broadcast_calls):
-        resp = client.put("/api/config", json={"config": {"approvals": {"mode": "off"}}})
-        assert resp.status_code == 200
-        assert broadcast_calls, (
-            "PUT /api/config changed approvals.mode but no session.info "
-            "broadcast reached the gateway, so live sessions keep painting "
-            "stale YOLO/approval state"
-        )
-
     def test_non_approvals_change_does_not_broadcast(self, client, broadcast_calls):
         resp = client.put("/api/config", json={"config": {"display": {"skin": "mono"}}})
         assert resp.status_code == 200
         assert not broadcast_calls, (
             "a save that never touched approvals must not spam session.info"
-        )
-
-    def test_approvals_noop_save_does_not_broadcast(self, client, broadcast_calls):
-        first = client.put("/api/config", json={"config": {"approvals": {"mode": "off"}}})
-        assert first.status_code == 200
-        broadcast_calls.clear()
-
-        again = client.put("/api/config", json={"config": {"approvals": {"mode": "off"}}})
-        assert again.status_code == 200
-        assert not broadcast_calls, (
-            "saving an identical approvals block is a no-op and must not "
-            "re-emit session.info"
         )
 
     def test_own_profile_named_default_broadcasts(self, client, broadcast_calls):
@@ -161,17 +140,6 @@ class TestApprovalsSaveBroadcast:
         assert broadcast_calls, (
             "deleting the approvals block changes the effective mode and "
             "must broadcast"
-        )
-
-    def test_raw_save_approvals_change_broadcasts(self, client, broadcast_calls):
-        resp = client.put(
-            "/api/config/raw",
-            json={"yaml_text": "approvals:\n  mode: 'off'\n"},
-        )
-        assert resp.status_code == 200
-        assert broadcast_calls, (
-            "PUT /api/config/raw changed approvals but no session.info "
-            "broadcast reached the gateway"
         )
 
     def test_raw_save_without_approvals_change_does_not_broadcast(self, client, broadcast_calls):

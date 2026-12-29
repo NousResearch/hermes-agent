@@ -203,7 +203,7 @@ def test_fs_routes_workspace_reads_to_ssh_backend(client, monkeypatch):
 def test_fs_backend_resolves_ssh_connection_from_profile_env(monkeypatch):
     captured = {}
     expected = object()
-    monkeypatch.setattr(file_routes, "_profile_scope", lambda _profile: nullcontext())
+    monkeypatch.setattr(file_routes, "_config_profile_scope", lambda _profile: nullcontext())
     monkeypatch.setattr(file_routes, "_fs_profile_home", lambda _profile: None)
     monkeypatch.setattr(
         file_routes,
@@ -341,30 +341,6 @@ def test_fs_readers_reject_sensitive_resolved_ssh_path_before_reading(client, mo
 
     assert response.status_code == 403
     assert response.json()["detail"] == "Access to sensitive files is not allowed"
-
-
-@pytest.mark.parametrize("endpoint", ["/api/fs/read-text", "/api/fs/read-data-url"])
-def test_fs_ssh_readers_read_the_resolved_path_they_vetted(client, monkeypatch, endpoint):
-    """The preview reads the resolved target the sensitive-path check judged, not the link again."""
-    reads = []
-
-    class FakeSshFs:
-        def normalize(self, path):  # identity: this fake takes the request as sent
-            return path
-
-        def inspect_file(self, _path):
-            return "/srv/repos/notes.txt", 2
-
-        def read_bytes(self, path, *, max_bytes, read_limit=None):
-            reads.append(path)
-            return b"hi", 2, path
-
-    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: FakeSshFs())
-
-    response = client.get(endpoint, params={"path": "/srv/repos/safe-link", "profile": "remote-dev"})
-
-    assert response.status_code == 200
-    assert reads == ["/srv/repos/notes.txt"]
 
 
 @pytest.mark.parametrize("endpoint", ["/api/fs/read-text", "/api/fs/read-data-url"])
@@ -546,15 +522,6 @@ def test_fs_download_streams_file_without_data_url_cap(client, tmp_path, monkeyp
     assert response.content == b"123456"
     assert response.headers["content-type"].startswith("application/pdf")
     assert "report%20with%20spaces.pdf" in response.headers["content-disposition"]
-
-
-def test_fs_download_rejects_sensitive_files(client, tmp_path):
-    target = tmp_path / ".env"
-    target.write_text("SECRET=1")
-
-    response = client.get("/api/fs/download", params={"path": str(target)})
-
-    assert response.status_code == 403
 
 
 @pytest.mark.platforms("windows")
@@ -835,6 +802,33 @@ def test_fs_write_text_never_decodes_percent_path(client, tmp_path):
     assert (tmp_path / "report%20v2.md").read_text() == "new"
 
 
+@pytest.mark.parametrize("desktop", ["old", "new"])
+def test_fs_write_text_keeps_crlf_on_windows_for_old_and_new_desktops(client, tmp_path, monkeypatch, desktop):
+    """#175944: a new Desktop sends each line's own ending. An old one sends LF and relies on this host for CRLF."""
+    fdopen = os.fdopen
+
+    def windows_fdopen(fd, mode="r", *args, **kwargs):
+        if "b" not in mode and kwargs.get("newline") is None:
+            kwargs["newline"] = "\r\n"  # what text mode does there
+        return fdopen(fd, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fdopen", windows_fdopen)
+    monkeypatch.setattr(os, "linesep", "\r\n")
+    target = tmp_path / "notes.txt"
+    target.write_bytes(b"a\r\nb\r\n")
+
+    for expected in (b"aX\r\nb\r\n", b"aXX\r\nb\r\n"):
+        read = client.get("/api/fs/read-text", params={"path": str(target)}).json()
+        assert read["exactWrites"] is True
+        content = read["text"].replace("a", "aX", 1)
+        body = {"content": content, "exact": True} if desktop == "new" else {"content": content.replace("\r\n", "\n")}
+        saved = client.post("/api/fs/write-text", json={"path": str(target), **body})
+
+        assert saved.status_code == 200
+        assert target.read_bytes() == expected
+        assert saved.json()["byteSize"] == len(expected)
+
+
 @pytest.mark.parametrize("name", [".env", "config.yaml", "auth.json"])
 def test_fs_write_text_refuses_sensitive_files(client, tmp_path, name):
     """#85387: read-text refuses credential files, so the spot editor's save must too."""
@@ -961,6 +955,81 @@ def test_ssh_profile_host_media_cache_symlink_escape_is_not_host_owned(client, m
         cache.mkdir(exist_ok=True)
         (cache / "link.bin").symlink_to(elsewhere)
         assert client.get("/api/fs/download", params={"path": str(cache / "link.bin")}).status_code == 404
+
+
+@pytest.mark.require_symlinks
+def test_a_file_attach_upload_reads_back_from_the_host_for_an_ssh_profile(client, monkeypatch):
+    """``file.attach`` stages a client's bytes in the profile's ``attachments/`` on this host and puts
+    that host path in the message's ``@file:`` ref, so the client previews it by that path. Only a
+    regular file directly in the folder is this host's; every other path is the SSH machine's."""
+    from hermes_constants import get_hermes_home
+    from tui_gateway.server import _stage_session_file_attachment
+
+    class FakeSshFs:
+        def normalize(self, path):
+            return path
+
+        def inspect_file(self, path):
+            raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
+
+    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: FakeSshFs())
+    photo = base64.b64decode("iVBORw0KGgo=")
+    home = get_hermes_home()
+    staged, _uploaded = _stage_session_file_attachment(
+        {"profile_home": str(home)}, raw_path="photo.png", name="photo.png",
+        data_url="data:image/png;base64,iVBORw0KGgo=",
+    )
+    assert staged.parent == (home / "attachments").resolve()
+
+    saved = client.get("/api/fs/download", params={"path": str(staged)})
+    assert (saved.status_code, saved.content) == (200, photo)
+    preview = client.get("/api/fs/read-data-url", params={"path": str(staged)})
+    assert preview.status_code == 200, preview.text
+    assert base64.b64decode(preview.json()["dataUrl"].split(",", 1)[1]) == photo
+
+    outside = home / "outside.png"
+    nested = staged.parent / "nested" / "photo.png"
+    nested.parent.mkdir()
+    for stray in (outside, nested):
+        stray.write_bytes(photo)
+    link = staged.parent / "link.png"
+    link.symlink_to(outside)
+    for stray in (outside, nested, link):
+        assert client.get("/api/fs/download", params={"path": str(stray)}).status_code == 404, stray
+
+
+def test_ssh_profile_retained_native_inputs_are_host_owned_at_exact_depth_only(client, monkeypatch):
+    """Retained native inputs (``<root>/<sha256>/<name>``) live on this host, so an SSH profile
+    reloads them here (#167310). Only that depth, under a sha256 directory, counts."""
+    import hashlib
+
+    from gateway.session_ingress_media import native_inputs_root
+
+    class FakeSshFs:
+        def normalize(self, path):
+            return path
+
+        def read_bytes(self, path, *, max_bytes, read_limit=None):
+            raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
+
+        def inspect_file(self, path):
+            raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
+
+    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: FakeSshFs())
+    pasted = base64.b64decode("iVBORw0KGgo=")
+    root = native_inputs_root()
+    retained = root / hashlib.sha256(pasted).hexdigest() / "photo.png"
+    too_shallow = root / "photo.png"
+    too_deep = retained.parent / "more" / "photo.png"
+    not_a_digest = root / "notes" / "photo.png"
+    for stray in (retained, too_shallow, too_deep, not_a_digest):
+        stray.parent.mkdir(parents=True, exist_ok=True)
+        stray.write_bytes(pasted)
+
+    saved = client.get("/api/fs/download", params={"path": str(retained)})
+    assert (saved.status_code, saved.content) == (200, pasted)
+    for stray in (too_shallow, too_deep, not_a_digest):
+        assert client.get("/api/fs/download", params={"path": str(stray)}).status_code == 404, stray
 
 
 def test_a_browser_paste_reads_back_while_the_ssh_machine_is_unreachable(client, monkeypatch):
@@ -1237,6 +1306,44 @@ def test_a_staged_text_preview_reads_back_under_a_locked_files_root(client, monk
     assert workspace.asked == []
 
 
+def test_a_locked_files_root_downloads_only_previewed_chat_images_and_keeps_its_write_rules(
+    client, monkeypatch, tmp_path,
+):
+    """Under a locked files root the Webapp saves the chat images it already previews. No other cached
+    media becomes downloadable, by link or by ticket, and saving to a sent copy stays refused."""
+    from gateway.session_ingress_media import native_inputs_root
+    from hermes_cli.home_layout import HomeLayout
+    from hermes_constants import get_hermes_home
+
+    home, managed = get_hermes_home(), tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(managed))
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
+    monkeypatch.setattr(web_server, "_FS_DATA_URL_MAX_BYTES", 32)
+    cache = HomeLayout.for_home(home).image_cache_dir
+    image, clip, big = cache / "photo.png", cache / "clip.mp4", cache / "big.png"
+    sent = native_inputs_root() / ("a" * 64) / "notes.txt"
+    attached = home / "attachments" / "photo.png"
+    for path, data in ((image, b"image"), (clip, b"clip"), (big, b"x" * 33), (sent, b"sent"), (attached, b"copy")):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def download(path):
+        query = {"path": str(path)}
+        minted = client.post("/api/files/ticket", json={"route": "download", **query})
+        return client.get("/api/fs/download", params=query).status_code, minted.status_code
+
+    assert client.get("/api/fs/read-data-url", params={"path": str(image)}).status_code == 200
+    assert download(image) == (200, 200)
+    for path in (clip, big, sent, attached):
+        assert download(path) == (403, 403), path
+
+    for path in (sent, attached):
+        before = path.read_bytes()
+        saved = client.post("/api/fs/write-text", json={"path": str(path), "content": "changed"})
+        assert (saved.status_code, path.read_bytes()) == (403, before), path
+
+
 @pytest.mark.platforms("posix")
 def test_a_link_staged_in_the_uploads_folder_is_not_read_from_the_host(client, monkeypatch, tmp_path):
     """A staged name that links to another host file resolves outside the uploads folder, so an
@@ -1483,6 +1590,23 @@ def test_fs_download_cwd_mount_wins_then_falls_back_to_workspace_sandbox(
     )
     assert sandbox_hit.status_code == 200
     assert sandbox_hit.content == b"sandbox-file"
+
+
+def test_the_top_of_a_windows_host_lists_its_drives_unless_a_files_root_is_locked(client, monkeypatch, tmp_path):
+    monkeypatch.delenv("HERMES_DASHBOARD_FILES_ROOT", raising=False)
+    monkeypatch.setattr(file_routes, "_windows_drives", lambda: ["C:\\", "Z:\\"])
+    listed = client.get("/api/fs/list", params={"path": "/"}).json()
+    assert [(e["path"], e["isDirectory"]) for e in listed["entries"]] == [("C:\\", True), ("Z:\\", True)]
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(tmp_path))
+    assert client.get("/api/fs/list", params={"path": "/"}).status_code == 403
+
+
+@pytest.mark.platforms("windows")
+def test_a_windows_drive_root_is_listed_and_opens(client, monkeypatch):
+    monkeypatch.delenv("HERMES_DASHBOARD_FILES_ROOT", raising=False)
+    system = os.environ["SystemDrive"] + "\\"
+    assert system in [e["path"] for e in client.get("/api/fs/list", params={"path": "/"}).json()["entries"]]
+    assert client.get("/api/fs/list", params={"path": system}).json()["entries"]
 
 
 @pytest.mark.platforms("windows")

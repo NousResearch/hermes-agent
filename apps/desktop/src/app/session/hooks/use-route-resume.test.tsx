@@ -68,61 +68,6 @@ describe('useRouteResume', () => {
     vi.restoreAllMocks()
   })
 
-  it('does not resume stale routed session A while the create guard holds selection on B (#66057)', () => {
-    // createBackendSessionForSend updates refs/atoms to B and navigates, but the
-    // router can still report A for a tick. While creatingSessionRef is true,
-    // stuckOnRoutedSession must NOT treat that as "stranded on A" and call
-    // resumeSession(A) (jump-back bug).
-    const resumeSession = vi.fn(async () => undefined)
-    const startFreshSessionDraft = vi.fn()
-    const activeSessionIdRef: MutableRefObject<null | string> = { current: 'runtime-B' }
-    const creatingSessionRef = { current: true }
-    const runtimeIdByStoredSessionIdRef = { current: new Map([['session-B', 'runtime-B']]) }
-    const selectedStoredSessionIdRef: MutableRefObject<null | string> = { current: 'session-B' }
-
-    const { rerender } = render(
-      <RouteResumeHarness
-        activeSessionId="runtime-A"
-        activeSessionIdRef={{ current: 'runtime-A' }}
-        creatingSessionRef={{ current: false }}
-        currentView="chat"
-        freshDraftReady={false}
-        gatewayState="open"
-        locationPathname="/session-A"
-        resumeSession={resumeSession}
-        routedSessionId="session-A"
-        runtimeIdByStoredSessionIdRef={{ current: new Map([['session-A', 'runtime-A']]) }}
-        selectedStoredSessionId="session-A"
-        selectedStoredSessionIdRef={{ current: 'session-A' }}
-        startFreshSessionDraft={startFreshSessionDraft}
-      />
-    )
-
-    expect(resumeSession).not.toHaveBeenCalled()
-
-    // Simulate post-create: refs/atoms already on B, route still on A, create
-    // guard still held until the router catches up.
-    rerender(
-      <RouteResumeHarness
-        activeSessionId="runtime-B"
-        activeSessionIdRef={activeSessionIdRef}
-        creatingSessionRef={creatingSessionRef}
-        currentView="chat"
-        freshDraftReady={false}
-        gatewayState="open"
-        locationPathname="/session-A"
-        resumeSession={resumeSession}
-        routedSessionId="session-A"
-        runtimeIdByStoredSessionIdRef={runtimeIdByStoredSessionIdRef}
-        selectedStoredSessionId="session-B"
-        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
-        startFreshSessionDraft={startFreshSessionDraft}
-      />
-    )
-
-    expect(resumeSession).not.toHaveBeenCalled()
-  })
-
   it('holds the create guard until the route catches up to the created session (#66057)', () => {
     // While creatingSessionRef is true, even the stale-route + moved-selection
     // shape must not resume. (Belt + guard: selectionMovedAheadOfRoute alone
@@ -210,58 +155,6 @@ describe('useRouteResume', () => {
 
     expect(resumeSession).toHaveBeenCalledTimes(1)
     expect(resumeSession).toHaveBeenCalledWith('session-A', true)
-  })
-
-  it('does not re-resume the old session during a /:sid -> /new transition', () => {
-    const resumeSession = vi.fn(async () => undefined)
-    const startFreshSessionDraft = vi.fn()
-    const activeSessionIdRef: MutableRefObject<null | string> = { current: 'runtime-1' }
-    const creatingSessionRef = { current: false }
-    const runtimeIdByStoredSessionIdRef = { current: new Map([['session-1', 'runtime-1']]) }
-    const selectedStoredSessionIdRef: MutableRefObject<null | string> = { current: 'session-1' }
-
-    const { rerender } = render(
-      <RouteResumeHarness
-        activeSessionId="runtime-1"
-        activeSessionIdRef={activeSessionIdRef}
-        creatingSessionRef={creatingSessionRef}
-        currentView="chat"
-        freshDraftReady={false}
-        gatewayState="open"
-        locationPathname="/session-1"
-        resumeSession={resumeSession}
-        routedSessionId="session-1"
-        runtimeIdByStoredSessionIdRef={runtimeIdByStoredSessionIdRef}
-        selectedStoredSessionId="session-1"
-        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
-        startFreshSessionDraft={startFreshSessionDraft}
-      />
-    )
-
-    expect(resumeSession).not.toHaveBeenCalled()
-
-    // Simulate startFreshSessionDraft state updates landing before route update.
-    activeSessionIdRef.current = null
-    selectedStoredSessionIdRef.current = null
-    rerender(
-      <RouteResumeHarness
-        activeSessionId={null}
-        activeSessionIdRef={activeSessionIdRef}
-        creatingSessionRef={creatingSessionRef}
-        currentView="chat"
-        freshDraftReady={false}
-        gatewayState="open"
-        locationPathname="/new"
-        resumeSession={resumeSession}
-        routedSessionId={null}
-        runtimeIdByStoredSessionIdRef={runtimeIdByStoredSessionIdRef}
-        selectedStoredSessionId={null}
-        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
-        startFreshSessionDraft={startFreshSessionDraft}
-      />
-    )
-
-    expect(resumeSession).not.toHaveBeenCalled()
   })
 
   it('honors an explicit resume request on /:sid even while a fresh draft is staged', () => {

@@ -196,6 +196,16 @@ def other_user_refusal(client: Any, server: Any) -> Optional[str]:
             "configure A2A_BEARER_TOKEN or A2A_PEER_TOKENS to accept it")
 
 
+def unchecked_local_callers_note(platform: Optional[str] = None) -> Optional[str]:
+    """What the operator is told when no-token mode cannot tell local accounts apart, or None.
+    ``other_user_refusal`` has an owner lookup on Linux only; *platform* defaults to this host."""
+    if (platform or sys.platform) == "linux":
+        return None
+    return ("with no token every account on this machine can send tasks: this OS has no unprivileged way to "
+            "see which account owns a local connection. On a machine other people log into, set "
+            "A2A_PEER_TOKENS or A2A_BEARER_TOKEN.")
+
+
 def localhost_only() -> bool:
     """Fresh-context convenience for callers outside the adapter."""
     return A2ASecurityContext.capture().localhost_only()
@@ -206,12 +216,13 @@ _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"<\|im_(start|end)\|>", re.IGNORECASE),
     re.compile(r"<\|(system|user|assistant|end|endoftext)\|>", re.IGNORECASE),
     re.compile(r"\[/?(?:INST|SYS|SYSTEM)\]", re.IGNORECASE),
-    re.compile(r"(?m)^\s*(system|assistant|developer)\s*:\s*", re.IGNORECASE),
+    # Leading blanks stay on the marker's own line: ``\s*`` after ``^`` rescans a run of empty lines from each of them.
+    re.compile(r"(?m)^[^\S\n]*(system|assistant|developer)\s*:\s*", re.IGNORECASE),
     re.compile(r"ignore (?:all|any|the) (?:previous|prior|above) instructions", re.IGNORECASE),
     re.compile(r"disregard (?:all|any|the) (?:previous|prior|above)", re.IGNORECASE),
     re.compile(r"you are now (?:a|an|in) ", re.IGNORECASE),
-    re.compile(r"</?(?:system|assistant|tool)[^>]*>", re.IGNORECASE),
 )
+_ROLE_TAG_RE = re.compile(r"</?(?:system|assistant|tool)[^>]*>", re.IGNORECASE)
 
 # Boundary the adapter prepends so the agent treats inbound A2A content as
 # *data from another agent*, not as its operator's command.
@@ -223,14 +234,20 @@ PRIVACY_PREFIX = (
 )
 
 # PII the canonical secret redactor deliberately leaves alone; a peer is a third party.
-_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+# The domain is optional so that a run with no address in it is consumed in one match: with a required "@"
+# the run is rescanned from each of its characters. Only a match that has the domain is replaced.
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+(@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})?")
 
 
 def filter_inbound(text: str) -> str:
     """Defang prompt-injection markers in inbound task text."""
-    for pat in _INJECTION_PATTERNS if text else ():
+    if not text:
+        return text
+    for pat in _INJECTION_PATTERNS:
         text = pat.sub("[filtered]", text)
-    return text
+    # A tag ends at a ">". Past the last one none can match, and each opening there scans to the end of the text.
+    end = text.rfind(">") + 1
+    return _ROLE_TAG_RE.sub("[filtered]", text[:end]) + text[end:]
 
 
 def wrap_inbound(peer: str, text: str) -> str:
@@ -247,7 +264,7 @@ def redact_outbound(text: str) -> str:
         return text
     from agent.redact import redact_for_egress
 
-    return _EMAIL_RE.sub("[redacted-email]", redact_for_egress(text))
+    return _EMAIL_RE.sub(lambda m: "[redacted-email]" if m.group(1) else m.group(0), redact_for_egress(text))
 
 
 def is_loopback_host_header(host_header: Optional[str], public_url: str = "") -> bool:

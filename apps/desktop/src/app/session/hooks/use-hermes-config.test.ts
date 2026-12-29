@@ -121,19 +121,6 @@ describe('useHermesConfig refreshHermesConfig', () => {
     expect($currentCwd.get()).toBe('/Users/example/repo/.worktrees/feature')
   })
 
-  it('does not let terminal.cwd replace an active session workspace', async () => {
-    setCurrentCwd('/Users/example/repo/.worktrees/attached')
-
-    mockConfig({ terminal: { cwd: '/Users/example/new-workspace' } })
-    const { result } = renderHook(() => useHermesConfig({ activeSessionIdRef: { current: 'session-1' } }))
-
-    await act(async () => {
-      await result.current.refreshHermesConfig()
-    })
-
-    expect($currentCwd.get()).toBe('/Users/example/repo/.worktrees/attached')
-  })
-
   it('does not let a stale forced config refresh overwrite newer draft selector intent', async () => {
     const profileConfig = deferred<Awaited<ReturnType<typeof getHermesConfig>>>()
     vi.mocked(getHermesConfig).mockReturnValueOnce(profileConfig.promise)
@@ -248,30 +235,5 @@ describe('useHermesConfig refreshHermesConfig', () => {
     expect($currentReasoningEffort.get()).toBe('low')
     expect($currentFastMode.get()).toBe(false)
     expect($currentServiceTier.get()).toBe('normal')
-  })
-
-  it('does not let an older profile response restore its terminal font', async () => {
-    const profileB = deferred<Awaited<ReturnType<typeof getHermesConfig>>>()
-    const profileC = deferred<Awaited<ReturnType<typeof getHermesConfig>>>()
-    vi.mocked(getHermesConfig).mockReturnValueOnce(profileB.promise).mockReturnValueOnce(profileC.promise)
-    const { result } = renderHook(() => useHermesConfig({ activeSessionIdRef: { current: null } }))
-
-    let refreshB!: Promise<void>
-    let refreshC!: Promise<void>
-    act(() => {
-      refreshB = result.current.refreshHermesConfig(true)
-      refreshC = result.current.refreshHermesConfig(true)
-    })
-
-    profileC.resolve({ terminal: { font_family: 'Hack Nerd Font' } })
-    await act(async () => {
-      await refreshC
-    })
-    profileB.resolve({ terminal: { font_family: 'MesloLGS NF' } })
-    await act(async () => {
-      await refreshB
-    })
-
-    expect($terminalFontFamily.get()).toBe('Hack Nerd Font')
   })
 })

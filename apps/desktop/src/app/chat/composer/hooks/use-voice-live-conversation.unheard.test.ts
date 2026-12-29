@@ -174,10 +174,6 @@ it('a finished answer the voice never started reading is offered once more, and 
 
 async function mountCall() {
   const state = { reply: null as null | VoiceReply }
-  // What the runtime's Stop bookkeeping reported (a pending interrupt). The hook no longer reads
-  // it: a stopped reply only pauses. The race cases set it as the runtime did, so a hook that took
-  // it as confirmation would be caught discarding a reply that a refused Stop restores.
-  const stop = { pending: false }
   const onSubmit = vi.fn()
   const hook = renderHook(({ busy }) =>
     useVoiceLiveConversation({
@@ -188,7 +184,6 @@ async function mountCall() {
       enabled: true,
       onSubmit,
       pendingResponse: () => state.reply,
-      ...({ stopPending: () => stop.pending } as object),
       seedHistory: () => []
     }), { initialProps: { busy: false } }
   )
@@ -215,7 +210,7 @@ async function mountCall() {
     await wait(2_000)
   }
 
-  return { answer, handlers, hook, onSubmit, said, session, state, stop, wait }
+  return { answer, handlers, hook, onSubmit, said, session, state, wait }
 }
 
 it('a retry waiting for quiet is dropped once the original reading starts late, by audio or by transcript alone', async () => {
@@ -294,7 +289,7 @@ it('a retry waiting for quiet is dropped once the original reading starts late, 
 })
 
 it('every hand-off gets its own retry, and the next request hears of every sentence not heard', async () => {
-  const { answer, handlers, hook, onSubmit, said, session, state, stop, wait } = await mountCall()
+  const { answer, handlers, hook, onSubmit, said, session, state, wait } = await mountCall()
   const lisbon = 'Lisbon is 14 degrees and clear.'
   const rome = 'Rome is 20 degrees.'
 

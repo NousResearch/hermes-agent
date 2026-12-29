@@ -2,12 +2,13 @@
 # Consumes receipt-verified bytes; never builds, repairs, or relaxes Gatekeeper.
 set -euo pipefail
 fail() { printf '%s\n' "bundle smoke: $*" >&2; exit 1; }
-artifact= arch= commit= tag= channel_request= work= out=
+artifact= arch= commit= tag= channel_request= work= out= variant=bundled python=
 while (($#)); do
   (($# >= 2)) || fail "Missing value for $1"
   case "$1" in
     --artifact) artifact=$2;; --arch) arch=$2;; --commit) commit=$2;;
     --channel-request) channel_request=$2;; --tag) tag=$2;; --work) work=$2;; --out) out=$2;;
+    --variant) variant=$2;; --python) python=$2;;
     *) fail "Unknown argument: $1";;
   esac
   shift 2
@@ -15,6 +16,7 @@ done
 [[ -f $artifact && $artifact == /* && -n $work && -n $out ]] || fail 'Absolute artifact, work and out are required'
 [[ $arch == arm64 || $arch == x64 ]] || fail 'Expected arm64 or x64'
 [[ $commit =~ ^[a-f0-9]{40}$ ]] || fail 'Expected exact lowercase full commit SHA'
+[[ $variant == bundled || ($variant == light && -x $python) ]] || fail 'Expected bundled, or light with the --python its gateway runs on'
 
 # uname can report x86_64 under Rosetta; inspect the physical host as well.
 host=x64
@@ -26,7 +28,7 @@ assets=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/e2e-assets" && pwd -P)
 node=$(command -v node)
 [[ $("$node" -p 'process.arch') == "$arch" ]] || fail 'Driver Node must also use the native architecture'
 metadata=$assets/bundle-smoke-metadata.mjs
-identity_args=(--commit "$commit")
+identity_args=(--commit "$commit" --variant "$variant")
 if [[ -n $tag ]]; then identity_args+=(--tag "$tag"); fi
 if [[ -n $channel_request ]]; then identity_args+=(--channel-request "$channel_request"); fi
 "$node" "$metadata" identity "${identity_args[@]}" >/dev/null
@@ -104,6 +106,11 @@ root=$("$node" -e 'console.log(require(process.argv[1]).root)' "$out/installed-i
 /usr/bin/shasum -a 256 "$artifact" > "$out/artifact-after.sha256"
 cmp "$out/artifact-before.sha256" "$out/artifact-after.sha256"
 cd "$work"
+if [[ $variant == light ]]; then
+  "$node" "$assets/light-smoke.ts" --exe "$exe" --python "$python" --work "$work" --out "$out" --expect-commit "$commit"
+  /usr/bin/codesign --verify --deep --strict --verbose=2 "${apps[0]}" || fail 'The app modified its own signed bundle while it ran'
+  exit 0
+fi
 "$node" "$assets/desktop-smoke.ts" --exe "$exe" --root "$root" --origin bundled \
   --home "$work/home" --user-data "$work/user-data" --out "$out" --phase installed --expect-commit "$commit"
 # The chat ran the bundle's own Python: a pyc written into the app breaks its seal, and Gatekeeper holds the next update.

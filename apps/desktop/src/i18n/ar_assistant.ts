@@ -49,7 +49,6 @@ export const arAssistant = {
       loadingResponse: 'جار تحميل الرد...',
       waitingForModel: model => `بانتظار ${model}`,
       waitingForResponse: 'بانتظار الرد',
-      waitingFirstToken: model => `بانتظار ${model} · الرمز الأول`,
       waitingSlowModel: model => `بانتظار ${model} · يستغرق وقتاً أطول من المعتاد`,
       waitingSlowResponse: 'يستغرق وقتاً أطول من المعتاد',
       stillThinking: 'ما زال يفكّر',
@@ -296,6 +295,11 @@ export const arAssistant = {
         title: 'لا يمكن للنماذج المجانية قراءة هذه المحادثة',
         body: 'تحتوي هذه المحادثة على نتيجة من تطبيق متصل، وقد تتدرّب النماذج المجانية على بياناتك. قم بترقية الخطة لاستخدام نموذج لا يفعل ذلك، أو ابدأ محادثة جديدة دون تلك النتيجة.'
       },
+      errorProviderMissing: {
+        title: 'لم يُربط أي مزوّد ذكاء اصطناعي بعد',
+        body: 'اربط مزوّدًا، ثم أرسل رسالتك مجددًا.',
+        action: 'ربط مزوّد'
+      },
       errorConnectProvider: 'استخدام مزوّد آخر',
       errorSignInAgain: provider => `تسجيل الدخول إلى ${provider} مجدداً`,
       errorOauthExpired: provider =>
@@ -339,6 +343,8 @@ export const arAssistant = {
     approval: {
       gatewayDisconnected: 'البوابة غير متصلة',
       sendFailed: 'فشل الإرسال',
+      alreadyAnswered: 'سبق الرد على هذا الطلب. لم يتم تأكيد اختيارك.',
+      permanentUnconfirmed: 'سبق الرد على هذا الطلب. لم يتم تأكيد منح الوصول الدائم.',
       run: 'تشغيل',
       command: 'الأمر',
       moreOptions: 'خيارات إضافية',
@@ -381,6 +387,30 @@ export const arAssistant = {
         deny: 'عدم السماح',
         askFailed: 'تعذّر حفظ إجابتك'
       },
+      fileEdit: {
+        title: 'السماح بهذا التغيير في الملف؟',
+        partial: 'هذا التغيير أطول من أن يُعرض كاملًا: تم حذف الجزء الأوسط.'
+      },
+      schedule: {
+        title: 'جدولة هذه المهمة؟',
+        allowSession: 'السماح لهذه المحادثة',
+        alwaysAllowMenu: 'السماح دائمًا بالمهام الجديدة…',
+        alwaysTitle: 'السماح دائمًا بالمهام المجدولة الجديدة؟',
+        alwaysDescription:
+          'سينشئ Hermes مهام مجدولة دون أن يسأل أولًا. يمكنك إعادة تفعيل السؤال بإزالة cron_create من command_allowlist في config.yaml.',
+        timedOutSystemLine:
+          'انتهت مهلة الموافقة — لم تُنشأ المهمة. اطلب من Hermes المحاولة مرة أخرى، أو ارفع الحد من الإعدادات ← الأمان ← مهلة الموافقة.',
+        editTitle: 'تعديل هذه المهمة؟',
+        editTimedOutSystemLine:
+          'انتهت مهلة الموافقة — لم تُعدَّل المهمة. اطلب من Hermes المحاولة مرة أخرى، أو ارفع الحد من الإعدادات ← الأمان ← مهلة الموافقة.',
+        batchTitle: 'جدولة هذه المهام؟',
+        batchSelected: (kept: number, total: number) => `تم اختيار ${kept} من ${total}`,
+        batchNone: 'اختر مهمة واحدة على الأقل للسماح',
+        savedJob: (name: string) => `تم حفظ «${name}»`,
+        undo: 'تراجع',
+        undone: 'تمت الإزالة',
+        undoFailed: 'تعذّرت الإزالة'
+      },
       runsOn: {
         device: 'يعمل على حاسوبك',
         deviceHint: 'عبر هذا التطبيق، خارج جهاز الوكيل أو بيئته المعزولة. وافق فقط على ما تريد تنفيذه على هذا الحاسوب.',
@@ -411,6 +441,7 @@ export const arAssistant = {
       notReady: 'غير جاهز',
       gatewayDisconnected: 'البوابة غير متصلة',
       sendFailed: 'فشل الإرسال',
+      alreadyClosed: 'كان هذا السؤال قد أُغلق بالفعل، وربما لم يستخدم Hermes إجابتك. أرسلها كرسالة إذا كانت لا تزال مهمة.',
       loadingQuestion: 'جار تحميل السؤال...',
       other: 'غير ذلك',
       placeholder: 'اكتب إجابتك...',
@@ -455,11 +486,19 @@ export const arAssistant = {
       failedOne: 'فشل',
       failedMany: count => `فشل ${count}`,
       statusRunning: 'يعمل',
+      delegateDone: (done, total) => `اكتمل ${done} من ${total}`,
+      delegateRunning: count => `قيد التشغيل: ${count}`,
+      delegateWaiting: count => `في الانتظار: ${count}`,
+      delegateCancelled: count => `ملغاة: ${count}`,
       statusError: 'خطأ',
       statusRecovered: 'تم الاسترداد',
       statusDone: 'تم',
       resultUnavailable: 'النتيجة غير متاحة',
       resultInterrupted: 'تمت المقاطعة',
+      connectorOutcome: {
+        unknown: 'النتيجة غير معروفة',
+        unknownDetail: 'لم يصل أي رد، لذا ربما حدث هذا بالفعل في التطبيق. إذا كان يغيّر شيئًا هناك، فتحقّق من ذلك قبل المحاولة مرة أخرى.'
+      },
       memoryWriteNoted: 'تم تسجيل كتابة الذاكرة',
       previewSummary: size => `عرض المعاينة (${size} إجمالاً)`,
       previewSummaryUnknown: 'عرض المعاينة',
@@ -477,7 +516,8 @@ export const arAssistant = {
         ran: 'تم التشغيل',
         running: 'جار التشغيل',
         ranCode: 'تم تشغيل الكود',
-        runningCode: 'جار البرمجة'
+        runningCode: 'جار البرمجة',
+        blocked: 'تم الحظر'
       },
       prefixes: {
         browser: 'المتصفح',
@@ -490,6 +530,28 @@ export const arAssistant = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `جار تشغيل ${prefix.toLowerCase()} ${action.toLowerCase()}`,
         runningTool: action => `جار تشغيل ${action.toLowerCase()}`
+      },
+      cronRow: {
+        savedNotScheduled: 'تم الحفظ لكن لم تتم الجدولة',
+        running: 'جارٍ جدولة مهمة',
+        leftOut: name => `مستبعدة: "${name}"`,
+        leftOutUnnamed: 'مهمة مستبعدة',
+        proposed: name => `مقترحة: "${name}"`,
+        proposedUnnamed: 'مهمة مقترحة',
+        done: {
+          create: name => `تمت جدولة "${name}"`,
+          update: name => `تم تحديث "${name}"`,
+          remove: name => `تمت إزالة "${name}"`,
+          pause: name => `تم إيقاف "${name}" مؤقتًا`,
+          resume: name => `تم استئناف "${name}"`
+        },
+        unnamed: {
+          create: 'تمت جدولة مهمة',
+          update: 'تم تحديث مهمة',
+          remove: 'تمت إزالة مهمة',
+          pause: 'تم إيقاف مهمة مؤقتًا',
+          resume: 'تم استئناف مهمة'
+        }
       },
       titles: {
         browser_click: {

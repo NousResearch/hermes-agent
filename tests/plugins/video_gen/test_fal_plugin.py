@@ -1188,3 +1188,21 @@ def test_catalog_correction_wire_values_match_vendor_enums():
     assert build("minimax-h3", resolution="480p")["resolution"] == "480P"
     assert build("minimax-h3-max", resolution="1080p")["resolution"] == "1080P"
     assert build("happy-wan-prime", resolution="4k")["resolution"] == "4k"
+
+
+@pytest.mark.parametrize("family_id", ["flux-3.1", "flux-3.1-fast"])
+def test_flux_3_1_payload_stays_inside_declared_schema(family_id):
+    """FLUX 3.1 schemas drop `generate_audio` (audio always on) and declare no
+    seed/negative_prompt; 4k aliases to 2160p and i2v keeps aspect_ratio."""
+    from plugins.video_gen.fal import FAL_FAMILIES, _build_payload, _normalize_family_key
+
+    meta = FAL_FAMILIES[family_id]
+    declared = {"prompt", "image_url", "duration", "aspect_ratio", "resolution", "safety_tolerance"}
+    for image_url in (None, "https://example.com/i.png"):
+        p = _build_payload(meta, prompt="x", image_url=image_url, duration=23, aspect_ratio="9:21",
+                           resolution="4k", negative_prompt="ugly", audio=False, seed=7)
+        assert set(p) <= declared, set(p) - declared
+        assert (p["duration"], p["resolution"], p["aspect_ratio"]) == (20, "2160p", "9:21")
+    for stem in (meta["text_endpoint"], meta["text_endpoint"].rsplit("/", 1)[0]):
+        assert _normalize_family_key(stem) == family_id
+    assert _normalize_family_key("blackforestlabs/flux-3") == "flux-3"

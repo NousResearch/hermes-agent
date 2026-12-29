@@ -473,6 +473,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
         self._user_chat_api_by_email: dict[str, Any] = {}
         # chat_id → most-recent inbound sender email (drives per-user token lookup).
         self._last_sender_by_chat: dict[str, str] = {}
+        # Held while a message waits for the sender policy, so a later one cannot overtake it. One lock
+        # for all spaces: they wait for the same policy.
+        self._sender_check_lock = asyncio.Lock()
         self._dedup = MessageDeduplicator()
         self._shutting_down = False
         self._typing_messages: dict[str, str] = {}
@@ -1061,14 +1064,15 @@ class GoogleChatAdapter(BasePlatformAdapter):
         media_urls: list[str] = []
         media_types: list[str] = []
         message_type = MessageType.TEXT
-        await authorization_ready(self)
-        authorized = self._is_sender_authorized(sender_email or sender_name, chat_type, space_name,
-                                                thread_id=session_thread_id)
-        # Cache the asker's email per space so _send_file picks the right per-user OAuth token outside
-        # a turn (lower-cased to match the sanitized token-file lookup). A sender the gateway denies
-        # is not an asker: their message must not move the space's uploads off the owner's token.
-        if sender_email and space_name and authorized is not False:
-            self._last_sender_by_chat[space_name] = _sender_token_key(msg)
+        async with self._sender_check_lock:
+            await authorization_ready(self)
+            authorized = self._is_sender_authorized(sender_email or sender_name, chat_type, space_name,
+                                                    thread_id=session_thread_id)
+            # Cache the asker's email per space so _send_file picks the right per-user OAuth token outside
+            # a turn (lower-cased to match the sanitized token-file lookup). A sender the gateway denies
+            # is not an asker: their message must not move the space's uploads off the owner's token.
+            if sender_email and space_name and authorized is not False:
+                self._last_sender_by_chat[space_name] = _sender_token_key(msg)
         # The fetch spends the bot's credentials and disk on a sender-chosen file: only the gateway's explicit
         # True permits it. The message still dispatches so the runner applies denial/pairing.
         attachments = msg.get("attachment") or []

@@ -2,6 +2,7 @@
 space's latest sender. That slot belongs to senders the gateway serves: a member it denies must
 not take it from the owner by posting in the same space."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -58,3 +59,32 @@ async def test_only_a_sender_the_gateway_does_not_deny_becomes_the_spaces_upload
     await adapter._send_file("spaces/S", str(report), caption=None, mime_hint="application/pdf")
 
     adapter._acquire_user_chat_api.assert_awaited_once_with(uploads_as)
+
+
+@pytest.mark.asyncio
+async def test_messages_waiting_for_the_policy_are_dispatched_in_arrival_order(tmp_path):
+    """A message that arrives just after the policy loaded must not overtake one still waking from
+    that wait: a ``/stop`` would run before its target and the older sender would keep the slot."""
+    adapter = _adapter(tmp_path)
+    loaded = asyncio.Event()
+
+    async def load_policy():
+        if not loaded.is_set():
+            await loaded.wait()
+
+    def check(*_args, **_kwargs):
+        return True
+
+    check.prepare = load_policy
+    adapter.set_authorization_check(check)
+    dispatched = []
+    adapter.handle_message = AsyncMock(side_effect=lambda event: dispatched.append(event.source.user_id))
+
+    first = asyncio.create_task(adapter._dispatch_message(*_group_message(OWNER)))
+    await asyncio.sleep(0)  # the first message now waits for the policy
+    loaded.set()
+    await adapter._dispatch_message(*_group_message(GUEST))
+    await first
+
+    assert dispatched == [OWNER, GUEST]
+    assert adapter._last_sender_by_chat["spaces/S"] == GUEST

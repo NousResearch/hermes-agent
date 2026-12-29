@@ -226,6 +226,21 @@ def classify_turn_outcome(result: Any) -> TurnOutcome:
     return "complete"
 
 
+def kept_answer_text(result: Any) -> bool:
+    """Whether an unfinished turn's ``final_response`` is model answer text worth showing as done.
+    A producer that states ``answer_kept`` decides; otherwise text equal to ``error`` is Hermes's own
+    copy, and a ``failed`` result's text is copy unless it is also ``partial``."""
+    if not isinstance(result, dict):
+        return False
+    text = result.get("final_response")
+    if not (isinstance(text, str) and text.strip()):
+        return False
+    if "answer_kept" in result:
+        return bool(result["answer_kept"])
+    error = str(result.get("error") or "")
+    return bool((result.get("partial") or not result.get("failed")) and text.strip() != error.strip())
+
+
 def is_goal_evidence_turn(result: Any) -> bool:
     """Whether the turn's reply is an answer the ``/goal`` and ``/loop --until`` judges may grade."""
     return classify_turn_outcome(result) in ("complete", "budget_handoff")

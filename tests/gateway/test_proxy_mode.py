@@ -561,3 +561,42 @@ class TestStreamingResilience:
                     )
 
         assert result["final_response"] == "Hello world"
+
+
+class TestProxyTurnOutcome:
+    """The proxy producer types its terminal outcome so the shared reader never judges a cut-off."""
+
+    async def _run(self, monkeypatch, chunks):
+        monkeypatch.setenv("GATEWAY_PROXY_URL", "http://host:8642")
+        monkeypatch.delenv("GATEWAY_PROXY_KEY", raising=False)
+        runner = _make_runner()
+        session = _FakeSession(_FakeSSEResponse(status=200, sse_chunks=chunks))
+        with patch("gateway.run._load_gateway_config", return_value={}):
+            with _patch_aiohttp(session):
+                with patch("aiohttp.ClientTimeout"):
+                    return await runner._run_agent_via_proxy(
+                        message="hi", context_prompt="", history=[], source=_make_source(), session_id="test")
+
+    @pytest.mark.asyncio
+    async def test_done_answer_is_goal_evidence(self, monkeypatch):
+        from agent.turn_failure_copy import is_goal_evidence_turn
+        result = await self._run(monkeypatch, ['data: {"choices":[{"delta":{"content":"answer"}}]}\n', "data: [DONE]\n"])
+        assert result["final_response"] == "answer"
+        assert is_goal_evidence_turn(result) is True
+
+    @pytest.mark.asyncio
+    async def test_eof_fragment_is_displayed_but_not_goal_evidence(self, monkeypatch):
+        from agent.turn_failure_copy import classify_turn_outcome, kept_answer_text
+        result = await self._run(monkeypatch, ['data: {"choices":[{"delta":{"content":"half"}}]}\n'])
+        assert result["final_response"] == "half"
+        assert result["partial"] is True and result["completed"] is False and result["error"]
+        assert classify_turn_outcome(result) == "unfinished"
+        assert kept_answer_text(result) is True
+
+    @pytest.mark.asyncio
+    async def test_empty_eof_notice_is_a_failed_turn(self, monkeypatch):
+        from agent.turn_failure_copy import classify_turn_outcome, kept_answer_text
+        result = await self._run(monkeypatch, [])
+        assert result["final_response"] and result["failed"] is True and result["completed"] is False
+        assert classify_turn_outcome(result) == "unfinished"
+        assert kept_answer_text(result) is False

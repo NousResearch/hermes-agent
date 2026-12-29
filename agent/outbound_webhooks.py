@@ -299,13 +299,12 @@ def _redact_text(text: str, key: str) -> str:
             pass
         else:
             return _redact_json_strings(text, key)
-    scrubbed = _scrub(text)
-    if scrubbed == text and _names_a_secret(key):
-        # An opaque value is only recognisable next to its field name.
+    if _names_a_secret(key):
+        # An opaque value, or the opaque rest of a partly recognised one, only shows next to its field name.
         field_text = json.dumps({key: text}, ensure_ascii=False)
         if _scrub(field_text) != field_text:
             return "***"
-    return scrubbed
+    return _scrub(text)
 
 
 def _names_a_secret(key: str) -> bool:

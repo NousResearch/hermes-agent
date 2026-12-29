@@ -131,6 +131,27 @@ def test_every_field_name_the_redactor_knows_masks_its_value(fire, name):
     assert json.loads(payload["extra"]["result"])["exit_code"] == 0
 
 
+@pytest.mark.parametrize(("name", "value"), [
+    pytest.param("Cookie", f"sid={OPAQUE}; access_token={OPAQUE[::-1]}", id="cookie-with-a-token"),
+    pytest.param("MYSQL_PWD", f"{OPAQUE}_https://user:pw@a.example/db", id="password-with-a-url-login"),
+    pytest.param("X-Api-Key", f"{OPAQUE} {TOKEN}", id="key-with-a-known-prefix"),
+])
+def test_a_partly_recognised_value_of_a_secret_field_is_masked_whole(fire, name, value):
+    _, body = fire(args={"env": {name: value}}, result=json.dumps({name: value, "exit_code": 0}))
+    payload = json.loads(body)
+    assert payload["tool_input"]["env"] == {name: "***"}
+    assert json.loads(payload["extra"]["result"]) == {name: "***", "exit_code": 0}
+
+
+@pytest.mark.parametrize("value", ["", "$OPENAI_API_KEY", "${OPENAI_API_KEY}", "***"])
+def test_a_secret_field_that_holds_no_secret_arrives_unchanged(fire, value):
+    fields = {"api_key": value, "MYSQL_PWD": value}
+    _, body = fire(args=fields, result=json.dumps(fields))
+    payload = json.loads(body)
+    assert payload["tool_input"] == fields
+    assert json.loads(payload["extra"]["result"]) == fields
+
+
 def test_a_field_name_that_holds_a_token_does_not_mask_its_value(fire):
     _, body = fire(args={TOKEN: "notes.md"})
     assert TOKEN not in body.decode("utf-8")

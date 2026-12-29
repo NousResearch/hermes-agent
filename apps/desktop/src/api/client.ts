@@ -557,7 +557,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   protected override userDevice(): null | Promise<null | UserDeviceDescriptor> {
     const target = this.dialTarget()
 
-    return target && reachesOtherMachine(target) ? deviceDeclaration(target.connectionId ?? null) : null
+    return target && reachesOtherMachine(target) ? deviceDeclaration(target.deviceTarget?.connectionId ?? target.connectionId ?? null) : null
   }
 
   /** Opaque identity of this open dial. Each connect gets its own readiness promise,

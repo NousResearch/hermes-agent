@@ -296,22 +296,25 @@ export class LightTools {
     return done
   }
 
-  /** Where bash will be once this build's own Git is unpacked; null when it carries none, has unpacked it, could not or was told not to. */
-  packedShell(): string | null {
+  /** This build's own Git while it is still packed: where its bash will be, and whether the last try ended without it. */
+  packedGit(): { gaveUp: boolean; shell: string } | null {
     const pin = this.host.pins.git
 
-    const gaveUp = this.status === 'failed' || this.status === 'cancelled'
-
-    return pin?.bundled && !gaveUp && this.wanted().includes('git')
-      ? path.join(this.host.root, `git-${pin.version}`, GIT_FILES[0])
+    return pin?.bundled && this.wanted().includes('git')
+      ? {
+          gaveUp: this.status === 'failed' || this.status === 'cancelled',
+          shell: path.join(this.host.root, `git-${pin.version}`, GIT_FILES[0])
+        }
       : null
   }
 
   /** Something needs a tool this build carries. True once every such tool is in place. */
   async unpackBundled(): Promise<boolean> {
     const missing = () => this.wanted().filter(name => this.host.pins[name]!.bundled)
+    // A job already on a tool settles it for this caller too: never start over what failed or the user cancelled.
+    const joined = this.active ?? []
     await this.pending?.done
-    const names = missing()
+    const names = missing().filter(name => !joined.includes(name))
     if (names.length) {
       await (this.pending?.done ?? this.run(signal => this.install(names, signal)))
     }

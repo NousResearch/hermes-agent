@@ -195,7 +195,8 @@ function dispatchServerRequest(request: ServerRequest, profile: string, connecti
 
   g.config.onServerRequest({
     ...request,
-    ...(connectionId ? { connectionId, deviceTarget: dialed?.deviceTarget } : {}),
+    ...(connectionId ? { connectionId } : {}),
+    ...(dialed?.deviceTarget ? { deviceTarget: dialed.deviceTarget } : {}),
     profile: canonicalOwnerProfile(request) ?? profile
   })
 

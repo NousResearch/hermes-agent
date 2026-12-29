@@ -211,14 +211,23 @@ it('stops counting on its packed Git once the user cancels unpacking it', async 
   const shipped = path.join(path.dirname(root), 'portable-git.sfx')
   writeFileSync(shipped, packed)
   const light = tools({ git: { ...pin(packed, 'https://example.test/git.tar.gz'), bundled: shipped } })
-  expect(light.packedShell()).not.toBeNull()
+  expect(light.packedGit()).toMatchObject({ gaveUp: false })
 
   const unpacking = light.unpackBundled()
   // It starts a microtask later; a cancel before that has nothing to stop.
   await Promise.resolve()
   expect((await light.act('cancel')).status).toBe('cancelled')
   expect(await unpacking).toBe(false)
-  expect(light.packedShell()).toBeNull()
+  expect(light.packedGit()).toMatchObject({ gaveUp: true })
+
+  // The same when an agent joins a try the user started in Safety: cancelled, it is not started over.
+  const retry = light.act('install')
+  const joined = light.unpackBundled()
+  await light.act('cancel')
+  await retry
+  expect(await joined).toBe(false)
+  expect((await light.act('state')).status).toBe('cancelled')
+  expect(existsSync(path.join(root, 'git-2.0.0'))).toBe(false)
 })
 
 it('unpacks the package this build carries when something needs it, without downloading', async () => {
@@ -228,11 +237,11 @@ it('unpacks the package this build carries when something needs it, without down
   const git = { ...pin(packed, 'https://example.test/git.tar.gz'), bundled: shipped }
   const light = tools({ 'cua-driver': driverPin, git })
   expect(await light.act('state')).toMatchObject({ megabytes: 30, status: 'missing', tools: ['cua-driver'] })
-  expect(light.packedShell()).toBe(path.join(root, 'git-2.0.0', 'bin', 'bash.exe'))
+  expect(light.packedGit()).toEqual({ gaveUp: false, shell: path.join(root, 'git-2.0.0', 'bin', 'bash.exe') })
 
   expect(await light.unpackBundled()).toBe(false)
   // Damaged: it is no longer a shell this computer can be said to have.
-  expect(light.packedShell()).toBeNull()
+  expect(light.packedGit()).toMatchObject({ gaveUp: true })
   expect(await light.act('state')).toMatchObject({ installed: [], status: 'failed' })
 
   writeFileSync(shipped, packed)
@@ -247,7 +256,7 @@ it('unpacks the package this build carries when something needs it, without down
   expect(changed).toHaveBeenCalledOnce()
   expect(readFileSync(path.join(root, 'git-2.0.0', 'bin', 'bash.exe'), 'utf8')).toBe('bash')
   expect(await light.act('state')).toMatchObject({ installed: ['git'], status: 'missing', tools: ['cua-driver'] })
-  expect(light.packedShell()).toBeNull()
+  expect(light.packedGit()).toBeNull()
 
   // Commands need bash and plugins need git: losing either one brings both back.
   for (const program of [path.join('cmd', 'git.exe'), path.join('bin', 'bash.exe')]) {

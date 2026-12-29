@@ -463,7 +463,7 @@ describe('a legacy secondary speaks for one connection', () => {
 
 it("tags a request with the gateway its own socket dialled, on a pooled socket and on the window's", async () => {
   const onServerRequest = vi.fn()
-  const deviceTargets = () => onServerRequest.mock.calls.map(([request]) => request.deviceTarget)
+  const deviceTargets = () => onServerRequest.mock.calls.map(([request]) => request.deviceTarget?.target)
   let target = 'first'
 
   configureGatewayRegistry({ onEvent: vi.fn(), onServerRequest } as never)
@@ -472,7 +472,7 @@ it("tags a request with the gateway its own socket dialled, on a pooled socket a
       authMode: 'token',
       baseUrl: 'https://spark.invalid',
       connectionId,
-      deviceTarget: target,
+      deviceTarget: { connectionId: 'spark', target },
       mode: 'remote',
       profile,
       token: 'fake-test-token',
@@ -485,9 +485,14 @@ it("tags a request with the gateway its own socket dialled, on a pooled socket a
   expect(deviceTargets()).toEqual(['first'])
 
   try {
-    setPrimaryGatewayConnection({ connectionId: 'spark', deviceTarget: 'window', mode: 'remote' })
+    const deviceTarget = { connectionId: 'spark', target: 'window' }
+
+    setPrimaryGatewayConnection({ connectionId: 'spark', deviceTarget, mode: 'remote' })
     dispatchPrimaryServerRequest({ id: 'srq-2', method: 'device.authorize', params: {} } as never, 'work')
-    expect(deviceTargets()).toEqual(['first', 'window'])
+    // A route that names no saved connection still says which one its address was.
+    setPrimaryGatewayConnection({ deviceTarget, mode: 'remote' })
+    dispatchPrimaryServerRequest({ id: 'srq-3', method: 'device.authorize', params: {} } as never, 'work')
+    expect(deviceTargets()).toEqual(['first', 'window', 'window'])
   } finally {
     setPrimaryGatewayConnection(null)
   }

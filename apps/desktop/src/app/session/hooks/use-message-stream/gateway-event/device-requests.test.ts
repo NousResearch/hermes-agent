@@ -15,7 +15,11 @@ import {
 
 import { UserDeviceAuthority } from '../../../../../../electron/user-device/authority'
 import type { UserDeviceBridge } from '../../../../../../electron/user-device/bridge-types'
-import { DEVICE_TARGET_CHANGED } from '../../../../../../electron/user-device/target'
+import {
+  DEVICE_PORTAL_AGENT_CHANGED,
+  DEVICE_TARGET_CHANGED,
+  type DialedGateway
+} from '../../../../../../electron/user-device/target'
 
 import type { ServerRequestContext } from './server-request-context'
 import { handleServerRequest } from './server-requests'
@@ -44,7 +48,7 @@ function deliver(
   owner: null | string = 'default',
   shown = owner ?? 'default',
   connectionId?: string,
-  deviceTarget?: string
+  deviceTarget?: DialedGateway
 ) {
   let settle: (value: { error?: [number, string]; result?: Record<string, unknown> }) => void = () => undefined
   const settled = new Promise<{ error?: [number, string]; result?: Record<string, unknown> }>(r => (settle = r))
@@ -281,7 +285,8 @@ describe('device.* server requests', () => {
       return { ...installed, main }
     }
 
-    const askFrom = (target: string) => deliver('device.authorize', PARAMS, 'coder', 'coder', 'spark', target)
+    const askFrom = (target: string, route: string | undefined = 'spark') =>
+      deliver('device.authorize', PARAMS, 'coder', 'coder', route, { connectionId: 'spark', target })
 
     it('Light asks the same way, and saves Allow for the gateway the chat is on', async () => {
       const { setMode } = installLight('first')
@@ -308,6 +313,27 @@ describe('device.* server requests', () => {
       // A new reach from the old socket is refused without a card.
       expect(await askFrom('first').settled).toEqual({ error: [4403, DEVICE_TARGET_CHANGED] })
       expect($deviceConsents.get()).toEqual([])
+    })
+
+    it('Light closes a card whose Portal agent was replaced, and tells the waiting agent', async () => {
+      const { bridge } = installLight('first')
+      const { settled } = askFrom('first')
+
+      await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
+      bridge.setMode = () => Promise.reject(new Error(DEVICE_PORTAL_AGENT_CHANGED))
+      await expect(answerDeviceConsent($deviceConsents.get()[0], true)).rejects.toThrow(DEVICE_PORTAL_AGENT_CHANGED)
+      expect(await settled).toEqual({ result: { denied: true, reason: DEVICE_PORTAL_AGENT_CHANGED } })
+      expect($deviceConsents.get()).toEqual([])
+    })
+
+    it('Light judges a route that names no connection by the saved gateway its socket dialled', async () => {
+      const { setMode } = installLight('first')
+      const { settled } = askFrom('first', '')
+
+      await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
+      await answerDeviceConsent($deviceConsents.get()[0], true)
+      expect((await settled).result).toMatchObject({ scope: 'session' })
+      expect(setMode).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ connectionId: 'spark' }), 'on', 'first')
     })
 
     it('Light refuses at once, with no card, when main cannot read the saved gateways', async () => {

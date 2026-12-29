@@ -63,7 +63,7 @@ const params = <T>(request: ScopedServerRequest) => request.params as unknown as
  */
 const agentOf = (request: ScopedServerRequest): UserDeviceAgent => ({
   ...requestUserDeviceAgent(request.connectionId, request.params),
-  ...(request.deviceTarget ? { target: request.deviceTarget } : {})
+  ...request.deviceTarget // Light: the saved gateway its socket dialled, whatever the route names now
 })
 
 const relayed =

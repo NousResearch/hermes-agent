@@ -59,12 +59,14 @@ _RECORD = "lark_oapi-1.7.5.dist-info/RECORD"
 
 @pytest.mark.parametrize(("path", "text"), [
     pytest.param("sibling-1.dist-info/RECORD", '"lark_oapi/other,client.py",,\n', id="shared"),
-    pytest.param("sibling-1.dist-info/RECORD", "{site}/lark_oapi/__init__.py,,\n", id="shared-absolute"),
+    pytest.param("sibling-1.dist-info/RECORD", "{site}/lark_oapi/__init__.py,,\n", id="shared-absolute",
+                 marks=pytest.mark.platforms("any")),
     pytest.param(_RECORD, "{record}sibling/__init__.py,,\n", id="extra-root"),
     pytest.param(_RECORD, None, id="missing-record"),
     pytest.param("lark_oapi/unclaimed.md", "outside the wheel", id="unowned"),
     pytest.param("lark_oapi-1.7.5.dist-info/notes.txt", "outside the wheel", id="unowned-metadata"),
     pytest.param("lark_oapi-1.7.5.dist-info/unclaimed.pyc", "outside the wheel", id="unowned-metadata-pyc"),
+    pytest.param("lark_oapi/__pycache__/__init__.pyc", "outside the wheel", id="unowned-cache-pyc"),
     pytest.param("lark_oapi/__pycache__/notes.md", "outside the wheel", id="unowned-cache"),
 ])
 def test_packing_requires_exclusive_ownership_before_removing_a_tree(tmp_path, path, text):

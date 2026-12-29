@@ -140,7 +140,7 @@ _LIVE_STATES = {"running", "stalling", "finalizing"}
 _ACTIVE_STATES = ("running", "stalling")
 # Routing origin persisted at dispatch so a restart-recovered completion can
 # reconstruct a full SessionSource (scope_id drives relay tenant egress).
-_ROUTING_KEYS = ("scope_id", "user_id", "user_name", "private_to")
+_ROUTING_KEYS = ("scope_id", "user_id", "user_name", "private_to", "borrowed_sender")
 # Structured stall metadata — additive, present only on stall finalizations.
 _STALL_META_KEYS = ("stalled_after_quiet_seconds", "stall_threshold_seconds", "stall_phase", "stall_grace_seconds")
 # output_schema verdict of a single child — present only when the call declared a schema.
@@ -182,10 +182,11 @@ def _capture_routing_origin() -> dict[str, Any]:
     has no contextvars) so a restart-replayed completion can rebuild a SessionSource.
     Best-effort: empty values are omitted."""
     try:
-        from gateway.session_context import get_session_env
+        from gateway.session_context import borrowed_sender, get_session_env  # health: allow PLC0415 -- agent code loads without a gateway
         from gateway.session_private_reply import private_asker  # health: allow PLC0415 -- as the import above: agent code loads without a gateway
-        origin = {k: get_session_env(f"HERMES_SESSION_{k.upper()}", "") for k in _ROUTING_KEYS[:-1]}
-        return {k: v for k, v in {**origin, "private_to": private_asker()}.items() if v}
+        origin = {k: get_session_env(f"HERMES_SESSION_{k.upper()}", "") for k in _ROUTING_KEYS[:-2]}
+        return {k: v for k, v in {**origin, "private_to": private_asker(),
+                                  "borrowed_sender": borrowed_sender()}.items() if v}
     except Exception:
         return {}
 

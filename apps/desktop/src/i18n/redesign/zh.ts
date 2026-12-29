@@ -672,6 +672,8 @@ export const zhRedesign: RedesignOverlay = {
       showAllCount: count => `显示全部 ${count} 个对话`
     },
     row: {
+      pinFailed: '无法置顶对话',
+      unpinFailed: '无法取消置顶对话',
       ownedByProfile: profile => `智能体：${profile}`,
       copyIdFailed: '无法复制对话 ID',
       sessionActions: '对话操作',

@@ -3521,6 +3521,8 @@ export const zhOverrides = {
     row: {
       pin: '置顶',
       unpin: '取消置顶',
+      pinFailed: '无法置顶会话',
+      unpinFailed: '无法取消置顶会话',
       markUnread: '标记为未读',
       markRead: '标记为已读',
       unreadFailed: '无法更新未读状态',

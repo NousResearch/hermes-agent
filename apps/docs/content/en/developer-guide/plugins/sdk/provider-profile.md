@@ -58,6 +58,7 @@ ProviderProfile(
     prompt_cache_max_ttl: str | None = None,
     prompt_cache_markers_from_catalog: bool = False,
     prompt_cache_spec: str | None = None,
+    process_runs_own_tools: bool = True,
     login_args: tuple = (),
     use_builtin_acp: bool = False,
     acp_options: AcpOptions | None = None,

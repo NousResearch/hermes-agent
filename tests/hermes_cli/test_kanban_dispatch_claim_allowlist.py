@@ -223,3 +223,49 @@ def test_diagnostics_reports_resolved_allowlist(kanban_home, capsys, config, exp
     payload = json.loads(capsys.readouterr().out)
     assert payload == [{"task_id": None, "dispatch_profiles": payload[-1]["dispatch_profiles"], "diagnostics": []}]
     assert payload[-1]["dispatch_profiles"].startswith(expected)
+
+
+@pytest.mark.parametrize("body", ["kanban: [unterminated", "- kanban\n", None],
+                         ids=["broken_yaml", "non_mapping_root", "unreadable"])
+@pytest.mark.parametrize("user", ["kanban: {dispatch_profiles: [default]}\n", ""], ids=["user_list", "user_unset"])
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "cached"])
+def test_unusable_managed_config_never_widens_claims(
+    kanban_home, all_assignees_spawnable, monkeypatch, body, user, warm,
+):
+    """The administrator's file cannot be read, so its allowlist is unknown: the user's own
+    grant (or the unset default) must not take its place."""
+    from hermes_cli.config_effective import load_user_config_effective
+
+    (kanban_home / "config.yaml").write_text(user, encoding="utf-8")
+    managed = kanban_home / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    if body is None:
+        (managed / "config.yaml").mkdir()  # reading a directory fails on every platform
+    else:
+        (managed / "config.yaml").write_text(body, encoding="utf-8")
+    if warm:
+        load_user_config_effective()
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="foreign card", assignee="default")
+        assert kbd.has_spawnable_ready(conn) is False
+        res = kbd.dispatch_once(conn, dry_run=True)
+    assert res.spawned == []
+    assert res.skipped_nonspawnable == [tid]
+    assert kbd.dispatch_profile_allowlist_summary().startswith("none (fail-closed")
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("kanban: {dispatch_profiles: [sage]}\n", "sage"),
+    ("model: {default: pinned}\n", "default"),
+    ("", "default"),
+    ("kanban:\n", "default"),
+], ids=["pins_list", "other_keys_only", "empty_file", "bare_section"])
+def test_readable_managed_config_keeps_its_effect(kanban_home, monkeypatch, body, expected):
+    """A managed file that reads well pins the list, or leaves the user's alone when it names none."""
+    (kanban_home / "config.yaml").write_text("kanban: {dispatch_profiles: [default]}\n", encoding="utf-8")
+    managed = kanban_home / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text(body, encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    assert kbd.dispatch_profile_allowlist_summary() == expected

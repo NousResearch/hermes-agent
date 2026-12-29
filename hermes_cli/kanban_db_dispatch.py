@@ -1559,16 +1559,16 @@ def _dispatch_profile_allowlist(normalize_profile_name) -> Optional[frozenset]:
         kanban:
           dispatch_profiles: ["sage", "researcher"]   # or "sage,researcher"
 
-    Returns ``None`` only when the key is absent from the user config (upstream
-    behavior: any existing profile is claimable). A present value is fail-closed:
-    an empty list, ``null`` or a bare ``dispatch_profiles:`` claims nothing, and
-    so does a non-mapping ``kanban`` section (a bare ``kanban:`` is absent) or an
-    unreadable config (#113620, #147532) — the user layer is read without the
-    ``DEFAULT_CONFIG`` merge, whose ``None`` placeholder fakes the key's presence.
+    Returns ``None`` only when the key is absent from the user config (upstream behavior: any
+    existing profile is claimable). A present value is fail-closed: an empty list, ``null`` or a bare
+    ``dispatch_profiles:`` claims nothing, and so does a non-mapping ``kanban`` section (a bare
+    ``kanban:`` is absent) or an unreadable config, user or managed (#113620, #147532) — the user layer
+    is read without the ``DEFAULT_CONFIG`` merge, whose ``None`` placeholder fakes the key's presence.
     """
     try:
-        from hermes_cli.config_effective import load_user_config_effective
-        kanban = (load_user_config_effective(fail_closed=True) or {}).get("kanban")
+        from hermes_cli import config_effective, managed_scope
+        config = config_effective.load_user_config_effective(fail_closed=True)  # ignores a broken managed file
+        kanban = managed_scope.apply_managed_overlay(config, strict=True).get("kanban")
         if kanban is not None and not isinstance(kanban, Mapping):
             raise TypeError(f"the `kanban` section is {type(kanban).__name__}, not a mapping")
     except Exception as exc:

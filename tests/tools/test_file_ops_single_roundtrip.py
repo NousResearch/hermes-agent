@@ -222,6 +222,30 @@ class TestReadFileNonTextPaths:
         assert "not a regular file" in box["r"].error
         assert len(calls) == 1
 
+    @pytest.mark.parametrize("fixture", ["shell", "native"])
+    def test_patch_on_fifo_fails_fast_with_reason(self, fixture, request, tmp_path):
+        # patch's byte-exact read went straight to ``base64 < fifo`` and sat out the exec timeout.
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("no mkfifo")
+        ops, _calls = request.getfixturevalue(fixture)
+        fifo = tmp_path / "pipe"
+        os.mkfifo(fifo)
+        box = {}
+        t = threading.Thread(target=lambda: box.update(r=ops.patch_replace(str(fifo), "a", "b")), daemon=True)
+        t.start()
+        t.join(20)
+        assert not t.is_alive(), "patch_replace blocked on a writer-less FIFO"
+        assert "not a regular file" in box["r"].error
+
+    def test_patch_error_never_carries_a_cut_off_transfer(self, shell, tmp_path, monkeypatch):
+        """A remote read stopped midway returns what arrived so far: the file itself, base64-encoded."""
+        ops, _calls = shell
+        target = _write(tmp_path, "a.txt", b"hello\n")
+        cut_off = ExecuteResult(stdout="__HERMES_RB_0__\naGVsbG8K\n[Command interrupted]", exit_code=130)
+        monkeypatch.setattr(ops, "_read_exact_bytes", lambda p: ops._read_exact_shell(p, None, None))
+        monkeypatch.setattr(ops, "_fenced_read", lambda *a: (None, None, cut_off))
+        assert ops.patch_replace(target, "hello", "bye").error == f"Failed to read file: {target}"
+
 class TestWriteFileRoundTrips:
     """write_file: one probe, one atomic write, one hash check (three calls)."""
 

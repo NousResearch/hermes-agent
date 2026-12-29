@@ -306,7 +306,9 @@ def _idle_replay(authority, policy, config, model, row, launch_url) -> NativeRep
             mode = entry.get('api_mode') or _detect_api_mode_for_url(configured) or 'chat_completions'
     if configured.rstrip('/') != url.rstrip('/') or mode != runtime.api_mode:
         return None
-    route = SimpleNamespace(provider=provider, base_url=url, model=model, api_mode=runtime.api_mode)
+    # The route fields native compaction reads off a live agent, at a fresh agent's values.
+    route = SimpleNamespace(provider=provider, base_url=url, model=model, api_mode=runtime.api_mode,
+                            runtime_capabilities=None, capabilities={}, _native_compaction_rejected=False)
     return _policy_replay(authority, policy, route, config)
 
 

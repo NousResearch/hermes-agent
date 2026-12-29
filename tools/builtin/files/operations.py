@@ -28,11 +28,11 @@ from terminal_backends.environment import FileFetchError, env_uses_host_filesyst
 from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, msys_drive_to_windows
 from tools import results as _results
 from tools.user_device.routes import current_machine_shell
-from tools.builtin.files.binary import has_binary_extension
+from tools.builtin.files.binary import has_binary_extension, is_columnar_data
 from agent.file_safety import get_write_denied_error
 from agent.redaction.cut import CONTEXT_CHARS, CUT_LINE_MARK
 from tools.builtin.files.models import (
-    ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
+    ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult, past_eof_note,
     _UTF8_BOM, _decode_utf16_bom, _detect_line_ending, _has_bom, _normalize_line_endings,
     _strip_bom, _strip_terminal_fence_leaks, _utf16_bom_encoding, filename_match_key, normalize_read_pagination,
     page_chunks, settle_tail, similar_names, skip_dense_prefix, tail_offset, tail_start)
@@ -71,6 +71,10 @@ _MAGIC_SIGNATURES: tuple = (
     (b"ID3", "MP3 audio (ID3 tag)"),
     (b"\x00\x00\x00", "ISO media container (MP4/MOV family)"),  # ftyp at +4
     (b"BM", "BMP image data"),
+    (b"PAR1", "Parquet data"),
+    (b"FEA1", "Feather data"),
+    (b"ARROW1", "Arrow data"),
+    (b"ORC", "ORC data"),
     (b"II*\x00", "TIFF image data (little-endian)"),
     (b"MM\x00*", "TIFF image data (big-endian)"),
 )
@@ -640,7 +644,7 @@ class ShellFileOperations(FileOperations):
         chunk = getattr(type(self.env), "exact_read_chunk_bytes", None)
         first_limit = chunk - 1 if chunk and (max_bytes is None or chunk <= max_bytes) else max_bytes
         segments, read_rc, result = self._fenced_read(
-            self._bounded("base64", arg, first_limit), f"wc -c < {arg}")
+            self._regular_only(arg, self._bounded("base64", arg, first_limit)), f"[ -f {arg} ] && wc -c < {arg}")
         garbled = ExecuteResult(stdout=f"{path}: the backend returned a garbled byte-exact read", exit_code=1)
         if segments is None:
             # No fenced reply: the command never ran as written (a wrapper ``cd`` failed, the backend
@@ -679,10 +683,19 @@ class ShellFileOperations(FileOperations):
         return f"{encoder} < {arg}" if max_bytes is None else f"{{ head -c {max_bytes + 1} | {encoder}; }} < {arg}"
 
     @staticmethod
-    def _failed_read(path: str, payload: str, read_rc: int) -> ExecuteResult:
+    def _regular_only(arg: str, read_cmd: str) -> str:
+        """READ_CMD unless ARG exists as a non-regular file: ``< fifo`` blocks until the exec timeout
+        (a writer-less FIFO held patch for the full 180 s), so that case echoes the not-regular
+        sentinel and fails at once. A stat, so it costs no extra round trip on any backend."""
+        return f"if [ -e {arg} ] && [ ! -f {arg} ]; then echo {NOT_REGULAR_SENTINEL}; false; else {read_cmd}; fi"
+
+    @classmethod
+    def _failed_read(cls, path: str, payload: str, read_rc: int) -> ExecuteResult:
         """The backend's own diagnostic for a read that ran and failed, else a bare exit status."""
-        return ExecuteResult(stdout=_strip_terminal_fence_leaks(payload).strip() or f"{path}: exit {read_rc}",
-                             exit_code=read_rc)
+        text = _strip_terminal_fence_leaks(payload).strip()
+        if text == NOT_REGULAR_SENTINEL:
+            text = cls._not_regular_error(path).error
+        return ExecuteResult(stdout=text or f"{path}: exit {read_rc}", exit_code=read_rc)
 
     def _read_exact_bytes_hex(self, path: str, max_bytes: Optional[int] = None,
                               ) -> tuple[Optional[bytes], Optional[ExecuteResult]]:
@@ -695,7 +708,7 @@ class ShellFileOperations(FileOperations):
         not-found."""
         arg = self._escape_shell_arg(path)
         segments, read_rc, result = self._fenced_read(
-            self._bounded("od -An -v -tx1", arg, max_bytes), f"wc -c < {arg}")
+            self._regular_only(arg, self._bounded("od -An -v -tx1", arg, max_bytes)), f"[ -f {arg} ] && wc -c < {arg}")
         unavailable = ExecuteResult(
             stdout=f"{path}: this backend has neither base64 nor od, so a byte-exact read is unavailable",
             exit_code=1)
@@ -746,6 +759,10 @@ class ShellFileOperations(FileOperations):
             return False
         if b"\x00" in sample:
             return True
+        # 0xFF/0xFE never occur in UTF-8, so a UTF-16 BOM is never a boundary cut
+        # (a BOM-only file would otherwise read as one line of U+FFFD).
+        if sample[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            return True
         try:
             sample.decode("utf-8")
             return False
@@ -759,6 +776,10 @@ class ShellFileOperations(FileOperations):
                 except UnicodeDecodeError:
                     pass
             return True
+
+    @classmethod
+    def _is_binary_sample(cls, path: str, sample: bytes) -> bool:
+        return has_binary_extension(path) or is_columnar_data(path, sample) or cls._is_likely_binary_bytes(sample)
 
     def _is_likely_binary(self, path: str, content_sample: str | None = None) -> bool:
         """Legacy text-layer binary check: extension, else >30% non-printable chars."""
@@ -945,8 +966,7 @@ class ShellFileOperations(FileOperations):
         allows (base64 sample), else the legacy text heuristic (sample is None)."""
         sample_bytes = self._sample_file_bytes(path)
         if sample_bytes is not None:
-            ext_binary = has_binary_extension(path)
-            return ext_binary or self._is_likely_binary_bytes(sample_bytes), sample_bytes
+            return self._is_binary_sample(path, sample_bytes), sample_bytes
         sample_output = _strip_terminal_fence_leaks(self._head(path, 1000).stdout)
         return self._is_likely_binary(path, sample_output), None
 
@@ -1019,6 +1039,9 @@ class ShellFileOperations(FileOperations):
             has_bom = bool(data.get("bom"))
         except (ValueError, KeyError, TypeError):
             return None
+        if total_lines == 0:  # only a BOM: report it like the UTF-8 empty file
+            return ReadResult(content="", total_lines=0, file_size=file_size,
+                              hint=f"File is empty (only a {encoding.upper()} byte-order mark).")
         end_line = offset + limit - 1
         truncated = total_lines > end_line
         if not self._keeps_utf16:
@@ -1028,6 +1051,8 @@ class ShellFileOperations(FileOperations):
         else:
             edits = "No byte-order mark, so text edits via patch/write_file would re-encode as UTF-8."
         hint_parts = [f"Transcoded from {encoding.upper()} to UTF-8 for display. {edits}"]
+        if offset > total_lines:
+            hint_parts.insert(0, past_eof_note(offset, total_lines))
         if truncated:
             hint_parts.append(
                 f"Use offset={end_line + 1} to continue reading "
@@ -1108,7 +1133,7 @@ class ShellFileOperations(FileOperations):
         # text heuristic over a plain sample (one extra round-trip, shells without base64).
         sample_bytes = self._decode_base64_sample(sample_seg) if sample_rc == 0 else None
         if sample_bytes is not None:
-            is_binary = self._is_likely_binary_bytes(sample_bytes)
+            is_binary = self._is_binary_sample(path, sample_bytes)
         else:
             logger.debug(
                 "read_file: no usable base64 sample for %s (base64 exit %s); "
@@ -1143,7 +1168,7 @@ class ShellFileOperations(FileOperations):
         return path_stat if tail is None else os.fstat(fh.fileno())
 
     def _native_binary_page(self, path, sample, offset, limit, file_size, tail):
-        if not (has_binary_extension(path) or self._is_likely_binary_bytes(sample)):
+        if not self._is_binary_sample(path, sample):
             return None
         if tail is not None:  # Non-text tails use the ordinary counted path.
             return ReadResult(is_binary=True)
@@ -1322,8 +1347,8 @@ class ShellFileOperations(FileOperations):
         mangled with U+FFFD and trips the binary guard. Probe the raw bytes via the backend's Python and
         transcode to UTF-8 when a BOM or the zero-byte parity heuristic identifies UTF-16.
         """
-        utf16_result = self._try_read_utf16(path, offset, limit, file_size)
-        if utf16_result is not None:
+        columnar = is_columnar_data(path, sample_bytes)  # a few NULs in its header would pass for UTF-16
+        if not columnar and (utf16_result := self._try_read_utf16(path, offset, limit, file_size)) is not None:
             return utf16_result
         return ReadResult(
             is_binary=True, file_size=file_size,
@@ -1410,10 +1435,7 @@ class ShellFileOperations(FileOperations):
         if offset > total_lines > 0:
             return ReadResult(
                 content="", total_lines=total_lines, file_size=file_size,
-                hint=(
-                    f"Note: offset {offset} is beyond the end of the file "
-                    f"({total_lines} lines total). Retry with offset <= "
-                    f"{total_lines}."))
+                hint=past_eof_note(offset, total_lines))
         cut_lines: dict[int, str] = {}
         numbered, truncated_lines = self._numbered_page(read_output, offset, cut_lines)
         return PageResult(
@@ -1912,7 +1934,9 @@ class ShellFileOperations(FileOperations):
             return PatchResult(error=denied)
         data, failed = self._read_exact_bytes(path)
         if data is None:
-            return PatchResult(error=(failed.cwd_error if failed is not None else None) or f"Failed to read file: {path}")
+            # Any other failed read may carry the file's encoded bytes in stdout, so only this reason is shown.
+            shown = failed.stdout if failed is not None and failed.stdout == self._not_regular_error(path).error else path
+            return PatchResult(error=(failed.cwd_error if failed is not None else None) or f"Failed to read file: {shown}")
         # Every line the replacement does not touch is written back, so read the exact bytes;
         # surrogateescape lets write_file restore any byte UTF-8 cannot decode (#79178).
         # Match and diff on BOM-stripped content (a phantom U+FEFF defeats an exact

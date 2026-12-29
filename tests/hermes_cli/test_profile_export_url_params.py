@@ -164,6 +164,7 @@ def test_punctuation_does_not_keep_a_credential(export, value):
     "https://a.example.test/talks;session=KEY/slides?view=public",
     "https://a.example.test/v1?pageToken=CAoQAAAB&api_key=KEY",
     'url = "https://a.example.test/?api_key=KEY" + "&page=" + page',
+    "see `https://a.example.test/?key=ABC-12,open`2 and https://a.example.test/?api_key=KEY",
 ])
 def test_what_surrounds_a_credential_stays(export, line):
     exported = export({"notes.txt": line.replace("KEY", "opaque99887766") + "\n"})

@@ -127,7 +127,7 @@ def _url_value_end(text: str, start: int, end: int, lead: str) -> int:
             continue
         if after < end and char in separates and not separates[char] and not _NEXT_ITEM_RE[char].match(text, after):
             short = char == "," and stop.start() - start < 8 and text[start] != "$"  # too short to be masked alone
-            if (_SHORT_VALUE_REST_RE if short else _TOKEN_PART_RE).match(text, after):
+            if (_SHORT_VALUE_REST_RE if short else _TOKEN_PART_RE).match(text, after, end):
                 continue
         return stop.start()
     return end

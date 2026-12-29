@@ -42,7 +42,7 @@ from browser.session import REAL_PROFILE_SUFFIX, keeps_sign_ins, register_real_p
 from browser.session_lifecycle import record_session_created_targets
 from browser.session_real_profile import superseded_copy_endpoints
 from terminal_backends.local import served_profile_child_env
-from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
+from tools.browser_use_shot import ACTIVATE_ALWAYS, ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
 from utils import is_truthy_value
 from approval.gate import check_execute_code_guard
 from browser.exec_workspace import UnshowableWorkspaceFile, WorkspaceSnapshot
@@ -402,10 +402,15 @@ def _mark_local_browser(env: dict, session: dict, key: str) -> None:
     """Flags for a LOCAL session browser: it runs on the Bot Desktop display (lease fence), and unless a
     persistent profile / the real-profile browser is shared by every key, it is exclusive to this key (no
     own-tab preamble: nothing to share a tab with)."""
+    from browser.session import shares_bot_desktop_browser
     features = session.get("features") or {}
     env[_BOT_DESKTOP_BROWSER_SENTINEL] = "lightpanda" if features.get("lightpanda") else "local"
     if not session.get("shared_profile") and not features.get("real_profile"):
         env[_PRIVATE_BROWSER_SENTINEL] = "1"
+        # A private Chromium on the Bot Desktop exists to be watched there: the person on the Bot Screen should
+        # see the agent's tab, not the launcher's leftover about:blank (#146783). Off that screen it stays put.
+        if not features.get("lightpanda") and shares_bot_desktop_browser(session):
+            env[_CLOUD_BROWSER_SENTINEL] = ACTIVATE_ALWAYS
     _export_real_profile_note(env, key)
 
 
@@ -507,7 +512,6 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
             _mark_local_browser(env, session, key)
         return err
     if err is None:
-        from tools.browser_use_shot import ACTIVATE_ALWAYS
         env[_CLOUD_BROWSER_SENTINEL] = ACTIVATE_ALWAYS  # the provider's own session: the harness connects only there
     # A provider browser keyed bu-named-<name> is exclusive to this session — the
     # own-tab preamble would just leak a blank tab into it.

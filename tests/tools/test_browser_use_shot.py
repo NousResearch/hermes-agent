@@ -17,6 +17,7 @@ from PIL import Image
 import tools.browser_use_cli as bu_cli
 from browser import session as bs
 from browser import session_cloud as bs_cloud
+from bots.desktop import runtime as bd_runtime
 
 # sitecustomize on the harness's PYTHONPATH: the real browser_harness CLI runs, only its daemon transport is
 # faked. A png Page.captureScreenshot on a hidden target raises the harness's own IPC timeout.
@@ -112,8 +113,9 @@ def run_exec(monkeypatch, tmp_path):
     log = tmp_path / "cdp.jsonl"
 
     def run(activate_works: bool, cloud: bool = False, code: str = "print(capture_screenshot({shot!r}))",
-            autospawn_daemon_kind: str = ""):
+            autospawn_daemon_kind: str = "", bot_desktop: bool = False):
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", (lambda: object()) if cloud else (lambda: None))
+        monkeypatch.setattr(bd_runtime, "published_env", lambda: {"DISPLAY": ":20"} if bot_desktop else {})
         if autospawn_daemon_kind:  # direct-API Browser Use config: the harness picks its own browser
             monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: SimpleNamespace(name="browser-use"))
             monkeypatch.setattr(bu_cli, "_use_gateway", lambda cfg: False)
@@ -243,3 +245,17 @@ def test_autospawn_route_activates_only_when_the_harness_actually_reached_cloud(
     assert result.get("success") is True, result.get("stderr") or result
     activations = [c["targetId"] for c in calls if c["method"] == "Target.activateTarget"]
     assert activations == (["T1", "T2"] if daemon_kind == "cloud" else []), calls
+
+
+@pytest.mark.parametrize("code", ["goto_url('https://example.com/')", "print('TAB', new_tab())"],
+                         ids=["goto_url", "new_tab"])
+@pytest.mark.parametrize("bot_desktop", [True, False], ids=["bot-desktop", "users-display"])
+def test_private_local_browser_shows_the_agents_tab_only_on_the_bot_desktop(run_exec, code, bot_desktop):
+    """Regression for #146783: on the Bot Desktop the agent's tab stayed in the background behind the
+    launcher's about:blank, so the person watching the Bot Screen saw a blank page."""
+    result, _, calls = run_exec(True, code=code, bot_desktop=bot_desktop)
+
+    assert result.get("success") is True, result.get("stderr") or result
+    activations = [c for c in calls if c["method"] == "Target.activateTarget"]
+    # the Bot Screen exists to be watched; a local Chromium on the user's own display keeps its visible tab
+    assert bool(activations) is bot_desktop, calls

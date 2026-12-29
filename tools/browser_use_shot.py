@@ -109,6 +109,17 @@ def make_new_tab(new_tab: Callable[..., Any], cdp: Callable[..., Any],
     return new_tab_in_front
 
 
+def make_goto_url(goto_url: Callable[..., Any], cdp: Callable[..., Any], current_tab: Callable[[], dict],
+                  activate: Callable[[], bool] = lambda: True) -> Callable[..., Any]:
+    def goto_url_in_front(url):
+        """Navigate the current tab to url, then bring it to the front if it is hidden."""
+        result = goto_url(url)
+        if activate():
+            _bring_to_front_if_hidden(cdp, current_tab)
+        return result
+    return goto_url_in_front
+
+
 def _is_harness_helper(fn: Any) -> bool:
     """True for the harness's own helper; a same-named function from the agent's workspace
     ``agent_helpers.py`` (loaded into the helpers module at import) is the agent's choice."""
@@ -117,7 +128,7 @@ def _is_harness_helper(fn: Any) -> bool:
 
 # Which browser the tabs may be activated on, decided by browser_exec from the route it resolved.
 ACTIVATE_NEVER = "never"        # local, connected or real-profile Chrome: a human may be looking at it
-ACTIVATE_ALWAYS = "always"      # a cloud provider's session whose CDP endpoint Hermes itself resolved
+ACTIVATE_ALWAYS = "always"      # a cloud provider's session, or a private browser on the Bot Desktop
 ACTIVATE_IF_CLOUD = "if-cloud"  # BU_AUTOSPAWN: the harness picks the browser (a listening local Chrome wins)
 
 
@@ -240,9 +251,10 @@ def make_cdp(cdp: Callable[..., Any], log_path: str) -> Callable[..., Any]:
 def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
     """Rebind the helpers on the ``browser_harness.helpers`` module before ``browser_harness.run`` star-imports
     them, so the agent's code, the harness's step tracer and recorder all see these. Activation is for
-    browsers no human is watching (cloud): there a background tab only costs throttling and blank
-    screenshots, so new tabs and hidden tabs being captured are brought to the front; on a user's own
-    Chrome the harness deliberately leaves the visible tab alone. ``activate`` is an ``ACTIVATE_*`` mode."""
+    browsers no one else uses: on cloud a background tab only costs throttling and blank screenshots, and
+    on the Bot Desktop's private Chromium the person watching should see the agent's tab, so new tabs,
+    navigated tabs and hidden tabs being captured are brought to the front; on a user's own Chrome the
+    harness deliberately leaves the visible tab alone. ``activate`` is an ``ACTIVATE_*`` mode."""
     log_path = os.environ.get(CREATED_TARGETS_ENV, "")
     if log_path and callable(getattr(helpers, "cdp", None)):
         helpers.cdp = make_cdp(helpers.cdp, log_path)
@@ -254,6 +266,8 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
                                                              activate_hidden=check)
     if activate != ACTIVATE_NEVER and _is_harness_helper(helpers.new_tab):
         helpers.new_tab = make_new_tab(helpers.new_tab, helpers.cdp, activate=check)
+    if activate != ACTIVATE_NEVER and _is_harness_helper(helpers.goto_url):
+        helpers.goto_url = make_goto_url(helpers.goto_url, helpers.cdp, helpers.current_tab, activate=check)
 
 
 _HARNESS_MODULE_ARGS = ["-m", "browser_harness.run"]

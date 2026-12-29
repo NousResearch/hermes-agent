@@ -11,6 +11,7 @@ from typing import Any, Optional
 from datetime import UTC
 
 from agent.allowance.route import SessionUsageRoute
+from hermes_cli.model_data_policy_guard import data_training_warning
 
 _pricing_prewarm_lock = Lock()
 _pricing_prewarm_threads: dict[tuple[str, tuple[tuple[str, str], ...]], Thread] = {}
@@ -1088,8 +1089,15 @@ def _raw_config_has_enabled_moa_preset() -> bool:
 
 
 def _apply_picker_hints(rows: list[dict]) -> None:
-    """Add ``authenticated``/``auth_type``/``key_env``/``warning`` per row."""
+    """Add ``authenticated``/``auth_type``/``key_env``/``warning`` per row, and ``selection_warnings`` where a
+    listed model trains on user data."""
     for row in rows:
+        # A pick for a new chat has no session whose switch could ask (session.create applies it unasked), so
+        # the picker gets the confirm text with the list. Only the data-policy rule: it needs no pricing lookup.
+        warnings = {model: warning.message for model in row.get("models") or []
+                    if (warning := data_training_warning(model, provider=row["slug"]))}
+        if warnings:
+            row["selection_warnings"] = warnings
         auth_type, key_env = _provider_auth_hint(row["slug"])
         if auth_type == "external_process":
             row["authenticated"] = _external_process_signed_in(row["slug"])

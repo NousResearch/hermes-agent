@@ -33,19 +33,23 @@ except ImportError:  # agent.skill_utils was loaded before an update: guard with
 _WRITES_EVERY_OPERAND = frozenset({
     "rm", "rmdir", "truncate", "shred", "touch", "chmod", "chown", "chgrp", "chattr",
     "setfacl", "mkdir", "mv", "patch", "dos2unix", "unix2dos", "xattr", "ed", "ex", "vi", "vim",
-    "nvim", "nano", "emacs", "remove-item", "ri", "del", "erase", "rd", "set-content", "sc",
-    "add-content", "ac", "clear-content", "clc", "out-file", "new-item", "ni", "move-item", "mi",
-    "move", "rename-item", "rni", "ren", "tee-object", "set-itemproperty", "icacls", "attrib"})
+    "nvim", "nano", "emacs", "remove-item", "del", "erase", "rd", "set-content", "add-content",
+    "clear-content", "out-file", "new-item", "move-item", "move", "rename-item", "ren", "tee-object",
+    "icacls", "attrib"})
 # Verbs that write only to their LAST operand (the destination).
-_WRITES_LAST_OPERAND = frozenset({"cp", "install", "ln", "rsync", "scp", "copy-item", "cpi", "copy",
-                                  "xcopy", "robocopy"})
+_WRITES_LAST_OPERAND = frozenset({"cp", "install", "ln", "rsync", "scp", "copy-item", "copy", "xcopy", "robocopy"})
 # Verbs that reach INTO a directory operand recursively, so an ancestor of a locked skill counts.
 _RECURSIVE = frozenset({
     "rm", "mv", "chmod", "chown", "chgrp", "chattr", "setfacl", "rsync", "find",
-    "remove-item", "ri", "del", "erase", "rd", "move-item", "mi", "move", "rename-item", "rni", "ren"})
+    "remove-item", "del", "erase", "rd", "move-item", "move", "rename-item", "ren"})
 # cmd copy verbs take /switches anywhere, often after the destination.
 _CMD_COPIES = frozenset({"copy", "xcopy", "robocopy"})
 _CMD_SWITCH = re.compile(r"^//?[A-Za-z0-9]+(?::.*)?$")
+_CD_VERBS = frozenset({"cd", "pushd", "chdir", "set-location", "push-location"})
+# `rmdir` empties a tree only when told to (cmd `/s`, PowerShell `-Recurse`).
+_RMDIR_TREE_FLAGS = frozenset({"/s", "//s", "-recurse", "-r"})
+# Copy-Item parameters that take no value; any other parameter is followed by its value.
+_COPY_ITEM_SWITCHES = ("-recurse", "-force", "-container", "-passthru", "-whatif", "-confirm", "-verbose", "-debug")
 _INPLACE_EDITORS = frozenset({"sed", "perl", "ruby"})
 _GIT_MUTATIONS = frozenset({
     "add", "am", "apply", "checkout", "clean", "commit", "merge", "mv", "pull", "rebase", "reset",
@@ -258,35 +262,12 @@ def _unquoted_newlines_to_semicolons(command: str) -> str:
     return "".join(out)
 
 
-def _windows_shell_words(command: str) -> str:
-    """Keep native path separators and leave shell quote/space escapes intact."""
-    out, quote = [], None
-    chars = iter(enumerate(command))
-    for index, ch in chars:
-        if ch == "\\" and quote != "'":
-            following = command[index + 1:index + 2]
-            escaped_word_boundary = quote is None and (following == "'" or following.isspace())
-            if following == '"' or escaped_word_boundary:
-                out.extend((ch, following))
-                next(chars)
-                continue
-            if quote is None or following == "\\":
-                out.append("\\")
-        elif ch in "'\"":
-            if quote == ch:
-                quote = None
-            elif quote is None:
-                quote = ch
-        out.append(ch)
-    return "".join(out)
-
-
-def _tokens(command: str) -> list[str]:
-    command = _unquoted_newlines_to_semicolons(command)
-    lexer = shlex.shlex(_windows_shell_words(command) if os.name == "nt" else command,
-                        posix=True, punctuation_chars=";&|<>()")
+def _tokens(command: str, native: bool = False) -> list[str]:
+    lexer = shlex.shlex(_unquoted_newlines_to_semicolons(command), posix=True, punctuation_chars=";&|<>()")
     lexer.whitespace_split = True
     lexer.commenters = ""
+    if native:  # PowerShell / cmd text: a backslash separates path parts, it never escapes
+        lexer.escape = ""
     try:
         return list(lexer)
     except ValueError:  # unbalanced quotes: fall back to whitespace words
@@ -378,12 +359,30 @@ def _check_unlock(verb: str, args: list[str], scope: _Scope) -> str | None:
 _RECURSIVE_COPY_FLAGS = re.compile(r"^(?:-[A-Za-z]*[rRa][A-Za-z]*|--recursive|--archive)$")
 
 
+def _copy_item_destination(args: list[str]) -> str | None:
+    """``Copy-Item [-Path] SRC [-Destination] DEST``: by name, else the second positional word (the first
+    when the source is named). A parameter that is not a switch takes the next word as its value."""
+    positional: list[str] = []
+    source_named = False
+    words = iter(args)
+    for word in words:
+        if not word.startswith("-"):
+            positional.append(word)
+            continue
+        name, colon, value = word.lower().partition(":")  # -Destination:DEST
+        if any(switch.startswith(name) for switch in _COPY_ITEM_SWITCHES):
+            continue
+        value = word.partition(":")[2] if colon else next(words, None)
+        if len(name) > 3 and "-destination".startswith(name):
+            return value
+        source_named = source_named or name in ("-path", "-literalpath")
+    return next(iter(positional[0 if source_named else 1:]), None)
+
+
 def _destination(verb: str, args: list[str]) -> tuple[str | None, list[str]]:
     """The written operand of a copy-like verb, plus the args that carry its flags."""
-    if verb in ("copy-item", "cpi"):
-        for flag, value in itertools.pairwise(args):
-            if len(flag) > 3 and "-destination".startswith(flag.lower()):
-                return value, args
+    if verb == "copy-item":
+        return _copy_item_destination(args), args
     if verb in _CMD_COPIES:
         ops = [a for a in _operands(args) if not _CMD_SWITCH.match(a)]
         if verb == "robocopy":  # robocopy SOURCE DEST [FILE...]
@@ -401,7 +400,8 @@ def _check_file_verbs(verb: str, args: list[str], scope: _Scope) -> str | None:
         return next((r for word in _operands(args) for path in _expand(word, scope.cwd, scope.env)
                      if (r := _unlink_refusal(path, scope.locked, scope.record))), None)
     if verb in _WRITES_EVERY_OPERAND or verb == "tee":
-        return scope.first_hit(_operands(args), ancestor="any" if verb in _RECURSIVE else "")
+        deep = verb in _RECURSIVE or (verb == "rmdir" and any(a.lower() in _RMDIR_TREE_FLAGS for a in args))
+        return scope.first_hit(_operands(args), ancestor="any" if deep else "")
     if verb not in _WRITES_LAST_OPERAND:
         return None
     dest, rest = _destination(verb, args)
@@ -494,12 +494,15 @@ def _check_interpreter(verb: str, args: list[str], scope: _Scope) -> str | None:
 
 
 def _check_windows_shell(verb: str, args: list[str], scope: _Scope) -> str | None:
-    """``powershell -Command ...`` / ``cmd /c ...``: judge the inner command like a shell's."""
+    """``powershell -Command ...`` / ``cmd /c ...``: the words after the flag are that shell's command."""
     if verb not in ("powershell", "pwsh", "cmd") or scope.depth >= 3:
         return None
     for i, arg in enumerate(args):
         if arg.lower() in ("-c", "-command", "/c", "//c"):
-            return _command_refusal(" ".join(args[i + 1:]), scope.cwd, scope.locked, scope.record, scope.depth + 1)
+            inner = args[i + 1:]
+            if len(inner) == 1:  # one quoted string: split it the way that shell does
+                return _command_refusal(inner[0], scope.cwd, scope.locked, scope.record, scope.depth + 1, native=True)
+            return _argv_refusal(inner, scope.cwd, scope.locked, scope.record, scope.depth + 1, scope.env) if inner else None
     return None
 
 
@@ -545,12 +548,12 @@ def _code_refusal(code: str, locked, record, cwd: str = "") -> str | None:
 _ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 
 
-def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0) -> str | None:
+def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0, native: bool = False) -> str | None:
     if "<<" in command and (reason := _code_refusal(command, locked, record, cwd)):
         return reason  # heredoc-fed interpreter body
     env = _shell_env()
     subshells: list[str] = []  # cwd to restore when each ( ... ) closes
-    for argv, targets, separator in _segments(_tokens(command)):
+    for argv, targets, separator in _segments(_tokens(command, native)):
         words = argv[1:] if argv[:1] == ["export"] else argv
         if words and all(_ASSIGNMENT.match(w) for w in words):  # `p=...` / `export p=...` persist
             for w in words:
@@ -565,8 +568,10 @@ def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0) -> 
                                if (r := _hit(path, locked, record))), None):
                 return reason
         argv = _strip_wrappers(argv)
-        if argv and argv[0] in ("cd", "pushd") and len(argv) > 1:
-            cwd = _expand(argv[1], cwd, env)[0]
+        # `cd DIR` / `pushd DIR`, cmd's `cd /d DIR`, PowerShell's `Set-Location [-Path] DIR`
+        if argv and argv[0].lower() in _CD_VERBS and (
+                dirs := [a for a in argv[1:] if not a.startswith("-") and a.lower() not in ("/d", "//d")]):
+            cwd = _expand(dirs[0], cwd, env)[0]
         elif argv and (reason := _argv_refusal(argv, cwd, locked, record, depth, env)):
             return reason
         for ch in separator:

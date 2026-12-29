@@ -1,8 +1,10 @@
+"""The skill lock's terminal check reads PowerShell and cmd write commands (regression for #170761)."""
+
 import os
 
 import pytest
 
-from tools.skill_lock import _inside, command_refusal
+from tools.skill_lock import _inside, _tokens, command_refusal
 
 
 @pytest.fixture
@@ -17,6 +19,14 @@ def locked_home(tmp_path, monkeypatch):
     return home
 
 
+def _refusal(command, home, cwd=None):
+    skills = home / 'skills'
+    skill = skills / 'locked'
+    command = command.format(
+        skills=skills.as_posix(), skill=skill.as_posix(), target=(skill / 'SKILL.md').as_posix(), source='outside')
+    return command_refusal(command, str(cwd or home))
+
+
 @pytest.mark.platforms("windows")
 def test_case_insensitive_containment(locked_home):
     root = str(locked_home / 'skills' / 'locked')
@@ -28,59 +38,96 @@ def test_case_insensitive_containment(locked_home):
     'Remove-Item -Recurse {target}',
     'Set-Content -Path {target} -Value x',
     'Add-Content {target} x',
+    'Clear-Content {target}',
     'Out-File {target}',
+    'Tee-Object {target}',
     'Copy-Item {source} {target}',
     'Move-Item {source} {target}',
     'New-Item {target}',
     'Rename-Item {target} renamed',
     'del {target}', 'erase {target}', 'copy {source} {target}',
     'move {source} {target}', 'ren {target} renamed',
-    'robocopy {source} {target}', 'xcopy {source} {target}', 'icacls {target}',
+    'robocopy {source} {target}', 'xcopy {source} {target}', 'icacls {target} /grant x:F', 'attrib +r {target}',
 ])
 def test_windows_write_verbs_refused(locked_home, command):
-    target = (locked_home / 'skills' / 'locked' / 'SKILL.md').as_posix()
-    assert command_refusal(command.format(target=target, source='outside'), str(locked_home))
-
-
-def test_copy_from_locked_skill_is_allowed(locked_home):
-    source = (locked_home / 'skills' / 'locked' / 'SKILL.md').as_posix()
-    assert command_refusal(f'Copy-Item {source} outside', str(locked_home)) is None
+    assert _refusal(command, locked_home)
 
 
 @pytest.mark.parametrize('command', [
+    # delete / move / rename of a folder above the locked skill
     'Remove-Item -Recurse -Force {skills}',
     'rd /s /q {skills}',
-    'Move-Item {skills} elsewhere',
+    'rmdir /s /q {skills}',
+    'rmdir -Recurse {skills}',
+    'del /s {skills}', 'erase /s {skills}',
+    'Move-Item {skills} elsewhere', 'move {skills} elsewhere',
+    'Rename-Item {skills} elsewhere', 'ren {skills} elsewhere',
+    # the destination of a copy, wherever it is written
     'Copy-Item -Destination {target} -Path outside',
+    'Copy-Item -Path outside {target}',
+    'Copy-Item outside {target} -ErrorAction Stop',
+    'Copy-Item outside {target} -Filter *.md -Force',
+    'Copy-Item outside -Destination:{target}',
+    'Copy-Item -Force outside {target}',
     'robocopy outside {skill} /E',
+    'robocopy outside {skill} notes.txt /S',
     'xcopy outside {skill} /E /I /Y',
+    # the command handed to another shell, also by its file name, as one string or as words
     'powershell -Command "Remove-Item -Recurse {skill}"',
     'pwsh -c "Set-Content -Path {target} -Value x"',
     'cmd //c "del {target}"',
     'powershell.exe -NoProfile -Command "Remove-Item -Recurse {skill}"',
     'cmd.exe /c "del {target}"',
+    'cmd /c del {target}',
+    # in that shell's text a backslash ends a path, it does not join the next word to it
+    "powershell -Command 'Remove-Item outside\\ {target}'",
+    # a directory change in that shell's own spelling
+    'cmd /c "cd /d {skill} && del SKILL.md"',
+    'powershell -Command "Set-Location {skill}; Remove-Item SKILL.md"',
+    'powershell -Command "Push-Location -Path {skill}; Remove-Item SKILL.md"',
 ])
 def test_windows_write_forms_refused(locked_home, command):
-    skills = locked_home / 'skills'
-    skill = skills / 'locked'
-    command = command.format(
-        skills=skills.as_posix(), skill=skill.as_posix(), target=(skill / 'SKILL.md').as_posix(),
-    )
-    assert command_refusal(command, str(locked_home))
+    assert _refusal(command, locked_home)
 
 
 @pytest.mark.parametrize('command', [
+    'Copy-Item {target} outside',
     'Copy-Item -Destination outside -Path {skill}',
+    'Copy-Item {target} outside -ErrorAction Stop',
+    'Copy-Item -Path {target} outside',
     'robocopy {skill} outside /E',
+    'robocopy {skill} outside SKILL.md /S',
+    'xcopy {skill} outside /Y',
     'powershell -Command "Get-Content {skill}/SKILL.md"',
     'powershell.exe -Command "Get-Content {skill}/SKILL.md"',
+    'rmdir {skills}',
+    'cmd /c "cd /d {skill} && type SKILL.md"',
 ])
-def test_windows_reads_from_locked_skill_allowed(locked_home, command):
-    skill = (locked_home / 'skills' / 'locked').as_posix()
-    assert command_refusal(command.format(skill=skill), str(locked_home)) is None
+def test_windows_reads_and_non_recursive_forms_allowed(locked_home, command):
+    assert _refusal(command, locked_home) is None
 
 
-@pytest.mark.platforms("windows")
-def test_escaped_quotes_in_bash_redirect_refused(locked_home):
-    command = r'bash -c "echo x > \"$HERMES_HOME/skills/locked/SKILL.md\""'
-    assert command_refusal(command, str(locked_home))
+@pytest.mark.parametrize('command', [
+    'cd {skill} && rm SKILL.md',
+    'cd -P {skill} && rm SKILL.md',
+    'pushd {skill}; touch new.md',
+])
+def test_posix_directory_changes_still_followed(locked_home, command):
+    assert _refusal(command, locked_home)
+
+
+def test_backslash_escapes_on_the_command_line_split_as_before(locked_home, tmp_path):
+    """The terminal runs bash on every host, so the command line itself keeps bash's backslash rules;
+    only text handed to powershell / cmd keeps backslashes as path separators."""
+    spaced = tmp_path / 'with space'
+    spaced.mkdir()
+    assert _refusal('cp ' + str(spaced).replace(' ', '\\ ') + '/a {target}', locked_home)
+    assert _refusal('bash -c "echo x > \\"{target}\\""', locked_home)
+    assert _refusal('echo one\\ two > {source}', locked_home) is None
+
+
+def test_text_for_powershell_or_cmd_keeps_native_paths():
+    assert _tokens(r'Remove-Item C:\Users\me\skills\locked', native=True) == [
+        'Remove-Item', r'C:\Users\me\skills\locked']
+    assert _tokens(r'del "C:\Program Files\skills\locked\SKILL.md"', native=True) == [
+        'del', r'C:\Program Files\skills\locked\SKILL.md']

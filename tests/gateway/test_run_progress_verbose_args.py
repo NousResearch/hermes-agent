@@ -93,6 +93,10 @@ class _SecretArgsAgent:
     (("web_search", {"query": f"what is Bearer {OPAQUE}-{OPAQUE}"}), "what is Bearer [redacted]"),
     (("terminal", {"command": f"export PASSWORD={OPAQUE}-{OPAQUE}"}), "export PASSWORD=***"),  # the rest stays readable
     (("terminal", {"command": f"tool --token {OPAQUE}"}), "tool --token ***"),
+    # What follows a masked value stays, and so does a command around a quoted header.
+    (("web_search", {"query": f"PASSWORD={OPAQUE}\nmake clean"}), "PASSWORD=*** make clean"),
+    (("terminal", {"command": 'curl -H "Authorization: Bearer $API_TOKEN" x.test'}), 'curl -H "Authorization: Bearer'),
+    (("mcp__vault__open", {"query": "open it", "argv": ["db", "--password", f"{OPAQUE}="]}), "open it"),
 ])
 async def test_progress_masks_secrets_in_tool_arguments(monkeypatch, tmp_path, mode, call, visible):
     """Chat progress shows what the tool does, never a credential among its arguments, also with
@@ -128,6 +132,70 @@ def test_label_arguments_keep_a_long_link_and_clip_a_written_file():
     assert len(_chat_safe_args({"content": "words " * 3000}, whole=True)["content"]) == 18_000
     odd = {"a": "end\u2003", "b": "two words\u2003", "c": " x = 1\n", "d": "", "e": None, "f": ("x y", 1.5, True), 7: "n"}
     assert _chat_safe_args(odd, whole=True) == _chat_safe_args(odd) == odd  # ordinary text stays as it is
+
+
+@pytest.mark.parametrize("space", ["\n", "\t", "\r\n"])
+@pytest.mark.parametrize("setting", ["PASSWORD=V", 'PASSWORD="V"', "--password=V", "--password V", "--password 'V'"])
+def test_masking_a_value_keeps_the_text_after_it(setting, space):
+    command = f"tool {setting}{space}rm -rf build{space}echo ok"
+    for whole in (True, False):
+        safe = _chat_safe_args({"command": command.replace("V", OPAQUE), "cwd": "/x"}, whole=whole)
+        assert OPAQUE not in safe["command"] and safe["cwd"] == "/x"
+        assert safe["command"].startswith("tool ") and safe["command"].endswith(f"{space}rm -rf build{space}echo ok"), safe
+
+
+@pytest.mark.parametrize("command, shown", [
+    ('curl -H "Authorization: Bearer KEY" https://x.test', None),
+    ('curl -H "Authorization: Bearer $API_TOKEN" https://x.test', 'curl -H "Authorization: Bearer $API_TOKEN" https://x.test'),
+    ("""make PASSWORD='OPAQUE' all && echo "ok" """, """make PASSWORD='***' all && echo "ok" """),
+    ("mysql --password", "mysql --password"),
+])
+def test_a_quoted_command_keeps_its_words_and_quotes(command, shown):
+    safe = _chat_safe_args({"command": command.replace("KEY", KEY).replace("OPAQUE", OPAQUE), "cwd": "/x"})
+    assert safe["cwd"] == "/x" and KEY[:16] not in safe["command"] and OPAQUE not in safe["command"]
+    assert safe["command"] == shown if shown else safe["command"].endswith('" https://x.test'), safe
+
+
+@pytest.mark.parametrize("value", [OPAQUE, f"{OPAQUE}=", f'{OPAQUE}"x', f"{OPAQUE}\n", f"a\\{OPAQUE}", "admin:secret", 'blue"moon'])
+def test_the_value_of_a_credential_flag_in_a_list_is_masked_alone(value):
+    safe = _chat_safe_args({"argv": ["tool", "--password", value, "-v"], "login": ("docker", "login", "-p", value),
+                            "script": ["bash", "-c", f"tool {KEY} now"]})
+    script = safe.pop("script")
+    assert safe == {"argv": ["tool", "--password", "***", "-v"], "login": ("docker", "login", "-p", "***")}
+    assert script[:2] == ["bash", "-c"] and script[2].startswith("tool sk-") and script[2].endswith(" now")
+    assert KEY[:16] not in script[2]
+
+
+def test_values_that_are_no_credential_stay():
+    args = {"build": ["docker", "build", "--secret", "id=npmrc,src=/w/.npmrc"], "row": ["--token", "API key used for login"],
+            "pattern": "-----BEGIN RSA " + "PRIVATE KEY-----", "path": "/home/user/project",
+            "grep": ["grep", "-r", "-----BEGIN RSA " + "PRIVATE KEY-----", "/home/user/project"],
+            "edits": [{"op": "find", "text": "-----BEGIN RSA " + "PRIVATE KEY-----"}, {"op": "find", "text": "done"}],
+            "ports": ["docker", "run", "-p", "8080:80"], "env": ["--token", "$API_TOKEN", "-v"]}
+    assert _chat_safe_args(args) == args
+
+
+@pytest.mark.parametrize("lines", [
+    ["-----BEGIN RSA " + "PRIVATE KEY-----", *["MIIEpAIBAAKCAQEA7Yx" + c * 44 for c in "abc"], "MIIEshort=", "-----END RSA " + "PRIVATE KEY-----"],
+    ["-----BEGIN PGP " + "PRIVATE KEY BLOCK-----", "", "MIIElQdGBGVx", "-----END PGP " + "PRIVATE KEY BLOCK-----"],
+    ["-----BEGIN PGP " + "PRIVATE KEY BLOCK-----\n\nMIIElQdGBGVx", "MIIEabc=\n-----END PGP " + "PRIVATE KEY BLOCK-----"],
+    ["-----BEGIN RSA " + "PRIVATE KEY-----", "MIIEpAIBAAKCAQEA7Yx" + "a" * 44],  # only the start of a key file
+])
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_private_key_given_line_by_line_is_masked(lines, whole):
+    for end in ("", "\n"):
+        rows = [{"line": i, "text": line + end} for i, line in enumerate(lines)]
+        safe = _chat_safe_args({"path": "a.txt", "lines": [line + end for line in lines] + ["make"], "rows": rows, "note": "ok"}, whole=whole)
+        assert "MIIE" not in str(safe), safe
+        assert (safe["path"], safe["lines"][-1], safe["note"], len(safe["rows"])) == ("a.txt", "make", "ok", len(rows))
+
+
+@pytest.mark.parametrize("password", [OPAQUE, f"{OPAQUE} PASSWORD={OPAQUE}", f'"{OPAQUE}"', f"{OPAQUE}\n"])
+def test_a_credential_name_masks_its_whole_value(password):
+    args = {"password": password, "cookie": "sid=abc", "api_keys": [918273645546372819],
+            "token": "$API_TOKEN", "token_count": 12}
+    assert _chat_safe_args(args) == {"password": "***", "cookie": "***", "api_keys": ["***"],
+                                     "token": "$API_TOKEN", "token_count": 12}
 
 
 def test_secrets_in_argument_names_are_masked_and_every_entry_stays():

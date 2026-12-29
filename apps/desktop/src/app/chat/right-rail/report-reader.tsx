@@ -362,8 +362,9 @@ function CitedReport({
   return (
     <div className="@container/report h-full min-h-0" data-slot="report-reader" ref={rootRef}>
       <div className="flex h-full min-h-0 flex-col @2xl/report:flex-row">
+        {/* Not a scroller: the document's own Select All scroller fills it. */}
         <div
-          className="min-h-0 min-w-0 flex-1 overflow-auto [&_[data-report-focus]]:rounded-sm [&_[data-report-focus]]:bg-primary/10 [&_[data-report-focus]]:outline-2 [&_[data-report-focus]]:outline-offset-2 [&_[data-report-focus]]:outline-primary/40"
+          className="min-h-0 min-w-0 flex-1 [&_[data-report-focus]]:rounded-sm [&_[data-report-focus]]:bg-primary/10 [&_[data-report-focus]]:outline-2 [&_[data-report-focus]]:outline-offset-2 [&_[data-report-focus]]:outline-primary/40"
           ref={docRef}
         >
           {children}

@@ -1112,11 +1112,24 @@ async function loadOptionalFileDiff(filePath: string, sessionId?: string): Promi
   }
 }
 
-/** A rendered Markdown file; a cited report also gets its outline and evidence. */
-function RenderedMarkdown({ filePath, sessionId, text }: { filePath: string; sessionId?: string; text: string }) {
+/** A rendered Markdown file; a cited report also gets its outline and evidence.
+ *  Select All and the ⌘F scope cover the rendered document only: a report's
+ *  outline and evidence sit beside that scroller, never inside it. Mount it in
+ *  a container with a definite height (rendered mode's `min-h-0 flex-1`). */
+export function RenderedMarkdown({
+  filePath,
+  sessionId,
+  text
+}: {
+  filePath?: string
+  sessionId?: string
+  text: string
+}) {
   return (
     <ReportReader sessionId={sessionId} text={text}>
-      <MarkdownPreview filePath={filePath} sessionId={sessionId} text={text} />
+      <PreviewSelectAllScroller className="h-full overflow-auto outline-none" findScope="preview">
+        <MarkdownPreview filePath={filePath} sessionId={sessionId} text={text} />
+      </PreviewSelectAllScroller>
     </ReportReader>
   )
 }
@@ -1700,9 +1713,9 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         />
         {/* Find scope for ⌘F while this preview has focus (#174650). */}
         {mode === 'rendered' ? (
-          <PreviewSelectAllScroller className="min-h-0 flex-1 overflow-auto outline-none" findScope="preview">
+          <div className="min-h-0 flex-1">
             <RenderedMarkdown filePath={filePath} sessionId={sessionId} text={state.text} />
-          </PreviewSelectAllScroller>
+          </div>
         ) : (
           // Source owns its select-all (with the full windowed buffer); diff
           // keeps the native one. Focusable (not tabbable) so Escape from the

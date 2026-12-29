@@ -43,8 +43,10 @@ def _parse_wake_gate(script_output: str) -> bool:
 
 
 def _prepend_context_block(prompt: str, heading: str, intro: str, body: str) -> str:
-    """Prefix ``prompt`` with a fenced ``## heading`` data block."""
-    return f"## {heading}\n{intro}\n\n```\n{body}\n```\n\n{prompt}"
+    """Prefix ``prompt`` with a fenced ``## heading`` data block that ``body`` cannot close."""
+    from gateway.platforms.base_exec_approval import code_fence
+    fence = code_fence(body)
+    return f"## {heading}\n{intro}\n\n{fence}\n{body}\n{fence}\n\n{prompt}"
 
 
 def _job_skill_names(job: dict) -> list[str]:

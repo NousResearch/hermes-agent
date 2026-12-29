@@ -225,6 +225,24 @@ def test_change_block_is_whole_or_names_the_file_that_is(hermes_env, lines, whol
         assert f"line {lines}\nEND" in (get_spillover_dir() / name).read_text(encoding="utf-8")
 
 
+def test_monitor_output_cannot_close_its_own_fence(hermes_env):
+    """A page or script that prints code fences stays inside the diff and output blocks."""
+    from cron.monitor import _change_block, build_monitor_diff
+    from gateway.platforms.helpers import fence_step
+
+    new = "state B\n```\nafter the fence\n"
+    for diff in (None, build_monitor_diff("```\nstate A\n", new)):
+        opener, outside = None, []
+        for line in _change_block(diff, new).splitlines():
+            was_open, opener = opener, fence_step(line.strip(), opener)
+            if was_open is None and opener is None:
+                outside.append(line)
+        assert opener is None
+        assert not [line for line in outside if "after the fence" in line or "state" in line]
+    # The diff can hold a longer run than the new output: each block is measured on its own text.
+    assert "\n``````diff\n" in _change_block(build_monitor_diff("`````\n", "plain\n"), "plain\n")
+
+
 def test_flagged_monitor_output_is_never_offered_as_a_file(hermes_env):
     from cron.monitor import _change_block
     from session_rules.media import spillover_names_in_text

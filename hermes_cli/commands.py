@@ -164,8 +164,6 @@ COMMAND_REGISTRY: list[CommandDef] = [
                argument_mode="mixed", busy_policy="dispatch", busy_handler="loop"),
     CommandDef("plan", "Write a markdown implementation plan to .hermes/plans/ without executing anything", "Session",
                args_hint="[task]"),
-    CommandDef("implement", "Execute a saved /plan file (newest by default) as the next turn", "Session",
-               args_hint="[plan file or name]"),
     CommandDef("moa", "Run one prompt through the default Mixture of Agents preset, then restore your model", "Session",
                args_hint="<prompt>", busy_policy="reject", busy_handler="moa"),
     CommandDef("status", "Show session, model, token, and context info", "Session",
@@ -313,6 +311,9 @@ COMMAND_REGISTRY: list[CommandDef] = [
                args_hint="[reset [--force]]"),
     CommandDef("login", "Sign in with a Nous account (keeps your connectors)", "Info",
                busy_policy="dispatch", desktop="settings"),
+    # After /login: Telegram's full menu drops the last entries, and must not lose one it already showed.
+    CommandDef("implement", "Execute a saved /plan file (newest by default) as the next turn", "Session",
+               args_hint="[plan file or name]"),
     CommandDef("billing", "Your Nous balance and plan; `topup` adds credits, `upgrade` changes your plan", "Info",
                args_hint="[topup|upgrade]", subcommands=("topup", "upgrade")),
     CommandDef("insights", "Show usage insights and analytics", "Info",

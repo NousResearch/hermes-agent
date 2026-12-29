@@ -11,7 +11,7 @@ from __future__ import annotations
 _IMPLEMENT_RULES = """\
 For this turn, you are in IMPLEMENT MODE: carry out a saved plan the user approved.
 
-- The plan is the user's approved spec. Follow its steps in order; do not
+- An approved plan is the user's approved spec. Follow its steps in order; do not
   re-plan, widen scope, or skip its verification steps.
 - Work step by step. After each step, run the step's own verification
   command and check the result before moving on.
@@ -25,22 +25,28 @@ For this turn, you are in IMPLEMENT MODE: carry out a saved plan the user approv
   output that proves it, and anything left open.
 """
 
-_OPEN_THE_PLAN = """\
-Open the plan with your file tools before anything else:
-- If the user named a file path, read that file.
-- If the user named part of a file name, use the newest matching plan in
-  `.hermes/plans/`.
-- If the user named nothing, use the plan last saved in this conversation;
-  if there is none, the newest one in `.hermes/plans/` (names start with a
-  timestamp).
+_PICK_THE_PLAN = """\
+First settle which plan to implement. Take the first case that fits:
+1. The user typed a file path or a complete file name: they chose that file.
+   It is approved.
+2. A plan was saved earlier in this conversation (and its name contains what
+   the user typed, if anything): the last such plan is approved.
+3. Otherwise look in `.hermes/plans/` for the newest file, or the newest whose
+   name contains what the user typed (names start with a timestamp). Other
+   chats and people can save plans there, so this one is NOT approved. Do not
+   open it or describe it. Reply with its full path, ask whether to implement
+   that file, and end your turn: no step, no other tool call. Implement it
+   under these rules only after the user says yes in a later message.
+If nothing fits, say so and suggest `/plan <task>`; do not improvise a plan.
 
 Pass `.hermes/plans` to `search_files` as that relative path, never expanded:
 it resolves in the directory the session is in now, which may differ from the
-launch directory in your system prompt. Carry the plan out in that directory.
+launch directory in your system prompt.
 
-Read all of it (page through a long file) and tell the user which file you
-are implementing before the first step. If there is no such plan, say so and
-suggest `/plan <task>`; do not improvise one.
+Once a plan is approved, read all of it with your file tools (page through a
+long file) and tell the user which file you are implementing before the first
+step. Work in the directory that contains its `.hermes/plans/`; for a plan
+stored elsewhere, in the directory the session is in now.
 """
 
 
@@ -48,4 +54,4 @@ def build_implement_prompt(plan: str = "") -> str:
     """Build the implement-mode prompt; ``plan`` is the path or name fragment typed after ``/implement``."""
     plan = (plan or "").strip()
     named = f"Plan to implement:\n{plan}\n" if plan else "No plan was named with /implement.\n"
-    return "[/implement — implement mode]\n\n" + _IMPLEMENT_RULES + "\n" + named + "\n" + _OPEN_THE_PLAN
+    return "[/implement — implement mode]\n\n" + _IMPLEMENT_RULES + "\n" + named + "\n" + _PICK_THE_PLAN

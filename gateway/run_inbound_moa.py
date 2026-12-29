@@ -20,6 +20,8 @@ class GatewayInboundMoaMixin:
     async def _hm_cmd_implement(self, event, source, _quick_key):
         from agent.implement_prompt import build_implement_prompt
 
+        if self._hm_quick_command("implement")[1] is not None:  # ty: ignore[missing-attribute]  # GatewayInboundHooksMixin
+            return False, None  # the user's own quick command runs next; no plan starts, so no ack
         plan = event.get_command_args().strip()
         _ack = t("gateway.implement.ack_plan", plan=plan) if plan else t("gateway.implement.ack_locate")
         return await self._hm_rewrite_turn_to_prompt(  # ty: ignore[missing-attribute]  # GatewayInboundMixin

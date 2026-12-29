@@ -23,7 +23,7 @@ _BLUEPRINT = re.compile(r"Set up the '[^\n]*' automation for me \(automation blu
 _PLAN_TASK = "\nTask to plan:\n"
 _PLAN_TASK_END = "\n\nWrite the plan for an implementer with zero context"
 _IMPLEMENT_PLAN = "\nPlan to implement:\n"
-_IMPLEMENT_PLAN_END = "\n\nOpen the plan with your file tools before anything else"
+_IMPLEMENT_PLAN_END = "\n\nFirst settle which plan to implement."
 _LEARN_REQUEST = "\n\nTHE REQUEST:\n"
 _LEARN_REQUEST_END = "\n\nThe request is open-ended and may mix two kinds of content"
 # Stands in for the request of a bare ``/learn``.

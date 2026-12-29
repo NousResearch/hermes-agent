@@ -66,6 +66,7 @@ async def test_a_command_behind_a_file_keeps_the_file(command):
     """Regenerate and Edit send ``@file:… /plan …``; the gateway's prompt must still carry the file."""
     runner = MagicMock(_send_command_ack=AsyncMock(), _handle_blueprint_command=AsyncMock(
         return_value=handle_blueprint_command("morning-brief")))
+    runner._hm_quick_command = lambda name: (name, None)
     runner._hm_rewrite_turn_to_prompt = MethodType(GatewayInboundMixin._hm_rewrite_turn_to_prompt, runner)
     event = MessageEvent(text=f"@file:notes.md\n\n/{command} morning-brief")
     await getattr(GatewayInboundMixin, f"_hm_cmd_{command}")(runner, event, None, "key")

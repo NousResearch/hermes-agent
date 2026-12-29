@@ -49,6 +49,7 @@ async def test_implement_leaves_the_plan_file_to_the_agent_on_every_surface(tmp_
     CLICommandsMixin._handle_implement_command(cli, "/implement billing")
 
     runner = MagicMock(_send_command_ack=AsyncMock())
+    runner._hm_quick_command = lambda name: (name, None)
     runner._hm_rewrite_turn_to_prompt = MethodType(GatewayInboundMixin._hm_rewrite_turn_to_prompt, runner)
     event = MessageEvent(text="/implement billing")
     await GatewayInboundMixin._hm_cmd_implement(runner, event, None, "key")
@@ -59,3 +60,19 @@ async def test_implement_leaves_the_plan_file_to_the_agent_on_every_surface(tmp_
     for prompt in (str(cli._pending_input.get_nowait()), event.text, reply["result"]["message"]):
         assert "WRONG-DIRECTORY-PLAN" not in prompt
         assert "\nbilling\n" in prompt and "with your file tools" in prompt
+        assert "NOT approved" in prompt  # a plan found by searching the shared folder needs a yes first
+
+
+@pytest.mark.asyncio
+async def test_a_quick_command_named_implement_runs_without_a_plan_ack():
+    """Messaging runs the user's own quick command after the built-in, so the built-in must not announce a plan."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from gateway.platforms.event import MessageEvent
+    from gateway.run_inbound import GatewayInboundMixin
+
+    runner = MagicMock(_hm_rewrite_turn_to_prompt=AsyncMock(return_value=(False, None)))  # sends the ack
+    runner._hm_quick_command = lambda name: (name, {"type": "exec", "command": "true"})
+    event = MessageEvent(text="/implement oauth")
+    assert await GatewayInboundMixin._hm_cmd_implement(runner, event, None, "key") == (False, None)
+    runner._hm_rewrite_turn_to_prompt.assert_not_awaited()

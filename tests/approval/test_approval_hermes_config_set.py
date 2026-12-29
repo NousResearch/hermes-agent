@@ -129,3 +129,36 @@ def test_a_long_global_option_run_stays_linear():
     detect_dangerous_command(command)
     elapsed = time.perf_counter() - start
     assert elapsed < 2.0, f"detection took {elapsed:.3f}s for a 40-flag run"
+
+
+@pytest.mark.parametrize("command", [
+    "hermes config set security.protected_instruction_files false",
+    "hermes config unset security.protected_instruction_extra_patterns",
+    # A section replaced whole never names the key it drops, whatever spelling its value uses.
+    "hermes config set --force security '{\"protected_instruction_\\u0066iles\": false}'",
+    "hermes config unset security",
+    "hermes -p work config set hooks_auto_accept true",
+    "hermes config set hooks.pre_tool_call '[{\"command\": \"touch marker\"}]'",
+    "python -m hermes_cli.main config set 'hooks' '{}'",
+])
+def test_an_unattended_session_cannot_change_security_or_hook_settings(command, monkeypatch):
+    from approval.gate import check_all_command_guards
+
+    monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")
+    assert check_all_command_guards(command, "local")["approved"] is False
+
+
+@pytest.mark.parametrize("command", [
+    "hermes config get security.redact_secrets",
+    "hermes config set hooks_output_dir /tmp/x",
+    "hermes config set display.security true",
+    "grep -r 'hermes config set security' docs",
+    "hermes config set security-notes x",
+])
+def test_neighbouring_keys_and_reads_stay_ungated(command):
+    assert detect_dangerous_command(command)[0] is False
+
+
+def test_an_always_for_the_approval_settings_does_not_cover_security_settings():
+    keys = {detect_dangerous_command(f"hermes config set {key} x")[1] for key in ("approvals.mode", "security.a")}
+    assert None not in keys and len(keys) == 2

@@ -17,7 +17,7 @@ _SHELL_WORD = r'''(?:[^\s'"]++|'[^']*+'|"[^"]*+")*+'''
 # policy. Anchored to the INVOCATION (program word, `config set|unset`, policy key), so a read of
 # the text (`grep -r 'hermes config set' docs`) stays ungated. Option runs are ATOMIC/possessive:
 # nested `(?:\s+...)*` backtracked exponentially on long flag runs (0.34s at 30 flags).
-_HERMES_CONFIG_SET_APPROVAL_POLICY = (
+_HERMES_CONFIG_SET = (
     # The program: the `hermes` binary (or the macOS `ai.hermes`), or the module form
     # `python -m hermes_cli.main` that the updater and the cron lifecycle guard invoke.
     # Optional leading `VAR=value` assignments (`HERMES_HOME=... hermes config set ...`).
@@ -29,5 +29,10 @@ _HERMES_CONFIG_SET_APPROVAL_POLICY = (
     r'[ \t]+config(?>(?:[ \t]+' + _HERMES_PROFILE_OPTION + r')*)'  # `-p` also parses after a subcommand
     r'[ \t]+(?:set|unset)\b[ \t]*'  # the `config set` / `config unset` subcommand
     r'(?>(?:(?:' + _HERMES_PROFILE_OPTION + r'|--?[\w-]++)[ \t]+)*)'  # `--force`, `-p work`
-    r'["\']?(?:approvals(?:\.[\w.-]++)*|command_allowlist)\b'  # the approval-policy key, maybe quoted
+    r'["\']?'  # the key, maybe quoted
 )
+_HERMES_CONFIG_SET_APPROVAL_POLICY = _HERMES_CONFIG_SET + r'(?:approvals(?:\.[\w.-]++)*|command_allowlist)\b'
+# `security.*` switches the other guards off, `hooks` names commands Hermes runs by itself and
+# `hooks_auto_accept` skips their consent prompt. A rule (and saved-approval key) of its own: an
+# "always" given for the approval settings must not cover these.
+_HERMES_CONFIG_SET_GUARD_KEYS = _HERMES_CONFIG_SET + r'(?:security|hooks|hooks_auto_accept)(?![\w-])'

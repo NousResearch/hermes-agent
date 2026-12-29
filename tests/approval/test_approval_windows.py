@@ -448,3 +448,69 @@ class TestHardlineWindowsWipesAndDriveRootDeletes:
     ])
     def test_prose_and_non_root_targets_not_hardline(self, cmd):
         assert not _is_hardline(cmd), f"should NOT be hardline-blocked: {cmd}"
+
+
+_WIN_REDIRECT = "overwrite file in Windows system folder via redirection"
+_WIN_TEE = "overwrite file in Windows system folder via tee"
+_WIN_SED = "in-place edit in Windows system folder"
+_WIN_COPY = "copy/move file into Windows system folder"
+
+
+class TestWindowsSystemFolderWrites:
+    """A write into `C:\\Windows`, `Program Files` or `ProgramData` asks, as one into `/etc` does (#38964)."""
+
+    @pytest.mark.parametrize("cmd, description", [
+        ("echo x > C:/Windows/win.ini", _WIN_REDIRECT),
+        (r"echo x > C:\Windows\System32\x.txt", _WIN_REDIRECT),
+        (r'echo x >> "C:\Windows\win.ini"', _WIN_REDIRECT),
+        ("echo x > /c/Windows/win.ini", _WIN_REDIRECT),
+        ("echo x > /mnt/c/Windows/win.ini", _WIN_REDIRECT),
+        ("echo x > /cygdrive/c/Windows/win.ini", _WIN_REDIRECT),
+        ('echo x > "C:/Program Files/app/app.ini"', _WIN_REDIRECT),
+        (r"echo x > 'C:\Program Files (x86)\app\app.ini'", _WIN_REDIRECT),
+        (r"echo x > /c/Program\ Files\ \(x86\)/app/app.ini", _WIN_REDIRECT),
+        ("echo x 2>>D:/ProgramData/app/err.log", _WIN_REDIRECT),
+        (r'echo x > "C:\\Windows\\x.txt"', _WIN_REDIRECT),
+        ("echo x | tee C:/Windows/win.ini", _WIN_TEE),
+        (r'echo x | tee -a "C:\Program Files\app\app.ini"', _WIN_TEE),
+        ("echo x | tee /c/ProgramData/app/app.ini", _WIN_TEE),
+        ("sed -i 's/x/y/' C:/Windows/win.ini", _WIN_SED),
+        (r"sed -i.bak 's/x/y/' C:\ProgramData\app\app.ini", _WIN_SED),
+        ("sed --in-place 's/x/y/' \"/c/Program Files/app/app.ini\"", _WIN_SED),
+        ("cp x C:/Windows/System32/x.dll", _WIN_COPY),
+        (r"mv x C:\Windows\System32\x.dll", _WIN_COPY),
+        ('cp -r build "C:/Program Files (x86)/app"', _WIN_COPY),
+        (r"cp x C:/Program\ Files/app/app.exe", _WIN_COPY),
+        ("cp -t C:/ProgramData/app x", _WIN_COPY),
+        ('cp --target-directory="C:/Program Files/app" x', _WIN_COPY),
+        ("cd /tmp && mv x.dll C:/WINDOWS", _WIN_COPY),
+    ])
+    def test_write_into_a_system_folder_asks(self, cmd, description):
+        assert detect_dangerous_command(cmd) == (True, description, description)
+        assert detect_hardline_command(cmd) == (False, None)  # a prompt, never a refusal
+
+    @pytest.mark.parametrize("cmd", [
+        # Reads, and programs under Program Files named by their path.
+        "cat C:/Windows/win.ini",
+        'ls "C:/Program Files"',
+        "sed 's/x/y/' C:/Windows/win.ini",
+        '"C:/Program Files/Git/bin/git.exe" status > out.txt',
+        r'"C:\Program Files\nodejs\node.exe" build.js 2>&1 | tee build.log',
+        'mv a b && "C:/Program Files/nodejs/npm.cmd" install',
+        'cp a b; ls "C:/Program Files/app"',
+        "sed -i 's/x/y/' a.txt && cat C:/ProgramData/app/app.ini",
+        # Other folders whose names only start alike, and the same names below another folder.
+        "echo x > C:/Windows.old/x.txt",
+        "echo x > C:/ProgramDataBackup/x.txt",
+        'cp x "C:/Program Files Backup/x"',
+        "echo x > C:/Users/me/proj/windows/x.txt",
+        "cp x /home/me/c/windows/x",
+        "echo x > ./c/programdata/x.txt",
+        "cp x C:/Users/me/AppData/Local/Programs/app/x",
+    ])
+    def test_reads_and_other_folders_stay_quiet(self, cmd):
+        assert detect_dangerous_command(cmd) == (False, None, None)
+
+    def test_many_operands_scan_in_linear_time(self):
+        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+        assert not assert_linear(_is_dangerous, lambda n: "cp " + "x " * n + "C:/Users/me/x", 2000)

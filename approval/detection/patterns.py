@@ -32,6 +32,7 @@ from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
+from approval.detection.windows_system_paths import windows_system_write_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from approval.detection.powershell_options import _PS_ENCODED_COMMAND_SWITCH
 from approval.detection.quoted_args import unquoted_word_variant
@@ -919,6 +920,7 @@ DANGEROUS_PATTERNS = [
     # The hardline floor guards this machine only; powering off another one over ssh prompts. Not compiled:
     # SshRemotePowerMatcher (approval/detection/remote_power.py) runs the local power rules on the remote command.
     (r'ssh host poweroff', _SSH_REMOTE_POWER_DESCRIPTION),
+    *windows_system_write_patterns(),
 ]
 
 

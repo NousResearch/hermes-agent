@@ -49,7 +49,7 @@ def run_inline_shell(command: str, cwd: Path | None, timeout: int) -> str:
     stdout is empty). Failures return an ``[inline-shell ...]`` marker instead
     of raising, so one bad snippet can't wreck the whole skill message."""
     _popen_kwargs = {"creationflags": windows_hide_flags()} if IS_WINDOWS else {}
-    from agent.delegation_context import delegated_child_subprocess_env
+    from terminal_backends.local import build_subprocess_env
     from tools.context import host_feature_refusal
     if refusal := host_feature_refusal("skill_inline_shell", "Inline skill shell"):
         return f"[inline-shell refused: {refusal}]"
@@ -68,7 +68,7 @@ def run_inline_shell(command: str, cwd: Path | None, timeout: int) -> str:
             timeout=max(1, int(timeout)),
             check=False,
             stdin=subprocess.DEVNULL,
-            env=delegated_child_subprocess_env(),
+            env=build_subprocess_env(strip_launch_profile=True),  # what a terminal command sees (SECURITY.md §2.3)
             **_popen_kwargs,
         )
     except subprocess.TimeoutExpired:

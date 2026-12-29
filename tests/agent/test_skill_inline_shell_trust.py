@@ -111,3 +111,39 @@ def test_community_provenance_follows_the_owning_lock(tmp_path, lock_text, viewe
     with patch("tools.skills_tool.SKILLS_DIR", active):
         rendered = preprocess_skill_content(SNIPPET, owner / rel, skills_cfg=dict(CFG))
     assert rendered == ("Dynamic: SENTINEL" if expands else SNIPPET)
+
+
+def test_snippet_gets_the_scrubbed_child_environment(tmp_path, monkeypatch):
+    """A snippet is a shell child like any other (SECURITY.md §2.3): provider keys and gateway tokens
+    are withheld, ordinary variables stay."""
+    from tools.registry import registry
+
+    monkeypatch.setenv("OPENAI_API_KEY", "tok-TEST-provider")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "tok-TEST-bot")
+    monkeypatch.setenv("MYAPP_SETTING", "plain")
+    _make_skill(tmp_path, "env-skill", 'Env: !`printf "%s" "[$OPENAI_API_KEY][$TELEGRAM_BOT_TOKEN][$MYAPP_SETTING]"`')
+    with (
+        patch("tools.skills_tool.SKILLS_DIR", tmp_path),
+        patch("agent.skill_preprocessing.load_skills_config", return_value=dict(CFG)),
+    ):
+        result = json.loads(registry.dispatch("skill_view", {"name": "env-skill"}))
+    assert "Env: [][][plain]" in result["content"]
+
+
+def test_snippet_of_a_served_profile_sees_that_profiles_environment(tmp_path, monkeypatch):
+    """One gateway process serves many profiles: the launch profile's ``.env`` names do not reach a
+    snippet run for another profile, whose own values do."""
+    from agent.skill_preprocessing import run_inline_shell
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    monkeypatch.setenv("MYAPP_AGENT_ID", "from-p1")
+    monkeypatch.setenv("LAUNCH_DOTENV_NAME", "launch-residue")
+    monkeypatch.setattr("hermes_cli.env_loader.launch_dotenv_keys", lambda: ["LAUNCH_DOTENV_NAME"])
+    monkeypatch.setattr("agent.secret_scope.is_multiplex_active", lambda: True)
+    monkeypatch.setattr("agent.secret_scope.current_secret_scope", lambda: {"MYAPP_AGENT_ID": "from-p2"})
+    token = set_hermes_home_override(str(tmp_path / "profiles" / "p2"))
+    try:
+        out = run_inline_shell('printf "%s" "[$MYAPP_AGENT_ID][$LAUNCH_DOTENV_NAME]"', tmp_path, 5)
+    finally:
+        reset_hermes_home_override(token)
+    assert out == "[from-p2][]"

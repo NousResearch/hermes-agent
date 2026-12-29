@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Slider } from '@/components/ui/slider'
 import { useI18n } from '@/i18n'
@@ -26,7 +27,7 @@ import {
   setCompletionSoundVariantId,
   setCompletionSoundVolume
 } from '@/store/completion-sound'
-import { $dockBounce, setDockBounce } from '@/store/dock-bounce'
+import { $dockBounce, DOCK_BOUNCE_MODES, setDockBounce } from '@/store/dock-bounce'
 import { $gateway } from '@/store/gateway'
 import { $hapticsMuted, setHapticsMuted } from '@/store/haptics'
 import {
@@ -159,6 +160,37 @@ function PhonePresenceRow() {
   )
 }
 
+/** macOS app only: how the Dock icon asks for attention alongside a notification. */
+function DockBounceRow({ disabled }: { disabled: boolean }) {
+  const { t } = useI18n()
+  const copy = t.settings.notifications
+  const mode = useStore($dockBounce)
+
+  return (
+    <ListRow
+      action={
+        <div aria-label={copy.dockBounce} role="group">
+          <SegmentedControl
+            disabled={disabled}
+            onChange={next => {
+              triggerHaptic('selection')
+
+              if (!setDockBounce(next)) {
+                notify({ kind: 'error', message: t.settings.config.autosaveFailed })
+              }
+            }}
+            options={DOCK_BOUNCE_MODES.map(id => ({ id, label: copy.dockBounceModes[id] }))}
+            value={mode}
+          />
+        </div>
+      }
+      description={copy.dockBounceDesc}
+      id={settingElementId(SETTING_IDS.notifications.dockBounce)}
+      title={copy.dockBounce}
+    />
+  )
+}
+
 function NotificationsAlertsCard({
   kindRows,
   prefs,
@@ -172,7 +204,6 @@ function NotificationsAlertsCard({
 }) {
   const { t } = useI18n()
   const copy = t.settings.notifications
-  const dockBounce = useStore($dockBounce)
 
   return (
     <SettingsCard classicClassName="">
@@ -183,20 +214,7 @@ function NotificationsAlertsCard({
         label={copy.enableAll}
         onChange={setNativeNotifyEnabled}
       />
-      {NATIVE_CONTROL_OFFERED.dockBounce() && (
-        <ToggleRow
-          checked={dockBounce}
-          description={copy.dockBounceDesc}
-          disabled={!prefs.enabled}
-          id={settingElementId(SETTING_IDS.notifications.dockBounce)}
-          label={copy.dockBounce}
-          onChange={enabled => {
-            if (!setDockBounce(enabled)) {
-              notify({ kind: 'error', message: t.settings.config.autosaveFailed })
-            }
-          }}
-        />
-      )}
+      {NATIVE_CONTROL_OFFERED.dockBounce() && <DockBounceRow disabled={!prefs.enabled} />}
       {!redesign && hostHas('browserNotifications') && <BrowserPermissionRow />}
       {kindRows.map(renderKind)}
       {redesign && hostHas('browserNotifications') && <BrowserPermissionRow />}

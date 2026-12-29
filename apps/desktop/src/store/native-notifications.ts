@@ -8,7 +8,7 @@ import { isBrowserHostedDesktop } from '@/lib/platform'
 import { persistString, storedString } from '@/lib/storage'
 
 import { recordFeatureToggle } from './desktop-metrics'
-import { dockBounceEnabled } from './dock-bounce'
+import { dockBounceMode } from './dock-bounce'
 import { $gateway } from './gateway'
 import { $hapticsMuted } from './haptics'
 import { withinNativeNotifyBaseline } from './notify-baseline'
@@ -401,7 +401,7 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
     body: input.body,
     coalesceKey: input.coalesceKey,
     coalesceTtlMs: input.coalesceTtlMs,
-    dockBounce: dockBounceEnabled(),
+    dockBounce: dockBounceMode(),
     focusSessionId: input.sessionId ? (storedSessionIdForRuntimeId(input.sessionId) ?? undefined) : undefined,
     icon: input.icon,
     kind: input.kind,
@@ -590,7 +590,7 @@ export async function sendTestNativeNotification(title: string, body: string): P
   }
 
   try {
-    return await bridge.notify({ body, dockBounce: dockBounceEnabled(), kind: 'turnDone', title })
+    return await bridge.notify({ body, dockBounce: dockBounceMode(), kind: 'turnDone', title })
   } catch {
     return false
   }

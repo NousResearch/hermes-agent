@@ -6,6 +6,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import type { HermesNotification } from './notification-types'
 
 const host = vi.hoisted(() => ({
+  bounce: vi.fn(),
   handle: vi.fn(),
   fromWebContents: vi.fn(),
   shown: [] as EventEmitter[],
@@ -13,6 +14,7 @@ const host = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
+  app: { dock: { bounce: host.bounce } },
   BrowserWindow: { fromWebContents: host.fromWebContents },
   ipcMain: { handle: host.handle },
   Notification: class extends EventEmitter {
@@ -38,6 +40,7 @@ function windowStub(focused = true) {
 }
 
 beforeEach(() => {
+  host.bounce.mockReset()
   host.handle.mockReset()
   host.fromWebContents.mockReset()
   host.shown.length = 0
@@ -136,11 +139,13 @@ it('delivers plugin callbacks to their source and falls back only for navigation
 })
 
 it.each([
-  ['darwin', undefined, true],
-  ['darwin', true, true],
-  ['darwin', false, false],
-  ['win32', false, true]
-] as const)('on %s, dockBounce=%s affects attention (%s) but not delivery', async (platform, dockBounce, flashes) => {
+  ['darwin', undefined, 'flash'],
+  ['darwin', 'persistent', 'flash'],
+  ['darwin', 'once', 'bounce'],
+  ['darwin', 'off', 'nothing'],
+  ['win32', 'once', 'flash'],
+  ['win32', 'off', 'flash']
+] as const)('on %s, dockBounce=%s asks for attention with %s and still delivers', async (platform, dockBounce, attention) => {
   const source = windowStub(false)
   host.fromWebContents.mockReturnValue(source)
   const focusWindow = vi.fn()
@@ -150,9 +155,27 @@ it.each([
 
   expect(await notify({ sender: source.webContents }, payload)).toBe(true)
   expect(host.shown).toHaveLength(1)
-  expect(source.flashFrame.mock.calls).toEqual(flashes ? [[true]] : [])
+  expect(source.flashFrame.mock.calls).toEqual(attention === 'flash' ? [[true]] : [])
+  expect(host.bounce.mock.calls).toEqual(attention === 'bounce' ? [['informational']] : [])
   host.shown[0].emit('click')
   expect(focusWindow).toHaveBeenCalledWith(source)
+})
+
+it('bounces the Dock once per notification when the window is unfocused', async () => {
+  const source = windowStub(false)
+  host.fromWebContents.mockReturnValue(source)
+  registerNativeNotifications({ getMainWindow: () => null, focusWindow: vi.fn(), platform: 'darwin' })
+  const notify = host.handle.mock.calls[0][1]
+  const send = (sessionId: string) =>
+    notify({ sender: source.webContents }, { dockBounce: 'once', kind: 'turnDone', sessionId, title: 'Done' })
+
+  await send('a')
+  await send('b')
+  expect(host.bounce).toHaveBeenCalledTimes(2)
+
+  source.isFocused.mockReturnValue(true)
+  await send('c')
+  expect(host.bounce).toHaveBeenCalledTimes(2)
 })
 
 it('flashes an unfocused source window until it regains focus, and leaves a focused one alone', async () => {

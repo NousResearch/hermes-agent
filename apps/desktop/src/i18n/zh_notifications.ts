@@ -5,7 +5,8 @@ export const zhNotifications = {
   enableAll: '启用通知',
   enableAllDesc: '关闭后静音下方所有通知。',
   dockBounce: '让程序坞图标跳动',
-  dockBounceDesc: 'Hermes 在后台收到通知时，程序坞中的图标会跳动。',
+  dockBounceDesc: '在后台收到通知时，Hermes 图标是否跳动。',
+  dockBounceModes: { off: '关闭', once: '一次', persistent: '直到打开' },
   focusedHint: '完成提醒仅在 Hermes 处于后台时触发。',
   kinds: {
     approval: {

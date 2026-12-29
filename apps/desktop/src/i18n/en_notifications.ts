@@ -5,7 +5,8 @@ export const enNotifications = {
   enableAll: 'Enable notifications',
   enableAllDesc: 'Off silences every notification below.',
   dockBounce: 'Bounce Dock icon',
-  dockBounceDesc: 'Bounce the Hermes icon when a notification arrives while the app is in the background.',
+  dockBounceDesc: 'Whether the Hermes icon bounces when a notification arrives in the background.',
+  dockBounceModes: { off: 'Off', once: 'Once', persistent: 'Until opened' },
   focusedHint: 'Completion alerts only fire while Hermes is in the background.',
   kinds: {
     approval: {

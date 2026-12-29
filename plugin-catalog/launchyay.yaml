@@ -1,0 +1,18 @@
+name: launchyay
+title: LaunchYay
+repo: https://github.com/LaunchYay/launchyay-mcp
+sha: 48ab592a5f7a462749adb535d76e3a90ae6df4f7
+version: "1.1.0"
+description: "Get a product ready for its launch: check its home page the way visitors, chat apps and search engines get it, mend what is wrong in the code, then launch it on LaunchYay. Agent Plugins v1 package (plugin.json, mcp.json and two skills). Disclosure: the page check is a Python script that opens the address you give it, its share picture, robots.txt and some of its own links. The hosted server at launchyay.com signs in with your own LaunchYay account (OAuth) and hands in a launch only after you confirm. No environment variables, telemetry or self-updater."
+maintainer: LaunchYay
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://launchyay.com/assistants
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

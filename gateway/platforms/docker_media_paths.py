@@ -424,7 +424,7 @@ def _on_link(path: Path, mounts: list[tuple[Path, Path]]) -> bool:
             try:
                 if stat.S_ISLNK(os.lstat(at).st_mode):
                     return True
-            except (OSError, ValueError):  # missing; ValueError: a NUL in the configured home
+            except OSError:  # missing
                 break
     return False
 
@@ -437,7 +437,8 @@ def _container_link_targets(env, homes: list[Path]) -> list[Path]:
     seen = [(host, _container_path(str(container))) for host, container in live_container_mounts(env)]
     mounts = [(host, container) for host, container in seen if host is not None]
     profiles = [home / ".hermes" / "profiles" for home in homes]  # a link there hides the names from this machine
-    linked = [path.as_posix() for path in (*_credential_stores(homes, mounts), *profiles) if _on_link(path, mounts)]
+    linked = [spelled for path in (*_credential_stores(homes, mounts), *profiles)
+              if "\0" not in (spelled := path.as_posix()) and _on_link(path, mounts)]  # a NUL in the configured home
     ask = getattr(env, "real_paths", None)  # only the Docker backend has links this machine reads another way
     led: list[Path] = []
     for path, to in ((Path(p), Path(real)) for p, real in (ask(linked).items() if ask and linked else ())):

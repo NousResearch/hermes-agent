@@ -419,6 +419,8 @@ class _MountedSandbox:
     def real_paths(self, paths):
         """``readlink -f`` in the container: the target of a link is looked up in its mounts again."""
         self.asked += 1
+        if any("\0" in path for path in paths):
+            raise ValueError("embedded null byte")  # what starting a process with such an argument does
         mounts = sorted(((Path(c), Path(h)) for h, c in self.container_mounts() if h), key=lambda m: -len(m[0].parts))
 
         def real(path, hops=0):
@@ -520,21 +522,25 @@ def linked(home, inferred, sandbox, monkeypatch):
     ("session_old", "/workspace", {"workspace/.netrc": "/data/netrc"}, "netrc"),
     ("session_old", "/workspace/a/b", {"workspace/a": "/data"}, "b/.netrc"),  # a folder on the way to the home
     ("default", "/root", {"home/.npmrc": ".npmrc", "home/.netrc": "/data/netrc"}, "netrc"),  # beside a loop
-    ("default", "/root/a\0b", {"home/.netrc": "/data/netrc"}, "netrc"),  # beside a home no folder can have
+    ("default", "/root/.ssh/a\0b", {"home/.ssh": "/data/keys"}, "keys/id_rsa"),  # beside a home no folder can have
     ("default", "/root", {"home/.hermes/profiles/work/auth.json": "/data/netrc"}, "netrc"),
     # the profile names are in the folder the link leads to
     ("default", "/root", {"home/.hermes": "/data/hermes"}, "hermes/profiles/work/auth.json"),
     ("default", "/root", {"home/.hermes/profiles": "/data/profiles"}, "profiles/work/home/.netrc"),
+    ("session_old", "/workspace", {"workspace/.hermes": "/data/hermes"}, "hermes/profiles/work/auth.json"),
 ])
 def test_sandbox_credentials_linked_to_a_container_path_are_refused(linked, name, container_home, links, secret):
     """A link made inside the container names a container path, which is another place on this machine."""
     run, dotfiles, _sandboxes = linked
-    (dotfiles / secret).parent.mkdir(parents=True, exist_ok=True)
-    (dotfiles / secret).write_text("x", encoding="utf-8")
+    beside = (dotfiles / secret).with_name("plan.txt")  # an ordinary file next to it, in a profile too
+    for path in (dotfiles / secret, beside):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
     kept = run(links, [f"/data/{secret}", "/data/notes.txt"], name=name, container_home=container_home)
     assert kept == [("dotfiles", "notes.txt")]
     assert validate_media_delivery_path(str(dotfiles / secret)) is None
     assert validate_media_delivery_path(str(dotfiles / "report.pdf")) == str(dotfiles / "report.pdf")
+    assert validate_media_delivery_path(str(beside)) == (None if "home/.ssh" in links else str(beside))
 
 
 @pytest.mark.platforms("posix")
@@ -585,6 +591,8 @@ def test_a_container_is_asked_only_about_a_link_and_may_not_answer(linked, monke
     report, secret = str(dotfiles / "report.pdf"), str(dotfiles / "netrc")
     (sandboxes / "default" / "home" / "report-link.pdf").parent.mkdir(parents=True)
     (sandboxes / "default" / "home" / "report-link.pdf").symlink_to("/data/report.pdf")
+    dotfiles.mkdir()
+    (dotfiles / ".netrc").symlink_to("netrc")  # a link in a folder that does not hold the home
     assert run({}, ["/data/report.pdf"]) == [("dotfiles", "report.pdf")]
     assert validate_media_delivery_path(report) == report
     assert _active_environments["sandbox-of-the-turn"].asked == 0

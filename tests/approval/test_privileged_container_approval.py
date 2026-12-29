@@ -1,0 +1,104 @@
+"""Starting a privileged container, or a privileged exec into one, needs approval."""
+
+import os
+import subprocess
+import sys
+
+import pytest
+
+import approval.gate as approval_module
+from approval import context as approval_context
+from approval.gate import check_all_command_guards, detect_dangerous_command
+from gateway.session_context import clear_session_vars, reset_session_vars, set_session_vars
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DESCRIPTION = "docker/podman run/create/exec --privileged (container with host-level access)"
+
+
+@pytest.mark.parametrize("command", [
+    "docker run --privileged alpine id",
+    "docker run --rm -it --privileged --pid=host alpine sh",
+    "docker run -d --name web --privileged=true nginx",
+    "docker create --privileged alpine",
+    "docker exec --privileged web sh",
+    "docker exec -it --privileged web sh",
+    "podman run --privileged alpine id",
+    "podman create --privileged alpine",
+    "podman exec --privileged web sh",
+    "docker container run --privileged alpine id",
+    "podman container exec --privileged web sh",
+    "docker compose exec --privileged web sh",
+    "docker compose -f stack.yml exec --privileged web sh",
+    "docker-compose exec --privileged web sh",
+    "docker --debug run --privileged alpine id",
+    "docker --log-level  warn run --privileged alpine id",
+    "sudo docker run --privileged alpine id",
+    # The usual multi-line spelling, and a value with a separator before the flag.
+    "docker run -d \\\n  --name web \\\n  --privileged \\\n  nginx",
+    "docker run -e 'GREETING=a;b' --privileged alpine id",
+    'docker run "--privileged" alpine id',
+    "cd /srv/app && docker run --privileged alpine id",
+])
+def test_privileged_container_requires_approval(command):
+    assert detect_dangerous_command(command) == (True, DESCRIPTION, DESCRIPTION), command
+
+
+@pytest.mark.parametrize("command", [
+    "docker run --rm alpine true",
+    "docker run --privileged=false alpine id",
+    "docker run --privileged=0 alpine id",
+    "docker run --cap-add=NET_ADMIN alpine id",
+    "docker run --security-opt no-new-privileges alpine id",
+    "docker exec -it web sh",
+    "docker exec -u root web sh",
+    "docker create alpine",
+    "docker ps --filter label=privileged",
+    "docker inspect --format '{{.HostConfig.Privileged}}' web",
+    "docker run --help | grep -- --privileged-something",
+    "docker run alpine echo no--privileged",
+    "podman run --rm alpine true",
+    "docker compose up -d",
+    "grep -rn -- --privileged deploy/",
+    "systemctl enable app",
+    "git push origin main",
+])
+def test_ordinary_container_commands_stay_ungated(command):
+    assert detect_dangerous_command(command) == (False, None, None), command
+
+
+def test_unattended_job_is_refused_and_plain_run_is_not(monkeypatch):
+    monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    for name in ("HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_YOLO_MODE", "HERMES_EXEC_ASK"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(approval_module, "_YOLO_MODE_FROZEN", False)
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
+    monkeypatch.setattr(approval_context, "_get_cron_approval_mode", lambda: "deny")
+    approval_module._permanent_approved.clear()
+    approval_module.clear_session("default")
+    reset_session_vars()
+
+    tokens = set_session_vars(cron_session="1")
+    try:
+        privileged = check_all_command_guards("docker run --privileged alpine id", "local")
+        plain = check_all_command_guards("docker run --rm alpine id", "local")
+    finally:
+        clear_session_vars(tokens)
+        reset_session_vars()
+
+    assert privileged["approved"] is False
+    assert plain["approved"] is True
+
+
+def test_long_commands_finish_and_still_reach_the_flag():
+    # Subprocess timeout: a regressed pattern holds the GIL in `re`, which would hang pytest.
+    code = '''
+from approval.detection.patterns import detect_dangerous_command
+flags = "--opt val --flag=x -q - " * 58
+assert detect_dangerous_command(f"docker {flags}run {flags}--privileged alpine id")[0] is True
+assert detect_dangerous_command(f"docker {flags}run {flags}alpine id")[0] is False
+many = "docker run --rm alpine true; " * 400
+assert detect_dangerous_command(many)[0] is False
+assert detect_dangerous_command(many + "docker run --privileged alpine id")[0] is True
+'''
+    env = {**os.environ, "PYTHONPATH": REPO_ROOT}
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=20, cwd=REPO_ROOT, env=env)

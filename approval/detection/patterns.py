@@ -776,6 +776,10 @@ DANGEROUS_PATTERNS = [
     (r'\bdocker(?:-compose|\s+compose)\s+' + _GLOBAL_FLAGS + r'rm\b', "docker compose rm (container destruction)"),
     (r'\b(?:docker|podman)\s+' + _GLOBAL_FLAGS + r'volume\s+(?:rm|remove|prune)\b', "docker/podman volume rm/prune (volume data destruction)"),
     (r'\b(?:docker|podman)\s+' + _GLOBAL_FLAGS + r'(?:container\s+prune|system\s+(?:prune|reset))\b', "docker/podman container/system prune, podman system reset (deletes stopped containers and unused data)"),
+    # A privileged container (or a privileged exec into one) has the host's devices and capabilities, unlike any other
+    # container start. Read to the end of the text: the flag usually sits on a later, backslash-continued line.
+    (r'\b(?:docker|podman)(?:-compose)?\s+' + _GLOBAL_FLAGS + r'(?:(?:container|compose)\s+' + _GLOBAL_FLAGS + r')?(?:run|create|exec)\b.*?(?<!\S)--privileged(?![\w-]|=(?:false|f|0)(?!\S))',
+     "docker/podman run/create/exec --privileged (container with host-level access)"),
     # Gateway protection: never start gateway outside systemd management
     (r'gateway\s+run\b.*(&\s*$|&\s*;|\bdisown\b|\bsetsid\b)', "start gateway outside systemd (use 'systemctl --user restart hermes-gateway')"),
     (r'\bnohup\b.*gateway\s+run\b', "start gateway outside systemd (use 'systemctl --user restart hermes-gateway')"),

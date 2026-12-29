@@ -13,7 +13,7 @@ browser act on, streamed live into Hermes Desktop. Watch what the agent does,
 to. The agent keeps working after you close the app or turn off your laptop; the
 screen lives on that machine, not on your laptop. If the gateway runs its
 `terminal` in a sandbox (`terminal.backend: docker`, `ssh`, or a streaming plugin backend such as `singularity`),
-the screen lives **inside that sandbox** instead, alongside the shell, and the
+the screen lives **inside that sandbox** by default, alongside the shell, and the
 agent's `computer_use` and the browser on that screen act there (see
 [Where the screen runs](#where-the-screen-runs), and
 [what stays on the gateway host](#what-stays-on-the-gateway-host)).
@@ -269,13 +269,14 @@ it, so the restarted gateway re-attaches to a still-running sandbox, and
 Placement moves the screen and the Chromium on it. With a sandboxed terminal
 these still run on the gateway host, as the user Hermes runs as:
 
-- **The Python in every `browser_exec` call.** It drives the sandbox's Chromium
-  from outside, and can read the host's files and start programs there.
+- **The Python in every `browser_exec` call**, whichever browser the call drives. It
+  can read the host's files and start programs there.
 - **Your own browser profile**, when `browser.use_real_profile` is on.
 - **Lightpanda**, when `browser.engine: lightpanda` is set.
 
-If nothing the agent does may touch the host, turn the `browser` toolset off in
-`hermes tools`, or run all of Hermes in a container.
+Turning the `browser` toolset off in `hermes tools` closes these three. It does not
+confine the rest of the agent: if nothing it does may touch the host, run all of
+Hermes in a container.
 
 ### The sandbox image
 

@@ -93,10 +93,11 @@ surface) gets no browser.
 "Your machine" is the one running Hermes, with the files, network and permissions
 of the user Hermes runs as. That stays true when `terminal.backend` is `docker`,
 `ssh` or a cloud sandbox, and whichever browser the call drives: the browser may
-be in the sandbox or in the cloud, the Python is not. If you sandbox the terminal
-to keep the agent off this machine, turn the `browser` toolset off in
-`hermes tools`, or run all of Hermes in a container (see
-[Security](../security.md#execute-code-scripts) for how these scripts are approved).
+be in the sandbox or in the cloud, the Python is not. Turning the `browser`
+toolset off in `hermes tools` closes this path. To keep everything the agent does
+off this machine, run all of Hermes in a container: `execute_code`, MCP servers and
+plugins are not covered by a sandboxed terminal either. How these scripts are
+approved: [Security](../security.md#execute-code-scripts).
 :::
 
 The driver is [browser-harness](https://github.com/browser-use/browser-use), the

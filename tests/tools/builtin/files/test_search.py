@@ -459,6 +459,24 @@ def test_zero_match_hint_leaves_out_files_read_file_refuses(tmp_path, monkeypatc
         assert ".env" not in warning
 
 
+def test_zero_match_hint_judges_a_file_given_as_one_of_several_roots(tmp_path, monkeypatch):
+    # rg prints a bare count for a single file, so the hint has to take the name from the root.
+    _bind_local(monkeypatch, tmp_path)
+    if shutil.which("rg") is None:
+        pytest.skip("rg not installed")
+    env, one, two = tmp_path / ".env", tmp_path / "one.txt", tmp_path / "two.txt"
+    env.write_text("KEY=tok-TEST\n", encoding="utf-8")
+    one.write_text("nothing\n", encoding="utf-8")
+    two.write_text("Tok-Test\n", encoding="utf-8")
+
+    blocked_only = _j(search_tool("TOK-te", path=f"{env}, {one}", task_id="t-zm-file-root"))
+    assert "match(es)" not in blocked_only["warning"], blocked_only
+    # The readable file keeps its hint although the refused one had the same count.
+    mixed = _j(search_tool("TOK-te", path=f"{env}, {two}", task_id="t-zm-file-roots"))["warning"]
+    assert mixed.count("1 case-insensitive match(es) in 1 file(s)") == 1 and "two.txt" in mixed
+    assert ".env" not in mixed
+
+
 def test_missing_relative_path_hint_lists_dash_named_parent(tmp_path):
     # An absolute parent starts with `/` and is never an ls option; the relative spelling
     # `--width/gone` is what the `--` separator protects.

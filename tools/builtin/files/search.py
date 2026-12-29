@@ -1093,7 +1093,7 @@ class Searcher:
             for line in (probe.stdout or "").strip().splitlines():
                 p, _sep, n = line.rpartition(":")
                 if n.isdigit():
-                    hits.append((p, int(n)))
+                    hits.append((p or path, int(n)))  # a single-file root prints a bare count
             if hits:
                 return ZeroMatchHint(template, tuple(hits))
         return None

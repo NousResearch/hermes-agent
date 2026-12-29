@@ -1,4 +1,5 @@
 import asyncio
+import sys
 import pytest
 
 from pathlib import Path
@@ -882,6 +883,49 @@ async def test_credential_named_artifacts_stay_on_the_board(kanban_home, tmp_pat
     assert uploaded == set(ordinary)
     skipped = [r.getMessage() for r in caplog.records if "not uploading" in r.getMessage()]
     assert len(skipped) == len(withheld) + 4  # and the three declared outside the workspace, and the summary's
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned, board", [(False, None), (True, None), (True, "other")])
+async def test_attached_dotfiles_are_judged_by_their_dotted_name(kanban_home, tmp_path, monkeypatch, pinned, board):
+    """Attaching drops the leading dot, so ``.env`` is listed as ``env``. The upload still leaves it out, but
+    sends documents that merely start with ``env`` and files outside the board that never had a dot. A board
+    named on attach keeps its own folder even while another one is pinned."""
+    from gateway.kanban_watchers import GatewayKanbanWatchersMixin
+    from gateway.platforms import base
+
+    monkeypatch.setattr(base, "_HERMES_ROOT", kanban_home)
+    if pinned:
+        monkeypatch.setenv("HERMES_KANBAN_ATTACHMENTS_ROOT", str(tmp_path / "pinned"))
+    secret = (".env", ".ENV.local", ".env.prod", ".env.production.bak", ".env-ci", ".env2", ".envrc", ".netrc", ".npmrc",
+              ".git-credentials", ".anthropic_oauth.json")
+    ordinary = (".env.example", "env.md", "env.py", "env.js", "env_report.pdf", "envelope.json", "environment.lock", "envoy", "notes.md")
+    with kbc.connect_closing() as conn:
+        tid = kb.create_task(conn, title="deliver", assignee="worker1")
+        for name in (*secret, *secret, *ordinary):
+            kb.store_attachment_bytes(conn, tid, name, b"tok-TEST", board=board)
+        attached = [a.stored_path for a in kb.list_attachments(conn, tid)]
+    stored = {Path(p).name for p in attached}
+    assert {"env", "env (1)", "env (1).prod", "npmrc (1)"} <= stored
+    elsewhere = [tmp_path / "env.local.d" / name for name in ("npmrc", "env.prod")]
+    elsewhere[0].parent.mkdir()
+    for path in elsewhere:
+        path.write_text("x", encoding="utf-8")
+
+    adapter = MagicMock(send_document=AsyncMock(), send=AsyncMock())
+    deliver = GatewayKanbanWatchersMixin._deliver_kanban_artifacts
+    listed = [*attached, *map(str, elsewhere)]
+    await deliver(None, adapter=adapter, chat_id="chat1", metadata={}, event_payload={"artifacts": listed}, task=None)
+
+    uploaded = [Path(call.kwargs["file_path"]) for call in adapter.send_document.await_args_list]
+    sent = sorted([*elsewhere, *(Path(attached[0]).parent / name.lstrip(".") for name in ordinary)])
+    assert sorted(uploaded) == sent
+
+    adapter.send_document.reset_mock()  # without the filter nothing is sent
+    monkeypatch.setitem(sys.modules, "gateway.kanban.artifacts", None)
+    with pytest.raises(ImportError):
+        await deliver(None, adapter=adapter, chat_id="chat1", metadata={}, event_payload={"artifacts": listed}, task=None)
+    adapter.send_document.assert_not_awaited()
 
 
 @pytest.mark.asyncio

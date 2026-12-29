@@ -1,0 +1,49 @@
+"""A ``terminal.<setting>`` list from the effective config, built once per profile home and rebuilt when
+the user's or the administrator's config file changes (``env_passthrough``, ``credential_files``)."""
+
+from typing import Any, Callable, TypeVar
+
+from hermes_cli import managed_scope
+# Only names a gateway started before an update already holds: it may load this module after the
+# files on disk moved on.
+from hermes_cli.config import _load_config_cache_sig, cfg_get, get_config_path
+from hermes_cli.config_effective import load_user_config_effective
+
+T = TypeVar("T")
+
+
+def _momentary(exc: Exception) -> bool:
+    """An I/O error says nothing about the file, so nothing is remembered under its signature. A
+    refused or malformed file stays that way until its signature changes."""
+    return isinstance(exc, OSError) and not isinstance(exc, PermissionError)
+
+
+def config_list(memo: dict[str, tuple[Any, T]], home_key: str, setting: str, build: Callable[[list], T]) -> T:
+    """*build* of the list at ``terminal.<setting>``, kept in *memo* as ``(config signature, value)``.
+
+    The signature covers both files; a bare (mtime, size) of config.yaml missed managed edits and
+    mtime-preserving replacements. An unreadable managed file changes nothing: without it the user's own
+    list would replace the administrator's. For the user's file the loader's last good copy answers."""
+    sig = _load_config_cache_sig(get_config_path())[1]
+    cached = memo.get(home_key)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+    keep = True
+    try:
+        managed_scope.load_managed_config(strict=True)
+    except Exception as exc:  # health: allow BLE001 -- any failed managed read keeps the list in force
+        keep = not _momentary(exc)
+        if cached is not None:
+            if keep:
+                memo[home_key] = (sig, cached[1])
+            return cached[1]
+    try:
+        config = load_user_config_effective(fail_closed=True)
+    except Exception as exc:  # health: allow BLE001 -- whatever the strict read raises, the loader's last good config answers
+        keep = keep and not _momentary(exc)
+        config = load_user_config_effective()
+    items = cfg_get(config, "terminal", setting)
+    value = build(items if isinstance(items, list) else [])
+    if keep:
+        memo[home_key] = (sig, value)
+    return value  # not read back: a session reset in another thread may have emptied the memo

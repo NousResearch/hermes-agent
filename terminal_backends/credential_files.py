@@ -16,9 +16,8 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
+from terminal_backends.config_list import config_list
 from terminal_backends.terminal_scope import bound_terminal_task
-from hermes_cli.config import _load_config_cache_sig, cfg_get, get_config_path
-from hermes_cli.config_effective import load_user_config_effective
 from hermes_cli.home_data_layout import SKILL_UNMOUNTABLE_SUBPATHS
 from hermes_constants import get_default_hermes_root, get_hermes_dir, get_hermes_home, hermes_home_key
 
@@ -187,47 +186,33 @@ def _load_config_files() -> list[dict[str, str]]:
     """Load ``terminal.credential_files`` from config.yaml (cached per profile home: the
     multiplexed gateway must never mount the launch profile's credential files into a
     secondary profile's sandbox). Re-read when either config file changes, so removing a
-    mount takes effect on the next sandbox without a restart."""
+    mount takes effect on the next sandbox without a restart (:func:`config_list`)."""
     home_key = hermes_home_key()
-    try:
-        sig = _load_config_cache_sig(get_config_path())[1]
-    except OSError:
-        sig = None
-    cached = _config_files.get(home_key)
-    if cached is not None and cached[0] == sig:
-        return cached[1]
-
-    result: list[dict[str, str]] = []
-    transient = False
     try:
         # Effective user config: an administrator may pin the mount list in the managed
         # scope (/etc/hermes/config.yaml), which read_raw_config() does not see.
-        hermes_home = get_hermes_home()
-        try:
-            config = load_user_config_effective(fail_closed=True)
-        except Exception as e:  # health: allow BLE001 -- whatever the strict read raises, the loader's last good config answers
-            # The last good config; after an I/O error not kept under the file's signature.
-            transient = isinstance(e, OSError)
-            config = load_user_config_effective()
-        cred_files = cfg_get(config, "terminal", "credential_files")
-        for item in cred_files if isinstance(cred_files, list) else []:
-            rel = item.strip() if isinstance(item, str) else ""
-            if not rel:
-                continue
-            resolved_path = _contained_host_path(
-                rel, hermes_home,
-                "credential_files: rejected absolute config path %r",
-                "credential_files: rejected config path traversal %r (%s)")
-            # Config/managed mounts must honor the same master-store read guard as
-            # skill registrations: containment alone does not protect auth.json.
-            if (resolved_path is not None and resolved_path.is_file()
-                    and _read_guard_allows_mount(rel, resolved_path, hermes_home, _CONFIG_REFUSALS)):
-                result.append(_mount(resolved_path, f"/root/.hermes/{rel}"))
+        return config_list(_config_files, home_key, "credential_files", _config_mounts)
     except Exception as e:
-        logger.warning("Could not read terminal.credential_files from config: %s", e)
+        logger.warning("Could not read terminal.credential_files from config: %s", e, exc_info=True)
+        return []
 
-    if not transient:
-        _config_files[home_key] = (sig, result)
+
+def _config_mounts(cred_files: list) -> list[dict[str, str]]:
+    hermes_home = get_hermes_home()
+    result: list[dict[str, str]] = []
+    for item in cred_files:
+        rel = item.strip() if isinstance(item, str) else ""
+        if not rel:
+            continue
+        resolved_path = _contained_host_path(
+            rel, hermes_home,
+            "credential_files: rejected absolute config path %r",
+            "credential_files: rejected config path traversal %r (%s)")
+        # Config/managed mounts must honor the same master-store read guard as
+        # skill registrations: containment alone does not protect auth.json.
+        if (resolved_path is not None and resolved_path.is_file()
+                and _read_guard_allows_mount(rel, resolved_path, hermes_home, _CONFIG_REFUSALS)):
+            result.append(_mount(resolved_path, f"/root/.hermes/{rel}"))
     return result
 
 

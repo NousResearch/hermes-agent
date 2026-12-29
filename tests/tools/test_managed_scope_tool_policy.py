@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 
 from hermes_cli import managed_scope
+from hermes_cli.config_effective import load_user_config_effective
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from terminal_backends import credential_files, env_passthrough
 from utils import url_safety
@@ -90,6 +91,40 @@ def test_managed_env_passthrough_revocation_needs_no_restart(managed_profile):
 
     assert env_passthrough.is_env_passthrough("MANAGED_ONLY_VAR") is False
     assert env_passthrough.is_env_passthrough("OTHER_MANAGED_VAR") is True
+
+
+@pytest.mark.parametrize("failure", ["unreadable once", "malformed"])
+def test_failed_managed_read_keeps_the_administrators_lists(managed_profile, monkeypatch, failure):
+    """A managed edit whose read fails must not put the user's own lists in force. The edit applies
+    once the file can be read."""
+    (managed_profile / "user-creds.json").write_text("{}\n", encoding="utf-8")
+    (managed_profile / "config.yaml").write_text(
+        "terminal:\n  env_passthrough: [USER_ONLY_VAR]\n  credential_files: [user-creds.json]\n", encoding="utf-8")
+
+    def in_force() -> tuple:
+        return (env_passthrough.is_env_passthrough("MANAGED_ONLY_VAR"), env_passthrough.is_env_passthrough("USER_ONLY_VAR"),
+                [m["container_path"] for m in credential_files.get_credential_file_mounts()])
+    administrators = (True, False, ["/root/.hermes/managed-creds.json"])
+    assert in_force() == administrators
+
+    managed_dir = managed_scope.get_managed_dir()
+    assert managed_dir is not None
+    managed_file = managed_dir / "config.yaml"
+    if failure == "malformed":
+        managed_file.write_text("terminal: [\n", encoding="utf-8")
+        assert in_force() == administrators
+    managed_file.write_text(
+        _MANAGED_CONFIG.replace("    - MANAGED_ONLY_VAR\n", "    - MANAGED_ONLY_VAR\n    - ADDED_VAR\n"), encoding="utf-8")
+    if failure == "unreadable once":
+        def unreadable(_path):
+            raise OSError(5, "Input/output error")
+        with monkeypatch.context() as failing:
+            failing.setattr(managed_scope, "_parse_managed_config", unreadable)
+            load_user_config_effective()  # any other reader of the config during the failure
+            assert in_force() == administrators
+            assert not env_passthrough.is_env_passthrough("ADDED_VAR")
+    assert in_force() == administrators
+    assert env_passthrough.is_env_passthrough("ADDED_VAR")
 
 
 def test_managed_credential_files_are_mounted(managed_profile):

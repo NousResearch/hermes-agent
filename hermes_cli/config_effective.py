@@ -213,7 +213,12 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
             root_is_mapping = True
 
         env_snapshot = _config._env_ref_snapshot(raw)
-        managed = managed_scope.load_managed_config()
+        try:
+            managed = managed_scope.load_managed_config(strict=True)
+        except Exception as exc:  # health: allow BLE001 -- the overlay below logs it and goes on without the layer
+            managed = {}
+            # After a momentary I/O error a result without the managed layer must not outlive this read.
+            recovered = recovered or (isinstance(exc, OSError) and not isinstance(exc, PermissionError))
         if managed:
             _config._env_ref_snapshot(managed, env_snapshot)
         effective = _effective(raw)

@@ -9,10 +9,9 @@ from __future__ import annotations
 import logging
 from typing import Iterable
 from agent import secret_scope
-from hermes_cli.config import _load_config_cache_sig, cfg_get, get_config_path
-from hermes_cli.config_effective import load_user_config_effective
 from hermes_cli.profile_env import is_global_env
 from hermes_constants import hermes_home_key
+from terminal_backends.config_list import config_list
 
 logger = logging.getLogger(__name__)
 
@@ -104,52 +103,29 @@ def _accepted(names, refusal_msg: str):
 def _load_config_passthrough() -> frozenset[str]:
     """Load ``terminal_backends.env_passthrough`` from config.yaml (cached). Same credential
     filter as register_env_passthrough: operator config must not tunnel provider
-    credentials into sandbox children either (GHSA-rhgp-j443-p4rf)."""
+    credentials into sandbox children either (GHSA-rhgp-j443-p4rf).
+
+    Effective user config: operator policy may come from the managed scope
+    (/etc/hermes/config.yaml), which read_raw_config() does not see. A revocation in either file
+    reaches the next spawn without a restart (:func:`config_list`)."""
     try:
         home_key = hermes_home_key()
     except (RuntimeError, OSError):
         # No resolvable home (stripped environ in a sandbox child): nothing to scope by.
         home_key = ""
-    # A revocation must reach the next spawn without a restart. The allowlist comes from the
-    # user config.yaml AND the managed overlay, so the key covers both files; a bare
-    # (mtime, size) of config.yaml missed managed edits and mtime-preserving replacements.
-    # Only names a gateway started before an update already holds: it may load this module after
-    # the files on disk moved on.
     try:
-        sig = _load_config_cache_sig(get_config_path())[1]
-    except (RuntimeError, OSError):
-        sig = None
-    cached = _config_passthrough.get(home_key)
-    if cached is not None and cached[0] == sig:
-        return cached[1]
-    result: set[str] = set()
-    transient = False
-    try:
-        # Effective user config: operator policy may come from the managed scope
-        # (/etc/hermes/config.yaml), which read_raw_config() does not see.
-        try:
-            config = load_user_config_effective(fail_closed=True)
-        except Exception as e:  # health: allow BLE001 -- whatever the strict read raises, the loader's last good config answers
-            # The last good config. An I/O error says nothing about the file, so that is not
-            # kept under its signature; broken YAML stays broken until the file changes.
-            transient = isinstance(e, OSError)
-            config = load_user_config_effective()
-        passthrough = cfg_get(config, "terminal", "env_passthrough")
-        items = passthrough if isinstance(passthrough, list) else ()
-        result.update(_accepted((i.strip() for i in items if isinstance(i, str)), (
-            "env passthrough: refusing to register Hermes "
-            "provider credential %r from config.yaml (blocked "
-            "by _HERMES_PROVIDER_ENV_BLOCKLIST). Operator "
-            "configuration must not override the execute_code "
-            "sandbox's credential scrubbing; see "
-            "GHSA-rhgp-j443-p4rf."
-        )))
+        return config_list(_config_passthrough, home_key, "env_passthrough", lambda items: frozenset(
+            _accepted((i.strip() for i in items if isinstance(i, str)), (
+                "env passthrough: refusing to register Hermes "
+                "provider credential %r from config.yaml (blocked "
+                "by _HERMES_PROVIDER_ENV_BLOCKLIST). Operator "
+                "configuration must not override the execute_code "
+                "sandbox's credential scrubbing; see "
+                "GHSA-rhgp-j443-p4rf."
+            ))))
     except Exception as e:
         logger.debug("Could not read tools.env_passthrough from config: %s", e)
-    names = frozenset(result)
-    if not transient:
-        _config_passthrough[home_key] = (sig, names)
-    return names
+        return frozenset()
 
 
 def is_env_passthrough(var_name: str) -> bool:

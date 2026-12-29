@@ -87,6 +87,22 @@ def test_effective_is_user_plus_managed_plus_env_with_no_defaults(homes):
     }
 
 
+def test_a_momentary_managed_read_error_is_not_remembered(homes, monkeypatch):
+    """One I/O error on the managed file drops the administrator's values from that read only."""
+    from hermes_cli import managed_scope
+
+    home, managed = homes
+    _write(home / "config.yaml", USER_YAML)
+    _write(managed / "config.yaml", MANAGED_YAML)
+
+    def unreadable(_path):
+        raise OSError(5, "Input/output error")
+    with monkeypatch.context() as failing:
+        failing.setattr(managed_scope, "_parse_managed_config", unreadable)
+        assert load_user_config_effective()["display"]["skin"] == "user-skin"
+    assert load_user_config_effective()["display"]["skin"] == "managed-skin"
+
+
 def test_broken_yaml_serves_last_good_and_fail_closed_raises(homes):
     """A torn mid-edit write must not silently drop user overrides: the fail-open path serves the last
     successfully parsed user file through the same pipeline; ``fail_closed`` surfaces the error to

@@ -24,6 +24,7 @@ import os
 import re
 import stat
 from contextlib import contextmanager
+from functools import cache
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Optional
 
@@ -239,6 +240,21 @@ def _bundled_dirs() -> dict[str, str]:
     if shared is not None:
         shared["dirs"] = dirs
     return dirs
+
+
+@cache
+def _shipped_plugins(root: Path) -> dict[str, str]:
+    try:
+        return {name: tree.relative_to(root).as_posix() for tree, _key, name in _walk(root)}
+    except ValueError:
+        return {}
+
+
+def shipped_plugin(name: str) -> Optional[str]:
+    """Where the plugin named *name* that ships with Hermes lives under the bundled dir
+    (``cron_providers/chronos``), those with their own discovery included, or ``None``. Read once per process:
+    a catalog listing asks for every entry."""
+    return _shipped_plugins(bundled_plugins_dir()).get(name)
 
 
 def _winners(plugins_dir: Path, unreadable: Optional[list] = None) -> dict[str, tuple[Path, str]]:

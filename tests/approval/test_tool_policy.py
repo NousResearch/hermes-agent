@@ -17,6 +17,7 @@ from approval import tool_policy
 from hermes_cli.config_store import ConfigStore
 from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
 from tools import calls
+from tests.approval.broken_config_shapes import MAY_DECLARE, STOCK, TYPO, assert_valid_prefix
 from tools.registry import registry
 
 _TOOL = "zz_policy_probe"
@@ -236,11 +237,50 @@ def test_policy_judges_the_coerced_args_the_handler_receives(list_probe, monkeyp
     assert len(prompts) == 1 and json.dumps(coerced) in prompts[0]
 
 
+_TYPO = "model: [unterminated\n"
+_MCP_TOOLS = "mcp_servers:\n  gh:\n    command: gh-mcp\n    tools:\n      include: [list_issues]\n"
+# A fuller stock layout: quoted args, a trailing and a full-line comment naming tools, a block scalar.
+_MCP_STOCK = (
+    "---\napprovals:\n  mode: manual\nagent:\n  system_prompt: |\n    Use tools: sparingly, don't [guess.\n"
+    "mcp_servers:\n  gh:\n    command: npx  # tools: see below\n    args: [\"-y\", \"@scope/gh-mcp\"]\n"
+    "    # tools: only the read ones\n    tools:\n      include: [list_issues]\n"
+    "tools:\n  tool_search:\n    enabled: auto\n"
+)
+
+
 @pytest.mark.parametrize(("config_text", "allowed"), [
     ("model:\n  default: [unterminated\n", True),  # unrelated typo, no approvals.tools anywhere
     (f"approvals:\n  tools:\n    {_TOOL}: ask\nmodel: [unterminated\n", False),  # may declare tools, no backup
+    # A stock ``tools:`` key outside ``approvals`` cannot be a tool policy (#173731 W1/H1).
+    ("tools:\n  tool_search:\n    enabled: auto\n" + _TYPO, True),
+    (_MCP_TOOLS + _TYPO, True),
+    ("approvals:\n  mode: manual\n" + _MCP_TOOLS + "tools:\n  tool_search: {}\n" + _TYPO, True),
+    # Every shape that could still be ``approvals.tools`` keeps failing closed, as does ``approvals.deny``.
+    (f"approvals:\n  mode: manual\n\n# per-tool rules\n  tools:\n    {_TOOL}: ask\n" + _TYPO, False),  # blank, comment
+    (f"approvals:\n\ttools:\n\t  {_TOOL}: deny\n", False),                        # tabs: the parse fails
+    (f"approvals: {{tools: {{{_TOOL}: deny}}, mode: [unterminated\n", False),     # flow
+    (f"policy: &p\n  tools:\n    {_TOOL}: deny\napprovals: *p\n" + _TYPO, False),  # alias
+    (f"policy: &p {{tools: {{{_TOOL}: deny}}}}\napprovals:\n  <<: *p\n" + _TYPO, False),  # merge key
+    (f"\"approvals.tools\": {{{_TOOL}: deny}}\n" + _TYPO, False),                  # dotted
+    ("approvals:\n  deny: ['rm *']\n" + _MCP_TOOLS + _TYPO, False),               # deny rules
+    # #173731 Astra: shapes the line view cannot settle stay fail-closed, as on base.
+    (f"approvals:\n  ? tools\n  :\n    {_TOOL}: deny\n" + _TYPO, False),           # explicit key, colon apart
+    (f"\"appr\\x6fvals\":\n  tools:\n    {_TOOL}: deny\n" + _TYPO, False),         # escaped parent key
+    (f"{{approvals: {{\ntools: {{{_TOOL}: deny}}}}}}\n" + _TYPO, False),             # flow over lines
+    (f"{{a: 1,\nb: 2, approvals: {{tools: {{{_TOOL}: deny}}}}}}\n" + _TYPO, False),  # ...past a plain key
+    (f"approvals:\n  note: \"abc\nx: 1\"\n  tools:\n    {_TOOL}: deny\n" + _TYPO, False),  # quoted over lines
+    (f"  approvals:\n    tools:\n      {_TOOL}: deny\n" + _TYPO, False),           # indented root
+    (f"approvals:\r\n  tools:\r\n    {_TOOL}: deny\r\n" + _TYPO, False),           # CRLF
+    # Only Tool Search's ``tools`` block and ``mcp_servers`` clear a ``tools`` key, not a custom top-level name.
+    (f"my_plugin:\n  tools:\n    {_TOOL}: deny\n" + _TYPO, False),
+    # ...while ordinary MCP and Tool Search layouts keep running.
+    (_MCP_STOCK + _TYPO, True),
 ])
 def test_broken_config_fails_closed_only_when_it_could_declare_a_tool_policy(probe, monkeypatch, config_text, allowed):
+    import hermes_yaml
+
+    with pytest.raises(hermes_yaml.YAMLError):  # every row is a file the loader cannot parse
+        hermes_yaml.safe_load(config_text)
     assert not Path(os.environ["HERMES_HOME"], "backups").exists()  # no last-known-good copy
     Path(os.environ["HERMES_HOME"], "config.yaml").write_text(config_text, encoding="utf-8")
     _human(monkeypatch, [])
@@ -249,6 +289,25 @@ def test_broken_config_fails_closed_only_when_it_could_declare_a_tool_policy(pro
         assert payload == {"ok": True} and len(probe) == 1
     else:
         assert "could not be evaluated" in payload["error"] and probe == []
+
+
+@pytest.mark.parametrize(("prefix", "declares"), [
+    *((pytest.param(text, True, id=name)) for name, text in MAY_DECLARE.items()),
+    *((pytest.param(text, False, id=name)) for name, text in STOCK.items()),
+])
+def test_broken_config_whose_valid_prefix_declares_a_tool_policy_blocks_dispatch(probe, monkeypatch, prefix, declares):
+    """#173731 Astra (e0e6f4d) and Opus 2c: a prefix that loads as ``approvals.tools`` blocks every tool once
+    a typo breaks the file (no comment, block-scalar or compact-sequence look-alike clears it), while
+    ordinary block text and an MCP server's ``tools`` keep running."""
+    assert_valid_prefix(prefix, declares=declares)
+    assert not Path(os.environ["HERMES_HOME"], "backups").exists()  # no last-known-good copy
+    Path(os.environ["HERMES_HOME"], "config.yaml").write_text(prefix + TYPO, encoding="utf-8")
+    _human(monkeypatch, [])
+    payload = json.loads(calls.handle_function_call(_TOOL, {"to": "alice"}))
+    if declares:
+        assert "could not be evaluated" in payload["error"] and probe == []
+    else:
+        assert payload == {"ok": True} and len(probe) == 1
 
 
 def test_subagent_auto_approve_cannot_answer_an_ask_rule(probe, monkeypatch):
@@ -305,6 +364,64 @@ def test_denied_recipient_matches_in_any_form_it_is_passed(probe, to):
     assert explain_tool_call(_TOOL, {"to": to})["verdict"] == "deny"
     payload = json.loads(calls.handle_function_call(_TOOL, {"to": to}))
     assert "BLOCKED" in payload["error"] and probe == []
+
+
+_EXACT = f"    \"{_TOOL}(to=bad@blocked.example)\": deny\n"
+
+
+@pytest.mark.parametrize("to", [
+    "bad@blocked.example",                             # control: the unquoted mailbox
+    '"bad"@blocked.example',                           # a quoted local part names the same mailbox
+    'Bob <"bad"@blocked.example>',
+    'ok@a.example, "bad"@blocked.example',
+    '"bad"(c)@blocked.example',                        # with an RFC 5322 comment
+    '"bad" (Bob, Jr) @ (work) blocked . example',
+    '"b\\ad"@blocked.example',                         # with a quoted-pair
+    'Bob <"bad" @ blocked.example>',                   # folding whitespace outside the quotes
+    "ok@a.example, " * 600 + '"bad"@blocked.example',  # past any parse cap
+])
+def test_exact_recipient_rule_matches_every_spelling_of_the_mailbox(probe, to):
+    """An exact-mailbox deny must catch the quoted forms its domain-glob sibling already caught."""
+    from email.headerregistry import Address
+
+    from approval.tool_policy import explain_tool_call
+
+    last = to.rpartition(", ")[2]
+    if "(" not in last and " @" not in last:  # the stdlib reads the same mailbox (it rejects CFWS forms)
+        assert Address(addr_spec=last.partition("<")[2].rstrip(">") or last).addr_spec == "bad@blocked.example"
+    _write_policy(_EXACT)
+    assert explain_tool_call(_TOOL, {"to": to})["verdict"] == "deny"
+    payload = json.loads(calls.handle_function_call(_TOOL, {"to": to}))
+    assert "BLOCKED" in payload["error"] and probe == []
+
+
+@pytest.mark.parametrize(("to", "rule"), [
+    ('"b a d"@blocked.example', "bad@blocked.example"),  # quoted content is kept exactly: other mailboxes
+    ('"bad x"@blocked.example', "bad@blocked.example"),
+    ('"xbad"@blocked.example', "bad@blocked.example"),
+    ('"a . b"@blocked.example', "a.b@blocked.example"),  # whitespace around a quoted "." is significant
+    ('"bad"@blocked.example.org', "bad@blocked.example"),
+])
+def test_exact_recipient_rule_stays_exact_for_quoted_local_parts(probe, to, rule):
+    from email.headerregistry import Address
+
+    from approval.tool_policy import explain_tool_call
+
+    assert Address(addr_spec=to).addr_spec != rule  # the stdlib agrees these are other mailboxes
+    _write_policy(f"    \"{_TOOL}(to={rule})\": deny\n")
+    assert explain_tool_call(_TOOL, {"to": to})["verdict"] == "allow"
+    assert json.loads(calls.handle_function_call(_TOOL, {"to": to})) == {"ok": True} and probe == [{"to": to}]
+
+
+def test_quoted_mailbox_scan_is_linear_on_adversarial_text():
+    from approval.tool_policy import _quoted_mailboxes
+
+    n = 200_000
+    assert list(_quoted_mailboxes('"a"@b,' * n)) == ["a@b"] * n
+    assert list(_quoted_mailboxes('"\\' * n + "@x")) == []  # one unclosed quote: no rescans
+    assert list(_quoted_mailboxes("[" * n + '"bad"@x')) == ["bad@x"]  # nor for an unclosed literal
+    assert list(_quoted_mailboxes('"a".' * n + '"b"@x')) == ["a." * n + "b@x"]
+    assert list(_quoted_mailboxes('"bad"@x ' + "(" * n)) == ["bad@x"]  # an unclosed comment ends the text
 
 
 def test_recipient_splitting_keeps_unrelated_and_exact_values_apart():

@@ -16,14 +16,16 @@ from gateway.platforms.event import MessageEvent, MessageType, SessionSource
 from tests.gateway.test_run_progress_topics import ProgressCaptureAdapter, _make_runner
 
 
-async def _deliver(monkeypatch, *, show_reasoning: bool, already_sent: bool):
+async def _deliver(monkeypatch, *, show_reasoning: bool, already_sent: bool, platform=Platform.TELEGRAM,
+                   display=None):
     import gateway.run as gateway_run
 
     monkeypatch.setattr(gateway_run, "_load_gateway_config",
-                        lambda: {"display": {"show_reasoning": show_reasoning}})
-    adapter = ProgressCaptureAdapter(platform=Platform.TELEGRAM)
+                        lambda: {"display": {"show_reasoning": show_reasoning} if display is None else display})
+    adapter = ProgressCaptureAdapter(platform=platform)
     runner = _make_runner(adapter)
-    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", chat_type="dm")
+    runner._show_reasoning = show_reasoning  # what the runner loads from display.show_reasoning at start
+    source = SessionSource(platform=platform, chat_id="42", chat_type="dm")
     event = MessageEvent(text="hi", message_type=MessageType.TEXT, source=source, message_id="1")
     result = {"final_response": "the answer is 42", "last_reasoning": "thinking hard about it",
               "already_sent": already_sent}
@@ -33,7 +35,7 @@ async def _deliver(monkeypatch, *, show_reasoning: bool, already_sent: bool):
         session_id = "s1"
 
     returned = await runner._hmwa_deliver_turn_response(
-        event, source, _Entry(), "agent:main:telegram:dm:42", None, result, [], response, None, False)
+        event, source, _Entry(), f"agent:main:{platform.value}:dm:42", None, result, [], response, None, False)
     return runner, adapter, returned
 
 
@@ -114,3 +116,39 @@ async def test_no_reasoning_block_when_hidden(monkeypatch):
 
     assert adapter.sent == []
     assert returned == "the answer is 42"
+
+
+@pytest.mark.asyncio
+async def test_global_show_reasoning_does_not_reach_a2a_peers(monkeypatch):
+    """A reply to an A2A peer is read by another agent: the global key alone sends it the bare answer."""
+    _runner, _adapter, returned = await _deliver(
+        monkeypatch, show_reasoning=True, already_sent=False, platform=Platform("a2a"))
+
+    assert returned == "the answer is 42"
+
+
+@pytest.mark.asyncio
+async def test_a2a_platform_opt_in_still_sends_reasoning(monkeypatch):
+    """Control: display.platforms.a2a.show_reasoning turns the block back on for peers."""
+    _runner, _adapter, returned = await _deliver(
+        monkeypatch, show_reasoning=False, already_sent=False, platform=Platform("a2a"),
+        display={"platforms": {"a2a": {"show_reasoning": True}}})
+
+    assert "thinking hard about it" in returned and returned.endswith("the answer is 42")
+
+
+@pytest.mark.parametrize("platform, expected", [
+    (Platform("a2a"), False), (Platform.MATTERMOST, False), (Platform.TELEGRAM, True),
+])
+def test_unreadable_config_keeps_the_platform_opt_in(monkeypatch, platform, expected):
+    """When the config cannot be read the gateway default applies, except on opt-in platforms."""
+    import gateway.run as gateway_run
+
+    def _unreadable():
+        raise OSError("config unreadable")
+
+    monkeypatch.setattr(gateway_run, "_load_gateway_config", _unreadable)
+    runner = _stream_runner(ProgressCaptureAdapter(platform=platform), True)
+    source = SessionSource(platform=platform, chat_id="42", chat_type="dm")
+
+    assert runner._show_reasoning_for_source(source) is expected

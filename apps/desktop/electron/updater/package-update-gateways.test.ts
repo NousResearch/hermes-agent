@@ -172,6 +172,13 @@ test('a Store update installs only once the helper confirms the package released
 
   const unidentified = await outcome('{"package": null, "gateways": [], "all_exited": false}')
   assert.match(unidentified, /^gateway_pause_failed: .*still finishing background work/)
+  const gateway = (pid: number, paused: boolean): string => JSON.stringify({ pid, paused })
+  const left = (pid: number, ...gateways: string[]): string =>
+    `{"package": "p", "gateways": [${gateways.join()}], "remaining": [{"pid": ${pid}}], "all_exited": false}`
+
+  // Still running without confirming the pause, against one that confirmed it and is finishing its work.
+  assert.match(await outcome(left(7, gateway(7, false))), /^gateway_pause_failed: .*still finishing background work/)
+  assert.match(await outcome(left(7, gateway(7, true), gateway(8, false))), /^background_work_running: /)
   const unmarked = await outcome('{"package": "p", "gateways": [], "all_exited": false, "error": "update_marker_unavailable"}')
   assert.match(unmarked, /^gateway_pause_failed: .*Another Hermes update/)
 

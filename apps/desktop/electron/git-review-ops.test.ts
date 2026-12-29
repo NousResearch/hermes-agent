@@ -1100,6 +1100,67 @@ test('a review row whose name looks like a glob acts on that file only', async (
   assert.ok(fs.existsSync(path.join(dir, 'new1.txt')))
 })
 
+// The index, not a pattern, decides what revert sees: a file that was staged is
+// in it, so `checkout` (not in HEAD) failed and `clean` skipped it — a silent
+// no-op for the row the user confirmed.
+function revertStatus(dir: string) {
+  return execFileSync('git', ['status', '--porcelain'], { cwd: dir, encoding: 'utf8' })
+    .split('\n')
+    .filter(Boolean)
+}
+
+test('revert discards a staged new file instead of leaving it staged', async () => {
+  const dir = makeRepo()
+
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'fresh\n')
+  await reviewStage(dir, 'new.txt', 'git')
+  assert.deepEqual(revertStatus(dir), ['A  new.txt'])
+
+  await reviewRevert(dir, 'new.txt', 'git')
+
+  assert.deepEqual(revertStatus(dir), [])
+  assert.ok(!fs.existsSync(path.join(dir, 'new.txt')))
+})
+
+test('revert all discards a staged new file next to a tracked edit', async () => {
+  const dir = makeRepo()
+
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'fresh\n')
+  execFileSync('git', ['add', '-A'], { cwd: dir })
+
+  await reviewRevert(dir, null, 'git')
+
+  assert.deepEqual(revertStatus(dir), [])
+  assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'tracked\n')
+  assert.ok(!fs.existsSync(path.join(dir, 'new.txt')))
+})
+
+test('revert works in a repository that has no commits yet', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-git-unborn-'))
+
+  tempDirs.push(dir)
+  execFileSync('git', ['init', '-q'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'fresh\n')
+  await reviewStage(dir, 'new.txt', 'git')
+
+  await reviewRevert(dir, null, 'git')
+
+  assert.deepEqual(revertStatus(dir), [])
+  assert.ok(!fs.existsSync(path.join(dir, 'new.txt')))
+})
+
+test('revert rejects instead of reporting success when git cannot write the index', async () => {
+  const dir = makeRepo()
+
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+  fs.writeFileSync(path.join(dir, '.git', 'index.lock'), '')
+
+  await assert.rejects(reviewRevert(dir, 'tracked.txt', 'git'), /index\.lock/)
+  await assert.rejects(reviewRevert(dir, null, 'git'), /index\.lock/)
+  assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'changed\n')
+})
+
 test('repoStatus reports an untracked directory without recursively listing its contents', async () => {
   const dir = makeRepo()
   const nested = path.join(dir, 'generated', 'deep')

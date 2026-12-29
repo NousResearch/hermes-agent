@@ -174,6 +174,64 @@ def test_review_keeps_one_row_per_new_file_when_the_repo_asks_for_all(client, re
     assert keep.exists() and not drop.exists()
 
 
+def _staged_names(repo: Path) -> list[str]:
+    out = subprocess.run(
+        ["git", "diff", "--cached", "--name-only"], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout
+    return out.split()
+
+
+def test_revert_discards_a_new_file_that_is_already_staged(client, repo):
+    new = Path(repo) / "staged-new.txt"
+    new.write_text("fresh\n", encoding="utf-8")
+    client.post("/api/git/review/stage", json={"path": str(repo), "file": "staged-new.txt"}).raise_for_status()
+    assert _staged_names(repo) == ["staged-new.txt"]
+
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": "staged-new.txt"}).raise_for_status()
+
+    assert not new.exists()
+    assert _staged_names(repo) == []
+    # The other rows are untouched.
+    assert (Path(repo) / "a.txt").read_text(encoding="utf-8") == "one\ntwo\nthree\n"
+    assert (Path(repo) / "new.py").exists()
+
+
+def test_revert_all_discards_a_new_file_that_is_already_staged(client, repo):
+    new = repo / "new2.py"
+    new.write_text("print(3)\n", encoding="utf-8")
+    client.post("/api/git/review/stage", json={"path": str(repo), "file": None}).raise_for_status()
+    assert set(_staged_names(repo)) == {"a.txt", "new.py", "new2.py"}
+
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": None}).raise_for_status()
+
+    assert _staged_names(repo) == []
+    assert (repo / "a.txt").read_text(encoding="utf-8") == "one\ntwo\n"
+    assert not (repo / "new.py").exists() and not new.exists()
+
+
+def test_revert_works_in_a_repository_that_has_no_commits_yet(client, tmp_path):
+    root = tmp_path / "unborn"
+    root.mkdir()
+    _git(root, "init", "-q")
+    (root / "new.txt").write_text("fresh\n", encoding="utf-8")
+    client.post("/api/git/review/stage", json={"path": str(root), "file": "new.txt"}).raise_for_status()
+
+    client.post("/api/git/review/revert", json={"path": str(root), "file": None}).raise_for_status()
+
+    assert _staged_names(root) == []
+    assert not (root / "new.txt").exists()
+
+
+def test_revert_reports_a_git_failure_instead_of_succeeding(client, repo):
+    (Path(repo) / ".git" / "index.lock").write_text("", encoding="utf-8")
+
+    refused = client.post("/api/git/review/revert", json={"path": str(repo), "file": None})
+
+    assert refused.status_code == 400
+    assert "index.lock" in refused.json()["detail"]
+    assert (Path(repo) / "a.txt").read_text(encoding="utf-8") == "one\ntwo\nthree\n"
+
+
 def test_worktree_add_refuses_a_full_disk_with_507_until_told_to_ignore_it(client, repo):
     from hermes_constants import get_hermes_home
     # A margin no disk has: the real free space of the test disk is always short of it.

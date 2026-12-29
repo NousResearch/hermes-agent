@@ -592,14 +592,20 @@ async function reviewUnstage(repoPath, filePath, gitBin) {
 async function reviewRevert(repoPath, filePath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review revert' })
   const git = gitFor(cwd, requireGit(gitBin))
+  const target = ['--', filePath ? literalPathspec(filePath) : '.']
 
-  if (filePath) {
-    await git.raw(['checkout', 'HEAD', '--', literalPathspec(filePath)]).catch(() => undefined)
-    await git.raw(['clean', '-fd', '--', literalPathspec(filePath)]).catch(() => undefined)
-  } else {
-    await git.raw(['checkout', 'HEAD', '--', '.']).catch(() => undefined)
-    await git.raw(['clean', '-fd']).catch(() => undefined)
+  // Unstage first: `checkout` cannot restore a staged new file (it is not in
+  // HEAD) and `clean` skips whatever the index holds, so reverting one did
+  // nothing. A repository without commits just ends with an empty index.
+  await git.raw(['reset', '-q', ...target])
+
+  // Only paths the index now holds (i.e. HEAD has) can be restored; a new file
+  // is left for `clean` to remove. Every failure rejects so the pane can toast.
+  if ((await git.raw(['ls-files', ...target])).trim()) {
+    await git.raw(['checkout', 'HEAD', ...target])
   }
+
+  await git.raw(['clean', '-fd', ...target])
 
   return { ok: true }
 }

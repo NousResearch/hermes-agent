@@ -1,7 +1,8 @@
+import { useStore } from '@nanostores/react'
 import { type ReactNode, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
-import type { CatalogProfile } from '@/api/profiles'
+import type { AgentStarter, CatalogProfile } from '@/api/profiles'
 import { agentPageHref } from '@/app/agent-settings/landing'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -11,7 +12,7 @@ import { useI18n } from '@/i18n'
 import { errorPageText } from '@/lib/error-page-text'
 import { ExternalLink } from '@/lib/external-link'
 import { Check, ChevronDown, Copy, FileText, MessageSquareText, Pencil, Plus, Settings } from '@/lib/icons'
-import { setAgentStarters } from '@/store/agent-starters'
+import { $agentStarters, agentStartersKey, setAgentStarters } from '@/store/agent-starters'
 
 import { CatalogImage } from '../catalog/catalog-card'
 import { catalogLabel } from '../catalog/catalog-data'
@@ -235,6 +236,64 @@ function installedRoutines(
   )
 }
 
+/** An installed copy offers its own prompts, as its empty chat does: the listing can be a release it has
+ *  not applied. A picked prompt belongs to one copy, and goes when that copy changes or is recalled. */
+function useStarters(recipe: AgentRecipe, installed: CatalogProfile | undefined, connectionId: string | null) {
+  const cached = useStore($agentStarters)
+  const [picked, setPicked] = useState<{ prompt: string; copy?: string }>()
+  let starters: readonly AgentStarter[] = recipe.starters
+  if (installed) {
+    // Right after Add the receipt is still on its way, so the cache answers.
+    const own = installed.starters ?? cached[agentStartersKey(connectionId, installed.name)] ?? []
+    starters = installed.recalled ? [] : own
+  }
+  const draft = !installed?.recalled && picked?.copy === installed?.name ? picked?.prompt : undefined
+  if (picked && draft === undefined) {
+    setPicked(undefined)
+  }
+  function pick(prompt?: string, copy = installed?.name) {
+    setPicked(prompt === undefined ? undefined : { prompt, copy })
+  }
+  return { starters, draft, pick }
+}
+
+interface StartersProps {
+  starters: readonly AgentStarter[]
+  draft?: string
+  busy: boolean
+  pick: (prompt?: string) => void
+}
+
+function Starters({ starters, draft, busy, pick }: StartersProps) {
+  const copy = useMarketCopy()
+  if (!starters.length) {
+    return null
+  }
+  return (
+    <section className="market-starters">
+      <h3>{copy.starters}</h3>
+      <p>{copy.select}</p>
+      <div>
+        {starters.map(starter => {
+          const active = draft === starter.prompt
+          return (
+            <button
+              aria-pressed={active}
+              disabled={busy}
+              key={starter.label}
+              onClick={() => pick(active ? undefined : starter.prompt)}
+              type="button"
+            >
+              <MessageSquareText aria-hidden className="size-4" />
+              <span>{starter.label}</span>
+            </button>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
 interface DetailsProps {
   recipe: AgentRecipe
   market: ReturnType<typeof useMarketAgents>
@@ -251,7 +310,6 @@ export function AgentDetails({ recipe, market, busy, setBusy, onClose }: Details
   const [creating, setCreating] = useState(false)
   const [custom, setCustom] = useState<string>()
   const [created, setCreated] = useState<CatalogProfile[]>([])
-  const [draft, setDraft] = useState<string>()
   const [error, setError] = useState<string>()
   const [warnings, setWarnings] = useState<string[]>([])
   const scroll = useRef<HTMLDivElement>(null)
@@ -264,6 +322,7 @@ export function AgentDetails({ recipe, market, busy, setBusy, onClose }: Details
   }
   const current = copies.find(row => row.name === selected) ?? copies[0]
   const installed = creating ? undefined : current
+  const { starters, draft, pick } = useStarters(recipe, installed, market.connectionId)
   const setup = useMarketSetup(recipe, installed?.name, market)
   const names = [...market.names, ...copies.flatMap(row => [row.name, profileIdFor(row.display_name ?? '')])]
   const suggestion = suggestedTitle(recipe, names)
@@ -284,7 +343,7 @@ export function AgentDetails({ recipe, market, busy, setBusy, onClose }: Details
     setCreating(!next)
     setSelected(next ?? installed?.name)
     setCustom(undefined)
-    setDraft(undefined)
+    pick()
     setWarnings([])
     setError(undefined)
     if (scroll.current) {
@@ -309,6 +368,8 @@ export function AgentDetails({ recipe, market, busy, setBusy, onClose }: Details
         setCreated(rows => [...rows, { id: recipe.id, name: result.name, display_name: displayName }])
         setCreating(false)
         setSelected(target)
+        // The new copy takes over the prompt chosen for it, whatever a refresh showed meanwhile.
+        pick(draft, target)
         setWarnings(result.warnings)
         if (!draft || setup.needsReview || result.warnings.length) {
           if (scroll.current) {
@@ -498,31 +559,7 @@ export function AgentDetails({ recipe, market, busy, setBusy, onClose }: Details
           recipe={recipe}
           routines={installedRoutines(installed, setup.owner, recipe.routines, busy, setBusy)}
           setup={setup.panel?.(busy, setBusy)}
-          starters={
-            recipe.starters.length > 0 ? (
-              <section className="market-starters">
-                <h3>{copy.starters}</h3>
-                <p>{copy.select}</p>
-                <div>
-                  {recipe.starters.map(starter => {
-                    const active = draft === starter.prompt
-                    return (
-                      <button
-                        aria-pressed={active}
-                        disabled={busy}
-                        key={starter.label}
-                        onClick={() => setDraft(active ? undefined : starter.prompt)}
-                        type="button"
-                      >
-                        <MessageSquareText aria-hidden className="size-4" />
-                        <span>{starter.label}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </section>
-            ) : null
-          }
+          starters={<Starters busy={busy} draft={draft} pick={pick} starters={starters} />}
         />
       </div>
       <div className="market-install">

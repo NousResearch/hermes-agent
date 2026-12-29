@@ -1,12 +1,13 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation, useNavigationType } from 'react-router'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 
 import type { AgentCatalogRow, CatalogProfile } from '@/api/profiles'
 import { openExternalLink } from '@/lib/external-link'
 import { AGENT_CATALOG_DOCS_URL } from '@/lib/plugin-catalog'
 import { queryClient } from '@/lib/query-client'
+import { resetAgentStarters } from '@/store/agent-starters'
 
 import { paper, rows, tutor } from './agent-fixtures'
 import { AgentsTab } from './agents-tab'
@@ -78,6 +79,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   queryClient.clear()
+  resetAgentStarters()
   vi.unstubAllGlobals()
   vi.resetAllMocks()
   api.installed = []
@@ -463,7 +465,7 @@ it('offers Rename and discloses plain-language permissions and instructions belo
   expect(sheet.getByRole<HTMLInputElement>('textbox', { name: 'Agent name' }).value).toBe(paper.title)
 })
 it('does not carry a selected starter into a different copy', async () => {
-  api.installed = [{ id: paper.name, name: 'daily-newspaper', display_name: 'Gazette' }]
+  api.installed = [{ id: paper.name, name: 'daily-newspaper', display_name: 'Gazette', starters: [...paper.starters] }]
   const sheet = await details()
   fireEvent.click(sheet.getByText(paper.starters[0].label))
   await sheet.findByText('Open draft')
@@ -472,8 +474,48 @@ it('does not carry a selected starter into a different copy', async () => {
   fireEvent.click(sheet.getByText('Cancel'))
   expect(sheet.getByRole('button', { name: 'Start chat' })).toBeTruthy()
 })
+it('offers an installed copy its own starters, not those of a release it has not applied', async () => {
+  const own = { label: 'Weekly recap', prompt: 'Recap my week.' }
+  fetchCatalog.mockResolvedValueOnce(Response.json([{ ...paper, version: '2.0' }]))
+  api.installed = [{ id: paper.name, name: 'breakfast', version: '1.0', starters: [own] }]
+  api.chat.mockResolvedValue(true)
+  const sheet = await details()
+  expect(sheet.queryByText(paper.starters[0].label)).toBeNull()
+  fireEvent.click(sheet.getByRole('button', { name: own.label }))
+  fireEvent.click(sheet.getByRole('button', { name: 'Open draft' }))
+  await waitFor(() => expect(api.chat).toHaveBeenCalledExactlyOnceWith('breakfast', own.prompt))
+})
+it('offers no starters on a recalled copy and drops one selected on another copy', async () => {
+  const scroll = Element.prototype.scrollIntoView
+  Element.prototype.scrollIntoView = vi.fn()
+  onTestFinished(() => {
+    Element.prototype.scrollIntoView = scroll
+  })
+  const receipt = { id: paper.name, version: '1.0', starters: [...paper.starters] }
+  api.installed = [
+    { ...receipt, name: 'active', display_name: 'Active' },
+    { ...receipt, name: 'gone', display_name: 'Gone', recalled: 'Security problem' }
+  ]
+  const sheet = await details()
+  async function choose(name: string) {
+    fireEvent.keyDown(sheet.getByRole('combobox', { name: 'Your copy' }), { key: 'ArrowDown' })
+    fireEvent.click(await screen.findByRole('option', { name }))
+  }
+  fireEvent.click(sheet.getByRole('button', { name: paper.starters[0].label }))
+  expect(sheet.getByRole('button', { name: 'Open draft' })).toBeTruthy()
+  await choose('Gone')
+  expect(await sheet.findByText('Security problem')).toBeTruthy()
+  expect(sheet.queryByText('Conversation starters')).toBeNull()
+  expect(sheet.queryByText(paper.starters[0].label)).toBeNull()
+  expect(sheet.getByRole('button', { name: 'Start chat' })).toBeTruthy()
+  await choose('Active')
+  expect((await sheet.findByRole('button', { name: paper.starters[0].label })).getAttribute('aria-pressed')).toBe(
+    'false'
+  )
+  expect(sheet.getByRole('button', { name: 'Start chat' })).toBeTruthy()
+})
 it('keeps the drawer open if the chat handoff is superseded', async () => {
-  api.installed = [{ id: paper.name, name: 'breakfast' }]
+  api.installed = [{ id: paper.name, name: 'breakfast', starters: [...paper.starters] }]
   api.chat.mockResolvedValue(false)
   const sheet = await details()
   fireEvent.click(sheet.getByText(paper.starters[0].label))

@@ -527,9 +527,6 @@ _PS_RECURSE = r"-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?\b"
 _PS_FORCE = r"-fo(?:r(?:c(?:e)?)?)?\b"
 _PS_FORCE_ONLY_F = r"-f(?:o(?:r(?:c(?:e)?)?)?)?\b"
 _PS_DELETE_VERB = r"(?:remove-item|rmdir|erase|del|rd|ri|rm)"
-# `'a', $env:X + '\\b'` is the list `a`, `$env:X`, `\\b`: PowerShell's comma binds tighter than `+`, so the parent folder is
-# an item of its own. `($env:X + '\\b')` is one path.
-_PS_SPLIT_PATH_LIST = r""",\s*+(?:\$[\w:]++|'[^'\n]*'|"[^"\n]*")\s*+\+"""
 _PS_SPLIT_LIST_DELETE_DESCRIPTION = "PowerShell delete over a list that splits joined paths into their parent folders"
 # powershell/pwsh as the program a command runs: line start, a shell separator, or a launcher
 # (sudo -u bob, env FOO=1, timeout 5, xargs, wsl, cmd /c, ssh -p 22 <host>; option tokens may carry
@@ -547,6 +544,16 @@ _PS_EXE_AT_COMMAND_POSITION = (
     r"\s*+(?:[^\s;&|\"'(){}\x60]*[\\/])?(?:powershell|pwsh)(?:\.exe)?(?=\s)"
 )
 
+# `'a', $env:X + '\\b'` is the list `a`, `$env:X`, `\\b`: PowerShell's comma binds tighter than `+`, so the parent folder is
+# an item of its own. `($env:X + '\\b')` is one path, and the commas of a method call separate arguments.
+_PS_SPLIT_PATH_LIST = (r"(?:=|@\(|(?<![\w\]])\()[^()%s\n]{0,500},\s*+"
+                       r"(?:\$\{[^}%s\n]{1,100}\}|\$[\w:.]++(?:\[\w{1,9}\])?|%s[^%s\n]{0,300}%s)\s*+\+")
+# A delete and such a list in one PowerShell script: its text is the launcher's quoted argument.
+_PS_SPLIT_LIST_DELETE = _PS_EXE_AT_COMMAND_POSITION + r"(?:\s+-\S+)*\s+(?:" + "|".join(
+    rf"{outer}(?=[^{outer}\n]*(?<![\w-]){_PS_DELETE_VERB}(?![\w-]))(?=[^{outer}\n]*"
+    + _PS_SPLIT_PATH_LIST % (outer, outer, inner, outer + inner, inner) + ")"
+    for outer, inner in (('"', "'"), ("'", '"'))) + ")"
+
 # An argument may open with a quote the shell strips (`"-f"`, `'+main'`, `"--force"`).
 _GIT_PUSH_ARG_START = r'''\s["']?'''
 _DEV_TCP_REDIRECT_DESCRIPTION = "reverse shell via /dev/tcp or /dev/udp redirect"
@@ -555,8 +562,7 @@ _REG_WRITE_VERB = r'(?:sp|si|ni|set-item|new-item|md|mkdir)'
 
 DANGEROUS_PATTERNS = [
     # First, so its key (always a person's decision) is not hidden behind the general delete rows below (#147373).
-    (r'\A(?=[\s\S]*(?:\bremove-item\b|[|;{]\s*+' + _PS_DELETE_VERB + r'(?![\w-])[^\n;|&]*\s' + _PS_RECURSE + r'))(?=[\s\S]*' + _PS_SPLIT_PATH_LIST + r')',
-     _PS_SPLIT_LIST_DELETE_DESCRIPTION),
+    (_PS_SPLIT_LIST_DELETE, _PS_SPLIT_LIST_DELETE_DESCRIPTION),
     # A drive letter is a root too (`rm X:/f`; `X:\f` arrives as `X:/f` via the Windows-path variant).
     (r'\brm\s+(-[^\s]*\s+)*["\']?(?:[a-z]:)?/', "delete in root path"),
     (r'\brm\s+-[^\s]*r', "recursive delete"),

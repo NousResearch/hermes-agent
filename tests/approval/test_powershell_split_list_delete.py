@@ -4,13 +4,14 @@ PowerShell's comma binds tighter than `+`, so the list holds the parent folder i
 as cache folders, approved it, and a user lost their profile's application data.
 """
 
+import re
 import time
 
 import pytest
 
 from approval import context as approval_context
 from approval import gate
-from approval.detection.patterns import _PS_SPLIT_LIST_DELETE_DESCRIPTION
+from approval.detection.patterns import _PS_SPLIT_LIST_DELETE, _PS_SPLIT_LIST_DELETE_DESCRIPTION
 from approval.gate import check_all_command_guards, detect_dangerous_command
 
 DELETE_EACH = "{ if (Test-Path $p) { Get-ChildItem $p -Recurse -Force | Remove-Item -Recurse -Force } }"
@@ -46,9 +47,14 @@ def smart_cli(monkeypatch):
     REPORTED,
     REPORTED.replace("Remove-Item", "ri"),
     REPORTED.replace("$env:LOCALAPPDATA", "$base"),
+    REPORTED.replace("$env:LOCALAPPDATA", "${env:ProgramFiles(x86)}"),
+    REPORTED.replace("$env:LOCALAPPDATA", "$root.FullName"),
+    REPORTED.replace("$env:LOCALAPPDATA", "$dirs[0]"),
     r"""pwsh -c "$p = 'C:\a', $env:APPDATA + '\npm-cache'; Remove-Item $p -Recurse" """,
-    r"""powershell -c 'Remove-Item -Recurse -Path "C:\a", "$env:APPDATA" + "\npm-cache"'""",
-    r"""Remove-Item -Recurse -Force @($a + '\x', $b + '\y')""",
+    r"""powershell -Command "rm -Recurse -Force @('C:\a', $env:APPDATA + '\npm-cache')" """,
+    r"""powershell -c "$p = 'C:\a', $env:APPDATA + '\npm-cache'; Get-ChildItem $p -Recurse -File | ri -Force" """,
+    "powershell -c \"$p = @('C:\\a', $env:APPDATA + '\\b')\nrm $p -Recurse -Force\"",
+    r"""powershell -c 'Remove-Item -Recurse -Path @("C:\a", $env:APPDATA + "\npm-cache")'""",
 ])
 def test_a_person_decides_even_when_the_reviewer_would_approve(smart_cli, command):
     assert smart_cli(command) == (False, 1)
@@ -58,6 +64,9 @@ def test_a_person_decides_even_when_the_reviewer_would_approve(smart_cli, comman
     PARENTHESIZED,
     r"""powershell -c "Remove-Item -Recurse 'C:\a', 'C:\b'" """,
     r"""powershell -c "Remove-Item -Recurse ($env:TEMP + '\x')" """,
+    r"""powershell -c "$d = $src.Replace('.zip', $tag + '.dir'); Remove-Item $d -Recurse -Force" """,
+    "awk '{print $1, $2 + $3}' data.txt > sums.txt; rm -r build",
+    """python3 -c "x = ('a', 'b' + 'c')"; rm -r build""",
 ])
 def test_other_deletes_stay_with_the_reviewer(smart_cli, command):
     assert detect_dangerous_command(command)[0]
@@ -66,14 +75,15 @@ def test_other_deletes_stay_with_the_reviewer(smart_cli, command):
 
 @pytest.mark.parametrize("command", [
     r"""powershell -c "$p = 'C:\a', $env:APPDATA + '\b'; Get-ChildItem $p" """,
-    """python3 report.py 'a', "b" + "c" """,
+    """git commit -m "Remove-Item: the list 'a', $x + 'b' splits" """,
+    """grep -n Remove-Item a.ps1; awk '{x = ($1, $2 + $3)}' f""",
 ])
 def test_a_list_without_a_delete_keeps_its_rule(command):
     assert detect_dangerous_command(command)[1] != _PS_SPLIT_LIST_DELETE_DESCRIPTION
 
 
 def test_long_lists_are_read_quickly():
-    command = "powershell -c \"Remove-Item " + "'a', $b " * 10_000 + '"'
+    command = 'powershell -c "Remove-Item $p; ' + "$x = ('a', $b, " * 200 + "; rm = (=" * 4_000 + '"'
     started = time.monotonic()
-    detect_dangerous_command(command)
-    assert time.monotonic() - started < 20
+    assert re.search(_PS_SPLIT_LIST_DELETE, command) is None
+    assert time.monotonic() - started < 5

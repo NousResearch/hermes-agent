@@ -2,7 +2,6 @@
 
 import asyncio
 import time
-from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -24,6 +23,7 @@ class Agent(StatusOutputMixin):
     suppress_status_output = True
     log_prefix = ""
     provider = "nous"
+    api_key = "sk-test"
     model = "model"
     base_url = "https://example.invalid/v1"
     _fallback_chain = []
@@ -63,7 +63,7 @@ def test_real_retry_producers_keep_final_failure_and_persistence(tmp_path, monke
     agent = Agent()
     agent.status_callback = TurnRunner(gateway, ctx)._status_callback_sync
     monkeypatch.setattr(run, "safe_schedule_threadsafe", lambda coro, *a, **k: asyncio.run(coro))
-    setattr(agent, empty_response_guard._STREAK_COST_ATTR, Decimal("1.25"))
+    setattr(agent, empty_response_guard._STREAK_TOKENS_ATTR, 1_250)
     messages = []
     final = _terminal_empty(agent, SimpleNamespace(), "stop", messages)
     assert bool(sent) is enabled

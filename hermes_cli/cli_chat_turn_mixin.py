@@ -27,6 +27,7 @@ from hermes_cli.cli_abandoned_turn import (
     wait_for_abandoned_turn,
 )
 from hermes_cli.cli_agent_setup_mixin import _retire_agent
+from hermes_cli.cli_stream_output import seal_worker
 
 
 def _program_outcome(result):
@@ -434,9 +435,13 @@ class CLIChatTurnMixin:
             staged_user_message = stamp_message_timestamp({"role": "user", "content": message})
             from agent.completion_notices.rendering import TimelineNotification
             if isinstance(message, TimelineNotification):
+                from session_rules.display_kinds import notice_presentation
+                # A watch match's queued title is its whole text (the CLI prints it): store none, so a
+                # client derives the one-line title rather than repeating the notice as its label.
+                title = {"display_text": message.display_text} if message.display_text != str(message) else {}
                 staged_user_message.update(content=str(message), display_kind=message.display_kind,
-                                           display_metadata={"display_text": message.display_text,
-                                                             "notification_category": message.notification_category})
+                                           display_metadata=notice_presentation({
+                                               **title, "notification_category": message.notification_category}))
             agent._pending_cli_user_message = staged_user_message
             self.conversation_history.append(staged_user_message)
 
@@ -541,6 +546,7 @@ class CLIChatTurnMixin:
             _approval_session_token = None
         agent_message = message
         self.agent._voice_turn_pending = turn.voice_input
+        self.agent._typed_turn_pending = getattr(self, "_typed_turn", False)  # ty: ignore[missing-attribute]
         self.agent._client_surface_pending = (self._voice_realtime_turn_surface(message)  # ty: ignore[missing-attribute]
                                               if getattr(self, "_voice_rt_ctrl", None) is not None else None)
         # One-shot /model and /reload skills notes; _prepend_note_to_message also handles
@@ -606,6 +612,8 @@ class CLIChatTurnMixin:
                 self._pending_one_turn_model_restore = _one_turn_model_restore
             elif _one_turn_model_restore:
                 self._restore_model_runtime_snapshot(_one_turn_model_restore)
+            from hermes_cli.cli_model_switch_mixin import _follow_refused_persistent
+            _follow_refused_persistent(self, turn.result)
             # Credit notices paint cleanly above the prompt here, not behind streamed output.
             self._flush_credit_notices()
             # Safety refusal: take the whole refused turn (user row + any tool rounds + the refusal)
@@ -725,7 +733,12 @@ class CLIChatTurnMixin:
             cleanup_stale_async_clients()
         except Exception:
             pass
-        self._flush_stream()
+        abandoned = getattr(self, "_abandoned_turn", None)
+        if abandoned is not None and abandoned.turn is turn:
+            # Never waits for the worker: its box closes now, or when the paint it is in the middle of ends.
+            seal_worker(self, abandoned.thread)
+        else:
+            self._flush_stream()  # ty: ignore[missing-attribute]
         if turn.use_streaming_tts and turn.text_queue is not None:
             turn.text_queue.put(None)  # end-of-text sentinel
             if turn.tts_thread is not None:
@@ -963,6 +976,7 @@ class CLIChatTurnMixin:
             )
             already_streamed = (
                 (self._stream_started and self._stream_box_opened) or _interrupted_streamed
+                or bool(turn.result and turn.result.get("shown_before_card"))  # its box printed above the job card
             ) and not is_error_response
             modern = getattr(self, "_modern_layout", False)
             # A gateway refusal is Hermes's own copy (quoted user text, a /discard line to copy):
@@ -1050,8 +1064,9 @@ def print_reply_box(cli, response, *, mode=None):
         if _word and mode in ("raw", "strip"):
             from cli import _terminal_width_for_streaming, realign_markdown_tables
             from hermes_cli.cli_modern_layout import wrap_answer_rows
+            from agent.markdown_tables import mark_line_breaks
             _strip = mode == "strip"
-            _text = "\n".join(wrap_answer_rows(response, _terminal_width_for_streaming(), strip=_strip))
+            _text = "\n".join(wrap_answer_rows(mark_line_breaks(response) if _strip else response, _terminal_width_for_streaming(), strip=_strip))
             if _strip:  # the strip path always re-padded tables; keep that
                 _text = realign_markdown_tables(_text, _terminal_width_for_streaming())
             ChatConsole().print(_render_final_assistant_content(_text, mode="raw"),

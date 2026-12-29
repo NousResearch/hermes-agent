@@ -53,6 +53,7 @@ _USER_BOT_CACHE_SIZE = 4096
 _POST_WITH_FILE_ERROR = "Failed to post with file"
 _MEDIA_MSG_TYPES = (("image/", MessageType.PHOTO), ("audio/", MessageType.VOICE))  # first match wins
 _INBOUND_CACHE_EXT = {"image/": ".png", "audio/": ".ogg"}  # mime prefix → default extension for cached media
+_FILE_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def _with_mentions_disabled(payload: dict[str, Any]) -> dict[str, Any]:
@@ -369,7 +370,10 @@ class MattermostAdapter(BasePlatformAdapter):
             sent.link_fallback = True
             return sent
 
-        if not is_safe_url(url):
+        safe = await asyncio.to_thread(is_safe_url, url)
+        if self._closing:  # a disconnect landed during the check: the session is closed
+            return SendResult(success=False, error="Not connected")
+        if not safe:
             logger.warning("Mattermost: blocked unsafe URL (SSRF protection)")
             return await fallback()
         import aiohttp
@@ -428,7 +432,7 @@ class MattermostAdapter(BasePlatformAdapter):
         from gateway.platforms.base import read_httpx_body_with_limit
         from gateway.platforms.helpers import ssrf_checked_aiohttp_get
         from utils.url_safety import is_safe_url
-        if not is_safe_url(image_url):
+        if not await asyncio.to_thread(is_safe_url, image_url):
             logger.warning("Mattermost: blocked unsafe image URL in batch")
             return None
         try:
@@ -583,6 +587,11 @@ class MattermostAdapter(BasePlatformAdapter):
         media_urls, media_types = [], []
         cache_fns = {"image/": cache_image_from_bytes_async, "audio/": cache_audio_from_bytes_async}
         for fid in file_ids:
+            # The id becomes one path segment of two requests that carry the bot token. The HTTP client
+            # resolves dot segments, also %-encoded ones, so anything else could name another endpoint.
+            if not isinstance(fid, str) or not _FILE_ID_RE.fullmatch(fid):
+                logger.warning("Mattermost: skipping attachment with a malformed file id: %.80r", fid)
+                continue
             try:
                 file_info = await self._api_get(f"files/{fid}/info")
                 fname = file_info.get("name", f"file_{fid}")
@@ -614,9 +623,15 @@ class MattermostAdapter(BasePlatformAdapter):
             post = json.loads(data.get("post") or "")
         except (json.JSONDecodeError, TypeError):
             return
-        # Ignore own messages, system posts and redeliveries.
+        # Ignore own messages, typed posts (system and plugin notices) and redeliveries. One type is a person
+        # talking: a link-preview plugin retypes their post to ``slack_attachment`` and keeps the text. Alert
+        # cards carry the same type, but have no text or come from a webhook.
         sender_id, post_id = post.get("user_id", ""), post.get("id", "")
-        if sender_id == self._bot_user_id or post.get("type") or self._dedup.is_duplicate(post_id):
+        props = post.get("props") if isinstance(post.get("props"), dict) else {}
+        link_preview = (post.get("type") == "slack_attachment" and str(post.get("message") or "").strip()
+                        and str(props.get("from_webhook", "")).lower() != "true")
+        if (sender_id == self._bot_user_id or (post.get("type") and not link_preview)
+                or self._dedup.is_duplicate(post_id)):
             return
         channel_id, is_dm = post.get("channel_id", ""), data.get("channel_type", "O") == "D"
         message_text = post.get("message", "")
@@ -638,8 +653,7 @@ class MattermostAdapter(BasePlatformAdapter):
             is_bot=self._is_configured_bot_user(sender_id))
         mode = _extra_or_secret(self.config.extra, "allow_bots", "MATTERMOST_ALLOW_BOTS", "none")
         # A post hint may request verification; it never establishes account identity.
-        props = post.get("props")
-        bot_hint = isinstance(props, dict) and str(props.get("from_bot", "")).lower() == "true"
+        bot_hint = str(props.get("from_bot", "")).lower() == "true"
         bot_admission = str(mode).strip().lower() in {"all", "mentions"}
         if not source.is_bot and not source.profile_route_rejected and (bot_hint or bot_admission):
             admitted = await authorization_ready(self) and self._is_sender_authorized(sender_id, chat_type, channel_id, thread_id=thread_id) is True

@@ -8,6 +8,7 @@ import { isTimeoutError } from '@/lib/with-timeout'
 import { noteCloudRowDialOutcome } from '@/store/cloud-dial-failure'
 import { gatewayState } from '@/store/gateway-registry-state'
 import type { Secondary } from '@/store/gateway-socket-entry'
+import { noteMachineUpdating } from '@/store/machine-updating'
 
 export const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error ?? ''))
 
@@ -132,6 +133,10 @@ export function recordDialFailure(
   // Auth rejection has its own ledger (reauthFailures) that already fails background callers fast.
   if (error !== undefined && isGatewayReauthRequired(error)) {
     return
+  }
+
+  if (gatewayState().activeKey === entry.scope) {
+    noteMachineUpdating(error)
   }
 
   const previous = gatewayState().dialFailures.get(entry.scope)

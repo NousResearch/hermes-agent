@@ -510,12 +510,12 @@ class StreamTransportMixin:
                 metadata=self._metadata_for_send(final=finalize, expect_edits=not finalize))
         except Exception as exc:
             logger.error("Stream first send error: %s", exc, exc_info=True)
-            if await self._uncertain_send_fully_shown(exc):
+            if await self._uncertain_send_fully_shown(exc, final=finalize):
                 return self._hold_ambiguous_first_send(text, raw_text, finalize=finalize)
             self._edit_supported = False
             return False
         if not result.success:
-            if await self._uncertain_send_fully_shown(result):
+            if await self._uncertain_send_fully_shown(result, final=finalize):
                 return self._hold_ambiguous_first_send(text, raw_text, finalize=finalize)
             # When a known part of it landed, got_done then sends only the unseen tail.
             self._adopt_partial_head(result, text)  # ty: ignore[missing-attribute]

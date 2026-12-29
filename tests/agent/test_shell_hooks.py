@@ -482,6 +482,32 @@ class TestEvaluateResult:
         )
         assert r == {"action": "block", "message": "from stdout"}
 
+    def test_exit_2_reason_reaches_the_agent_whole_and_the_log_short(self, tmp_path, caplog):
+        """Through a real hook process and the nested tool-call path (execute_code, tool_call):
+        neither the 400-character log cut nor the 2,048-character error cap applies to the reason."""
+        from hermes_cli.plugins import get_plugin_manager
+        from tools.calls import handle_function_call
+        from tools.results import DEFAULT_RESULT_SIZE_CHARS
+
+        script = _write_script(tmp_path, "block.py", (
+            f"#!{sys.executable}\nimport json, sys\n"
+            "size = json.load(sys.stdin)['tool_input']['limit']\n"
+            "sys.stderr.write('r' * size + 'END')\nsys.exit(2)\n"))
+        spec = shell_hooks.ShellHookSpec(event="pre_tool_call", command=f"{sys.executable} {script}")
+        hooks = get_plugin_manager()._hooks
+        before = dict(hooks)
+        hooks["pre_tool_call"] = [shell_hooks.runner._make_callback(spec)]
+        try:
+            with caplog.at_level("INFO", logger="agent.shell_hooks.runner"):
+                reason = json.loads(handle_function_call("read_file", {"path": "x", "limit": 5000}))["error"]
+                huge = json.loads(handle_function_call("read_file", {"path": "x", "limit": 200_000}))["error"]
+        finally:
+            hooks.clear()
+            hooks.update(before)
+        assert reason == "r" * 5000 + "END"
+        assert len(huge) <= DEFAULT_RESULT_SIZE_CHARS and "chars omitted" in huge
+        assert caplog.messages and all(len(message) < 1000 for message in caplog.messages)
+
     def test_exit_2_on_non_blocking_event_does_not_block(self):
         r = shell_hooks.runner._evaluate_result(
             self._spec(event="on_session_start"),

@@ -11,6 +11,7 @@ remote-tracking ref. Any doubt preserves the worktree.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -240,6 +241,50 @@ def test_complete_task_preserves_dirty_worktree(kanban_home: Path, repo: Path) -
         assert kb.complete_task(conn, tid, summary="done")
     assert wt.is_dir()
     assert (wt / "wip.txt").exists()
+
+
+@pytest.mark.parametrize("nested", ["subagent", "ignored_clone"])
+def test_complete_task_keeps_nested_repository_work_until_it_is_gone(
+    kanban_home: Path, repo: Path, nested: str
+) -> None:
+    """``git status`` skips ignored paths, so a task tree holding a subagent's kept worktree
+    (or any repository in an ignored directory) read as clean and completion deleted both."""
+    from agent.subagents.worktree import create_subagent_worktree, finalize_subagent_worktree
+    from hermes_cli.worktree_ops import _prune_stale_worktrees
+
+    (kanban_home / "config.yaml").write_text("worktrees:\n  archive_dirty: false\n", encoding="utf-8")
+    (repo / ".gitignore").write_text(".worktrees/\n", encoding="utf-8")
+    _git("-C", str(repo), "add", ".gitignore")
+    _git("-C", str(repo), "commit", "-m", "ignore")
+    _git("-C", str(repo), "push", "origin", "HEAD")
+    with kbc.connect_closing() as conn:
+        tid, wt = _worktree_task(conn, repo)
+        if nested == "subagent":
+            info = create_subagent_worktree(str(wt), "sa1")
+            assert info is not None
+            inner = Path(info["path"])
+        else:
+            inner = wt / ".worktrees" / "tool"
+            _git("init", str(inner))
+        work = inner / "README.md"
+        work.write_text("only copy\n", encoding="utf-8")
+        if nested == "subagent":
+            assert finalize_subagent_worktree(info)["pruned"] is False
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+        assert kb.claim_task(conn, tid, claimer="worker") is not None
+        assert kb.complete_task(conn, tid, summary="done")
+        for root in (repo, wt):
+            _prune_stale_worktrees(str(root))
+        assert work.read_text(encoding="utf-8") == "only copy\n"
+
+        # Nothing left to lose: the ordinary archive cleanup reclaims the task tree.
+        if nested == "subagent":
+            _git("-C", str(wt), "worktree", "remove", "--force", str(inner))
+        else:
+            shutil.rmtree(inner)
+        assert kb.archive_task(conn, tid)
+    assert not wt.exists()
 
 
 def test_archive_task_reaps_clean_worktree(kanban_home: Path, repo: Path) -> None:

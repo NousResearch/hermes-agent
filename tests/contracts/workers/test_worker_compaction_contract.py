@@ -17,6 +17,7 @@ from persistence.conversation.messages import NewMessage, RowVisibility, Transcr
 from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession, SessionLineageKind
 from persistence.core.errors import CompressionBusy, CompressionInProgress, CompressionPublishRefused, TurnLeaseLost
 from persistence.workers.compaction import WorkerCompaction, WorkerCompressionPublication
+from persistence.workers.sessions import WorkerMessage
 from tests.contracts.conftest import require_capability
 from tests.contracts.workers._support import EXECUTION, SESSION, begin_epoch, ident, last_sequence, refused, register, worker
 
@@ -83,6 +84,21 @@ def test_compaction_payload_checks_refuse_before_the_sequence_advances(backend, 
 
 
 # ── compact_transcript ────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("prompt", [None, "", "rebuilt"])
+def test_compaction_prompt_and_transcript_share_the_receipt(backend, scope_a, prompt):
+    store, epoch = _setup(backend, scope_a)
+    _seed_rows(store, "original")
+    store.sessions.update_system_prompt(SESSION, "old")
+    summary = WorkerMessage(role="user", content="summary", timestamp=STAMP)
+    compaction = WorkerCompaction(messages=[summary], system_prompt=prompt)
+    result = _compact(store, epoch, 1, compaction)
+    assert _compact(store, epoch, 1, compaction) == result
+    with refused("admission_conflict"):
+        _compact(store, epoch, 1, WorkerCompaction(messages=[summary], system_prompt="different"))
+    assert _active(store) == [("summary", "user")]
+    assert store.sessions.get(SESSION).system_prompt == ("old" if prompt is None else prompt)
 
 
 def test_compaction_is_the_messages_compact_inside_the_receipt(backend, scope_a):
@@ -291,6 +307,38 @@ def test_publication_refuses_a_route_that_left_the_parent_and_commits_nothing(ba
     store.routing.upsert_routing_entry(ROUTE, routed[ROUTE])
     _publish(store, epoch, 0, 1, _publication(source="cli"), session_id=local)
     assert store.bindings.receipt(local).current_target == CHILD
+
+
+def test_publication_excluded_tail_ids_round_trip_and_validation(backend, scope_a):
+    """CONTRACT: worker compression.publish accepts valid excluded_tail_ids and refuses malformed lists."""
+    store, epoch = _setup(backend, scope_a)
+    _lease(store)
+    _seed_rows(store, "before-wm")
+    wm = int(store.messages.active_watermark(SESSION).last_active)
+    foreign_1 = int(store.messages.append(SESSION, NewMessage(role="user", content="foreign-1", timestamp=STAMP)))
+    own_row = int(store.messages.append(SESSION, NewMessage(role="user", content="own-flushed", timestamp=STAMP)))
+    foreign_2 = int(store.messages.append(SESSION, NewMessage(role="user", content="foreign-2", timestamp=STAMP)))
+    for bad in ([0], [-1], [1 << 63], [True], ["1"], "not-a-list"):
+        with refused("invalid_params"):
+            store.worker_executions.persist_operation(
+                **ident(epoch, sequence=1), operation="compression.publish",
+                payload={**_publication(watermark=wm).payload(), "excluded_tail_ids": bad},
+            )
+    for bad_uid in ([""], [123], "not-a-list"):
+        with refused("invalid_params"):
+            store.worker_executions.persist_operation(
+                **ident(epoch, sequence=1), operation="compression.publish",
+                payload={**_publication(watermark=wm).payload(), "excluded_tail_uids": bad_uid},
+            )
+    pub = _publication(
+        messages=(_row("summary"), _row("own-flushed")),
+        watermark=wm, excluded_tail_ids=(own_row,),
+    )
+    first = _publish(store, epoch, 0, 1, pub)
+    assert _publish(store, epoch, 0, 1, pub) == first
+    contents = [r.content for r in store.messages.read_conversation(CHILD)]
+    assert contents == ["summary", "own-flushed", "foreign-1", "foreign-2"]
+    assert foreign_1 != own_row != foreign_2
 
 
 # ── append_compression_transcript ─────────────────────────────────────────────

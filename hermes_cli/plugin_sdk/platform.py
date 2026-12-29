@@ -1,12 +1,14 @@
 """Bind SDK transports, buttons and API routes to the gateway's registrars."""
 
 import re
+import weakref
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from inspect import Parameter, Signature, isawaitable, iscoroutinefunction
 from types import NoneType, UnionType
 from typing import TYPE_CHECKING, Any, ForwardRef, Union, get_args, get_origin
 
+from gateway.platform_adapter import transport_held
 from hermes_cli.plugin_host_wire import restore
 from hermes_sdk.commands import CliContext, CliUI
 from hermes_sdk.platform import (
@@ -29,12 +31,14 @@ if TYPE_CHECKING:
     from hermes_cli.plugin_sdk.activation import Registrar
     from hermes_sdk import Plugin, Services
 
+    TransportServices = Callable[[Callable[[], bool]], Services]
+
 
 def bind_platforms(
-    ctx: "Registrar", declaration: "Plugin", services: "Services"
+    ctx: "Registrar", declaration: "Plugin", services: "Services", transport_services: "TransportServices",
 ) -> None:
     for platform in declaration.platforms:
-        bind_platform(ctx, platform, services)
+        bind_platform(ctx, platform, services, transport_services)
 
 
 _SETTINGS_NAME = re.compile(r"(?:\w+\.)*PlatformSettings")
@@ -154,17 +158,32 @@ def _callbacks(ctx: "Registrar", platform: Platform, services: "Services") -> di
         found["standalone_send"] = deliver
     if (parse := platform.parse_target) is not None:
         found["parse_target"] = lambda ref: parse(ref)
+    if (syntax := platform.target_ref_syntax) is not None:
+        found["target_ref_syntax"] = lambda ref: syntax(ref)
+    if (binds := platform.binds_port) is not None:
+        found["binds_port"] = lambda settings: binds(_as_settings(settings)) is True
+    if platform.config_connected is not None:
+        connected = _predicate(platform.config_connected, services)
+        found["config_connected"] = lambda settings: connected(lambda: settings)
     if platform.setup is not None:
         found["setup"] = _setup(ctx, platform, services)
     return found
 
 
-def bind_platform(ctx: "Registrar", platform: Platform, services: "Services") -> None:
+def bind_platform(ctx: "Registrar", platform: Platform, services: "Services",
+                  transport_services: "TransportServices") -> None:
     """Each gateway adapter gets its own transport, built beside the plugin, including in a separate host."""
     build = _with_settings(platform.create, 1)
 
     def create(settings: object) -> PlatformAdapter:
-        return build(services, _as_settings(settings))
+        built: Callable[[], PlatformAdapter | None] = lambda: None
+        transport = build(transport_services(lambda: (mine := built()) is not None and transport_held(mine)),
+                          _as_settings(settings))
+        try:
+            built = weakref.ref(transport)  # not in a cycle with its own services: it goes when Hermes drops it
+        except TypeError:  # a class with ``__slots__``
+            built = lambda: transport
+        return transport
 
     available = _predicate(platform.available, services)
     ctx.register_sdk_platform(
@@ -186,6 +205,14 @@ def bind_platform(ctx: "Registrar", platform: Platform, services: "Services") ->
         allowlist_suppresses_pairing=platform.allowlist_suppresses_pairing,
         send_policy=platform.send_policy,
         traits=platform.traits,
+        required_env=platform.required_env,
+        install_hint=platform.install_hint,
+        dashboard=platform.dashboard,
+        env_value_rules=dict(platform.env_value_rules),
+        env_enable_credentials=platform.env_enable_credentials,
+        shared_env_prefixes=platform.shared_env_prefixes,
+        policy_matching={"case_insensitive": platform.access_policy_case_insensitive,
+                         "wildcard": platform.access_policy_wildcard},
     )
 
 

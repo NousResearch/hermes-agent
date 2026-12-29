@@ -26,6 +26,30 @@ export function isPromptMessage(message: ChatMessage): boolean {
 export const isCommittedPrompt = (message: ChatMessage): boolean =>
   isPromptMessage(message) && !message.id.startsWith('user-inflight-') && !message.id.startsWith('user-queued-')
 
+/** The live prompt's rows under `id`, without a system notice (a delivered result's prompt)
+ *  whose stored twin this turn already wrote: the prompt-run checks see user rows only. */
+export function unstoredLiveRows(messages: ChatMessage[], live: ChatMessage[], turnStartedAt: unknown, id: string) {
+  const { latestPromptIndex } = latestPromptRunOf(messages, turnStartedAt)
+
+  const stored = messages
+    .slice(latestPromptIndex + 1)
+    .filter(
+      message =>
+        message.role === 'system' &&
+        (typeof turnStartedAt !== 'number' || (message.timestamp ?? -Infinity) >= turnStartedAt)
+    )
+
+  return live
+    .filter(
+      row =>
+        row.role !== 'system' ||
+        !stored.some(
+          message => message.asyncResult === row.asyncResult && chatMessageText(message) === chatMessageText(row)
+        )
+    )
+    .map(row => ({ ...row, id }))
+}
+
 /** Collect the latest turn's contiguous prompt run, excluding `[System:`
  *  gateway notices and skipping live-tail assistant rows. When a committed
  *  assistant reply between `latestPromptIndex` and a later `[System:` marker
@@ -166,9 +190,16 @@ export function optimisticUserAlreadyRepresented(
  * is not; matching `submissionId` pairs the same send even when stored text differs.
  */
 export function optimisticUserMatchesCommitted(message: ChatMessage, candidate: ChatMessage): boolean {
+  const stored = heldSubmissionIds(candidate)
+
+  // Both name their send: equal words typed twice are two messages.
+  if (message.submissionId && stored.length) {
+    return stored.includes(message.submissionId)
+  }
+
   return (
     !conflictingTranscriptIdentity(message, candidate) &&
-    (heldSubmissionIds(candidate).some(id => message.id === `user-${id}`) ||
+    (stored.some(id => message.id === `user-${id}`) ||
       textWithoutReferenceLines(chatMessageText(candidate)) === textWithoutReferenceLines(chatMessageText(message)) ||
       sameAttachmentTurn(candidate, message))
   )
@@ -178,8 +209,31 @@ function isOptimisticUserMessage(message: ChatMessage): boolean {
   return message.role === 'user' && message.id.startsWith('user-')
 }
 
+/** The send an unstored bubble shows, as `user-<submissionId>`. A mid-turn correction's bubble is painted
+ *  before the gateway names it, so it keeps its screen id and learns its `submissionId` on acceptance. */
+export const optimisticSend = (message: ChatMessage): string =>
+  isOptimisticUserMessage(message) && message.rowId === undefined && message.submissionId
+    ? `user-${message.submissionId}`
+    : message.id
+
+/** Name an accepted mid-turn correction's bubble, so the next refresh knows its stored row. */
+export function bindAcceptedCorrection<State extends { messages: ChatMessage[] }>(
+  state: State,
+  messageId: string | undefined,
+  submissionId: string | undefined
+): State {
+  if (!messageId || !submissionId) {
+    return state
+  }
+
+  return {
+    ...state,
+    messages: state.messages.map(message => (message.id === messageId ? { ...message, submissionId } : message))
+  }
+}
+
 /**
- * `messages` without the optimistic `user-<submissionId>` prompts whose stored row is also there.
+ * `messages` without the optimistic prompts whose stored row is also there.
  * `prompt.submit` is acknowledged before that row exists, so until the turn's receipt binds a rowId only the
  * submission id ties the two. It names one send: a repeat of the same text has its own id and stays.
  */
@@ -188,12 +242,12 @@ export function withoutStoredOptimisticPrompts(messages: ChatMessage[]): ChatMes
     messages.filter(isCommittedPrompt).flatMap(message =>
       heldSubmissionIds(message)
         .map(id => `user-${id}`)
-        .filter(id => id !== message.id)
+        .filter(id => id !== optimisticSend(message))
     )
   )
 
   const isTwin = (message: ChatMessage) =>
-    message.role === 'user' && message.rowId === undefined && stored.has(message.id)
+    message.role === 'user' && message.rowId === undefined && stored.has(optimisticSend(message))
 
   return messages.some(isTwin) ? messages.filter(message => !isTwin(message)) : messages
 }

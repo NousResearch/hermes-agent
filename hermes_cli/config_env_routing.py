@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from home_retirement import per_home
 from hermes_constants import hermes_home_key
 
 # Environment-variable shape: what every shell and ``os.getenv`` caller treats as a variable name.
@@ -105,7 +106,8 @@ _CORE_READS = """
     HERMES_KANBAN_BRANCH HERMES_KANBAN_BUSY_TIMEOUT_MS HERMES_KANBAN_CLAIM_LOCK HERMES_KANBAN_CLAIM_TTL_SECONDS
     HERMES_KANBAN_CRASH_GRACE_SECONDS HERMES_KANBAN_DB HERMES_KANBAN_DISPATCH_IN_GATEWAY
     HERMES_KANBAN_GOAL_MAX_TURNS HERMES_KANBAN_GOAL_MODE HERMES_KANBAN_HOME
-    HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS HERMES_KANBAN_ROOT HERMES_KANBAN_RUN_ID
+    HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS HERMES_KANBAN_RATE_LIMIT_MAX_COOLDOWN_SECONDS
+    HERMES_KANBAN_RATE_LIMIT_RESET_MAX_SECONDS HERMES_KANBAN_ROOT HERMES_KANBAN_RUN_ID
     HERMES_KANBAN_SPECIFY_MAX_TOKENS HERMES_KANBAN_STOP_NUDGE HERMES_KANBAN_TASK HERMES_KANBAN_TURN_RECOVERY
     HERMES_KANBAN_WORKSPACE HERMES_KANBAN_WORKSPACES_ROOT HERMES_KERNEL_PARENT_PROCESS_HANDLE
     HERMES_KERNEL_SPILL_DIR HERMES_LANGUAGE HERMES_LAUNCHD_LABEL HERMES_LIGHT HERMES_LOCAL_STREAM_STALE_TIMEOUT
@@ -253,7 +255,7 @@ UNDECLARED_ENV_NAMES = frozenset((_CORE_READS + _BUNDLED_PLUGIN_READS).split())
 # per profile home: ``reload_env`` drops a removed ``.env`` line for the reloading profile's names, as
 # for core's own, including a plugin installed after ``hermes_cli.config`` read the manifests on disk
 # at import (an in-process install). Another profile's plugin names are not this profile's to drop.
-_LOADED_PLUGIN_ENV: dict[str, set[str]] = {}
+_LOADED_PLUGIN_ENV: dict[str, set[str]] = per_home({})
 
 
 def note_loaded_plugin_env(manifest) -> None:

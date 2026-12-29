@@ -19,7 +19,7 @@ import pytest
 
 from persistence.sqlite._state import common as state_common
 import process_identity
-from agent.conversation_compression import _compression_lock_holder
+from agent.compaction.conversation_compression import _compression_lock_holder
 from process_identity import LocalPidNamespace
 from persistence.sqlite.conversation._store.sessions import create_session
 

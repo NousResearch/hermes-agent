@@ -29,8 +29,10 @@ import {
   $disbandedGatewayRooms,
   bindGatewayGroupRoom,
   disbandGatewayGroupRoom,
+  distinctGatewayRooms,
   type GatewayGroupRoom,
-  useGatewayGroupRoomRead
+  useGatewayGroupRoomRead,
+  useOtherMachineRooms
 } from '@/plugins/hermes-bots/canonical-group-registry'
 import { CanonicalGroupRow } from '@/plugins/hermes-bots/canonical-group-row'
 import { CreateGroupChatDialog } from '@/plugins/hermes-bots/create-dialog'
@@ -58,10 +60,12 @@ export interface GroupChatMatches {
  * room lives in the store of the agent that made it; this section is not one agent's, so it also
  * keeps the rooms it saw while another agent of this machine was the active one. A room's own agent
  * is the authority on it: once that agent's list no longer has it, or the agent itself is gone, it
- * goes. Agents never opened in this window list nothing here until they are.
+ * goes. Agents never opened in this window list nothing here until they are. The other machines' rooms
+ * are listed beside them, each on its own machine, whichever one the window is on.
  */
 function useSeenGatewayRooms(): GatewayGroupRoom[] {
   const { rooms: current, unreadProfiles: unreadAgents } = useGatewayGroupRoomRead()
+  const elsewhere = useOtherMachineRooms()
   const connectionId = useValue(host.state.connectionId)
   const profile = useStore($activeGatewayProfile)
   const roster = useStore($lastRoster)
@@ -87,11 +91,12 @@ function useSeenGatewayRooms(): GatewayGroupRoom[] {
   )
 
   // Newest first, whichever agent is active: opening another agent does not reorder the rows.
-  const rooms = [...earlier, ...current].sort((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
+  const byRecency = (a: GatewayGroupRoom, b: GatewayGroupRoom) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key)
+  const rooms = [...earlier, ...current].sort(byRecency)
 
   useEffect(() => $seenGroupRooms.set(rooms))
 
-  return rooms
+  return elsewhere.length ? distinctGatewayRooms([...rooms, ...elsewhere]).sort(byRecency) : rooms
 }
 
 /** Bot Mode's hooks (the gateway room list polls): call only while that plugin is loaded. */

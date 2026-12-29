@@ -85,7 +85,7 @@ def test_overflow_recovery_timeout_ends_turn_without_provider_reentry():
 
     def _timed_out(messages, _system_message, **_kwargs):
         compression_calls.append(1)
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             mark_context_compression_timed_out,
             reset_context_compression_timeout_outcome,
         )
@@ -140,7 +140,7 @@ def test_pre_api_compression_timeout_is_typed_terminal():
 
     def _timed_out(messages, _system_message, **_kwargs):
         compression_calls.append(1)
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             mark_context_compression_timed_out,
             reset_context_compression_timeout_outcome,
         )

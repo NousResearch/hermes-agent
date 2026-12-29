@@ -1,0 +1,19 @@
+name: hermes-global-agents
+title: Hermes Global Agents
+repo: https://github.com/dougmaitelli/hermes-global-agents
+sha: 7627bd30962ef5f1f644cd28a80b120b483f2269
+version: "0.1.0"
+requires_hermes: ">=1.1.2"
+maintainer: dougmaitelli
+tier: community
+category: general
+description: >-
+  Load one trusted local AGENTS.md across projects without copying it into each repository or replacing SOUL.md.
+  Disclosure: reads the configured Markdown file (default ~/.agents/AGENTS.md), including symlink targets,
+  at the start of each new session. Its contents enter the system prompt and can be stored by Hermes and sent
+  to the model provider. No network calls by the plugin, shell commands, background sync, telemetry or extra dependencies.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

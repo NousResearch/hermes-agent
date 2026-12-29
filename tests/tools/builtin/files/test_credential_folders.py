@@ -217,3 +217,26 @@ def test_hash_literals(home, name):
         assert redact_terminal_output(text, "cat .env") == text
     else:
         assert _output(_store(home, name, text)) == text
+
+
+@pytest.mark.parametrize("prefix", ["", "12:", "    12\t", "12|", "12-"])
+@pytest.mark.parametrize("digest", [HEX[:40], HEX])
+@pytest.mark.parametrize("source", ["terminal", "read_file"])
+def test_bare_digest(home, prefix, digest, source):
+    text = "PORT=8080\n" + prefix + digest
+    if source == "terminal":
+        assert redact_terminal_output(text, "grep PORT .env && git rev-parse HEAD") == text
+    else:
+        assert _output(_store(home, ".hermes/config.yaml", text)) == text
+
+
+def test_adjacent_parameters(home):
+    text = f"Key: (private-key (rsa\n (d #{HEX}\n  {HEX}\n  {HEX[:24]}#)(p #{HEX}\n  {HEX}#)))"
+    out = _output(_store(home, ".gnupg/private-keys-v1.d/x.key", text))
+    assert HEX[:16] not in out and out.count(MASK) == 5
+
+
+@pytest.mark.parametrize("prefix", ["", "12:", "    12\t", "12|", "12-"])
+def test_final_parameter_chunk(prefix):
+    text = prefix + "  " + HEX[:24] + "#)(p #ABCD#)"
+    assert HEX[:16] not in redact_terminal_output(text, "cat .env")

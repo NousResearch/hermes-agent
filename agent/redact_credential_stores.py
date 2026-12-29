@@ -88,7 +88,8 @@ _GPG_PARAM = re.compile(
     rf"((?:{_STORE_START}|\)[ \t]*+|\((?:rsa|ecc|dsa|elg)[ \t]++)\([a-z][ \t]*+"
     rf"(?:\r?\n[ \t]*+{_LINE_NUMBER_GUTTER})?#)([a-fA-F0-9]++)(?=#\)|\r?$)", re.MULTILINE)
 # Search hits may contain just one wrapped line, without the parameter name.
-_GPG_CONT = re.compile(rf"({_STORE_START}#?)([a-fA-F0-9]{{32,}}+)(?=#?\)*+\r?$)", re.MULTILINE)
+_GPG_CONT = re.compile(
+    r"(^[ \t]*+[0-9]++[|:\-\t][ \t]++#?|^[ \t]++#?)([a-fA-F0-9]{32,}+(?=\r?$)|[a-fA-F0-9]++(?=#\)))", re.MULTILINE)
 # The general keyword scan consumes auth_token inside oauth_token, then rejects
 # that match at the left word boundary and never sees the overlapping token.
 _GH_TOKEN = re.compile(rf"^([ \t]*+{_LINE_NUMBER_GUTTER}oauth_token:[ \t]*+['\"]?)([\w./+=-]++)", re.MULTILINE)
@@ -209,7 +210,7 @@ def redact_credential_store_lines(text: str, mask, should_redact) -> str:
         text = _DOCKER_FIELD.sub(_sub, text)
     if "#" in text and "(" in text:
         text = _GPG_PARAM.sub(_sub, text)
-    if re.search(r"[a-fA-F0-9]{32}", text):
+    if "#)" in text or re.search(r"[a-fA-F0-9]{32}", text):
         text = _GPG_CONT.sub(_sub, text)
     if "oauth_token:" in text:
         text = _GH_TOKEN.sub(lambda m: _sub(m) if should_redact("token", m[2]) else m[0], text)

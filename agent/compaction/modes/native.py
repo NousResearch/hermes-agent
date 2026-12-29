@@ -715,9 +715,11 @@ def try_native_manual_compaction(
         from agent.codex_runtime import _consume_codex_event_stream
         from agent.memory_provider import spawn_context_thread
         from agent.sdk_transform_bypass import bypass_sdk_request_transform
+        from agent.turn_context import effective_system_prompt
         from agent.turn_surface_tools import request_tools
 
-        sys_prompt = system_message or agent._cached_system_prompt or ""
+        # The instructions of a normal turn: they key the prompt cache.
+        sys_prompt = effective_system_prompt(agent, agent._cached_system_prompt or system_message)
         api_messages = ([{"role": "system", "content": sys_prompt}] if sys_prompt else []) + list(messages)
         api_messages = agent._prepare_messages_for_non_vision_model(api_messages)
         transport = agent._get_transport()

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { Profiler } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -67,6 +67,27 @@ function previewLine(canvas: HTMLElement): HTMLElement | null {
       return el.className.includes('pointer-events-none') && (el.style.width === '2px' || el.style.height === '2px')
     }) ?? null
   )
+}
+
+/** fireEvent cannot set pointerId or buttons on jsdom's MouseEvent stand-in. */
+function pointer(
+  target: EventTarget,
+  type: string,
+  { buttons, pointerId = 1, x = 500, y = 500 }: { buttons?: number; pointerId?: number; x?: number; y?: number } = {}
+) {
+  const event = new MouseEvent(type, {
+    bubbles: true,
+    button: 0,
+    buttons: buttons ?? (type === 'pointerdown' || type === 'pointermove' ? 1 : 0),
+    clientX: x,
+    clientY: y
+  })
+
+  Object.defineProperty(event, 'pointerId', { value: pointerId })
+
+  act(() => {
+    target.dispatchEvent(event)
+  })
 }
 
 function mount() {
@@ -205,5 +226,71 @@ describe('zone editor split preview', () => {
       )
     ).toBe(true)
     expect($layoutTree.get()).toBe(layout)
+  })
+})
+
+describe('zone editor cancelled press', () => {
+  function armed() {
+    const canvas = mount()
+
+    fireEvent.pointerMove(canvas, { clientX: 500, clientY: 500 })
+    flushFrames()
+    expect(previewLine(canvas)).not.toBeNull()
+    pointer(canvas, 'pointerdown')
+
+    return canvas
+  }
+
+  it('does not split the previewed zone when the press is cancelled', () => {
+    const canvas = armed()
+    const layout = $layoutTree.get()
+
+    pointer(window, 'pointercancel')
+    pointer(window, 'pointerup')
+
+    expect(zoneLabels(canvas)).toHaveLength(3)
+    expect($layoutTree.get()).toBe(layout)
+  })
+
+  it('does not split when the press is lost (a move with no button held)', () => {
+    const canvas = armed()
+
+    pointer(window, 'pointermove', { buttons: 0 })
+    pointer(window, 'pointerup')
+
+    expect(zoneLabels(canvas)).toHaveLength(3)
+  })
+
+  it('lets only the pointer that pressed commit the split', () => {
+    const canvas = armed()
+
+    pointer(window, 'pointerup', { pointerId: 2 })
+    expect(zoneLabels(canvas)).toHaveLength(3)
+
+    pointer(window, 'pointerup', { pointerId: 1 })
+    expect(zoneLabels(canvas)).toHaveLength(4)
+  })
+
+  const mergeButton = () => screen.queryByRole('button', { name: /merge/i })
+
+  it('offers the merge action after a completed rubber-band selection', () => {
+    const canvas = mount()
+
+    pointer(canvas, 'pointerdown', { x: 50, y: 50 })
+    pointer(window, 'pointermove', { x: 950, y: 950 })
+    pointer(window, 'pointerup', { x: 950, y: 950 })
+
+    expect(mergeButton()).not.toBeNull()
+  })
+
+  it('drops the rubber-band selection, with no merge action, when the drag is cancelled', () => {
+    const canvas = mount()
+
+    pointer(canvas, 'pointerdown', { x: 50, y: 50 })
+    pointer(window, 'pointermove', { x: 950, y: 950 })
+    pointer(window, 'pointercancel', { x: 950, y: 950 })
+
+    expect(mergeButton()).toBeNull()
+    expect(zoneLabels(canvas)).toHaveLength(3)
   })
 })

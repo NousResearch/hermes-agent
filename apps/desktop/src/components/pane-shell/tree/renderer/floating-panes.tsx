@@ -73,7 +73,8 @@ function FloatingPane({ pane }: { pane: Contribution }) {
   const stored = useStore($positions)[pane.id]
   const rect = { ...anchoredRect(anchor, size, viewportNow()), ...stored }
   const collapsed = stored?.collapsed ?? false
-  const drag = useRef<{ x: number; y: number } | null>(null)
+  // The owning pointer rides along: only the pointer that pressed may move or end the drag.
+  const drag = useRef<{ pointerId: number; x: number; y: number } | null>(null)
   const viewport = useRef<FloatingViewport>(viewportNow())
 
   const setRect = useCallback(
@@ -121,33 +122,56 @@ function FloatingPane({ pane }: { pane: Contribution }) {
       return
     }
 
-    // Primary button only: a non-primary press must not start (or steal) a drag.
-    if (event.button !== 0) {
+    // Primary button only, and never while another pointer owns the drag:
+    // a second pointer's press must not start (or steal) one.
+    if (event.button !== 0 || (drag.current && drag.current.pointerId !== event.pointerId)) {
       return
     }
 
     event.currentTarget.setPointerCapture(event.pointerId)
-    drag.current = { x: event.clientX, y: event.clientY }
+    drag.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY }
     event.preventDefault()
   }, [])
+
+  // Every way a drag ends (release, system cancel, a lost press) goes through here,
+  // so capture is always released and the position is always persisted.
+  const endDrag = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      if (drag.current?.pointerId !== event.pointerId) {
+        return
+      }
+
+      drag.current = null
+      event.currentTarget.releasePointerCapture?.(event.pointerId)
+
+      const current = $positions.get()[pane.id]
+
+      persist(
+        { ...anchoredRect(anchor, { width: size.width, height: size.height }, viewport.current), ...current },
+        current?.collapsed ?? false
+      )
+    },
+    [pane.id, anchor, size.width, size.height, persist]
+  )
 
   const onPointerMove = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
       const from = drag.current
 
-      if (!from) {
+      if (from?.pointerId !== event.pointerId) {
         return
       }
 
       // No button held means the gesture was already taken away from us
-      // (capture can survive its press); without this a later free move
-      // teleports the pane.
+      // (capture can survive its press); end it like a release, or a later
+      // free move teleports the pane.
       if (event.buttons === 0) {
-        drag.current = null
+        endDrag(event)
+
         return
       }
 
-      drag.current = { x: event.clientX, y: event.clientY }
+      drag.current = { pointerId: from.pointerId, x: event.clientX, y: event.clientY }
 
       setRect(current =>
         clampFloatingRect(
@@ -156,25 +180,15 @@ function FloatingPane({ pane }: { pane: Contribution }) {
         )
       )
     },
-    [setRect]
-  )
-
-  const endDrag = useCallback(
-    (event: ReactPointerEvent<HTMLElement>) => {
-      if (!drag.current) {
-        return
-      }
-
-      drag.current = null
-      event.currentTarget.releasePointerCapture?.(event.pointerId)
-      persist({ ...rect, ...$positions.get()[pane.id] }, collapsed)
-    },
-    [pane.id, rect, collapsed, persist]
+    [setRect, endDrag]
   )
 
   // A system-cancelled gesture (CaptureEnded, touch takeover, alt-tab mid-drag)
-  // must clear the drag the same way pointerup does, or the drag state sticks.
+  // or capture lost without a cancel must clear the drag the same way pointerup
+  // does, or the drag state sticks and blocks the next press.
   const onPointerCancel = endDrag
+
+  const onLostPointerCapture = endDrag
 
   const onPointerUp = endDrag
 
@@ -194,10 +208,11 @@ function FloatingPane({ pane }: { pane: Contribution }) {
       {/* Header IS the drag handle — the floating equivalent of a tab strip. */}
       <header
         className="flex shrink-0 cursor-grab items-center justify-between gap-2 px-2.5 py-1.5 text-[0.6875rem] text-(--ui-text-secondary) select-none"
+        onLostPointerCapture={onLostPointerCapture}
+        onPointerCancel={onPointerCancel}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerCancel={onPointerCancel}
         style={{ touchAction: 'none' }}
       >
         <span className="truncate font-medium">{pane.title ?? pane.id}</span>

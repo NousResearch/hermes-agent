@@ -1584,11 +1584,8 @@ def merge_profile_catalog(normalized: str, profile, live: Optional[list[str]]) -
     picker will later show. Empty live → ``fallback_models`` (None when the profile has none)."""
     if not live:
         rows = CuratedFallbackModels(profile.fallback_models) if profile.fallback_models else None
-    elif normalized == "gmi":
-        # GMI's live list is authoritative. Its curated rows are outage-only.
-        rows = live
     else:
-        curated = list(static_catalog(normalized)) or list(profile.fallback_models or ())
+        curated = [] if normalized == "gmi" else list(static_catalog(normalized)) or list(profile.fallback_models or ())
         if not curated:
             rows = live
         else:

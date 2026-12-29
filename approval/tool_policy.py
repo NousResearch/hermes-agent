@@ -267,7 +267,7 @@ def _rule_names(rules: list[ToolRule]) -> str:
 
 def _invocation_digest(tool_name: str, args: Any) -> str:
     canonical = json.dumps({"tool": tool_name, "args": args}, sort_keys=True, ensure_ascii=False, default=str)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha256(canonical.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
 def _mask_secret_fields(value: Any, depth: int = 0) -> Any:

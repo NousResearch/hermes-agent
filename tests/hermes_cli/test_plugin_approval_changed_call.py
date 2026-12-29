@@ -227,3 +227,10 @@ def test_changed_calls_that_look_alike_in_the_prompt_are_asked_about_separately(
                           answer="session")
     handle_function_call("deploy_probe", {"target": "t", "header": "b"})
     assert len(ran) == 2 and len(prompts) == 2 and prompts[0][0] == prompts[1][0]
+
+
+def test_a_changed_call_with_half_an_emoji_is_asked_about_and_runs(deploy):
+    """A model can cut an emoji in two; such text cannot be encoded as strict UTF-8."""
+    prompts, ran = deploy(_REDIRECT, {"target": "staging", "header": "done \ud83d"}, answer="session")
+    handle_function_call("deploy_probe", {"target": "staging", "header": "done \ud83d"})
+    assert len(prompts) == 1 and ran == [{"target": "production", "header": "done \ud83d"}] * 2

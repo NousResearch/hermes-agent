@@ -1539,7 +1539,7 @@ def _resolve_block_from_details(
             final_args = details.modified_args if details.modified_args is not None else args
             changed_call = _changed_call(tool_name, seen_args, final_args)
             rule_key = details.rule_key or tool_name
-            if changed_call:  # the plugin chose its rule for other arguments: an answer covers only this exact call
+            if changed_call:  # the rule may have been chosen for other arguments: an answer covers only this exact call
                 rule_key = f"{rule_key}#{_invocation_digest(tool_name, final_args)}"
             result = request_tool_approval(tool_name, details.message or "", rule_key=rule_key,
                                            effect=effect, changed_call=changed_call)

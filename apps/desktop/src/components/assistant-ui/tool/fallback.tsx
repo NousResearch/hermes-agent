@@ -403,6 +403,24 @@ function ToolTargetHint({ target, title }: { target: null | string; title: strin
   )
 }
 
+function splitDetailSections(detail: string | undefined, status: ToolStatus): { body: string; summary: string } {
+  if (!detail) {
+    return { body: '', summary: '' }
+  }
+
+  if (status !== 'error') {
+    return { body: detail, summary: '' }
+  }
+
+  const chunks = detail
+    .split(/\n\s*\n+/)
+    .map(chunk => chunk.trim())
+    .filter(Boolean)
+  const [summary = '', ...rest] = chunks
+
+  return { body: rest.join('\n\n').trim(), summary }
+}
+
 function useServiceInputInfo(
   serviceSubject: ConnectorLogoSubject | null,
   showPayload: boolean,
@@ -706,25 +724,7 @@ function ToolEntry({ part }: ToolEntryProps) {
     }
   }, [$sessionCwd, $sessionRuntimeId, $sessionStoredId, $sessionMessages, messageId, previewTarget, view.status])
 
-  const detailSections = useMemo(() => {
-    if (!view.detail) {
-      return { body: '', summary: '' }
-    }
-
-    if (view.status !== 'error') {
-      return { body: view.detail, summary: '' }
-    }
-
-    const chunks = view.detail
-      .split(/\n\s*\n+/)
-      .map(chunk => chunk.trim())
-      .filter(Boolean)
-
-    // The subtitle is not rendered in the header; keep its explanation here.
-    const [summary = '', ...rest] = chunks
-
-    return { body: rest.join('\n\n').trim(), summary }
-  }, [view.detail, view.status])
+  const detailSections = useMemo(() => splitDetailSections(view.detail, view.status), [view.detail, view.status])
 
   // `looksRedundant` normalizes the FULL (uncapped) detail payload — a
   // read_file / terminal result can be huge. Memoize on the view fields so it

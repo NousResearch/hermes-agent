@@ -15,6 +15,8 @@ def format_bytes(n) -> str:
         return f"{int(size)} B"
     for unit in ("KB", "MB", "GB"):
         size /= 1024.0
-        if size < 1024:
+        # Judge by the rounded value: 1048575 B is 1023.999 KB, which prints "1024.0 KB",
+        # so it belongs in the next tier as "1.0 MB".
+        if round(size, 1) < 1024:
             return f"{size:.1f} {unit}"
     return f"{size / 1024.0:.1f} TB"

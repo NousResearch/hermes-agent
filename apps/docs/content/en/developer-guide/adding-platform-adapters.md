@@ -1055,6 +1055,8 @@ if self._dedup.is_duplicate(msg_id):  # in the inbound handler
 
 When the gateway's reconnect watcher replaces a failed adapter with a new instance, it copies every `MessageDeduplicator` attribute's live IDs from the old instance to the new one, so a replay right after the reconnect is still dropped. A cache kept in another structure (a plain dict or set) starts empty on the new instance.
 
+A settings change (`.env`, `config.yaml`, a plugin) also replaces the adapter, while the old instance may still be finishing a delivery. There the IDs are copied only for an adapter that sets the class attribute `inbound_claims_final = True`. Set it only when a claimed ID is never released again (no refused delivery that the platform retries) and no recovery scan skips claimed IDs; otherwise such a message would be lost on the new instance.
+
 ### Platforms That Only Take Replies
 
 Some platforms refuse a bot's message until the contact has written again. If nothing of a send was accepted for that

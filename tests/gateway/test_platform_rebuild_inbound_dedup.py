@@ -36,9 +36,10 @@ async def _deliver(url, message_id):
     assert response.status_code == 200
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("profile", [None, "b"])
-async def test_a_message_delivered_again_after_a_settings_change_is_dropped(monkeypatch, profile):
+async def _handled_across_a_settings_change(monkeypatch, profile, *, claim_released):
+    """Deliver a message, change a setting, deliver it again and then a new one; return what was handled.
+    *claim_released*: the adapter is one that gives a claimed ID back (a delivery refused for a retry),
+    and does so for the first message once its replacement is built."""
     from gateway.run import GatewayRunner
     from hermes_cli.plugins import discover_plugins
     from hermes_constants import get_hermes_home
@@ -82,13 +83,33 @@ async def test_a_message_delivered_again_after_a_settings_change_is_dropped(monk
         _write_settings(home, port, "first")
         before = await apply()
         monkeypatch.setattr(type(before), "handle_message", record)
+        if claim_released:
+            monkeypatch.setattr(type(before), "inbound_claims_final", False, raising=False)
         await _deliver(url, "wamid.once")
         _write_settings(home, port, "second")
         after = await apply()
         assert after is not before
+        if claim_released:
+            before._seen_wamids.discard("wamid.once")
         await _deliver(url, "wamid.once")
         await _deliver(url, "wamid.next")
     finally:
         for adapter in [*runner.adapters.values(), *runner._profile_adapters.get(profile, {}).values()]:
             await adapter.disconnect()
+    return handled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [None, "b"])
+async def test_a_message_delivered_again_after_a_settings_change_is_dropped(monkeypatch, profile):
+    handled = await _handled_across_a_settings_change(monkeypatch, profile, claim_released=False)
     assert handled == ["wamid.once", "wamid.next"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [None, "b"])
+async def test_a_retry_of_a_message_the_retired_adapter_gave_back_is_handled(monkeypatch, profile):
+    """An adapter that can release a claim (Google Chat answers 503 for a parked route and Google sends
+    the message again) must not find that ID in its replacement: the release came after the copy."""
+    handled = await _handled_across_a_settings_change(monkeypatch, profile, claim_released=True)
+    assert handled == ["wamid.once", "wamid.once", "wamid.next"]

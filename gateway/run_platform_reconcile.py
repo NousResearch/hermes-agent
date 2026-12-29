@@ -39,7 +39,7 @@ from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from gateway.platforms.helpers import carry_inbound_dedup
+from gateway.platforms.helpers import carry_final_inbound_dedup
 from gateway.run_shutdown import _log_suppressed
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
@@ -954,7 +954,7 @@ class GatewayPlatformReconcileMixin:
         the whole create/connect runs in the default profile's scope: its adapters read their secrets
         there, and ``os.environ`` still holds the boot-time values. *deps_verdicts* reach these adapter
         builds only (see :meth:`_create_adapter_off_loop_deps`). *replaced*: platform -> the adapter a
-        rebuild took down, whose dedup caches seed the new one as on a reconnect."""
+        rebuild took down, whose dedup caches seed a new one that declares its claims final."""
         from contextlib import nullcontext
         from gateway.run import _async_profile_runtime_scope, _dispose_unused_adapter
         scope = (_async_profile_runtime_scope(self._primary_platform_home()) if self._multiplex_on()
@@ -970,7 +970,7 @@ class GatewayPlatformReconcileMixin:
                                                                   deps_verdicts=deps_verdicts)
                     if adapter is None:
                         continue
-                    carry_inbound_dedup((replaced or {}).get(platform), adapter)
+                    carry_final_inbound_dedup((replaced or {}).get(platform), adapter)
                     if self._primary_claim_refused(platform, adapter):
                         await _dispose_unused_adapter(adapter)
                         continue
@@ -1152,7 +1152,7 @@ class GatewayPlatformReconcileMixin:
                     profile_name, profile_home, platform, platform_config, multiplex, profile_map,
                     defer_install=batch.defer_installs)
                 if adapter is not None:
-                    carry_inbound_dedup(replaced.get(platform), adapter)
+                    carry_final_inbound_dedup(replaced.get(platform), adapter)
                     self._stage_or_defer_adapter(  # ty: ignore[missing-attribute]
                         _StagedProfileAdapter(profile_name, profile_home, platform, adapter), claimed, batch)
         except BaseException:

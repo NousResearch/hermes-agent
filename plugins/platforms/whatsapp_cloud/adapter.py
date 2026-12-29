@@ -177,6 +177,9 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     serves_profile_prefix: bool = True
 
     splits_long_messages = True  # send() chunks via truncate_message()
+    # A wamid is claimed once and never released (no retryable refusal, no recovery scan), so the
+    # adapter built after a settings change may take the retired one's over (carry_final_inbound_dedup).
+    inbound_claims_final = True
 
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.WHATSAPP_CLOUD)
@@ -213,7 +216,7 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             extra, ("group_allow_from", "groupAllowFrom"), ("WHATSAPP_CLOUD_GROUP_ALLOW_FROM",), _get_wsecret)
         self._group_allow_from: set[str] = self._normalize_allow_ids(self._coerce_allow_list(raw_groups))
         self._mention_patterns = self._compile_mention_patterns()
-        # Webhook dedup state (in-memory, oldest evicted). The type matters: a reconnect builds a new
+        # Webhook dedup state (in-memory, oldest evicted). The type matters: a rebuild makes a new
         # adapter and ``carry_inbound_dedup`` hands over only ``MessageDeduplicator`` caches.
         self._seen_wamids = MessageDeduplicator(max_size=WAMID_DEDUP_CACHE_SIZE, ttl_seconds=float("inf"))
         self._warned_no_ffmpeg: bool = False

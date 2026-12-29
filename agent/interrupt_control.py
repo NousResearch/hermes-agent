@@ -125,6 +125,13 @@ def interrupted_during_api_call_reason(agent) -> str:
     return f"interrupted_during_api_call({issuer})" if issuer else "interrupted_during_api_call"
 
 
+def interrupted_by_system_reason(agent) -> Optional[str]:
+    """Turn exit reason naming the pending interrupt's system producer, or ``None`` for a human stop.
+    Read it before the turn-end settlement clears the interrupt."""
+    issuer = interrupt_issuer(agent)
+    return f"interrupted_by_system({issuer})" if issuer else None
+
+
 def _fence_cancel_before_commit(fence, *, when_in_flight: bool, failure_log: str) -> None:
     """Call ``type(fence).cancel_before_commit(fence)`` when ``commit_in_flight`` matches.
 

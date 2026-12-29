@@ -45,6 +45,10 @@ for workflow execution.
   free-tier job, 1080p VRAM ceiling), Discord-compatible ffmpeg stitch.
   Authored by [@purzbeats](https://github.com/purzbeats). Load this whenever
   you're starting from an official template.
+- `busy-gpu-deferred-run.md` — generation while the GPU is occupied by another
+  workload: contention check, parallel model download, bounded runner plus
+  self-rearming cronjob watchdog. Load this when the user wants to wait for
+  the GPU instead of competing with the current job.
 
 **Scripts (`scripts/`):**
 
@@ -109,6 +113,13 @@ curl -s http://127.0.0.1:8188/system_stats 2>/dev/null && echo "server: running"
 # Can this machine run ComfyUI locally? (GPU/VRAM/disk check)
 python scripts/hardware_check.py
 ```
+
+If an install already exists (e.g. `~/ComfyUI` with a venv), do NOT reinstall
+over it: probe the venv
+(`.venv/bin/python -c "import torch; print(torch.__version__, torch.cuda.is_available())"`),
+then update (`git pull --ff-only` + `pip install -r requirements.txt`) and
+launch. Fresh manual clones ship with **no models** — every `models/` subdirectory
+is placeholders only, so verify checkpoints before promising any generation.
 
 If nothing is installed, see **Setup & Onboarding** below — but always run the
 hardware check first.

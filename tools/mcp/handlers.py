@@ -1635,7 +1635,7 @@ def check_adopter_pre_wake_grant(key: Any, name: str, server: Any, scope: str) -
 
 
 def reconcile_adopter_utilities(servers: dict, scope: str | None) -> None:
-    """Utility switches belong to the borrower, not the shared connection's route."""
+    """Utility switches and the ``trust``/cost policy belong to the borrower, not the shared connection's route."""
     if scope is None:
         return
     with _store.lock:
@@ -1647,6 +1647,7 @@ def reconcile_adopter_utilities(servers: dict, scope: str | None) -> None:
         config = servers.get(name)
         if not config or not mcp_server_enabled(config):
             continue
+        _record_scope_trust(name, config, scope)
         utilities = {_schema.mcp_prefixed_tool_name(name, key_name)
                      for key_name, family in _UTILITY_CAPABILITY_ATTRS.items() if family in ("resources", "prompts")}
         wanted = {row["schema"]["name"] for row in _select_utility_schemas(name, server, config)}

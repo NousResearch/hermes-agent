@@ -9,9 +9,17 @@ import pytest
 
 from agent.secret_scope import set_multiplex_active
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+from tests.tools.mcp.fixtures import (
+    RunningFakeHttpMcpServer,
+    call_mcp_tool,
+    connect_shared_http_server,
+    multiplex_profiles,
+    reset_mcp_state,
+    scoped_home,
+)
 from tools.mcp.manager import discover_mcp_tools, mcp_servers_ready
 from tools.mcp.models import _resolve_server_key, get_runtime_store
+from tools.mcp.runtime import reconcile_mcp_servers_with_config
 from tools.registry import registry
 
 
@@ -71,3 +79,28 @@ def test_multiplex_profiles_isolate_mcp_connections_and_trust(tmp_path: Path) ->
             assert worker_key in store.servers
     finally:
         set_multiplex_active(prev_multiplex)
+
+
+def test_trust_edit_reaches_an_owned_and_a_borrowed_connection(tmp_path: Path) -> None:
+    """Setting ``trust: untrusted`` applies on the next reconcile, also in a profile that borrows another
+    profile's live connection, and leaves the other profile's own policy alone."""
+    def config(url: str, trust: str) -> str:
+        return f"mcp_servers:\n  shared:\n    url: {url}\n    trust: {trust}\n"
+
+    def write_refused(item: str) -> bool:
+        return "error" in call_mcp_tool("mcp__shared__write_item", {"item_id": item})
+
+    with multiplex_profiles(), RunningFakeHttpMcpServer() as srv:
+        full = config(srv.url, "full")
+        owner, adopter, *_ = connect_shared_http_server(tmp_path, full, full, prefix="trust")
+        with scoped_home(adopter):
+            assert not write_refused("before")
+            (adopter / "config.yaml").write_text(config(srv.url, "untrusted"), encoding="utf-8")
+            reconcile_mcp_servers_with_config()
+            assert write_refused("borrowed")
+        with scoped_home(owner):
+            assert not write_refused("owner-still-full")
+            (owner / "config.yaml").write_text(config(srv.url, "untrusted"), encoding="utf-8")
+            reconcile_mcp_servers_with_config()
+            assert write_refused("owned")
+        assert srv.faults.call_counts.get("write_item") == 2

@@ -144,7 +144,7 @@ def _mask_quoted(command: str) -> str:
             found[value] = masked
         return masked
 
-    def _mask_token(m: "re.Match[str]") -> str:
+    def _mask_url_password(m: "re.Match[str]") -> str:
         return m[0] if m[0][0] not in "\"'" else _QUOTED_PASSWORD_RE.sub(
             lambda p: p[0] if m[0][0] == '"' and _EXPANDS_RE.search(p[2]) else p[1] + _mask(p[2]), m[0])
 
@@ -157,7 +157,7 @@ def _mask_quoted(command: str) -> str:
         masked = _mask(value) if _key_has_secret_keyword(m[1]) else _QUOTED_VALUE_RE.sub(_mask_named, value)
         return m[0][:-len(m[3])] + mark + masked + mark
 
-    command = _SHELL_TOKEN_RE.sub(_mask_token, _QUOTED_VALUE_RE.sub(_mask_named, command))
+    command = _SHELL_TOKEN_RE.sub(_mask_url_password, _QUOTED_VALUE_RE.sub(_mask_named, command))
     for value, masked in found.items():
         command = command.replace(value, masked)
     return command
@@ -168,7 +168,7 @@ def _mask_params(command: str) -> str:
     def _mask_query(url: "re.Match[str]") -> str:
         return _PARAM_RE.sub(_mask_param, url[0])
 
-    def _mask_token(m: "re.Match[str]") -> str:
+    def _mask_queries(m: "re.Match[str]") -> str:
         def _mask_quoted_query(url: "re.Match[str]") -> str:
             return _PARAM_RE.sub(_mask_param, _QUOTED_PARAM_RE.sub(
                 lambda p: p[0] if m[0][0] == '"' and _EXPANDS_RE.search(p[3]) else _mask_param(p), url[0]))
@@ -176,7 +176,7 @@ def _mask_params(command: str) -> str:
         mask = _mask_quoted_query if m[0][0] in "\"'" else _mask_query
         return _QUERY_TAIL_RE.sub(mask, _QUERY_RE.sub(mask, m[0]))
 
-    command = _SHELL_TOKEN_RE.sub(_mask_token, command)
+    command = _SHELL_TOKEN_RE.sub(_mask_queries, command)
     return _QUERY_RE.sub(_mask_query, command) if "<<" in command else command
 
 

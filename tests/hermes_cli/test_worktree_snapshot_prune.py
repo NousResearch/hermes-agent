@@ -446,10 +446,11 @@ def test_exit_question_never_prompts_without_a_tty(repo, monkeypatch):
     assert "exit_choice" not in info and wt.exists()
 
 
-def test_sweep_preserves_tree_when_repo_has_no_comparison_trunk(tmp_path):
+@pytest.mark.parametrize("dirty", [False, True])
+def test_sweep_preserves_tree_when_repo_has_no_comparison_trunk(tmp_path, dirty):
     """No remote-tracking refs and no local trunk (detached main checkout): the
-    unpushed verdict is a guess, so the sweep keeps the tree and its branch
-    instead of archive-removing both (#177995)."""
+    unpushed/dirty verdicts are a guess, so the sweep keeps the tree and its
+    branch instead of archive-removing both (#177995)."""
     from hermes_cli import worktree_sweep
 
     repo = tmp_path / "notrunk"
@@ -466,6 +467,8 @@ def test_sweep_preserves_tree_when_repo_has_no_comparison_trunk(tmp_path):
     _git(["checkout", "-q", "--detach", "HEAD"], repo)
     _git(["branch", "-D", "feature"], repo)
     assert worktree_ops._worktree_local_trunk(str(wt)) is None
+    if dirty:
+        (wt / "notes.md").write_text("uncommitted\n", encoding="utf-8")
     _idle(wt, 100)
 
     decisions = {

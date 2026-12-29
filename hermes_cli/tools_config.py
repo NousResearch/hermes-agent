@@ -180,6 +180,8 @@ TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
                  [_key("MISTRAL_API_KEY", "Mistral API key", "https://console.mistral.ai/")], tts_provider="mistral"),
             _row("Google Gemini TTS", "preview", "30 prebuilt voices, controllable via prompts",
                  [_key("GEMINI_API_KEY", "Gemini API key", "https://aistudio.google.com/app/apikey")], tts_provider="gemini"),
+            _row("Gradium TTS", "free tier", "20k credits/mo free, 15 languages",
+                 [_key("GRADIUM_API_KEY", "Gradium API key", "https://gradium.ai/api")], tts_provider="gradium"),
             _row("KittenTTS", "local · free", "Lightweight local ONNX TTS (~25MB), no API key", tts_provider="kittentts",
                  post_setup="kittentts"),
             _row("Piper", "local · free", "Local neural TTS, 44 languages (voices ~20-90MB)", tts_provider="piper",

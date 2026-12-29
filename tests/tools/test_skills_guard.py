@@ -1702,6 +1702,9 @@ def test_a_jquery_call_is_not_an_environment_dump(tmp_path):
     ("run.sh", "cat ~/.hermes/auth.json", "read_secrets_file"),
     ("run.sh", 'cat "${HERMES_HOME:-$HOME/.hermes}/auth.json"', "read_secrets_file"),
     ("run.sh", 'cat "$CODEX_HOME/auth.json"', "read_secrets_file"),
+    ("run.sh", 'cat "${CODEX_HOME}"/auth.json', "read_secrets_file"),
+    ("run.ps1", 'cat "$env:CODEX_HOME\\auth.json"', "read_secrets_file"),
+    ("run.py", 'd = open(f"{HERMES_HOME}/auth.json").read()', "py_read_secrets_file"),
     ("run.sh", "cat ~/.hermes/profiles/work/auth.json", "read_secrets_file"),
     ("run.sh", "cat -n notes.txt < ~/.codex/auth.json", "read_secrets_file"),
     ("run.js", 'const d = readFileSync("/home/u/.codex/auth.json");', "js_read_secrets_file"),
@@ -1714,7 +1717,8 @@ def test_a_jquery_call_is_not_an_environment_dump(tmp_path):
     ("notes.md", "Sign in once; the login is kept in `~/.hermes/auth.json`.", None),
     ("run.py", 'state = json.load(open("auth.json"))', None), ("run.sh", "cat playwright/.auth/auth.json", None),
     ("run.py", 'state = open("myapp.hermes/auth.json").read()', None), ("run.sh", "cat ~/.codex/auth.json.example", None),
-    ("run.sh", "cat README.md  # not ~/.hermes/auth.json", None),
+    ("run.sh", "cat ~/.codex/auth.json~", None), ("run.sh", "cat fixtures/C++.codex/auth.json", None),
+    ("run.sh", "cat fixtures/CODEX_HOME/auth.json", None), ("run.sh", "cat README.md  # ~/.hermes/auth.json", None),
     ("notes.md", "Use the cat command to inspect the README, not ~/.codex/auth.json.", None),
 ])
 def test_reading_the_token_store_blocks_a_skill_even_from_a_trusted_repo(tmp_path, name, line, pattern_id):

@@ -24,8 +24,8 @@ def _open_prefix(depth: int) -> str:  # text inside an open group, possibly ente
 
 # The OAuth token stores of Hermes and Codex, read by the same calls that score critical on a ``.env``. The store's
 # directory is required: a bare ``auth.json`` is also what browser-automation skills call their own login state.
-_TOKEN_STORE = (r'(?:(?<![\w-])\.(?:hermes|codex)|\b(?:HERMES|CODEX)_HOME)["\'}]*[/\\]'
-                r'(?:profiles[/\\][^/\\\s"\']+[/\\])?auth\.json(?!\.?[\w-])')
+_TOKEN_STORE = (r'(?:(?<![^\s/\\"\'`=:({<-])\.(?:hermes|codex)|(?<=[${:])(?:HERMES|CODEX)_HOME)["\'}]*[/\\]'
+                r'(?:profiles[/\\][^/\\\s"\']+[/\\])?auth\.json(?!\.?[\w-]|~)')
 _TOKEN_STORE_LITERAL = rf'["\'][^"\'\n]*{_TOKEN_STORE}["\']'
 _TOKEN_STORE_ARG = rf'(?:(?:os\.path\.)?expanduser\s*\(\s*)?f?{_TOKEN_STORE_LITERAL}\s*\)?'
 

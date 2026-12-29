@@ -492,10 +492,10 @@ def arm_recall_announcement(agent: Any, turn_recall: TurnRecall, recall: str, hi
     which no later request of the turn can extend if a compaction drops an earlier copy."""
     if not recall:
         return recall
-    from agent.conversation_loop import _engine_overrides_hook
+    from agent.context_engine.host import engine_overrides_hook
     from agent.compaction.assembly import canonicalize_replay_history
 
-    turn_recall.judge = not _engine_overrides_hook(agent.context_compressor, "select_context")
+    turn_recall.judge = not engine_overrides_hook(agent.context_compressor, "select_context")
     first = turn_recall.request_recall(judged_prefix(
         agent, canonicalize_replay_history(history, now=agent._current_turn_timestamp), current), recall) if judge else recall
     turn_recall.left_out = first != recall

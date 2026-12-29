@@ -115,7 +115,7 @@ def test_the_row_is_rewritten_only_when_a_fact_is_missing(monkeypatch):
 
 def test_a_selecting_engine_turn_never_rewrites_its_full_stamp(monkeypatch):
     calls = _count_restamps(monkeypatch)
-    with patch("agent.conversation_loop._engine_overrides_hook", lambda _engine, hook: hook == "select_context"):
+    with patch("agent.context_engine.host.engine_overrides_hook", lambda _engine, hook: hook == "select_context"):
         turn = _Codex([], RECALL, "short ask")
         assert _user_blocks(turn.responses_input())[-1] == [RECALL]  # judge off: the full recall at turn start
         turn.responses_input()

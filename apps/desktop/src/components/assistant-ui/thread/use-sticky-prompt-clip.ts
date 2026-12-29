@@ -240,11 +240,23 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     }
 
     const edgeTop = Math.round((exclusionBottom - viewportTop) / scale)
+    const offsets = readArtworkOffsets(viewportRect, viewportTop, edgeTop, scale)
+
+    return { clips, edgeTop, ...offsets, showEdge }
+  }
+
+  function readArtworkOffsets(viewportRect: DOMRect, viewportTop: number, edgeTop: number, scale: number) {
+    const draggingSash = sashDragging()
 
     if (shellOriginDirty) {
       const shellRect = shell?.getBoundingClientRect()
       shellLeft = shellRect ? shellRect.left : 0
       shellTop = shellRect ? shellRect.top : 0
+    }
+
+    // Refresh the enclosing group's live rect on layout changes and during sash drags so moving
+    // the pane and viewport together keeps stageOffsetX/Y invariant against a frozen Glass origin.
+    if (shellOriginDirty || draggingSash) {
       const groupRect = group?.getBoundingClientRect()
       groupLeft = groupRect ? groupRect.left : viewportRect.left
       groupTop = groupRect ? groupRect.top : viewportTop
@@ -253,38 +265,43 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
 
     const stageOffsetX = (viewportRect.left - groupLeft) / scale
     const stageOffsetY = (viewportTop - groupTop) / scale + edgeTop
-    let artworkX: number
-    let artworkY: number
 
-    if (isSidebarGlass()) {
-      // Sidebar-scope Glass paints the panel from its published --artwork-origin-x/y (geometry.ts),
-      // which stays aligned across global-rail resizes and freezes during sash drags. Derive the
-      // edge from that panel origin plus its live local offset so multiline prompt rewraps stay
-      // aligned even while the panel origin is frozen.
-      const groupOriginX = group ? Number.parseFloat(group.style.getPropertyValue('--artwork-origin-x')) : Number.NaN
-      const groupOriginY = group ? Number.parseFloat(group.style.getPropertyValue('--artwork-origin-y')) : Number.NaN
-
-      if (Number.isFinite(groupOriginX) && Number.isFinite(groupOriginY)) {
-        artworkX = groupOriginX + stageOffsetX
-        artworkY = groupOriginY + stageOffsetY
-      } else {
-        const baseX = viewportRect.left / scale
-        const baseY = viewportTop / scale
-        if (!sashDragging() || frozenGlassBaseX === undefined || frozenGlassBaseY === undefined) {
-          frozenGlassBaseX = baseX
-          frozenGlassBaseY = baseY
-        }
-        artworkX = frozenGlassBaseX
-        artworkY = frozenGlassBaseY + edgeTop
-      }
-    } else {
+    if (!isSidebarGlass()) {
       frozenGlassBaseX = undefined
       frozenGlassBaseY = undefined
-      artworkX = (viewportRect.left - shellLeft) / scale
-      artworkY = (viewportTop - shellTop) / scale + edgeTop
+
+      return {
+        artworkX: (viewportRect.left - shellLeft) / scale,
+        artworkY: (viewportTop - shellTop) / scale + edgeTop,
+        stageOffsetX,
+        stageOffsetY
+      }
     }
 
-    return { clips, edgeTop, artworkX, artworkY, stageOffsetX, stageOffsetY, showEdge }
+    // Sidebar-scope Glass paints the panel from its published --artwork-origin-x/y (geometry.ts),
+    // which stays aligned across global-rail resizes and freezes during sash drags. Derive the
+    // edge from that panel origin plus its live local offset so multiline prompt rewraps stay
+    // aligned even while the panel origin is frozen.
+    const groupOriginX = group ? Number.parseFloat(group.style.getPropertyValue('--artwork-origin-x')) : Number.NaN
+    const groupOriginY = group ? Number.parseFloat(group.style.getPropertyValue('--artwork-origin-y')) : Number.NaN
+
+    if (Number.isFinite(groupOriginX) && Number.isFinite(groupOriginY)) {
+      return {
+        artworkX: groupOriginX + stageOffsetX,
+        artworkY: groupOriginY + stageOffsetY,
+        stageOffsetX,
+        stageOffsetY
+      }
+    }
+
+    const baseX = viewportRect.left / scale
+    const baseY = viewportTop / scale
+    if (!draggingSash || frozenGlassBaseX === undefined || frozenGlassBaseY === undefined) {
+      frozenGlassBaseX = baseX
+      frozenGlassBaseY = baseY
+    }
+
+    return { artworkX: frozenGlassBaseX, artworkY: frozenGlassBaseY + edgeTop, stageOffsetX, stageOffsetY }
   }
 
   /** Apply a measured plan. Clipping changes no layout, scroll position, or React state; only

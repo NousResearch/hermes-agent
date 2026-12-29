@@ -678,6 +678,66 @@ it('tracks inset shell origins, position-only pane moves, and Glass sash-drag fr
     endSashDrag()
     flushFrames()
     expect(edge.style.getPropertyValue('--artwork-origin-x')).toBe('180px')
+    // Also exercise the real [data-tree-group] published-origin path used by geometry.ts:
+    // moving both the group and viewport together during a sash drag keeps stageOffsetX invariant
+    // so the edge stays locked to the frozen panel origin while still tracking prompt height.
+    const treeGroup = window.document.createElement('div')
+    treeGroup.dataset.treeGroup = 'workspace'
+    treeGroup.style.setProperty('--artwork-origin-x', '252px')
+    treeGroup.style.setProperty('--artwork-origin-y', '55px')
+    const glassViewport = window.document.createElement('div')
+    const glassContent = window.document.createElement('div')
+    const glassEdge = window.document.createElement('div')
+    treeGroup.append(glassViewport, glassEdge)
+    glassViewport.append(glassContent)
+    shell.append(treeGroup)
+
+    const glassGroup = window.document.createElement('div')
+    glassGroup.dataset.slot = 'aui_message-group'
+    const glassPrompt = window.document.createElement('div')
+    glassPrompt.dataset.slot = 'aui_user-message-root'
+    glassPrompt.style.top = '0px'
+    const glassReply = window.document.createElement('div')
+    glassGroup.append(glassPrompt, glassReply)
+    glassContent.append(glassGroup)
+
+    const treeGroupRect = vi.spyOn(treeGroup, 'getBoundingClientRect').mockReturnValue(rect(55, 600, 252))
+    const glassViewportRect = vi.spyOn(glassViewport, 'getBoundingClientRect').mockReturnValue(rect(75, 500, 252))
+    vi.spyOn(glassGroup, 'getBoundingClientRect').mockReturnValue(rect(75, 900, 252))
+    const glassPromptRect = vi.spyOn(glassPrompt, 'getBoundingClientRect').mockReturnValue(rect(75, 60, 252))
+    vi.spyOn(glassReply, 'getBoundingClientRect').mockReturnValue(rect(100, 700, 252))
+
+    renderHook(() =>
+      useStickyPromptClip({
+        contentRef: { current: glassContent },
+        edgeRef: { current: glassEdge },
+        paneVisible: true,
+        rows: 'rows',
+        scrollRef: { current: glassViewport }
+      })
+    )
+
+    expect(glassEdge.style.getPropertyValue('--artwork-origin-x')).toBe('252px')
+    expect(glassEdge.style.getPropertyValue('--artwork-origin-y')).toBe('135px')
+
+    beginSashDrag()
+    // Dragging the sidebar sash shifts both the group and viewport together while the panel's
+    // published --artwork-origin-x stays frozen and the prompt rewraps 30px taller.
+    treeGroupRect.mockReturnValue(rect(55, 600, 340))
+    glassViewportRect.mockReturnValue(rect(75, 500, 340))
+    glassPromptRect.mockReturnValue(rect(75, 90, 340))
+    void act(() => glassViewport.dispatchEvent(new Event('scroll')))
+    flushFrames()
+    expect(glassEdge.style.getPropertyValue('--artwork-origin-x')).toBe('252px')
+    expect(glassEdge.style.getPropertyValue('--artwork-origin-y')).toBe('165px')
+    expect(glassEdge.style.getPropertyValue('--artwork-stage-offset-x')).toBe('0px')
+    expect(glassEdge.style.getPropertyValue('--artwork-stage-offset-y')).toBe('110px')
+
+    // Release: geometry.ts republishes the group's new --artwork-origin-x and the edge follows.
+    treeGroup.style.setProperty('--artwork-origin-x', '340px')
+    endSashDrag()
+    flushFrames()
+    expect(glassEdge.style.getPropertyValue('--artwork-origin-x')).toBe('340px')
   } finally {
     window.document.documentElement.removeAttribute('data-hermes-glass')
     window.document.documentElement.removeAttribute('data-hermes-glass-scope')

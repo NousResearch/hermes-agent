@@ -81,6 +81,9 @@ def _parse_pre_tool_call(data: dict[str, Any]) -> Optional[dict[str, Any]]:
             value = data.get(key)
             if isinstance(value, str) and value.strip():
                 directive[key] = value.strip()
+        # Passed on as is: the dispatcher blocks a policy it does not know rather than ask for less.
+        if data.get("approval_policy"):
+            directive["approval_policy"] = data["approval_policy"]
         return directive
     return None
 

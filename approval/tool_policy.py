@@ -261,8 +261,11 @@ def _invocation_digest(tool_name: str, args: Any) -> str:
 
 
 def _display_invocation(tool_name: str, args: Any) -> str:
+    # Shortest first, so a long body cannot push the path or the recipient past the cut.
+    if isinstance(args, dict):
+        args = dict(sorted(args.items(), key=lambda item: (len(str(item[1])), str(item[0]))))
     # Redact the whole serialization first: a cut through a secret leaves a fragment the patterns miss.
-    shown = redact_approval_display(json.dumps(args, sort_keys=True, ensure_ascii=False, default=str), force=True)
+    shown = redact_approval_display(json.dumps(args, ensure_ascii=False, default=str), force=True)
     if len(shown) > _DISPLAY_ARGS_CHARS:
         shown = shown[:_DISPLAY_ARGS_CHARS] + f"… ({len(shown)} chars)"
     return f"{tool_name} {shown}"

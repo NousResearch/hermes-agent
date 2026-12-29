@@ -13,9 +13,9 @@ requires_hermes: ">=0.21.5"
 platforms: [linux, macos, windows]
 docs_url: https://github.com/Blackleets/hermes-gazette
 capabilities:
-  provides_tools:
+  tools:
     - gazette_generate
     - gazette_latest
-  provides_hooks: []
-  provides_middleware: []
-  requires_env: []
+  hooks: []
+  middleware: []
+  env: []

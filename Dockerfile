@@ -82,6 +82,11 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/hermes/tools
 # Japanese or Korean PDF that names its font renders blank and still exits 0.
 # libportaudio2 is what the baked [audio-io] extra's sounddevice loads (see
 # python_deps); without it the import fails.
+#
+# A cached layer keeps the Debian packages of the day it was built. docker.yml passes the
+# ISO week here, so its builds do not reuse the apt layers below from an earlier week.
+# sqlite_build does without it: only the compiled library leaves that stage.
+ARG APT_REFRESH=
 RUN apt-get -o Acquire::Retries=3 update && \
     apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
     ca-certificates curl iputils-ping python3 python-is-python3 gcc g++ make cmake python3-dev python3-venv libffi-dev libolm-dev libportaudio2 libatomic1 procps git openssh-client docker-cli xz-utils tmux poppler-utils poppler-data fonts-wqy-microhei \

@@ -4,7 +4,10 @@ Without ``X-Hermes-Session-Id`` the session comes from the conversation's openin
 serves several users names each one with the session key, so equal openings under different keys
 are different conversations; a chat without a key keeps the id it always had.
 """
+import asyncio
 import hashlib
+import http.client
+import json
 
 import pytest
 from aiohttp import web
@@ -14,8 +17,7 @@ _API_KEY = 'chat-session-key-fixture'
 _OPENING = [{'role': 'system', 'content': 'be brief'}, {'role': 'user', 'content': 'hi'}]
 
 
-@pytest.mark.asyncio
-async def test_equal_openings_under_different_session_keys_get_their_own_sessions(api, owner):
+def _chat_app(api, owner):
     async def handle(event):
         from gateway.session_results import execution_result
         execution_result.get()['result'] = {'final_response': 'answer', 'messages': []}
@@ -25,7 +27,12 @@ async def test_equal_openings_under_different_session_keys_get_their_own_session
     owner.runner._handle_message = handle
     app = web.Application()
     app.router.add_post('/v1/chat/completions', api._handle_chat_completions)
+    return app
 
+
+@pytest.mark.asyncio
+async def test_equal_openings_under_different_session_keys_get_their_own_sessions(api, owner):
+    app = _chat_app(api, owner)
     async with TestClient(TestServer(app)) as client:
         async def session_of(messages, user=None):
             headers = {'Authorization': 'Bearer ' + _API_KEY}
@@ -43,6 +50,29 @@ async def test_equal_openings_under_different_session_keys_get_their_own_session
         # Later turns resend the opening and stay on the session of their own key.
         later = [*_OPENING, {'role': 'assistant', 'content': 'answer'}, {'role': 'user', 'content': 'next'}]
         assert [await session_of(later, user) for user in ('alice', 'bob', None)] == [alice, bob, unkeyed]
+
+
+@pytest.mark.asyncio
+async def test_session_key_sent_as_latin_1_gets_its_own_session(api, owner):
+    """Python Requests and ``http.client`` send ``josé`` as Latin-1, which is not valid UTF-8."""
+    def session_of(port, key, messages):
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=30)
+        try:
+            connection.request('POST', '/v1/chat/completions', json.dumps({'messages': messages}), {
+                'Authorization': 'Bearer ' + _API_KEY, 'Content-Type': 'application/json',
+                'X-Hermes-Session-Key': key})
+            response = connection.getresponse()
+            assert response.status == 200, response.read()
+            return response.headers['X-Hermes-Session-Id']
+        finally:
+            connection.close()
+
+    async with TestServer(_chat_app(api, owner)) as server:
+        keys = ('josé'.encode('latin-1'), 'josè'.encode('latin-1'), 'josé'.encode(), b'jose')
+        first = [await asyncio.to_thread(session_of, server.port, key, _OPENING) for key in keys]
+        assert len(set(first)) == len(keys)
+        later = [*_OPENING, {'role': 'assistant', 'content': 'answer'}, {'role': 'user', 'content': 'next'}]
+        assert await asyncio.to_thread(session_of, server.port, keys[0], later) == first[0]
 
 
 def test_session_key_and_routed_profile_both_separate_the_id():

@@ -841,8 +841,8 @@ def _derive_chat_session_id(system_prompt: Optional[str], first_user_message: st
     seed = f"{system_prompt or ''}\n{first_user_message}"
     if profile and profile != "default" and not _names_launch_profile(profile):
         seed = f"{profile}\0{seed}"
-    seed = f"key\0{session_key}\0{seed}" if session_key else seed
-    return f"api-{hashlib.sha256(seed.encode('utf-8')).hexdigest()[:16]}"
+    prefix = f"key\0{session_key}\0".encode("utf-8", "surrogateescape") if session_key else b""  # raw header bytes
+    return f"api-{hashlib.sha256(prefix + seed.encode('utf-8')).hexdigest()[:16]}"
 
 
 _CRON_AVAILABLE = False

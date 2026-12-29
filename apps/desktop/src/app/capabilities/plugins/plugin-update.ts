@@ -1,3 +1,5 @@
+import type { PluginUpdateReview } from '@hermes/shared'
+
 import type { Translations } from '@/i18n/types'
 import {
   type AgentPluginRow,
@@ -39,9 +41,89 @@ export function scanFindingLines(findings: AgentPluginScanFinding[], more: (n: n
   return sorted.length > cap ? [...lines, more(sorted.length - cap)] : lines
 }
 
-/** Update one plugin, asking the user before each override the backend asks for: a catalog pin that widens
- *  the plugin, or new code the security scan flagged as caution. Each question is asked at most once; a
- *  dangerous verdict is reported and never offered. Resolves with the final outcome. */
+/** Everything one update asks for, a line each: the surface a catalog pin adds, the Python packages it
+ *  installs, and that it turns the plugin on. */
+export function updateReviewLines(name: string, review: PluginUpdateReview, p: PluginsCopy): string[] {
+  const packages = review.python_dependencies ?? []
+
+  return [
+    ...(review.delta_lines ?? []),
+    ...(packages.length ? [p.updateReviewPackages(packages.join(', '))] : []),
+    ...(review.packaging_only ? [p.updateReviewPackaging] : []),
+    ...(review.activation_required ? [p.updateReviewTurnsOn(name)] : [])
+  ]
+}
+
+type ConsentOutcome = Extract<AgentPluginUpdateOutcome, { kind: 'consent' }>
+type ScanOutcome = Extract<AgentPluginUpdateOutcome, { kind: 'scan' }>
+
+/** Ask about a consent outcome; on a yes, the options for the retry. */
+async function confirmReview(
+  name: string,
+  { deltaLines, review, sha }: ConsentOutcome,
+  options: AgentPluginUpdateOptions,
+  p: PluginsCopy
+): Promise<AgentPluginUpdateOptions | null> {
+  const shortSha = sha.slice(0, 8)
+  const prior = options.approval
+
+  // The backend asks again only when an earlier yes no longer fits. One given to a scan of this same
+  // commit (it names no packages) still does.
+  const voided = prior && review && (prior.revision !== review.revision || prior.python_dependencies !== undefined)
+
+  const body = review
+    ? [
+        ...(voided ? [p.updateReviewChanged] : []),
+        p.updateReviewBody(name, shortSha),
+        ...updateReviewLines(name, review, p)
+      ]
+    : [p.updateConsentBody(name, shortSha), ...deltaLines]
+
+  const ok = await confirm({
+    confirmLabel: p.updateConsentConfirm,
+    description: body.join('\n'),
+    title: p.updateConsentTitle(name)
+  })
+
+  if (!ok) {
+    return null
+  }
+
+  if (!review) {
+    return { ...options, acceptCapabilities: true }
+  }
+
+  const { delta_lines: _shown, ...approval } = review
+
+  // An accepted scan was for the commit it read, never for another one.
+  return { approval, force: options.force && options.approval?.revision === review.revision }
+}
+
+/** Ask about a caution scan; on a yes, the options for the retry, held to the scanned commit when known. */
+async function confirmScan(
+  name: string,
+  { findings, sha }: ScanOutcome,
+  options: AgentPluginUpdateOptions,
+  p: PluginsCopy
+): Promise<AgentPluginUpdateOptions | null> {
+  const ok = await confirm({
+    confirmLabel: p.updateScanConfirm,
+    description: [p.updateScanBody(name, findings.length), ...scanFindingLines(findings, p.updateScanMore)].join('\n'),
+    destructive: true,
+    title: p.updateScanTitle(name)
+  })
+
+  if (!ok) {
+    return null
+  }
+
+  return sha ? { approval: { revision: sha }, force: true } : { ...options, force: true }
+}
+
+/** Update one plugin, asking the user before each override the backend asks for: one review of what the
+ *  update adds, installs or turns on, or new code the security scan flagged as caution. A yes covers the
+ *  commit it was given for; a source that moved is asked about again. A dangerous verdict is reported and
+ *  never offered. Resolves with the final outcome. */
 export async function runPluginUpdate(
   request: GatewayRequest,
   row: Pick<AgentPluginRow, 'catalog_name' | 'key' | 'name'>,
@@ -53,50 +135,36 @@ export async function runPluginUpdate(
   // the name is for the user.
   const id = row.key ?? name
   const gitInstall = !row.catalog_name
-  const options: AgentPluginUpdateOptions = {}
+  let options: AgentPluginUpdateOptions = {}
 
   for (;;) {
     const outcome = await updateAgentPlugin(request, id, p.updateFailed(name), scope, options)
+    let retry: AgentPluginUpdateOptions | null | undefined
 
-    if (outcome.kind === 'consent' && !options.acceptCapabilities) {
-      // The new pin widens the plugin (tools, hooks, deps, capabilities, a Desktop half); the backend
-      // changed nothing until the user confirms the delta.
-      const ok = await confirm({
-        confirmLabel: p.updateConsentConfirm,
-        description: [p.updateConsentBody(name, outcome.sha), ...outcome.deltaLines].join('\n'),
-        title: p.updateConsentTitle(name)
-      })
+    if (outcome.kind === 'consent' && (outcome.review || !options.acceptCapabilities)) {
+      retry = await confirmReview(name, outcome, options, p)
+    } else if (
+      outcome.kind === 'scan' &&
+      outcome.verdict === 'caution' &&
+      (!options.force || (outcome.sha && outcome.sha !== options.approval?.revision))
+    ) {
+      retry = await confirmScan(name, outcome, options, p)
+    }
 
-      if (!ok) {
-        return outcome
-      }
-
-      options.acceptCapabilities = true
+    if (retry) {
+      options = retry
 
       continue
     }
 
-    if (outcome.kind === 'scan' && outcome.verdict === 'caution' && !options.force) {
-      const ok = await confirm({
-        confirmLabel: p.updateScanConfirm,
-        description: [p.updateScanBody(name, outcome.findings.length), ...scanFindingLines(outcome.findings, p.updateScanMore)].join(
-          '\n'
-        ),
-        destructive: true,
-        title: p.updateScanTitle(name)
-      })
-
-      if (!ok) {
-        return outcome
-      }
-
-      options.force = true
-
-      continue
+    if (retry === null) {
+      return outcome
     }
 
     if (outcome.kind === 'scan') {
       notifyError(new Error(p.updateScanBlocked(name)), p.updateFailed(name))
+    } else if (outcome.kind === 'consent') {
+      notifyError(new Error(outcome.deltaLines.join('\n')), p.updateFailed(name))
     } else if (outcome.kind === 'applied') {
       notify({ kind: 'success', message: gitInstall ? p.updatedGit(name) : p.updated(name) })
     }

@@ -58,6 +58,16 @@ def test_fan_out_runner_prints_one_typed_outcome_per_teammate(tmp_path, monkeypa
     assert (out["settled"], out["of"]) == (1, 3) and not spec.exists()
 
 
+def test_fan_out_result_keeps_non_ascii_text_literal(tmp_path, monkeypatch):
+    home = _managed_home(tmp_path)
+    sender = bot_mode_dm.Sender(home=str(home), root=home, me="default", roster_homes={}, peers=[],
+                                teammates=[], task_id=None, agent=_FakeAgent(home))
+    raw = coordination.fan_out(["résumé"], "status?", sender, expects_reply=False)
+    assert "résumé" in raw and "\\u" not in raw
+    payload = json.loads(raw)
+    assert payload["status"] == "failed" and "résumé" in payload["fan_out"][0]["error"]
+
+
 def test_notify_only_never_starts_a_waiter_and_marks_the_message(tmp_path, monkeypatch):
     home = _managed_home(tmp_path)
     authority = _canonical_target(monkeypatch, home / "profiles" / "researcher")

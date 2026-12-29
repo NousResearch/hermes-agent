@@ -106,7 +106,7 @@ def send_gated(targets: list[str], reply: bool, body: str, content_for, sender: 
     _release_failed(admission, acks)
     combined["fan_out"] = ([{"to": f"@{t}", "error": admission.refused[k]} for t, k in refused]
                            + [ack for _k, ack in acks])
-    return json.dumps(combined)
+    return json.dumps(combined, ensure_ascii=False)
 
 
 def _release_failed(admission: Any, acks: list[tuple[str, dict]]) -> None:

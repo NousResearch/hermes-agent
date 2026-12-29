@@ -363,3 +363,30 @@ def test_pre_dial_failure_on_a_retried_intent_stays_ambiguous(tmp_path, monkeypa
     with pytest.raises(live.PreDialError):
         bot_mode_dm._admit_live_dm(None, dm_file)
     assert intent.exists() and Path(dm_file).exists()
+
+
+def test_live_reply_notification_keeps_non_ascii_literal(tmp_path, monkeypatch, capsys):
+    """A reply reaches the waking turn as literal UTF-8 JSON, not escaped backslashes."""
+    from bots import dm_delivery as bot_mode_dm
+    from bots import live_delivery as live
+
+    reply = "**R1** — éà«»→ ≥ 了解しました 👍"
+    delivery_id = "e" * 32
+    with live._locked(tmp_path) as root:
+        live._write(root / f"{delivery_id}.json", dict(delivery_id=delivery_id, status="settled", reply=reply))
+    monkeypatch.setattr(live, "_POLL_SECONDS", 0.01)
+
+    assert bot_mode_dm._wait_live_dm(str(tmp_path), delivery_id) == 0
+    out = capsys.readouterr().out
+    assert reply in out and "\\u" not in out
+    assert json.loads(out)["reply"] == reply
+
+
+@pytest.mark.parametrize("message", ["réessaie — échec", "了解できません", "ลองอีกครั้ง"])
+def test_bot_delivery_error_payload_keeps_non_ascii_literal(message):
+    from bots import dm_delivery as bot_mode_dm
+
+    raw = bot_mode_dm._err(message)
+
+    assert message in raw and "\\u" not in raw
+    assert json.loads(raw)["error"] == message

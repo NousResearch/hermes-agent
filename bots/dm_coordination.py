@@ -35,6 +35,12 @@ _HEX_ID_RE = re.compile(r"[0-9a-f]{32,64}")
 logger = logging.getLogger(__name__)
 
 
+def _dumps(payload: Any, **kwargs: Any) -> str:
+    """JSON for model-visible output: keep non-ASCII characters literal, not escaped."""
+    kwargs["ensure_ascii"] = False
+    return json.dumps(payload, **kwargs)
+
+
 def split_targets(target: str, sender: Any) -> list[str]:
     """``target`` as the recipients it names: one name, or a comma-separated list deduplicated by
     the destination each name reaches (``hermes`` and ``default`` are one bot; a registered peer
@@ -85,7 +91,7 @@ def fan_out(targets: list[str], content: str, sender: Any, *, expects_reply: boo
         acks.append({"to": f"@{target}", **ack})
     sent = [ack for ack in acks if not ack.get("error")]
     if not collected:
-        return json.dumps({"status": "queued" if sent else "failed", "fan_out": acks,
+        return _dumps({"status": "queued" if sent else "failed", "fan_out": acks,
                            "detail": ("Nothing to wait for. " if sent else "Nothing was sent. ")
                            + "Do not resend to a teammate whose entry has no error."})
     started = _start_combined(collected, sender)
@@ -95,13 +101,13 @@ def fan_out(targets: list[str], content: str, sender: Any, *, expects_reply: boo
         for ack in acks:
             if any(entry["delivery_id"] == ack.get("delivery_id") and entry["dm_file"] for entry in collected):
                 ack.update(status="failed", error="NOT sent: the fan-out runner did not start")
-        return json.dumps({"status": "queued", "fan_out": acks, "notification_error": started["error"],
+        return _dumps({"status": "queued", "fan_out": acks, "notification_error": started["error"],
                            "detail": "The replies will NOT wake you. Do not resend to entries without an error."})
     detail = (f"One combined completion carries every reply (or why not) once all {len(collected)} settle "
               "or hit their bound — do NOT wait, poll or resend; finish your turn.")
     if started.get("reply_delivery") == "poll":
         detail = started["detail"]
-    return json.dumps({"status": "queued", "fan_out": acks, "process_id": started.get("process_id"),
+    return _dumps({"status": "queued", "fan_out": acks, "process_id": started.get("process_id"),
                        "reply_delivery": started.get("reply_delivery"), "detail": detail})
 
 
@@ -173,8 +179,8 @@ def run_fan_out(spec_path: str) -> int:
 
     for result in results:
         result.pop("outcome", None)  # the summary below says it once, by name
-    print(json.dumps({"outcome": combined_summary(results), "replies": results, "settled": settled,
-                      "of": len(results)}, ensure_ascii=False))
+    print(_dumps({"outcome": combined_summary(results), "replies": results, "settled": settled,
+                  "of": len(results)}))
     return 0 if settled == len(results) else 1
 
 
@@ -220,7 +226,7 @@ def cancel_own_delivery(delivery_id: str, raw_target: str, sender: Any) -> str:
     if (record.get("author") or {}).get("id") != f"bot:{sender.me}":
         return _err("Only the agent that sent a request can cancel it. Do not retry.")
     if record["status"] in _TERMINAL:
-        return json.dumps({"status": record["status"], "delivery_id": delivery_id,
+        return _dumps({"status": record["status"], "delivery_id": delivery_id,
                            "detail": "That request already finished; nothing to cancel."})
     if not record.get("admission_id"):
         return _err("That request has no admission to cancel (its outcome is unknown). Do not retry.")
@@ -238,4 +244,4 @@ def cancel_own_delivery(delivery_id: str, raw_target: str, sender: Any) -> str:
               "stopping": "Its turn was running and was told to stop; its delivery process reports how it ended.",
               }.get(answer.get("status"), "That request already finished; nothing to cancel.")
     status = answer.get("status") if answer.get("status") in {"cancelled", "stopping"} else answer.get("receipt_status")
-    return json.dumps({"status": status or "terminal", "delivery_id": delivery_id, "detail": detail})
+    return _dumps({"status": status or "terminal", "delivery_id": delivery_id, "detail": detail})

@@ -32,6 +32,13 @@ from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
+
+def _dumps(payload: Any, **kwargs: Any) -> str:
+    """JSON for model-visible output: keep non-ASCII characters literal, not escaped."""
+    kwargs["ensure_ascii"] = False
+    return json.dumps(payload, **kwargs)
+
+
 # Message body cap: what one tool result may put into a context (tools.results.DEFAULT_RESULT_SIZE_CHARS,
 # spelled out because this module is stdlib-only at import). A longer message is refused, never cut.
 MESSAGE_MAX_CHARS = 100_000
@@ -102,7 +109,7 @@ def _err(message: str, *, roster: list[str] | None = None, peers: list[str] | No
         payload["teammates"] = roster
     if peers is not None:
         payload["peers"] = peers
-    return json.dumps(payload)
+    return _dumps(payload)
 
 
 @dataclass(frozen=True)
@@ -247,11 +254,11 @@ def _try_relay_delivery(root: Path, raw_target: str, content: str, me: str, *,
             # Fail fast: target definitively offline — nothing was queued.
             # Structured refusal so the agent can distinguish it from a resolution error ('runtime_offline'
             # per the #93091 reason enum).
-            return json.dumps({"error": str(exc), "reason": exc.reason})
+            return _dumps({"error": str(exc), "reason": exc.reason})
         label = f"@{match['handle']} on {match['connection_label'] or match['connection_id']}"
         if wake == "none":
             # The relay delivers the queued envelope on its own; only a reply needs the waiter.
-            return json.dumps({"status": "queued", "delivery_id": envelope["id"], "to": label,
+            return _dumps({"status": "queued", "delivery_id": envelope["id"], "to": label,
                                "expects_reply": False, "detail": _NOTIFY_ONLY_DETAIL})
         raw = _spawn_delivery(waiter_command(root, envelope), label, delivery_id=envelope["id"], task_id=task_id,
                               agent=agent, wake=wake)
@@ -262,7 +269,7 @@ def _try_relay_delivery(root: Path, raw_target: str, content: str, me: str, *,
         # failed to start loses only the reply wake-up. Reporting a hard failure here makes the
         # sender resend and deliver the message twice. Same shape as the live-owner branch of
         # _start_delivery: queued + notification_error.
-        return json.dumps({
+        return _dumps({
             "status": "queued", "delivery_id": envelope["id"], "to": label, "notification_error": waiter_error,
             "detail": (f"Message queued for {label}; the relay delivers it on its own, but the reply "
                        "waiter did not start, so the reply will NOT wake you. Do NOT resend."),
@@ -408,7 +415,7 @@ def _held_error(refusal: dict | None) -> LiveTargetHeldError:
 
 
 def _unavailable_payload(dm_file: str, exc: LiveTargetUnavailableError) -> str:
-    return json.dumps({"reason": exc.reason, "delivery_id": _dm_delivery_id(dm_file),
+    return _dumps({"reason": exc.reason, "delivery_id": _dm_delivery_id(dm_file),
                        "error": f"{exc} — the message was NOT sent; it is safe to resend {exc.resend}."})
 
 
@@ -550,7 +557,7 @@ def _wait_live_dm(home: str, delivery_id: str, *, dm_file: str | os.PathLike | N
     from bots.dm_outcome import outcome_line
 
     who = f"@{Path(home).name}" if Path(home).parent.name == "profiles" else "Your teammate"
-    print(json.dumps({"outcome": outcome_line(who, payload), **payload}))
+    print(_dumps({"outcome": outcome_line(who, payload), **payload}))
     return 0 if status in ("settled", "queued", "claimed") else 1
 
 
@@ -578,7 +585,7 @@ def _local_delivery_home(argv: list[str]) -> Path | None:
 
 def _live_outcome_unknown(dm_file: str, cause: object) -> str:
     """The runner's stdout when a live admission may have happened but its outcome is unknown."""
-    return json.dumps({"status": "ambiguous", "delivery_id": _dm_delivery_id(dm_file),
+    return _dumps({"status": "ambiguous", "delivery_id": _dm_delivery_id(dm_file),
                        "error": f"Live admission outcome unknown: {cause}. Do not resend.",
                        "evidence_file": dm_file})
 
@@ -624,7 +631,7 @@ def _run_delivery(argv: list[str], dm_file: str, *, stdin_file: bool,
             if record is not None:
                 return _wait_live_dm(record["profile_home"], record["delivery_id"], dm_file=dm_file)
     if not stdin_file:
-        print(json.dumps({"reason": "runtime_unavailable", "error": "No canonical Bot Chat authority; payload retained."}))
+        print(_dumps({"reason": "runtime_unavailable", "error": "No canonical Bot Chat authority; payload retained."}))
         return 1
     try:
         from bots.relay import delivery_env
@@ -659,7 +666,7 @@ def _delivery_command(argv: list[str], dm_file: str, *, stdin_file: bool,
         runner_argv = [part.replace("\\", "/") for part in runner_argv]
     if author:
         # Inserted after the slash rewrite: JSON escapes are backslashes too.
-        runner_argv[3:3] = ["--author", json.dumps(author, separators=(",", ":"))]
+        runner_argv[3:3] = ["--author", _dumps(author, separators=(",", ":"))]
     return shlex.join(runner_argv)
 
 
@@ -674,7 +681,7 @@ def _start_delivery(argv: list[str], content: str, label: str, *, stdin_file: bo
         except LiveTargetUnavailableError as exc:
             return _settled_no_send(dm_file, exc)
         except Exception as exc:
-            return json.dumps({"status": "ambiguous", "delivery_id": _dm_delivery_id(dm_file),
+            return _dumps({"status": "ambiguous", "delivery_id": _dm_delivery_id(dm_file),
                 "error": f"Live delivery admission could not be confirmed: {exc}. Do not resend.",
                 "evidence_file": dm_file})
         if record is not None:
@@ -683,7 +690,7 @@ def _start_delivery(argv: list[str], content: str, label: str, *, stdin_file: bo
                 # payload exist only for a waiting runner's same-id replays.
                 _unlink_dm_file(_live_intent_file(dm_file))
                 _unlink_dm_file(dm_file)
-                return json.dumps(_with_target_state(dict(
+                return _dumps(_with_target_state(dict(
                     status=record["status"], delivery_id=record["delivery_id"], to=label, expects_reply=False,
                     detail=_NOTIFY_ONLY_DETAIL), record, label))
             command = _delivery_command(argv, dm_file, stdin_file=False, profile_home=profile_home, author=author)
@@ -700,7 +707,7 @@ def _start_delivery(argv: list[str], content: str, label: str, *, stdin_file: bo
                     # Same runner, same stdout-borne reply (#101142): a non-push sender must get
                     # the poll instruction here too, not 'finish your turn'.
                     result["detail"] = f"Durably queued for the live Bot Chat owner. Do NOT resend. {notification['detail']}"
-            return json.dumps(_with_target_state(result, record, label))
+            return _dumps(_with_target_state(result, record, label))
     try:
         command = _delivery_command(argv, dm_file, stdin_file=stdin_file, profile_home=profile_home, author=author)
     except BaseException:
@@ -741,7 +748,7 @@ def _spawn_delivery(command: str, label: str, *, dm_file: Optional[str] = None, 
     if isinstance(wake, list):
         delivery_id = delivery_id or (_dm_delivery_id(dm_file) if dm_file else "")
         wake.append(dict(command=command, label=label, dm_file=dm_file, delivery_id=delivery_id))
-        return json.dumps({"status": "queued", "delivery_id": delivery_id, "to": label})
+        return _dumps({"status": "queued", "delivery_id": delivery_id, "to": label})
     transferred = False
     try:
         from tools.terminal_tool import terminal_tool
@@ -768,7 +775,7 @@ def _spawn_delivery(command: str, label: str, *, dm_file: Optional[str] = None, 
         # From here the background runner owns the file (removed after the consumer finishes).
         transferred = True
         if wake == "none":
-            return json.dumps({"status": "queued", "delivery_id": delivery_id or (_dm_delivery_id(dm_file) if dm_file
+            return _dumps({"status": "queued", "delivery_id": delivery_id or (_dm_delivery_id(dm_file) if dm_file
                                else ""), "to": label, "expects_reply": False, "detail": _NOTIFY_ONLY_DETAIL})
         if parsed.get("notify_on_complete") is False:
             # terminal_tool refused the completion promise: this session (api_server, one-shot
@@ -789,7 +796,7 @@ def _spawn_delivery(command: str, label: str, *, dm_file: Optional[str] = None, 
                       "Finish your turn now; that process's completion notification carries the "
                       "delivery outcome — the reply (relay it then, attributed to that agent) or "
                       "the delivery failure (report it; the message was NOT delivered).")
-        return json.dumps({
+        return _dumps({
             "status": "queued",
             "delivery_id": delivery_id or (_dm_delivery_id(dm_file) if dm_file else ""),
             "to": label,
@@ -904,7 +911,7 @@ def _delivery_main(args: list[str]) -> int:
         # lane applies.
         from bots.failure_reasons import delivery_failure_reason
 
-        print(json.dumps({"error": str(exc), "reason": delivery_failure_reason(exc)}))
+        print(_dumps({"error": str(exc), "reason": delivery_failure_reason(exc)}))
         return 1
 
 

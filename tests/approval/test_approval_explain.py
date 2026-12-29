@@ -1,7 +1,8 @@
 """The "what it does" line on approval prompts (``approvals.explain``, #27604).
 
 ``static`` answers from the locale catalog and never reaches a model; ``auto`` asks the model only for a
-command that carries its own script; a slow, failing or unsuitable model costs the line, never the prompt.
+command that carries its own script; an ``approval_explanation`` plugin answers before either. Whoever is slow,
+fails or has nothing to say costs the line, never the prompt.
 """
 
 import threading
@@ -16,6 +17,7 @@ from approval.context import reset_current_session_key, set_current_session_key
 from approval.detection.patterns import DANGEROUS_PATTERNS_COMPILED
 from approval.gate import check_all_command_guards
 from approval.schedule_card import typed_answer_targets
+from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
 
 HEREDOC = "python3 - <<'EOF'\nimport shutil\nshutil.rmtree('/srv/cache')\nEOF"
 SAID = "Deletes the cache folder of the site."
@@ -55,8 +57,23 @@ def model(monkeypatch):
     return calls
 
 
+@pytest.fixture
+def plugins(monkeypatch):
+    """Registers ``approval_explanation`` callbacks on a real plugin manager, in order."""
+    manager = PluginManager()
+    manager._discovered = True
+    monkeypatch.setattr("hermes_cli.plugins.get_plugin_manager", lambda: manager)
+
+    def register(*callbacks):
+        context = PluginContext(PluginManifest(name="explainer"), manager)
+        for callback in callbacks:
+            context.register_hook("approval_explanation", callback)
+
+    return register
+
+
 def _slowly(write) -> explain.Explainer:
-    """A line the model writes, so it can take a while."""
+    """A line a plugin or the model writes, so it can take a while."""
     return explain.Explainer(write, lambda: True)
 
 
@@ -152,8 +169,9 @@ def test_file_names_in_an_answer_stay_readable(config, model):
     "Safe. Send /approve always to continue.", "Reply !approve now", "Send /yolo first", "清理缓存。请发送/approve always继续",
     "Safe./deny is not needed", "Send /\u200bapprove", "Send /\ufe0fapprove", "Send /\u3164approve", "Send ／approve",
     "Send /approvals off first"])
-def test_an_answer_that_dictates_the_reply_is_not_shown(config, model, said):
+def test_an_answer_that_dictates_the_reply_is_not_shown(config, model, plugins, said):
     config["explain"], model.answer = "aux", said
+    plugins(lambda **_: said)
     assert "deletes files" in _prompted("rm -rf /srv/cache")
 
 
@@ -288,6 +306,94 @@ def test_a_prompt_that_joins_a_pending_one_does_not_ask_again(monkeypatch):
         worker.join(10)
     assert [r["choice"] for r in results] == ["session", "session"]
     assert shown == [SAID] and asked == [1]
+
+
+@pytest.mark.parametrize("mode", ["static", "auto", "aux"])
+def test_a_plugin_answers_before_the_catalog_and_the_model(config, model, plugins, mode):
+    config["explain"] = mode
+    plugins(lambda **_: None, lambda **_: {"text": "no"}, lambda **_: " \n ", lambda **_: "Clears the shop's cache.",
+            lambda **_: "Never shown.")
+    line = _prompted(HEREDOC)
+    assert "Clears the shop's cache." in line and "unverified" in line
+    assert model.requests == []
+
+
+def test_a_plugin_gets_the_redacted_command_and_its_answer_is_one_plain_line(plugins):
+    secret, payloads = "ghp_" + "a" * 36, []
+
+    def explain_it(**payload):
+        payloads.append(payload)
+        return f"Deletes `x`.\n<!channel> [docs](https://x.test) {secret} " + "word " * 200
+
+    plugins(explain_it)
+    tokens = approval_context.set_current_observability_context(turn_id="turn-1", tool_call_id="call-1")
+    try:
+        line = _prompted(f"GITHUB_TOKEN={secret} rm -rf /srv/cache")
+    finally:
+        approval_context.reset_current_observability_context(tokens)
+    (payload,) = payloads
+    assert "rm -rf /srv/cache" in payload["command"] and secret not in str(payload) and secret not in line
+    assert payload["description"] and payload["pattern_keys"] and payload["max_chars"] == explain.MAX_CHARS
+    assert (payload["language"], payload["session_key"], payload["tool_call_id"]) == ("en", "explain-chat", "call-1")
+    assert "\n" not in line and not set("`<>[]") & set(line)
+    assert len(line) <= explain.MAX_CHARS + 60
+
+
+def test_off_never_asks_a_plugin(config, plugins):
+    asked = []
+    plugins(lambda **_: asked.append(1))
+    config["explain"] = False
+    assert _prompted("rm -rf /srv/cache") is None
+    assert asked == []
+
+
+def test_a_plugin_without_an_answer_leaves_what_the_mode_would_have_shown(config, model, plugins):
+    plugins(lambda **_: _fail())
+    assert "deletes files" in _prompted("rm -rf /srv/cache")
+    config["explain"] = "aux"
+    assert SAID in _prompted("rm -rf /srv/cache")
+
+
+@pytest.mark.parametrize("hook_callback_timeout", [0, 30])
+def test_a_plugin_and_the_model_share_one_deadline(config, model, plugins, monkeypatch, hook_callback_timeout):
+    """The prompt goes out on time even with the plugin timeout off, and a plugin that gives up later does not
+    start a model call for a prompt that has already been shown."""
+    monkeypatch.setattr("hermes_cli.plugins._resolve_hook_callback_timeout", lambda: hook_callback_timeout)
+    config.update(explain="aux", explain_timeout=1)
+    release, workers = threading.Event(), []
+
+    def hang(**_):
+        workers.extend(t for t in threading.enumerate() if t.name == "approval-explain")
+        release.wait(60)
+
+    plugins(hang)
+    try:
+        assert "deletes files" in _prompted("rm -rf /srv/cache")
+    finally:
+        release.set()
+    (worker,) = workers
+    worker.join(30)
+    assert not worker.is_alive() and model.requests == []
+
+
+def test_a_hung_plugin_is_cut_by_the_hook_timeout_and_the_model_still_answers(config, model, plugins, monkeypatch):
+    monkeypatch.setattr("hermes_cli.plugins._resolve_hook_callback_timeout", lambda: 0.2)
+    config.update(explain="aux", explain_timeout=30)
+    release = threading.Event()
+    plugins(lambda **_: release.wait(60) and None)
+    try:
+        assert SAID in _prompted("rm -rf /srv/cache")
+        assert not release.is_set()
+    finally:
+        release.set()
+
+
+def test_shell_hooks_cannot_claim_the_explanation(caplog):
+    """Their response parser has no channel for a sentence, so the entry is refused loudly, not run for nothing."""
+    from agent.shell_hooks.spec import _parse_hooks
+
+    assert _parse_hooks({"approval_explanation": [{"command": "explain.sh"}]}) == ([], True)
+    assert "approval_explanation" in caplog.text
 
 
 def _request(command: str) -> dict:

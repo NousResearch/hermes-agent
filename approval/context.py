@@ -60,17 +60,18 @@ def _is_interactive_cli() -> bool:
     return is_truthy_value(ctx_val) if ctx_val is not None else env_var_enabled("HERMES_INTERACTIVE")
 
 
-def _fire_approval_hook(hook_name: str, **kwargs) -> None:
-    """Invoke a plugin lifecycle hook (pre_approval_request / post_approval_response).
+def _fire_approval_hook(hook_name: str, **kwargs) -> list[Any]:
+    """Invoke an approval plugin hook and return what its callbacks answered (approval_explanation's
+    sentences; pre_approval_request / post_approval_response are observers, their answers are ignored).
 
     Lazy-imports the plugin manager (approval.py is imported long before plugins
     are discovered). Never raises: approval flow is safety-critical, plugin
-    observability is not.
+    output is not.
     """
     try:
         from hermes_cli.lifecycle import invoke_hook
     except Exception:
-        return  # plugin system unavailable (bare tool-only imports, minimal tests)
+        return []  # plugin system unavailable (bare tool-only imports, minimal tests)
     try:
         kwargs.setdefault("turn_id", _approval_turn_id.get())
         kwargs.setdefault("tool_call_id", _approval_tool_call_id.get())
@@ -78,10 +79,11 @@ def _fire_approval_hook(hook_name: str, **kwargs) -> None:
             kwargs.setdefault("session_id", _approval_session_id.get())
         if _approval_tool_name.get():
             kwargs.setdefault("tool_name", _approval_tool_name.get())
-        invoke_hook(hook_name, **kwargs)
+        return invoke_hook(hook_name, **kwargs)
     except Exception as exc:
         # invoke_hook() swallows per-callback errors; this is the dispatch layer itself failing.
         logger.debug("Approval hook %s dispatch failed: %s", hook_name, exc)
+        return []
 
 
 def gateway_approval_surface() -> str:

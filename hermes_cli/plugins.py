@@ -157,6 +157,10 @@ VALID_HOOKS: set[str] = {
     # pattern_keys, session_key, surface ("cli"|"gateway"|"smart"|"mcp-elicitation/<server>"|"mcp-trust/<server>"|
     # "vault-payment"); post_approval_response adds choice/decided_by. on_human_input_*: approval/human_input_hooks.py.
     "pre_approval_request", "post_approval_response", "on_human_input_request", "on_human_input_resolved",
+    # approval_explanation: once per command prompt a person is about to be asked, unless approvals.explain is
+    # off. Kwargs: command, description (both redacted), pattern_keys, session_key, language, max_chars. Return
+    # the sentence to show as an unverified "what it does" line (first non-empty string wins) or None.
+    "approval_explanation",
     # on_session_prompt*: a gateway session owner opened / closed a prompt a person answers for its viewers
     # (approval, clarify, sudo, secret, vault.*), with the prompt_id that answers it; observer, off-thread,
     # in the owning profile. Kwargs: session_id, kind, prompt_id, execution_generation, then params
@@ -231,7 +235,8 @@ VALID_HOOKS: set[str] = {
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "pre_background_review", "llm_http_response"}
+SHELL_UNSUPPORTED_HOOKS: set[str] = {
+    "transform_api_error_classification", "pre_background_review", "llm_http_response", "approval_explanation"}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 

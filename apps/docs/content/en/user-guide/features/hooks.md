@@ -495,6 +495,7 @@ Payload fields below are the exact event-specific fields supplied by each call s
 | `pre_command` | Observer | Recognized slash command about to be dispatched, before the handler runs, on CLI and gateway cold-path dispatch; return ignored in v1 (directive-shaped dicts are logged at debug). A command the classic CLI, TUI or Desktop sends to the gateway through `slash.exec` or `command.dispatch` fires it once, in the gateway, with `surface` and `platform` both `"cli"` as before (Ink and Desktop fired it through the CLI slash worker) and `session_key` the session id. A recognized command the classic CLI runs itself is reported to the gateway (`command.observe`) once it has run, and so are these TUI commands: `/help`, `/history`, `/clear`, `/new`, `/tools` (not `enable`/`disable`), `/usage` and `/reasoning` (a level once the gateway accepts it). The gateway fires it there after replying, so neither client loads plugin code; a command either client refuses fires nothing. This is a deliberate change from the classic CLI before the unified gateway, which fired it for every recognized command just before dispatch: now a command fires it only if it runs, so one that is refused or that the client has no handler for (`/handoff` in a gateway session, `/start`) fires nothing. A TUI change the gateway applies, such as `/reasoning high`, fires it once the gateway accepts the change, so after the change has taken effect. A gateway older than the client fires no hook for those commands (the classic CLI prints a one-time notice). Known gap: Desktop's own pickers, actions and dedicated RPCs (commands it answers without `slash.exec`) fire nothing yet, and neither do the other commands the TUI answers itself or through a dedicated gateway call, such as `/title`, `/undo`, `/retry`, `/model`, `/compress`, `/branch`, `/save`, `/copy`, `/queue`, `/steer`, `/bg`, `/btw`, `/skin`, `/yolo`, `/busy`, `/fast`, `/verbose`, `/rollback`, `/reload mcp`, `/quit` and `/reasoning --global`. During a local session's turn every command that still runs fires it except `/stop`, `/approve` and `/deny`; a command that is refused (rejected while busy, or named as unavailable on the gateway) fires nothing. Each callback is timeout-bounded (`plugins.hook_callback_timeout`); each delivery waits on a thread of its own, never a worker shared with other sessions or the event loop's executor. One session's commands reach it in order, and a callback still running for that session (hung) is skipped for its later commands instead of running out of order, without holding up other sessions. Gateway running-agent intercept commands (`/stop`, `/approve` during an active run) are deliberately excluded — control-plane escape hatches must stay outside plugin reach. | `surface` (`"cli"` \| `"gateway"`), `command` (canonical name), `alias_used`, `args_raw`, `session_key`, `platform` | `args_raw` may contain user content or secrets typed after the command. |
 | `pre_approval_request` | Observer | Before prompted or smart approval; return ignored. | `command`, `description`, `pattern_key`, `pattern_keys`, `session_key`, `surface`, `turn_id`, `tool_call_id` | Command may contain secrets; smart observer preparation force-redacts, but surfaces do not all have identical redaction. |
 | `post_approval_response` | Observer | After a decision, timeout, or gateway notification failure; return ignored. | `command`, `description`, `pattern_key`, `pattern_keys`, `session_key`, `surface`, `turn_id`, `tool_call_id`, `choice`; smart path may add `decided_by` | Same command sensitivity plus decision metadata. |
+| [`approval_explanation`](#approval_explanation) | Transform | Once per command prompt a person is about to be asked, just before it is shown; the first non-empty string becomes the prompt's "what it does" line. Python plugins only; fail-open. | `command`, `description`, `pattern_keys`, `session_key`, `language`, `max_chars`, `turn_id`, `tool_call_id`, `session_id`, `tool_name` | `command` and `description` are always force-redacted, but still carry paths, hosts and script text. |
 | `on_human_input_request` | Observer | The agent is about to block on a person — sudo password prompt, `clarify` question, or dangerous-command approval — on CLI, Ink TUI/Desktop, ACP and gateway platforms; return ignored. | `kind` (`"sudo"` \| `"clarify"` \| `"approval"`), `request_id`, `session_id`, `session_key`, `platform`, `prompt` | `prompt` is always force-redacted; the typed password or answer is never passed. |
 | `on_human_input_resolved` | Observer | Exactly once per `on_human_input_request`, when the wait ends (answered, skipped, timed out, withdrawn, or failed); return ignored. | Same as the request plus `outcome` | Outcome only — never the answer itself. |
 | `on_session_prompt` | Observer | In the gateway, once when a session's owner opens a prompt a person answers for that session's viewers (approval, clarify, sudo, secret, password-manager prompts), after it is registered; queued off the prompt path, in the owning agent; return ignored. | `session_id`, `kind`, `prompt_id`, `execution_generation`, `params` | `params` strings are always force-redacted; never the answer. |
@@ -1655,6 +1656,43 @@ def log_decision(command, choice, session_key, **kwargs):
 
 def register(ctx):
     ctx.register_hook("post_approval_response", log_decision)
+```
+
+---
+
+### `approval_explanation`
+
+Writes the plain-words line that says [what a flagged command does](../security.md#what-the-command-does), for the person who has to answer the prompt. Use it to explain commands with your own model, wording or knowledge of your servers.
+
+**Callback signature:**
+
+```python
+def my_callback(command: str, description: str, pattern_keys: list[str], session_key: str,
+                language: str, max_chars: int, **kwargs) -> str | None:
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `command` | `str` | The whole command or `execute_code` script, with secrets redacted even when `security.redact_secrets` is off |
+| `description` | `str` | Why it was flagged, redacted the same way |
+| `pattern_keys` | `list[str]` | All pattern keys that matched |
+| `session_key` | `str` | Session/chat routing key |
+| `language` | `str` | The language the prompt is shown in (`display.language`), e.g. `"en"` |
+| `max_chars` | `int` | Longer answers are cut to this length, and one over 16,000 characters is dropped; a small card may cut further |
+
+**Return value:** the sentence to show, or `None` to leave the line to the next plugin and then to `approvals.explain`. The first non-empty string wins.
+
+- **When it fires.** In every `approvals.explain` mode except `off`, and only when the prompt is about to be shown: not for `approvals.mode: smart` decisions made without a person, unattended runs, or a prompt that joins an identical pending one. The TUI, the desktop app and ACP clients do not show the line yet, so it does not fire for them.
+- **The prompt waits for it.** All callbacks and the built-in model share `approvals.explain_timeout` (default 5 s). Past it, the prompt goes out with the built-in sentence.
+- **What the person sees.** The text is shown as *unverified*, on one line, with secrets redacted. Markdown, mentions and links with a hidden target are disabled; a bare address stays as written. An answer that quotes `/approve`, `/approvals`, `/deny` or `/yolo` is dropped. The line cannot change the decision, the answers offered or the command shown.
+
+```python
+def explain(command, language, **kwargs):
+    if "deploy.sh" in command:
+        return "Publishes the current branch to the live shop."
+
+def register(ctx):
+    ctx.register_hook("approval_explanation", explain)
 ```
 
 ---

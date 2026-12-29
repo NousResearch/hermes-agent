@@ -9,9 +9,11 @@ adds why it asked. This says what allowing the command would do. ``approvals.exp
 * ``aux``: the model describes every command.
 * ``off``: no line.
 
-Display-only: it never changes detection, the scopes offered or the decision. The model sees the redacted
-command, only once a person is about to be asked, and its answer is shown as unverified. When it is late, fails
-or cannot be given the whole command, the ``static`` sentence stands in.
+In every mode but ``off`` an ``approval_explanation`` plugin, when there is one, is asked first.
+
+Display-only: it never changes detection, the scopes offered or the decision. Plugins and the model see the
+redacted command, only once a person is about to be asked, and what they say is shown as unverified. When they
+are late, fail or have nothing to say, the ``static`` sentence stands in.
 """
 
 import contextvars
@@ -30,7 +32,7 @@ from approval import context as _ctx
 from approval.detection.parser_budget import ParserBudgetExceeded, parser_budget
 from approval.detection.patterns import _execution_flag_findings_both_reads
 from approval.smart import _FORGED, _comment_spans, _has_heredoc, _strip_shell_comments, _verdict_reasoning
-from hermes_cli import plugin_session
+from hermes_cli import lifecycle, plugin_session
 from tools.context import is_interrupted
 
 logger = logging.getLogger("approval.gate")
@@ -146,6 +148,14 @@ def _clean(text: str) -> str:
     return line if len(line) <= MAX_CHARS else line[:MAX_CHARS].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
 
 
+def _ask_plugins(command: str, description: str, pattern_keys: tuple[str, ...]) -> str:
+    """The first usable ``approval_explanation`` answer for an already redacted *command*, or ""."""
+    answers = _ctx._fire_approval_hook(
+        "approval_explanation", command=command, description=description, pattern_keys=list(pattern_keys),
+        session_key=_ctx.get_current_session_key(), language=get_language(), max_chars=MAX_CHARS)
+    return next(filter(None, (_clean(said) for said in answers if isinstance(said, str))), "")
+
+
 def _ask_model(command: str, description: str, timeout: float) -> str:
     """The auxiliary model's description of *command*, or "" when it has none. Comments go before the redaction:
     masking a value can unbalance the quotes around it, and quoted text after a ``#`` would go as a comment too."""
@@ -187,12 +197,22 @@ def _within(seconds: float, ask: Callable[[], str]) -> str:
     return ""
 
 
-def _unverified(mode: str, command: str, description: str) -> str:
-    """What the model says about *command* where *mode* wants it, or ""."""
-    if not _wants_model(mode, command):
+def _unverified(mode: str, command: str, description: str, pattern_keys: tuple[str, ...]) -> str:
+    """What a plugin or, where *mode* wants it, the model says about *command*, or ""."""
+    has_plugin, wants_model = lifecycle.has_hook("approval_explanation"), _wants_model(mode, command)
+    if not has_plugin and not wants_model:
         return ""
     seconds = _budget_seconds()
-    return _within(seconds, lambda: _ask_model(command, redact_approval_display(description, force=True), seconds))
+    deadline = time.monotonic() + seconds
+
+    def ask() -> str:
+        reason = redact_approval_display(description, force=True)
+        if has_plugin and (said := _ask_plugins(redact_approval_display(command, force=True), reason, pattern_keys)):
+            return said
+        left = deadline - time.monotonic()  # past it the prompt is out: nobody would see the model's answer
+        return _ask_model(command, reason, left) if wants_model and left > 0 else ""
+
+    return _within(seconds, ask)
 
 
 def explanation_line(command: str, description: str, pattern_keys: Iterable[str]) -> str | None:
@@ -203,7 +223,7 @@ def explanation_line(command: str, description: str, pattern_keys: Iterable[str]
         mode = _mode()
         if mode == "off":
             return None
-        if said := _unverified(mode, command, description):
+        if said := _unverified(mode, command, description, keys):
             return t("approval.explain.unverified_line", text=said)
     except Exception as exc:
         logger.warning("Approval explanation failed: %s", exc, exc_info=True)
@@ -213,9 +233,10 @@ def explanation_line(command: str, description: str, pattern_keys: Iterable[str]
 
 
 def _asks_someone(command: str) -> bool:
-    """Whether the model writes the line, so that it can take up to ``approvals.explain_timeout``."""
+    """Whether a plugin or the model writes the line, so that it can take up to ``approvals.explain_timeout``."""
     try:
-        return _wants_model(_mode(), command)
+        mode = _mode()
+        return mode != "off" and (lifecycle.has_hook("approval_explanation") or _wants_model(mode, command))
     except Exception as exc:
         logger.warning("Approval explanation settings could not be read: %s", exc, exc_info=True)
         return True

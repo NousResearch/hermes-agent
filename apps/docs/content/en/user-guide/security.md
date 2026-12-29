@@ -469,12 +469,15 @@ approvals:
   explain_timeout: 5   # seconds a prompt may wait for its line (1-30)
 ```
 
+A plugin can write the line itself with the [`approval_explanation`](./features/hooks.md#approval_explanation) hook. It is asked
+first in every mode except `off`, and the table above applies when it has nothing to say.
+
 The line is display-only: it never changes what is flagged, which answers are offered or the decision.
 
 - **What the model sees.** The command with secrets redacted, and only once a person is about to be asked. It never sees part of a
   command: one longer than 16,000 characters gets the built-in sentence instead.
-- **What you see.** A model's line is labelled *unverified*. The command was written by an AI agent and can try to mislead
-  the model describing it, so read the command before you allow it. If the model fails or takes longer than
+- **What you see.** A line from a model or a plugin is labelled *unverified*. The command was written by an AI agent and can try to mislead
+  the model describing it, so read the command before you allow it. If whoever writes the line fails or takes longer than
   `explain_timeout`, the built-in sentence is shown instead; your time to answer starts when the prompt is sent.
 - **On small cards.** The line never costs you the command or a button: when the whole command fits, the line is added
   only if there is room left. When the command is too long for the card anyway, the line stays, shortened if needed.

@@ -202,13 +202,7 @@ def test_what_the_safety_review_allows_still_runs_after_a_deny(chat, monkeypatch
 def test_a_turn_stop_that_clears_the_open_cards_is_not_a_deny(chat, monkeypatch, first, stop):
     """Desktop and the TUI: Stop on the chat's turn refuses every open card at once. Nobody answered the
     subagent's card, so it may ask again."""
-    from tui_gateway import server
-    monkeypatch.setattr(server, "_broadcast_global_event", lambda *_a, **_kw: None)
-    monkeypatch.setattr(server, "_session_uses_compute_host", lambda *_a, **_kw: False)
-    monkeypatch.setattr(server, "_clear_pending", lambda *_a, **_kw: None)
-    monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda: SimpleNamespace(has_pending_turn=lambda _sid: True))
-    session = {"_sid": "s", "session_key": KEY, "history": [], "history_lock": threading.Lock(),
-               "running": False, "queued_prompt": None, "agent": None}
+    server, session = _desktop(monkeypatch)
     cards = []
 
     def notify(data):  # the session notifier these surfaces register: it publishes no transport of its own
@@ -244,11 +238,28 @@ def test_an_answer_that_is_not_a_deny_does_not_hold(chat):
     assert entry["status"] == "completed"
 
 
-def test_a_deny_through_a_plugin_approval_transport_holds_too(chat, monkeypatch):
+def _desktop(monkeypatch):
+    """The backend Desktop and the TUI share, with one session for this chat."""
+    from tui_gateway import server
+    monkeypatch.setattr(server, "_broadcast_global_event", lambda *_a, **_kw: None)
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda *_a, **_kw: False)
+    monkeypatch.setattr(server, "_clear_pending", lambda *_a, **_kw: None)
+    monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda: SimpleNamespace(has_pending_turn=lambda _sid: True))
+    return server, {"_sid": "s", "session_key": KEY, "history": [], "history_lock": threading.Lock(),
+                    "running": False, "queued_prompt": None, "agent": None}
+
+
+@pytest.mark.parametrize("stopped_meanwhile", [False, True])
+def test_a_deny_through_a_plugin_approval_transport_holds_too(chat, monkeypatch, stopped_meanwhile):
+    """A turn Stop while the transport shows its own card clears the chat's queue, not that card: the
+    Deny then given on it is an answer."""
+    server, session = _desktop(monkeypatch)
     shown = []
 
     def transport(**kw):
         shown.append(kw["command"])
+        if stopped_meanwhile:
+            server._interrupt_session_turn("s", session)
         return {"selected": True, "choice": "deny"}
 
     monkeypatch.setattr(approval, "_present_with_selected_transport", transport)
@@ -257,6 +268,24 @@ def test_a_deny_through_a_plugin_approval_transport_holds_too(chat, monkeypatch)
     [entry] = _background(child)
 
     assert len(shown) == 1 and chat.cards == []
+    assert [a["outcome"] for a in child.answers] == ["denied", "denied"]
+    assert entry["status"] == "blocked"
+
+
+def test_a_deny_on_the_card_shown_after_a_failed_transport_holds(chat, monkeypatch):
+    """The chat's turn was stopped while the transport tried; the built-in card that follows is answered."""
+    server, session = _desktop(monkeypatch)
+
+    def transport(**_kw):
+        server._interrupt_session_turn("s", session)
+        return {"selected": True, "failure": "unavailable", "fallback": "builtin", "name": "phone"}
+
+    monkeypatch.setattr(approval, "_present_with_selected_transport", transport)
+    child = _Child("c1", [_code(1), _code(2)])
+
+    [entry] = _background(child)
+
+    assert len(chat.cards) == 1
     assert [a["outcome"] for a in child.answers] == ["denied", "denied"]
     assert entry["status"] == "blocked"
 

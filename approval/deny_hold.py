@@ -53,8 +53,13 @@ def denied_earlier(session_key):
     hold = _current.get()
     if hold is None:
         return None
-    _seen.set(_sweeps.get(session_key, 0))
+    card_goes_up(session_key)
     return hold.denied
+
+
+def card_goes_up(session_key):
+    """Remember the chat's sweep count for the card this request is about to put in the chat's queue."""
+    _seen.set(_sweeps.get(session_key, 0))
 
 
 def note(description, session_key, choice):

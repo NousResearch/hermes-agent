@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Bot,
   Check,
   CheckCircle2,
   ExternalLink,
@@ -26,6 +27,7 @@ import { Toast } from "@nous-research/ui/ui/components/toast";
 import { useToast } from "@nous-research/ui/hooks/use-toast";
 import { api } from "@/lib/api";
 import type {
+  CatalogMessagingPlatform,
   MessagingPlatform,
   MessagingPlatformEnvVar,
   MessagingPlatformUpdate,
@@ -33,8 +35,14 @@ import type {
   WhatsAppOnboardingStartResponse,
 } from "@/lib/api";
 import { useModalBehavior } from "@/hooks/useModalBehavior";
+import { usePlatformsSignaturePoll } from "@/hooks/usePlatformsSignaturePoll";
+import { AllowlistInput } from "@/components/AllowlistInput";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { usePageHeader } from "@/contexts/usePageHeader";
 import { cn, themedBody } from "@/lib/utils";
+import { errorMessage } from "@/lib/api-error";
+import { RelayLinkPanel } from "./ChannelsRelayLink";
+import { AvailablePlatforms } from "./ChannelsCatalog";
 
 // State → badge mapping. The backend emits a small, fixed vocabulary plus
 // whatever the live gateway runtime reports (connected/disconnected/fatal).
@@ -56,7 +64,30 @@ function stateBadge(state: string) {
   return STATE_BADGE[state] ?? { tone: "outline" as const, label: state };
 }
 
+function platformBadge(platform: MessagingPlatform) {
+  if (platform.relay_exclusive) return { tone: "secondary" as const, label: "Via Team Gateway" };
+  if (platform.disabled_by_relay) return { tone: "secondary" as const, label: "Managed by Team Gateway" };
+  return stateBadge(platform.state);
+}
+
+// The relay-exclusive rule turns this platform off on every gateway start (#141175):
+// a plain "Disabled" plus a live toggle reads as a setting that will not save.
+export function RelayManagedNote({ platform }: { platform: MessagingPlatform }) {
+  // A platform the shared bot carries gets the link panel instead of this dead end.
+  if (!platform.disabled_by_relay || platform.relay_exclusive) return null;
+  return (
+    <span id={`relay-note-${platform.id}`} className="text-xs text-muted-foreground">
+      Team Gateway carries messaging on this deployment, so the gateway turns the direct{" "}
+      {platform.name} connection off at every start. To run it alongside the relay, set{" "}
+      <code className="font-mono">GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true</code> in the
+      gateway's environment (a direct connection keeps the instance from scaling to zero and
+      can deliver messages twice).
+    </span>
+  );
+}
+
 const TELEGRAM_USER_ID_RE = /^\d+$/;
+const TELEGRAM_BOT_TOKEN_RE = /^\d+:[A-Za-z0-9_-]{30,}$/;
 const SLACK_MEMBER_ID_RE = /^[UW][A-Z0-9]{2,}$/;
 const SLACK_TOKEN_PREFIXES: Record<string, string> = {
   SLACK_BOT_TOKEN: "xoxb-",
@@ -66,6 +97,21 @@ const SLACK_TOKEN_PREFIXES: Record<string, string> = {
 function validateMessagingEnvField(field: MessagingPlatformEnvVar, value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
+
+  if (field.key === "TELEGRAM_BOT_TOKEN" && !TELEGRAM_BOT_TOKEN_RE.test(trimmed)) {
+    return "Paste the complete token from @BotFather (for example, 123456789:ABC…).";
+  }
+
+  if (field.key === "TELEGRAM_ALLOWED_USERS") {
+    const invalid = trimmed
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .find((part) => !TELEGRAM_USER_ID_RE.test(part));
+    if (invalid) {
+      return `${invalid} is not a numeric Telegram user ID.`;
+    }
+  }
 
   const expectedPrefix = SLACK_TOKEN_PREFIXES[field.key];
   if (expectedPrefix && !trimmed.startsWith(expectedPrefix)) {
@@ -114,6 +160,8 @@ function normalizeWhatsAppMode(mode: unknown): "bot" | "self-chat" | null {
 
 export default function ChannelsPage() {
   const [platforms, setPlatforms] = useState<MessagingPlatform[]>([]);
+  const [available, setAvailable] = useState<CatalogMessagingPlatform[]>([]);
+  const [listSignature, setListSignature] = useState<string | null>(null);
   const [envPath, setEnvPath] = useState("~/.hermes/.env");
   const [gatewayStartCommand, setGatewayStartCommand] = useState(
     "hermes gateway start",
@@ -124,6 +172,11 @@ export default function ChannelsPage() {
 
   // Config modal state
   const [editing, setEditing] = useState<MessagingPlatform | null>(null);
+  // Read after an await (a catalog install), where the render's `editing` is stale.
+  const editingRef = useRef<MessagingPlatform | null>(null);
+  useEffect(() => {
+    editingRef.current = editing;
+  }, [editing]);
   const [draftEnv, setDraftEnv] = useState<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
@@ -137,33 +190,60 @@ export default function ChannelsPage() {
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [restartNeeded, setRestartNeeded] = useState(false);
+  // Channels whose latest save the running gateway could not apply; a later save it applied for the
+  // same channel takes it off, so the banner never outlives the reason for it.
+  const [restartFor, setRestartFor] = useState<ReadonlySet<string>>(() => new Set());
+  const settleRestart = (id: string, live: boolean) =>
+    setRestartFor((prev) => {
+      const next = new Set(prev);
+      if (live) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   const [restarting, setRestarting] = useState(false);
 
   const gatewayRunning = platforms.length > 0 && platforms[0].gateway_running;
 
+  // Resolves to the fresh platform list (undefined when the load failed).
   const load = useCallback(() => {
     return api
       .getMessagingPlatforms()
       .then((res) => {
         setPlatforms(res.platforms);
+        setAvailable(res.available ?? []);
+        setListSignature(res.signature ?? null);
         setEnvPath(res.env_path || "~/.hermes/.env");
         setGatewayStartCommand(res.gateway_start_command || "hermes gateway start");
+        return res.platforms;
       })
-      .catch((e) => showToast(`Error: ${e}`, "error"));
+      .catch((e) => {
+        showToast(`Could not load channels: ${errorMessage(e)}`, "error");
+        return undefined;
+      });
   }, [showToast]);
 
   useEffect(() => {
     load().finally(() => setLoading(false));
   }, [load]);
+  usePlatformsSignaturePoll(listSignature, load);
 
   const openConfig = (platform: MessagingPlatform) => {
     const initial: Record<string, string> = {};
     platform.env_vars.forEach((v) => {
-      initial[v.key] = "";
+      // Allowlists open with their saved entries (they are IDs, not secrets).
+      initial[v.key] = v.is_list ? v.value || "" : "";
     });
     setDraftEnv(initial);
     setFieldErrors({});
     setEditing(platform);
+  };
+
+  // A catalog install registered these platform ids: open the first one's credential form, unless the
+  // user opened another form while it ran (its unsaved input wins; the new card is listed either way).
+  const handleCatalogInstalled = async (platformIds: string[]) => {
+    const fresh = await load();
+    const added = fresh?.find((p) => p.id === platformIds[0]);
+    if (added && !editingRef.current) openConfig(added);
   };
 
   const handleSave = async () => {
@@ -171,10 +251,19 @@ export default function ChannelsPage() {
     // Only send fields the user actually filled in — leaving a field blank
     // preserves the existing value rather than clobbering it.
     const env: Record<string, string> = {};
-    Object.entries(draftEnv).forEach(([k, v]) => {
-      if (v.trim()) env[k] = v.trim();
+    const clearEnv: string[] = [];
+    editing.env_vars.forEach((field) => {
+      const v = (draftEnv[field.key] || "").trim();
+      if (field.is_list) {
+        // Allowlists are prefilled, so an unchanged one is not an edit and an emptied one is a clear.
+        if (v === (field.value || "")) return;
+        if (v) env[field.key] = v;
+        else if (field.is_set) clearEnv.push(field.key);
+      } else if (v) {
+        env[field.key] = v;
+      }
     });
-    if (Object.keys(env).length === 0) {
+    if (Object.keys(env).length === 0 && clearEnv.length === 0) {
       showToast("Nothing to save — fill in at least one field.", "error");
       return;
     }
@@ -197,14 +286,30 @@ export default function ChannelsPage() {
     }
     setSaving(true);
     try {
-      const body: MessagingPlatformUpdate = { env, enabled: true };
-      await api.updateMessagingPlatform(editing.id, body);
-      showToast(`${editing.name} saved`, "success");
+      const body: MessagingPlatformUpdate = {
+        env,
+        enabled: true,
+        ...(clearEnv.length ? { clear_env: clearEnv } : {}),
+      };
+      const result = await api.updateMessagingPlatform(editing.id, body);
+      const live = result.live ? result.live.applied : Boolean(result.hot_served);
+      const reason = result.live?.applied === false ? result.live.detail : undefined;
+      // Enabled without its credentials: the gateway's verdict is "needs setup", never "restart".
+      const needsSetup = result.live?.state === "not_configured";
+      showToast(
+        needsSetup
+          ? `${editing.name} saved; it still needs setup${result.live?.detail ? ` (${result.live.detail})` : ""}`
+          : live
+            ? `${editing.name} saved; the running gateway is connecting`
+            : `${editing.name} saved${reason ? ` (${reason})` : ""}`,
+        "success",
+      );
+      settleRestart(editing.id, live);
       setEditing(null);
-      setRestartNeeded(true);
       await load();
+      if (live) setTimeout(() => void load(), 4000);
     } catch (e) {
-      showToast(`Failed to save: ${e}`, "error");
+      showToast(`Failed to save: ${errorMessage(e)}`, "error");
     } finally {
       setSaving(false);
     }
@@ -214,17 +319,29 @@ export default function ChannelsPage() {
     const next = !platform.enabled;
     setTogglingId(platform.id);
     try {
-      await api.updateMessagingPlatform(platform.id, { enabled: next });
+      const result = await api.updateMessagingPlatform(platform.id, { enabled: next });
+      const live = result.live ? result.live.applied : Boolean(result.hot_served);
       setPlatforms((prev) =>
         prev.map((p) =>
           p.id === platform.id
-            ? { ...p, enabled: next, state: next ? "pending_restart" : "disabled" }
+            ? {
+                ...p,
+                enabled: next,
+                state: !next
+                  ? "disabled"
+                  : result.live?.state === "not_configured"
+                    ? "not_configured"
+                    : live
+                      ? "connecting"
+                      : "pending_restart",
+              }
             : p,
         ),
       );
-      setRestartNeeded(true);
+      settleRestart(platform.id, live);
+      if (live) setTimeout(() => void load(), 4000);
     } catch (e) {
-      showToast(`Error: ${e}`, "error");
+      showToast(`Could not update the channel: ${errorMessage(e)}`, "error");
     } finally {
       setTogglingId(null);
     }
@@ -236,7 +353,7 @@ export default function ChannelsPage() {
       const res = await api.testMessagingPlatform(platform.id);
       showToast(`${platform.name}: ${res.message}`, res.ok ? "success" : "error");
     } catch (e) {
-      showToast(`Error: ${e}`, "error");
+      showToast(`Could not test the channel: ${errorMessage(e)}`, "error");
     } finally {
       setTestingId(null);
     }
@@ -248,10 +365,11 @@ export default function ChannelsPage() {
       await api.restartGateway();
       showToast("Gateway restarting…", "success");
       setRestartNeeded(false);
+      setRestartFor(new Set());
       // Give the gateway a moment to come up, then refresh status.
       setTimeout(() => void load(), 4000);
     } catch (e) {
-      showToast(`Failed to restart: ${e}`, "error");
+      showToast(`Failed to restart: ${errorMessage(e)}`, "error");
     } finally {
       setRestarting(false);
     }
@@ -291,7 +409,7 @@ export default function ChannelsPage() {
       <Toast toast={toast} />
 
       {/* Restart banner */}
-      {restartNeeded && (
+      {(restartNeeded || restartFor.size > 0) && (
         <Card className="border-warning/50">
           <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-2 text-sm">
@@ -313,7 +431,7 @@ export default function ChannelsPage() {
         </Card>
       )}
 
-      {!gatewayRunning && !restartNeeded && (
+      {!gatewayRunning && !restartNeeded && restartFor.size === 0 && (
         <Card className="border-border">
           <CardContent className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
             <WifiOff className="h-4 w-4 shrink-0" />
@@ -328,8 +446,8 @@ export default function ChannelsPage() {
 
       <p className="text-xs text-muted-foreground">
         {configured} of {platforms.length} channels configured. Credentials are
-        written to <code className="font-courier">{envPath}</code>; the
-        gateway connects each enabled channel on its next restart.
+        written to <code className="font-courier">{envPath}</code>; a running
+        gateway connects each enabled channel as soon as it is saved.
       </p>
 
       {/* Config modal */}
@@ -367,7 +485,9 @@ export default function ChannelsPage() {
                 id="channel-config-title"
                 className="font-mondwest text-display text-base tracking-wider"
               >
-                Configure {editing.name}
+                {editing.id === "telegram"
+                  ? "Use your own Telegram bot"
+                  : `Configure ${editing.name}`}
               </h2>
               {editing.docs_url && (
                 <a
@@ -376,12 +496,56 @@ export default function ChannelsPage() {
                   rel="noopener noreferrer"
                   className="mt-1 inline-flex items-center gap-1 text-xs text-primary hover:underline"
                 >
-                  Setup guide <ExternalLink className="h-3 w-3" />
+                  {editing.id === "telegram" ? "BotFather guide" : "Setup guide"}
+                  <ExternalLink className="h-3 w-3" />
                 </a>
               )}
             </header>
 
             <div className="grid gap-4 overflow-y-auto overscroll-contain p-4 sm:p-5">
+              {editing.id === "telegram" && (
+                <div className="grid gap-3 text-sm text-muted-foreground">
+                  <p>
+                    Connect a bot you already own, or create one in Telegram before
+                    filling in this form.
+                  </p>
+                  <ol className="grid list-decimal gap-1.5 pl-5">
+                    <li>
+                      Open <span className="text-foreground">@BotFather</span>, send
+                      <code className="mx-1 font-courier text-xs">/newbot</code>, and
+                      follow its prompts.
+                    </li>
+                    <li>Copy the complete bot token BotFather gives you.</li>
+                    <li>
+                      Message <span className="text-foreground">@userinfobot</span> to
+                      find your numeric Telegram user ID, then add it below for
+                      immediate access.
+                    </li>
+                  </ol>
+                  <div className="flex flex-wrap gap-x-4 gap-y-2 text-xs">
+                    <a
+                      href="https://t.me/BotFather"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-primary hover:underline"
+                    >
+                      Open @BotFather <ExternalLink className="h-3 w-3" />
+                    </a>
+                    <a
+                      href="https://t.me/userinfobot"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-primary hover:underline"
+                    >
+                      Find my user ID <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                  <p className="text-xs">
+                    You can leave allowed users blank. Hermes will then send new DM
+                    users a code that you approve from the Pairing page.
+                  </p>
+                </div>
+              )}
               <p className="text-xs text-muted-foreground">
                 {editing.description}
               </p>
@@ -408,6 +572,23 @@ export default function ChannelsPage() {
                       {field.description}
                     </span>
                   )}
+                  {field.is_list ? (
+                    <AllowlistInput
+                      id={`field-${field.key}`}
+                      label={field.prompt || field.key}
+                      value={draftEnv[field.key] ?? ""}
+                      invalid={Boolean(fieldErrors[field.key])}
+                      onChange={(nextValue) => {
+                        setDraftEnv((prev) => ({ ...prev, [field.key]: nextValue }));
+                        setFieldErrors((prev) => {
+                          if (!prev[field.key]) return prev;
+                          const next = { ...prev };
+                          delete next[field.key];
+                          return next;
+                        });
+                      }}
+                    />
+                  ) : (
                   <Input
                     id={`field-${field.key}`}
                     type={field.is_password ? "password" : "text"}
@@ -430,6 +611,7 @@ export default function ChannelsPage() {
                       });
                     }}
                   />
+                  )}
                   {fieldErrors[field.key] && (
                     <span className="text-xs text-destructive">
                       {fieldErrors[field.key]}
@@ -465,7 +647,9 @@ export default function ChannelsPage() {
       {/* Platform list */}
       <div className="grid gap-3">
         {platforms.map((platform) => {
-          const badge = stateBadge(platform.state);
+          // Under an exclusive relay the direct bot never runs: setup is the shared-bot link below.
+          const viaRelay = Boolean(platform.relay_exclusive);
+          const badge = platformBadge(platform);
           const busy = togglingId === platform.id;
           const StateIcon =
             platform.state === "connected"
@@ -499,14 +683,22 @@ export default function ChannelsPage() {
                       <span className="text-xs text-muted-foreground">
                         {platform.description}
                       </span>
+                      <RelayManagedNote platform={platform} />
                       {platform.error_message && (
                         <span className="text-xs text-destructive">
                           {platform.error_message}
                         </span>
                       )}
+                      {platform.ingress_url && (
+                        <span className="text-xs text-muted-foreground break-all">
+                          Callback URL (shared listener):{" "}
+                          <code className="font-mono">{platform.ingress_url}</code>
+                        </span>
+                      )}
                     </div>
                   </div>
 
+                  {!viaRelay && (
                   <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
                     <div className="flex items-center gap-1.5">
                       {busy ? (
@@ -516,6 +708,10 @@ export default function ChannelsPage() {
                           checked={platform.enabled}
                           onCheckedChange={() => void handleToggle(platform)}
                           aria-label={`Enable ${platform.name}`}
+                          disabled={platform.disabled_by_relay}
+                          aria-describedby={
+                            platform.disabled_by_relay ? `relay-note-${platform.id}` : undefined
+                          }
                         />
                       )}
                     </div>
@@ -534,18 +730,25 @@ export default function ChannelsPage() {
                     >
                       Test
                     </Button>
-                    <Button
-                      size="sm"
-                      className="uppercase"
-                      onClick={() => openConfig(platform)}
-                      prefix={<Settings2 className="h-4 w-4" />}
-                    >
-                      Configure
-                    </Button>
+                    {platform.id !== "telegram" && (
+                      <Button
+                        size="sm"
+                        className="uppercase"
+                        onClick={() => openConfig(platform)}
+                        prefix={<Settings2 className="h-4 w-4" />}
+                      >
+                        Configure
+                      </Button>
+                    )}
                   </div>
+                  )}
                 </div>
-                {platform.id === "telegram" && (
+                {platform.relay_fronted && (
+                  <RelayLinkPanel platform={platform} showToast={showToast} />
+                )}
+                {platform.id === "telegram" && !viaRelay && (
                   <TelegramOnboardingPanel
+                    onManualSetup={() => openConfig(platform)}
                     onChanged={load}
                     onRestartNeeded={() => setRestartNeeded(true)}
                     platform={platform}
@@ -553,7 +756,7 @@ export default function ChannelsPage() {
                     showToast={showToast}
                   />
                 )}
-                {platform.id === "whatsapp" && (
+                {platform.id === "whatsapp" && !viaRelay && (
                   <WhatsAppOnboardingPanel
                     onChanged={load}
                     onRestartNeeded={() => setRestartNeeded(true)}
@@ -567,18 +770,24 @@ export default function ChannelsPage() {
           );
         })}
       </div>
+
+      <AvailablePlatforms
+        rows={available}
+        onInstalled={handleCatalogInstalled}
+        showToast={showToast}
+      />
     </div>
   );
 }
 
-function WhatsAppOnboardingPanel({
+export function WhatsAppOnboardingPanel({
   onChanged,
   onRestartNeeded,
   platform,
   setRestartNeeded,
   showToast,
 }: {
-  onChanged: () => Promise<void>;
+  onChanged: () => Promise<unknown>;
   onRestartNeeded: () => void;
   platform: MessagingPlatform;
   setRestartNeeded: (needed: boolean) => void;
@@ -599,6 +808,7 @@ function WhatsAppOnboardingPanel({
     configuredMode ?? "bot",
   );
   const [allowedUsers, setAllowedUsers] = useState("");
+  const [confirmRepair, setConfirmRepair] = useState(false);
   const [error, setError] = useState("");
   const [tick, setTick] = useState(0);
 
@@ -683,7 +893,9 @@ function WhatsAppOnboardingPanel({
     setError("");
   };
 
-  const start = async () => {
+  const start = async (resetSession = false) => {
+    setConfirmRepair(false);
+    setSetup(null);
     setPhase("starting");
     setError("");
     setQrDataUrl("");
@@ -691,6 +903,7 @@ function WhatsAppOnboardingPanel({
       const res = await api.startWhatsAppOnboarding({
         mode,
         allowed_users: allowedUsers,
+        reset_session: resetSession,
       });
       setSetup(res);
       if (res.qr_payload) {
@@ -810,6 +1023,7 @@ function WhatsAppOnboardingPanel({
       : !allowedUsers.trim() && hasSavedAllowedUsers
         ? "Hermes will keep the saved WhatsApp allowlist."
         : "If no allowed numbers were entered, Hermes replies with a pairing code. Approve it from the dashboard Pairing page.";
+  const pairingBusy = ["starting", "waiting", "applying"].includes(phase);
 
   return (
     <div className="rounded-sm border border-border bg-background/35 p-4">
@@ -819,10 +1033,18 @@ function WhatsAppOnboardingPanel({
             size="sm"
             className="uppercase"
             onClick={() => void start()}
-            disabled={phase === "starting" || phase === "waiting" || phase === "applying"}
+            disabled={pairingBusy}
             prefix={phase === "starting" ? <Spinner /> : <QrCode className="h-4 w-4" />}
           >
             {phase === "starting" ? "Starting…" : "Pair with QR"}
+          </Button>
+          <Button
+            size="sm"
+            outlined
+            onClick={() => setConfirmRepair(true)}
+            disabled={pairingBusy}
+          >
+            Re-pair with QR
           </Button>
           {platform.configured && (
             <span className="text-xs text-muted-foreground">
@@ -830,6 +1052,16 @@ function WhatsAppOnboardingPanel({
             </span>
           )}
         </div>
+
+        <ConfirmDialog
+          open={confirmRepair}
+          title="Replace the saved WhatsApp link?"
+          description="Use this if WhatsApp logged out or removed this linked device. Disable WhatsApp and restart the gateway first. The old session will be kept in a private backup. Scan the new QR from Linked Devices on your phone, then Save and restart to enable WhatsApp again."
+          confirmLabel="Back up and re-pair"
+          destructive
+          onCancel={() => setConfirmRepair(false)}
+          onConfirm={() => void start(true)}
+        />
 
         <div className="flex flex-col gap-3 lg:flex-row lg:items-end">
           <div className="grid gap-1.5">
@@ -979,13 +1211,15 @@ function WhatsAppOnboardingPanel({
 }
 
 function TelegramOnboardingPanel({
+  onManualSetup,
   onChanged,
   onRestartNeeded,
   platform,
   setRestartNeeded,
   showToast,
 }: {
-  onChanged: () => Promise<void>;
+  onManualSetup: () => void;
+  onChanged: () => Promise<unknown>;
   onRestartNeeded: () => void;
   platform: MessagingPlatform;
   setRestartNeeded: (needed: boolean) => void;
@@ -1192,22 +1426,74 @@ function TelegramOnboardingPanel({
 
   return (
     <div className="rounded-sm border border-border bg-background/35 p-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          className="uppercase"
-          onClick={() => void start()}
-          disabled={phase === "starting" || phase === "waiting" || phase === "applying"}
-          prefix={phase === "starting" ? <Spinner /> : <QrCode className="h-4 w-4" />}
-        >
-          {phase === "starting" ? "Starting…" : "Set up with QR"}
-        </Button>
-        {platform.configured && (
-          <span className="text-xs text-muted-foreground">
-            Existing Telegram credentials are configured.
-          </span>
-        )}
+      <div className="grid gap-1">
+        <span className="font-mondwest text-sm text-foreground">
+          Choose how to connect your Telegram bot
+        </span>
+        <span className="text-xs text-muted-foreground">
+          Both options connect a bot you control and save its credentials only to
+          this Hermes installation.
+        </span>
       </div>
+
+      <div className="mt-4 grid gap-4 sm:grid-cols-2 sm:divide-x sm:divide-border">
+        <div className="grid content-start gap-3 sm:pr-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium uppercase text-foreground">
+              Quick setup
+            </span>
+            <Badge tone="success">recommended</Badge>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Scan a QR code and confirm in Telegram. Hermes creates the bot and
+            detects your Telegram user ID automatically.
+          </p>
+          <Button
+            size="sm"
+            className="w-fit uppercase"
+            onClick={() => void start()}
+            disabled={phase !== "idle"}
+            prefix={phase === "starting" ? <Spinner /> : <QrCode className="h-4 w-4" />}
+          >
+            {phase === "starting" ? "Starting…" : "Create with QR"}
+          </Button>
+        </div>
+
+        <div className="grid content-start gap-3 border-t border-border pt-4 sm:border-t-0 sm:pl-4 sm:pt-0">
+          <span className="text-xs font-medium uppercase text-foreground">
+            Use your own bot
+          </span>
+          <p className="text-xs text-muted-foreground">
+            Create a bot with @BotFather, or connect one you already have, by
+            entering its token and choosing who can use it.
+          </p>
+          <Button
+            size="sm"
+            outlined
+            className="w-fit uppercase"
+            onClick={onManualSetup}
+            disabled={phase !== "idle"}
+            prefix={<Bot className="h-4 w-4" />}
+          >
+            Manual setup
+          </Button>
+        </div>
+      </div>
+
+      {platform.configured && (
+        <div className="mt-4 border-t border-border pt-3 text-xs text-muted-foreground">
+          Telegram credentials are already configured. A new QR setup or bot token
+          will replace the current bot when you save.
+        </div>
+      )}
+
+      {phase !== "idle" && (
+        <div className="mt-4 border-t border-border pt-4">
+          <span className="text-xs text-muted-foreground">
+            Finish or cancel the current QR setup before switching methods.
+          </span>
+        </div>
+      )}
 
       {error && (
         <div className="mt-3 border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">

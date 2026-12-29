@@ -37,7 +37,8 @@ class HermesClient:
         url = f"{self.base_url}{path}"
         data = None
         headers = self._headers()
-        if json_data := kwargs.pop("_json", None):
+        json_data = kwargs.pop("_json", None)
+        if json_data is not None:
             data = json.dumps(json_data).encode("utf-8")
         if extra_headers := kwargs.pop("_headers", None):
             headers.update(extra_headers)

@@ -70,7 +70,8 @@ def purge_profile_identity(profile: str) -> bool:
     Refuses a name that is a live profile again: the purge keys off the name alone, so a same-name
     profile created after the delete (the very case a failed settlement leaves behind) would
     otherwise have the new incarnation's routing/heartbeat identity deleted from under it. The
-    delete path tombstones the directory before calling this, so the guard never blocks it.
+    delete path tombstones the directory before calling this, so the guard never blocks it; that
+    tombstoned home's own store is left to the directory removal, never reopened.
     Idempotent: purging an already-purged profile succeeds. Returns False only when the identity was
     not settled — by this process or by the live gateway.
     """
@@ -115,11 +116,18 @@ def _purge_profile_identity(canon: str, live_mux: bool) -> bool:
         return False
 
     from hermes_cli.profiles import get_profile_dir
-    from hermes_constants import get_default_hermes_root
+    from hermes_constants import get_default_hermes_root, named_profile_is_deleted
     from persistence_assembly import open_persistence, profile_scope, store_exists, store_location
     root = get_default_hermes_root()
+    profile_home = get_profile_dir(canon)
+    scopes = [profile_scope(home=root)]
+    # The delete tombstones the home before this purge, and the resurrection guard refuses to
+    # reopen a tombstoned home's store; its rows go with the directory, so only the root store
+    # holds identity that outlives the delete.
+    if not named_profile_is_deleted(profile_home):
+        scopes.append(profile_scope(home=profile_home))
     purged = True
-    for scope in (profile_scope(home=root), profile_scope(home=get_profile_dir(canon))):
+    for scope in scopes:
         if not store_exists(scope):
             continue
         store = None

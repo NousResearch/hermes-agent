@@ -14,7 +14,8 @@ import {
   installDesktopPluginFromGit,
   probePluginRepo,
   resolvePluginGitUrl,
-  resolveSubdirWithin
+  resolveSubdirWithin,
+  runGitOrThrow
 } from './desktop-plugin-install'
 import { PACKAGE_MARKER, reconcileUnifiedDesktopHalves } from './desktop-plugins-root'
 
@@ -153,6 +154,14 @@ describe('detectPluginComponents on the shared detection cases', () => {
 
     expect({ agent: detected.agent, desktop: detected.desktop, agent_name: detected.agentName }).toEqual(expected)
   })
+})
+
+it('shows a localized git error whole when one character arrives in two reads', async () => {
+  const script = `const b = Buffer.from('仓库');
+process.stderr.write(b.subarray(0, 1));
+setTimeout(() => { process.stderr.write(b.subarray(1)); process.exitCode = 1 }, 200)`
+
+  await expect(runGitOrThrow(process.execPath, ['-e', script])).rejects.toThrow('仓库')
 })
 
 describe('probePluginRepo', () => {
@@ -298,6 +307,22 @@ describe('installDesktopPluginFromGit', () => {
 
     return repo
   }
+
+  it('stamps the checked-out unified package commit and catalog name', async () => {
+    const repo = pluginRepo('media')
+    const appRoot = mkdtemp('hermes-plugin-root-')
+    roots.push(appRoot)
+    const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo }).toString().trim()
+
+    const result = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot, {
+      sha,
+      catalogName: 'catalog-media'
+    })
+
+    expect(result.ok).toBe(true)
+    const marker = JSON.parse(fs.readFileSync(path.join(appRoot, result.pluginName!, PACKAGE_MARKER), 'utf8'))
+    expect(marker).toMatchObject({ package: 'media', sha, catalogName: 'catalog-media' })
+  })
 
   it('installs the commit the dialog reviewed after the branch moved, and refuses one the source lacks', async () => {
     const repo = pluginRepo(null, { 'panel.js': 'reviewed\n' })

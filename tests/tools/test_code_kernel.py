@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from contextlib import contextmanager
@@ -39,7 +40,8 @@ def _force_local_terminal(monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "local")
 
 
-from tools.code_execution_tool import execute_code
+from tools import code_kernel
+from tools.code_execution_tool import MAX_STDERR_BYTES, execute_code
 from tools.code_kernel import _KERNELS, shutdown_all_kernels
 
 
@@ -222,6 +224,29 @@ class TestSessionStatePersistence(unittest.TestCase):
         self.assertIn("7", after["output"])
         self.assertEqual(after["kernel"]["reused"], True)
 
+    def test_earlier_cell_source_stays_readable(self):
+        """inspect.getsource and tracebacks read code defined in an earlier cell, and the
+        traceback starts at the cell, not at the runner's exec call."""
+        with _kernel_config():
+            _run("def f(x):\n    return 1 / x\n")
+            _run("def g():\n    return 2\n")
+            src = _run("import inspect\nprint(inspect.getsource(f))")
+            boom = _run("f(0)")
+        self.assertEqual(src["status"], "success", src)
+        self.assertIn("return 1 / x", src["output"])
+        self.assertIn("return 1 / x", boom["error"])
+        self.assertNotIn("hermes_kernel_runner", boom["error"])
+
+    def test_text_separators_in_a_string_do_not_shift_cached_source(self):
+        """``compile`` counts only LF, CRLF and CR as line ends; the cached source must agree."""
+        with _kernel_config():
+            for sep in ("\u2028", "\x0c", "\x85"):
+                _run(f"label = 'a{sep}b'\r\ndef g():\n    return 1 / 0\n")
+                boom = _run("import inspect\nprint(inspect.getsource(g))\ng()")
+                self.assertIn("def g():\n    return 1 / 0", boom["output"])
+                self.assertIn("return 1 / 0", boom["error"])
+
+
 class TestEditedModuleWarning(unittest.TestCase):
     """A module the kernel already imported keeps its old code after an edit on disk; the cell
     that runs next must say so instead of letting a correct fix look like it failed."""
@@ -351,6 +376,25 @@ class TestKernelLifecycle(unittest.TestCase):
             fresh = _run("print('respawned')")
         self.assertEqual(fresh["kernel"]["reused"], False)
         self.assertIn("respawned", fresh["output"])
+
+    def test_cell_stdin_is_at_eof_not_the_request_pipe(self):
+        """A cell and the children it spawns read EOF from stdin, as on the per-call path:
+        the kernel's request pipe must not be where a stdin read blocks until the timeout."""
+        code = (
+            "import subprocess, sys\n"
+            "r = subprocess.run([sys.executable, '-c', 'import sys; print(repr(sys.stdin.read()))'],\n"
+            "                   capture_output=True, text=True)\n"
+            "print('child read', r.stdout.strip())\n"
+            "try:\n"
+            "    input()\n"
+            "except EOFError:\n"
+            "    print('input at EOF')\n"
+        )
+        with _kernel_config(timeout=5):
+            result = _run(code)
+        self.assertEqual(result["status"], "success", result)
+        self.assertIn("child read ''", result["output"])
+        self.assertIn("input at EOF", result["output"])
 
     def test_subprocess_fd_output_reaches_the_result(self):
         code = (
@@ -516,38 +560,6 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
             with delegated_child_context("child-live"):
                 still = self._run_as("conv", "print(v)", task_id="child-live")
         self.assertIn("2", still["output"])
-
-    def test_child_kernel_survives_compression_rotation_and_dies_with_the_child(self):
-        """Compression rotates a child's session id mid-run (``agent.session_id = new`` then
-        ``_rebind_session_context``). The child kept its state only until then: the next call got a
-        fresh kernel (NameError), and teardown by the final id left the first kernel pinned until idle expiry."""
-        from types import SimpleNamespace
-
-        from agent.conversation_compression import _rebind_session_context
-        from agent.delegation_context import delegated_child_context
-        from agent.subagents.child_run import _ChildRun, _kernel_owner_session_id
-
-        child = SimpleNamespace(session_id="child-r", _delegation_id="batch", close=lambda: None)
-        sibling = SimpleNamespace(session_id="child-s", _delegation_id="batch", close=lambda: None)
-        with _kernel_config():
-            with delegated_child_context(child.session_id, delegation_id=_kernel_owner_session_id(child)):
-                self._run_as("conv", "v = 41", task_id="child-r")
-                child.session_id = "child-r-rotated"
-                _rebind_session_context(child.session_id)
-                after = self._run_as("conv", "print(v + 1)", task_id="child-r")
-            with delegated_child_context(sibling.session_id, delegation_id=_kernel_owner_session_id(sibling)):
-                isolated = self._run_as("conv", "print('v' in globals()); v = 17", task_id="child-s")
-            _ChildRun.close_resources(SimpleNamespace(child=child))
-            with delegated_child_context(sibling.session_id, delegation_id=_kernel_owner_session_id(sibling)):
-                survived = self._run_as("conv", "print(v)", task_id="child-s")
-            _ChildRun.close_resources(SimpleNamespace(child=sibling))
-            self.assertEqual(isolated["output"].strip(), "False")
-            self.assertEqual(survived["output"].strip(), "17")
-            self.assertEqual((child._delegation_id, sibling._delegation_id), ("batch", "batch"))
-            leftover = [k.owner for k in _KERNELS.values() if "::child::" in k.owner]
-        self.assertEqual(after["status"], "success", after)
-        self.assertIn("42", after["output"])
-        self.assertEqual(leftover, [])
 
     def test_dispatch_and_schema_retry_reach_each_siblings_own_kernel(self):
         """The real dispatch and schema-retry callers, not the identity helper, must key each sibling's kernel.
@@ -1100,6 +1112,28 @@ class TestCellStdoutSpill(unittest.TestCase):
             self.assertEqual(out["stdout_bytes_total"], 200_008)
             self.assertEqual(Path(out["stdout_spill_path"]).read_text(encoding="utf-8"),
                              "START" + "x" * 200_000 + "END")
+
+    def test_subprocess_stderr_read_after_the_reply_still_belongs_to_its_cell(self):
+        """The reply and raw stderr come through two pipes: on a busy host the reply is read first."""
+        append, await_cell, replied = code_kernel._BoundedBuffer.append, code_kernel._await_cell, threading.Event()
+
+        def slow_stderr(buffer, data, cap):
+            if cap == MAX_STDERR_BYTES:
+                replied.wait(5)
+                time.sleep(0.2)  # health: allow HX013 -- the late read is the behaviour under test
+            append(buffer, data, cap)
+
+        def awaited(*args):
+            try:
+                return await_cell(*args)
+            finally:
+                replied.set()
+        fail = "import subprocess, sys; _ = subprocess.run([sys.executable, '-c', \"import sys; sys.stderr.write('disk full')\"])"
+        with _kernel_config(), patch.object(code_kernel._BoundedBuffer, "append", slow_stderr), \
+                patch.object(code_kernel, "_await_cell", awaited):
+            failed, after = _run(fail), _run("print('next')")
+        self.assertEqual(failed["output"], "\n--- stderr ---\ndisk full")
+        self.assertEqual(after["output"], "next\n")
 
     def test_cell_result_failclosed_keeps_partial_host_spill(self):
         """When the cell spill cannot be republished, the result must not leave a

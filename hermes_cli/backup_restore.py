@@ -13,7 +13,6 @@ import os
 import shlex
 import shutil
 import sqlite3
-import stat
 import sys
 import tempfile
 import zipfile
@@ -33,6 +32,7 @@ drop_stale_root_modules()
 
 from agent.redact_approval_display import sanitize_command_for_display
 from hermes_cli.archive_safe import normalize_archive_parts
+from hermes_cli.backup_members import restored_file_mode, sandbox_location
 from hermes_cli.home_data_layout import external_lands_on_proxy_token
 from hermes_cli.import_record import protected_destination
 from hermes_constants import get_default_hermes_root, get_hermes_home, profile_name_for_home
@@ -713,6 +713,26 @@ class ResultRestore:
         return db not in self.restored and db.exists()
 
 
+def restore_refusal(root: Path, parts: tuple[str, ...]) -> Optional[str]:
+    """Why the member at *parts* may not be written below *root*, or None.
+
+    Every destination has to resolve inside the home. The host folders of a terminal sandbox
+    (``sandboxes/<backend>/<task>/workspace`` and ``home``) are also its container's ``/workspace``
+    and ``/root``: the container can replace any entry there with a link into the home, which still
+    resolves inside it, and a restore through that link would put the sandbox's files among Hermes'
+    own. So nothing below a task folder is restored through a link. The container cannot reach the
+    task folder or anything above it: a link there is the user's own layout and is followed, like
+    every other link that stays inside the home.
+    """
+    home, resolved = root.resolve(), root.joinpath(*parts).resolve()
+    if not resolved.is_relative_to(home):
+        return "path traversal blocked"
+    sandbox = sandbox_location(home.joinpath(*parts), parts)
+    if sandbox and resolved != sandbox.task.resolve().joinpath(*sandbox.below):
+        return "not restored, a link has replaced part of this sandbox path"
+    return None
+
+
 def _default_new_file_mode() -> Optional[int]:
     """Return the mode ``open(path, "wb")`` gives a file it has to create.
 
@@ -836,26 +856,7 @@ def _restored_file_metadata(
     # ``preserve_file_mode`` returns None when the target does not exist (or
     # cannot be stat'd), in which case the umask-derived create-mode applies —
     # the same shape as ``atomic_yaml_write``'s ``create_mode`` fallback.
-    mode = preserve_file_mode(target)
-    owner = preserve_file_owner(target)
-    if mode is None:
-        if new_file_mode is None:
-            return owner, None
-        # A fresh home would otherwise lose +x on every script (systemd units
-        # then fail 203/EXEC).  Only the execute bits come from the archive,
-        # and only where the umask lets the matching read bit through; never
-        # setuid/setgid/sticky, for the reason below.
-        return owner, new_file_mode | (archive_mode & 0o111 & (new_file_mode >> 2))
-    # Deliberately NOT a faithful mode copy: setuid/setgid are dropped.
-    # ``preserve_file_mode`` returns ``stat.S_IMODE``, i.e. all twelve
-    # bits, and the content replacing this file comes from the archive.
-    # Carrying the elevated bits across would let archive-controlled bytes
-    # take over an existing setuid/setgid file, so ``hermes import`` would
-    # hand whoever produced the zip the identity that file runs as.  Nothing
-    # constrains that to Hermes' own state either: the ``_external/`` branch
-    # of ``run_import`` publishes members under ``$HOME`` (provider paths).  The
-    # sticky bit is kept — it is inert on a regular file.
-    return owner, mode & ~(stat.S_ISUID | stat.S_ISGID)
+    return preserve_file_owner(target), restored_file_mode(preserve_file_mode(target), new_file_mode, archive_mode)
 
 
 def _apply_restored_file_metadata(path: Path, owner: Optional[tuple[int, int]], mode: Optional[int]) -> None:
@@ -924,6 +925,16 @@ def _print_replaced_data_warnings(
         for rel, before, after in rows:
             print(f"    {rel}: {before[0]} {units[0]} / {before[1]} {units[1]} -> {after[0]} / {after[1]}")
         print(f"    Anything recorded after the backup was taken is not in it. {recovery_hint()}")
+
+
+def _secure_restored_file(target: Path) -> None:
+    """Tighten a restored secret file to 0600. The sent-message index gets the mode and owner the gateway's own
+    writes give it; a file of that name outside a ``state`` folder is not the index."""
+    from gateway.rich_sent_store import INDEX_FILENAME, claim_index_mode
+    if target.name != INDEX_FILENAME:
+        os.chmod(target, 0o600)
+    elif target.parent.name == "state":
+        os.chmod(target, claim_index_mode(str(target)))
 
 
 def _import_db_member(

@@ -20,7 +20,7 @@ async def test_context_breakdown_without_a_resident_agent_estimates_the_stored_f
     """A session not run since the gateway started (or reaped) still gets the agent path's categories,
     from its frozen system prompt and tools[] pin, over its stored transcript."""
     from agent import system_prompt
-    from agent.context_breakdown import compute_session_context_breakdown
+    from agent.compaction.ui.display import compute_session_context_breakdown
     from gateway.session_tui_reads import _stored_id
 
     sid = (await owner.call('session.create', request_id='idle', source='tui', cwd=str(owner.workdir)))['session_id']
@@ -112,7 +112,7 @@ async def test_context_breakdown_measures_only_the_compression_tips_model_histor
     """The runtime id still names the compressed parent; neither its superseded segment nor the tip's
     session bookkeeping is model context, in the popover or the TUI's /context table."""
     from agent import system_prompt
-    from agent.context_breakdown import compute_session_context_breakdown, render_context_breakdown_lines
+    from agent.compaction.ui.display import compute_session_context_breakdown, render_context_breakdown_lines
     from gateway.session_tui_reads import _stored_id
 
     sid = (await owner.call('session.create', request_id='lineage', source='tui', cwd=str(owner.workdir)))['session_id']
@@ -194,7 +194,7 @@ async def test_an_idle_meter_draws_against_a_locally_known_window_and_asks_no_pr
 @pytest.mark.asyncio
 async def test_idle_meter_follows_checkpoint_replay_and_the_owners_live_opt_out(owner, monkeypatch):
     """A compacted chat can fill the window on disk while the next request only replays a small tail."""
-    from agent.usage_anchor import capture_usage_anchor
+    from agent.compaction.context_accounting import capture_usage_anchor
     from gateway.session_tui_reads import _model_history
 
     route = {'model': 'gpt-5.6', 'provider': 'openai-codex', 'base_url': 'https://chatgpt.com/backend-api/codex'}
@@ -272,7 +272,7 @@ async def test_idle_checkpoint_follows_named_transport_at_the_same_endpoint(owne
 @pytest.mark.asyncio
 async def test_resident_meter_refreshes_the_owners_policy_without_mutating_the_agent(owner, monkeypatch):
     from agent import system_prompt
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from gateway.session_usage import tui_usage, usage_stats
 
     sid, stored = await _agentless_session(owner, 'resident', {'version': 'v', 'tools': []})
@@ -283,7 +283,9 @@ async def test_resident_meter_refreshes_the_owners_policy_without_mutating_the_a
                        '_issuer_model': 'gpt-5.6'}]},
                   {'role': 'user', 'content': 'next'})
     agent = SimpleNamespace(model='gpt-5.6', provider='openai-codex', api_mode='codex_responses', tools=[],
-                            base_url='https://chatgpt.com/backend-api/codex', codex_responses_native_compaction=True)
+                            base_url='https://chatgpt.com/backend-api/codex', codex_responses_native_compaction=True,
+                            # Always set on a real AIAgent (agent_init / CompactionHostDefaults).
+                            runtime_capabilities=None, capabilities={}, _native_compaction_rejected=False)
     owner.authority.runner._cached_agent_for = lambda route: agent
     monkeypatch.setattr(system_prompt, 'build_system_prompt_parts', lambda a: {'stable': 'frozen identity'})
     comp = agent.context_compressor = ContextCompressor(model='fixture', config_context_length=32000, quiet_mode=True)
@@ -334,7 +336,7 @@ def test_the_idle_window_is_the_resolver_offline_for_every_route(tmp_path, monke
     import os
     import httpx
     import requests
-    from agent.context_pin import is_fallback_context_length
+    from agent.compaction.context_accounting import is_fallback_context_length
     from agent.model_metadata import _config_override_context_length, get_model_context_length, save_context_length
     from gateway.session_mutation_compress import _configured_context_length
     from gateway.session_tui_reads import _idle_lookup, _idle_route
@@ -408,7 +410,7 @@ def test_an_idle_read_reaches_no_credential_or_cloud_api_and_keeps_a_measured_re
     provider reading still prices its transcript, the meter draws that reading, never the estimate."""
     import json as _json
     from agent import bedrock_adapter
-    from agent.usage_anchor import anchored_reading, capture_usage_anchor
+    from agent.compaction.context_accounting import anchored_reading, capture_usage_anchor
     from gateway.session_tui_reads import _idle_gauge, _idle_lookup
     from hermes_cli import runtime_provider
 
@@ -467,8 +469,8 @@ def test_an_idle_custom_endpoint_shows_its_last_resolved_window_not_the_built_in
     import httpx
     import requests
     from agent import model_metadata
-    from agent.context_compressor import ContextCompressor
-    from agent.usage_anchor import persist_usage_anchor
+    from agent.compaction.context_compressor import ContextCompressor
+    from agent.compaction.context_accounting import persist_usage_anchor
     from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
     from gateway.session_tui_reads import _idle_lookup
 
@@ -520,8 +522,8 @@ def test_a_custom_endpoint_listing_the_model_without_a_window_saves_no_built_in_
     built-in table's 1.05M (a name match), but the session never saves that as the endpoint's window, so a
     reopened idle chat shows the token count alone."""
     from agent import model_metadata
-    from agent.context_compressor import ContextCompressor
-    from agent.usage_anchor import persist_usage_anchor
+    from agent.compaction.context_compressor import ContextCompressor
+    from agent.compaction.context_accounting import persist_usage_anchor
     from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
     from gateway.session_tui_reads import _idle_lookup
 
@@ -552,8 +554,8 @@ def test_a_switch_to_an_endpoint_that_only_matches_the_catalog_saves_no_window(t
     match, which is never saved as the new endpoint's window. Switching back without a new lookup (a
     primary restore) saves the first endpoint's confirmed window again."""
     from agent import model_metadata
-    from agent.context_compressor import ContextCompressor
-    from agent.usage_anchor import persist_usage_anchor
+    from agent.compaction.context_compressor import ContextCompressor
+    from agent.compaction.context_accounting import persist_usage_anchor
     from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
 
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
@@ -621,8 +623,8 @@ def test_a_pinned_lookup_never_confirms_another_sessions_catalog_guess(tmp_path,
     ``model.context_length``, the other runs on the built-in name match. The pinned lookup is that caller's own
     choice, so the unpinned session still saves no window, even when the pin equals its guess."""
     from agent import model_metadata
-    from agent.context_compressor import ContextCompressor
-    from agent.usage_anchor import persist_usage_anchor
+    from agent.compaction.context_compressor import ContextCompressor
+    from agent.compaction.context_accounting import persist_usage_anchor
     from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
     from gateway.session_tui_reads import _idle_lookup
 

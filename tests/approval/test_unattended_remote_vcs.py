@@ -19,6 +19,7 @@ REMOTE_WRITES = [
     "gh pr merge 60 --squash --delete-branch", "gh -R o/r pr merge 5", "timeout 30 gh pr merge 1",
     "sh -c 'cd repo && gh pr merge 1'", "gh release create v1.0", "gh release delete v1 -y",
     "gh release edit v1 --draft=false", "gh -R o/r release edit v1 --tag v2",
+    "gh release new v1.0", "gh -R o/r release new v1.0",  # gh's alias of `release create`
     "gh api -X POST repos/o/r/merges", "gh api --method=DELETE repos/o/r/git/refs/heads/x",
     "gh api repos/o/r/issues -f title=x",
     "gh api graphql -f query='mutation { resolveReviewThread(input:{threadId:\"x\"}) { thread { id } } }'",

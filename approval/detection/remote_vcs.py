@@ -87,7 +87,7 @@ _DEFAULT_BRANCH_REFSPEC = (r"""\s++["']?\+?(?:[^\s:;&|<>'"]*+:)?(?:refs/heads/)?
 
 REMOTE_WRITE_PATTERNS = [
     (_GH + r'pr' + _GH_OPTS + r'merge\b', GH_PR_MERGE_DESCRIPTION),
-    (_GH + r'release' + _GH_OPTS + r'(?:create|delete)\b', GH_RELEASE_DESCRIPTION),
+    (_GH + r'release' + _GH_OPTS + r'(?:create|new|delete)\b', GH_RELEASE_DESCRIPTION),
     # Its own key: an allowlisted create/delete does not let a job publish a draft or retag a release.
     (_GH + r'release' + _GH_OPTS + r'edit\b', GH_RELEASE_EDIT_DESCRIPTION),
     (_GH + r'api\b' + _SEGMENT + r'''\s["']?(?:-X|--method)(?:\s++|=)?["']?(?:post|put|patch|delete)\b''',

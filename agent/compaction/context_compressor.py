@@ -856,15 +856,15 @@ class ContextCompressor(
             logger.debug("compression cancellation check failed", exc_info=True)
             return False
 
-    def _derive_trigger(self, model: str, context_length: int, provider: str) -> tuple[float, float, int]:
-        """``(base_percent, effective_percent, threshold_tokens)`` for a model/window, from the raw config
-        value so a switch away from an overridden model falls back correctly. Pure: the one place the
+    def _derive_trigger(self, model: str, context_length: int, provider: str, reserve: int | None) -> tuple[float, float, int]:
+        """``(base_percent, effective_percent, threshold_tokens)`` for a model/window/output *reserve*, from the raw
+        config value so a switch away from an overridden model falls back correctly. Pure: the one place the
         trigger math lives, shared by ``update_model`` and the switch guard's preview so the number the
         guard quotes is the number the compressor installs (#83450). Excludes the auxiliary-summariser
         ceiling, which the feasibility probe re-derives per runtime."""
         base_percent = resolve_model_threshold(model, self.model_thresholds, self._config_threshold_percent, provider)
         effective_percent = self._effective_threshold_percent(context_length, base_percent)
-        threshold = self._compute_threshold_tokens(context_length, effective_percent, self.max_tokens)
+        threshold = self._compute_threshold_tokens(context_length, effective_percent, reserve)
         cap = self._effective_threshold_cap(context_length)
         if cap is not None:
             threshold = min(threshold, cap)
@@ -875,9 +875,9 @@ class ContextCompressor(
         cap = self.threshold_tokens_cap
         return min(cap, context_length) if cap is not None and cap > 0 else None
 
-    def preview_threshold_tokens(self, model: str, context_length: int, provider: str = "") -> int:
-        """The trigger ``update_model`` would install, without mutating state."""
-        return self._derive_trigger(model, context_length, provider)[2]
+    def preview_threshold_tokens(self, model: str, context_length: int, provider: str, output_reservation: Any) -> int:
+        """The trigger ``update_model`` would install on a route reserving *output_reservation* (None = no cap)."""
+        return self._derive_trigger(model, context_length, provider, self._coerce_max_tokens(output_reservation))[2]
 
     def apply_config(
         self, *, threshold_percent: float = 0.50, model_thresholds: Mapping[str, float] | None = None,
@@ -938,7 +938,7 @@ class ContextCompressor(
             # window, grown local window, tier cap) keeps it: the summariser did not change (#114707).
             self._aux_context_ceiling = None
         self._base_threshold_percent, self.threshold_percent, self.threshold_tokens = self._derive_trigger(
-            model, context_length, provider)
+            model, context_length, provider, self.max_tokens)
         self._apply_threshold_tokens_cap()
         # Reset to None so the property recomputes via the mode-aware path (not the legacy formula).
         self._tail_token_budget = None

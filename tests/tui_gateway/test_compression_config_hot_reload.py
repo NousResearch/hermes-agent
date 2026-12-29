@@ -402,7 +402,9 @@ def test_removing_codex_native_threshold_follows_local_trigger(monkeypatch, capl
     assert agent.codex_responses_compact_threshold is None
     assert "codex_responses_compact_threshold" not in caplog.text
     payload = native_compaction_context_management(agent, is_codex_backend=True)
-    assert payload == [{"type": "compaction", "compact_threshold": agent.context_compressor.threshold_tokens - 8192}]
+    # Back to the derived value: above Hermes' own trigger, which asks for the checkpoint first.
+    engine = agent.context_compressor
+    assert engine.threshold_tokens < payload[0]["compact_threshold"] < engine.context_length
 
 
 def test_apply_live_compression_config_is_self_contained():

@@ -138,6 +138,20 @@ def test_a_sandbox_failure_names_the_way_out(restricted_host, tmp_path):
 
 
 @pytest.mark.platforms("linux")
+@pytest.mark.parametrize("host_answer", [True, False])
+def test_the_dock_line_builds_on_a_launcher_loaded_before_an_update(monkeypatch, host_answer):
+    """A gateway that outlives an in-place update holds the old launcher and first imports the new
+    ``desktop_profile`` when the Bot Desktop is used."""
+    import browser
+    monkeypatch.delattr(launcher, "sandbox_bypass_for")
+    monkeypatch.setattr(launcher, "needs_chromium_sandbox_bypass", lambda: host_answer)
+    monkeypatch.delitem(sys.modules, "browser.desktop_profile", raising=False)
+    monkeypatch.delattr(browser, "desktop_profile", raising=False)
+    from browser import desktop_profile
+    assert ("--no-sandbox" in desktop_profile.dock_argv("/opt/chrome", "/p/dir")) is host_answer
+
+
+@pytest.mark.platforms("linux")
 def test_the_dock_icon_and_the_agent_start_one_binary_with_the_same_sandbox_flags(restricted_host, tmp_path,
                                                                                   monkeypatch):
     """The human's dock click and the agent's launch run the same binary on the same profile: a binary that

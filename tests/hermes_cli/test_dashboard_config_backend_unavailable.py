@@ -66,12 +66,31 @@ def test_plugin_ws_gate_secondary_profile_config_outage_closes_cleanly(daemon, m
     assert SECRET_LEAK not in str(exc_info.value)
 
 
-def test_plugin_enable_sets_here_fails_closed_on_config_backend_unavailable(monkeypatch):
+def test_plugins_hub_secondary_profile_config_outage_returns_sanitized_503(daemon, monkeypatch):
+    _setup_beta(daemon, enabled=True)
+
+    ok = daemon.client.get("/api/dashboard/plugins/hub", params={"profile": "beta"}, headers=daemon.owner)
+    assert ok.status_code == 200
+
+    def _boom(_home):
+        raise ConfigBackendUnavailable(f"remote backend 503 at {SECRET_LEAK}")
+
+    monkeypatch.setattr(env_loader, "hydrate_profile_secret_sources", _boom)
+
+    resp = daemon.client.get("/api/dashboard/plugins/hub", params={"profile": "beta"}, headers=daemon.owner)
+    assert resp.status_code == 503
+    body = resp.json()
+    assert body.get("code") == "config_backend_unavailable"
+    assert SECRET_LEAK not in resp.text
+
+
+def test_plugin_enable_sets_here_propagates_config_backend_unavailable(monkeypatch):
     def _boom(*_args, **_kwargs):
         raise ConfigBackendUnavailable(f"remote backend 503 at {SECRET_LEAK}")
 
     monkeypatch.setattr(config_mod, "load_config_readonly", _boom)
-    assert dashboard._plugin_enable_sets_here() == (set(), set())
+    with pytest.raises(ConfigBackendUnavailable):
+        dashboard._plugin_enable_sets_here()
 
 
 def test_plugin_enable_sets_here_does_not_swallow_plain_system_exit(monkeypatch):

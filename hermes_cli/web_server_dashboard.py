@@ -1080,11 +1080,10 @@ def _plugin_enable_sets_here() -> tuple[set, set]:
     """``(plugins.enabled, plugins.disabled)`` of the active profile scope from one cached read-only
     config read: the gates run on the event loop for every plugin request and upgrade."""
     from hermes_cli.config import load_config_readonly
-    from hermes_cli.config_backend import ConfigBackendUnavailable
 
     try:
         config = load_config_readonly()
-    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- an unreadable config grants no consent (empty sets), as plugins_cmd reads it (the outage is a SystemExit)
+    except Exception:  # health: allow BLE001 -- an unreadable config grants no consent (empty sets); ConfigBackendUnavailable (SystemExit) propagates to the 503/WS-close gates so disabled bundled plugins are not allowed
         config = {}
     enabled, disabled = (cfg_get(config, "plugins", key, default=[]) for key in ("enabled", "disabled"))
     return (set(enabled) if isinstance(enabled, list) else set(),

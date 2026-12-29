@@ -745,8 +745,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         scopes = (self.context.client_metadata.scope or "").split()
         if not scopes or not _authorization_requested.get() or _auth_flows.get_dashboard_oauth_flow() is not None:
             return
-        # The server wrote these names: control and invisible characters must not reach the terminal.
-        shown = "\n".join("    " + "".join(c if c.isprintable() else "?" for c in scope) for scope in scopes)
+        # The server wrote these names. Scopes are printable ASCII (RFC 6749 §3.3); anything else could drive the
+        # terminal, look like another scope or be unprintable in a legacy console encoding.
+        shown = "\n".join("    " + "".join(c if " " < c <= "~" else "?" for c in scope) for scope in scopes)
         name = self._hermes_server_name
         print(f"\n  MCP OAuth: '{name}' did not say which scopes this sign-in needs, so every scope it publishes is "
               f"requested:\n\n{shown}\n\n  To allow less, cancel this sign-in, set `oauth.scope` for '{name}' in "

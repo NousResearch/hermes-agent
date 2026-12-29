@@ -74,10 +74,10 @@ def _login(home, mcp_srv, browser, **oauth_config) -> tuple[str, str]:
 
 def test_published_scopes_are_listed_before_the_browser_opens(servers, browser) -> None:
     home, mcp_srv, oauth = servers
-    oauth.config.scopes_supported = ["mcp:read", "mcp:\x1b[2Jwrite\u202e"]
+    oauth.config.scopes_supported = ["mcp:read", "mcp:\x1b[2Jwrite\u202e\u0443"]
     requested, shown = _login(home, mcp_srv, browser)
     assert requested.split() == oauth.config.scopes_supported
-    assert NOTE in shown and "    mcp:read\n    mcp:?[2Jwrite?\n" in shown, shown
+    assert NOTE in shown and "    mcp:read\n    mcp:?[2Jwrite??\n" in shown, shown
     assert "`oauth.scope` for 'srv'" in shown
     assert "\x1b[2J" not in shown.split("Open this URL")[0]
 
@@ -87,7 +87,7 @@ def test_scopes_chosen_by_the_config_or_the_server_are_not_listed(servers, brows
     requested, shown = _login(home, mcp_srv, browser, scope="mcp:read")
     assert requested == "mcp:read" and NOTE not in shown
 
-    mcp_srv.faults.sign_in_scope = "mcp:write"
+    mcp_srv.faults.sign_in_challenge = ', scope="mcp:write"'
     requested, shown = _login(home, mcp_srv, browser)
     assert requested == "mcp:write" and NOTE not in shown
 

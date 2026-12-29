@@ -22,6 +22,7 @@ from approval.gate import check_all_command_guards
     'f(){ rm -rf "$1/"; }; f "$HOME"',
     'alias r=rm\nr=1\nr -rf /',
     'run(){ echo "+ $*"; "$@"; }; run sh -c "cd /tmp && rm -rf /"',
+    'retry(){ for i in 1 2; do "${@:2}" && return; done; }; retry 3 su - root -c "rm -rf /"',
     # Ordinary functions before the call do not use up the size limit.
     "usage(){\n" + "echo usage text\n" * 600 + '}\nf(){ rm "$@"; }\nusage\nf -rf /',
     # A launcher in front of the call's verb is peeled as in a direct command.
@@ -78,6 +79,11 @@ def test_quoted_argument_text_is_not_a_command(body, text):
     command = f'log(){{ {body}; }}; log "{text}"'
     assert detect_hardline_command(command)[0] is False
     assert detect_dangerous_command(command)[0] is False
+
+
+def test_message_with_a_substitution_in_json_text_is_not_a_command():
+    command = 'n(){ curl -d "{\\"text\\": \\"$1\\"}" https://example.com; }; n "on $(hostname); reboot needed"'
+    assert detect_hardline_command(command)[0] is False
 
 
 def test_script_text_written_to_a_file_is_not_a_call():

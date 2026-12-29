@@ -13,7 +13,7 @@ import re
 
 from approval.detection.parser_budget import _scan_shell
 from approval.detection.patterns import (
-    _SHELL_REDIRECTION_RE, _contains_shell_carrier, _deobfuscate_shell_word_for_detection, _iter_shell_command_starts,
+    _SHELL_CARRIER_NAMES, _SHELL_REDIRECTION_RE, _deobfuscate_shell_word_for_detection, _iter_shell_command_starts,
     _iter_shell_command_word_spans, _read_shell_word, _shell_command_segment, _skip_shell_whitespace,
     _strip_shell_word_syntax,
 )
@@ -24,6 +24,8 @@ _FUNCTION_HEAD_RE = re.compile(rf"(?:function\s++({_NAME})(?:\s*+\(\s*+\))?|({_N
 _ALIAS_RE = re.compile(r"alias(?=\s)")
 _ALIAS_VALUE_RE = re.compile(rf"({_NAME})=(.*)", re.DOTALL)
 _PARAMETER_RE = re.compile(r"\$(?:([@*1-9])|\{([@*]|[1-9]\d*+)(?::([1-9]\d*+)\}|[^}]{0,200}+\}))")
+# Forwarded words that make a quoted argument code: `run bash -c "..."`, `run su - root -c "..."`.
+_CODE_CARRIERS = _SHELL_CARRIER_NAMES - {"."} | {"su", "runuser", "env", "osascript", "powershell", "pwsh", "cmd"}
 _MAX_NESTED_HELPERS = 3
 # Enough for real helpers, and read to the end within the detector's scan budget.
 _MAX_WRITTEN_CHARS = 8_192
@@ -102,7 +104,7 @@ def _with_arguments(body: str, words: list[str]) -> str:
                 parts.pop()
                 resume += 1
             elif quote:
-                chosen = re.sub(r'["\\`]', "", _strip_shell_word_syntax(chosen))
+                chosen = re.sub(r'["\\`;&|()<>\n]', "", _strip_shell_word_syntax(chosen))
             parts.append(chosen)
         size += len(parts[-1])
         if size > _MAX_WRITTEN_CHARS:
@@ -136,8 +138,9 @@ def _written_out(source: str, helpers: dict[str, tuple[str, bool]]):
         if not is_function:
             text += call[end - start:]
         elif words := _arguments(call, end - start):
-            # `run bash -c "..."`: the quoted text is code.
-            text = _with_arguments(text, words if _contains_shell_carrier(call[end - start:]) else list(map(_as_argument, words)))
+            if not any(word.rsplit("/", 1)[-1].lower() in _CODE_CARRIERS for word in words):
+                words = [_as_argument(word) for word in words]
+            text = _with_arguments(text, words)
         elif "|" not in pipeline:
             continue  # nothing to fill in: the body is read where it stands
         yield pipeline + text

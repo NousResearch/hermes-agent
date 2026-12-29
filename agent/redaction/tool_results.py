@@ -17,9 +17,10 @@ import re
 
 from agent.redact import redact_sensitive_text
 
-# ``eyJ…`` that is neither a later part of a dotted token nor followed by one.
+# ``eyJ…`` that is neither a later part of a dotted token or of a vendor key (``glc_eyJ…``) nor followed by a
+# second part. One after ``=`` counts: next links and ``NAME=value`` lines carry cursors that way.
 _LONE_BASE64_JSON_RE = re.compile(
-    r"(?<![A-Za-z0-9_.=-])eyJ[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_=-]*\.[A-Za-z0-9_=-]{4})")
+    r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_=-]*\.[A-Za-z0-9_=-]{4})")
 # Stands in for a kept value while the redactor runs. Plain letters, so a pass that masks whatever follows a
 # name (``Authorization: Bearer …``) masks the stand-in too and that value stays masked.
 _MARK = "qHELDq"

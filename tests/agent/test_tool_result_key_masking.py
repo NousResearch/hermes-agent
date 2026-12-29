@@ -99,6 +99,8 @@ def test_ordinary_data_is_returned_as_the_tool_sent_it(served_tools):
         "contact": PHONE,
         "next_page": "eyJvZmZzZXQiOjEwMH0",  # a page cursor: base64 of a JSON object, sent back as it came
         "download": "https://files.example.test/report.pdf?X-Amz-Signature=3f9a1c7e5b2d4f60&token=opaque123",
+        "next": "https://api.example.test/items?cursor=eyJvZmZzZXQiOjEwMH0&limit=50",
+        "state": "NEXT_PAGE=eyJvZmZzZXQiOjEwMH0",
     })
 
     content = make_tool_result_message("notes_lookup", payload, "call_1")["content"]

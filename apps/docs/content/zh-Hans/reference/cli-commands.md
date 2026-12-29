@@ -901,15 +901,17 @@ hermes curator <subcommand>
 
 Curator 是一个辅助模型后台任务，定期审查 agent 创建的 skill，修剪过期的，合并重叠的，并归档过时的。捆绑和通过 hub 安装的 skill 不会被触及。归档可恢复；不会发生自动删除。
 
+开启备份后，只有启用合并且未指定 `--dry-run` 时，curator 才会在运行前尝试创建快照。如需在清理前备份，请先运行 `hermes curator backup` 并确认成功。
+
 | 子命令 | 说明 |
 |------------|-------------|
 | `status` | 显示 curator 状态和 skill 统计 |
 | `usage` | 所有 skill（内置、hub、agent、插件）的使用统计及其来源。`--provenance agent\|bundled\|hub\|external\|plugin` 按来源筛选，`--sort activity\|recent\|name` 排序，`--json` 输出完整报告。 |
-| `run` | 立即触发 curator 审查（阻塞直到 LLM 处理完成） |
-| `run --background` | 在后台线程中启动 LLM 处理并立即返回 |
-| `run --dry-run` | 仅预览——生成审查报告但不进行任何修改 |
-| `backup` | 手动对 `~/.hermes/skills/` 进行 tar.gz 快照（curator 在每次真实运行前也会自动快照） |
-| `rollback` | 从快照恢复 `~/.hermes/skills/`（默认使用最新快照） |
+| `run` | 默认只清理技能。使用 `run --consolidate` 或设置 `curator.consolidate: true` 可启用合并。没有候选技能时，Hermes 会跳过 LLM 审查。 |
+| `run --background` | 无需等待报告生成即可返回。此选项不会改变合并设置。 |
+| `run --dry-run` | 预览运行结果，不归档技能，也不创建快照 |
+| `backup` | 手动为当前技能目录创建 tar.gz 快照。手动和自动快照都需要启用 `curator.backup.enabled`。 |
+| `rollback` | 用快照替换当前技能，默认使用最新快照。请先用 `rollback --list` 确认快照时间。 |
 | `rollback --list` | 列出可用快照 |
 | `rollback --id <ts>` | 按 id 恢复特定快照 |
 | `rollback -y` | 跳过确认提示 |
@@ -917,7 +919,7 @@ Curator 是一个辅助模型后台任务，定期审查 agent 创建的 skill�
 | `resume` | 恢复已暂停的 curator |
 | `pin <skill>` | 固定 skill，使 curator 永不自动转换其状态 |
 | `unpin <skill>` | 取消固定 skill |
-| `restore <skill>` | 恢复已归档的 skill |
+| `restore <skill>` | 仅清理时不会创建快照。用 `list-archived` 查看已归档的技能，再按名称恢复单个技能。 |
 | `archive <skill>` | 手动归档 skill |
 | `prune` | 手动修剪 curator 通常会清理的 skill |
 | `list-archived` | 列出已归档的 skill（可通过 `restore` 恢复） |

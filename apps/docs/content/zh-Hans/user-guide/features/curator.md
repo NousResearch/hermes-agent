@@ -87,9 +87,10 @@ hermes curator status         # last run, counts, pinned list, LRU top 5
 hermes curator usage          # 每个技能的使用计数及其来源
 hermes curator usage --provenance plugin  # 只显示某一来源的技能：agent、bundled、hub、external 或 plugin
 hermes curator usage --sort recent --json # 按 activity（默认）、recent 或 name 排序；--json 输出完整报告
-hermes curator run            # trigger a review now (blocks until the LLM pass finishes)
-hermes curator run --background  # fire-and-forget: start the LLM pass in a background thread
-hermes curator run --dry-run  # preview only — report without any mutations
+hermes curator run            # 默认只清理技能。设置 curator.consolidate: true 可启用合并
+hermes curator run --consolidate # 本次启用合并，有候选技能时才进行 LLM 审查
+hermes curator run --background  # 无需等待报告生成即可返回
+hermes curator run --dry-run  # 预览运行结果，不归档技能，也不创建快照
 hermes curator backup         # take a manual snapshot of ~/.hermes/skills/
 hermes curator rollback       # restore from the newest snapshot
 hermes curator rollback --list     # list available snapshots
@@ -104,7 +105,9 @@ hermes curator restore <skill>  # move an archived skill back to active
 
 ## 备份与回滚
 
-在每次真正的 curator pass 之前，Hermes 会在 `~/.hermes/skills/.curator_backups/<utc-iso>/skills.tar.gz` 处对 `~/.hermes/skills/` 进行 tar.gz 快照。如果某次 pass 归档或合并了你不希望被触碰的内容，可以用一条命令撤销整次运行：
+启用备份后，Hermes 会在合并前尝试将当前技能目录保存到 `~/.hermes/skills/.curator_backups/<utc-iso>/skills.tar.gz`。Hermes 会先尝试创建快照，再检查候选技能。即使随后因没有候选技能而跳过 LLM 审查，也可能已创建快照。快照失败时，合并仍会继续。预览模式（`--dry-run`）会跳过这一步。
+
+默认的清理操作不会创建快照。如需恢复单个已归档的技能，请先运行 `hermes curator list-archived` 查看名称，再运行 `hermes curator restore <skill>`。如需回滚整个技能目录，请先核对快照时间，最新的快照可能早于上次清理。快照不包含 `.archive/`、审计日志、`.hub/` 或已有备份。
 
 ```bash
 hermes curator rollback        # restore newest snapshot (with confirmation)
@@ -116,16 +119,16 @@ hermes curator rollback --list # see all snapshots with reason + size
 
 你也可以随时通过 `hermes curator backup --reason "before-refactor"` 手动创建快照。`--reason` 字符串会写入快照的 `manifest.json`，并在 `--list` 中显示。
 
-快照会被裁剪至 `curator.backup.keep`（默认 5 个）以控制磁盘占用：
+快照保留数量由 `curator.backup.keep` 控制，默认为 2 个：
 
 ```yaml
 curator:
   backup:
     enabled: true
-    keep: 5
+    keep: 2
 ```
 
-设置 `curator.backup.enabled: false` 可禁用自动快照。手动 `hermes curator backup` 命令仅在 `enabled: true` 时才能工作——该标志对两条路径对称生效，因此不会在变更性运行中意外跳过 pre-run 快照。
+设置 `curator.backup.enabled: false` 会同时禁用自动快照和手动备份。从快照恢复整个技能目录时，Hermes 需要先备份当前目录，因此必须启用备份。
 
 `hermes curator status` 还会列出五个最近最少使用的技能——快速查看哪些技能可能即将变为 stale。
 

@@ -347,6 +347,31 @@ class TestGlobalAllowPrivateUrls:
             assert under_profile(homes[profile]) is expected[profile]
 
 
+@pytest.mark.parametrize("process, own, allowed", [
+    ("true", "false", False),
+    (None, "true", True),
+    ("true", None, True),   # a profile that sets none takes the process's value
+    ("true", "", True),
+])
+def test_served_profile_env_value_decides_its_own_checks(tmp_path, monkeypatch, process, own, allowed):
+    """A served profile's ``.env`` is only in its secret scope, not in ``os.environ``."""
+    from agent.runtime_scope import bind_state, scope_for_profile
+    from agent.secret_scope import set_multiplex_active
+    served = tmp_path / ".hermes" / "profiles" / "served"
+    served.mkdir(parents=True)
+    (served / ".env").write_text("" if own is None else f"HERMES_ALLOW_PRIVATE_URLS={own}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.delenv("HERMES_ALLOW_PRIVATE_URLS", raising=False)
+    if process:
+        monkeypatch.setenv("HERMES_ALLOW_PRIVATE_URLS", process)
+    set_multiplex_active(True)
+    try:
+        with bind_state(scope_for_profile(served), hydrate_secrets=False), _resolves_to("192.168.1.1"):
+            assert is_safe_url("http://router.test/") is allowed
+    finally:
+        set_multiplex_active(False)
+
+
 class TestAllowPrivateUrlsIntegration:
     """Integration tests: is_safe_url respects the global toggle."""
 

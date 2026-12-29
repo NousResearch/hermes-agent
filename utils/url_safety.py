@@ -165,7 +165,7 @@ def _resolve_allow_private_urls() -> bool:
     pinned = _managed_allow_private_urls()
     if pinned is not None:
         return pinned  # an administrator's pin outranks the environment variable and the profile's keys
-    env_val = os.getenv("HERMES_ALLOW_PRIVATE_URLS", "").strip().lower()
+    env_val = _allow_private_urls_env().strip().lower()
     if env_val in {"true", "1", "yes"}:
         return True
     if env_val in {"false", "0", "no"}:
@@ -183,6 +183,21 @@ def _resolve_allow_private_urls() -> bool:
     except Exception:
         pass  # config unavailable (tests, early import) — keep default
     return False
+
+
+def _allow_private_urls_env() -> str:
+    """``HERMES_ALLOW_PRIVATE_URLS`` for the profile this check runs for. A served profile's ``.env`` is
+    only in its secret scope, never in ``os.environ``, so its own value is read there first; a profile
+    that sets none takes the process's."""
+    try:
+        # health: allow HX018 -- a served profile's own value of this policy key is only in its secret scope
+        # health: allow PLC0415 -- lazy like the config reads here: agent/ imports this module
+        from agent.secret_scope import current_secret_scope
+    except ImportError:
+        own = None  # early import: no profile scope can be bound yet
+    else:
+        own = (current_secret_scope() or {}).get("HERMES_ALLOW_PRIVATE_URLS")
+    return own or os.getenv("HERMES_ALLOW_PRIVATE_URLS", "")
 
 
 def _managed_allow_private_urls() -> Optional[bool]:

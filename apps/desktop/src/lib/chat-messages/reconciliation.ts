@@ -520,7 +520,18 @@ export function reconcileLocalAssistantTimeline(
 interface PreservedRun {
   after?: string
   before?: string
+  droppedLaterTurn?: boolean
   rows: ChatMessage[]
+}
+
+// A non-preserved row whose disappearance signals that compaction, reset, or
+// rewind removed turns after an earlier local error. Local-only user retries
+// and in-flight/errored assistant drafts carry no rowId and stay excluded.
+function isDroppedLaterTurnRow(message: ChatMessage): boolean {
+  return (
+    !message.hidden &&
+    (message.rowId !== undefined || (message.role === 'assistant' && !message.pending && !message.error))
+  )
 }
 
 function mergeStoredAssistantErrors(nextMessages: ChatMessage[], currentMessages: ChatMessage[]): ChatMessage[] {
@@ -816,15 +827,23 @@ function insertPreservedErrorRuns(
   const hydratedIdFor: (message: ChatMessage) => string | undefined = hydratedIdResolver(mergedNextMessages)
 
   // Put each run of kept rows back after the refreshed row that preceded it
-  // locally instead of below newer turns. When the refresh already fills that
-  // gap with the same role/text sequence, the turn was stored under new ids.
-  // A run with no refreshed successor stays trailing. #118002
+  // locally (or in front of the refreshed row that followed it when earlier
+  // rows scrolled/reset off the page) instead of below newer turns. When the
+  // refresh already fills that gap with the same role/text sequence, the turn
+  // was stored under new ids. A run whose later durable/settled turns the
+  // refresh dropped (compaction, session reset, rewind) goes with them, as in
+  // `preserveLocalSystemNotices`. A run with neither anchor nor dropped later
+  // turns stays trailing. #118002
   const label = (message: ChatMessage): string => `${message.role}:${normalizedMessageText(message)}`
   const runs: PreservedRun[] = []
   let anchor: string | undefined
 
   for (const message of currentMessages) {
-    const open = runs.at(-1)?.after === anchor ? runs.at(-1) : undefined
+    const lastRun = runs.at(-1)
+    const open =
+      lastRun && lastRun.after === anchor && lastRun.before === undefined && !lastRun.droppedLaterTurn
+        ? lastRun
+        : undefined
     const hydratedId = preserveIds.has(message.id) ? undefined : hydratedIdFor(message)
 
     if (hydratedId !== undefined) {
@@ -841,24 +860,39 @@ function insertPreservedErrorRuns(
       } else {
         runs.push({ after: anchor, rows: [kept] })
       }
+    } else if (open && isDroppedLaterTurnRow(message)) {
+      open.droppedLaterTurn = true
     }
   }
 
   const indexOf = (id?: string) => mergedNextMessages.findIndex(message => message.id === id)
+  const keptBefore = new Map<string, ChatMessage[]>()
   const keptAfter = new Map<string | undefined, ChatMessage[]>()
 
-  for (const { after, before, rows } of runs) {
+  for (const { after, before, droppedLaterTurn, rows } of runs) {
+    if (droppedLaterTurn) {
+      continue
+    }
+
     const gap = before === undefined ? [] : mergedNextMessages.slice(indexOf(after) + 1, indexOf(before))
 
     if (gap.length && gap.map(label).join('\n') === rows.map(label).join('\n')) {
       continue
     }
 
-    keptAfter.set(after, [...(keptAfter.get(after) ?? []), ...rows])
+    if (after === undefined && before !== undefined) {
+      keptBefore.set(before, [...(keptBefore.get(before) ?? []), ...rows])
+    } else {
+      keptAfter.set(after, [...(keptAfter.get(after) ?? []), ...rows])
+    }
   }
 
   return spliceOlderPreservedRows(
-    mergedNextMessages.flatMap(message => [message, ...(keptAfter.get(message.id) ?? [])]),
+    mergedNextMessages.flatMap(message => [
+      ...(keptBefore.get(message.id) ?? []),
+      message,
+      ...(keptAfter.get(message.id) ?? [])
+    ]),
     keptAfter.get(undefined) ?? []
   )
 }

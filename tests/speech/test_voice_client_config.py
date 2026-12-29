@@ -114,6 +114,13 @@ def test_client_direct_unrecognized_values_force_relay(voice_home, monkeypatch, 
     assert result["tts"]["mode"] == "relay"
 
 
+@pytest.mark.parametrize("client_direct", [1, "on"])
+def test_client_direct_written_as_one_or_on_stays_direct(voice_home, monkeypatch, client_direct):
+    voice_home({"voice": {"client_direct": client_direct}, "tts": {"provider": "openai"}})
+    monkeypatch.setenv("OPENAI_API_KEY", "sk_test")
+    assert _resolve()["tts"]["mode"] == "direct"
+
+
 def test_client_direct_config_read_failure_forces_relay(voice_home, monkeypatch):
     voice_home({
         "stt": {"provider": "groq"},

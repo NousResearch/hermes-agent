@@ -39,8 +39,8 @@ def _client_direct_enabled() -> bool:
         value = voice_cfg.get("client_direct", True)
     except Exception:
         return False
-    if isinstance(value, bool):
-        return value
+    if isinstance(value, (bool, int)):  # YAML ``1`` / ``0`` are the switch written as a number
+        return bool(value)
     if isinstance(value, str):
         return value.strip().lower() not in {"0", "false", "no", "off"}
     return False

@@ -138,13 +138,30 @@ def _gateway_open(session_db, session_id):
 
 
 def _user_display_text(content) -> str:
-    """Recap text for a user row; multimodal lists become text parts + ``[image]`` markers."""
+    """Recap text for a user row: the command, not the prompt it sent (``/plan add a cache``);
+    multimodal lists become text parts + ``[image]`` markers."""
+    from session_rules.turns import describe_skill_invocation
     if isinstance(content, list):
         return " ".join(
             part.get("text", "") if part.get("type") == "text" else "[image]"
             for part in content
             if isinstance(part, dict) and part.get("type") in ("text", "image_url"))
-    return "" if content is None else str(content)
+    return "" if content is None else describe_skill_invocation(content, separator=" ") or str(content)
+
+
+def _user_row_text(message) -> str | None:
+    """What a stored user row shows in a classic CLI transcript (resume recap, ``/history``): the user's own
+    words, without the context the row carries for the model. None for a row only the model reads."""
+    from session_rules.turns import (
+        STEER_DISPLAY_KIND, project_compaction_message_for_display, steer_display_text, withheld_prompt_text)
+    from session_rules.typed_ask import typed_ask_view
+    # A compaction carrier shows only the ask it carries, never its handoff or frame.
+    if (shown := project_compaction_message_for_display(message)) is None:
+        return None
+    # A mid-turn steer shows the user's words, not the model-facing marker.
+    steer = steer_display_text(message) if message.get("display_kind") == STEER_DISPLAY_KIND else None
+    return withheld_prompt_text(message) or steer or _user_display_text(
+        (typed_ask_view(shown) or shown).get("content"))
 
 
 def _tool_calls_summary(tool_calls) -> str:
@@ -177,8 +194,6 @@ def _collect_resume_entries(display_history, disp: dict, clean_assistant):
     screen, retitle the window or restyle the panel. Pure-reasoning assistant rows with no
     visible output are skipped, as are tool-call-only rows when ``resume_skip_tool_only``.
     """
-    from session_rules.turns import (
-        STEER_DISPLAY_KIND, project_compaction_message_for_display, steer_display_text, withheld_prompt_text)
     from utils.text import sanitize_display_text as _sanitize_display_text
     max_user_len = int(disp.get("resume_max_user_chars", 300))
     max_asst_len = int(disp.get("resume_max_assistant_chars", 200))
@@ -200,13 +215,9 @@ def _collect_resume_entries(display_history, disp: dict, clean_assistant):
             entries.append(("event", _sanitize_display_text(label or t(_RESUME_EVENT_KEYS[display_kind]))))
             continue
         if role == "user":
-            # What the user typed: a compaction carrier shows only the ask it carries, never its handoff or frame.
-            if (shown := project_compaction_message_for_display(msg)) is None:
+            if (shown := _user_row_text(msg)) is None:
                 continue
-            content = shown.get("content")
-            # A mid-turn steer shows the user's words, not the model-facing marker.
-            steer = steer_display_text(msg) if display_kind == STEER_DISPLAY_KIND else None
-            text = _sanitize_display_text(withheld_prompt_text(msg) or steer or _user_display_text(content))
+            text = _sanitize_display_text(shown)
             if len(text) > max_user_len:
                 text = text[:max_user_len] + "..."
             entries.append(("user", text))
@@ -759,6 +770,7 @@ class CLIAgentSetupMixin:
             from hermes_cli.gateway_tools_notify import paint_viewer_turn
             self.agent.viewer_turn_callback = lambda event: paint_viewer_turn(self, event)
             self.agent.reply_before_card_callback = getattr(self, "_reply_before_card", None)
+            self.agent.inline_diff_callback = self._print_inline_diff  # ty: ignore[missing-attribute]
             # Direct, like the cache repaint timer: -q and partial hosts have no app to repaint.
             self.agent.usage_update_callback = lambda: (app := getattr(self, "_app", None)) and app.invalidate()
             # The suggestion lands while the prompt already shows: its placeholder repaints from the loop thread.
@@ -772,7 +784,7 @@ class CLIAgentSetupMixin:
             # Route agent status output through prompt_toolkit so ANSI escapes aren't garbled by
             # patch_stdout's StdoutProxy (#2262), holding lines while a response box streams so a
             # subagent/background completion notice never splits the reply mid-paragraph.
-            self.agent._print_fn = self._agent_status_print
+            self.agent._print_fn = self._worker_status_print  # ty: ignore[missing-attribute]
             self.agent._finite = single_query_mode  # -q/-Q: a finite gateway admission (headless clarify)
             # Only the interactive client knows that -t was typed. A profile default,
             # a resumed chat or a finite query is not permission for a startup image.
@@ -882,7 +894,7 @@ class CLIAgentSetupMixin:
         restored = [m for m in restored if m.get("role") != "session_meta"]
         self.conversation_history = restored
         self._resume_display_history = [m for m in display_history if m.get("role") != "session_meta"]
-        from agent.context_compressor import is_user_originated_turn
+        from agent.compaction.context_compressor import is_user_originated_turn
         # Count only user-originated turns: legacy compaction handoffs are durable
         # role=user rows without display_kind.
         msg_count = len([m for m in self._resume_display_history if is_user_originated_turn(m)])

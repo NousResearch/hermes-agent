@@ -3,7 +3,7 @@
 A suggestion is a ready-to-run cron job spec the user accepts (creates the real job) or dismisses
 (latched by ``dedup_key`` so it is never re-offered). Every proposal flows through here regardless
 of source: ``catalog`` (curated starters), ``blueprint`` (skill ``blueprint:`` blocks, see
-``cron/skill_blueprints.py``), ``usage`` (self-improvement review), ``integration`` (connected account).
+``cron/skill_blueprints.py``), ``usage`` (a finished task, ``cron/routine_offer.py``), ``integration`` (connected account).
 Accepting calls ``cron.jobs.create_job`` with the stored ``job_spec`` — no second job engine;
 nothing auto-creates (consent-first). Storage mirrors ``cron/jobs.py`` (atomic replace, 0600).
 """
@@ -157,6 +157,19 @@ def add_suggestion(
         suggestions.append(record)
         _save_raw(suggestions)
         return record
+
+
+def record_answer(*, title: str, description: str, source: str, dedup_key: str, accepted: bool) -> None:
+    """Latch an offer that was shown and answered elsewhere (a card at the end of a turn): it never waits in
+    the pending list, and its ``dedup_key`` is spent like any accepted or dismissed one."""
+    with _suggestions_lock:
+        now = _hermes_now().isoformat()
+        suggestions = [s for s in _load_raw().get("suggestions", []) if s.get("dedup_key") != dedup_key]
+        suggestions.append({
+            "id": uuid.uuid4().hex[:12], "title": title.strip(), "description": description.strip(),
+            "source": source, "job_spec": {}, "dedup_key": dedup_key,
+            "status": _STATUS_ACCEPTED if accepted else _STATUS_DISMISSED, "created_at": now, "resolved_at": now})
+        _save_raw(suggestions)
 
 
 def get_suggestion(ref: str) -> Optional[dict[str, Any]]:

@@ -4,6 +4,7 @@ provider profile that claims the endpoint, see :func:`responses_endpoint_quirks`
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -209,7 +210,11 @@ _OUTPUT_TEXT_TYPES = {"output_text", "text"}
 _ASSISTANT_IMAGE_PLACEHOLDER = "[Assistant image omitted during replay]"
 # Inline data-URL subtypes the Responses backends accept as ``input_image``. Anything else
 # (SVG source, BMP, TIFF, ...) 400s the WHOLE request — and, once baked into history, every
-# later turn too — so it is downgraded to a text placeholder at this converging seam (#29711).
+# later turn too — so it is re-encoded to PNG, or downgraded to a text placeholder, at this
+# converging seam (#29711).
+# xAI decodes only JPG/PNG/WebP/ICO: a GIF answers 400 ``invalid_image`` on both wires, and
+# the corrupt-image recovery then strips it, so the model replies as if nothing was attached.
+_XAI_REJECTED_IMAGE_TYPES = frozenset({"image/gif"})
 _INCOMPLETE_STATUSES = {"queued", "in_progress", "incomplete"}
 _RESPONSE_MESSAGE_STATUSES = {"completed", "incomplete", "in_progress"}
 
@@ -368,12 +373,32 @@ def _iter_content_parts(content: list) -> Iterator[tuple[str, Any]]:
                 yield "video_ref", part
 
 
-def _input_image_part(part: dict[str, Any], role: str = "user", *, keep_empty_url: bool) -> Optional[dict[str, Any]]:
+def _png_data_url(url: str, mime: str) -> Optional[str]:
+    """PNG data URL for an inline image the backend rejects: SVG rasterized, other rasters
+    re-encoded by Pillow (first frame of an animation). None when neither is possible."""
+    from tools.vision_tools_image_prep import rasterize_svg_data_url
+    if mime == "image/svg+xml":
+        return rasterize_svg_data_url(url)
+    header, _, payload = url.partition(",")
+    if ";base64" not in header.lower():
+        return None
+    from agent.image_routing import _transcode_to_png
+    try:
+        png = _transcode_to_png(base64.b64decode(payload))
+    except ValueError:
+        return None
+    return None if png is None else "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+
+
+def _input_image_part(
+    part: dict[str, Any], role: str = "user", *, keep_empty_url: bool,
+    rejected_types: frozenset = frozenset(),
+) -> Optional[dict[str, Any]]:
     """Responses image part from a chat/Responses image part (``image_url`` may be a str or
     ``{url, detail}``). Assistant → text placeholder (an assistant ``input_image`` 400s every
-    replay); user → ``input_image``, None for an empty url unless ``keep_empty_url``; an inline
-    SVG is rasterized to PNG when a rasterizer is installed, any other unsupported inline
-    subtype (or an SVG with no rasterizer) → text placeholder."""
+    replay); user → ``input_image``, None for an empty url unless ``keep_empty_url``. An inline
+    subtype the backend rejects (``rejected_types`` adds this backend's own refusals) is
+    re-encoded to PNG; one that cannot be (SVG with no rasterizer, undecodable) → text placeholder."""
     if role == "assistant":
         return {"type": "output_text", "text": _ASSISTANT_IMAGE_PLACEHOLDER}
     url, detail = part.get("image_url"), part.get("detail")
@@ -383,14 +408,10 @@ def _input_image_part(part: dict[str, Any], role: str = "user", *, keep_empty_ur
         return None
     url = str(url or "")
     # Lazy import: the prep module only depends on hermes_constants at import time (no cycle).
-    from tools.vision_tools_image_prep import rasterize_svg_data_url, unsupported_inline_image_media_type
-    mime = unsupported_inline_image_media_type(url)
-    if mime == "image/svg+xml":
-        # Rasterize so the model still sees the drawing; the placeholder is the fallback only
-        # when no rasterizer (cairosvg / svglib / rsvg-convert / inkscape) is available.
-        png_url = rasterize_svg_data_url(url)
-        if png_url is not None:
-            url, mime = png_url, None
+    from tools.vision_tools_image_prep import unsupported_inline_image_media_type
+    mime = unsupported_inline_image_media_type(url, rejected_types)
+    if mime is not None and (png_url := _png_data_url(url, mime)) is not None:
+        url, mime = png_url, None
     if mime is not None:
         return {"type": "input_text", "text": f"[image omitted: {mime} is not a supported image format]"}
     image_part: dict[str, Any] = {"type": "input_image", "image_url": url}
@@ -453,7 +474,9 @@ def _video_reference_part(part: dict[str, Any]) -> dict[str, Any]:
     return {"type": "input_video_reference", "execution": "client", "video_id": str(part.get("video_id") or "")}
 
 
-def _chat_content_to_responses_parts(content: Any, *, role: str = "user") -> list[dict[str, Any]]:
+def _chat_content_to_responses_parts(
+    content: Any, *, role: str = "user", rejected_image_types: frozenset = frozenset(),
+) -> list[dict[str, Any]]:
     """Chat-style multimodal content → Responses API input parts ([] if not a list). Text is
     ``input_text`` (user) / ``output_text`` (assistant) — the API rejects the wrong type per role;
     ``input_image`` and ``input_audio`` are only legal on user messages. Unsupported video parts
@@ -473,7 +496,9 @@ def _chat_content_to_responses_parts(content: Any, *, role: str = "user") -> lis
         elif kind == "video_ref":
             if role == "user":  # only the client video_read route emits these (agent.transports.video_read)
                 converted.append(_video_reference_part(payload))
-        elif (part := _input_image_part(payload, role, keep_empty_url=False)) is not None:
+        elif (part := _input_image_part(
+            payload, role, keep_empty_url=False, rejected_types=rejected_image_types,
+        )) is not None:
             converted.append(part)
     return converted
 
@@ -814,6 +839,7 @@ def _replay_tool_call_items(
 def _tool_output_items(
     msg: dict[str, Any], *, tool_audio: bool = False, wire_ids: Optional[_WireCallIds] = None,
     video_calls: Optional[dict[str, str]] = None, active_variant_ids: Optional[dict[str, str]] = None,
+    rejected_image_types: frozenset = frozenset(),
 ) -> list[dict[str, Any]]:
     """Convert a tool-role message to ``[function_call_output]`` (``[]`` if unpairable). ``tool_audio``:
     the route takes ``input_audio`` in a tool result. Only the ChatGPT Codex backend is proven to (as Codex
@@ -845,7 +871,8 @@ def _tool_output_items(
     is_parts = isinstance(tool_content, list)
     parts_role = "user" if tool_audio else "tool"
     output_value: Any = (
-        (_chat_content_to_responses_parts(tool_content, role=parts_role) or "") if is_parts else str(tool_content or "")
+        (_chat_content_to_responses_parts(tool_content, role=parts_role, rejected_image_types=rejected_image_types) or "")
+        if is_parts else str(tool_content or "")
     )
     wire_call_id = wire_ids.for_output(call_id) if wire_ids else _clamp_responses_call_id(call_id)
     return [{"type": "function_call_output", "call_id": wire_call_id, "output": output_value}]
@@ -885,7 +912,7 @@ def _chat_messages_to_responses_input(
     "input item ID does not belong to this connection" even for short ids (see #32716). ``phase``/``status``/
     ``content`` are still replayed there; only ``id`` is unsafe to reuse across such a connection.
     ``native_compaction_eligible`` mirrors, for THIS request, the decision made by
-    ``native_compaction.native_compaction_context_management`` — it is True only when that gate returned a
+    ``modes.native.native_compaction_context_management`` — it is True only when that gate returned a
     payload, i.e. when the request actually carries ``context_management``. It controls two things that must
     never outlive the gate: replaying ``type: "compaction"`` checkpoint items, and restructuring the wire
     around them (``prune_pre_checkpoint_items``). Checkpoints are persisted in the ``codex_reasoning_items``
@@ -917,6 +944,7 @@ def _chat_messages_to_responses_input(
     # (#51512). It accepts only typed parts, so string text goes out as ``input_text``/``output_text``
     # there; other Responses routes keep the string shorthand they have always received.
     typed_text_only = current_issuer_kind == "codex_backend"
+    rejected_image_types = _XAI_REJECTED_IMAGE_TYPES if current_issuer_kind == "xai_responses" else frozenset()
     def emit(new_items: list[dict[str, Any]], msg: dict[str, Any]) -> None:
         items.extend(new_items)
         item_sources.extend([msg] * len(new_items))
@@ -934,6 +962,7 @@ def _chat_messages_to_responses_input(
             emit(_tool_output_items(
                 msg, tool_audio=current_issuer_kind == "codex_backend", wire_ids=wire_ids,
                 video_calls=video_calls, active_variant_ids=active_variant_ids,
+                rejected_image_types=rejected_image_types,
             ), msg)
             continue
         if role not in {"user", "assistant"}:
@@ -941,7 +970,9 @@ def _chat_messages_to_responses_input(
         content = msg.get("content", "")
         if client_video_read and role == "user":
             content = replace_video_groups(content)[0]
-        content_parts = _chat_content_to_responses_parts(content, role=role)  # [] unless a list
+        content_parts = _chat_content_to_responses_parts(  # [] unless a list
+            content, role=role, rejected_image_types=rejected_image_types,
+        )
         text_type = _text_type_for(role)
         content_text = (
             "".join(p["text"] for p in content_parts if p["type"] == text_type)
@@ -999,7 +1030,7 @@ def _chat_messages_to_responses_input(
     # produced (#90976).
     if not native_compaction_eligible:
         return items
-    from agent.native_compaction import prune_pre_checkpoint_items
+    from agent.compaction.modes.native import prune_pre_checkpoint_items
     return prune_pre_checkpoint_items(items, item_sources=item_sources)
 
 
@@ -1014,6 +1045,16 @@ class ResponsesRouteFlags(NamedTuple):
     is_codex_backend: bool
     is_xai_responses: bool
     endpoint: ResponsesEndpointQuirks
+
+
+def responses_wire_route(agent):
+    from agent.compaction.modes.native import native_compaction_context_management
+    is_codex_backend, is_xai_responses, endpoint = classify_responses_route(agent)
+    context_management = native_compaction_context_management(agent, is_codex_backend=is_codex_backend,
+        is_xai_responses=is_xai_responses, endpoint=endpoint)
+    return endpoint, dict(is_codex_backend=is_codex_backend, is_xai_responses=is_xai_responses,
+        replay_encrypted_reasoning=bool(getattr(agent, "_codex_reasoning_replay_enabled", True)),
+        context_management=context_management)
 
 
 def classify_responses_route(agent: Any) -> ResponsesRouteFlags:
@@ -1047,7 +1088,7 @@ def native_replay_route(agent: Any) -> Optional[NativeReplayRoute]:
     if getattr(agent, "api_mode", None) != "codex_responses":
         return None
     route = classify_responses_route(agent)._asdict()
-    from agent.native_compaction import native_compaction_context_management
+    from agent.compaction.modes.native import native_compaction_context_management
     from agent.fast_mode import effective_request_overrides
     if not native_compaction_context_management(agent, **route):
         return None
@@ -1322,7 +1363,7 @@ _PREFLIGHT_OPTIONAL_FIELDS: tuple[tuple[str, Callable[[Any], bool], Optional[Cal
         (key, lambda v: v is not None, None)
         for key in ("tool_choice", "parallel_tool_calls", "prompt_cache_key", "prompt_cache_retention")
     ),
-    # Native compaction directive; eligibility is resolved in agent/native_compaction.py.
+    # Native compaction directive; eligibility is resolved in agent/compaction/modes/native.py.
     ("context_management", lambda v: isinstance(v, list) and bool(v), None),
 )
 

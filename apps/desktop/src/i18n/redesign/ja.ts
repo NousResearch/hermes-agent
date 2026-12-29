@@ -3,7 +3,8 @@ import type { RedesignOverlay } from './types'
 // Japanese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const jaRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'この受信トレイには、このエージェントのルーティンがここに送った結果が表示されます。ルーティンの配信設定と最近の実行はルーティンで確認できます。',
+    emptyDesc:
+      'この受信トレイには、ルーティンがここに送った結果が表示されます。ルーティンの配信設定と最近の実行はルーティンで確認できます。',
     newResultsTitle: (count: number) => `ルーティンの新しい結果が ${count} 件あります`
   },
   sharedMetrics: {
@@ -279,12 +280,12 @@ export const jaRedesign: RedesignOverlay = {
       },
       browserRealProfile: {
         description:
-          '既定ブラウザのログイン情報と Cookie を管理されたスナップショットにコピーし、エージェントはそれを使ってブラウジングします。アプリ内ブラウザにもそれでログインします。実際のプロファイルが直接開かれることはありません。新しいチャットに適用されます。',
-        enabledMessage: '新しいチャットは既定ブラウザプロファイルのスナップショットでブラウジングします。',
+          'ブラウザのログイン情報と Cookie を管理されたスナップショットにコピーし、エージェントはそれを使ってブラウジングします。アプリ内ブラウザにもそれでログインします。実際のプロファイルが直接開かれることはありません。新しいチャットに適用されます。',
+        enabledMessage: '新しいチャットはブラウザプロファイルのスナップショットでブラウジングします。',
         disabledMessage:
           'プロファイルのスナップショットは削除され、アプリ内ブラウザもそのログインから外れます。新しいチャットはクリーンなブラウザを使用します。',
         prompt: {
-          body: 'エージェントが既定ブラウザプロファイルのスナップショットでブラウジングできるようにすると、エージェントでもアプリ内ブラウザでも、サイトはログイン済みの状態で開きます。'
+          body: 'エージェントがブラウザプロファイルのスナップショットでブラウジングできるようにすると、エージェントでもアプリ内ブラウザでも、サイトはログイン済みの状態で開きます。'
         }
       }
     }

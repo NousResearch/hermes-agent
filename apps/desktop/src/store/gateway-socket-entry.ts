@@ -15,6 +15,7 @@ import {
 } from '@/lib/with-timeout'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { keptRouteOpened } from '@/store/gateway-kept-routes'
+import { machineSignedIn } from '@/store/machine-sign-in'
 import { $notifications, dismissNotification } from '@/store/notifications'
 
 // How long a mid-dial activation holds its prune lease: it must outlast every
@@ -250,6 +251,7 @@ export function mintSecondaryWsUrl(
  *  descriptor alone proves nothing: the Webapp hands cached rows back without asking the machine). */
 export function routeOpened(entry: Pick<Secondary, 'connectionId' | 'profile'>): void {
   keptRouteOpened(entry.connectionId, entry.profile)
+  machineSignedIn(entry.connectionId)
   const prompt = cloudSignInNoticeId(entry.connectionId ?? '')
 
   if ($notifications.get().some(notice => notice.id === prompt)) {
@@ -261,3 +263,12 @@ export function routeOpened(entry: Pick<Secondary, 'connectionId' | 'profile'>):
  *  profile route's descriptor may name a registry connection the app does not judge them as). */
 export const secondaryDialTarget = (entry: Pick<Secondary, 'connection' | 'connectionId'>): GatewayDialTarget | null =>
   entry.connection && { ...entry.connection, connectionId: entry.connectionId ?? undefined }
+
+let readFocusedRuntimeId: () => string | null | undefined = () => null
+
+/** Called by the renderer boot owner so secondary gateways read focus without a gateway -> session-states cycle. */
+export function setFocusedRuntimeIdReader(reader: () => string | null | undefined): void {
+  readFocusedRuntimeId = reader
+}
+
+export const getFocusedRuntimeId = (): string | null | undefined => readFocusedRuntimeId()

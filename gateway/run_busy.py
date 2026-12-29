@@ -946,9 +946,9 @@ class GatewayBusySessionMixin:
             # canonical /approve and /deny handlers rather than re-deriving the resolution + i18n messaging:
             # they resolve the waiting thread, resume typing, AND return a localized confirmation string.
             # The busy-handler path does not auto-send that return, so we deliver it ourselves (mirroring
-            # the draining-case send above).
+            # the draining-case send above). Only a person answers this way: a bot peer's "ok" is conversation.
             # A job suggestion blocks nothing, so a bare "yes" never answers it: /approve jobs or its card does.
-            if event.allow_gateway_control and has_required_approval(session_key):
+            if event.allow_gateway_control and not event.source.is_bot and has_required_approval(session_key):
                 _raw_text = (event.text or "").strip().lower()
                 _match = self._plaintext_approval_words().get(_raw_text)
                 if _match is not None:
@@ -1693,7 +1693,7 @@ class GatewayBusySessionMixin:
         self, source: SessionSource, canonical_cmd: str, *alternatives: str
     ) -> Optional[str]:
         """Denial message if ``source`` cannot run ``canonical_cmd``, else None (both dispatch paths
-        use it so an in-flight agent can't bypass admin gating; no ``allow_admin_from`` → None)."""
+        use it so an in-flight agent can't bypass admin gating; a person with no ``allow_admin_from`` → None)."""
         from gateway.slash_access import display_command, policy_for_runner_source
         if not canonical_cmd:
             return None

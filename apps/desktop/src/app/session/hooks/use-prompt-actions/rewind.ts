@@ -318,15 +318,21 @@ async function uploadRetryImages(
     return []
   }
 
-  const destination = captureSubmissionDestination(storedSessionId ?? sessionId, requestGateway)
+  const destination = captureSubmissionDestination(storedSessionId ?? sessionId, requestGateway, undefined, {
+    ambient: true
+  })
+  // This path reads the image from its owner's filesystem before POSTing its
+  // bytes. An unresolved SSH owner must fail here, not read this machine's
+  // copy and upload it to the ambient local backend (HADESK-1362).
+  const resolvedOwner = await destination.assertResolved('image.attach', sessionId)
   const owner =
-    typeof destination.owner === 'object' && destination.owner
+    typeof resolvedOwner === 'object' && resolvedOwner
       ? {
-          connectionId: destination.owner.connectionId || undefined,
-          profile: destination.owner.targetProfile || destination.owner.profile || undefined
+          connectionId: resolvedOwner.connectionId || undefined,
+          profile: resolvedOwner.targetProfile || resolvedOwner.profile || undefined
         }
-      : typeof destination.owner === 'string'
-        ? { profile: destination.owner }
+      : typeof resolvedOwner === 'string'
+        ? { profile: resolvedOwner }
         : undefined
   const attachments: { mime: string; path: string }[] = []
 
@@ -340,7 +346,7 @@ async function uploadRetryImages(
       ? await readDesktopFileDataUrlLocalFirst(path)
       : await readDesktopFileDataUrl(path, { owner, sessionId })
     const attachment = { id: `retry-image:${path}`, kind: 'image', label, path, previewUrl } as ComposerAttachment
-    const staged = await uploadServerOwnedImage(attachment, destination, path, label, sessionId)
+    const staged = await uploadServerOwnedImage(attachment, destination, path, label, sessionId, false, sessionId)
 
     if (!staged.path || !staged.mime) {
       throw new Error(`Could not attach ${label}`)
@@ -418,11 +424,17 @@ function rejectedPreAdmissionField(
   return null
 }
 
+/** `true`: stop the live turn first. `false`: only once the gateway answers "session busy". `never`: a
+ *  regenerate, which is offered on an idle chat only. A busy answer then means this window missed a
+ *  turn that is running, and nobody asked to stop that one (#176205). */
+export type RewindInterrupt = 'never' | boolean
+
 /**
  * Rewind a turn: `prompt.submit` with an optional `truncate_before_user_ordinal`
  * / `truncate_before_message_id` / `truncate_before_row_id` (drops that user turn + everything after).
  * Idle rewinds submit directly; live/stuck turns interrupt first, and a raced
- * "session busy" response interrupts + retries through the shared busy gate.
+ * "session busy" response interrupts + retries through the shared busy gate
+ * (`never`: it only retries, see `RewindInterrupt`).
  *
  * Resolves with the gateway's post-rewrite survivor row ids (see
  * `SurvivorUserRowIds`) so the caller can rebind surviving bubbles, or
@@ -434,7 +446,7 @@ export async function runRewindSubmit(
   text: string,
   truncateOrdinal: number | undefined,
   truncateMessageId: string | undefined,
-  interruptFirst: boolean,
+  interruptFirst: RewindInterrupt,
   recovery?: { storedSessionId?: null | string; onSessionRecovered?: (sessionId: string) => void },
   truncateRowId?: number,
   sourceText?: string,
@@ -638,7 +650,7 @@ export async function runRewindSubmit(
     return survivorRowIdsFrom(result)
   }
 
-  if (interruptFirst) {
+  if (interruptFirst === true) {
     await interrupt()
   }
 
@@ -649,7 +661,9 @@ export async function runRewindSubmit(
       throw err
     }
 
-    await interrupt()
+    if (interruptFirst !== 'never') {
+      await interrupt()
+    }
 
     return await withSessionBusyRetry(submit)
   }
@@ -823,6 +837,20 @@ function userPromptAt(messages: ChatMessage[], index: number): ChatMessage | und
 }
 
 /** The user turn to re-run for a reload from `parentId` (or the last turn). */
+function reloadSubmissionId(
+  targetAssistant: ChatMessage | undefined,
+  messages: ChatMessage[],
+  userIndex: number,
+  isFailedTurn: boolean
+): string | undefined {
+  const replacesFailure =
+    (isFailedTurn && Boolean(messages[userIndex]?.submissionId)) ||
+    targetAssistant?.errorSurface?.code === 'free_plan_limit' ||
+    isAdmittedFailedTurn(messages, userIndex)
+
+  return replacesFailure ? randomUuid() : undefined
+}
+
 export function planReload(messages: ChatMessage[], parentId: null | string): null | ReloadPlan {
   const parentIndex = parentId ? messages.findIndex(m => m.id === parentId) : messages.length - 1
 
@@ -856,10 +884,7 @@ export function planReload(messages: ChatMessage[], parentId: null | string): nu
   // Failed turn: the user msg never reached the gateway, so any truncation
   // address would mis-aim (#86573/#86623) — resubmit plainly instead.
   const isFailedTurn = isFailedUserTurn(messages, userIndex)
-  // A stored prompt whose turn failed (free-plan refusal, rejected key, ...): the
-  // retry is a new admission that replaces it, not another candidate answer.
-  const replacesFailure =
-    targetAssistant?.errorSurface?.code === 'free_plan_limit' || isAdmittedFailedTurn(messages, userIndex)
+  const submissionId = reloadSubmissionId(targetAssistant, messages, userIndex, isFailedTurn)
 
   return {
     branchGroupId: targetAssistant?.branchGroupId ?? branchGroupForUser(userMessage),
@@ -868,7 +893,7 @@ export function planReload(messages: ChatMessage[], parentId: null | string): nu
     // the hydrated bubble carries them in `attachmentRefs`. Rebuild that wire
     // text so an attachment-only turn still has a durable content key.
     sourceText: retryWireText(text, attachmentRefs, false),
-    ...(replacesFailure ? { submissionId: randomUuid() } : {}),
+    ...(submissionId ? { submissionId } : {}),
     text,
     ...(attachmentRefs.length ? { attachmentRefs } : {}),
     truncateOrdinal: isFailedTurn ? undefined : visibleUserOrdinal(messages, userIndex),
@@ -942,12 +967,15 @@ export function applyReloadOptimistic(state: ClientSessionState, plan: ReloadPla
       submissionId: plan.submissionId
     }
   } else {
+    const target = messages[plan.userIndex]
+    if (target && target.rowId === undefined && target.submissionId) {
+      messages[plan.userIndex] = { ...target, submissionId: undefined }
+    }
     for (let i = plan.userIndex + 1; i < end; i++) {
       const m = state.messages[i]
       messages.push(m.role === 'assistant' ? { ...m, branchGroupId: plan.branchGroupId, hidden: true } : m)
     }
   }
-
   return {
     ...state,
     awaitingResponse: true,
@@ -977,9 +1005,11 @@ export interface RestoreTarget {
 export interface RestorePlan {
   /** The turn's `@file:` / `@image:` refs, resent with its text (an image is staged again). */
   attachmentRefs?: string[]
+  restoredMessage?: ChatMessage
   sourceIndex: number
   /** Original persisted text of the turn — the durable-row-id content key. */
   sourceText: string
+  submissionId?: string
   text: string
   truncateOrdinal: number | undefined
   truncateMessageId?: string
@@ -1023,8 +1053,13 @@ export function planRestore(messages: ChatMessage[], messageId: string, target?:
       ? visibleUserOrdinal(messages, sourceIndex)
       : target.userOrdinal
 
+  const submissionId = source.rowId === undefined && source.submissionId ? randomUuid() : undefined
+
   return {
     ...sourceAttachmentRefs(source),
+    ...(submissionId
+      ? { restoredMessage: { ...source, id: `user-${submissionId}`, submissionId }, submissionId }
+      : {}),
     sourceIndex,
     sourceText: sourceText || text,
     text,
@@ -1046,6 +1081,7 @@ export interface EditPlan {
   sourceIndex: number
   /** Original persisted text of the edited turn — the durable-row-id content key. */
   sourceText: string
+  submissionId?: string
   text: string
   truncateOrdinal: number | undefined
   truncateMessageId?: string
@@ -1076,13 +1112,19 @@ export function planEdit(messages: ChatMessage[], edited: AppendMessage): EditPl
   // Failed turn: the optimistic user msg never reached the gateway, so a
   // truncate-by-ordinal would 422 — resubmit plainly instead.
   const isFailedTurn = isFailedUserTurn(messages, sourceIndex)
+  const submissionId = source.rowId === undefined && source.submissionId ? randomUuid() : undefined
 
   return {
     ...sourceAttachmentRefs(source),
-    editedMessage: { ...source, parts: [textPart(text)] },
+    editedMessage: {
+      ...source,
+      ...(submissionId ? { id: `user-${submissionId}`, submissionId } : {}),
+      parts: [textPart(text)]
+    },
     isFailedTurn,
     sourceIndex,
     sourceText: chatMessageText(source).trim(),
+    ...(submissionId ? { submissionId } : {}),
     text,
     truncateOrdinal: isFailedTurn ? undefined : visibleUserOrdinal(messages, sourceIndex),
     truncateMessageId: isFailedTurn ? undefined : source.id,
@@ -1214,13 +1256,20 @@ export function applyRewindOptimistic(
 // Branch visibility (assistant-ui hides non-active branches)
 // ---------------------------------------------------------------------------
 
-/** Sync each assistant branch message's `hidden` to what the thread renders. */
+/**
+ * Sync each assistant branch message's `hidden` to what the thread renders.
+ *
+ * Switching an earlier turn's answer hands back a path that ends at that turn,
+ * so a later turn's answers are absent from it. That says nothing about the
+ * later turn: only a group the path shows a member of changes its selection.
+ */
 export function applyBranchVisibility(state: ClientSessionState, next: readonly ThreadMessage[]): ClientSessionState {
   const visibleIds = new Set(next.map(m => m.id))
+  const shownGroups = new Set(state.messages.flatMap(m => (visibleIds.has(m.id) ? (m.branchGroupId ?? []) : [])))
   let changed = false
 
   const messages = state.messages.map(message => {
-    if (message.role !== 'assistant' || !message.branchGroupId) {
+    if (message.role !== 'assistant' || !message.branchGroupId || !shownGroups.has(message.branchGroupId)) {
       return message
     }
 

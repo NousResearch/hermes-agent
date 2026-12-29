@@ -23,7 +23,7 @@ import { AnsiText } from '@/components/assistant-ui/ansi-text'
 import { MarkdownImage } from '@/components/assistant-ui/markdown-text'
 import { SET_THEME_TOOL, setThemeCall } from '@/components/assistant-ui/theme-picker/args'
 import { TimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
-import { useWorkFolded } from '@/components/assistant-ui/thread/turn-work-fold'
+import { partFolded, TurnWorkFoldContext, workLineAt } from '@/components/assistant-ui/thread/turn-work-fold'
 import { useElapsedSeconds } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { CompactMarkdown } from '@/components/chat/compact-markdown'
@@ -35,6 +35,7 @@ import {
   SCAFFOLD_META_CLASS,
   ScaffoldRow
 } from '@/components/chat/scaffold-row'
+import { ShowInFolder } from '@/components/chat/show-in-folder'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { CopyButton } from '@/components/ui/copy-button'
@@ -74,11 +75,13 @@ import {
   cleanVisibleText,
   CONNECTION_CARD_KEY,
   countDiffLineStats,
+  fileEditDiskPath,
   inlineDiffFromResult,
   isCardTool,
   isFileEditTool,
   isPreviewableTarget,
   looksRedundant,
+  parseMaybeObject,
   type SearchResultRow,
   selectMessageRunning,
   toolCopyPayload,
@@ -485,6 +488,22 @@ function useRowOutputPreview(
   return useToolOutputPreview(recordView ? { result: part.result } : part)
 }
 
+/** The controls at the right of a tool row. Only a finished file edit whose row is open looks its file up
+ *  on disk (`shows`: all three hold): a long chat holds many closed rows. */
+function rowActions(shows: readonly boolean[], edited: ToolPart, dismiss: ReactNode): ReactNode {
+  return shows.every(Boolean) ? (
+    <>
+      <ShowInFolder
+        className="size-5"
+        path={fileEditDiskPath(parseMaybeObject(edited.args), toolResultRecord(edited))}
+      />
+      {dismiss}
+    </>
+  ) : (
+    dismiss
+  )
+}
+
 function ToolEntry({ part }: ToolEntryProps) {
   const { t } = useI18n()
   const copy = t.assistant.tool
@@ -760,7 +779,7 @@ function ToolEntry({ part }: ToolEntryProps) {
     >
       <div className={cn(open && 'border-b border-(--ui-stroke-tertiary) px-2 py-1.5')}>
         <DisclosureRow
-          action={dismissAction}
+          action={rowActions([isFileEdit, open, !isPending], stablePart, dismissAction)}
           caretDurationMs={TOOL_DRAWER_HEIGHT_MS}
           caretEase={TOOL_DRAWER_HEIGHT_EASE}
           instantMotion={instantMotion}
@@ -1529,13 +1548,7 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
   }, [recordView, partKeys])
   const rows = Children.toArray(children)
   const messageId = useAuiState(state => state.message.id)
-  const folded = useWorkFolded(messageId, startIndex)
-
-  // A finished turn's work is one line above the answer; only what the user
-  // asked for or decided on (an image, a consent card) stays out of it.
-  if (folded) {
-    return rows.filter((_, index) => partKeys[index]?.keep)
-  }
+  const fold = useContext(TurnWorkFoldContext)
 
   // The run scaffold ("Explored N files") is part of the tool feed and follows
   // display.tool_progress. Children still mount so clarify, diffs, and failed
@@ -1546,15 +1559,28 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
 
   return (
     <ToolEmbedContext.Provider value={false}>
-      {items.map(item =>
-        item.kind === 'card' ? (
-          <Fragment key={`card:${item.index}`}>{rows[item.index]}</Fragment>
-        ) : (
-          <ToolRun endIndex={startIndex + item.end} key={`run:${item.start}`} startIndex={startIndex + item.start}>
-            {rows.slice(item.start, item.end + 1)}
-          </ToolRun>
+      {items.map(item => {
+        const [start, end] = item.kind === 'card' ? [item.index, item.index] : [item.start, item.end]
+
+        // A finished run of work is one line where it began; only what the user
+        // asked for or decided on (an image, a consent card) stays out of it.
+        const drawn = rows
+          .slice(start, end + 1)
+          .filter((_, index) => partKeys[start + index]?.keep || !partFolded(fold, messageId, startIndex + start + index))
+
+        return (
+          <Fragment key={`${item.kind}:${start}`}>
+            {workLineAt(fold, messageId, startIndex + start, startIndex + end)}
+            {item.kind === 'card' || !drawn.length ? (
+              drawn
+            ) : (
+              <ToolRun endIndex={startIndex + end} startIndex={startIndex + start}>
+                {drawn}
+              </ToolRun>
+            )}
+          </Fragment>
         )
-      )}
+      })}
     </ToolEmbedContext.Provider>
   )
 }

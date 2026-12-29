@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from agent.secret_scope import UnscopedSecretError
 from hermes_cli.plugin_host_wire import PluginHostError, error_payload, raise_remote
 from hermes_cli.plugin_rpc import PluginClientRequestError
 from hermes_sdk.services import HttpError, OAuthError
@@ -82,3 +83,19 @@ def test_a_plugins_own_connection_error_is_not_mistaken_for_the_core_one():
     with pytest.raises(PluginHostError) as info:
         _roundtrip(type("EnvironmentConnectionError", (Exception,), {})("down"))
     assert info.value.type_name == "EnvironmentConnectionError"
+
+
+def test_an_unreadable_secret_keeps_its_class_and_what_it_names():
+    for raised in (UnscopedSecretError, type("Refined", (UnscopedSecretError,), {})):
+        original = raised("DEMO_API_KEY", "no scope installed")
+        with pytest.raises(UnscopedSecretError) as info:
+            _roundtrip(original)
+        assert type(info.value) is UnscopedSecretError and str(info.value) == str(original)
+        assert (info.value.secret_name, info.value.developer_detail) == ("DEMO_API_KEY", "no scope installed")
+        assert info.value.__notes__ == ["no scope installed"]
+
+
+def test_a_plugins_own_class_named_like_the_secret_error_is_a_plugin_host_error():
+    with pytest.raises(PluginHostError) as info:
+        _roundtrip(type("UnscopedSecretError", (RuntimeError,), {})("mine"))
+    assert (info.value.type_name, info.value.remote_message) == ("UnscopedSecretError", "mine")

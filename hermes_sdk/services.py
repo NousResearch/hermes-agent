@@ -156,8 +156,8 @@ class ToolsService(Protocol):
 class McpResult:
     """One MCP tool answer. `ok` False carries the error Hermes or the server reported.
 
-    `structured` is the tool's `structuredContent` when it sent one. `truncated` marks an answer
-    cut at 64 KB.
+    `structured` is the tool's `structuredContent` when it sent one. `truncated` marks a
+    text answer cut at 100,000 characters; a JSON answer is never cut.
     """
 
     ok: bool

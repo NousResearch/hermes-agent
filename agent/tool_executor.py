@@ -32,7 +32,9 @@ from agent.display import (
     get_tool_emoji as _get_tool_emoji, redact_tool_args_for_display as _redact_tool_args_for_display,
     tool_row_emoji as _tool_row_emoji,
 )
-from agent.interrupt_control import _REASON_USER_INTERRUPT, cancellation_cause, cancellation_metadata, interrupt_skip_wording
+from agent.interrupt_control import (
+    _REASON_USER_INTERRUPT, cancellation_cause, cancellation_metadata, inherit_pending_stop, interrupt_skip_wording,
+)
 from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
 from agent import plugin_live_notes, session_worktrees
@@ -562,6 +564,7 @@ def _registered_tool_worker(agent):
     with agent._tool_worker_threads_lock:
         agent._tool_worker_threads.add(tid)
     try:
+        inherit_pending_stop(agent, tid)
         yield tid
     finally:
         with agent._tool_worker_threads_lock:
@@ -696,7 +699,7 @@ def _dispatch_authorized_once(
             block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
             state.args = ref.args
     approved = ApprovalSnapshot.of(ref.name, ref.args, approved_effects)
-    block_body = None if block_message is None else {"error": block_message}
+    block_body = None if block_message is None else {"error": block_message, **({"executed": False} if block_error_type == "plugin_block" else {})}
     if block_body is None and (receipt := (fenced_refusal(_sid, ref.name, original_args) if original_args is not None else None) or fenced_refusal(_sid, ref.name, raw_args) or fenced_refusal(_sid, ref.name, ref.args)):
         block_body, block_error_type = json.loads(receipt), "effect_fence"
     if block_body is None:
@@ -731,7 +734,7 @@ def _dispatch_authorized_once(
         if (dispatch_refusal := refuse_unrecorded_dispatch(agent, ref)) is not None:
             return _blocked(dispatch_refusal, dispatch_refusal["error"])
         if not _release_post_claim():
-            return _blocked({"error": DISPATCH_INTERRUPTED}, DISPATCH_INTERRUPTED)
+            return _blocked({"error": DISPATCH_INTERRUPTED, "executed": False}, DISPATCH_INTERRUPTED)
         if ref.name == "memory":
             agent._turns_since_memory = 0
         elif ref.name == "skill_manage":
@@ -1151,7 +1154,7 @@ def _commit_tool_result(
         session_worktrees.note_tool_call(agent, function_name, function_args, effective_task_id, function_result)
     release_replaced_skill_view(effective_task_id, tool_call_id, persisted_result)
 
-    subdir_hints = agent._subdirectory_hints.check_tool_call(function_name, function_args) or ""
+    subdir_hints = agent._subdirectory_hints.check_tool_call(function_name, function_args, persisted_result) or ""
     persisted_result, tool_message = _tool_result_row(agent, ref, persisted_result, subdir_hints, facts, effect_disposition)
     # A plugin that went live during this turn, and late LSP verdicts on this session's earlier edits,
     # are told on this new row (outside any untrusted-data wrapper).

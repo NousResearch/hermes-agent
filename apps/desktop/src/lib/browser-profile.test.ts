@@ -139,7 +139,7 @@ it('downloads a profile archive via authenticated POST without putting tokens in
       new Response(new Uint8Array([0x1f, 0x8b, 0x08, 0x00]), {
         headers: {
           'cache-control': 'no-store',
-          'content-disposition': 'attachment; filename="work.tar.gz"',
+          'content-disposition': `attachment; filename="work.tar.gz"; filename*=UTF-8'fr-CA'archives%2F%C3%A9tat.tar.gz`,
           'content-type': 'application/gzip'
         },
         status: 200
@@ -159,7 +159,7 @@ it('downloads a profile archive via authenticated POST without putting tokens in
     expect(download).toBeTypeOf('function')
 
     const result = await download!('work', { extraFiles: { 'desktop.json': '{"version":1}' } })
-    expect(result).toEqual({ filename: 'work.tar.gz' })
+    expect(result).toEqual({ filename: 'état.tar.gz' })
 
     const [rawUrl, init] = fetchMock.mock.calls[0]
     const url = rawUrl as URL
@@ -173,7 +173,7 @@ it('downloads a profile archive via authenticated POST without putting tokens in
     expect(JSON.parse(String(init?.body))).toEqual({ extra_files: { 'desktop.json': '{"version":1}' } })
 
     expect(createObjectUrl).toHaveBeenCalledTimes(1)
-    expect(clicked).toEqual([{ download: 'work.tar.gz', href: 'blob:http://localhost/archive-1' }])
+    expect(clicked).toEqual([{ download: 'état.tar.gz', href: 'blob:http://localhost/archive-1' }])
     expect(revokeObjectUrl).not.toHaveBeenCalled()
     vi.advanceTimersByTime(60_000)
     expect(revokeObjectUrl).toHaveBeenCalledWith('blob:http://localhost/archive-1')

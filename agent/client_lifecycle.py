@@ -583,7 +583,7 @@ class ClientLifecycleMixin:
         return (
             "direct", self._anthropic_api_key, getattr(self, "_anthropic_base_url", None),
             get_provider_request_timeout(self.provider, self.model),
-            get_provider_header_timeout(self.provider, self.model),
+            get_provider_header_timeout(str(getattr(self, "provider", "") or ""), getattr(self, "model", None)),
             bool(getattr(self, "_oauth_1m_beta_disabled", False)),
             getattr(self, "provider", None), getattr(self, "requested_provider", None),
         )
@@ -595,7 +595,7 @@ class ClientLifecycleMixin:
         named = {"requested_provider": rp} if (rp := getattr(self, "requested_provider", None)) else {}
         return build_anthropic_client(token, base_url, timeout=get_provider_request_timeout(self.provider, self.model),
                                       provider=self.provider, **named,
-                                      header_timeout=get_provider_header_timeout(self.provider, self.model))
+                                      header_timeout=get_provider_header_timeout(str(getattr(self, "provider", "") or ""), getattr(self, "model", None)))
 
     def _anthropic_oauth_flag(self, token: str) -> bool:
         """OAuth flag only on native Anthropic routes; third-party Anthropic-protocol endpoints must not trip OAuth paths."""

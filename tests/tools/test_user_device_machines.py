@@ -74,6 +74,12 @@ def test_schema_and_prompt_include_enabled_machines_without_breaking_computer_us
     assert _props(both.tools, "terminal")["device"]["enum"] == ["agent", "user", "build-box"]
     assert _props(both.tools, "computer_use")["device"]["enum"] == ["agent", "user"]
 
+    shell, _ = _build_agent(toolsets=("terminal",))
+    block = agent_user_device_block(shell)
+    assert "ci@build.lan:2222" in block and "terminal" in block and "read_file" not in block
+    assert _stored_prompt_matches_runtime(shell, block)
+    assert not _stored_prompt_matches_runtime(agent, block)
+
 
 def test_stored_prompt_matches_machines_for_cache_stability(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -85,6 +91,11 @@ def test_stored_prompt_matches_machines_for_cache_stability(monkeypatch, tmp_pat
     assert "`devbox`" in block
     stored = f"identity\n\n{block}\n\nModel: m\nProvider: p"
     assert _stored_prompt_matches_runtime(agent1, stored)
+
+    todo, _ = _build_agent(toolsets=("todo",))
+    assert agent_user_device_block(todo) == ""
+    assert not _stored_prompt_matches_runtime(todo, stored)
+    assert _stored_prompt_matches_runtime(todo, "identity\n\nModel: m\nProvider: p")
 
     store.save_connection({"kind": "ssh", "label": "GPU", "host": "gpu.lan", "agentExec": True})
     agent2, _ = _build_agent(None)

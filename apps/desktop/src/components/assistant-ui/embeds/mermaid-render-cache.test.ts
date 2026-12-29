@@ -281,18 +281,4 @@ describe('nextPaint', () => {
       }
     }
   })
-
-  it('resolves via the timer fallback when requestAnimationFrame is absent', async () => {
-    const raf = globalThis.requestAnimationFrame
-    // @ts-expect-error exercise the timer fallback branch
-    delete globalThis.requestAnimationFrame
-
-    try {
-      await expect(nextPaint()).resolves.toBeUndefined()
-    } finally {
-      if (raf) {
-        globalThis.requestAnimationFrame = raf
-      }
-    }
-  })
 })

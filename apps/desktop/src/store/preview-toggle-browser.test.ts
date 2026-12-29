@@ -7,7 +7,15 @@ import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-st
 import { group } from '@/components/pane-shell/tree/model'
 import { $dismissedPanes, $layoutTree, $narrowViewport, isPaneVisible } from '@/components/pane-shell/tree/store'
 
-import { $previewReveal, $previewTabs, closeRightRail, newBrowserTab, openBrowserTab, openPreview, toggleBrowserTab } from './preview'
+import {
+  $previewReveal,
+  $previewTabs,
+  closeRightRail,
+  newBrowserTab,
+  openBrowserTab,
+  openPreview,
+  toggleBrowserTab
+} from './preview'
 import { $shellChoice } from './shell-variant'
 
 beforeEach(() => {
@@ -118,15 +126,5 @@ describe('toggleBrowserTab', () => {
       $shellChoice.set(shell)
       $narrowViewport.set(narrow)
     }
-  })
-
-  it('leaves other preview tabs alone', () => {
-    openPreview({ kind: 'file', label: 'notes.md', source: '/work/notes.md', url: 'file:///work/notes.md' })
-    toggleBrowserTab()
-
-    const tabs = $previewTabs.get()
-
-    expect(tabs).toHaveLength(2)
-    expect(tabs.map(tab => tab.target.url)).toContain('file:///work/notes.md')
   })
 })

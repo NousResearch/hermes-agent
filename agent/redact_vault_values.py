@@ -35,7 +35,7 @@ def register_vault_redaction_value(value) -> None:
     can echo the value back into model context. Also registers the form a text input normalizes
     it to (CR/LF stripped), since that is what the page holds.
     """
-    if not isinstance(value, str) or not value:
+    if not isinstance(value, str) or not value.strip():  # " " would scrub every space
         return
     normalized = value.replace("\r", "").replace("\n", "")
     with _VAULT_REDACTION_LOCK:
@@ -64,7 +64,7 @@ def vault_values(scope: str) -> tuple[str, ...]:
 
 def redact_registered_vault_values(text: str) -> str:
     """Exact-substring scrub of every vault secret value registered for the current profile."""
-    if not isinstance(text, str) or not text:
+    if not _VAULT_REDACTION_VALUES or not isinstance(text, str) or not text:
         return text
     for value in vault_values(vault_scope()):
         if value in text:

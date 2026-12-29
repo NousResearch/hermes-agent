@@ -134,6 +134,10 @@ export function isPeerInstanceWindow(search = typeof window === 'undefined' ? ''
 // renderer, not a full peer (⌘⇧N) and not a subagent watcher.
 export const isMainWindow = (): boolean => !isAuxiliaryWindow() && !isPeerInstanceWindow() && !isWatchWindow()
 
+/** The app's own window, launched onto this machine: what it kept from the last launch is its own
+ *  (`localProfile`, from the main process), so it can show that before a gateway answers. */
+export const launchesOnThisMachine = (): boolean => isMainWindow() && Boolean(window.hermesDesktop?.localProfile)
+
 // Set by Electron only for an explicit "Open profile in new window". An
 // ordinary ⌘⇧N peer also carries profile/connectionId (its boot seed) but not
 // this marker, so a later device/profile selection stays the New-session
@@ -173,6 +177,43 @@ export function windowConnectionOverride(): null | string {
   }
 }
 
+const RESTARTED = 'restarted'
+
+/** This window restarted on one gateway (restartOnConnection), so its launch preference has no say. */
+export function isRestartedWindow(): boolean {
+  return new URLSearchParams(window.location.search).get(RESTARTED) === '1'
+}
+
+/** Reload this window without the gateway it was opened on. */
+export const reloadWithoutLaunchRoute = (): void => restartWindow(null)
+
+/** Reload this window on *connectionId*, on the profile every gateway has. */
+export const restartOnConnection = (connectionId: string): void => restartWindow(connectionId)
+
+/** Electron keeps its own record of the window's gateway, and a profile-less boot follows it, so set
+ *  that along with the address. `location.replace`, as a native window is file://. */
+function restartWindow(connectionId: null | string): void {
+  window.hermesDesktop?.setActiveConnectionRoute?.(
+    connectionId ? { connectionId, profile: 'default', registryScoped: true } : null
+  )
+  const url = new URL(window.location.href)
+
+  for (const param of ['profile', 'connectionId', 'profileWindow', RESTARTED]) {
+    url.searchParams.delete(param)
+  }
+
+  if (connectionId || (window.hermesDesktop?.remoteOnlyBackend && isMainWindow())) {
+    url.searchParams.set(RESTARTED, '1')
+  }
+
+  // Replacing an address that already ends in a #route with itself never leaves the page.
+  if (url.href === window.location.href) {
+    window.location.reload()
+  } else {
+    window.location.replace(url)
+  }
+}
+
 // Explicit (connectionId, profile) owner route carried by a secondary session
 // pop-out URL (`?win=secondary&connectionId=<id>&profile=<profile>`). Cache-free
 // like windowProfileOverride() so tests and location changes stay honest.
@@ -189,6 +230,34 @@ export function secondaryWindowOwnerRoute(
     const connectionId = params.get('connectionId')?.trim() || ''
 
     if (!connectionId) {
+      return null
+    }
+
+    return { connectionId, profile: params.get('profile')?.trim() || 'default' }
+  } catch {
+    return null
+  }
+}
+
+export function relayedWindowOwnerRoute(
+  search = typeof window === 'undefined' ? '' : window.location.search
+): { connectionId: string; profile: string } | null {
+  const secondary = secondaryWindowOwnerRoute(search)
+
+  if (secondary) {
+    return secondary
+  }
+
+  try {
+    const params = new URLSearchParams(search)
+
+    if (params.get('peer') !== '1' || params.get('profileWindow') !== '1') {
+      return null
+    }
+
+    const connectionId = params.get('connectionId')?.trim() || ''
+
+    if (!connectionId || connectionId === LOCAL_CONNECTION_ID) {
       return null
     }
 

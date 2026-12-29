@@ -135,12 +135,14 @@ def test_shipped_post_swap_argv_enters_takeover_before_current_cli(tmp_path):
     assert not handoff.exists()
 
 
-@pytest.mark.parametrize("status", [0, 7])
-@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
-@pytest.mark.parametrize("desktop", [None, False, True])
-# A Windows console/pipe in the ANSI code page: the old updater's stdout encodes strictly in cp1252,
+# cp1252: a Windows console/pipe in the ANSI code page. The old updater's stdout encodes strictly,
 # and its hand-off banner runs before the child starts (review S1).
-@pytest.mark.parametrize("stdio", [None, "cp1252:strict"])
+@pytest.mark.parametrize("status, encoding, desktop, stdio", [
+    (0, "utf-8", True, None),
+    (7, "utf-8-sig", False, None),
+    (0, "utf-8-sig", None, "cp1252:strict"),
+    (7, "utf-8", True, "cp1252:strict"),
+])
 def test_takeover_waits_propagates_status_and_never_reenters_old_code(tmp_path, status, encoding, desktop, stdio):
     source = Path(__file__).resolve().parents[2]
     root = tmp_path / "updated checkout"

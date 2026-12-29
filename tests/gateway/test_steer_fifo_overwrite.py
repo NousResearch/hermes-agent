@@ -1,12 +1,8 @@
 """Regression tests for #75164 — /steer fallback must not overwrite FIFO head.
 
 Uses the real gateway test fixtures (tests/gateway/test_steer_command.py) to
-exercise both /steer fallback paths through _handle_message, proving that a
-pre-queued Q1/Q2 survives a /steer Q3 dispatch.
-
-Covers:
-- pending-sentinel path (agent not booted yet) -> _enqueue_fifo preserves Q1
-- no-steer() path (agent lacks steer()) -> _enqueue_fifo preserves Q1
+exercise the /steer fallback through _handle_message while the agent has not booted
+yet, proving that a pre-queued Q1/Q2 survives a /steer Q3 dispatch.
 """
 from __future__ import annotations
 
@@ -20,7 +16,6 @@ from tests.gateway.test_steer_command import (
     _make_source,
 )
 from gateway.session import build_session_key
-from unittest.mock import MagicMock
 
 
 def _prequeue(runner, adapter, sk):
@@ -69,26 +64,3 @@ async def test_steer_pending_sentinel_preserves_fifo_head():
     overflow = runner._session_state(sk).conversation.queued_events
     texts = [msg.text for msg in overflow]
     assert texts == ["Q2", "wait up"], f"FIFO order broken: {texts}"
-
-
-@pytest.mark.asyncio
-async def test_steer_no_steer_method_preserves_fifo_head():
-    """Issue #75164: no-steer() fallback must not overwrite pre-queued Q1."""
-    runner, adapter = _make_runner(_session_entry())
-    sk = build_session_key(_make_source())
-
-    # Bare mock with NO steer() method
-    runner._running_agents[sk] = MagicMock(spec=[])
-
-    _prequeue(runner, adapter, sk)
-
-    result = await runner._handle_message(
-        _make_event("/steer fallback", channel_context="ctx3")
-    )
-    assert result is not None
-    assert "queued" in result.lower()
-
-    assert adapter._pending_messages[sk].text == "Q1"
-    overflow = runner._session_state(sk).conversation.queued_events
-    texts = [msg.text for msg in overflow]
-    assert texts == ["Q2", "fallback"], f"FIFO order broken: {texts}"

@@ -153,18 +153,29 @@ export function computeAgentChatLimits(input: AgentChatBudgetInput): Record<stri
 }
 /** The chats an agent card shows: its `limit` most recent, plus any further down that must stay in
  *  reach (selected or working chat unconditionally; extra unread rows bounded by `maxSoftKeep` so
- *  unread cron/background bursts never blow past the cap). Order is kept. */
+ *  unread cron/background bursts never blow past the cap). Order is kept.
+ *  Rows matching `uncounted` (such as open provisional drafts) stay governed by `keep` without
+ *  consuming one of the `limit` slots reserved for stored chats. */
 export function capAgentChats<T>(
   rows: readonly T[],
   limit: number,
   keep: (row: T) => boolean,
-  options?: { softKeep?: (row: T) => boolean; maxSoftKeep?: number }
+  options?: { softKeep?: (row: T) => boolean; maxSoftKeep?: number; uncounted?: (row: T) => boolean }
 ): T[] {
   const softKeep = options?.softKeep
   const maxSoftKeep = options?.maxSoftKeep ?? MAX_FOLDED_UNREAD_KEEP
+  const uncounted = options?.uncounted
+  let counted = 0
   let softKept = 0
 
-  return rows.filter((row, index) => {
+  return rows.filter(row => {
+    if (uncounted?.(row)) {
+      return keep(row)
+    }
+
+    const index = counted
+    counted += 1
+
     if (index < limit || keep(row)) {
       return true
     }

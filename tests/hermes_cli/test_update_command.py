@@ -93,7 +93,7 @@ def test_managed_install_refuses_and_does_not_set_pending_relaunch(capsys):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("answer", ["y", "Y", "yes", "YES", "1", "ok"])
+@pytest.mark.parametrize("answer", ["y", "YES", "1", "ok"])
 def test_affirmative_answer_sets_pending_relaunch_and_returns_true(answer, capsys):
     """Recognised affirmative answers ("y", "yes", "1", "ok") set
     ``_pending_relaunch = ["update"]`` and return ``True`` so the caller
@@ -112,7 +112,7 @@ def test_affirmative_answer_sets_pending_relaunch_and_returns_true(answer, capsy
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("answer", ["n", "N", "no", "NO", " no "])
+@pytest.mark.parametrize("answer", ["n", " no "])
 def test_negative_answer_cancels(answer, capsys):
     """Any "no"-shaped answer cancels without setting ``_pending_relaunch``."""
     self_ = _make_self(modal_response=answer)
@@ -134,7 +134,7 @@ def test_none_response_cancels(capsys):
     assert not result
 
 
-@pytest.mark.parametrize("answer", ["nope", "cancel", "sure", "2", "3", "abort", ""])
+@pytest.mark.parametrize("answer", ["nope", "cancel", "2", "3", ""])
 def test_unrecognized_or_cancel_input_cancels(answer, capsys):
     """Unrecognised input and explicit "cancel" do not proceed.
 

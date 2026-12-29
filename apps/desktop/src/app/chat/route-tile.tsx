@@ -13,7 +13,14 @@ import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { runtimeTranslations, type Translations, useI18n } from '@/i18n'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
-import { $routeTiles, closeRouteTile, type RouteTile } from '@/store/route-tiles'
+import { LinkPaneContext } from '@/lib/external-link'
+import {
+  $routeTiles,
+  closeRouteTile,
+  ROUTE_TILE_PREFIX,
+  type RouteTile,
+  watchOnePagePerSide
+} from '@/store/route-tiles'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
 
 import { connectionsCopy } from '../capabilities/connectors/redesign/connections-copy'
@@ -113,6 +120,20 @@ function BuiltinPageTitle({ page }: { page: BuiltinPage }) {
   return <>{portal ? page.label(t) : page.title}</>
 }
 
+// A page docked beside the chat is still a page: its links (dialogs included)
+// open where a page's links open, whatever route the window shows.
+function RouteTileFrame({ children }: { children: ReactNode }) {
+  return (
+    <RouteTileContext.Provider value={true}>
+      <LinkPaneContext.Provider value="page">
+        <div className="h-full min-h-0 w-full" data-route-tile="">
+          {children}
+        </div>
+      </LinkPaneContext.Provider>
+    </RouteTileContext.Provider>
+  )
+}
+
 export function RouteTilePane({ path }: { path: string }) {
   const builtin = BUILTIN_PAGES[path]
 
@@ -124,27 +145,23 @@ export function RouteTilePane({ path }: { path: string }) {
 
   if (builtin) {
     return (
-      <RouteTileContext.Provider value={true}>
-        <div className="h-full min-h-0 w-full" data-route-tile="">
-          <ContribBoundary id={path}>
-            <Suspense fallback={null}>
-              <ContribRender render={builtin.render} />
-            </Suspense>
-          </ContribBoundary>
-        </div>
-      </RouteTileContext.Provider>
+      <RouteTileFrame>
+        <ContribBoundary id={path}>
+          <Suspense fallback={null}>
+            <ContribRender render={builtin.render} />
+          </Suspense>
+        </ContribBoundary>
+      </RouteTileFrame>
     )
   }
 
   if (contrib) {
     return (
-      <RouteTileContext.Provider value={true}>
-        <div className="h-full min-h-0 w-full" data-route-tile="">
-          <ContribBoundary id={path}>
-            <ContribRender render={contrib.render} />
-          </ContribBoundary>
-        </div>
-      </RouteTileContext.Provider>
+      <RouteTileFrame>
+        <ContribBoundary id={path}>
+          <ContribRender render={contrib.render} />
+        </ContribBoundary>
+      </RouteTileFrame>
     )
   }
 
@@ -159,14 +176,13 @@ export function RouteTilePane({ path }: { path: string }) {
 // Route tile -> pane contribution sync (call once from the app root).
 // ---------------------------------------------------------------------------
 
-/** Keep pane contributions mirroring `$routeTiles`. Call once from the root. */
-export const watchRouteTiles = paneMirror<RouteTile>({
+const mirrorRouteTiles = paneMirror<RouteTile>({
   source: $routeTiles,
   // A tile restored before its plugin route registers must pick up the
   // contribution's title once it lands, not keep the humanized-path fallback.
   also: [$routesVersion],
   key: t => t.path,
-  prefix: 'route-tile',
+  prefix: ROUTE_TILE_PREFIX,
   dir: t => t.dir,
   minWidth: '22rem',
   title: routeTitle,
@@ -176,3 +192,10 @@ export const watchRouteTiles = paneMirror<RouteTile>({
   render: path => <RouteTilePane path={path} />,
   close: closeRouteTile
 })
+
+/** Keep pane contributions mirroring `$routeTiles`, one page per side of the chat
+ *  (a drag or a restored layout included). Call once from the root. */
+export function watchRouteTiles() {
+  mirrorRouteTiles()
+  watchOnePagePerSide()
+}

@@ -140,6 +140,28 @@ def test_x_search_extracts_inline_url_citations(monkeypatch):
         }
     ]
 
+def test_x_search_answer_excludes_commentary_narration(monkeypatch):
+    """xAI returns the model's pre-search narration as its own ``phase: commentary`` message item
+    (sometimes also glued into a top-level ``output_text``); the answer is the final message only."""
+    from plugins.web.xai.x_search import x_search_tool
+
+    def _msg(phase, text):
+        return {"type": "message", "phase": phase, "content": [{"type": "output_text", "text": text}]}
+
+    payload = {
+        "output_text": "I'll search X for that.\n\nxAI shipped Grok 5.",
+        "output": [_msg("commentary", "I'll search X for that."), _msg("final_answer", "xAI shipped Grok 5.")],
+    }
+    monkeypatch.setenv("XAI_API_KEY", "xai-test-key")
+    monkeypatch.setattr("requests.post", lambda *a, **k: _FakeResponse(payload))
+
+    assert json.loads(x_search_tool(query="what did xai ship"))["answer"] == "xAI shipped Grok 5."
+
+    # Narration is all the reply holds (a final message without text): it is returned, never an empty answer.
+    payload = {"output": [_msg("commentary", "I found no posts."), _msg("final_answer", "")]}
+    assert json.loads(x_search_tool(query="what did xai ship"))["answer"] == "I found no posts."
+
+
 def test_x_search_returns_structured_http_error(monkeypatch):
     from plugins.web.xai.x_search import x_search_tool
 
@@ -347,6 +369,28 @@ def test_x_search_bearer_helper_falls_back_to_oauth_without_api_key(monkeypatch)
     monkeypatch.setattr(
         "hermes_cli.config.get_env_value",
         lambda name, default=None: default,
+    )
+    _install_fake_oauth_pool(monkeypatch, oauth_token)
+
+    api_key, base_url, source = _resolve_xai_bearer()
+    assert (api_key, base_url, source) == (
+        oauth_token,
+        "https://api.x.ai/v1",
+        "xai-oauth",
+    )
+
+
+def test_x_search_honors_explicit_oauth_provider_selection(monkeypatch):
+    """HADESK-652: explicit x_search.provider='xai-oauth' prefers OAuth over XAI_API_KEY."""
+    from plugins.web.xai.x_search import _resolve_xai_bearer
+
+    paid_key = _xcred("paid")
+    oauth_token = _xcred("oauth")
+
+    monkeypatch.setenv("XAI_API_KEY", paid_key)
+    monkeypatch.setattr(
+        "plugins.web.xai.x_search._load_x_search_config",
+        lambda: {"provider": "xai-oauth"},
     )
     _install_fake_oauth_pool(monkeypatch, oauth_token)
 

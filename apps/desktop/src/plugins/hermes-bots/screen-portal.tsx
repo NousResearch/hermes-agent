@@ -12,7 +12,7 @@
 import { Codicon, host, useValue } from '@hermes/plugin-sdk'
 import type { RpcEvent } from '@hermes/plugin-sdk'
 import type { PaletteContribution, ProfileGroupRoute } from '@hermes/plugin-sdk'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
 
 import { $lastRoster, botSelectionKey } from './data'
 import { type BotsText, botsText, useBots } from './i18n'
@@ -91,9 +91,9 @@ const TONE_ICON: Record<PortalTone, string> = {
 }
 
 const TONE_DOT: Record<PortalTone, string> = {
-  live: 'bg-emerald-500',
-  human: 'bg-red-500',
-  other: 'bg-amber-500',
+  live: 'bg-ds-success',
+  human: 'bg-ds-danger',
+  other: 'bg-ds-warning',
   off: 'bg-(--ui-text-quaternary)',
   missing: 'bg-(--ui-text-quaternary)',
   unsupported: 'bg-(--ui-text-quaternary)',
@@ -543,8 +543,11 @@ function useStableScreenWatchBot(bot: RosterRow): RosterRow {
 }
 
 export function useScreenPortalState(bot: RosterRow) {
-  const all = useValue($screenState)
-  const state = screenStateFor(all, bot)
+  // One agent's entry, not the whole cache: every other agent's answer replaces the cache too.
+  const state = useSyncExternalStore(
+    listener => $screenState.listen(listener),
+    () => screenStateFor($screenState.get(), bot)
+  )
   const status = state?.status ?? null
   const watchBot = useStableScreenWatchBot(bot)
 

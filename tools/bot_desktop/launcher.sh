@@ -132,6 +132,13 @@ sed -i "s|HERMES_BD_WALLPAPER_PLACEHOLDER|$HERMES_BD_WALLPAPER|" "$X/xfce4-deskt
 # Own panel layout (a layout on disk also suppresses the first-run "Welcome to the panel" dialog):
 # top bar = menu · tasks · tray · clock; bottom dock = only launchers whose program exists on this
 # host, the browser pinned to the one the bot drives so a human lands in the bot's own browser profile.
+# The Browser icon is the browser's own logo (Chromium ships product_logo_48.png beside its binary): the
+# Xfce icon theme has no `internet-web-browser`, so the named icon draws as a blank window.
+browser_icon=internet-web-browser
+if [[ -n "${HERMES_BD_BROWSER_EXEC:-}" ]]; then
+  logo="$(dirname "$(readlink -f "$HERMES_BD_BROWSER_EXEC")")/product_logo_48.png"
+  [[ -r "$logo" ]] && browser_icon="$logo"
+fi
 if [[ ! -e "$X/xfce4-panel.xml" ]]; then
   L="$XDG_CONFIG_HOME/xfce4/panel"; mkdir -p "$L"
   dock_ids=(); n=20
@@ -148,7 +155,7 @@ if [[ ! -e "$X/xfce4-panel.xml" ]]; then
   # The bot's browser: runtime.py resolves the executable the agent's browser runs plus the profile's
   # persistent user-data-dir, so a human taking over lands in the bot's own cookie jar.
   [[ -n "${HERMES_BD_BROWSER_EXEC:-}" ]] && \
-    add_launcher "Browser" internet-web-browser "$HERMES_BD_BROWSER_EXEC" "${HERMES_BD_BROWSER_EXEC_LINE:-}" && \
+    add_launcher "Browser" "$browser_icon" "$HERMES_BD_BROWSER_EXEC" "${HERMES_BD_BROWSER_EXEC_LINE:-}" && \
     echo "$n" > "$L/.hermes-browser-launcher"
   add_launcher "Files" system-file-manager "thunar"
   add_launcher "Text Editor" accessories-text-editor "mousepad"
@@ -244,7 +251,8 @@ fi
 if [[ -n "${HERMES_BD_BROWSER_EXEC:-}" && -n "${HERMES_BD_BROWSER_EXEC_LINE:-}" && -r "$L/.hermes-browser-launcher" ]]; then
   bn="$(cat "$L/.hermes-browser-launcher")"
   d="$L/launcher-$bn/hermes.desktop"
-  [[ -f "$d" ]] && sed -i "s|^Exec=.*|$(printf '%s' "$HERMES_BD_BROWSER_EXEC_LINE" | sed 's/[&|\\]/\\&/g')|" "$d"
+  [[ -f "$d" ]] && sed -i -e "s|^Exec=.*|$(printf '%s' "$HERMES_BD_BROWSER_EXEC_LINE" | sed 's/[&|\\]/\\&/g')|" \
+    -e "s|^Icon=.*|Icon=$(printf '%s' "$browser_icon" | sed 's/[&|\\]/\\&/g')|" "$d"
 fi
 
 # Tests seed the config tree on a fake PATH and stop here (no X server needed).

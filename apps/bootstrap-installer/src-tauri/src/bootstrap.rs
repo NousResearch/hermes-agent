@@ -50,10 +50,28 @@ pub struct StartBootstrapArgs {
     /// Optional override for HERMES_HOME. Tests use this; production
     /// almost always falls back to the OS default.
     pub hermes_home: Option<String>,
+    /// The welcome screen's "Run Hermes in the background at login" box
+    /// (checked by default). Decides the gateway stage's service flag.
+    #[serde(default = "default_true")]
+    pub install_gateway_service: bool,
 }
 
 fn default_true() -> bool {
     true
+}
+
+/// The gateway stage's explicit service choice. Both install.ps1 and
+/// install.sh accept the PowerShell spelling, like `-NonInteractive`; the
+/// choice lets the stage run under `-NonInteractive`. Other stages get none.
+fn gateway_service_arg(stage: &str, install_gateway_service: bool) -> Option<&'static str> {
+    if !stage.eq_ignore_ascii_case("gateway") {
+        return None;
+    }
+    Some(if install_gateway_service {
+        "-InstallGatewayService"
+    } else {
+        "-NoGatewayService"
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -885,6 +903,9 @@ async fn run_bootstrap(
         if args.include_desktop {
             stage_args.push("-IncludeDesktop".to_string());
         }
+        if let Some(flag) = gateway_service_arg(&stage.name, args.install_gateway_service) {
+            stage_args.push(flag.to_string());
+        }
 
         // A Windows PowerShell host can occasionally terminate with raw status
         // 0xffffffff while a long-running native child (npm / Playwright) is
@@ -1266,6 +1287,27 @@ fn truncate(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gateway_stage_carries_the_service_choice_and_other_stages_none() {
+        use super::gateway_service_arg;
+        assert_eq!(gateway_service_arg("gateway", true), Some("-InstallGatewayService"));
+        assert_eq!(gateway_service_arg("gateway", false), Some("-NoGatewayService"));
+        assert_eq!(gateway_service_arg("setup", true), None);
+        assert_eq!(gateway_service_arg("desktop", false), None);
+    }
+
+    #[test]
+    fn start_bootstrap_args_default_to_installing_the_gateway_service() {
+        let args: super::StartBootstrapArgs =
+            serde_json::from_str(r#"{"commit":null,"branch":null,"hermes_home":null}"#).unwrap();
+        assert!(args.install_gateway_service);
+        let args: super::StartBootstrapArgs = serde_json::from_str(
+            r#"{"commit":null,"branch":null,"hermes_home":null,"install_gateway_service":false}"#,
+        )
+        .unwrap();
+        assert!(!args.install_gateway_service);
+    }
+
     use super::*;
     #[cfg(windows)]
     use std::io::{Read, Write};

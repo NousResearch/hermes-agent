@@ -172,9 +172,9 @@ COMPRESSION_BEHAVIOUR = [
 
 @pytest.mark.parametrize("case,error,aborted", COMPRESSION_BEHAVIOUR, ids=[c[0] for c in COMPRESSION_BEHAVIOUR])
 def test_compression_behaviour(case, error, aborted):
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100000):
         compressor = ContextCompressor(model="gemini-2.5-flash", provider="gemini", quiet_mode=True, protect_first_n=2,
                                        protect_last_n=2, abort_on_summary_failure=False)
     msgs = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"} for i in range(12)]
@@ -379,6 +379,15 @@ def test_streamed_certificate_failure_is_not_resent_non_streaming(is_async):
     assert (outcome.attempts, outcome.fell_back) == (1, True)  # one doomed connection, then the next provider
 
 
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+def test_streamed_provider_refusal_is_not_resent_non_streaming(is_async):
+    """A Nous 403 refuses the request itself; a non-streaming resend gets the same 403."""
+    refused = sdk(403, "You tried to access something that you don't have permissions for.")
+    with patch("agent.auxiliary_client._aux_progress_active", return_value=True):
+        outcome = run_ladder([refused, refused], provider="nous", is_async=is_async)
+    assert (outcome.attempts, outcome.fell_back) == (1, True)
+
+
 @pytest.mark.parametrize("hook,expected", [
     ({"reason": FailoverReason.model_not_found, "should_fallback": False}, (1, False)),
     ({"reason": FailoverReason.rate_limit, "retryable": False, "should_rotate_credential": True}, (1, True)),
@@ -521,26 +530,26 @@ def test_invalid_answer_classifies_as_incomplete_response():
 def test_tls_certificate_failure_keeps_compressions_session_preserving_abort():
     import ssl
 
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100000):
         compressor = ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=2,
                                        abort_on_summary_failure=False)
     msgs = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"} for i in range(12)]
     error = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
-    with patch("agent.context_compressor.call_llm", side_effect=error):
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=error):
         assert compressor.compress(msgs, current_tokens=999999, force=True) == msgs
     assert compressor._last_summary_network_failure and compressor._last_compress_aborted
 
 
 def test_relay_connection_reset_502_keeps_compressions_session_preserving_abort():
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100000):
         compressor = ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=2,
                                        abort_on_summary_failure=False)
     msgs = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"} for i in range(12)]
-    with patch("agent.context_compressor.call_llm", side_effect=sdk(502, "upstream: connection reset by peer")):
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=sdk(502, "upstream: connection reset by peer")):
         assert compressor.compress(msgs, current_tokens=999999, force=True) == msgs
     assert compressor._last_summary_network_failure
 
@@ -627,7 +636,7 @@ def test_a_rebuilt_retry_is_classified_on_the_request_it_sent():  # e.g. a fast-
     with patch.multiple(
         "agent.auxiliary_client", _resolve_task_provider_model=lambda *_a: ("openrouter", "kimi-k2", None, None, None),
         _get_cached_client=lambda *_a, **_k: (clients[0], "kimi-k2"), _prepare_same_provider_retry=lambda **_k: (
-            clients[1], {"model": "glm-5"}), _recover_provider_pool=lambda _p, _e, **kw: models.append(kw["verdict"].model) or True,
+            clients[1], {"model": "glm-5"}, "openrouter"), _recover_provider_pool=lambda _p, _e, **kw: models.append(kw["verdict"].model) or True,
     ), pytest.raises(openai.APIError):
         call_llm(task="title_generation", messages=_MESSAGES)
     assert models == ["kimi-k2", "glm-5"]  # the verdict models handed to pool rotation, in order
@@ -684,7 +693,7 @@ def test_a_rebuilt_retrys_invalid_answer_is_classified_on_the_request_it_sent(mo
     with patch.multiple(
         "agent.auxiliary_client", _resolve_task_provider_model=lambda *_a: ("openrouter", "kimi-k2", None, None, None),
         _get_cached_client=lambda *_a, **_k: (first, "kimi-k2"), _refresh_provider_credentials=lambda *_a, **_k: True,
-        _prepare_same_provider_retry=lambda **_k: (retry, {"model": "glm-5", "messages": _MESSAGES}),
+        _prepare_same_provider_retry=lambda **_k: (retry, {"model": "glm-5", "messages": _MESSAGES}, "openrouter"),
         _recoverable_pool_provider=lambda *_a, **_k: None, _try_main_agent_model_fallback=lambda *_a, **_k: (None, None, ""),
         _try_configured_fallback_chain=lambda *_a, **_k: (None, None, ""),
     ), pytest.raises(Exception):

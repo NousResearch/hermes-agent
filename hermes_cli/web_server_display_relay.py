@@ -46,7 +46,7 @@ _UNSENDABLE = frozenset({1005, 1006, 1015})
 @dataclass(frozen=True)
 class Admission:
     """One display ticket the gateway at ``api_origin`` minted for a relayed ``/api/ws``. ``admitted``:
-    the browser credential generation that socket was admitted under; None for a native client."""
+    the browser or native login that admitted the socket; None for an unbound grant."""
 
     expires: float
     api_origin: str
@@ -177,7 +177,7 @@ async def _settle(task: asyncio.Task) -> None:
 
 async def relay_display(relay: Any, ws: Any, ticket: str) -> None:
     """Pipe the accepted viewer socket ``ws`` to the gateway that minted ``ticket``."""
-    from hermes_cli.browser_credential import is_current
+    from hermes_cli.webapp_sign_in import is_current
     from hermes_cli.web_server_session_relay import GatewayUnavailable, _reason_text
     from hermes_cli.web_session_sockets import track
 

@@ -1,19 +1,18 @@
 """Tests for acp_adapter.tools — tool kind mapping and ACP content building."""
 
+import json
+
 
 import pytest
 
-from acp_adapter.edit_approval import EditProposal
 from acp_adapter.tools import (
     build_tool_complete,
     build_tool_start,
     build_tool_title,
     extract_locations,
     get_tool_kind,
-    make_tool_call_id,
 )
 from acp.schema import (
-    FileEditToolCallContent,
     ContentToolCallContent,
     ToolCallLocation,
     ToolCallStart,
@@ -32,29 +31,8 @@ COMMON_HERMES_TOOLS = ["read_file", "search_files", "terminal", "patch", "write_
 class TestToolKindMap:
 
 
-
-
-
-
-
-
-
-
     def test_unknown_tool_returns_other_kind(self):
         assert get_tool_kind("nonexistent_tool_xyz") == "other"
-
-
-# ---------------------------------------------------------------------------
-# make_tool_call_id
-# ---------------------------------------------------------------------------
-
-
-class TestMakeToolCallId:
-
-
-    def test_ids_are_unique(self):
-        ids = {make_tool_call_id() for _ in range(100)}
-        assert len(ids) == 100
 
 
 # ---------------------------------------------------------------------------
@@ -69,9 +47,6 @@ class TestBuildToolTitle:
         title = build_tool_title("terminal", {"command": long_cmd})
         assert len(title) < 120
         assert "..." in title
-
-
-
 
 
     def test_unknown_tool_uses_name(self):
@@ -118,30 +93,11 @@ class TestBuildToolStart:
         assert "src/main.py" in item.content.text
 
 
-    def test_auto_approved_edit_start_shows_diff_content(self):
-        """Auto-approved edit starts need the diff because no approval card exists."""
-        args = {"path": "/tmp/acp.txt", "old_string": "old", "new_string": "new"}
-        result = build_tool_start(
-            "tc-auto-edit",
-            "patch",
-            args,
-            edit_diff=EditProposal("patch", "/tmp/acp.txt", "old\n", "new\n", args),
-        )
-
-        assert isinstance(result, ToolCallStart)
-        assert result.kind == "edit"
-        assert len(result.content) == 1
-        item = result.content[0]
-        assert isinstance(item, FileEditToolCallContent)
-        assert item.path == "/tmp/acp.txt"
-        assert item.old_text == "old\n"
-        assert item.new_text == "new\n"
-
-
-
-
-
-
+    def test_v4a_patch_start_defers_the_diff_to_the_approval_card(self):
+        body = ("*** Begin Patch\n*** Update File: src/app.py\n@@\n-old line\n+new line\n"
+                "*** Add File: src/new.py\n+hello\n*** End Patch")
+        result = build_tool_start("tc-1", "patch", {"mode": "patch", "patch": body})
+        assert [item.type for item in result.content] == ["content"]
 
     def test_build_tool_start_for_browser_navigate(self):
         """browser_navigate should emit a polished start event."""
@@ -152,12 +108,6 @@ class TestBuildToolStart:
         assert result.kind == "fetch"
         assert "https://x.com" in result.content[0].content.text
         assert result.raw_input is None
-
-
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -178,21 +128,9 @@ class TestBuildToolComplete:
         assert result.raw_output is None
 
 
-
-
-
-
-
-
     def test_build_tool_complete_marks_returncode_nonzero_as_failed(self):
         result = build_tool_complete("tc-fail", "execute_code", '{"output": "bad", "returncode": 2}')
         assert result.status == "failed"
-
-
-
-
-
-
 
 
     def test_build_tool_complete_for_search_files_formats_matches(self):
@@ -208,11 +146,6 @@ class TestBuildToolComplete:
         assert result.raw_output is None
 
 
-
-
-
-
-
     def test_build_tool_complete_generically_formats_unknown_json_dict_without_raw_output(self):
         result = build_tool_complete(
             "tc-recall-search",
@@ -224,13 +157,6 @@ class TestBuildToolComplete:
         assert "Recall should render as a readable summary" in text
         assert "{\"results\"" not in text
         assert result.raw_output is None
-
-
-
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -251,3 +177,33 @@ class TestExtractLocations:
         args = {"command": "echo hi"}
         locs = extract_locations(args)
         assert locs == []
+
+    def test_search_files_pagination_offset_is_not_a_line(self):
+        locs = extract_locations({"path": "src", "pattern": "x", "offset": 50}, "search_files")
+        assert [(loc.path, loc.line) for loc in locs] == [("src", None)]
+
+    def test_completed_patch_points_at_first_changed_line(self):
+        diff = "--- a//repo/f.txt\n+++ b//repo/f.txt\n@@ -2,5 +2,5 @@\n b\n c\n d\n-e\n+E\n f\n"
+        ok = json.dumps({"success": True, "diff": diff, "resolved_path": "/repo/f.txt"})
+        done = build_tool_complete("tc-p", "patch", ok, function_args={"path": "f.txt"})
+        assert [(loc.path, loc.line) for loc in done.locations] == [("/repo/f.txt", 5)]
+        failed = build_tool_complete("tc-p2", "patch", json.dumps({"error": "old_string not found"}))
+        assert failed.locations is None
+
+    def test_added_text_that_looks_like_a_diff_header_is_not_a_file(self):
+        diff = "--- a//repo/f.txt\n+++ b//repo/f.txt\n@@ -1,3 +1,4 @@\n a\n-old\n+++ marker\n+next\n b\n"
+        ok = json.dumps({"success": True, "diff": diff, "resolved_path": "/repo/f.txt"})
+        done = build_tool_complete("tc-h", "patch", ok)
+        assert [(loc.path, loc.line) for loc in done.locations] == [("/repo/f.txt", 2)]
+
+    def test_a_file_added_after_an_update_starts_at_line_one(self):
+        """``_apply_add`` writes no ``@@`` row, so the new file must not keep the updated file's line."""
+        diff = "--- a//repo/f.txt\n+++ b//repo/f.txt\n@@ -80,2 +80,2 @@\n-e\n+E\n f\n--- /dev/null\n+++ b//repo/new.txt\n+one\n+two"
+        done = build_tool_complete("tc-m", "patch", json.dumps({"success": True, "diff": diff}))
+        assert [(loc.path, loc.line) for loc in done.locations] == [("/repo/f.txt", 80), ("/repo/new.txt", 1)]
+
+    def test_a_deleted_file_is_not_a_place_to_open(self):
+        diff = "--- a//repo/gone.txt\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-old\n"
+        done = build_tool_complete("tc-d", "patch", json.dumps(
+            {"success": True, "diff": diff, "resolved_path": "/repo/gone.txt"}))
+        assert not done.locations

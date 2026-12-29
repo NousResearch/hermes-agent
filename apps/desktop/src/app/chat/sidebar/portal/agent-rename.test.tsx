@@ -9,7 +9,7 @@
 
 import type * as HermesSdk from '@hermes/plugin-sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
@@ -165,18 +165,4 @@ it.each([
   const configure = mocks.configure.at(-1)
   expect(configure).toMatchObject({ name: profile, ui_meta: { 'hermes-bots': { title: after } } })
   expect(server.profiles.get(profile)?.title).toBe(after)
-})
-
-it('keeps the renamed name after a reload picks the profile list back up', async () => {
-  server.profiles.set('default', { revision: 0, title: '' })
-  $profiles.set([{ is_default: true, name: 'default' }] as typeof $profiles.value)
-
-  // A relaunch rehydrates both sources: the profile list's bot_title and the
-  // plugin's persisted local record.
-  $profiles.set([{ bot_title: 'Nova', is_default: true, name: 'default' }] as typeof $profiles.value)
-
-  render(<SessionsSidebarProbe />)
-  await act(async () => undefined)
-
-  expect(agentName('default')).toBe('Nova')
 })

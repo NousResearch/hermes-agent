@@ -101,10 +101,12 @@ function useLiveThumbnail(bot: RosterRow, running: boolean) {
 }
 
 const TONE_RING: Partial<Record<PortalTone, string>> = {
-  human: 'ring-2 ring-red-500/80',
-  other: 'ring-2 ring-amber-500/70'
+  human: 'ring-2 ring-ds-danger/80',
+  other: 'ring-2 ring-ds-warning/70'
 }
 
+// The dot sits on the always-black caption scrim, not on a themed surface, so it keeps fixed
+// bright tints rather than the light/dark ds- status roles.
 const HERO_DOT_CLASS: Partial<Record<PortalTone | 'idle', string>> = {
   human: 'bg-red-400',
   live: 'bg-emerald-400',

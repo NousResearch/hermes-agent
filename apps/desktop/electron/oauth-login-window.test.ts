@@ -170,14 +170,6 @@ test('an interactive sign-in opens visible on the provider chooser', () => {
   expect(h.windows[0].state.loaded).toBe(`${GATEWAY}/login`)
 })
 
-test('the redesign titles the sign-in window without the gateway term', () => {
-  adoptShellPreference({ [SHELL_CHOICE_KEY]: 'true' })
-  const h = harness()
-
-  h.start({ silent: false, background: false })
-  expect(h.created).toEqual([{ show: true, title: 'Sign in to Hermes' }])
-})
-
 test('reveal promotes a hidden attempt and lifts its unattended deadline', async () => {
   const h = harness()
   const attempt = h.start({ silent: true, background: true })

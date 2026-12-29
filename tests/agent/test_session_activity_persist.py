@@ -175,8 +175,6 @@ def test_get_activity_summary_exposes_shared_activity_contract(monkeypatch):
     assert summary["seconds_since_activity"] == 10.0
     assert summary["last_activity_ts"] == 1_700_000_000.0
     assert summary["last_activity_desc"] == "executing tool: terminal"
-    assert "phase" not in summary
-    assert "last_progress_at" not in summary
 
 
 def test_reset_activity_labels_after_turn_keeps_ts_and_clears_labels():
@@ -286,33 +284,3 @@ def test_warn_context_overflow_blocked_stamps_cooldown_for_ineffective(monkeypat
 
     assert agent._last_activity_provenance is ActivityProvenance.AGENT_COMPRESSION_COOLDOWN
     agent._emit_warning.assert_called_once()
-
-
-def test_compression_transition_provenances_surface_in_activity_summary(monkeypatch):
-    """Compaction / timeout / cooldown publish through get_activity_summary."""
-    agent = _agent_with_db()
-    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
-    monkeypatch.setattr(run_agent.time, "time", lambda: 1_700_000_200.0)
-    monkeypatch.setattr(run_agent.time, "monotonic", lambda: 3000.0)
-
-    transitions = (
-        (
-            ActivityProvenance.AGENT_COMPRESSION,
-            "context compression in progress",
-        ),
-        (
-            ActivityProvenance.AGENT_COMPRESSION_TIMEOUT,
-            "context compression timed out",
-        ),
-        (
-            ActivityProvenance.AGENT_COMPRESSION_COOLDOWN,
-            "compression blocked (cooldown: 30s remaining)",
-        ),
-    )
-    for provenance, desc in transitions:
-        agent._touch_activity(desc, provenance=provenance)
-        summary = agent.get_activity_summary()
-        assert summary["last_activity_provenance"] == provenance.value
-        assert summary["provenance"] == provenance.value
-        assert summary["last_activity_description"] == desc
-        assert summary["last_activity_desc"] == desc

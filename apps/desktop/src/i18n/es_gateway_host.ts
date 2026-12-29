@@ -8,6 +8,8 @@ export const esGatewayHost: GatewayHostTranslations = {
   webappHostTitle: 'Host de Hermes',
   webappHostDesc:
     'La Webapp siempre se ejecuta en el host de Hermes que la sirve. Las conexiones guardadas de abajo son la lista de esta máquina, compartida con la app Hermes Desktop; los demás gateways se alcanzan a través de este host.',
+  useTokenInstead: 'Usar un token de sesión',
+  signInInstead: 'Iniciar sesión en su lugar',
   webappOauthPaste: {
     title: 'Terminar de iniciar sesión',
     description:
@@ -56,11 +58,28 @@ export const esGatewayHost: GatewayHostTranslations = {
     modeLanDetail: url => `Los dispositivos de tu wifi abren ${url}. Úsalo solo en una red de confianza.`,
     lanUnencrypted: 'La conexión no está cifrada: otros en esta red podrían leer lo que envías y recibes.',
     noLan: 'Este ordenador no tiene una dirección de red a la que puedan llegar otros dispositivos.',
+    lanMovedTitle: 'La dirección ha cambiado',
+    lanMoved: origin =>
+      `El inicio de sesión sigue registrado para ${origin}, una dirección que este ordenador ya no tiene, así que otros dispositivos no pueden iniciar sesión. Elige Detener y luego Iniciar para registrar la nueva dirección.`,
     modePublic: 'Mi propia URL',
     modePublicDetail: port =>
       `Una dirección HTTPS que ya tengas, como Tailscale Serve o un túnel, que reenvíe a http://127.0.0.1:${port}.`,
     multiAccount: providers =>
       `El inicio de sesión con ${providers} puede admitir más de una cuenta. Quien inicia sesión actúa como tú, con los mismos chats, memoria, agente y terminal. Da a cada persona su propio perfil o instancia de Hermes.`,
     multiAccountDocs: 'Un solo dueño por Hermes'
+  },
+  userDevice: {
+    section: 'Tu ordenador',
+    title: 'Ejecución en este ordenador',
+    description:
+      'Permite que este agente, que se ejecuta en otra máquina, ejecute comandos, lea y edite archivos y use apps en este ordenador. Cada agente tiene su propio ajuste. Las aprobaciones de comandos de Hermes siguen aplicándose.',
+    overviewDescription: 'Ejecutar comandos, editar archivos y usar apps en este ordenador',
+    status: (os, shell) => `${os} · ${shell}`,
+    noGitBash:
+      'Se necesita Git for Windows para ejecutar comandos aquí. Instálalo desde git-scm.com y reinicia Hermes.',
+    computerUseOn: 'El uso del ordenador está disponible.',
+    computerUseOff: 'El uso del ordenador no está instalado en este ordenador.',
+    failed: 'No se pudo cambiar este ajuste',
+    notAsked: 'Aún sin preguntar: Hermes te pregunta la primera vez que este agente intenta usar este ordenador.'
   }
 }

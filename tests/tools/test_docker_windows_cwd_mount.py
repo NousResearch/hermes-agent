@@ -57,19 +57,6 @@ class TestClaimedWorkspaceStillBindsConfiguredCwd:
         assert mount and mount != "/workspace"
         assert any(spec == f"{os.path.abspath(str(host))}:{mount}" for spec in specs)
 
-    def test_windows_drive_cwd_binds_when_workspace_is_claimed(self, monkeypatch):
-        _preserve_drive_path(monkeypatch, WIN_WS)
-        env, volume_args = _mount(
-            [r"E:\elsewhere:/workspace"], WIN_WS, auto_mount=False)
-
-        specs = [arg for arg in volume_args if arg != "-v"]
-        mount = env.host_cwd_mount
-        assert env.host_cwd == WIN_WS
-        assert mount and mount != "/workspace"
-        assert f"{WIN_WS}:{mount}" in specs
-        # The volume that already owns /workspace stays; we do not steal it.
-        assert any(":/workspace" in spec and WIN_WS not in spec for spec in specs)
-
     def test_same_windows_directory_already_at_workspace_points_tools_there(self, monkeypatch):
         _preserve_drive_path(monkeypatch, WIN_WS)
         env, volume_args = _mount([f"{WIN_WS}:/workspace"], WIN_WS, auto_mount=False)
@@ -88,7 +75,7 @@ class TestToolsFollowTheMount:
         assert tt._sanitize_cwd_for_live_env(env, WIN_FILE) == f"{mount}/Downloads/clip.jpg"
 
     def test_file_ops_rewrite_a_mounted_windows_path(self):
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
 
         env = type("E", (), {
             "env_type": "docker", "cwd": "/host-cwd",

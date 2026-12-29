@@ -305,17 +305,21 @@ function relativeTime(ms: number | undefined, u: Translations['updates']): strin
  * The "Hermes Desktop / version / brand mark" hero shared by the About page
  * and the updates overlay, including the bundle-out-of-sync warning. The
  * heading render is injectable so a dialog surface can emit a DialogTitle
- * for its accessible name while About keeps a plain h2.
+ * for its accessible name while About keeps a plain h2. A backend target
+ * names the connected backend's version, the one its update window acts on.
  */
 export function VersionHero({
   renderHeading,
+  target = 'client',
   version
 }: {
   renderHeading?: (heading: string) => ReactNode
+  target?: UpdateTarget
   version: DesktopVersionInfo | null
 }): ReactElement {
   const { t } = useI18n()
   const u = t.updates
+  const shownVersion = target === 'backend' ? version?.backendVersion : version?.appVersion
 
   return (
     <div className="flex flex-col items-center gap-3 pt-6 pb-2 text-center">
@@ -327,7 +331,7 @@ export function VersionHero({
           <h2 className="text-lg font-semibold tracking-tight">{u.appName}</h2>
         )}
         <p className="mt-1 text-xs text-muted-foreground">
-          {version?.appVersion ? u.version(shortVersion(version.appVersion)) : u.versionUnavailable}
+          {shownVersion ? u.version(shortVersion(shownVersion)) : u.versionUnavailable}
           {version?.channel ? ` · ${channelDisplayLabel(version.channel, u)}` : ''}
         </p>
       </div>
@@ -346,9 +350,9 @@ export function VersionBundleNotice({ version }: { version: DesktopVersionInfo |
   }
 
   return (
-    <div className="mx-auto w-full max-w-2xl rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-left text-sm">
+    <div className="mx-auto w-full max-w-2xl rounded-xl border border-ds-warning/40 bg-ds-warning/10 px-4 py-3 text-left text-sm">
       <div className="flex items-start gap-2">
-        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-ds-warning" />
         <div className="min-w-0">
           <p className="font-medium">{version.bundleSwapPending ? u.bundleSwapPending : u.bundleOutOfSync}</p>
           <p className="mt-1 text-xs text-muted-foreground">
@@ -500,7 +504,7 @@ function UpdateStatusCardBody({
         {view.tone === 'available' ? (
           <Codicon className="mt-0.5 size-4 shrink-0 text-primary" name="cloud-download" size="1rem" />
         ) : view.tone === 'error' || view.tone === 'unsupported' ? null : (
-          <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-ds-success" />
         )}
         <div className="min-w-0">
           <p className="font-medium">{view.line}</p>

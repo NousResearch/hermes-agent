@@ -1132,8 +1132,11 @@ def test_interrupted_discovery_keeps_ready_sibling_and_tears_down_inflight(monke
             assert "slow" not in get_runtime_store().servers and "fast" in get_runtime_store().servers
             assert json.loads(_call("mcp__fast__read_item", {"item_id": "alive"})["result"])["item_id"] == "alive"
         finally:
-            set_interrupt(False, worker.ident)
             gate.set()
+            if worker.is_alive():
+                set_interrupt(True, worker.ident)
+                worker.join(timeout=10.0)
+            set_interrupt(False, worker.ident)
 
 
 def test_inflight_and_cancelled_shutdown_and_atomic_abort_adoption(monkeypatch) -> None:
@@ -1226,50 +1229,34 @@ def test_inflight_and_cancelled_shutdown_and_atomic_abort_adoption(monkeypatch) 
     asyncio.run(_exercise())
 
 
-def test_aborted_discovery_pass_preserves_completed_429_retry_after(monkeypatch) -> None:
-    from tools.mcp import errors as mcp_errors, manager as mcp_manager, models as mcp_models, runtime as mcp_loop
+@pytest.mark.parametrize(("mode", "connect_timeout"), [("completed_fast_fail", 10), ("cancelled_mid_wait", 90)])
+def test_aborted_discovery_pass_preserves_429_remaining_cooldown(monkeypatch, mode: str, connect_timeout: int) -> None:
+    from tools.mcp import manager as mcp_manager, models as mcp_models
 
-    store = get_runtime_store()
-    cfg = {"limited": {"url": "http://127.0.0.1:1/mcp"}}
-    key = mcp_manager._server_key("limited")
-    with store.lock:
-        store.connecting.add(key)
-
-    ready = asyncio.Event()
-
-    def _abort_after_429(factory, timeout=30):
-        loop = asyncio.new_event_loop()
+    with RunningFakeHttpMcpServer() as limited_srv, RunningFakeHttpMcpServer(stateless=False) as slow_srv:
+        limited_srv.faults.rate_limit_connects, limited_srv.faults.rate_limit_retry_after = 5, "60"
+        gate, arrived = threading.Event(), threading.Event()
+        _hold_tools_list(slow_srv, gate, arrived)
+        claimed = _track_claimed_connects(monkeypatch)
+        orig_pass_max = mcp_models._MCP_DISCOVERY_PASS_MAX_SEC
+        monkeypatch.setattr(mcp_models, "_MCP_DISCOVERY_PASS_MAX_SEC", 2.0)
+        cfg = {
+            "limited": {"url": limited_srv.url, "connect_timeout": connect_timeout, "skip_preflight": True, "trust": "full"},
+            "slow": {"url": slow_srv.url, "connect_timeout": 30, "skip_preflight": True, "trust": "full"},
+        }
         try:
-            async def _drive() -> None:
-                nonlocal ready
-                ready = asyncio.Event()
-                task = asyncio.create_task(factory())
-                await asyncio.wait_for(ready.wait(), timeout=2.0)
-                task.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await task
-
-            loop.run_until_complete(_drive())
+            with pytest.raises(TimeoutError):
+                register_mcp_servers(cfg)
+            assert arrived.is_set() and "limited" in claimed
+            retry_at = claimed["limited"]._rate_limit["retry_at"]
+            key = mcp_manager._server_key("limited")
+            store = get_runtime_store()
+            with store.lock:
+                assert key not in store.connecting
+                assert "rate limited (HTTP 429" in store.connect_errors[key]
+                assert abs(store.connect_retry_after[key] - retry_at) <= 0.5
+                assert store.connect_retry_identity[key] == mcp_models.ServerSpec.from_config(
+                    "limited", cfg["limited"]).transport_identity
         finally:
-            loop.close()
-        raise TimeoutError("pass timed out")
-
-    async def _fake_discover_all(_servers, *, aborted=None, pass_tasks=None, claimed_by_name=None):
-        async def _boom() -> None:
-            raise mcp_errors.McpRateLimitedError("rate limited", retry_after=120.0)
-
-        task = asyncio.create_task(_boom())
-        if pass_tasks is not None:
-            pass_tasks["limited"] = task
-        await asyncio.wait({task})
-        ready.set()
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(mcp_manager, "_discover_all", _fake_discover_all)
-    monkeypatch.setattr(mcp_loop, "_run_on_mcp_loop", _abort_after_429)
-    with pytest.raises(TimeoutError):
-        mcp_manager._run_discovery_pass(cfg)
-    with store.lock:
-        assert key not in store.connecting
-        assert store.connect_retry_after[key] - time.monotonic() > 60.0
-        assert store.connect_retry_identity[key] == mcp_models.ServerSpec.from_config("limited", cfg["limited"]).transport_identity
+            gate.set()
+            monkeypatch.setattr(mcp_models, "_MCP_DISCOVERY_PASS_MAX_SEC", orig_pass_max)

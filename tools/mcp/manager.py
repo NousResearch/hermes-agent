@@ -680,6 +680,13 @@ def _run_discovery_pass(new_servers: dict[str, dict]) -> None:
                 for _sn in stale:
                     key, task = _server_key(_sn), pass_tasks.get(_sn)
                     err = task.exception() if task is not None and task.done() and not task.cancelled() else None
+                    claimed_rl = next(
+                        (rl for srv in reversed(claimed_by_name.get(_sn, ()))
+                         if (rl := srv._rate_limit_error()) is not None),
+                        None,
+                    )
+                    if claimed_rl is not None and (err is None or _retry_after_from_error(err) is not None):
+                        err = claimed_rl
                     msg = _errors._format_connect_error(err) if err is not None else f"Connection attempt {how} during discovery"
                     _store.connecting.discard(key)
                     _store.connect_errors.setdefault(key, msg)

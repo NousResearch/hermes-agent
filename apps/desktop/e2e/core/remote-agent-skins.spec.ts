@@ -67,54 +67,61 @@ async function openChat(page: Page, agent: string): Promise<void> {
 
 for (const inherited of [null, 'portal']) {
   test(`agents on a remote gateway keep their own skins (saved window theme: ${inherited ?? 'none'})`, async () => {
-    const provider = await startScriptedProvider()
+    const cleanups: (() => Promise<unknown> | unknown)[] = []
     const client = createCoreSandbox('skin-client')
     const homelab = createCoreSandbox('skin-homelab')
-    seedUiPreferences(client.hermesHome, {
-      ...DISCOVERY_SPLASHES_SEEN,
-      ...(inherited && { 'hermes-desktop-theme-v2': inherited })
-    })
-    writeProviderHome(homelab.hermesHome, provider.url, 'gateway:\n  multiplex_profiles: true\n')
-
-    for (const [agent, background] of Object.entries(AGENTS)) {
-      const home = path.join(homelab.hermesHome, 'profiles', agent)
-      writeProviderHome(home, provider.url, `display:\n  skin: ${agent}-skin\n`)
-      writeSkin(home, `${agent}-skin`, background)
-      writeSkin(home, `${agent}-second`, '#103010')
-    }
-
-    execFileSync(process.env.HERMES_E2E_PYTHON || 'python3', ['-c', SEED_CHATS, homelab.hermesHome], {
-      cwd: REPO_ROOT,
-      env: coreAppEnv(homelab)
-    })
-    const remote = await startRemoteBackend(homelab)
-    fs.writeFileSync(
-      path.join(client.userDataDir, 'connections.json'),
-      JSON.stringify({
-        version: 2,
-        primary: 'homelab',
-        launchMode: 'primary',
-        lastUsed: 'homelab',
-        connections: [
-          { id: 'local', kind: 'local', label: 'This device' },
-          {
-            id: 'homelab',
-            kind: 'remote',
-            label: 'Homelab',
-            url: remote.url,
-            authMode: 'token',
-            token: { encoding: 'plain', value: remote.token }
-          }
-        ]
-      }),
-      { encoding: 'utf8', mode: 0o600 }
-    )
-    const { app, page } = await launchCoreApp(coreAppEnv(client))
-
-    const expectSkin = (name: string) =>
-      expect(page.locator('html')).toHaveAttribute('data-hermes-theme', name, { timeout: 15_000 })
+    cleanups.push(client.cleanup, homelab.cleanup)
 
     try {
+      const provider = await startScriptedProvider()
+      cleanups.push(() => provider.close())
+      seedUiPreferences(client.hermesHome, {
+        ...DISCOVERY_SPLASHES_SEEN,
+        ...(inherited && { 'hermes-desktop-theme-v2': inherited })
+      })
+      writeProviderHome(homelab.hermesHome, provider.url, 'gateway:\n  multiplex_profiles: true\n')
+
+      for (const [agent, background] of Object.entries(AGENTS)) {
+        const home = path.join(homelab.hermesHome, 'profiles', agent)
+        writeProviderHome(home, provider.url, `display:\n  skin: ${agent}-skin\n`)
+        writeSkin(home, `${agent}-skin`, background)
+        writeSkin(home, `${agent}-second`, '#103010')
+      }
+
+      execFileSync(process.env.HERMES_E2E_PYTHON || 'python3', ['-c', SEED_CHATS, homelab.hermesHome], {
+        cwd: REPO_ROOT,
+        env: coreAppEnv(homelab)
+      })
+      const remote = await startRemoteBackend(homelab)
+      cleanups.push(() => remote.kill())
+      fs.writeFileSync(
+        path.join(client.userDataDir, 'connections.json'),
+        JSON.stringify({
+          version: 2,
+          primary: 'homelab',
+          launchMode: 'primary',
+          lastUsed: 'homelab',
+          connections: [
+            { id: 'local', kind: 'local', label: 'This device' },
+            {
+              id: 'homelab',
+              kind: 'remote',
+              label: 'Homelab',
+              url: remote.url,
+              authMode: 'token',
+              token: { encoding: 'plain', value: remote.token }
+            }
+          ]
+        }),
+        { encoding: 'utf8', mode: 0o600 }
+      )
+      const { app, page } = await launchCoreApp(coreAppEnv(client))
+      cleanups.push(() => app.close().catch(() => undefined))
+      cleanups.push(() => page.screenshot({ path: test.info().outputPath('window.png') }).catch(() => undefined))
+
+      const expectSkin = (name: string) =>
+        expect(page.locator('html')).toHaveAttribute('data-hermes-theme', name, { timeout: 15_000 })
+
       await waitForInteractive(app, page)
       await openChat(page, 'painter')
       await expectSkin('painter-skin')
@@ -130,12 +137,9 @@ for (const inherited of [null, 'portal']) {
       await openChat(page, 'writer')
       await expectSkin('writer-second')
     } finally {
-      await page.screenshot({ path: test.info().outputPath('window.png') }).catch(() => undefined)
-      await app.close().catch(() => undefined)
-      await remote.kill()
-      await provider.close()
-      client.cleanup()
-      homelab.cleanup()
+      for (const cleanup of cleanups.reverse()) {
+        await cleanup()
+      }
     }
   })
 }

@@ -13,6 +13,7 @@ import {
   $backendCustomCSS,
   $backendProfileSkins,
   $backendThemes,
+  $backgroundSkinSwitch,
   $pendingSkinApply,
   __resetBackendSkinSync
 } from '@/themes/backend-sync'
@@ -235,6 +236,7 @@ describe('handleLifecycleEvent multiplexed profile skins (HADESK-628)', () => {
     expect(handleLifecycleEvent(skinEventCtx('skin.changed', synthwave, { eventProfile: 'default' }))).toBe(true)
 
     expect($pendingSkinApply.get()).toBeNull()
+    expect($backgroundSkinSwitch.get()).toEqual({ name: 'synthwave-84', profile: 'hermes-contributor' })
     expect($backendThemes.get()['synthwave-84']).toBeUndefined()
     expect($backendProfileSkins.get()['hermes-contributor']).toBe('synthwave-84')
 

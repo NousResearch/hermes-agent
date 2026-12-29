@@ -87,6 +87,9 @@ export const $backendProfileSkins = atom<Record<string, string>>({})
 /** One-shot skin name the ThemeProvider should switch to (it clears this). */
 export const $pendingSkinApply = atom<string | null>(null)
 
+/** One-shot skin switch of an agent that is not on screen (the ThemeProvider clears this). */
+export const $backgroundSkinSwitch = atom<null | { name: string; profile: string }>(null)
+
 // Per-owner (gateway connection + profile) last skin name synced from the backend + whether it was
 // ever APPLIED (vs merely seeded at connect). Keyed by owner so seeding or applying one profile's
 // skin, on a multiplexed gateway or on another gateway with the same profile name, never
@@ -111,6 +114,10 @@ const ownerKey = (connection: string, profile: string) => `${connection}${OWNER_
  *  a single-gateway session and a failed reconnect (`$connection` dropped to null) name none.
  *  Reports and activations both resolve through here, so one gateway never sits under two keys. */
 const ownerConnection = (connectionId?: null | string) => connectionId?.trim() || activeConnectionKey
+
+/** Whether `$backendProfileSkins` speaks for `connectionId`'s agents. */
+export const skinConnectionOnScreen = (connectionId?: null | string): boolean =>
+  ownerConnection(connectionId) === activeConnectionKey
 
 // Electron's boot-time local skin (`localSkin`): this computer's `display.skin`, i.e. the local
 // gateway's, read before that gateway reports. It is the boot profile's fallback until the local
@@ -137,6 +144,7 @@ export function __resetBackendSkinSync(): void {
   $backendThemes.set({})
   $backendProfileSkins.set({})
   $pendingSkinApply.set(null)
+  $backgroundSkinSwitch.set(null)
   $backendCustomCSS.set({})
 }
 
@@ -359,8 +367,13 @@ function rememberReport(
   return owner
 }
 
-/** `apply: false` records the connect-time baseline; `apply: true` requests a repaint on a change. */
-function recordApplyBaseline(owner: string, name: string, apply: boolean): void {
+/** `apply: false` records the connect-time baseline; `apply: true` requests a repaint on a change,
+ *  or, for a `background` profile, reports the switch (never an edit of the skin it already has). */
+function recordApplyBaseline(
+  owner: string,
+  name: string,
+  { apply, background, profile }: { apply: boolean; background: boolean; profile: string }
+): void {
   const lastSynced = lastSyncedByOwner.get(owner) ?? null
 
   if (!apply) {
@@ -368,6 +381,16 @@ function recordApplyBaseline(owner: string, name: string, apply: boolean): void 
     // earlier real apply's flag so repeat events can't override a manual switch.
     if (lastSynced?.name !== name || !lastSynced.applied) {
       lastSyncedByOwner.set(owner, { applied: false, name })
+    }
+
+    return
+  }
+
+  if (background) {
+    // The connect-time list leaves out profiles on the stock skin.
+    if (name !== (lastSynced?.name ?? 'default')) {
+      lastSyncedByOwner.set(owner, { applied: true, name })
+      $backgroundSkinSwitch.set({ name, profile })
     }
 
     return
@@ -407,7 +430,7 @@ export function ingestBackendSkin(skin: HermesSkin | undefined | null, options: 
 
   if (owner) {
     // Another gateway only seeds its own baseline; it never requests a repaint.
-    recordApplyBaseline(owner, name, apply && activeConnection)
+    recordApplyBaseline(owner, name, { apply: apply && activeConnection, background, profile: profileKey })
   }
 }
 

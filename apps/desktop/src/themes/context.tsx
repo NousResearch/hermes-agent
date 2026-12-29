@@ -38,8 +38,10 @@ import {
   $backendCustomCSS,
   $backendProfileSkins,
   $backendThemes,
+  $backgroundSkinSwitch,
   $pendingSkinApply,
-  localDisplaySkinProfile
+  localDisplaySkinProfile,
+  skinConnectionOnScreen
 } from './backend-sync'
 import { writeBootPalette } from './boot-palette'
 import { $chatFontFamily, chosenChatFontFamily, resolveChatFontFamily } from './chat-font'
@@ -120,7 +122,12 @@ const promoteUnanimousLegacy = (record: string, legacy: string): void => {
   }
 }
 
-const profilePref = <T extends string>(record: string, legacy: string, normalize: (v: string | null) => T) => {
+const profilePref = <T extends string>(
+  record: string,
+  legacy: string,
+  normalize: (v: string | null) => T,
+  isStock: (value: T) => boolean = () => false
+) => {
   const stored = (profile: string): string | null => {
     promoteUnanimousLegacy(record, legacy)
 
@@ -133,6 +140,14 @@ const profilePref = <T extends string>(record: string, legacy: string, normalize
     /** Whether `profile` has a pick of its own rather than the inherited global one. */
     own: (profile: string): boolean => profile === 'default' || storedStringRecord(record)[profile] != null,
     resolve: (profile: string): T => normalize(stored(profile)),
+    /** Replace `profile`'s value alone, the default one's included, until its next pick. */
+    override: (profile: string, value: string): void => {
+      if (storedString(legacy) === null) {
+        persistString(legacy, '')
+      }
+
+      persistStringRecord(record, { ...storedStringRecord(record), [profile]: value })
+    },
     assign: (profile: string, value: T, mirror = true): void => {
       if (profile !== 'default') {
         if (!mirror && storedString(legacy) === null) {
@@ -140,15 +155,40 @@ const profilePref = <T extends string>(record: string, legacy: string, normalize
           persistString(legacy, '')
         }
         persistStringRecord(record, { ...storedStringRecord(record), [profile]: value })
+
+        if (!mirror) {
+          return
+        }
+
+        if (isStock(value)) {
+          // Stock mirrored from another profile is no window-wide pick: the default profile would
+          // take it for its own. One the global slot already holds stays.
+          if (storedString(legacy) !== value) {
+            persistString(legacy, '')
+          }
+
+          return
+        }
       }
-      if (profile === 'default' || mirror) {
-        persistString(legacy, value)
+
+      const { default: overridden, ...rest } = storedStringRecord(record)
+
+      if (overridden != null) {
+        // The default profile follows the global slot again.
+        persistStringRecord(record, rest)
       }
+
+      persistString(legacy, value)
     }
   }
 }
 
-export const skinPref = profilePref(PROFILE_SKINS_KEY, SKIN_KEY, normalizeSkin)
+export const skinPref = profilePref(
+  PROFILE_SKINS_KEY,
+  SKIN_KEY,
+  normalizeSkin,
+  name => name === defaultSkinName($portalShell.get())
+)
 export const modePref = profilePref(PROFILE_MODES_KEY, MODE_KEY, normalizeMode)
 
 // The bridge's local skin is only a fallback for the profile this window booted
@@ -174,18 +214,26 @@ const fallbackSkin = (profile: string, backendSkins = $backendProfileSkins.get()
 // An agent that only INHERITS the shell's stock theme has no pick either: its own
 // skin wins. Builds that saved a gateway's stock skin as the global pick left
 // that value behind, and it hid every agent's skin.
+const pickOver = (profile: string, saved: null | string, portalShell = $portalShell.get()): null | string =>
+  saved === defaultSkinName(portalShell) && !skinPref.own(profile) ? null : saved
+
 const effectiveSkin = (
   profile: string,
   saved: null | string,
   portalShell = $portalShell.get(),
   backendSkins = $backendProfileSkins.get()
-): null | string => {
-  const inheritsStock = saved === defaultSkinName(portalShell) && !skinPref.own(profile)
-
-  return (inheritsStock ? null : saved) ?? fallbackSkin(profile, backendSkins) ?? saved
-}
+): null | string => pickOver(profile, saved, portalShell) ?? fallbackSkin(profile, backendSkins) ?? saved
 
 const storedSkin = (profile: string): null | string => effectiveSkin(profile, skinPref.stored(profile))
+
+/** The skin an export of `profile` on `connectionId` names: its pick, else the one its gateway
+ *  reported. That one keeps its name even before anything registered it: the archive has its file. */
+export const exportedSkin = (profile: string, connectionId?: null | string): string => {
+  const reported = skinConnectionOnScreen(connectionId) ? $backendProfileSkins.get() : {}
+  const name = effectiveSkin(profile, skinPref.stored(profile), undefined, reported)
+
+  return name && name === fallbackSkin(profile, reported) ? name : normalizeSkin(name)
+}
 
 /** The live profile's committed theme: what the ThemeProvider paints without a preview. */
 export const committedTheme = (): DesktopTheme =>
@@ -757,14 +805,22 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  // A skin the gateway switched an agent to is that agent's, not a pick for the window: with nothing
-  // saved the live fallback already paints it, and a saved pick is replaced for that agent alone.
+  // A skin the gateway switched an agent to is that agent's, not a pick for the window: with no pick
+  // over it the live fallback already paints it, and a saved pick is replaced for that agent alone.
   const followBackendSkin = useCallback((name: string, profile: string) => {
-    setPreview(null)
+    const focused = profile === $focusedWindowProfile.get()
 
-    if (skinPref.stored(profile) !== null) {
-      skinPref.assign(profile, normalizeSkin(name), false)
-      setAppearanceState(readAppearance(profile))
+    if (focused) {
+      setPreview(null)
+    }
+
+    if (pickOver(profile, skinPref.stored(profile)) !== null) {
+      // Raw name: a background agent's skin is not in the registry until that agent is on screen.
+      skinPref.override(profile, RETIRED_SKINS.has(name) ? normalizeSkin(name) : name)
+
+      if (focused) {
+        setAppearanceState(readAppearance(profile))
+      }
     }
   }, [])
 
@@ -793,6 +849,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         $pendingSkinApply.set(null)
       }
     })
+    const stopBackground = $backgroundSkinSwitch.subscribe(change => {
+      if (change) {
+        followBackendSkin(change.name, change.profile)
+        $backgroundSkinSwitch.set(null)
+      }
+    })
     const stopPick = $pendingThemePick.subscribe(name => {
       if (name) {
         commitTheme(name, $focusedWindowProfile.get())
@@ -808,6 +870,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
     return () => {
       stopSkin()
+      stopBackground()
       stopPick()
       stopMode()
     }

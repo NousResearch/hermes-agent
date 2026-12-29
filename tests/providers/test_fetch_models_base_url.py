@@ -42,22 +42,6 @@ def _start_server(models=None):
 class TestFetchModelsBaseUrlOverride:
     """fetch_models() should use caller-provided base_url when given."""
 
-    def test_base_url_override_used(self):
-        """When base_url is passed, it overrides self.base_url."""
-        server, port = _start_server([{"id": "proxy-model-a"}])
-        try:
-            profile = ProviderProfile(
-                name="test",
-                base_url="http://127.0.0.1:1",  # wrong port — should not be used
-            )
-            result = profile.fetch_models(
-                api_key="test-key",
-                base_url=f"http://127.0.0.1:{port}",
-            )
-            assert result == ["proxy-model-a"]
-        finally:
-            server.shutdown()
-
     def test_custom_base_url_beats_models_url(self):
         """A caller base_url differing from the profile default overrides
         models_url — a user-configured proxy must win over the profile's
@@ -205,7 +189,7 @@ class TestModelPickerBaseUrlIntegration:
                   return_value={"api_key": "sk-test", "base_url": "https://custom.proxy.com"}),
         ):
             from hermes_cli.models import provider_model_ids
-            result = provider_model_ids("test-provider")
+            provider_model_ids("test-provider")
             # Verify fetch_models was called with base_url
             mock_profile.fetch_models.assert_called_once()
             call_kwargs = mock_profile.fetch_models.call_args

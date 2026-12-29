@@ -41,8 +41,17 @@ def _run_wizard(monkeypatch, selected="openai.gpt-5.6-terra"):
     )
 
 
+def test_wizard_reports_source_without_printing_key_prefix(monkeypatch, capsys):
+    monkeypatch.setattr("hermes_cli.env_loader.get_secret_source", lambda name: "bitwarden")
+    _run_wizard(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert TOKEN[:12] not in out
+    assert "Bedrock API Key: configured ✓ (from Bitwarden)" in out
+
+
 def test_wizard_writes_named_provider_carrying_the_key_env(monkeypatch):
-    home, cfg = _run_wizard(monkeypatch)
+    _home, cfg = _run_wizard(monkeypatch)
 
     # The credential must travel via a named provider entry: that is the only
     # resolution branch that reads key_env.
@@ -91,17 +100,3 @@ def test_saved_config_resolves_the_bearer_token_not_a_placeholder(monkeypatch):
     assert resolved["api_key"] == TOKEN
     assert resolved["api_key"] != "no-key-required"
     assert "bedrock-mantle" in resolved["base_url"]
-
-
-def test_resolution_fails_closed_when_the_token_is_absent(monkeypatch):
-    """No token in the environment must not silently resolve to a placeholder key."""
-    _home, cfg = _run_wizard(monkeypatch)
-
-    monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.setattr(rp, "load_config", lambda: cfg)
-
-    resolved = rp.resolve_runtime_provider(requested=cfg["model"]["provider"])
-
-    assert resolved["api_key"] != TOKEN

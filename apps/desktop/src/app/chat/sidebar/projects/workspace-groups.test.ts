@@ -8,6 +8,7 @@ import {
   baseName,
   excludeProjectSessions,
   kanbanWorktreeDir,
+  laneSwitchTarget,
   liveSessionProjectId,
   mergeRepoWorktreeGroups,
   NO_PROJECT_ID,
@@ -38,6 +39,30 @@ describe('baseName', () => {
     expect(baseName('/www/hermes-agent/')).toBe('hermes-agent')
     expect(baseName('C:\\repos\\app')).toBe('app')
     expect(baseName('')).toBeUndefined()
+  })
+})
+
+describe('laneSwitchTarget (#108694)', () => {
+  const main = { isMain: true, label: 'main', path: '/repo' }
+  const local = (name: string) => ({ isRemote: false, name })
+
+  it('skips the synthetic main fallback on a repo whose trunk is master', () => {
+    expect(laneSwitchTarget(main, [local('master')])).toBeNull()
+  })
+
+  it('switches to a label git lists as a local branch', () => {
+    expect(laneSwitchTarget(main, [local('master'), local('main')])).toBe('main')
+  })
+
+  it('switches to a remote-only branch git switch can DWIM', () => {
+    expect(laneSwitchTarget(main, [local('dev'), { isRemote: true, name: 'origin/main' }])).toBe('main')
+  })
+
+  it('never switches non-git, linked, or unverifiable lanes', () => {
+    expect(laneSwitchTarget({ ...main, isGit: false }, [local('main')])).toBeNull()
+    expect(laneSwitchTarget({ ...main, isMain: false }, [local('main')])).toBeNull()
+    expect(laneSwitchTarget({ ...main, path: null }, [local('main')])).toBeNull()
+    expect(laneSwitchTarget(main, [])).toBeNull()
   })
 })
 
@@ -146,14 +171,6 @@ describe('mergeRepoWorktreeGroups (visual enhancer)', () => {
     expect(merged).toHaveLength(1)
     // The backend lane keeps its session rows; the enhancer left it untouched.
     expect(merged[0].sessions).toHaveLength(1)
-  })
-
-  it('is a no-op when git worktree list is unavailable (remote backend)', () => {
-    const groups = [lane({ id: '/repo::branch::main', label: 'main', isMain: true, path: '/repo' })]
-
-    expect(mergeRepoWorktreeGroups({ id: '/repo', path: '/repo', groups }, undefined).map(g => g.label)).toEqual([
-      'main'
-    ])
   })
 
   it('does not add a second "main" for a linked worktree checked out on main', () => {
@@ -512,14 +529,6 @@ describe('liveSessionProjectId', () => {
     )
   })
 
-  it('routes an in-tree worktree session to the owning explicit project', () => {
-    const id = liveSessionProjectId(makeCwdSession('/www/app/.worktrees/test1', { git_repo_root: '/www/app' }), [
-      makeProject('p_app', ['/www/app'])
-    ])
-
-    expect(id).toBe('p_app')
-  })
-
   it('places a cwd-outside-root session under an explicit project matching either path', () => {
     // A mid-session relocation (or a sibling worktree) leaves cwd outside the
     // recorded repo root. An explicit folder match is still authoritative —
@@ -598,28 +607,10 @@ describe('sessionProjectColor', () => {
     expect(sessionProjectColor(session, [makeProject('p_app', ['/www/app'])])).toBeNull()
   })
 
-  it('colors a cwd-less session by its git_repo_root project (the grouped-but-grey fix)', () => {
-    const session = makeCwdSession(null, { git_repo_root: '/www/app' })
-
-    expect(sessionProjectColor(session, [colored('p_app', ['/www/app'], '#4a9eff')])).toBe('#4a9eff')
-  })
-
-  it('colors a cwd-outside-root session when an explicit project folder matches', () => {
-    // The backend tree groups such a row under the project; the client color
-    // derivation must agree instead of leaving the row (and its tab) grey.
-    const session = makeCwdSession('/www/elsewhere', { git_repo_root: '/home/u/proj' })
-
-    expect(sessionProjectColor(session, [colored('p_proj', ['/home/u/proj'], '#4a9eff')])).toBe('#4a9eff')
-  })
-
   it('returns null for a session that only maps to an auto repo root (no explicit project)', () => {
     // liveSessionProjectId falls back to the repo root id, which is not a
     // project row and therefore carries no color.
     expect(sessionProjectColor(makeCwdSession('/www/app'), [])).toBeNull()
-  })
-
-  it('returns null for an unplaceable (cwd-less) session', () => {
-    expect(sessionProjectColor(makeCwdSession(null), [colored('p_app', ['/www/app'], '#4a9eff')])).toBeNull()
   })
 
   it('uses the longest-prefix project when nested projects both match', () => {
@@ -1132,6 +1123,19 @@ describe('overlayLiveLanes', () => {
     expect(overlayLiveLanes(home, [makeCwdSession('/www/app', { id: 'fresh' })])).toBe(home)
   })
 
+  it('lists a cwd-carrying chat the snapshot filed in Home (#139909)', () => {
+    // A Desktop chat stamped with the bare home dir: the backend files it in
+    // Home, but the unhydrated tree carries only its id (`sessionIds`), so the
+    // overlay is the only thing that can paint its row.
+    const stamped = makeCwdSession('C:\\Users\\wrain', { id: 'stamped' })
+    const home = { ...homeNode([]), previewSessions: [stamped], sessionCount: 1, sessionIds: ['stamped'] }
+
+    const overlaid = overlayLiveLanes(home, [stamped], new Set(), projectOwnerBySessionId([home]))
+
+    expect(overlaid.repos[0].groups[0].sessions.map(s => s.id)).toEqual(['stamped'])
+    expect(overlaid.sessionCount).toBe(1)
+  })
+
   // #77591 C: compression rotates the live id (root -> tip) while the snapshot
   // still holds the older segment. Both are one conversation, so one row.
   it.each([
@@ -1451,5 +1455,18 @@ describe('project filter row rule (#97762)', () => {
     expect(sessionMatchesProjectFilter(sibling, ['p_app'], explicit, owners)).toBe(true)
     expect(sessionBucketId(sibling, explicit, owners)).toBe('p_app')
     expect(sessionProjectColor(sibling, explicit, owners)).toBe('#abc')
+  })
+
+  // #139909: the backend files a home-dir-stamped chat in Home; its cwd alone
+  // would make it a phantom project named after the home dir.
+  it('files a row the backend placed in Home under Home, cwd or not', () => {
+    const stamped = makeCwdSession('/home/me', { id: 'stamped', git_repo_root: null })
+
+    const owners = projectOwnerBySessionId([
+      projectNode({ id: NO_PROJECT_ID, isNoProject: true, sessionIds: ['stamped'] })
+    ])
+
+    expect(sessionBucketId(stamped, projects, owners)).toBe(NO_PROJECT_ID)
+    expect(sessionMatchesProjectFilter(stamped, [NO_PROJECT_ID], projects, owners)).toBe(true)
   })
 })

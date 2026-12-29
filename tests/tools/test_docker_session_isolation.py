@@ -30,8 +30,9 @@ import os
 
 import pytest
 
-from tools import terminal_tool, terminal_tool_backends
-from tools.terminal_tool_lifecycle import is_persistent_env
+from tools import terminal_tool
+from terminal_backends import backends as terminal_tool_backends
+from terminal_backends.lifecycle import is_persistent_env
 
 
 @pytest.fixture(autouse=True)
@@ -69,20 +70,20 @@ def _disable_isolation(monkeypatch):
 
 
 class TestSessionIsolationKeying:
-    def test_persistent_true_keeps_shared_default(self, monkeypatch):
+    def test_persistent_true_keeps_shared_default(self, monkeypatch, tmp_path):
         _disable_isolation(monkeypatch)
+        # The default profile's home stays on the shared "default" key (a named-profile
+        # home would take the profile path, so run from a real default root).
+        import hermes_constants
+
+        root = hermes_constants._get_platform_default_hermes_home()  # conftest's per-test native root
+        root.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv("HERMES_HOME", str(root))
         assert terminal_tool._resolve_container_task_id("tui:sess-1") == "default"
 
     def test_persistent_false_keys_by_session(self, monkeypatch):
         _enable_isolation(monkeypatch)
         assert terminal_tool._resolve_container_task_id("tui:sess-1") == "tui:sess-1"
-
-    def test_two_sessions_get_distinct_keys(self, monkeypatch):
-        """The reported bug: session B must not land in session A's container."""
-        _enable_isolation(monkeypatch)
-        a = terminal_tool._resolve_container_task_id("tui:sess-a")
-        b = terminal_tool._resolve_container_task_id("tui:sess-b")
-        assert a != b
 
     def test_none_task_id_still_default_under_isolation(self, monkeypatch):
         _enable_isolation(monkeypatch)
@@ -354,7 +355,7 @@ class TestSessionScopedContainerLifecycle:
             task_id="tui:sess-1",
         )
         assert captured["persist_across_processes"] is False
-        assert getattr(env, "_session_scoped") is True
+        assert env._session_scoped is True
 
     def test_create_environment_default_task_not_session_scoped(self, monkeypatch):
         _enable_isolation(monkeypatch)

@@ -67,7 +67,7 @@ def _openrouter_headless_code(auth_url: str) -> str:
     return code
 
 
-def _openrouter_loopback_code(auth_url_params: Dict[str, str], *, open_browser: bool, timeout_seconds: float) -> str:
+def _openrouter_loopback_code(auth_url_params: dict[str, str], *, open_browser: bool, timeout_seconds: float) -> str:
     nonce = secrets.token_urlsafe(16)
     path = f"/callback/{nonce}"
     handler_cls, result = _make_loopback_callback_handler(path, display_name="OpenRouter")
@@ -98,7 +98,7 @@ def _openrouter_loopback_code(auth_url_params: Dict[str, str], *, open_browser: 
     return code
 
 
-def _openrouter_pkce_login(*, open_browser: bool = True, timeout_seconds: float = 300.0) -> Dict[str, Any]:
+def _openrouter_pkce_login(*, open_browser: bool = True, timeout_seconds: float = 300.0) -> dict[str, Any]:
     """Run the PKCE flow and return ``{"api_key": ...}`` for the credential-pool add path."""
     code_verifier = _pkce_code_verifier()
     params = {"code_challenge": _pkce_code_challenge(code_verifier), "code_challenge_method": "S256"}
@@ -108,3 +108,25 @@ def _openrouter_pkce_login(*, open_browser: bool = True, timeout_seconds: float 
         code = _openrouter_loopback_code(params, open_browser=open_browser, timeout_seconds=timeout_seconds)
     print("Exchanging the authorization code for an OpenRouter API key...")
     return {"api_key": _openrouter_exchange_code(code, code_verifier)}
+
+
+def _openrouter_pconfig():
+    """OpenRouter is absent from PROVIDER_REGISTRY (its model flow synthesizes this same pconfig)."""
+    from hermes_cli.auth import ProviderConfig
+
+    return ProviderConfig(id="openrouter", name="OpenRouter", auth_type="api_key", api_key_env_vars=("OPENROUTER_API_KEY",))
+
+
+def get_openrouter_auth_status() -> dict[str, Any]:
+    """``hermes auth status openrouter``: the API-key resolution every registry provider gets, the env
+    var, then the credential pool a ``hermes auth add openrouter`` key lands in."""
+    from hermes_cli.auth import get_api_key_provider_status
+
+    return get_api_key_provider_status("openrouter", _openrouter_pconfig())
+
+
+def resolve_openrouter_api_key() -> str:
+    """The OpenRouter key that resolution finds (env var, then the credential pool), or ``""``."""
+    from hermes_cli.auth import _resolve_api_key_provider_secret
+
+    return _resolve_api_key_provider_secret("openrouter", _openrouter_pconfig())[0]

@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import math
 from copy import deepcopy
 from typing import Any
 
-MOA_MARKER_PREFIX = "__HERMES_MOA_TURN_V1__"
+from utils.booleans import parse_bool
+
+
+def _coerce_bool(value: Any, default: bool = True) -> bool:
+    """Retained for catalog plugin compatibility (hermes-council imports hermes_cli.moa_config._coerce_bool)."""
+    if value is not None and not isinstance(value, str):
+        return bool(value)
+    return parse_bool(value, default)
+
+
 DEFAULT_MOA_PRESET_NAME = "default"
 
 DEFAULT_MOA_REFERENCE_MODELS: list[dict[str, str]] = [
-    {"provider": "openai-codex", "model": "gpt-5.5"},
+    {"provider": "openai-codex", "model": "gpt-6.1-sol"},
     {"provider": "openrouter", "model": "deepseek/deepseek-v4-pro"}]
 
 DEFAULT_MOA_AGGREGATOR: dict[str, str] = {
@@ -109,17 +117,6 @@ def _clean_reasoning_effort(value: Any) -> str | None:
     if parsed is None:
         return None
     return "none" if parsed.get("enabled") is False else parsed.get("effort")
-
-
-def _coerce_bool(value: Any, default: bool = True) -> bool:
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        text = value.strip().lower()
-        return True if text in {"1", "true", "yes", "on"} else False if text in {"0", "false", "no", "off"} else default
-    return bool(value)
 
 
 def _slot_problem(slot: Any) -> str | None:
@@ -238,6 +235,29 @@ _FLAT_PRESET_KEYS = (
     "fanout", "enabled")
 
 
+# Aggregator slot fields ``_clean_slot`` reads, accepted under any preset name (the schema walk only
+# knows the seeded ``default`` preset's provider/model). As there, a slot left without provider or model
+# is dropped by the normalizer and the default aggregator applies. The ``fanout`` mapping keys keep the
+# notice: ``n`` only takes effect beside ``mode: every_n`` (either one alone normalizes to ``user_turn``),
+# and ``fanout every_n:N`` sets the cadence in one write.
+_AGGREGATOR_SLOT_FIELDS = frozenset({"provider", "model", "reasoning_effort"})
+
+
+def is_preset_field_path(parts: list[str]) -> bool:
+    """True for a split ``moa.presets.<name>.<field>`` path whose field ``_normalize_preset`` reads, or
+    ``moa.presets.<name>.aggregator.<slot field>``.
+
+    ``<name>`` may be anything except blank or whitespace-padded: :func:`normalize_moa_config` strips
+    names, so a ``" review "`` entry would silently replace the ``review`` preset. Such a path is
+    not a field path and keeps the unknown-key notice.
+    """
+    if len(parts) not in (4, 5) or parts[:2] != ["moa", "presets"] or parts[3] not in _FLAT_PRESET_KEYS:
+        return False
+    if not parts[2] or parts[2] != parts[2].strip():
+        return False
+    return len(parts) == 4 or (parts[3] == "aggregator" and parts[4] in _AGGREGATOR_SLOT_FIELDS)
+
+
 # When the reference fan-out runs. "user_turn" (default) runs the advisors ONCE per user turn (the original
 # MoA shape, and the cheapest cadence — #67199): the aggregator gets their upfront plan-level advice, then
 # acts alone for the rest of the tool loop. "per_iteration" re-runs the advisors whenever the advisory view
@@ -291,6 +311,37 @@ def resolve_moa_preset(config: Any, name: str | None = None) -> dict[str, Any]:
     return deepcopy(preset)
 
 
+def skip_deep_merge(prefix: str, key: str) -> bool:
+    """True when the generic missing-config recursion must NOT descend into this section key.
+
+    ``moa.presets`` is a named map; a present-but-partial user map is authoritative
+    (see :func:`apply_user_moa_presets`), so the new-key probe must not imply a
+    union into it.
+    """
+    return prefix == "moa" and key == "presets"
+
+
+def apply_user_moa_presets(merged: dict[str, Any], raw: Any) -> None:
+    """Treat an explicit user MoA preset map as authoritative.
+
+    ``moa.presets`` is a named map. Generic default merging must not union the
+    schema's built-in names into a user map, because that resurrects presets
+    the user deleted. An omitted ``moa.presets`` key still receives defaults;
+    an explicit empty map remains empty. Called by the config load/merge paths
+    right after ``_deep_merge``.
+    """
+    raw_moa = raw.get("moa") if isinstance(raw, dict) else None
+    if not isinstance(raw_moa, dict) or "presets" not in raw_moa:
+        return
+    raw_presets = raw_moa.get("presets")
+    if not isinstance(raw_presets, dict):
+        return
+    merged_moa = merged.get("moa")
+    if not isinstance(merged_moa, dict):
+        return
+    merged_moa["presets"] = deepcopy(raw_presets)
+
+
 def exact_moa_preset_name(config: Any, text: str) -> str | None:
     """Return the preset name iff ``text`` exactly matches an *enabled* preset.
 
@@ -306,18 +357,6 @@ def exact_moa_preset_name(config: Any, text: str) -> str | None:
         return None
     preset = normalize_moa_config(config)["presets"].get(wanted)
     return None if preset is None or not preset.get("enabled", True) else wanted
-
-
-def decode_moa_turn(message: Any) -> tuple[str, dict[str, Any] | None]:
-    """Decode a hidden /moa one-shot marker."""
-    if not isinstance(message, str) or not message.startswith(MOA_MARKER_PREFIX):
-        return message, None
-    encoded = message[len(MOA_MARKER_PREFIX):].strip()
-    try:
-        payload = json.loads(base64.urlsafe_b64decode(encoded.encode("ascii")).decode("utf-8"))
-    except Exception:
-        return message, None
-    return str(payload.get("prompt") or ""), _normalize_preset(payload.get("config") or {})
 
 
 def moa_usage() -> str:

@@ -1,4 +1,4 @@
-"""OpenAI GPT Image 2 and 2.5 Flare/Sunburst quality tiers;
+"""OpenAI GPT Image 2 and 2.5/2.6 Flare/Sunburst quality tiers;
 base64 output → image cache. Selection: ``OPENAI_IMAGE_MODEL`` → ``image_gen.openai.model`` →
 ``image_gen.model`` → :data:`DEFAULT_MODEL`; an id outside the catalog is sent verbatim.
 Endpoint: ``image_gen.openai.base_url`` → the named endpoint ``image_gen.openai.provider`` →
@@ -10,7 +10,8 @@ from __future__ import annotations
 import io
 import logging
 import os
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from agent.secret_scope import get_secret, get_secret_str
 from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio, success_response
@@ -27,27 +28,58 @@ MODELS = {
     **{key: {**meta, "api_model": API_MODEL} for key, meta in GPT_IMAGE_2_TIERS.items()},
     **{
         model if quality == "auto" else f"{model}-{quality}": {
-            "display": f"GPT Image 2.5 {name} ({quality.title()})",
+            "display": f"GPT Image {version} {name} ({quality.title()})",
             "speed": speed,
             "strengths": strengths,
             "api_model": model,
             "quality": quality,
         }
+        for version in ("2.5", "2.6")
         for model, name, speed, strengths in (
-            ("gpt-image-2.5-flare", "Flare", "Fast", "Everyday image generation and editing"),
-            ("gpt-image-2.5-sunburst", "Sunburst", "Slower", "Precision generation and editing"),
+            (f"gpt-image-{version}-flare", "Flare", "Fast", "Everyday image generation and editing"),
+            (f"gpt-image-{version}-sunburst", "Sunburst", "Slower", "Precision generation and editing"),
         )
         for quality in ("auto", "low", "medium", "high", "xhigh", "max")
     },
 }
 
 
-def _resolve_model() -> Tuple[str, Dict[str, Any]]:
+# OpenAI shuts gpt-image-2 down on 2027-02-10 and names the 2.6 pair as its replacement; Flare is the
+# everyday one (developers.openai.com/api/docs/deprecations). gpt-image-2 is used until OpenAI refuses it.
+SUCCESSOR_API_MODEL = "gpt-image-2.6-flare"
+
+
+def _model_is_gone(exc: Exception, base_url: str) -> bool:
+    """OpenAI's answer for a model it has shut down blames ``model`` (a wrong URL's 404 does not). A custom
+    endpoint's refusal is its own business, so it stays an error."""
+    host = urlsplit(base_url).hostname or "" if base_url else "api.openai.com"
+    return (host == "api.openai.com" or host.endswith(".api.openai.com")) and (
+        getattr(exc, "status_code", None) in {400, 404} and getattr(exc, "param", None) == "model")
+
+
+def _call_past_shutdown(call: Callable[..., Any], request: dict[str, Any], base_url: str) -> Any:
+    """``call(**request)``, repeated on the named replacement when OpenAI no longer serves gpt-image-2.
+    ``request["model"]`` names the model that answered."""
+    try:
+        return call(**request)
+    except Exception as exc:
+        if request["model"] != API_MODEL or not _model_is_gone(exc, base_url):
+            raise
+        logger.warning("OpenAI no longer serves %s; using %s instead. Pick a 2.6 model in `hermes tools` "
+                       "to silence this.", API_MODEL, SUCCESSOR_API_MODEL)
+    request["model"] = SUCCESSOR_API_MODEL
+    images = request.get("image") or []
+    for file in images if isinstance(images, list) else [images]:
+        file.seek(0)  # the refused upload already read them
+    return call(**request)
+
+
+def _resolve_model() -> tuple[str, dict[str, Any]]:
     return resolve_static_model(
         MODELS, DEFAULT_MODEL, env_var="OPENAI_IMAGE_MODEL", config_key="openai", passthrough=True)
 
 
-def _named_endpoint(name: str) -> Tuple[str, str]:
+def _named_endpoint(name: str) -> tuple[str, str]:
     """``(base_url, api_key)`` of the user-declared custom endpoint *name* (``providers:`` /
     ``custom_providers:``), so image generation reuses a chat endpoint's URL and credential without
     duplicating the key into OpenAI variables (#83080). Unknown name → ``("", "")`` with a warning."""
@@ -62,7 +94,7 @@ def _named_endpoint(name: str) -> Tuple[str, str]:
     return str(entry.get("base_url") or "").strip().rstrip("/"), api_key
 
 
-def _resolve_endpoint() -> Tuple[str, str]:
+def _resolve_endpoint() -> tuple[str, str]:
     """``(base_url, api_key)`` — ``image_gen.openai.base_url`` → ``OPENAI_BASE_URL`` → ``""`` (SDK default);
     the env var named by ``image_gen.openai.key_env`` → ``OPENAI_API_KEY``. Only the var NAME lives in
     config.yaml; ``is_available()`` and ``generate()`` share this so they cannot disagree (#65309)."""
@@ -83,7 +115,7 @@ def _build_client(openai: Any, base_url: str, api_key: str) -> Any:
     projects with a model allow-list, and the key already carries the project (#60748)."""
     from agent.process_bootstrap import build_keepalive_http_client
 
-    kwargs: Dict[str, Any] = {"api_key": api_key, "default_headers": {"OpenAI-Project": ""}}
+    kwargs: dict[str, Any] = {"api_key": api_key, "default_headers": {"OpenAI-Project": ""}}
     if base_url:
         kwargs["base_url"] = base_url
     http_client = build_keepalive_http_client(base_url)
@@ -92,12 +124,12 @@ def _build_client(openai: Any, base_url: str, api_key: str) -> Any:
     return openai.OpenAI(**kwargs)
 
 
-def _load_image_bytes(ref: str) -> Tuple[bytes, str]:
+def _load_image_bytes(ref: str) -> tuple[bytes, str]:
     """Load ``(data, filename)`` from a URL, data URI or local path; raises on IO/network error."""
     ref = ref.strip()
     lower = ref.lower()
     if lower.startswith(("http://", "https://")):
-        from tools.url_safety import create_ssrf_safe_client, is_safe_url
+        from utils.url_safety import create_ssrf_safe_client, is_safe_url
 
         if not is_safe_url(ref):
             raise ValueError(f"Image reference URL failed the SSRF safety check: {ref}")
@@ -138,21 +170,21 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
     price = "varies"
     setup = dict(
         name="OpenAI", badge="paid",
-        tag="GPT Image 2 / 2.5 Flare / 2.5 Sunburst — text-to-image & image editing",
+        tag="GPT Image 2 / 2.5 & 2.6 Flare / Sunburst — text-to-image & image editing",
         key="OPENAI_API_KEY", prompt="OpenAI API key", url="https://platform.openai.com/api-keys")
 
     def is_available(self) -> bool:
         return bool(_resolve_endpoint()[1]) and openai_importable()
 
-    def capabilities(self) -> Dict[str, Any]:
+    def capabilities(self) -> dict[str, Any]:
         # images.edit() accepts up to 16 source images.
         return {"modalities": ["text", "image"], "max_reference_images": 16}
 
     def generate(
         self, prompt: str, aspect_ratio: str = DEFAULT_ASPECT_RATIO, *,
-        image_url: Optional[str] = None, reference_image_urls: Optional[List[str]] = None,
+        image_url: Optional[str] = None, reference_image_urls: Optional[list[str]] = None,
         **kwargs: Any,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         prompt = (prompt or "").strip()
         aspect = resolve_aspect_ratio(aspect_ratio)
         if not prompt:
@@ -178,7 +210,7 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
         # gpt-image-2 returns b64_json unconditionally and REJECTS
         # ``response_format`` as an unknown parameter. Don't send it.
         # A custom (non-catalog) model id carries no quality tier: gateways reject unknown enum values.
-        request: Dict[str, Any] = dict(model=meta["api_model"], prompt=prompt, size=size, n=1)
+        request: dict[str, Any] = dict(model=meta["api_model"], prompt=prompt, size=size, n=1)
         if meta["quality"] is not None:
             request["quality"] = meta["quality"]
         if is_edit:
@@ -189,14 +221,17 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
             request["image"] = files if len(files) > 1 else files[0]
         verb, call = ("edit", client.images.edit) if is_edit else ("generation", client.images.generate)
         try:
-            response = call(**request)
+            response = _call_past_shutdown(call, request, base_url)
         except Exception as exc:
             logger.debug("OpenAI image %s failed", verb, exc_info=True)
             return fail(f"OpenAI image {'editing' if is_edit else 'generation'} failed: {exc}", "api_error")
 
+        if request["model"] != meta["api_model"]:
+            tier_id = "-".join(filter(None, (request["model"], meta["quality"])))
+            fail = error_factory("openai", aspect, model=tier_id, prompt=prompt)
         # gpt-image bills per text/image token; the tier id is a Hermes label, the API model prices.
         # Recorded before extraction/save: the tokens are billed whether or not an image came back.
-        record_token_usage(getattr(response, "usage", None), model=meta["api_model"], provider="openai")
+        record_token_usage(getattr(response, "usage", None), model=request["model"], provider="openai")
         data = getattr(response, "data", None) or []
         if not data:
             return fail("OpenAI returned no image data", "empty_response")
@@ -207,7 +242,7 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
             model=tier_id, prompt=prompt, aspect=aspect, log=logger)
         if err:
             return err
-        extra: Dict[str, Any] = {"size": size, "quality": meta["quality"]}
+        extra: dict[str, Any] = {"size": size, "quality": meta["quality"]}
         if getattr(first, "revised_prompt", None):
             extra["revised_prompt"] = first.revised_prompt
         return success_response(

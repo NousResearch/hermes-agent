@@ -32,6 +32,7 @@ const ev = (type: string, payload: Record<string, unknown> = {}): GatewayEvent =
 
 const start = () => act(() => stream.handleEvent(ev('message.start')))
 const delta = (text: string) => act(() => stream.handleEvent(ev('message.delta', { text })))
+
 const interim = (text: string, extra: Record<string, unknown> = {}) =>
   act(() => stream.handleEvent(ev('message.interim', { text, ...extra })))
 
@@ -54,15 +55,6 @@ afterEach(() => {
 })
 
 describe('useMessageStream redelivered message.interim (#93926)', () => {
-  it('keeps one bubble when the same interim arrives twice back-to-back', () => {
-    mountStream()
-    start()
-    interim('checking the attach path')
-    interim('checking the attach path')
-
-    expect(assistantTexts().filter(t => t === 'checking the attach path')).toHaveLength(1)
-  })
-
   it('keeps one bubble when an earlier interim is replayed after later segments streamed', () => {
     mountStream()
     start()

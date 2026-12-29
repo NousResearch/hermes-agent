@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   $sidebarGrouping,
@@ -21,6 +22,24 @@ import { $showAllProfiles } from './profile'
 beforeEach(() => {
   $showAllProfiles.set(false)
   resetSidebarView()
+})
+
+describe('a view saved before the cost option was removed', () => {
+  it.each([
+    { saved: ['cost'], shown: ['preview', 'updated'] },
+    { saved: ['cost', 'tokens'], shown: ['tokens'] },
+    { saved: [], shown: [] }
+  ])('orders by recency and shows $shown for $saved', async ({ saved, shown }) => {
+    window.localStorage.setItem('hermes.desktop.sidebarSortKey', 'cost')
+    window.localStorage.setItem('hermes.desktop.sidebarRowMeta', JSON.stringify(saved))
+    vi.resetModules()
+
+    const layout = await import('./layout')
+
+    layout.$sidebarOrdering.listen(() => {})
+    expect(layout.$sidebarOrdering.get()).toBe('updated')
+    expect(layout.$sidebarRowMeta.get()).toEqual(shown)
+  })
 })
 
 describe('the sidebar as it ships', () => {
@@ -51,9 +70,9 @@ describe('the sidebar as it ships', () => {
 
   it('is what reset puts back — every knob, not just the filters', () => {
     setSidebarGrouping('project')
-    setSidebarOrdering('cost')
+    setSidebarOrdering('tokens')
     toggleSidebarRowMeta('updated')
-    toggleSidebarRowMeta('cost')
+    toggleSidebarRowMeta('tokens')
     toggleSidebarStatusFilter('working')
 
     resetSidebarView()

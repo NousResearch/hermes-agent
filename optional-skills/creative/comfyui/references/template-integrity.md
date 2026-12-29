@@ -198,9 +198,9 @@ nodes.
   `object_info` locally before building workflows.
 - Cloud is ~4x faster — prefer Cloud for batch runs unless local is needed
   for debugging.
-- Cloud `/api/view` returns **302 redirect to signed GCS URL** — use
-  `curl -s -L` to follow and download. Python `urllib` fails with 401
-  (forwards auth headers to GCS CDN).
+- Cloud `/api/view` returns a **302 redirect to a signed GCS URL**. Fetch
+  the signed URL separately without `X-API-Key`, as shown in
+  [Download Output](rest-api.md#download-output).
 - `COMFY_CLOUD_API_KEY` is only in the terminal/bash env, not in the Python
   sandbox. Use subprocess or terminal scripts for Cloud API calls.
 - Cloud free tier processes jobs **sequentially** (1 at a time). Submit all,

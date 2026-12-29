@@ -100,6 +100,7 @@ describe('Stop: the screen shows the partial the session saves (#121594)', () =>
     emit({ payload: { status: 'interrupted', text: 'Hello there' }, session_id: SID, type: 'message.complete' })
 
     expect(assistantTexts()).toEqual(['Hello there'])
+    expect(stream.state().messages.filter(message => message.role === 'assistant' && !message.hidden)[0].localOnly).toBe(true)
   })
 
   it('never shortens or rewrites the shown partial', async () => {

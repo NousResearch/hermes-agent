@@ -7,6 +7,25 @@ from dataclasses import dataclass
 
 
 @dataclass
+class RouteAttemptTally:
+    """Failed logical requests on one route this turn (``on_session_end`` ``failure_attempts``).
+
+    Owned by the turn loop state, so it outlives the per-iteration ``TurnRetryState`` and the
+    retry budget, which repairs, transport rebuilds and auto-recovery cycles reset; only a new
+    route visit (``route_verdicts.route_visit``) restarts it. Transport-internal replays inside
+    one request (stream reconnects, the non-streaming re-issue after a 5xx) are not counted."""
+
+    route_visit: int | None = None
+    count: int = 0
+
+    def record(self, route_visit: int) -> int:
+        if route_visit != self.route_visit:
+            self.route_visit, self.count = route_visit, 0
+        self.count += 1
+        return self.count
+
+
+@dataclass
 class TurnRetryState:
     """One-shot recovery guards + restart signals for a single API-call attempt.
 
@@ -23,29 +42,40 @@ class TurnRetryState:
     # refusal, and one route re-read after a wrong-host refusal (``anon_on_paid_host``).
     welcome_model_switch_attempted: bool = False
     welcome_route_heal_attempted: bool = False
-    copilot_auth_retry_attempted: bool = False
-    # Copilot surfaces a stale credential as a 400 ``model_not_available_for_integrator``
-    # / ``model_not_supported``, not a 401 — separate guard from the 401 one.
-    copilot_stale_cred_retry_attempted: bool = False
+    # Provider-profile runtime refresh (``refresh_runtime_credentials``): one 401 refresh, and a
+    # separate one for a non-auth error the profile reads as a stale credential.
+    provider_auth_refresh_attempted: bool = False
+    provider_stale_refresh_attempted: bool = False
     vertex_auth_retry_attempted: bool = False
 
     # Format / payload recovery guards
     thinking_sig_retry_attempted: bool = False
-    invalid_encrypted_content_retry_attempted: bool = False
-    native_compaction_reject_retry_attempted: bool = False
+    # Route-scoped one-shot repairs: the route visit (``route_verdicts.route_visit``) each was spent on.
+    # A route change resets the verdicts and starts a new visit, which re-arms them.
+    invalid_encrypted_content_retry_visit: int | None = None
+    native_compaction_reject_retry_visit: int | None = None
     image_shrink_retry_attempted: bool = False
+    audio_too_large_retry_attempted: bool = False
+    payload_image_shrink_attempts: int = 0
     multimodal_tool_content_retry_attempted: bool = False
-    reasoning_mandatory_retry_attempted: bool = False
+    reasoning_mandatory_retry_visit: int | None = None
+    # The rung's retry went out at a level the route's 400 listed; and the drop after that was refused too.
+    reasoning_clamp_visit: int | None = None
+    reasoning_clamp_drop_visit: int | None = None
     oauth_1m_beta_retry_attempted: bool = False
     llama_cpp_grammar_retry_attempted: bool = False
 
     # Transport / rate-limit recovery
     primary_recovery_attempted: bool = False
     has_retried_429: bool = False
+    # Credit-limited 402 ("can only afford N tokens") already retried with a lowered output cap.
+    affordable_402_clamp_attempted: bool = False
     # Persistent 401/403 already escalated to the fallback chain once this attempt.
     auth_failover_attempted: bool = False
     # Post-exhaustion auto-recovery cycles spent on this API call (agent.auto_recovery_cycles caps it).
     auto_recovery_cycles_used: int = 0
+    # Seconds this API call already spent waiting for the network (agent.offline_wait_minutes caps it).
+    offline_waited_s: float = 0.0
 
     # Restart signals (read by the outer loop after the attempt)
     restart_with_compressed_messages: bool = False

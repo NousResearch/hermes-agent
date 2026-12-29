@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import venv
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -67,3 +68,23 @@ def test_project_interpreter_keeps_runtime_dependencies_out(runtime_dependency, 
     ))
     assert result["status"] == "success", result
     assert "True user-dependency" in result["output"]
+
+
+@pytest.mark.parametrize("newer_selected", [False, True])
+def test_packed_dependency_imports_in_kernel(runtime_dependency, monkeypatch, newer_selected):
+    """Bundles pack SDKs into archives listed in a .pth file, which PYTHONPATH doesn't process."""
+    if newer_selected:  # PM selected a generation this process hasn't adopted
+        running = next(p for p in runtime_dependency.parents if p.name == "venv")
+        newer = running.parents[1] / "newer" / "venv"
+        site_packages(newer).mkdir(parents=True)
+        (newer / "pyvenv.cfg").write_text((running / "pyvenv.cfg").read_text(encoding="utf-8"), encoding="utf-8")
+        runtime_facts_path(Path(code_execution_env.__file__).resolve().parents[1]).write_text(
+            json.dumps({"packages": {"venv": {"environment": str(newer)}}}), encoding="utf-8")
+    with zipfile.ZipFile(runtime_dependency / "packed_fixture.hpkg", "w") as archive:
+        archive.writestr("packed_fixture/__init__.py", "VALUE = 'packed-dependency'\n")
+    (runtime_dependency / "_hermes_hpkg.pth").write_text("packed_fixture.hpkg\n", encoding="utf-8")
+    monkeypatch.setattr(code_execution_tool, "_load_config", lambda: {"mode": "strict", "timeout": 15})
+    result = json.loads(code_execution_tool.execute_code(
+        "import packed_fixture\nprint(packed_fixture.VALUE)", task_id="pm-packed-import"))
+    assert result["status"] == "success", result
+    assert "packed-dependency" in result["output"]

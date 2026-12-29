@@ -1,6 +1,7 @@
 'use client'
 
 import { type ToolCallMessagePartProps, useAuiState } from '@assistant-ui/react'
+import type { ConnectionTargetLaunchKind } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
@@ -10,10 +11,10 @@ import {
   CONNECTOR_CARD_PHASES,
   MARK_LABEL,
   reissueConnectionTarget,
-  useConnectionOwner,
   useConnectorFocusHandoff
 } from '@/components/assistant-ui/connector-tool'
 import { ToolFallback } from '@/components/assistant-ui/tool/fallback'
+import { useConnectionOwner } from '@/components/assistant-ui/use-connection-owner'
 import { WIDGET_SHELL_CLASS } from '@/components/chat/widget-shell'
 import { Button } from '@/components/ui/button'
 import { ConnectorCard, ConnectorRow, type ConnectorRowAction, ConnectorSummary } from '@/components/ui/connector-card'
@@ -24,42 +25,51 @@ import { Loader2 } from '@/lib/icons'
 import { prettyName } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import {
+  connectionOpOf,
   type ConnectionOwner,
   type ConnectionRequest,
   type ConnectionTarget,
   type ConnectionTargetState,
-  continueConnectionRequest,
   respondToConnectionRequest,
-  sessionConnectionRequest
+  skipRemainingTargets,
+  toolConnectionRequest
 } from '@/store/connection-request'
 import { notifyError } from '@/store/notifications'
-import { invalidateMcpSuggestionIndex } from '@/store/suggestion-providers/mcp'
 
 import { selectMessageRunning } from './tool/fallback-model'
 import { parseMaybeObject } from './tool/fallback-model/format'
 
 type SetupAction = McpTarget['action']
+type DisplayAction = SetupAction | 'update'
 type SetupCopy = ReturnType<typeof useI18n>['t']['assistant']['mcpSetup']
+
+const displayAction = (action: SetupAction, update?: boolean): DisplayAction =>
+  action === 'install' && update ? 'update' : action
 
 const SHELL_CLASS = `${WIDGET_SHELL_CLASS} text-[length:var(--conversation-text-font-size)] text-(--ui-text-primary)`
 
 const TITLE = {
   authorize: (copy: SetupCopy) => copy.authorizeTitle,
+  disable: (copy: SetupCopy) => copy.disableTitle,
   enable: (copy: SetupCopy) => copy.enableTitle,
-  install: (copy: SetupCopy) => copy.installTitle
-} satisfies Record<SetupAction, (copy: SetupCopy) => string>
+  install: (copy: SetupCopy) => copy.installTitle,
+  remove: (copy: SetupCopy) => copy.removeTitle,
+  update: (copy: SetupCopy) => copy.updateTitle
+} satisfies Record<DisplayAction, (copy: SetupCopy) => string>
 
 const VERB = {
   authorize: (copy: SetupCopy) => copy.authorizeAction,
+  disable: (copy: SetupCopy) => copy.disableAction,
   enable: (copy: SetupCopy) => copy.enableAction,
-  install: (copy: SetupCopy) => copy.installAction
-} satisfies Record<SetupAction, (copy: SetupCopy) => string>
+  install: (copy: SetupCopy) => copy.installAction,
+  remove: (copy: SetupCopy) => copy.removeAction,
+  update: (copy: SetupCopy) => copy.updateAction
+} satisfies Record<DisplayAction, (copy: SetupCopy) => string>
 
-const DONE = {
-  authorize: (copy: SetupCopy, server: string) => copy.authorized(server),
-  enable: (copy: SetupCopy, server: string) => copy.enabled(server),
-  install: (copy: SetupCopy, server: string) => copy.installed(server)
-} satisfies Record<SetupAction, (copy: SetupCopy, server: string) => string>
+const LAUNCH_LINE = {
+  remote: (copy: SetupCopy, target: string) => copy.launchRemote(target),
+  stdio: (copy: SetupCopy, target: string) => copy.launchCommand(target)
+} satisfies Record<ConnectionTargetLaunchKind, (copy: SetupCopy, target: string) => string>
 
 /** The row's one verb. `approve` is the user's consent, `working` is the backend acting on it, `open`
  *  is a sign-in link the backend already minted, `reissue` asks for a fresh attempt. */
@@ -75,12 +85,13 @@ const MCP_VERBS = {
   skipped: 'none'
 } satisfies Record<ConnectionTargetState, McpVerb>
 
-// Two states read differently per action. A pending authorize is the backend still minting the link,
-// so there is nothing for the user to consent to. An initiated row with a link is that link waiting
+// Two states read differently per action. A pending OAuth authorize is the backend still minting the
+// link, so there is nothing for the user to consent to; an authorize that replaces saved credentials
+// carries their fields and reads like an install. An initiated row with a link is that link waiting
 // to be opened, whatever the action: an install of an OAuth entry reaches it too. An initiated row
 // with no link is the backend working.
 const rowVerb = (target: ConnectionTarget, action: SetupAction): McpVerb => {
-  if (action === 'authorize') {
+  if (action === 'authorize' && target.requiredEnv.length === 0) {
     return target.state === 'pending' ? 'none' : MCP_VERBS[target.state]
   }
 
@@ -102,32 +113,44 @@ interface SettledTarget {
   state: string
   tools: number
   toolsUnavailable: boolean
+  update?: boolean
 }
 
-/** A settled operation is a static per-target summary: one word per row, no controls. */
+/** A settled operation is a scaffold row per server: its state in words, then any detail it earned. */
 function McpSetupSummary({ action, rows }: { action: SetupAction; rows: SettledTarget[] }) {
   const { t } = useI18n()
   const copy = t.assistant.mcpSetup
+  const disconnects = action === 'disable' || action === 'remove'
 
   return (
     <div className="my-2 grid min-w-0 max-w-lg gap-1" data-connector-offer>
       {rows.map(row => {
         const title = prettyName(row.name)
-        const connected = row.state === 'connected'
-
-        const line = connected
-          ? row.toolsUnavailable
-            ? `${DONE[action](copy, title)} · ${t.connectors.authorizedToolsUnavailable}`
-            : DONE[action](copy, title)
+        const succeeded = row.state === 'connected'
+        const connected = succeeded && !disconnects
+        const status = succeeded
+          ? action === 'disable'
+            ? copy.disabled(title)
+            : action === 'remove'
+              ? copy.removed(title)
+              : t.connectors.connected
           : row.state === 'skipped'
             ? t.connectors.skipped
             : t.connectors.notConnected
+        const detail = connected
+          ? row.toolsUnavailable
+            ? t.connectors.authorizedToolsUnavailable
+            : row.tools > 0
+              ? copy.toolCount(row.tools)
+              : undefined
+          : undefined
 
         return (
           <ConnectorSummary
             connector={{ name: row.name, title }}
+            detail={detail}
             key={row.name}
-            meta={connected && row.tools > 0 ? `${line} · ${copy.toolCount(row.tools)}` : line}
+            status={status}
             tone={connected ? 'ok' : undefined}
           />
         )
@@ -148,8 +171,13 @@ function readSetupResult(result: unknown): SettledTarget[] {
           {
             name,
             state: connectorText(target.state) ?? '',
-            tools: Array.isArray(target.tools) ? target.tools.length : 0,
-            toolsUnavailable: Boolean(connectorText(target.discovery_error))
+            tools: Number.isInteger(target.tool_count)
+              ? Number(target.tool_count)
+              : Array.isArray(target.tools)
+                ? target.tools.length
+                : 0,
+            toolsUnavailable: Boolean(connectorText(target.discovery_error)),
+            update: target.update === true
           }
         ]
       : []
@@ -189,7 +217,14 @@ export function McpSetupPending(props: ToolCallMessagePartProps) {
   const sessionId = useStore(view.$runtimeId)
   // Owner routes and hints are keyed by the stored id, not the runtime id the events carry.
   const storedId = useStore(view.$storedId)
-  const $request = useMemo(() => sessionConnectionRequest(sessionId), [sessionId])
+  const opId = connectionOpOf(props.args)
+  const running = props.result === undefined
+
+  const $request = useMemo(
+    () => toolConnectionRequest(sessionId, props.toolCallId, opId, running),
+    [opId, props.toolCallId, running, sessionId]
+  )
+
   const request = useStore($request)
   const action = useMemo(() => readSetupAction(props.args), [props.args])
   // The session's operation belongs to one tool call; another call's request never paints here.
@@ -222,13 +257,21 @@ export function McpSetupOffer({ action, owner, request }: McpSetupOfferProps) {
   const copy = t.assistant.mcpSetup
   const [reissuing, setReissuing] = useState<ReadonlySet<string>>(new Set())
   const unresolved = request.targets.some(target => !CONNECTOR_CARD_PHASES[target.state].resolved)
+  // A resolved row is a confirmation worth keeping; dismissing now skips only the rest.
+  const anyResolved = request.targets.some(target => CONNECTOR_CARD_PHASES[target.state].resolved)
 
   const settledRows = request.targets.map(target => ({
     name: target.name,
     state: target.state,
     tools: target.tools.length,
-    toolsUnavailable: Boolean(target.discoveryError)
+    toolsUnavailable: Boolean(target.discoveryError),
+    update: target.update
   }))
+
+  const cardAction: DisplayAction =
+    request.targets.length > 0 && request.targets.every(target => target.action === 'install' && target.update)
+      ? 'update'
+      : action
 
   // A DOM handle for the focus handoff, never rendered state.
   const cardRef = useRef<HTMLDivElement | null>(null)
@@ -265,7 +308,7 @@ export function McpSetupOffer({ action, owner, request }: McpSetupOfferProps) {
 
   return (
     <div className="my-2 grid min-w-0 max-w-lg gap-1" data-connector-offer ref={cardRef}>
-      <ConnectorCard title={TITLE[action](copy)}>
+      <ConnectorCard title={TITLE[cardAction](copy)}>
         {request.targets.map(target => (
           <McpSetupRow
             action={action}
@@ -280,8 +323,13 @@ export function McpSetupOffer({ action, owner, request }: McpSetupOfferProps) {
       </ConnectorCard>
       {unresolved ? (
         <div className="px-3.5">
-          <Button onClick={() => void continueConnectionRequest(request)} size="xs" variant="textStrong">
-            {t.common.continue}
+          <Button
+            className="connector-skip"
+            onClick={() => void skipRemainingTargets(request)}
+            size="xs"
+            variant="secondary"
+          >
+            {anyResolved ? t.connectors.skipRemaining : t.connectors.skip}
           </Button>
         </div>
       ) : null}
@@ -310,18 +358,15 @@ function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, ta
   const verb = rowVerb(target, action)
   const fields = target.requiredEnv
 
-  // The composer's MCP suggestion index caches the configured servers; this row just changed them.
   useEffect(() => {
     if (target.state === 'connected') {
-      invalidateMcpSuggestionIndex()
-
-      if (!target.discoveryError && target.tools.length > 0) {
+      if (!target.discoveryError) {
         setSetupOpen(false)
       }
     } else if (target.state === 'skipped') {
       setSetupOpen(false)
     }
-  }, [target.discoveryError, target.state, target.tools.length])
+  }, [target.discoveryError, target.state])
 
   // The verb stays held until the backend answers with a frame, not until the RPC returns: a second
   // click in that window would send the consent twice. The answer is any frame past the seq the
@@ -357,7 +402,7 @@ function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, ta
     }
   }
 
-  const label = VERB[action](copy)
+  const label = VERB[displayAction(action, target.update)](copy)
 
   const ACTIONS = {
     approve: {
@@ -388,15 +433,33 @@ function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, ta
       ? t.connectors.waiting
       : undefined
 
+  // What approving runs or contacts, shown until the row resolves. Plain text from the backend's
+  // scrubbed line: React escapes it. The backend never cuts the line, so it wraps in full; a very
+  // long one scrolls inside a bounded box, and every argument stays reachable without hover.
+  const launch = target.launch && !phase.resolved ? target.launch : null
+  const mark = target.state === 'initiated' ? 'waiting' : phase.mark
+
   return (
     <>
       <ConnectorRow
         action={verb === 'none' ? undefined : ACTIONS[verb]}
         connector={{ name: server, title: displayServer }}
         cue={rowCue}
-        mark={phase.mark}
-        markLabel={MARK_LABEL[phase.mark](t.connectors)}
-      />
+        mark={mark}
+        markLabel={MARK_LABEL[mark](t.connectors)}
+      >
+        {launch ? (
+          <p
+            className="max-h-40 overflow-y-auto break-all whitespace-pre-wrap pl-[2.125rem] font-mono text-[0.6875rem] leading-4 text-(--ui-text-tertiary)"
+            data-slot="mcp-launch-target"
+          >
+            {LAUNCH_LINE[launch.kind](copy, launch.target)}
+            {launch.previous_target ? <span className="block">{copy.launchPrevious(launch.previous_target)}</span> : null}
+            {launch.cwd ? <span className="block">{copy.launchCwd(launch.cwd)}</span> : null}
+            {launch.env?.length ? <span className="block">{copy.launchEnv(launch.env.join(', '))}</span> : null}
+          </p>
+        ) : null}
+      </ConnectorRow>
       <SetupFormDialog
         copy={{
           cancel: t.connectors.setupCancel,

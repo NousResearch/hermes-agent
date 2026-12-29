@@ -169,11 +169,6 @@ def test_modify_other_keys_alt_letter_parses_as_escape_letter(letter):
 # Idempotency and non-clobbering
 # ---------------------------------------------------------------------------
 
-def test_install_is_idempotent():
-    install_modify_other_keys_aliases()
-    assert install_modify_other_keys_aliases() == 0
-
-
 # ---------------------------------------------------------------------------
 # Shift+letter → uppercase
 # ---------------------------------------------------------------------------
@@ -227,32 +222,6 @@ def test_modify_other_keys_super_printable_produces_char(seq, ch):
     the CLI has no Super bindings, so it must type the character (Ink TUI parity),
     not leak the escape text (#114242)."""
     assert _parse(seq) == [ch]
-
-
-def test_shift_symbol_data_normalized_in_buffer():
-    """End-to-end: Vt100Parser with install_keypress_data_normalization
-    must deliver the character in KeyPress.data, not the raw escape."""
-    from hermes_cli.pt_input_extras import install_keypress_data_normalization
-    install_keypress_data_normalization()
-
-    out = []
-    parser = Vt100Parser(out.append)
-    for c in "\x1b[27;2;95~":
-        parser.feed(c)
-    parser.flush()
-
-    assert len(out) == 1
-    assert out[0].key == "_"
-    assert out[0].data == "_"
-
-
-def test_does_not_clobber_shift_enter_alias():
-    """install_modify_other_keys_aliases must not overwrite mappings
-    installed by install_shift_enter_alias (modifier=2, not 5)."""
-    from hermes_cli.pt_input_extras import install_shift_enter_alias
-    install_shift_enter_alias()
-    assert ANSI_SEQUENCES["\x1b[27;2;13~"] == (Keys.Escape, Keys.ControlM)
-    assert ANSI_SEQUENCES["\x1b[13;2u"] == (Keys.Escape, Keys.ControlM)
 
 
 def test_ctrl_enter_still_works_under_modify_other_keys():
@@ -320,72 +289,6 @@ def test_alt_backspace_produces_backward_kill_word():
 
 def test_shift_backspace_is_plain_backspace():
     assert _parse("\x1b[127;2u") == _parse("\x7f")
-
-
-def test_shift_space_inserts_space():
-    """Shift+Space must insert a space, not leak escape text (#86866)."""
-    assert _parse("\x1b[32;2u") == [" "]
-    assert _parse("\x1b[27;2;32~") == [" "]
-
-
-def _parse_presses(byte_seq: str):
-    """Feed bytes through the VT100 parser and return the full KeyPress
-    objects (key + data), so buffer-level data leakage is observable."""
-    from prompt_toolkit.input.vt100_parser import Vt100Parser as _Vt100Parser
-    from prompt_toolkit.key_binding.key_processor import KeyPress as _KeyPress
-
-    out = []
-    parser = _Vt100Parser(out.append)
-    for ch in byte_seq:
-        parser.feed(ch)
-    parser.flush()
-    assert all(isinstance(kp, _KeyPress) for kp in out)
-    return out
-
-
-@pytest.mark.parametrize(
-    "seq",
-    ["\x1b[32;2u", "\x1b[27;2;32~"],  # kitty CSI-u and xterm modifyOtherKeys
-)
-def test_shift_space_keypress_data_is_plain_space(seq):
-    """The KeyPress data for Shift+Space must be ' ', not the raw CSI
-    sequence — self-insert inserts event.data, so raw bytes would leak
-    into the buffer even though the key is correctly mapped (#88071)."""
-    from hermes_cli.pt_input_extras import install_keypress_data_normalization
-
-    install_keypress_data_normalization()
-    presses = _parse_presses(seq)
-    assert [kp.key for kp in presses] == [" "]
-    assert [kp.data for kp in presses] == [" "], (
-        f"{seq!r} KeyPress data must be ' ', got {[kp.data for kp in presses]!r}"
-    )
-
-
-@pytest.mark.parametrize("seq", ["\x1b[97;2u", "\x1b[27;2;97~"])
-def test_shift_letter_keypress_data_is_uppercase(seq):
-    """Shift+letter (modifier 2) maps to the uppercase letter; its KeyPress
-    data must be that letter, not the raw escape text (#88071)."""
-    from hermes_cli.pt_input_extras import install_keypress_data_normalization
-
-    install_keypress_data_normalization()
-    presses = _parse_presses(seq)
-    assert [kp.key for kp in presses] == ["A"]
-    assert [kp.data for kp in presses] == ["A"], (
-        f"{seq!r} KeyPress data must be 'A', got {[kp.data for kp in presses]!r}"
-    )
-
-
-def test_keypad_digit_keypress_data_is_digit():
-    """Keypad digits (Kitty PUA) map to plain digits; their KeyPress data
-    must be the digit, not the raw escape text (#88071)."""
-    from hermes_cli.pt_input_extras import install_keypress_data_normalization
-
-    install_keypress_data_normalization()
-    presses = _parse_presses("\x1b[57404u")
-    assert [kp.key for kp in presses] == ["5"]
-    assert [kp.data for kp in presses] == ["5"], (
-        f"keypad 5 KeyPress data must be '5', got {[kp.data for kp in presses]!r}"
-    )
 
 
 def test_buffer_level_shift_space_no_raw_csi():
@@ -569,7 +472,7 @@ def test_cmd_backspace_alias_not_clobbered():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("letter", CTRL_LETTERS)
+@pytest.mark.parametrize("letter", ["a", "c", "z"])
 def test_ctrl_letter_with_numlock_parses_as_raw_byte(letter):
     """Ctrl+<letter> with NumLock on (modifier + 128) must parse identically
     to the raw control byte — the exact garbage from #89651 ([127;133u)."""

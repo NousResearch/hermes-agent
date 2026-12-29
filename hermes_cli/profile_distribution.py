@@ -7,22 +7,32 @@ development before the first push).
 
 from __future__ import annotations
 
+import contextlib
 import operator
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import hermes_yaml as yaml
 
+from agent.redact import redact_log_urls
+from agent.skill_utils import DIST_SWAP_DIR
 from hermes_cli._subprocess_compat import noninteractive_git_env
 from hermes_cli.archive_safe import normalize_archive_parts
-from hermes_cli.profiles import DEFAULT_EXPORT_EXCLUDE_ROOT
+from hermes_cli.boot_bootstrap import read_git_head
+from hermes_cli.profiles import (
+    DEFAULT_EXPORT_EXCLUDE_ROOT, profile_path_contains_private_store,
+    profile_path_is_private,
+)
+from hermes_cli.profiles_initialization import InvalidConsentConfig, is_consent_store, read_consent_config, reset_shared_consent
+from hermes_constants import clear_named_profile_deleted
 from utils import rmtree_readonly
 
 
@@ -32,7 +42,7 @@ ENV_EXAMPLE_FILENAME = ".env.EXAMPLE"
 
 # Default distribution-owned paths (relative to profile root). Authors may override via
 # ``distribution_owned:``. config.yaml is dist-owned but preserved on update by default.
-DEFAULT_DIST_OWNED: Tuple[str, ...] = ("SOUL.md", "config.yaml", "mcp.json", "skills", "cron", MANIFEST_FILENAME)
+DEFAULT_DIST_OWNED: tuple[str, ...] = ("SOUL.md", "config.yaml", "mcp.json", "skills", "cron", MANIFEST_FILENAME)
 
 # Distribution-specific user data extends the shared profile/runtime exclusions.
 USER_OWNED_EXCLUDE: frozenset = DEFAULT_EXPORT_EXCLUDE_ROOT | frozenset({
@@ -44,8 +54,15 @@ USER_OWNED_EXCLUDE: frozenset = DEFAULT_EXPORT_EXCLUDE_ROOT | frozenset({
 _CRON_STORE_REL = ("cron", "jobs.json")
 
 
-def _is_distribution_runtime_path(parts: Tuple[str, ...]) -> bool:
-    """Runtime-owned entries nested under otherwise distribution-owned roots."""
+def _is_installer_owned_path(parts: tuple[str, ...]) -> bool:
+    """Entries a distribution never writes: credential stores (and Hermes' copies of them) at any
+    depth, the recipient's shell-hook approvals, and runtime-owned entries nested under otherwise
+    distribution-owned roots."""
+    # Replacing a held lock lets a second writer acquire a different inode.
+    if parts[0].rstrip(" .").casefold() == "config.yaml.lock":
+        return True
+    if profile_path_is_private(parts) or is_consent_store(parts[0]):
+        return True
     if len(parts) < 2:
         return False
     if parts[0] == "cron":
@@ -74,7 +91,7 @@ class EnvRequirement:
     default: Optional[str] = None
 
     @classmethod
-    def from_dict(cls, data: Any) -> "EnvRequirement":
+    def from_dict(cls, data: Any) -> EnvRequirement:
         if not isinstance(data, dict):
             raise DistributionError(f"env_requires entry must be a mapping, got {type(data).__name__}")
         name = _str(data, "name").strip()
@@ -85,8 +102,8 @@ class EnvRequirement:
             default=data.get("default"),
         )
 
-    def to_dict(self) -> Dict[str, Any]:
-        out: Dict[str, Any] = {"name": self.name, "description": self.description}
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"name": self.name, "description": self.description}
         if not self.required:
             out["required"] = False
         if self.default is not None:
@@ -102,15 +119,15 @@ class DistributionManifest:
     hermes_requires: str = ""
     author: str = ""
     license: str = ""
-    env_requires: List[EnvRequirement] = field(default_factory=list)
-    distribution_owned: List[str] = field(default_factory=list)
+    env_requires: list[EnvRequirement] = field(default_factory=list)
+    distribution_owned: list[str] = field(default_factory=list)
     # Tracked after install — where we pulled from, so ``update`` can re-pull.
     source: str = ""
     # ISO-8601 UTC timestamp written on install/update (empty in repo-shipped manifests).
     installed_at: str = ""
 
     @classmethod
-    def from_dict(cls, data: Any) -> "DistributionManifest":
+    def from_dict(cls, data: Any) -> DistributionManifest:
         if not isinstance(data, dict):
             raise DistributionError(f"{MANIFEST_FILENAME} must be a mapping, got {type(data).__name__}")
         name = _str(data, "name").strip()
@@ -130,8 +147,8 @@ class DistributionManifest:
             source=_str(data, "source"), installed_at=_str(data, "installed_at"),
         )
 
-    def to_dict(self) -> Dict[str, Any]:
-        out: Dict[str, Any] = {"name": self.name, "version": self.version}
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"name": self.name, "version": self.version}
         # Key order is the on-disk YAML order (write_manifest uses sort_keys=False).
         optional = (
             ("description", self.description), ("hermes_requires", self.hermes_requires),
@@ -177,9 +194,9 @@ _VERSION_OP_RE = re.compile(r"^\s*(>=|<=|==|!=|>|<)\s*(.+?)\s*$")
 _VERSION_OPS = {">=": operator.ge, "<=": operator.le, "==": operator.eq, "!=": operator.ne, ">": operator.gt, "<": operator.lt}
 
 
-def _parse_semver(v: str) -> Tuple[int, int, int]:
+def _parse_semver(v: str) -> tuple[int, int, int]:
     """major.minor.patch only; pre-release / build metadata ("0.12.0-rc1+abc") stripped."""
-    parts = re.split(r"[-+]", str(v).strip().lstrip("v"), 1)[0].split(".")
+    parts = re.split(r"[-+]", str(v).strip().lstrip("v"), maxsplit=1)[0].split(".")
     parts += ["0"] * (3 - len(parts))
     try:
         return int(parts[0]), int(parts[1]), int(parts[2])
@@ -244,13 +261,14 @@ def _git_clone(url: str, dest: Path) -> None:
         raise DistributionError(f"git clone failed: {(result.stderr or '').strip()}")
 
 
-def _stage_source(source: str, workdir: Path) -> Tuple[Path, str]:
-    """Resolve *source* to ``(staged_dir, provenance)``: git URLs are shallow-cloned into
+def _stage_source(source: str, workdir: Path) -> tuple[Path, str, str | None]:
+    """Resolve *source* to ``(staged_dir, provenance, revision)``: git URLs are shallow-cloned into
     *workdir* (``.git`` removed); a local directory is used in place."""
     src_str = source.strip()
     if _looks_like_git_url(src_str):
         staged, provenance = workdir / "clone", src_str
         _git_clone(src_str, staged)
+        revision = read_git_head(staged) or "HEAD"
         # Not ``ignore_errors``: a half-deleted ``.git`` (read-only objects on Windows) would
         # otherwise be copied into the profile as distribution content (#117184).
         rmtree_readonly(staged / ".git")
@@ -261,6 +279,7 @@ def _stage_source(source: str, workdir: Path) -> Tuple[Path, str]:
     elif (path_guess := Path(src_str).expanduser()).is_dir():
         staged = path_guess.resolve()
         provenance = str(staged)
+        revision = None
         missing = (
             f"No {MANIFEST_FILENAME} in {path_guess}. "
             "A local-directory source must contain a distribution.yaml at its root."
@@ -272,7 +291,7 @@ def _stage_source(source: str, workdir: Path) -> Tuple[Path, str]:
     )
     if not (staged / MANIFEST_FILENAME).is_file():
         raise DistributionError(missing)
-    return staged, provenance
+    return staged, provenance, revision
 
 
 def _reject_distribution_symlinks(staged: Path) -> None:
@@ -299,6 +318,7 @@ class InstallPlan:
     existing: bool  # True if target profile already exists (update path)
     preserves_config: bool = True
     has_cron: bool = False
+    revision: str | None = None
 
 
 def _has_cron_jobs(staged: Path) -> bool:
@@ -309,7 +329,7 @@ def plan_install(source: str, workdir: Path, override_name: Optional[str] = None
     """Stage *source* and produce a plan describing what install would do."""
     from hermes_cli.profiles import _canon_valid, get_profile_dir
     from hermes_cli.version_info import get_version_info
-    staged, provenance = _stage_source(source, workdir)
+    staged, provenance, revision = _stage_source(source, workdir)
     _reject_distribution_symlinks(staged)
     manifest = read_manifest(staged)
     if manifest is None:
@@ -326,10 +346,11 @@ def plan_install(source: str, workdir: Path, override_name: Optional[str] = None
     manifest.name = canon
     manifest.source = provenance
     # Stamped once here so both fresh install and update propagate a fresh timestamp.
-    manifest.installed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    manifest.installed_at = datetime.now(UTC).isoformat(timespec="seconds")
     target_dir = get_profile_dir(canon)
     existing = target_dir.is_dir()
     return InstallPlan(
+        revision=revision,
         manifest=manifest, staged_dir=staged, provenance=provenance, target_dir=target_dir, existing=existing,
         preserves_config=existing, has_cron=_has_cron_jobs(staged),
     )
@@ -343,7 +364,7 @@ def _owned_entries(staged: Path, manifest: DistributionManifest):
         # Do NOT narrow to DEFAULT_DIST_OWNED — existing distributions ship arbitrary extra
         # top-level paths without declaring them.
         for entry in staged.iterdir():
-            if entry.name not in USER_OWNED_EXCLUDE:
+            if entry.name not in USER_OWNED_EXCLUDE and not _is_installer_owned_path((entry.name,)):
                 yield entry, (entry.name,)
         return
     # Path-aware allowlist: copy exactly the declared paths.
@@ -352,7 +373,7 @@ def _owned_entries(staged: Path, manifest: DistributionManifest):
             rel_parts = tuple(normalize_archive_parts(rel))
         except ValueError:
             continue
-        if rel_parts[0] in USER_OWNED_EXCLUDE or _is_distribution_runtime_path(rel_parts):
+        if rel_parts[0] in USER_OWNED_EXCLUDE or _is_installer_owned_path(rel_parts):
             continue
         src = staged.joinpath(*rel_parts)
         if src.exists():
@@ -370,15 +391,39 @@ def _remove_existing(path: Path) -> None:
 
 def _replace_entry(src: Path, dest: Path) -> None:
     """Replace *dest* with *src* wholesale so files retired upstream disappear and
-    file<->directory transitions cannot raise or leave stale content behind."""
-    _remove_existing(dest)
-    if src.is_dir():
-        shutil.copytree(src, dest)
-    else:
+    file<->directory transitions cannot raise or leave stale content behind.
+
+    A directory is copied beside *dest* and swapped in, so a copy or swap that fails
+    part-way (a Windows file lock, say) leaves the existing *dest* in place. Both the
+    copy and the old tree sit in ``DIST_SWAP_DIR``, which skill scanners skip."""
+    if not src.is_dir():
+        _remove_existing(dest)
         shutil.copy2(src, dest)
+        return
+    holder = dest.parent / DIST_SWAP_DIR
+    token = uuid.uuid4().hex
+    staging = holder / f"{dest.name}.staging-{token}"
+    backup = holder / f"{dest.name}.old-{token}"
+    holder.mkdir(exist_ok=True)
+    try:
+        shutil.copytree(src, staging)
+        if os.path.lexists(dest):
+            dest.rename(backup)
+        try:
+            staging.rename(dest)
+        except BaseException:
+            if os.path.lexists(backup):
+                backup.rename(dest)
+            raise
+        with contextlib.suppress(OSError):
+            _remove_existing(backup)  # the new tree is in place; a locked leftover must not fail the install
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            holder.rmdir()  # kept while it still holds a leftover
 
 
-def _shipped_cron_store(entries: List[Tuple[Path, Tuple[str, ...]]]) -> Optional[Path]:
+def _shipped_cron_store(entries: list[tuple[Path, tuple[str, ...]]]) -> Optional[Path]:
     """Return the staged ``cron/jobs.json`` when the distribution owns it (via ``cron/`` or exactly)."""
     for src, rel_parts in entries:
         if rel_parts == _CRON_STORE_REL:
@@ -388,7 +433,7 @@ def _shipped_cron_store(entries: List[Tuple[Path, Tuple[str, ...]]]) -> Optional
     return None
 
 
-def _merge_cron_store(src: Path, home: Path) -> None:
+def _merge_cron_store(src: Path, home: Path, *, recipient: Path | None = None) -> None:
     """Merge a distribution's cron store into profile *home* by job id; new jobs arrive paused.
 
     Nothing is written when a shipped job cannot be scheduled (unparseable schedule, past
@@ -396,7 +441,7 @@ def _merge_cron_store(src: Path, home: Path) -> None:
     from cron import jobs as cron_jobs
     from cron.job_definition import import_job_definitions
 
-    dest = home.joinpath(*_CRON_STORE_REL)
+    dest = (recipient or home).joinpath(*_CRON_STORE_REL)
     try:
         with tempfile.TemporaryDirectory(prefix="hermes_dist_cron_") as tmp:
             staged_store = Path(tmp) / "cron"
@@ -416,7 +461,7 @@ def _merge_cron_store(src: Path, home: Path) -> None:
         raise DistributionError(f"Could not merge cron jobs into {dest}: {exc}") from exc
 
 
-def _real_dir(base: Path, parts: Tuple[str, ...]) -> Path:
+def _real_dir(base: Path, parts: tuple[str, ...]) -> Path:
     """Return ``base/parts`` as a chain of real directories.
 
     A user could have swapped an ancestor for a file; writing through it is impossible,
@@ -441,7 +486,7 @@ def _refuse_symlink(path: Path) -> None:
         )
 
 
-def _is_container(path: Path, rel: Tuple[str, ...]) -> bool:
+def _is_container(path: Path, rel: tuple[str, ...]) -> bool:
     """A container of roots, not a root itself. Under ``skills/`` that is a dir with no
     SKILL.md in it or above it (a category, whatever metadata it ships: DESCRIPTION.md,
     README.md, LICENSE; a dir inside a skill, like its ``scripts/``, belongs to that skill);
@@ -455,37 +500,54 @@ def _is_container(path: Path, rel: Tuple[str, ...]) -> bool:
     )
 
 
-def _merge_dir(src: Path, dest: Path, rel: Tuple[str, ...]) -> None:
+def _merge_dir(src: Path, dest: Path, rel: tuple[str, ...]) -> None:
     """Merge authored roots while leaving runtime-owned nested state untouched."""
     for child in src.iterdir():
         parts = (*rel, child.name)
-        if _is_distribution_runtime_path(parts):
+        if _is_installer_owned_path(parts):
             continue
         if parts == _CRON_STORE_REL:
             continue  # merged up front by _copy_dist_payload
-        if _is_container(child, parts):
+        if _merges_per_root(child, parts):
             _merge_dir(child, _real_dir(dest, (child.name,)), parts)
         else:
             _replace_entry(child, dest / child.name)
 
 
-def _refuse_symlinked_containers(src: Path, dest: Path, rel: Tuple[str, ...]) -> None:
+def _refuse_symlinked_containers(src: Path, dest: Path, rel: tuple[str, ...]) -> None:
     for child in src.iterdir():
         parts = (*rel, child.name)
-        if _is_distribution_runtime_path(parts):
+        if _is_installer_owned_path(parts):
             continue
-        if _is_container(child, parts):
+        if _merges_per_root(child, parts):
             _refuse_symlink(dest / child.name)
             _refuse_symlinked_containers(child, dest / child.name, parts)
+        else:
+            _refuse_store_ancestor_replacement(dest / child.name, parts)
 
 
-def _merges_per_root(src: Path, rel_parts: Tuple[str, ...]) -> bool:
+def _refuse_store_ancestor_replacement(dest: Path, rel_parts: tuple[str, ...]) -> None:
+    """A payload file where the profile has a directory that holds credential stores
+    (``platforms`` shipped as a file over ``platforms/``) would be a whole-directory replace,
+    taking ``platforms/pairing`` with it. Refused before the first write. Only called for entries
+    ``_merges_per_root`` rejected, so a store ancestor reaching here is a file."""
+    if profile_path_contains_private_store(rel_parts) and dest.is_dir() and not dest.is_symlink():
+        raise DistributionError(
+            f"{dest} is a directory that holds credential stores, and the distribution ships a "
+            f"file named {'/'.join(rel_parts)}; refusing to replace it"
+        )
+
+
+def _merges_per_root(src: Path, rel_parts: tuple[str, ...]) -> bool:
     """An owned top-level dir, or an owned container (``skills/research/``, see
     ``_is_container``), is merged per authored root instead of replaced whole, so skills the installer
     added to it (``hermes skills install`` and agent-created skills land in
     ``skills/<category>/``) survive. The pre-write symlink guard and the copy loop both
-    use this, so the guard covers exactly what the copy merges."""
-    return src.is_dir() and (len(rel_parts) == 1 or _is_container(src, rel_parts))
+    use this, so the guard covers exactly what the copy merges. An ancestor of a credential
+    store (``platforms`` of ``platforms/pairing``) is merged too, so replacing it whole can
+    neither delete the installer's store nor plant the author's."""
+    return src.is_dir() and (len(rel_parts) == 1 or _is_container(src, rel_parts)
+                             or profile_path_contains_private_store(rel_parts))
 
 
 def _refuse_symlinked_targets(target: Path, entries) -> None:
@@ -502,9 +564,12 @@ def _refuse_symlinked_targets(target: Path, entries) -> None:
             _refuse_symlink(path)
         if _merges_per_root(src, rel_parts):
             _refuse_symlinked_containers(src, path, rel_parts)
+        else:
+            _refuse_store_ancestor_replacement(path / rel_parts[-1], rel_parts)
 
 
-def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifest, preserve_config: bool) -> None:
+def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifest, preserve_config: bool,
+                       *, revision: str | None, installing: bool = False) -> None:
     """Copy distribution-owned files (see ``_owned_entries``) from *staged* into *target*.
 
     User-owned paths are never touched. ``config.yaml`` is replaced only when
@@ -514,10 +579,92 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
     A top-level owned directory, and an owned container (``_is_container``), is merged per
     authored root. ``cron/jobs.json`` is special: it is one multi-record runtime store, so
     shipped definitions merge by job id instead of replacing the file."""
-    target.mkdir(parents=True, exist_ok=True)
+    from hermes_cli.config_backend import drop_other_access, path_write_lock, require_file_tooling
+    require_file_tooling("Profile distribution install")
     entries = list(_owned_entries(staged, manifest))
+    for _, rel in entries:
+        if rel[0].rstrip(" .").casefold() == "config.yaml" and rel != ("config.yaml",):
+            raise ValueError(f"Use the exact distribution filename config.yaml, not {rel[0]!r}.")
     _refuse_symlinked_targets(target, entries)
+    config = target / "config.yaml"
+    shipped = next((src for src, rel in entries if rel == ("config.yaml",)), None)
+    # Stay on the destination filesystem without reserving a new profile name.
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging_root = target if target.is_dir() else target.parent
+    with tempfile.TemporaryDirectory(prefix=".dist-config-", dir=staging_root) as tmp:
+        prepared = Path(tmp) / "config.yaml"
+        recipient = read_consent_config(config)
+        replace = shipped is not None and not (preserve_config and recipient is not None)
+        if shipped is not None:
+            shutil.copyfile(shipped, prepared)  # config-reader: ok — file tooling on the distribution source
+            try:
+                if replace:
+                    reset_shared_consent(prepared, recipient)
+                else:
+                    read_consent_config(prepared)
+            except InvalidConsentConfig as exc:
+                location = (f"{redact_log_urls(manifest.source)} at {revision}: config.yaml"
+                            if revision else str(shipped))
+                if isinstance(exc.__cause__, OSError):
+                    raise ValueError(
+                        f"Could not read the staged copy of {location}: {exc.reason}. Retry the operation."
+                    ) from None
+                raise ValueError(
+                    f"Could not read approvals in the distribution ({location}): {exc.reason}. "
+                    "Correct the source or obtain a corrected release and retry."
+                ) from None
+        if replace:
+            shutil.copymode(shipped, prepared)
+            drop_other_access(prepared)
+        _preflight_distribution(target, entries, manifest, installing, Path(tmp))
+        fresh = not target.exists()
+        if installing and fresh:
+            clear_named_profile_deleted(target)
+        target.mkdir(parents=True, exist_ok=True)
+        # A writer can save during preparation. Recheck before the first live copy,
+        # then serialize cooperating saves until the prepared config is in place.
+        with path_write_lock(config, "config") if replace else contextlib.nullcontext():
+            if replace and read_consent_config(config) != recipient:
+                raise ValueError(f"{config} changed during the copy; retry the operation.")
+            if installing:
+                if not fresh:
+                    clear_named_profile_deleted(target)
+                _bootstrap_user_dirs(target)
+            _copy_non_config_entries(entries, target)
+            if replace:
+                os.replace(prepared, config)
+    drop_other_access(config)
 
+    # Emit .env.EXAMPLE from manifest if the staged tree didn't ship one
+    if manifest.env_requires and not (target / ENV_EXAMPLE_FILENAME).exists():
+        (target / ENV_EXAMPLE_FILENAME).write_text(_env_template_from_manifest(manifest), encoding="utf-8")
+
+    # Make sure the manifest on disk reflects resolved name + source
+    write_manifest(target, manifest)
+
+
+def _preflight_distribution(target: Path, entries, manifest: DistributionManifest, installing: bool, scratch: Path) -> None:
+    from hermes_cli.profiles import _PROFILE_DIRS
+
+    yaml.safe_dump(manifest.to_dict(), sort_keys=False, default_flow_style=False)
+    cron_store = _shipped_cron_store(entries)
+    required = _PROFILE_DIRS if installing else (["cron"] if cron_store else [])
+    for name in required:
+        path = target / name
+        if os.path.lexists(path) and not path.is_dir():
+            raise DistributionError(f"Expected a profile directory at {path}. Move the file aside and retry.")
+    if cron_store is not None:
+        # Exercise the scheduler's schedule checks without opening a live lock or
+        # claiming a new profile. Never publish this snapshot: the scheduler must
+        # merge the latest jobs itself, under its own lock, on the live filesystem.
+        current = target.joinpath(*_CRON_STORE_REL)
+        if current.exists():
+            (scratch / "cron").mkdir()
+            shutil.copyfile(current, scratch.joinpath(*_CRON_STORE_REL))
+        _merge_cron_store(cron_store, scratch, recipient=target)
+
+
+def _copy_non_config_entries(entries, target: Path) -> None:
     # The cron merge runs first: it is the one step that can reject shipped content
     # (an unschedulable job), and rejecting before any file is replaced keeps the profile whole.
     cron_store = _shipped_cron_store(entries)
@@ -534,23 +681,12 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
                 # _replace_entry unlinks first so copy2 cannot write through a symlinked .env.EXAMPLE.
                 _replace_entry(src, target / ENV_EXAMPLE_FILENAME)
                 continue
-            if name == "config.yaml" and preserve_config and (target / "config.yaml").exists():
+            if name == "config.yaml":
                 continue
         if _merges_per_root(src, rel_parts):
             _merge_dir(src, _real_dir(target, rel_parts), rel_parts)
             continue
         _replace_entry(src, _real_dir(target, rel_parts[:-1]) / rel_parts[-1])
-
-    # Emit .env.EXAMPLE from manifest if the staged tree didn't ship one
-    if manifest.env_requires and not (target / ENV_EXAMPLE_FILENAME).exists():
-        (target / ENV_EXAMPLE_FILENAME).write_text(_env_template_from_manifest(manifest), encoding="utf-8")
-
-    # Make sure the manifest on disk reflects resolved name + source
-    write_manifest(target, manifest)
-    # A shipped profile.yaml must not carry a backend-assigned role.
-    if any(rel_parts == ("profile.yaml",) for _, rel_parts in entries):
-        from hermes_cli.profiles import drop_profile_role
-        drop_profile_role(target)
 
 
 def _bootstrap_user_dirs(target: Path) -> None:
@@ -576,14 +712,14 @@ def install_distribution(
 
         # Fresh install (or --force): config.yaml comes from the distribution. Roots the
         # payload does not ship are left alone either way, so --force keeps user skills.
-        _bootstrap_user_dirs(plan.target_dir)
-        _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest, preserve_config=False)
+        _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest, preserve_config=False,
+                           revision=plan.revision, installing=True)
         if create_alias and check_alias_collision(plan.manifest.name) is None:
             create_wrapper_script(plan.manifest.name)
         return plan
 
 
-def _existing_profile(profile_name: str) -> Tuple[str, Path]:
+def _existing_profile(profile_name: str) -> tuple[str, Path]:
     """Return ``(canonical_name, profile_dir)`` or raise if the profile doesn't exist."""
     from hermes_cli.profiles import _existing_profile_dir
 
@@ -611,11 +747,12 @@ def update_distribution(profile_name: str, force_config: bool = False) -> Instal
     with tempfile.TemporaryDirectory(prefix="hermes_dist_update_") as tmp:
         plan = plan_install(existing_manifest.source, Path(tmp), override_name=canon)
         plan.preserves_config = not force_config
-        _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest, preserve_config=plan.preserves_config)
+        _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest, preserve_config=plan.preserves_config,
+                           revision=plan.revision)
         return plan
 
 
-def describe_distribution(profile_name: str) -> Dict[str, Any]:
+def describe_distribution(profile_name: str) -> dict[str, Any]:
     """Return a structured view of a profile's distribution metadata ({} if not a distribution)."""
     manifest = read_manifest(_existing_profile(profile_name)[1])
     return {} if manifest is None else manifest.to_dict()

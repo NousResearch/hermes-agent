@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 
 from tools.onebot_client import (
+    _ws_roundtrip,
     onebot_access_token,
     onebot_base_url,
     onebot_call,
@@ -76,7 +77,7 @@ class _FakeWS:
                 {"post_type": "meta_event", "meta_event_type": "heartbeat"}
             )
         if self._answered:  # the round-trip should have returned by now
-            await asyncio.sleep(3600)
+            raise AssertionError("received again after a matching reply")
         self._answered = True
         echo = json.loads(self.sent[-1])["echo"]
         reply = {"status": self._status, "retcode": self._retcode, "echo": echo}
@@ -235,6 +236,26 @@ class TestOnebotCallWS:
         # The action request was actually sent.
         sent = json.loads(fake.sent[-1])
         assert sent["action"] == "get_login_info"
+
+    @pytest.mark.asyncio
+    async def test_pushed_events_do_not_reset_the_deadline(self, monkeypatch):
+        monkeypatch.delenv("ONEBOT_ACCESS_TOKEN", raising=False)
+        fake = _FakeWS(data={"ok": True}, lead_events=2)
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        monkeypatch.setattr(loop, "time", lambda: now)
+        receive = fake.recv
+
+        async def next_event():
+            nonlocal now
+            now += 0.6
+            await asyncio.sleep(0)
+            return await receive()
+
+        fake.recv = next_event
+        with patch("websockets.connect", _fake_connect(fake)):
+            with pytest.raises(RuntimeError, match="timed out"):
+                await _ws_roundtrip("ws://127.0.0.1:3001", "get_status", {}, 1)
 
     def test_uses_ws_url_fallback(self, monkeypatch):
         monkeypatch.delenv("ONEBOT_HTTP_URL", raising=False)

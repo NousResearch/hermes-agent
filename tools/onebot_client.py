@@ -218,20 +218,23 @@ async def _ws_roundtrip(base: str, action: str, params: dict, timeout: int) -> d
     request = json.dumps({"action": action, "params": params, "echo": echo})
 
     try:
-        async with websockets.connect(uri, max_size=None, open_timeout=timeout) as ws:
+        # One deadline covers the handshake, send and matching reply. Unsolicited
+        # events must not buy the server a fresh timeout on each receive.
+        async with asyncio.timeout(timeout), websockets.connect(uri, max_size=None) as ws:
             await ws.send(request)
-            # Skip pushed events; stop when our echo comes back.
-            for _ in range(500):
-                raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
+            while True:
+                raw = await ws.recv()
                 try:
                     msg = json.loads(raw)
-                except (json.JSONDecodeError, TypeError, ValueError):
+                except (TypeError, ValueError):
                     continue
                 if isinstance(msg, dict) and msg.get("echo") == echo:
                     return _check_onebot_payload(msg, action)
+    except TimeoutError as e:
+        raise RuntimeError(f"OneBot action '{action}' timed out waiting for its echo.") from e
     except RuntimeError:
         raise
-    except (OSError, asyncio.TimeoutError) as e:
+    except OSError as e:
         raise RuntimeError(
             f"Cannot reach OneBot at {base} — is NapCat/Lagrange running? ({e})"
         ) from e
@@ -239,7 +242,3 @@ async def _ws_roundtrip(base: str, action: str, params: dict, timeout: int) -> d
         raise RuntimeError(
             f"OneBot WebSocket action '{action}' failed: {e}"
         ) from e
-
-    raise RuntimeError(
-        f"OneBot action '{action}' got no matching reply (echo timeout)."
-    )

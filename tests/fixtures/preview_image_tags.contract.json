@@ -1,0 +1,97 @@
+{
+  "schema": 1,
+  "pattern": "^v((?:0|[1-9][0-9]{0,2})\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*))-pr([1-9][0-9]{0,6})-([0-9a-f]{7})(?:-(amd64|arm64))?(-desktop)?$",
+  "previews": [
+    {
+      "tag": "v0.23.3-pr1234-1a2b3c4",
+      "base": "0.23.3",
+      "pr": 1234,
+      "commit": "1a2b3c4",
+      "arch": null,
+      "desktop": false,
+      "selectable": true
+    },
+    {
+      "tag": "v0.23.3-pr1234-1a2b3c4-desktop",
+      "base": "0.23.3",
+      "pr": 1234,
+      "commit": "1a2b3c4",
+      "arch": null,
+      "desktop": true,
+      "selectable": true
+    },
+    {
+      "tag": "v0.23.3-pr1234-1a2b3c4-amd64",
+      "base": "0.23.3",
+      "pr": 1234,
+      "commit": "1a2b3c4",
+      "arch": "amd64",
+      "desktop": false,
+      "selectable": false
+    },
+    {
+      "tag": "v0.23.3-pr1234-1a2b3c4-arm64-desktop",
+      "base": "0.23.3",
+      "pr": 1234,
+      "commit": "1a2b3c4",
+      "arch": "arm64",
+      "desktop": true,
+      "selectable": false
+    },
+    {
+      "tag": "v0.24.0-pr7-e9f8d7c",
+      "base": "0.24.0",
+      "pr": 7,
+      "commit": "e9f8d7c",
+      "arch": null,
+      "desktop": false,
+      "selectable": true
+    },
+    {
+      "tag": "v1.0.12-pr9999999-abcdef1-desktop",
+      "base": "1.0.12",
+      "pr": 9999999,
+      "commit": "abcdef1",
+      "arch": null,
+      "desktop": true,
+      "selectable": true
+    }
+  ],
+  "notPreviews": [
+    "v0.23.3",
+    "v0.23.3-desktop",
+    "v0.23.3-amd64",
+    "rc.1-v0.23.3",
+    "rc.12-v0.23.2-desktop",
+    "rc.1-v0.23.3-amd64-desktop",
+    "canary.20261207T064100Z-v0.23.3",
+    "canary.20261207T064100Z-v0.23.3-desktop",
+    "commit.20261207T064100Z-v0.23.3",
+    "v2026.5.16",
+    "v2026.5.16-desktop",
+    "stable",
+    "stable-desktop",
+    "latest",
+    "latest-desktop",
+    "main",
+    "main-desktop",
+    "canary",
+    "canary-desktop",
+    "sha-0bb3136",
+    "dryrun-redesign",
+    "test",
+    "v0.23.3-pr0123-1a2b3c4",
+    "v0.23.3-pr1234-1A2B3C4",
+    "v0.23.3-pr1234-1a2b3c",
+    "v0.23.3-pr1234-1a2b3c4d",
+    "v2026.5.16-pr1234-1a2b3c4",
+    "rc.1-v0.23.3-pr1234-1a2b3c4",
+    "v0.23.3-pr1234-1a2b3c4-desktop-amd64",
+    "v0.23-pr1234-1a2b3c4",
+    "v0.23.3-pr-1a2b3c4",
+    "v0.23.3-pr12345678-1a2b3c4",
+    "V0.23.3-pr1234-1a2b3c4",
+    "v0.23.3-PR1234-1a2b3c4",
+    "v00.23.3-pr1234-1a2b3c4"
+  ]
+}

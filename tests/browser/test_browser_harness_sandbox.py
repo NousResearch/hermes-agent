@@ -12,7 +12,6 @@ import base64
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -128,7 +127,7 @@ def test_run_execs_in_the_sandbox_against_its_loopback_endpoint(sandbox):
     assert call.argv[:2] == ["bash", "-c"] and call.argv[3:] == ["hermes-browser-exec", "task_1", "40", "LAUNCHER"]
     # The sandbox-side endpoint, never the host forward; nothing from the host's environment.
     assert call.child_env == {"BU_CDP_WS": _SANDBOX_INFO["sandbox_cdp_url"], "ANONYMIZED_TELEMETRY": "false",
-                              "BH_UPDATE_CHECK": "0", "BU_NAME": "r7k2"}
+                              "BH_UPDATE_CHECK": "0", "BH_IDLE_EXIT": "1800", "BU_NAME": "r7k2"}
     assert call.timeout > 40
     assert ran["stdout"] == "title: Example\n" and ran["stderr"] == "warn"
     assert ran["created_targets"] == ["T1", "T2"] and ran["cdp_url"] == _SANDBOX_INFO["cdp_url"]
@@ -192,7 +191,7 @@ def test_harness_errors_are_reported_not_raised(sandbox):
     assert ran["returncode"] == 1 and "NameError" in ran["stderr"] and ran["created_targets"] == []
 
 
-@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("timeout"), reason="POSIX shell wrapper")
+@pytest.mark.platforms("linux")  # the scripts run in the Linux sandbox: GNU timeout, stat -c, base64
 def test_wrapper_script_contract_under_bash(tmp_path):
     """The real wrapper: workspace under $HOME, harness probe, launcher run with stdin, tab log reported."""
     bindir = tmp_path / "bin"
@@ -217,7 +216,7 @@ def test_wrapper_script_contract_under_bash(tmp_path):
     assert hs._split_status(missing.stderr.decode())[1] == hs._STATUS_HARNESS_MISSING
 
 
-@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("timeout"), reason="POSIX shell wrapper")
+@pytest.mark.platforms("linux")  # the scripts run in the Linux sandbox: GNU timeout, stat -c, base64
 @pytest.mark.parametrize("body, timeout_s, expect_status, expect_rc", [
     ('sleep 5', "1", hs._STATUS_TIMEOUT, 124),   # the deadline passed: a timeout, tabs still reported
     ('exit 124', "20", None, 124),               # the script's own 124 before the deadline: passed through
@@ -376,6 +375,7 @@ def test_browser_exec_records_a_timed_out_calls_tabs(no_host_harness, monkeypatc
 
 
 def test_browser_exec_sandbox_needs_the_sandbox_approval(no_host_harness, monkeypatch):
+    monkeypatch.setattr(hs, "route_refusal", lambda local, cdp_env_set: None)
     monkeypatch.setattr(bu_cli, "_sandbox_exec_refusal", lambda code: bu_cli.tool_error("denied by approver"))
     monkeypatch.setattr(hs, "run", lambda *a, **k: pytest.fail("ran without approval"))
     assert "denied by approver" in json.loads(bu_cli.browser_exec("print(1)"))["error"]
@@ -482,3 +482,102 @@ def test_sandbox_image_pins_the_same_browser_harness_as_hermes():
     hermes_pin = re.search(r'"browser-harness==([0-9][^;"\s]*)', pyproject).group(1)
     image_pin = re.search(r"ARG BROWSER_HARNESS_VERSION=(\S+)", dockerfile).group(1)
     assert image_pin == hermes_pin
+
+
+# ── what the host path already guarantees holds in the sandbox path ────────────────────────────────────
+
+@pytest.fixture
+def sandboxed_exec(sandbox, routes, no_host_harness, monkeypatch):
+    """browser_exec through the real sandbox run, up to the exec into the (fake) sandbox."""
+    monkeypatch.setattr(bu_cli, "build_browser_env", dict)
+    monkeypatch.setattr(bu_cli, "record_session_created_targets", lambda *a, **k: None)
+    sandbox.reply = (0, b"ok\n", hs._TARGETS_MARKER.encode() + b"\n")
+    return sandbox
+
+
+def test_each_conversation_drives_its_own_tab_of_the_shared_sandbox_daemon(sandboxed_exec):
+    """Calls without a session share one daemon in the sandbox; the owner keeps their tabs apart."""
+    for conversation in ("conv-a", "conv-b", "conv-a"):
+        assert json.loads(bu_cli.browser_exec("print(1)", task_id="t", conversation=conversation))["success"]
+    a, b, a_again = (call.child_env.get("BH_OWNER") for call in sandboxed_exec.calls)
+    assert a and b and a != b and a == a_again
+    assert "conv-a" not in a  # hashed: the harness shows a plain owner in the tab title
+    json.loads(bu_cli.browser_exec("print(1)", session="r7k2", task_id="t", conversation="conv-a"))
+    named = sandboxed_exec.calls[-1].child_env
+    assert named["BU_NAME"] == "r7k2" and "BH_OWNER" not in named
+
+
+def test_a_person_holding_the_bots_screen_fences_the_sandboxed_harness(sandboxed_exec):
+    """The sandbox's browser is the one on the bot's screen: while a person has taken it over nothing runs."""
+    from bots.desktop import lease
+    lease.acquire("viewer-1")
+    try:
+        out = json.loads(bu_cli.browser_exec("print(page_info())", task_id="t"))
+    finally:
+        lease.release("viewer-1")
+    assert out["code"] == "human_has_control" and not out["success"]
+    assert sandboxed_exec.calls == []
+    assert json.loads(bu_cli.browser_exec("print(1)", task_id="t"))["success"]  # handed back: runs again
+
+
+def test_a_takeover_during_the_run_discards_the_result_but_records_its_tabs(sandboxed_exec, monkeypatch):
+    from bots.desktop import lease
+    recorded = []
+    monkeypatch.setattr(bu_cli, "record_session_created_targets", lambda key, targets, cdp_url: recorded.append(targets))
+    monkeypatch.setattr(bs, "shares_bot_desktop_browser", lambda info: True)
+    sandboxed_exec.reply = (0, b"the page a person is typing into\n", hs._TARGETS_MARKER.encode() + b"\nT3\n")
+    run_in = streams.run_in
+
+    def taken_over_meanwhile(*a, **kw):
+        lease.acquire("viewer-1")
+        return run_in(*a, **kw)
+    monkeypatch.setattr(streams, "run_in", taken_over_meanwhile)
+    try:
+        out = json.loads(bu_cli.browser_exec("print(page_info())", task_id="t"))
+    finally:
+        lease.release("viewer-1")
+    assert out["code"] == "human_has_control" and "typing into" not in json.dumps(out)
+    assert recorded == [["T3"]]
+
+
+def test_no_browser_is_started_for_a_route_the_sandbox_cannot_serve(sandboxed_exec, routes, monkeypatch):
+    """The real profile and Lightpanda start on the host: refused before the session layer launches one."""
+    monkeypatch.setattr(bs, "get_session_info", lambda key: pytest.fail("a session was asked for"))
+    for route in ("real_profile", "lightpanda"):
+        routes[route] = True
+        out = json.loads(bu_cli.browser_exec("print(1)", task_id="t"))
+        routes[route] = False
+        assert "harness_placement: host" in out["error"]
+    assert sandboxed_exec.calls == []
+
+
+def test_nobody_is_asked_to_approve_a_call_the_route_refuses(sandboxed_exec, routes, monkeypatch):
+    routes["lightpanda"] = True
+    monkeypatch.setattr(bu_cli, "_sandbox_exec_refusal", lambda code: pytest.fail("asked for approval"))
+    assert "browser.engine" in json.loads(bu_cli.browser_exec("print(1)"))["error"]
+
+
+def test_sandbox_approval_denial_carries_the_policy_stop_and_honours_a_stop(monkeypatch):
+    from tools.results import POLICY_STOP_KEY, policy_stop_fields
+    denied = {"approved": False, "message": "BLOCKED by policy", POLICY_STOP_KEY: True}
+    monkeypatch.setattr("tools.terminal_tool._get_env_config", lambda: {"env_type": "docker"})
+    monkeypatch.setattr(bu_cli, "check_execute_code_guard", lambda *a, **k: denied)
+    out = json.loads(bu_cli._sandbox_exec_refusal("print(1)"))
+    assert out["error"] == "BLOCKED by policy"
+    assert policy_stop_fields(denied) and policy_stop_fields(out) == policy_stop_fields(denied)
+    monkeypatch.setattr(bu_cli, "check_execute_code_guard", lambda *a, **k: {"approved": True})
+    monkeypatch.setattr(bu_cli, "hard_stop_pending", lambda: True)
+    assert "stop was requested" in json.loads(bu_cli._sandbox_exec_refusal("print(1)"))["error"]
+
+
+def test_a_sandbox_timeout_warns_against_repeating_the_action(sandboxed_exec):
+    sandboxed_exec.reply = (124, b"", _status(hs._STATUS_TIMEOUT) + hs._TARGETS_MARKER.encode() + b"\n")
+    error = json.loads(bu_cli.browser_exec("click(1, 1)", task_id="t"))["error"]
+    assert "timed out" in error and "Do not repeat an action" in error
+
+
+def test_the_host_path_still_checks_the_session_name_after_the_approval(monkeypatch):
+    """With the default placement browser_exec answers as before: the approval decides before the name is read."""
+    monkeypatch.setattr(bu_cli, "_placement_cfg", dict)
+    monkeypatch.setattr(bu_cli, "_exec_refusal", lambda code, verdict, task_id: (bu_cli.tool_error("not approved"), None))
+    assert json.loads(bu_cli.browser_exec("print(1)", session="bad name!"))["error"] == "not approved"

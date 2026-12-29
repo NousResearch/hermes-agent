@@ -44,6 +44,7 @@ _STATUS_TIMEOUT = "timeout"
 # Marker the wrapper prints on stderr before the tabs this call created (read back for session teardown).
 _TARGETS_MARKER = "\x1ehermes-created-targets\x1e"
 _SHOT_MAX_BYTES = 20 * 1024 * 1024
+_DAEMON_IDLE_EXIT_S = "1800"
 _TASK_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 # $1 workspace leaf, $2 timeout seconds, $3 launcher source; env carries BU_* for the harness. The harness
@@ -160,19 +161,25 @@ def _session(cache_key: str) -> dict[str, Any]:
 
 
 def run(code: str, *, cache_key: str, session: str, task_id: Optional[str], timeout: int,
-        launcher_source: str) -> dict[str, Any]:
+        launcher_source: str, owner: str = "") -> dict[str, Any]:
     """Run ``code`` in the sandbox harness. Returns ``stdout``/``stderr``/``returncode``/``workspace``/
     ``created_targets``/``cdp_url`` (the session's host-side endpoint, for teardown bookkeeping) and
-    ``timed_out``: a timed-out call still reports the tabs it created, so the caller can record them."""
+    ``timed_out``: a timed-out call still reports the tabs it created, so the caller can record them. ``owner``
+    (BH_OWNER) keeps a call without ``session`` on its conversation's own tab of the shared daemon."""
     from browser.session_sandbox import exec_target
     from terminal_backends import streams
     info = _session(cache_key)
     env, user = exec_target()
     leaf = _TASK_SAFE_RE.sub("_", str(task_id or "default"))[:80] or "default"
     # BH_UPDATE_CHECK=0: the image pins the harness; its "run --update" hint would have the agent unpin it.
-    child_env = {"BU_CDP_WS": info["sandbox_cdp_url"], "ANONYMIZED_TELEMETRY": "false", "BH_UPDATE_CHECK": "0"}
+    # BH_IDLE_EXIT: nothing on the host stops a daemon in there, and every session name starts its own; an
+    # unused one exits by itself, as the host's idle-daemon expiry does for host daemons.
+    child_env = {"BU_CDP_WS": info["sandbox_cdp_url"], "ANONYMIZED_TELEMETRY": "false", "BH_UPDATE_CHECK": "0",
+                 "BH_IDLE_EXIT": _DAEMON_IDLE_EXIT_S}
     if session:
         child_env["BU_NAME"] = session
+    elif owner:
+        child_env["BH_OWNER"] = owner
     argv = ["bash", "-c", _WRAPPER, "hermes-browser-exec", leaf, str(int(timeout)), launcher_source]
     try:
         proc = streams.run_in(env, argv, child_env=child_env, user=user, timeout=timeout + 30,

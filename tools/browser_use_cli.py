@@ -40,7 +40,8 @@ from tools.browser_harness_dirs import (
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
 from browser import harness_sandbox
-from browser.session import REAL_PROFILE_SUFFIX, build_browser_env, keeps_sign_ins, register_real_profile_session
+from browser.session import (
+    REAL_PROFILE_SUFFIX, build_browser_env, keeps_sign_ins, register_real_profile_session, run_fenced)
 from browser.session_lifecycle import record_session_created_targets
 from browser.session_real_profile import superseded_copy_endpoints
 from terminal_backends.local import served_profile_child_env
@@ -323,9 +324,11 @@ def _sandbox_exec_refusal(code: str) -> Optional[str]:
         return tool_error(f"browser_exec was not run: its approval check failed ({exc}).")
     if not guard.get("approved", False):
         return tool_error(guard.get("message") or "browser_exec blocked by approval guard.",
-                          user_summary=guard.get("user_summary"))
-    if guard.get("user_approved"):
+                          user_summary=guard.get("user_summary"), **policy_stop_fields(guard))
+    if guard.get("user_approved"):  # as _exec_refusal: a stale interrupt from the approval wait
         clear_current_thread_interrupt()
+    if hard_stop_pending():
+        return tool_error(_STOPPED_BEFORE_START)
     return None
 
 
@@ -1183,6 +1186,11 @@ def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
     return None, (shown.digests() if reviewed else None)
 
 
+def _invalid_session_name(session: str) -> str:
+    return (f"Invalid session name {session!r}: use 1-64 letters, digits, "
+            "dashes, or underscores (e.g. 'r7k2').")
+
+
 def _own_conversation_tab(env: dict, conversation: Optional[str]) -> None:
     """Make ``conversation`` the tab owner of an unnamed call. Those calls share one daemon, where each owner keeps
     its own tab: on a shared browser no conversation reads or navigates another's page (#141692)."""
@@ -1205,19 +1213,13 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # The verdict is carried into the route, never re-derived: the predicate resolves DNS, so a second
     # evaluation could relax the floor and still pick the cloud for a rebinding host.
     verdict = _code_url_verdict(code)
-    if session and not _SESSION_RE.match(session):
-        return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
-                          "dashes, or underscores (e.g. 'r7k2').")
     try:
         sandboxed = harness_sandbox.placement(_placement_cfg()) == harness_sandbox.SANDBOX
     except harness_sandbox.SandboxHarnessError as exc:
         return tool_error(str(exc))
     if sandboxed:
-        if verdict.blocked:
-            return tool_error(verdict.blocked)
-        if refusal := _sandbox_exec_refusal(code):
-            return refusal
-        return _browser_exec_in_sandbox(code, session, timeout_s, task_id, bool(local))
+        return _browser_exec_in_sandbox(code, verdict, session, timeout_s, task_id, bool(local),
+                                        conversation or task_id)
     refusal, pins = _exec_refusal(code, verdict, task_id)
     if refusal:
         return refusal
@@ -1234,7 +1236,9 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
 
     env = _base_subprocess_env()
     if session:
-        env["BU_NAME"] = session  # validated above
+        if not _SESSION_RE.match(session):
+            return tool_error(_invalid_session_name(session))
+        env["BU_NAME"] = session
     else:
         _own_conversation_tab(env, conversation or task_id)
     env, route_err, local_sidecar, generation = _route_exec_current(
@@ -1303,14 +1307,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                 voided.update(cloud_fallback)  # from here on the script may act in that browser
                 return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
             except subprocess.TimeoutExpired:
-                return {"error_result": tool_error(
-                    f"browser-use exec timed out after {timeout}s. Clicks, typing or submits may already have taken "
-                    "effect, and the daemon may still be working. Check the page for confirmation; an unchanged page "
-                    "does not prove failure. Do not repeat an action that could have a second effect while its outcome is unknown. For "
-                    f"longer work use a larger timeout_s (max {_MAX_TIMEOUT_S}), or split it into several calls that "
-                    "append to workspace files — anything already written to the workspace is preserved.",
-                    **cloud_fallback,  # the script may have acted in that browser
-                )}
+                # the script may have acted in the fallback's browser
+                return {"error_result": tool_error(_timeout_message(timeout), **cloud_fallback)}
             except OSError as e:
                 return {"error_result": tool_error(f"Failed to launch browser-use CLI: {e}")}
             finally:
@@ -1373,16 +1371,23 @@ def _exec_result(stdout: str, stderr: Optional[str], returncode: int, *, workspa
     return tool_result(result)
 
 
-def _sandbox_timeout_message(timeout: int) -> str:
-    return (f"browser-use exec timed out after {timeout}s. The daemon may still be working; retry "
-            f"with a larger timeout_s (max {_MAX_TIMEOUT_S}), or split the work into several calls that "
+def _timeout_message(timeout: int) -> str:
+    return (f"browser-use exec timed out after {timeout}s. Clicks, typing or submits may already have taken "
+            "effect, and the daemon may still be working. Check the page for confirmation; an unchanged page "
+            "does not prove failure. Do not repeat an action that could have a second effect while its outcome is unknown. For "
+            f"longer work use a larger timeout_s (max {_MAX_TIMEOUT_S}), or split it into several calls that "
             "append to workspace files — anything already written to the workspace is preserved.")
 
 
-def _browser_exec_in_sandbox(code: str, session: str, timeout_s: Any, task_id: Optional[str], local: bool):
+def _browser_exec_in_sandbox(code: str, verdict: _CodeUrlVerdict, session: str, timeout_s: Any,
+                             task_id: Optional[str], local: bool, conversation: Optional[str]):
     """browser_exec with ``browser.harness_placement: sandbox``: the harness runs inside the terminal sandbox,
     next to the sandbox's browser (browser/harness_sandbox.py). Never falls back to the host harness."""
-    from tools.registry import tool_error  # health: allow PLC0415 -- same lazy registry import as browser_exec
+    from tools.registry import tool_result  # health: allow PLC0415 -- same lazy registry import as browser_exec
+    if session and not _SESSION_RE.match(session):
+        return tool_error(_invalid_session_name(session))
+    if verdict.blocked:
+        return tool_error(verdict.blocked)
     try:
         refusal = harness_sandbox.route_refusal(local, cdp_env_set=_has_cdp_env(build_browser_env()))
     except Exception as exc:  # health: allow BLE001 -- fail-closed boundary: any lookup failure refuses
@@ -1390,24 +1395,38 @@ def _browser_exec_in_sandbox(code: str, session: str, timeout_s: Any, task_id: O
         refusal = f"browser_exec could not confirm the browser runs in the terminal sandbox: {exc}"
     if refusal:
         return tool_error(refusal)
+    if refusal := _sandbox_exec_refusal(code):  # after the route: nobody is asked about a call that cannot run
+        return refusal
+    owner: dict = {}
     if session:
         code = _OWN_TAB_PREAMBLE + code  # the sandbox browser is shared by every session in the container
+    else:
+        _own_conversation_tab(owner, conversation)
     cache_key = _backend_cache_key(task_id, session)
     timeout = _clamp_timeout(timeout_s)
     started = time.time()
-    try:
+
+    def dispatch() -> dict[str, Any]:
         ran = harness_sandbox.run(code, cache_key=cache_key, session=session, task_id=task_id, timeout=timeout,
-                                  launcher_source=inline_launcher(ACTIVATE_NEVER))
+                                  launcher_source=inline_launcher(ACTIVATE_NEVER), owner=owner.get("BH_OWNER", ""))
+        if ran["created_targets"]:  # a timed-out or fenced-off call's tabs still need teardown
+            record_session_created_targets(cache_key, ran["created_targets"], cdp_url=ran["cdp_url"])
+        return {"ran": ran}
+
+    try:
+        # The sandbox's browser is the one on the bot's screen: a person who took the screen over fences it.
+        dispatched = run_fenced({"features": {"local": True}}, dispatch)
     except TimeoutError:
-        return tool_error(_sandbox_timeout_message(timeout))
+        return tool_error(_timeout_message(timeout))
     except Exception as exc:  # health: allow BLE001 -- tool boundary: report, never crash the agent loop
         if not isinstance(exc, harness_sandbox.SandboxHarnessError):
             logger.warning("browser_exec: sandbox harness failed", exc_info=True)
         return tool_error(str(exc))
-    if ran["created_targets"]:  # before the timeout check: a timed-out call's tabs still need teardown
-        record_session_created_targets(cache_key, ran["created_targets"], cdp_url=ran["cdp_url"])
+    if "ran" not in dispatched:
+        return tool_result(dispatched)
+    ran = dispatched["ran"]
     if ran.get("timed_out"):
-        return tool_error(_sandbox_timeout_message(timeout))
+        return tool_error(_timeout_message(timeout))
     screenshot = harness_sandbox.copy_screenshot(
         list(reversed(_IMAGE_PATH_RE.findall(ran["stdout"] or ""))), time.time() - started,
         Path(get_hermes_home()) / "cache" / "browser-use" / "sandbox-shots")

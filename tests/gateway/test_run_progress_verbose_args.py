@@ -241,6 +241,18 @@ def test_native_task_card_masks_secrets_before_the_preview_is_cut():
     assert preview.startswith("xxxx") and KEY[:16] not in preview, preview
 
 
+def test_a_failed_subagent_notice_masks_its_goal_and_error(monkeypatch):
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+    notices = []
+    ctx = SimpleNamespace(_run_still_current=lambda: True, source=SimpleNamespace(platform=None), user_config={})
+    runner = SimpleNamespace(_ctx=ctx, _schedule=lambda *a: None, _runner=SimpleNamespace(
+        _deliver_platform_notice=lambda source, line: notices.append(line)))
+    TurnRunner._progress_subagent_notice(runner, None, {
+        "status": "failed", "goal": f"{'x ' * 20}{KEY}", "summary": f"login with {KEY} was refused"})
+    [line] = notices
+    assert "login with" in line and "was refused" in line and KEY[:8] not in line, line
+
+
 def test_verbose_args_text_wraps_in_code_block_and_skips_it_for_embedded_fences():
     """verbose_tool_args_text wraps in a code block when supported; args holding ``` anywhere
     stay plain JSON, since Slack/Discord would end the block there and render the rest as markup."""

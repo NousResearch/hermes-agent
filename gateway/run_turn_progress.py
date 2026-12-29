@@ -342,7 +342,8 @@ class GatewayTurnProgressMixin:
             from agent.subagents.spawn import SUBAGENT_FAILURE_STATUSES, format_subagent_failure_line
             if status in SUBAGENT_FAILURE_STATUSES and ctx._run_still_current():
                 line = format_subagent_failure_line(
-                    kwargs.get("goal"), status, error=kwargs.get("summary") or preview,
+                    redact_for_chat_egress(kwargs.get("goal") or ""), status,
+                    error=redact_for_chat_egress(kwargs.get("summary") or preview or ""),
                     duration_seconds=kwargs.get("duration_seconds"), failure_reason=kwargs.get("failure_reason"),
                 )
                 render_notification(

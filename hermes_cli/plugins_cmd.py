@@ -703,12 +703,12 @@ def _activate_key(key: str, *, enable: bool, console=None, force: bool = False,
     # A plugin an update disabled is retried by later updates; disabling it yourself stops that.
     if key in target and not (aliases & other) and not (not enable and _disabled_by_update(key, aliases)):
         return False
-    if not enable and not force:
-        _refuse_while_running_profiles(key, _marker_names(key, entries), action="disable")
     after_enabled, after_disabled = set(enabled), set(disabled)
     _apply_activation(after_enabled, after_disabled, key, aliases, enable=enable, exact=project is not None)
     _refuse_pinned_selection([(project or _find_plugin_entry(key, entries=entries), enable)], after_enabled, after_disabled,
                              {row[5] for row in (*entries, *(_project_plugins() if project else ()))})
+    if not enable and not force:
+        _refuse_while_running_profiles(key, _marker_names(key, entries), action="disable")
     # Loads the plugin, whose registration may write config: after the refusal, while it still loads.
     toolset_key = None if enable or project else _saved_list_toolset_key(key)
     _set_plugin_enabled(key, enable=enable, aliases=aliases, console=console, exact=project is not None)
@@ -729,9 +729,12 @@ def _refuse_pinned_selection(changes, enabled: set, disabled: set, keys: set) ->
     disabled = _get_disabled_set() if pinned_disabled else disabled
     active = _category_active_names()
     for entry, enable in changes:
-        if entry is not None and (_entry_status(entry, enabled, disabled, active, keys) == "enabled") != enable:
-            raise PluginOperationError(f"Plugin '{entry[5]}' stays {'off' if enable else 'on'}. "
-                                       f"{pinned_enabled or pinned_disabled}")
+        if entry is None or ((status := _entry_status(entry, enabled, disabled, active, keys)) == "enabled") == enable:
+            continue
+        # The disabled list wins at load, so only a plugin no list turns off is held by the enabled list.
+        refusal = pinned_enabled if status == "not enabled" else pinned_disabled
+        raise PluginOperationError(f"Plugin '{entry[5]}' stays {'off' if enable else 'on'}. "
+                                   f"{refusal or pinned_enabled or pinned_disabled}")
 
 
 def _disabled_by_update(key: str, aliases) -> bool:

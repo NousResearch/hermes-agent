@@ -15,6 +15,7 @@ from hermes_cli import managed_scope, plugins_cmd
 from hermes_cli.config import load_config, save_config
 from hermes_cli.plugins_cmd_toggle import _persist_plugin_selection
 from hermes_cli.plugins_discovery import collect_directory_manifests, gate_manifest
+from hermes_cli.profiles_run_elsewhere import mark_profile_run_elsewhere
 
 
 def _write_plugin(root, rel, name, extra=""):
@@ -279,26 +280,32 @@ def pinned(home, tmp_path, monkeypatch):
     managed_scope.invalidate_managed_cache()
 
 
-@pytest.mark.parametrize("pin, verb, key", [
-    ({"enabled": ["zzlisted"]}, "enable", "zzprobe"),
-    ({"disabled": ["zzprobe"]}, "enable", "zzprobe"),
-    ({"enabled": ["zzlisted"], "disabled": []}, "disable", "zzlisted"),
+@pytest.mark.parametrize("pin, verb, key, named", [
+    ({"enabled": ["zzlisted"]}, "enable", "zzprobe", "enabled"),
+    ({"enabled": ["zzlisted"], "disabled": []}, "enable", "zzprobe", "enabled"),
+    ({"disabled": ["zzprobe"]}, "enable", "zzprobe", "disabled"),
+    ({"enabled": ["zzprobe"], "disabled": ["zzprobe"]}, "enable", "zzprobe", "disabled"),
+    ({"enabled": ["zzlisted"], "disabled": []}, "disable", "zzlisted", "disabled"),
 ])
-def test_a_switch_the_administrator_pinned_is_refused(home, pinned, capsys, pin, verb, key):
+def test_a_switch_the_administrator_pinned_is_refused(home, pinned, capsys, pin, verb, key, named):
+    """The refusal names the list that decides, also while the plugin runs a profile elsewhere: ``--force``,
+    which that refusal suggests, would not help."""
     for name in ("zzprobe", "zzlisted"):
         _write_plugin(home / "plugins", name, name)
     pinned(pin)
+    mark_profile_run_elsewhere("work", key, root=home)
+    refusal = f"Cannot change 'plugins.{named}': it is managed by your administrator"
     before = (home / "config.yaml").read_bytes()
 
     with pytest.raises(SystemExit) as exc:
         getattr(plugins_cmd, f"cmd_{verb}")(key)
     assert exc.value.code == 1
     captured = capsys.readouterr()
-    assert "managed by your administrator" in " ".join((captured.out + captured.err).split())
+    assert refusal in " ".join((captured.out + captured.err).split())
     result = plugins_cmd.dashboard_set_agent_plugin_enabled(key, enabled=verb == "enable")
-    assert result["ok"] is False and "managed by your administrator" in result["error"]
+    assert result["ok"] is False and refusal in result["error"]
     on = {0} if verb == "enable" else set()
-    with pytest.raises(plugins_cmd.PluginOperationError, match="managed by your administrator"):
+    with pytest.raises(plugins_cmd.PluginOperationError, match=refusal):
         _persist_plugin_selection([key], on, plugins_cmd._get_disabled_set(), {0} - on)
     assert (home / "config.yaml").read_bytes() == before
 

@@ -431,6 +431,27 @@ def test_two_names_that_are_one_file_on_macos_and_windows_fail(first, second):
 
 
 @pytest.mark.parametrize(
+    "file, inside, folder",
+    [
+        ("skills/a/Notes", "skills/a/notes/readme.md", "skills/a/notes"),
+        ("skills/a/notes", "skills/a/Notes/deep/readme.md", "skills/a/Notes"),
+        ("Docs", "docs/one/two.md", "docs"),
+    ],
+)
+def test_a_file_and_a_folder_with_one_name_on_macos_and_windows_fail(file, inside, folder):
+    report = ValidationReport()
+    agent_validate._check_names(report, sorted({"skills/a/SKILL.md", file, inside}))
+    detail = {name: detail for name, ok, detail in report.checks if not ok}["file names"]
+    assert detail == f"rename, a file and a folder with one name on macOS and Windows: {file} and {folder}/"
+
+
+def test_a_file_named_like_part_of_a_folder_passes():
+    report = ValidationReport()
+    agent_validate._check_names(report, ["skills/a/Notes.md", "skills/a/SKILL.md", "skills/a/notes/readme.md"])
+    assert [ok for _, ok, _ in report.checks] == [True, True]
+
+
+@pytest.mark.parametrize(
     "path, miscased",
     [
         ("SOUL.md", "soul.md"),

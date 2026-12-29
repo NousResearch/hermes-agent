@@ -206,3 +206,38 @@ def test_a_malformed_claim_register_is_not_read_as_empty():
     with pytest.raises(ValueError, match="malformed"):
         board.claim("b1", "other", "beta")
     assert board._claims_path("b1").read_text(encoding="utf-8") == "{not json"
+
+
+def test_a_claim_is_one_atomic_register_write_projected_into_history():
+    """The register is the only store a claim writes: history projects it."""
+    entry, conflicts = board.claim("b1", "task", "alpha", ttl_minutes=60)
+    assert (entry["n"], entry["kind"], conflicts) == (1, "claim", [])
+    path = board.board_path("b1")
+    assert not path.exists()  # no JSONL line was appended for the claim
+    listed = board.entries("b1")
+    assert [(item["n"], item["kind"], item["text"]) for item in listed] == [
+        (1, "claim", "task")
+    ]
+    assert listed[0]["author"] == "alpha" and listed[0]["ttl_minutes"] == 60
+    assert [item["n"] for item in board.search("b1", "task")] == [1]
+    # a note after a claim takes the next number past the projected entry
+    note = board.post("follow-up", batch_id="b1", author="beta")
+    assert note["n"] == 2
+    assert [item["n"] for item in board.entries("b1")] == [1, 2]
+
+
+def test_a_failed_claim_register_write_publishes_no_entry_and_no_lease():
+    """Failing the claim's only write leaves a coherent rejected attempt."""
+    register = board._claims_path("b1")
+    register.parent.mkdir(parents=True, exist_ok=True)
+    staging = register.with_suffix(".claims.json.tmp")
+    staging.mkdir()
+    with pytest.raises(OSError):
+        board.claim("b1", "task", "alpha", ttl_minutes=1440)
+    assert board.entries("b1") == []
+    assert board.active_claims("b1") == []
+    staging.rmdir()
+    entry, conflicts = board.claim("b1", "task", "alpha", ttl_minutes=1440)
+    assert (entry["n"], conflicts) == (1, [])
+    assert [item["text"] for item in board.entries("b1")] == ["task"]
+    assert [claim["author"] for claim in board.active_claims("b1")] == ["alpha"]

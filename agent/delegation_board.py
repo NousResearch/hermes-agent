@@ -16,9 +16,11 @@ entries.
 Claims are advisory. A claim records intent and the receipt lists other siblings'
 active claims on the same subject; it does not lock the subject, and two siblings
 claiming at the same moment both succeed and both see the other as a conflict.
-The active leases live in a separate bounded ``<batch>.claims.json`` register next
-to the board so trimming old history never drops a live claim; the newest claim by
-an author on a subject supersedes earlier generations even when its TTL is shorter.
+The active leases live in a bounded ``<batch>.claims.json`` register next to the
+board: the register is the single authoritative store for claims, so one claim is
+one atomic register replacement and the readable history projects those entries
+from it (the JSONL file holds notes and findings only). The newest claim by an
+author on a subject supersedes earlier generations even when its TTL is shorter.
 """
 
 from __future__ import annotations
@@ -165,6 +167,58 @@ def _next_n(entries: list[dict[str, Any]]) -> int:
     return (max(numbers) + 1) if numbers else 1
 
 
+def _claim_entry(record: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """The board entry a claim register record projects into history.
+
+    Records written before claim numbers landed carry no ``n`` and project to
+    ``None``; their lease still counts for occupancy and conflicts.
+    """
+    number = record.get("n")
+    subject = record.get("subject")
+    ts = record.get("ts")
+    if (
+        not isinstance(number, int)
+        or isinstance(number, bool)
+        or not isinstance(subject, str)
+        or not subject.strip()
+        or not isinstance(ts, str)
+        or not ts
+    ):
+        return None
+    return {
+        "n": number,
+        "ts": ts,
+        "author": _normalize_author(record.get("author")),
+        "kind": "claim",
+        "text": subject,
+        "ttl_minutes": int(_claim_ttl(record).total_seconds() // 60),
+    }
+
+
+def _merged_entries(path: Path, register_path: Path) -> list[dict[str, Any]]:
+    """Readable history: JSONL entries plus the claims projected from the register.
+
+    Claims are never written to the JSONL board, so this projection is the only
+    way they appear in ``entries``/``search``; it reads the same register that
+    ``active_claims`` does, which keeps readable history and live occupancy one
+    truth even when a register write is the only write a claim performs.
+    """
+    board = _read(path)
+    projected = [
+        entry
+        for entry in (_claim_entry(record) for record in _read_claims(register_path))
+        if entry is not None
+    ]
+    if not projected:
+        return board
+    in_board = {entry.get("n") for entry in board if entry.get("kind") == "claim"}
+    merged = board + [entry for entry in projected if entry["n"] not in in_board]
+    return sorted(
+        merged,
+        key=lambda entry: entry["n"] if isinstance(entry.get("n"), int) else -1,
+    )
+
+
 def _normalize_text(text: Any, *, what: str = "text") -> str:
     body = str(text or "").strip()
     if not body:
@@ -200,19 +254,21 @@ def post(
         raise ValueError(f"delegate_board kind must be one of {KINDS}, got {kind!r}")
     body = _normalize_text(text)
     path = board_path(batch_id, home=home)
+    register_path = _claims_path(batch_id, home=home)
     with _locked(path):
-        entries = _read(path)
-        for entry in entries:
+        board = _read(path)
+        for entry in board:
             if entry.get("kind") == kind and entry.get("text") == body:
                 return entry
+        records = _read_claims(register_path)
         entry = {
-            "n": _next_n(entries),
+            "n": _next_n(board + records),
             "ts": _iso(_now()),
             "author": _normalize_author(author),
             "kind": kind,
             "text": body,
         }
-        _append(path, entries, entry)
+        _append(path, board, entry)
         return entry
 
 
@@ -220,7 +276,10 @@ def entries(batch_id: Any, limit: int = 50, *, home: Any = None) -> list[dict[st
     """The last ``limit`` entries on the board, oldest first (newest last)."""
     if limit <= 0:
         return []
-    return _read(board_path(batch_id, home=home))[-min(int(limit), MAX_ENTRIES) :]
+    merged = _merged_entries(
+        board_path(batch_id, home=home), _claims_path(batch_id, home=home)
+    )
+    return merged[-min(int(limit), MAX_ENTRIES) :]
 
 
 def search(
@@ -231,9 +290,12 @@ def search(
     terms = [term.casefold() for term in str(query or "").split() if term.strip()]
     if not terms or limit <= 0:
         return []
+    merged = _merged_entries(
+        board_path(batch_id, home=home), _claims_path(batch_id, home=home)
+    )
     matches = [
         entry
-        for entry in _read(board_path(batch_id, home=home))
+        for entry in merged
         if all(term in entry.get("text", "").casefold() for term in terms)
     ]
     return matches[-min(int(limit), MAX_ENTRIES) :]
@@ -317,8 +379,9 @@ def claim(
     key = (holder.casefold(), body.casefold())
     with _locked(path):
         board = _read(path)
+        records = _read_claims(register_path)
         kept: list[dict[str, Any]] = []
-        for record in _read_claims(register_path):
+        for record in records:
             if _claim_key(record) == key:
                 continue  # superseded by this claim generation
             expires = _claim_expires(record)
@@ -330,15 +393,24 @@ def claim(
                 "wait for a claim to expire before claiming another subject"
             )
         entry = {
-            "n": _next_n(board),
+            "n": _next_n(board + records),
             "ts": _iso(moment),
             "author": holder,
             "kind": "claim",
             "text": body,
             "ttl_minutes": ttl,
         }
-        _append(path, board, entry)
-        kept.append({"author": holder, "subject": body, "ts": entry["ts"], "ttl_minutes": ttl})
+        kept.append(
+            {
+                "n": entry["n"],
+                "author": holder,
+                "subject": body,
+                "ts": entry["ts"],
+                "ttl_minutes": ttl,
+            }
+        )
+        # The register is the single authoritative store for a claim: this one
+        # atomic replacement publishes both the lease and its history entry.
         _write_claims(register_path, kept)
     conflicts = [
         held

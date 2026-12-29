@@ -85,3 +85,23 @@ async def test_message_held_through_a_failed_replay_goes_out_after_the_next_good
     await flush("second")
     await adapter._held_inbound_redispatch_task
     assert delivered == ["second", "first"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["flush", "replay"])
+async def test_handoff_cancelled_after_acceptance_is_not_held_again(path):
+    """A disconnect can cancel the hand-off while it awaits the busy notice, after the message was queued."""
+    adapter, held, _ = _adapter(set())
+
+    async def cancelled(ev):
+        ev._gateway_accepted = True
+        raise asyncio.CancelledError
+
+    adapter.handle_message = cancelled
+    with pytest.raises(asyncio.CancelledError):
+        if path == "flush":
+            await adapter._flush_buffered({"k": _event("msg")}, {}, "k", 0, "text", pause=lambda _: asyncio.sleep(0))
+        else:
+            adapter._held_inbound_events = [_event("msg"), _event("next")]
+            await adapter._redispatch_held_inbound()
+    assert held == ([] if path == "flush" else [("next", "redispatch-cancelled")])

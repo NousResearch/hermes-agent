@@ -272,7 +272,8 @@ class TelegramHeldInboundMixin:
                 try:
                     await self.handle_message(event)
                 except asyncio.CancelledError:
-                    self._rehold_from(events, idx, "redispatch-cancelled")
+                    accepted = getattr(event, "_gateway_accepted", None) is True
+                    self._rehold_from(events, idx + 1 if accepted else idx, "redispatch-cancelled")
                     raise
                 except Exception:
                     # Retryable failure: re-hold but do NOT reschedule now (a poison event would

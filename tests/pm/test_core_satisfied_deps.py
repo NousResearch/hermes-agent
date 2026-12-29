@@ -77,8 +77,8 @@ def _locked_core(tmp_path: Path, deps: list[str], wheels: Path) -> Path:
 
 
 @pytest.mark.parametrize("deps", [
-    ["cryptography>=50,<51"],
-    ["httpx>=0.27,<1", "PyJWT[crypto]>=2.8", "cryptography>=50,<51"],
+    ["cryptography>=50,<52"],
+    ["httpx>=0.27,<1", "PyJWT[crypto]>=2.8", "cryptography>=50,<52"],
 ], ids=["single", "with-extra"])
 def test_core_satisfied_pure_plugin_skips_workspace_membership(tmp_path, deps):
     plugin = _write_plugin(
@@ -97,7 +97,7 @@ def test_core_satisfied_pure_plugin_skips_workspace_membership(tmp_path, deps):
 def test_legacy_manifest_core_satisfied_plugin_skips_workspace_membership(tmp_path):
     plugin = _write_plugin(
         tmp_path / "legacy-satisfied",
-        manifest='name: legacy-satisfied\npython_dependencies: ["cryptography>=50,<51", "httpx>=0.27,<1"]\n',
+        manifest='name: legacy-satisfied\npython_dependencies: ["cryptography>=50,<52", "httpx>=0.27,<1"]\n',
     )
     decl = read_python_declaration(plugin)
     assert unsatisfied_requirements(decl, project_root=REPO_ROOT) == ()
@@ -109,7 +109,7 @@ def test_missing_package_requires_workspace_member(tmp_path):
         tmp_path / "langfuse-plug",
         pyproject=(
             '[project]\nname = "langfuse-plug"\nversion = "1.0.0"\nrequires-python = ">=3.11"\n'
-            'dependencies = ["cryptography>=50,<51", "langfuse==4.15.2"]\n'
+            'dependencies = ["cryptography>=50,<52", "langfuse==4.15.2"]\n'
         ),
     )
     decl = read_python_declaration(plugin)
@@ -136,12 +136,12 @@ def test_vcs_or_url_source_requires_workspace_member(tmp_path):
         tmp_path / "vcs-plug",
         pyproject=(
             '[project]\nname = "vcs-plug"\nversion = "1.0.0"\nrequires-python = ">=3.11"\n'
-            'dependencies = ["cryptography>=50,<51"]\n'
+            'dependencies = ["cryptography>=50,<52"]\n'
             '[tool.uv.sources]\ncryptography = { git = "https://github.com/pyca/cryptography.git" }\n'
         ),
     )
     decl = read_python_declaration(plugin)
-    assert unsatisfied_requirements(decl, project_root=REPO_ROOT) == ("cryptography>=50,<51",)
+    assert unsatisfied_requirements(decl, project_root=REPO_ROOT) == ("cryptography>=50,<52",)
     assert needs_workspace_member(decl, project_root=REPO_ROOT) is True
 
     # Direct PEP 508 URL requirement paired with a core-satisfied dep via a real pyproject.toml
@@ -242,7 +242,7 @@ def test_incompatible_requires_python_never_skips_workspace_membership(tmp_path)
         tmp_path / "old-py",
         pyproject=(
             '[project]\nname = "old-py"\nversion = "1.0.0"\nrequires-python = "<3.12"\n'
-            'dependencies = ["cryptography>=50,<51"]\n'
+            'dependencies = ["cryptography>=50,<52"]\n'
         ),
     )
     decl = read_python_declaration(plugin)
@@ -252,16 +252,16 @@ def test_incompatible_requires_python_never_skips_workspace_membership(tmp_path)
 def test_missing_or_unreadable_base_environment_fails_conservatively(tmp_path):
     plugin = _write_plugin(
         tmp_path / "plug",
-        manifest='name: plug\npython_dependencies: ["cryptography>=50,<51"]\n',
+        manifest='name: plug\npython_dependencies: ["cryptography>=50,<52"]\n',
     )
     decl = read_python_declaration(plugin)
     missing_site = tmp_path / "does-not-exist"
-    assert unsatisfied_requirements(decl, base_site_packages=missing_site) == ("cryptography>=50,<51",)
+    assert unsatisfied_requirements(decl, base_site_packages=missing_site) == ("cryptography>=50,<52",)
     assert needs_workspace_member(decl, base_site_packages=missing_site) is True
 
     empty_root = tmp_path / "no-lock-root"
     empty_root.mkdir()
-    assert unsatisfied_requirements(decl, project_root=empty_root) == ("cryptography>=50,<51",)
+    assert unsatisfied_requirements(decl, project_root=empty_root) == ("cryptography>=50,<52",)
     assert needs_workspace_member(decl, project_root=empty_root) is True
 
 
@@ -628,7 +628,7 @@ def test_consent_and_update_skip_prompt_for_core_satisfied_deps_while_summary_st
         name="sat-plug",
         pyproject=(
             '[project]\nname = "sat-plug"\nversion = "1.0.0"\nrequires-python = ">=3.11"\n'
-            'dependencies = ["cryptography>=50,<51", "httpx>=0.27,<1"]\n'
+            'dependencies = ["cryptography>=50,<52", "httpx>=0.27,<1"]\n'
         ),
     )
     monkeypatch.setattr(plugins_cmd_install.sys.stdin, "isatty", lambda: False)
@@ -646,7 +646,7 @@ def test_consent_and_update_skip_prompt_for_core_satisfied_deps_while_summary_st
     # Dashboard summary still reports the plugin's declared dependencies accurately.
     warnings: list[str] = []
     assert plugins_cmd_install._python_dependency_summary(plugin, warnings) == [
-        "cryptography>=50,<51",
+        "cryptography>=50,<52",
         "httpx>=0.27,<1",
     ]
     assert warnings == []

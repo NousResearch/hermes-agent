@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import windows_hide_flags
+from speech.helper_env import media_helper_env
 from speech.command_provider import (
     BUILTIN_TTS_PROVIDERS, DEFAULT_COMMAND_TTS_MAX_TEXT_LENGTH, _get_named_provider_config,
     _is_command_provider_config)
@@ -210,9 +211,9 @@ def _pack_audio_files_for_delivery(audio_paths: list[str], profile: AudioDeliver
 def _ffmpeg_run(
     ffmpeg: str, args: list[str], *, timeout: int = 30, check: bool = False, capture: bool = True,
 ) -> subprocess.CompletedProcess:
-    """Run ``ffmpeg <args>`` headless (no stdin, hidden window on Windows)."""
+    """Run ``ffmpeg <args>`` headless (no stdin, hidden window on Windows, no Hermes credentials)."""
     return subprocess.run([ffmpeg, *args], capture_output=capture, check=check, timeout=timeout,
-                          stdin=subprocess.DEVNULL, creationflags=windows_hide_flags())
+                          stdin=subprocess.DEVNULL, env=media_helper_env(), creationflags=windows_hide_flags())
 
 
 def _remove_quietly(path: Optional[str]) -> None:

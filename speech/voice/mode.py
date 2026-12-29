@@ -29,6 +29,7 @@ from agent.memory_provider import spawn_context_thread
 from hermes_constants import apply_secure_dir_policy, get_hermes_home, is_termux as _is_termux_environment
 from hermes_platform.host.runtime import is_wsl
 from hermes_platform.resolver import locate_command
+from speech.helper_env import media_helper_env
 from speech.voice_mode_transcript import _voice_config, is_voice_stop_phrase, is_whisper_hallucination
 
 # ── Recording parameters ──
@@ -1137,7 +1138,7 @@ def _play_decoded_on_output_device(file_path: str) -> bool:
         proc = subprocess.Popen([ffmpeg, "-y", "-loglevel", "error", "-i", file_path, "-ac", "1",
                                  "-acodec", "pcm_s16le", wav_path],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                stdin=subprocess.DEVNULL)
+                                stdin=subprocess.DEVNULL, env=media_helper_env())
         _set_active_playback(proc)  # a stop during the decode cuts the reply, not just the decode
         rc = proc.wait(timeout=60)
         # A cut decode is a finished reply: returning False would hand it to the system players.

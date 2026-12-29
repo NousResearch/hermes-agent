@@ -34,6 +34,7 @@ from gateway.platforms.helpers import redact_phone
 from gateway.platforms.helpers import cancel_task, authorization_ready
 from gateway.platforms.media_cache import mime_for_ext
 from speech.audio_container import CONTAINER_TO_EXT, sniff_container
+from speech.helper_env import media_helper_env
 from plugins.platforms.signal.signal_format import markdown_to_signal
 from plugins.platforms.signal.signal_rate_limit import (
     SIGNAL_BATCH_PACING_NOTICE_THRESHOLD, SIGNAL_MAX_ATTACHMENTS_PER_MSG, SIGNAL_RATE_LIMIT_MAX_ATTEMPTS,
@@ -113,7 +114,8 @@ def _remux_aac_to_m4a(aac_data: bytes) -> Optional[tuple[bytes, str]]:
         dst_path = src_path[:-4] + ".m4a"
         try:
             proc = subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", src_path, "-c:a", "copy", "-movflags",
-                                   "+faststart", dst_path], stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=False)
+                                   "+faststart", dst_path], stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=False,
+                                  env=media_helper_env())
             if proc.returncode != 0:
                 logger.warning("Signal: AAC→M4A remux failed (ffmpeg exit %d): %s",
                                proc.returncode, proc.stderr.decode("utf-8", "replace")[:300])

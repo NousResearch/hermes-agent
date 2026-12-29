@@ -2928,6 +2928,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         except Exception:
             pass
         try:
+            from speech.helper_env import media_helper_env
             proc = subprocess.run(
                 [
                     "ffprobe", "-v", "error", "-show_entries", "format=duration",
@@ -2937,8 +2938,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 capture_output=True,
                 text=True,
                 timeout=5,
-                stdin=subprocess.DEVNULL,
-            )
+                stdin=subprocess.DEVNULL, env=media_helper_env())
             if proc.returncode == 0:
                 raw = (proc.stdout or "").strip()
                 if raw:

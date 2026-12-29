@@ -19,6 +19,7 @@ from typing import Any, Dict, Optional
 
 from hermes_cli._subprocess_compat import windows_hide_flags
 from utils import is_truthy_value
+from speech.helper_env import media_helper_env
 from speech.transcription.settings import (
     COMMON_LOCAL_BIN_DIRS, LOCAL_NATIVE_AUDIO_FORMATS, MAX_FILE_SIZE, SUPPORTED_FORMATS,
     _config_number, _error_result, _lazy_ensure_quietly, _process_error_detail)
@@ -42,11 +43,13 @@ _find_whisper_binary = partial(_find_binary, "whisper")
 
 
 def _run_quiet(command: list, *, timeout: float, env: Optional[dict] = None) -> subprocess.CompletedProcess:
-    """``subprocess.run`` for STT helper binaries: checked, captured, utf-8 text, no stdin, hidden window."""
+    """``subprocess.run`` for STT helper binaries: checked, captured, utf-8 text, no stdin, hidden window.
+    Without *env* the child gets the media-tool environment (no Hermes credentials)."""
     return subprocess.run(
         command, check=True, capture_output=True, text=True,
         encoding="utf-8", errors="replace", timeout=timeout,
-        stdin=subprocess.DEVNULL, env=env, creationflags=windows_hide_flags())
+        stdin=subprocess.DEVNULL, env=media_helper_env() if env is None else env,
+        creationflags=windows_hide_flags())
 
 
 # Shared encode profile for every STT-bound m4a (transcode and silence-trim):

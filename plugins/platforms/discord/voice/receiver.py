@@ -14,6 +14,7 @@ import time
 from collections import defaultdict
 
 from plugins.platforms.discord.ffmpeg_utils import resolve_ffmpeg_executable
+from speech.helper_env import media_helper_env
 from plugins.platforms.discord.voice.speaker import note_packet_speaker, packet_speaker
 
 logger = logging.getLogger(__name__)
@@ -554,5 +555,6 @@ class VoiceReceiver:
             timeout=10,
             # Capture stderr so a failure's CalledProcessError carries ffmpeg's real message.
             stderr=subprocess.PIPE,
+            env=media_helper_env(),
             creationflags=windows_hide_flags(),
         )

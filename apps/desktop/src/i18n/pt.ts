@@ -1842,6 +1842,7 @@ export const ptOverrides = {
       updateAllConfirmDesc:
         'O Hermes se atualiza e reinicia em cada um destes. Os turnos rodando neles param até ele voltar.',
       updateSkippedCloud: 'Gerenciado pelo Hermes Cloud',
+      updateSkippedRunningWork: 'Ainda não atualizado: há trabalho em execução aqui',
       updateSkippedTargetChanged:
         'Não atualizado: agora aponta para um endereço diferente do que você confirmou',
       updateUpToDate: 'Atualizado',
@@ -2085,6 +2086,9 @@ export const ptOverrides = {
       authenticatedTitle: 'Autenticado',
       authenticatedMessage: (server, count) => `${server}: ${count} ${count === 1 ? 'ferramenta' : 'ferramentas'}`,
       authenticate: 'Autenticar',
+      signInKept: server => `O seu login anterior em ${server} ainda está em uso.`,
+      keepSignIn: 'Manter',
+      signedOut: server => `Login de ${server} encerrado.`,
       noOutput: 'Nenhuma saída ainda.',
       deepLinkTitle: 'Adicionar servidor MCP?',
       deepLinkDescription:
@@ -2422,6 +2426,7 @@ export const ptOverrides = {
     },
     providers: {
       connectAccount: 'Conectar uma conta',
+      signInCheckFailed: 'Não foi possível verificar este login',
       haveApiKey: 'Tem uma chave de API em vez disso?',
       intro:
         'Entre com uma assinatura — sem chave de API para copiar. O Hermes roda o login pelo navegador para você, aqui mesmo no app.',
@@ -3089,8 +3094,6 @@ export const ptOverrides = {
     statSessions: 'Sessões',
     statApiCalls: 'Chamadas de API',
     statTokens: 'Tokens entrada/saída',
-    statCost: 'Custo est.',
-    actualCost: cost => `real ${cost}`,
     loadingUsage: 'Carregando uso…',
     noUsage: period => `Sem uso nos últimos ${period} dias.`,
     retry: 'Tentar novamente',
@@ -3879,7 +3882,6 @@ export const ptOverrides = {
       updated: 'Atualizado',
       created: 'Criado',
       tokens: 'Tokens',
-      cost: 'Custo',
       manual: 'Manual',
       preview: 'Prévia',
       pr: 'PR',
@@ -3960,6 +3962,8 @@ export const ptOverrides = {
     row: {
       pin: 'Fixar',
       unpin: 'Desfixar',
+      pinFailed: 'Não foi possível fixar a sessão',
+      unpinFailed: 'Não foi possível desafixar a sessão',
       markUnread: 'Marcar como não lida',
       markRead: 'Marcar como lida',
       unreadFailed: 'Não foi possível atualizar o estado de não lida',
@@ -4043,6 +4047,7 @@ export const ptOverrides = {
     switchProfileFailed: profile => `Não foi possível mudar para ${profile}`,
     willSendTo: profile => `Será enviado para ${profile}`,
     placeholderStarting: 'Iniciando o Hermes…',
+    placeholderPreparingPlugins: 'Preparando plugins após uma atualização (alguns minutos)…',
     placeholderReconnecting: 'Reconectando ao Hermes…',
     placeholderFollowUp: 'Enviar follow-up',
     useSuggestion: 'Usar sugestão',
@@ -4281,6 +4286,9 @@ export const ptOverrides = {
     queueResumeTip: 'Pausado por Parar — retoma o envio dos turnos na fila',
     queueStuckTitle: 'Mensagem na fila não enviada',
     queueStuckBody: 'Um turno na fila falhava ao enviar repetidamente. Ele continua na fila — tente enviá-lo de novo.',
+    queueUnsavedTitle: 'Mensagem na fila não foi salva',
+    queueUnsavedBody:
+      'O Hermes não conseguiu salvar a sua mensagem na fila neste dispositivo. Ela ainda será enviada, mas mantenha o Hermes aberto até lá, ou a mensagem será perdida.',
     queueDroppedTitle: 'Prompt na fila descartado',
     queueDroppedBody:
       'Esta entrada da fila em segundo plano foi descartada porque a sessão dela não pôde ser retomada após várias tentativas. Nada mais na fila foi afetado.',
@@ -4368,6 +4376,7 @@ export const ptOverrides = {
   },
 
   statusStack: {
+    rosterDelayed: seconds => `Atualizações de subagentes atrasadas · ${seconds}s`,
     hideStack: 'Ocultar pilha de status',
     showStack: 'Mostrar pilha de status',
     agents: 'Agentes',
@@ -4505,7 +4514,12 @@ export const ptOverrides = {
       revert: 'Reverter',
       revertAll: 'Reverter tudo',
       revertConfirm: 'Descartar as alterações deste arquivo e restaurar o estado commitado? Isso não pode ser desfeito.',
+      revertFolderConfirm: 'Esta pasta inteira é nova. Excluir ela e tudo o que está dentro? Isso não pode ser desfeito.',
       revertAllConfirm: 'Descartar todas as alterações e restaurar os arquivos ao estado commitado? Isso não pode ser desfeito.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `Descarta ${count} alteração${count === 1 ? '' : 's'}${newFolders > 0 ? `, incluindo ${newFolders} pasta${newFolders === 1 ? '' : 's'} nova${newFolders === 1 ? '' : 's'} e tudo o que está dentro` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `Mostrando ${shown} de ${total} alterações. Preparar tudo, Reverter tudo e Commit também alcançam as que não estão sendo mostradas.`,
       staged: 'Preparados',
       noChanges: 'Sem alterações',
       notRepo: 'Não é um repositório git',
@@ -5382,7 +5396,6 @@ export const ptOverrides = {
       processingPrompt: 'Processando o prompt',
       waitingForModel: model => `Aguardando ${model}`,
       waitingForResponse: 'Aguardando a resposta',
-      waitingFirstToken: model => `Aguardando ${model} · primeiro token`,
       waitingSlowModel: model => `Aguardando ${model} · demorando mais que o normal`,
       waitingSlowResponse: 'Demorando mais que o normal',
       stillThinking: 'Ainda pensando',
@@ -5492,6 +5505,11 @@ export const ptOverrides = {
       errorUpdateApiKey: 'Atualizar a chave de API',
       errorSignInAgain: provider => `Entre com ${provider} de novo`,
       errorSignInFreeTier: 'Entre ou cadastre-se no Nous Portal',
+      errorProviderMissing: {
+        title: 'Nenhum provedor de IA conectado ainda',
+        body: 'Conecte um e envie a sua mensagem de novo.',
+        action: 'Conectar um provedor'
+      },
       errorConnectProvider: 'Usar outro provedor',
       errorOauthExpired: provider =>
         `Seu login em ${provider} expirou ou foi revogado. Entre de novo para continuar conversando.`,
@@ -5628,7 +5646,8 @@ export const ptOverrides = {
         ran: 'Rodou',
         running: 'Rodando',
         ranCode: 'Rodou código',
-        runningCode: 'Fazendo script'
+        runningCode: 'Fazendo script',
+        blocked: 'Bloqueado'
       },
       prefixes: {
         browser: 'Navegador',

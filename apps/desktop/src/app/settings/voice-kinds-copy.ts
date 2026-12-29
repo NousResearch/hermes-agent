@@ -211,6 +211,10 @@ const copy = {
     menuLiveHint: 'يحتاج الصوت المباشر إلى حساب Nous بوصول مدفوع، أو تسجيل الدخول باستخدام ChatGPT، أو مفتاح OpenAI أو xAI أو Gemini'
   },
   'pt-br': {
+    autoOrder: 'O Auto tenta GPT-Live, Grok Voice e depois Gemini Live. Se nenhum estiver pronto, o Voice Chat transcreve a sua fala e lê as respostas em voz alta. As vozes ao vivo passam as tarefas para o Hermes.',
+    billingOrder: 'Por padrão, se o seu login não puder atender à chamada, o Hermes tenta a sua chave de API e depois os créditos Nous (apenas GPT-Live).',
+    gptTerms: (nous: boolean) => `${nous ? 'Login pago no Nous (créditos cobrados por segundo), ' : ''}login do ChatGPT ou chave de API da OpenAI ($0,05/min para voz)`,
+    elevenTerms: 'Chave de API da ElevenLabs e créditos do plano ($0,08/min mais tokens do modelo). Nunca usado pelo Auto.',
     autoOption: 'Auto: ao vivo quando pronto',
     chatOption: 'Voice Chat (não ao vivo)',
     callLive: engine => `O botão de chamada inicia a voz ao vivo com ${engine}.`,

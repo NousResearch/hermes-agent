@@ -876,7 +876,9 @@ const ptBR: RoutinesCopy = {
     runRoutine: 'Executar rotina',
     runNowHint: 'Executa uma vez agora. Seu agendamento continua o mesmo.',
     viewError: 'Ver erro',
-    undo: 'Desfazer'
+    undo: 'Desfazer',
+    dismiss: 'Descartar',
+    dismissHint: 'Oculta esta falha. A rotina e o agendamento dela permanecem, e uma nova falha aparece aqui de novo.'
   },
   sendResultsTo: 'Enviar resultados para',
   keptInRuns: 'Salvos apenas em Execuções',

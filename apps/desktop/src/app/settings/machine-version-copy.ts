@@ -348,7 +348,9 @@ const ptBR: MachineVersionCopy = {
   updateAllDesc:
     'O Hermes atualiza e reinicia as máquinas desatualizadas. Os chats em execução nelas param até elas voltarem.',
   updateAllNothing: 'Todas as máquinas estão em dia.',
-  updateAllUnknown: 'Não foi possível verificar, então fica como está'
+  updateAllUnknown: 'Não foi possível verificar, então fica como está',
+  updateOnRemote: 'Execute `hermes update` nessa máquina',
+  machineUpdates: 'Atualizações de máquina'
 }
 
 const COPY: Record<BundledLocale, MachineVersionCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar, 'pt-br': ptBR }

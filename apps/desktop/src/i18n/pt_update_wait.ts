@@ -4,6 +4,8 @@ export const ptUpdateWait: UpdateWaitCopy = {
   preflightHeading: count => (count === 1 ? '1 tarefa ativa em execução' : `${count} tarefas ativas em execução`),
   preflightBody:
     'O trabalho em andamento nunca é interrompido. Iniciar a atualização agora espera estas tarefas terminarem antes de reiniciar.',
+  windowsAppBody:
+    'O Hermes fecha enquanto isso termina, por até 10 minutos, depois atualiza e reabre. O que ainda estiver em execução depois disso é interrompido.',
   preflightErrorHeading: 'Não foi possível verificar tarefas ativas',
   retryCheck: 'Verificar novamente',
   updateWhenIdle: 'Atualizar quando ocioso',
@@ -34,5 +36,12 @@ export const ptUpdateWait: UpdateWaitCopy = {
   kindRoutine: 'Tarefa agendada',
   kindSubagent: 'Subagente',
   kindProcess: 'Comando em segundo plano',
+  kindApi: 'Pedido de API',
+  kindDeferred: 'Trabalho deixado por um turno anterior',
+  kindMutation: 'Mudança em um chat',
+  kindNotice: 'Resultado de subagente pendente de entrega',
+  kindBackgroundPrompt: 'Prompt em segundo plano',
+  kindSideQuestion: 'Pergunta paralela',
+  kindPreviewRestart: 'Reinício do preview',
   kindWork: 'Tarefa ativa'
 }

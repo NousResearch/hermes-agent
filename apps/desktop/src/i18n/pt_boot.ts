@@ -37,9 +37,12 @@ export const ptBoot = {
         'Ainda tentando reconectar. Você pode continuar lendo e escrevendo rascunhos. Se isso persistir, reconecte agora ou verifique as suas configurações de conexão.',
       reconnectNow: 'Reconectar agora',
       connectionSettings: 'Configurações de conexão',
+      machineUpdating: machine => `O Hermes em ${machine} está sendo atualizado`,
+      machineUpdatingDetail: 'Os chats dele abrem de novo quando a atualização terminar. O Hermes se reconecta sozinho.',
       gatewaySignInRequired: 'O seu Hermes remoto deslogou você',
       gatewaySignInRequiredDetail: 'Faça login de novo para reconectar. As suas conversas e configurações estão seguras.',
       signInAgain: 'Entrar novamente',
+      machineSignedOut: machine => `Login de ${machine} encerrado`,
       ipcBridgeUnavailable: 'O Hermes Desktop não conseguiu falar com a própria camada em segundo plano. Reinicie o app.'
     },
     // Plain causes for a local backend boot failure (`classifyBootFailure`);

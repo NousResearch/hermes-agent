@@ -71,6 +71,7 @@ export const ptOnboarding: Translations['onboarding'] = {
   pasteAuthCode: 'Cole o código de autorização ou a URL de callback',
   reopenAuthPage: 'Reabrir a página de autorização',
   waitingAuthorize: 'Aguardando sua autorização…',
+  runOnMachine: machine => `Execute em ${machine}, não neste computador.`,
   externalPending: provider =>
     `${provider} faz login pelo próprio CLI. Execute este comando em um terminal, depois volte e escolha "Já fiz login":`,
   qwenOAuthDiscontinued:

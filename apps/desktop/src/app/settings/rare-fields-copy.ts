@@ -33,6 +33,11 @@ const COPY: Record<BundledLocale, RareFieldsCopy> = {
       count === 1 ? 'No se muestra 1 ajuste menos habitual.' : `No se muestran ${count} ajustes menos habituales.`
   },
   ja: { show: '表示', notShown: count => `あまり使わない設定 ${count} 件は表示していません。` },
+  'pt-br': {
+    show: 'Mostrar',
+    notShown: count =>
+      count === 1 ? '1 configuração menos comum não está sendo mostrada.' : `${count} configurações menos comuns não estão sendo mostradas.`
+  },
   zh: { show: '显示', notShown: count => `有 ${count} 项不常用的设置未显示。` },
   'zh-hant': { show: '顯示', notShown: count => `有 ${count} 項不常用的設定未顯示。` },
   ru: {

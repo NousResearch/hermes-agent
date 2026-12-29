@@ -106,6 +106,7 @@ const ptBR: SshAgentToolsCopy = {
   toggleTitle: 'Permitir ferramentas do agente',
   toggleDesc: 'Deixa seu agente executar ferramentas de terminal e de arquivos nesta máquina via SSH.',
   rowBadge: 'Ferramentas do agente',
+  toolOnlyBadge: 'Só ferramentas de agente',
   noteTitle: 'Descrição para o agente',
   noteDesc: 'Seu agente lê isso ao decidir onde executar o trabalho. Novos chats veem as mudanças.',
   notePlaceholder: 'Servidor com GPU rápida: use para builds e testes'

@@ -55,6 +55,9 @@ export const ptGatewayHost: GatewayHostTranslations = {
     modeLanDetail: url => `Dispositivos no seu Wi-Fi abrem ${url}. Use-a apenas em uma rede em que confia.`,
     lanUnencrypted: 'A conexão não é criptografada: outras pessoas nesta rede poderiam ler o que você envia e recebe.',
     noLan: 'Este computador não tem um endereço de rede que outros dispositivos possam alcançar.',
+    lanMovedTitle: 'Endereço mudou',
+    lanMoved: origin =>
+      `O login ainda está registrado para ${origin}, um endereço que este computador não tem mais, então outros dispositivos não conseguem entrar. Escolha Parar e depois Iniciar, para registrar o novo endereço.`,
     modePublic: 'Minha própria URL',
     modePublicDetail: port =>
       `Um endereço HTTPS que você já opera, como Tailscale Serve ou um túnel, com encaminhamento para http://127.0.0.1:${port}.`,

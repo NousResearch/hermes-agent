@@ -66,16 +66,18 @@ def test_normalize_enabled_coerces_values():
 # Memory gate
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("shape", ["flat", "batch"])
+@pytest.mark.parametrize("shape", ["flat", "batch", "batch with the name beside the operations"])
 def test_subagent_skill_write_stages_with_the_gate_off_and_only_inside_the_subagent(hermes_home, shape):
     from agent.delegation_context import delegated_child_context
-    from tools.skill_manager_tool import skill_manage
+    from tools.registry import registry
+    import tools.skill_manager_tool  # registers skill_manage
 
     def create(name):
         op = {"action": "create", "name": name,
               "content": f"---\nname: {name}\ndescription: Use when probing. Probe.\n---\n# Probe\n"}
-        write = {"action": "", "name": "", "operations": [op]} if shape == "batch" else op
-        return json.loads(skill_manage(**write))
+        write = {"flat": op, "batch": {"operations": [op]}}.get(
+            shape, {"name": name, "operations": [{k: v for k, v in op.items() if k != "name"}]})
+        return json.loads(registry.dispatch("skill_manage", write))
 
     with delegated_child_context("child-session"):
         held = create("held-probe")
@@ -87,6 +89,9 @@ def test_subagent_skill_write_stages_with_the_gate_off_and_only_inside_the_subag
     saved = sorted(os.path.basename(root) for root, _, names in os.walk(os.path.join(hermes_home, "skills"))
                    if "SKILL.md" in names)
     assert saved == ["direct-probe"]
+    # The held write is not lost: approval saves it, whichever shape the subagent used.
+    assert "Approved 1" in commands.handle_pending_subcommand("skills", ["approve", held["pending_id"]])
+    assert os.path.isfile(os.path.join(hermes_home, "skills", "held-probe", "SKILL.md"))
 
 
 def test_memory_gate_off_allows_write(hermes_home):

@@ -38,6 +38,8 @@ class AuditEvent(enum.Enum):
     LOGIN_START = "login_start"
     LOGIN_SUCCESS = "login_success"
     LOGIN_FAILURE = "login_failure"
+    # A password passed and the sign-in waits for its second factor (passkey).
+    SECOND_FACTOR_START = "second_factor_start"
     LOGOUT = "logout"
     REFRESH_SUCCESS = "refresh_success"
     REFRESH_FAILURE = "refresh_failure"

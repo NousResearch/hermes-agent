@@ -1795,8 +1795,8 @@ def _pause_gateways_for_update(opts):
     """Windows pauses here (venv locks); Linux/macOS only arm a pause the commit point performs."""
     try:
         windows = _m()._pause_windows_gateways_for_update
-        paused = windows(force=True) if opts.force and _m()._is_windows() else windows()
-        return paused or _posix_pause.arm_pause(
+        flags = {k: True for k in ("force", "no_gateway_restart") if getattr(opts, k)}
+        return (windows(**flags) if flags and _m()._is_windows() else windows()) or _posix_pause.arm_pause(
             no_gateway_restart=opts.no_gateway_restart, force=opts.force)
     except (_PauseRefused, _SocketPauseFailed) as exc:
         print(f"✗ {exc}")

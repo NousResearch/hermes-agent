@@ -2,8 +2,11 @@
 import argparse
 import json
 import shutil
+from types import SimpleNamespace
 
-from hermes_cli import update_completion
+import pytest
+
+from hermes_cli import gateway_windows, main, profiles, update_cmd, update_cmd_windows, update_completion
 from hermes_cli.subcommands.update import build_update_parser
 from tests.hermes_cli.test_update_completion_process import transition
 
@@ -29,3 +32,27 @@ def test_restart_deferral_crosses_real_completion_process(transition):
     assert {"prepare", "build", "maintenance", "deferred", "emergency_resume"} <= set(events)
     assert "restart" not in events and "verify" not in events
     assert marker.read_text() == "pending"
+
+
+@pytest.mark.parametrize("desktop", [False, True])
+@pytest.mark.parametrize("deferred", [True, False])
+def test_deferral_does_not_start_a_stopped_windows_gateway(monkeypatch, tmp_path, deferred, desktop):
+    """An installed but stopped gateway stays stopped with --no-gateway-restart."""
+    started = []
+    monkeypatch.setattr(main, "_is_windows", lambda: True)
+    monkeypatch.setattr(update_cmd_windows, "_discover_windows_gateways", lambda: ({}, [], set(), []))
+    monkeypatch.setattr(gateway_windows, "is_installed", lambda: True)
+    monkeypatch.setattr(update_cmd, "_desktop_owns_gateway_lifecycle", lambda: desktop)
+    # Desktop ownership: the active and one other profile attest a gateway that died.
+    monkeypatch.setattr(gateway_windows, "attested_death_generation", lambda *a, **k: "gen")
+    monkeypatch.setattr(profiles, "profiles_to_serve", lambda **k: [("beta", tmp_path)])
+    monkeypatch.setattr(update_cmd_windows, "_cold_start_attested_profiles",
+                        lambda token: started.extend(token.get("cold_start_profiles", {})))
+    monkeypatch.setattr(main, "_refresh_windows_gateway_launchers", lambda: None)
+    monkeypatch.setattr(main, "_cold_start_windows_gateway_after_update",
+                        lambda token=None: started.append(True) or True)
+
+    token = update_cmd._pause_gateways_for_update(SimpleNamespace(no_gateway_restart=deferred, force=False))
+    update_cmd._resume_windows_gateways_after_update(token)
+
+    assert started == ([] if deferred else [True, "beta"] if desktop else [True])

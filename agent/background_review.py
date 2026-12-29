@@ -1408,8 +1408,8 @@ def _run_review_fork(
         agent, task_cfg, max_iterations=_REVIEW_MAX_ITERATIONS)
     st.review_agent._review_attended = explicit
     skip_skills = not explicit and _plugin_skips_skill_review(agent, st.review_agent, _routed, review_memory)
-    if skip_skills and not review_memory:
-        # Skill-only automatic review vetoed: no provider request is ever made.
+    if skip_skills and (not review_memory or prompt is _SHORT_CHAT_REVIEW_PROMPT):
+        # Skill-only automatic review vetoed (memory only joined a short chat's): no provider request is ever made.
         logger.info("Background skill review skipped by a pre_background_review plugin hook (model %s/%s)",
                     getattr(st.review_agent, "provider", None), getattr(st.review_agent, "model", None))
         _release_fork_clients(st.review_agent)
@@ -1617,7 +1617,8 @@ def spawn_background_review_thread(
     name = _PROMPT_NAME_BY_SCOPE[(review_memory, review_skills)]
     prompt = getattr(agent, name, globals()[name])
     if prompt is _COMBINED_REVIEW_PROMPT and not (explicit or focus) and before_memory_trigger(agent):
-        prompt = _SHORT_CHAT_REVIEW_PROMPT
+        skill_prompt = getattr(agent, "_SKILL_REVIEW_PROMPT", _SKILL_REVIEW_PROMPT)
+        prompt = _SHORT_CHAT_REVIEW_PROMPT if skill_prompt is _SKILL_REVIEW_PROMPT else skill_prompt
     if focus := (focus or "").strip():
         prompt = (
             f"{prompt}\n\nThe user explicitly requested this review with the following "

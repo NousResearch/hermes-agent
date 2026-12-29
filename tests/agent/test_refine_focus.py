@@ -27,6 +27,8 @@ def test_before_memorys_own_review_the_skill_rules_stay_and_facts_get_an_exit():
     _target, prompt = spawn_background_review_thread(agent, [], review_memory=True, review_skills=True)
     assert prompt == _SHORT_CHAT_REVIEW_PROMPT != _SKILL_REVIEW_PROMPT
     assert all(line in prompt for line in _SKILL_REVIEW_PROMPT.splitlines())
+    agent._SKILL_REVIEW_PROMPT = "custom"
+    assert spawn_background_review_thread(agent, [], review_memory=True, review_skills=True)[1] == "custom"
 
 
 def test_no_focus_prompt_is_byte_identical():

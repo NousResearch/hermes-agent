@@ -12,6 +12,7 @@ call sites; this module must never import the facade at module level (import cyc
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Literal, Optional
 
 from agent.compaction._scaffolding import _SYNTHETIC_USER_FLAGS, _message_text
@@ -28,7 +29,6 @@ from session_rules.turns import (
     is_compaction_summary_message,
     message_uid_or_none,
     split_user_originated_turn,
-    steer_marker_text,
     tool_call_id_variants,
     tool_result_id_variants,
 )
@@ -64,6 +64,10 @@ def _is_real_user_message(message: Any) -> bool:
     return _row_is_real_user_message(message)
 
 
+# A delivered marker opens on a line of its own, in whatever wording its version used; a mention inside a line does not.
+_STEER_OPENING_LINE_RE = re.compile(r"^" + re.escape(_STEER_MARKER_LEAD) + r".*\]$", re.MULTILINE)
+
+
 def _tool_row_steer_text(message: Any) -> Optional[str]:
     """The user's words in a busy steer delivered inside a ``role=tool`` row, else None.
     Steer follow-ups are now their own ``role=user`` rows (caught by ``_is_real_user_message``); transcripts
@@ -73,10 +77,13 @@ def _tool_row_steer_text(message: Any) -> Optional[str]:
     if not isinstance(message, dict) or message.get("role") != "tool":
         return None
     text = _message_text(message).rstrip()
-    start = text.rfind(_STEER_MARKER_LEAD)
-    if start == -1 or not text.endswith(STEER_MARKER_CLOSE):
+    if not text.endswith(STEER_MARKER_CLOSE):
         return None
-    return steer_marker_text(text[start:])
+    # Skip earlier complete quotes, but keep marker mentions inside the final steer.
+    end = len(text) - len(STEER_MARKER_CLOSE)
+    previous = text.rfind(STEER_MARKER_CLOSE, 0, end)
+    opening = _STEER_OPENING_LINE_RE.search(text, previous + 1, end)
+    return text[opening.end():end].strip() or None if opening else None
 
 
 def _compressed_has_busy_steer(messages: list) -> bool:

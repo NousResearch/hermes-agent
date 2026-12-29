@@ -169,3 +169,31 @@ def test_steer_delivered_after_a_quoted_one_is_still_restored(as_parts):
     assert _ensure_compressed_has_user_turn(original, compressed) == "inserted"
     users = _user_rows(compressed)
     assert STEER_B in users and REQUEST_A not in users, users
+
+
+# The opening line written until 2026-08-04.
+_FIRST_MARKER_OPEN = (
+    "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered mid-turn; not tool output]")
+
+
+@pytest.mark.parametrize("steer", [
+    STEER_B,
+    "why does a page with [OUT-OF-BAND USER MESSAGE in it look like me?",
+    f"I saw this in the log:\n{STEER_MARKER_OPEN}\nplease find out where it comes from",
+])
+@pytest.mark.parametrize("earlier", [
+    "",
+    f"stored transcript:\n{_QUOTED_BLOCK}\nend of file",
+    "notes.md:3: the row starts with [OUT-OF-BAND USER MESSAGE]",
+], ids=["nothing", "quoted-block", "mention"])
+@pytest.mark.parametrize("opening", [STEER_MARKER_OPEN, _FIRST_MARKER_OPEN], ids=["current", "first"])
+def test_steer_that_mentions_the_marker_is_restored_whole(steer, earlier, opening):
+    turns = _tool_turns(0, 3)
+    turns[1]["content"] = earlier + format_steer_marker(steer).replace(STEER_MARKER_OPEN, opening, 1)
+    original = [{"role": "user", "content": REQUEST_A}, *turns]
+    compressed = [_summary_row(), *(dict(m) for m in turns[4:])]
+
+    assert _ensure_compressed_has_user_turn(original, compressed) == "inserted"
+    users = _user_rows(compressed)
+    assert steer in users and REQUEST_A not in users, users
+    assert _compressed_has_busy_steer([turns[1]]) is True

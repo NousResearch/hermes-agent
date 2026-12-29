@@ -446,3 +446,148 @@ def test_post_dedup_uses_the_bounded_board_view(monkeypatch):
     again = board.post("alpha note", batch_id="b1", author="alpha")
     assert again["n"] == 5
     assert board.post("alpha note", batch_id="b1", author="alpha")["n"] == 5
+
+
+def _legacy_claim_line(lease: dict) -> dict:
+    """The JSONL claim entry older boards wrote next to the register row."""
+    return {
+        "n": lease["n"],
+        "ts": lease["ts"],
+        "author": lease["author"],
+        "kind": "claim",
+        "text": lease["subject"],
+        "ttl_minutes": lease["ttl_minutes"],
+    }
+
+
+def _append_board_entry(entry: dict) -> None:
+    path = board.board_path("b1")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry) + "\n")
+
+
+def test_list_and_search_take_one_snapshot_across_board_and_claim_register(monkeypatch):
+    """A sibling's post+claim cannot land between the JSONL read and the
+    register read: the reader holds the board lock across both, so it returns a
+    legal snapshot (G1) rather than G1/G3."""
+    import threading
+
+    first = board.post("alpha note", batch_id="b1", author="alpha")
+    assert first["n"] == 1
+    real_read = board._read
+    reader_at_board = threading.Event()
+    release_reader = threading.Event()
+    seen = {"board_read": False}
+
+    def paced_read(path):
+        result = real_read(path)
+        if path == board.board_path("b1") and not seen["board_read"]:
+            seen["board_read"] = True
+            reader_at_board.set()
+            release_reader.wait(timeout=5)
+        return result
+
+    monkeypatch.setattr(board, "_read", paced_read)
+    results = {}
+    reader = threading.Thread(target=lambda: results.update(listed=board.entries("b1")))
+    reader.start()
+    assert reader_at_board.wait(timeout=5)
+    sibling_done = threading.Event()
+
+    def sibling():
+        posted = board.post("beta note", batch_id="b1", author="beta")
+        claimed, _ = board.claim("b1", "beta subject", "beta")
+        results["sibling"] = (posted["n"], claimed["n"])
+        sibling_done.set()
+
+    writer = threading.Thread(target=sibling)
+    writer.start()
+    try:
+        assert not sibling_done.wait(timeout=1.0)
+    finally:
+        release_reader.set()
+        reader.join(timeout=5)
+        writer.join(timeout=5)
+    assert results["sibling"] == (2, 3)
+    assert [item["n"] for item in results["listed"]] == [1]
+    assert [item["n"] for item in board.entries("b1")] == [1, 2, 3]
+
+
+def test_a_matching_legacy_claim_mirror_is_admitted_once():
+    """A legacy JSONL claim line that mirrors its register row (same number,
+    author, text, timestamp and ttl) reads as one entry and the next number is
+    allocated past it."""
+    entry, _ = board.claim("b1", "alpha subject", "alpha", ttl_minutes=60)
+    register = json.loads(board._claims_path("b1").read_text(encoding="utf-8"))
+    _append_board_entry(_legacy_claim_line(register["history"][0]))
+    listed = board.entries("b1")
+    assert [(item["n"], item["kind"], item["text"]) for item in listed] == [
+        (entry["n"], "claim", "alpha subject"),
+    ]
+    assert [hit["n"] for hit in board.search("b1", "alpha subject")] == [entry["n"]]
+    note = board.post("follow-up", batch_id="b1", author="beta")
+    assert note["n"] == 2
+    assert [item["n"] for item in board.entries("b1")] == [1, 2]
+
+
+def _contradictory_board_store(shape: str) -> tuple[str, str]:
+    """Register plus JSONL whose overlapping numbers name different records."""
+    register_path = board._claims_path("b1")
+    board_path = board.board_path("b1")
+    entry, _ = board.claim("b1", "alpha subject", "alpha", ttl_minutes=1440)
+    register_raw = register_path.read_text(encoding="utf-8")
+    lease = json.loads(register_raw)["history"][0]
+    mirror = _legacy_claim_line(lease)
+    note = {
+        "n": entry["n"],
+        "ts": lease["ts"],
+        "author": "beta",
+        "kind": "note",
+        "text": "clashing note",
+    }
+    duplicate = {
+        "n": 90,
+        "ts": lease["ts"],
+        "author": "beta",
+        "kind": "note",
+        "text": "duplicate number",
+    }
+    rows = {
+        "note_number_collision": [note],
+        "claim_disagrees": [dict(mirror, text="different subject")],
+        "claim_author_disagrees": [dict(mirror, author="beta")],
+        "claim_ttl_disagrees": [dict(mirror, ttl_minutes=5)],
+        "duplicate_board_number": [duplicate, duplicate],
+    }[shape]
+    for row in rows:
+        _append_board_entry(row)
+    return register_raw, board_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "note_number_collision",
+        "claim_disagrees",
+        "claim_author_disagrees",
+        "claim_ttl_disagrees",
+        "duplicate_board_number",
+    ],
+)
+def test_a_contradictory_board_and_register_overlap_fails_closed(shape):
+    """Contradictory numbers across the JSONL file and the claim register are
+    rejected by list/search/post/claim without rewriting either store."""
+    register_path = board._claims_path("b1")
+    board_path = board.board_path("b1")
+    register_raw, board_raw = _contradictory_board_store(shape)
+    with pytest.raises(ValueError, match="malformed"):
+        board.entries("b1")
+    with pytest.raises(ValueError, match="malformed"):
+        board.search("b1", "alpha")
+    with pytest.raises(ValueError, match="malformed"):
+        board.post("new note", batch_id="b1", author="gamma")
+    with pytest.raises(ValueError, match="malformed"):
+        board.claim("b1", "new subject", "gamma", ttl_minutes=1440)
+    assert register_path.read_text(encoding="utf-8") == register_raw
+    assert board_path.read_text(encoding="utf-8") == board_raw

@@ -289,6 +289,25 @@ def _claim_entry(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _board_claim_identity(entry: dict[str, Any]) -> tuple[Any, ...]:
+    """The identity of a claim-shaped JSONL entry in the normalized form
+    ``_claim_identity`` uses for register rows, so a genuine legacy mirror
+    compares equal to the register record that superseded it."""
+    ttl = entry.get("ttl_minutes", DEFAULT_CLAIM_TTL_MINUTES)
+    if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl < 1:
+        raise ValueError(
+            f"delegate_board is malformed: claim entry G{entry.get('n')} "
+            "has an invalid ttl_minutes"
+        )
+    return (
+        entry.get("n"),
+        _normalize_author(entry.get("author")),
+        str(entry.get("text", "")).strip(),
+        _parse_ts(entry.get("ts")),
+        timedelta(minutes=ttl),
+    )
+
+
 def _board_view(
     board: list[dict[str, Any]], history: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -303,13 +322,53 @@ def _board_view(
     capped on write, so their union can hold up to twice the cap; list, search
     and post dedup all read this bounded window while number allocation still
     sees every authoritative retained identity state.
+
+    One board number names one identity across both stores. A legacy JSONL
+    claim entry that mirrors its register row (same normalized author, text,
+    timestamp and ttl) is admitted once, through the register projection. Any
+    other overlap - a JSONL note or claim sharing a number with a register
+    claim, a JSONL claim that disagrees with that row, or a duplicate number
+    inside the JSONL file - is contradictory stored state and fails closed
+    instead of projecting two ``G<n>`` identities or letting a writer rewrite
+    the register over the conflict.
     """
-    projected = [_claim_entry(record) for record in history]
-    if projected:
-        in_board = {entry.get("n") for entry in board if entry.get("kind") == "claim"}
-        merged = board + [entry for entry in projected if entry["n"] not in in_board]
-    else:
-        merged = list(board)
+    records_by_n = {record["n"]: record for record in history}
+    seen_board_numbers: set[int] = set()
+    for entry in board:
+        number = entry.get("n")
+        if isinstance(number, int) and not isinstance(number, bool):
+            if number in seen_board_numbers:
+                raise ValueError(
+                    "delegate_board is malformed: duplicate board number "
+                    f"G{number} in the board file"
+                )
+            seen_board_numbers.add(number)
+
+    merged: list[dict[str, Any]] = []
+    for entry in board:
+        number = entry.get("n")
+        record = (
+            records_by_n.get(number)
+            if isinstance(number, int) and not isinstance(number, bool)
+            else None
+        )
+        if record is None:
+            merged.append(entry)
+            continue
+        if entry.get("kind") != "claim":
+            raise ValueError(
+                "delegate_board is malformed: board number "
+                f"G{number} is a {entry.get('kind')!r} entry and a claim"
+            )
+        if _board_claim_identity(entry) != _claim_identity(record):
+            raise ValueError(
+                "delegate_board is malformed: claim "
+                f"G{number} disagrees between the board file and the claim register"
+            )
+        merged.append(_claim_entry(record))  # genuine legacy mirror, admitted once
+    for number, record in records_by_n.items():
+        if number not in seen_board_numbers:
+            merged.append(_claim_entry(record))
     merged.sort(
         key=lambda entry: entry["n"] if isinstance(entry.get("n"), int) else -1
     )
@@ -317,9 +376,13 @@ def _board_view(
 
 
 def _merged_entries(path: Path, register_path: Path) -> list[dict[str, Any]]:
-    board = _read(path)
-    history = _read_claim_register(register_path)["history"]
-    return _board_view(board, history)
+    """Read the JSONL board and the claim register under the same board lock the
+    writers hold, so one list/search snapshot never mixes a board file from
+    before a sibling's write with a register from after it."""
+    with _locked(path):
+        board = _read(path)
+        history = _read_claim_register(register_path)["history"]
+        return _board_view(board, history)
 
 
 def _normalize_text(text: Any, *, what: str = "text") -> str:
@@ -484,6 +547,9 @@ def claim(
     with _locked(path):
         board = _read(path)
         register = _read_claim_register(register_path)
+        # Contradictory cross-store state fails closed before a number is
+        # allocated or the register is replaced.
+        _board_view(board, register["history"])
         records = register["claims"]
         history = register["history"]
         kept: list[dict[str, Any]] = []

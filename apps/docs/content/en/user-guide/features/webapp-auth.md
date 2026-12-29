@@ -524,7 +524,7 @@ All cookies use `Path=/`. The `Secure` flag is enabled whenever the Webapp is re
 
 ## Logout
 
-- **Single browser:** sign out from the Webapp UI (`POST /auth/logout`), which clears the session cookies and redirects to `/login` (and calls the provider's revocation hook when supported).
+- **Single browser:** sign out from the Webapp UI (`POST /auth/logout`), which clears the session cookies and redirects to `/login` (and calls the provider's revocation hook when supported). With Google as the self-hosted OIDC issuer, Hermes does not revoke the refresh token, because Google would then also end your sign-ins on other devices and any other app of the same Google Cloud project. To end them all, remove the app's access in your Google Account.
 - **Every browser at once:** run `hermes webapp --sign-out` on the host. It closes active Webapp sockets (including Agent Screen viewers), revokes one-use loopback links, and forces every browser logged in through the sign-in gate to sign in again. Native Hermes apps (Desktop / mobile) that signed in on their own stay signed in.
 
 ## Audit log

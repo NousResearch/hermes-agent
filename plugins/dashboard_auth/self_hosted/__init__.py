@@ -56,6 +56,8 @@ _DISCOVERY_TIMEOUT_SEC = 10.0
 # pick up an IDP endpoint migration within the hour.
 _DISCOVERY_CACHE_TTL_SEC = 3600
 
+_GOOGLE_ISSUER = "https://accounts.google.com"
+
 LAST_SKIP_REASON: str = ""
 
 
@@ -83,7 +85,7 @@ def _google_offline_access_params(issuer: str) -> dict[str, str]:
     repeat sign-in only when ``prompt=consent`` forces fresh consent (the same pair as
     ``tools/mcp/auth/coordinator``). Other issuers get no extra params; one that needs
     ``offline_access`` has it added to ``scopes`` by the operator."""
-    if issuer != "https://accounts.google.com":
+    if issuer != _GOOGLE_ISSUER:
         return {}
     return {"access_type": "offline", "prompt": "consent"}
 
@@ -136,7 +138,9 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
     def revoke_session(self, *, refresh_token: str) -> None:
         # Best-effort RFC 7009 revocation when the IDP advertises an endpoint.
         # Must never raise — logout is client-side cookie clearing regardless.
-        if not refresh_token:
+        # Not at Google: revoking one token there ends the user's whole grant, for every device and
+        # every OAuth client of the same Google Cloud project, not just the browser signing out.
+        if not refresh_token or self._issuer == _GOOGLE_ISSUER:
             return
         try:
             disco = self._get_discovery()

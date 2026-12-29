@@ -526,3 +526,108 @@ async def test_a_rewrite_into_an_idle_command_acks_the_consumed_effect(tmp_path,
     finally:
         await adapter.cancel_background_tasks()
         close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_stop_cancelling_a_pending_idle_admission_drops_the_input(tmp_path, monkeypatch):
+    """Review finding: an accepted /stop while the idle input still captures/admits cancels the
+    processing task before any verdict. RETRY would let a poller replay input the user stopped;
+    the transport must see DROP/stale_generation instead."""
+    from gateway import session_finite
+
+    monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', SOURCE_USER)
+    executed = []
+
+    async def execute(auth, ref, row):
+        executed.append(row['request_id'])
+        return 'ok'
+    monkeypatch.setattr(session_finite, 'execute_finite_admission', execute)
+
+    entered, release = _hold_capture(monkeypatch)
+    runner = GatewayRunner(GatewayConfig())
+    adapter = Adapter()
+    adapter.wait_for_gateway_admission = True
+    adapter.gateway_runner = runner
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    authority = await initialize_session_authority(runner, profile_id='default', instance_id='stop-pending')
+    runner._wire_adapter_handlers(adapter)
+    source = adapter.build_source(chat_id='stop-pending-chat', chat_type='dm', user_id=SOURCE_USER)
+    clip = tmp_path / 'clip.mp4'
+    clip.write_bytes(b'video-bytes' * 100)
+    try:
+        video = MessageEvent(text='', message_type=MessageType.VIDEO, source=source, message_id='s1',
+                             media_urls=[str(clip)], media_types=['video/mp4'])
+        waiting = asyncio.create_task(adapter.handle_message(video))
+        assert await asyncio.to_thread(entered.wait, 5)
+        stop = MessageEvent(text='/stop', source=source, message_id='stop1')
+        await adapter.handle_message(stop)
+        assert (stop.gateway_status, stop.gateway_drop_reason) == ('ACK', None)
+        release.set()
+        await asyncio.wait_for(waiting, 15)
+        assert (video.gateway_status, video.gateway_drop_reason) == ('DROP', 'stale_generation')
+        assert 's1' not in executed, 'the stopped input ran anyway'
+    finally:
+        release.set()
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_drain_refusing_an_idle_slash_command_stays_retry(monkeypatch):
+    """Review finding: the drain gate's refusal notice is not a consumed effect. An idle
+    /queue <payload> during a restart drain stays RETRY, like the same payload as plain text and
+    like queue_full — nothing ran, so the transport may offer it again."""
+    monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', SOURCE_USER)
+
+    runner = GatewayRunner(GatewayConfig())
+    adapter = Adapter()
+    adapter.wait_for_gateway_admission = True
+    adapter.gateway_runner = runner
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    authority = await initialize_session_authority(runner, profile_id='default', instance_id='drain-refusal')
+    runner._wire_adapter_handlers(adapter)
+    source = adapter.build_source(chat_id='drain-chat', chat_type='dm', user_id=SOURCE_USER)
+    try:
+        runner._draining = True
+        command = MessageEvent(text='/queue hello', source=source, message_id='d1')
+        await adapter.handle_message(command)
+        assert (command.gateway_status, command.gateway_drop_reason) == ('RETRY', None)
+        text = MessageEvent(text='hello', source=source, message_id='d2')
+        await adapter.handle_message(text)
+        assert (text.gateway_status, text.gateway_drop_reason) == ('RETRY', None)
+        assert sum('not accepting new work' in str(sent) for sent in adapter.sent) == 2, adapter.sent
+    finally:
+        runner._draining = False
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_fenced_command_turn_drops_instead_of_retrying(monkeypatch):
+    """Review finding: a FIFO-bound command turn (``_fifo_only``) that an accepted /stop or /new
+    fenced before admission recorded nothing, so the opt-in transport saw RETRY and could replay
+    the stopped payload. It drops as stale_generation, like the burst-fenced input."""
+    monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', SOURCE_USER)
+
+    runner = GatewayRunner(GatewayConfig())
+    adapter = Adapter()
+    adapter.wait_for_gateway_admission = True
+    adapter.gateway_runner = runner
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    authority = await initialize_session_authority(runner, profile_id='default', instance_id='fenced-turn')
+    runner._wire_adapter_handlers(adapter)
+    source = adapter.build_source(chat_id='fenced-chat', chat_type='dm', user_id=SOURCE_USER)
+    calls = []
+
+    def epochs(key):  # the epoch the command arrived under, then the fenced route's
+        calls.append(key)
+        return 0 if len(calls) == 1 else 1
+    monkeypatch.setattr(runner, '_route_stop_epoch', epochs)
+    try:
+        turn = MessageEvent(text='/queue hello', source=source, message_id='f1')
+        await adapter.handle_message(turn)
+        assert (turn.gateway_status, turn.gateway_drop_reason) == ('DROP', 'stale_generation')
+        assert _rows(authority) == [], _rows(authority)
+    finally:
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)

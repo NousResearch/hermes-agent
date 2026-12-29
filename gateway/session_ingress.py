@@ -45,6 +45,17 @@ def settle_idle_receipt() -> None:
     future = idle_receipt_settled.get()
     if future is not None and not future.done():
         future.set_result(None)
+
+
+def ack_idle_effect(event) -> None:
+    """An idle input consumed as an effect (command reply, usage, refusal notice): ACK on the
+    transport's event and settle an opted-in adapter's wait — never over a recorded DROP or a
+    transient drain refusal (which stays RETRY, like queue_full). Stub events carry no disposition."""
+    if (not hasattr(event, "_gateway_accept") or getattr(event, "_gateway_drop_reason", None) is not None
+            or getattr(event, "_gateway_drain_refusal", False)):
+        return
+    event._gateway_accept()
+    settle_idle_receipt()
 # ``_validate_native`` clauses about the message's own content, safe to name to the sender's chat.
 _CONTENT_CLAUSES = frozenset({
     'text', 'auto_skill', 'channel_prompt', 'channel_context', 'reply_expected',

@@ -29,15 +29,22 @@ async def await_idle_admission(adapter, event, session_key) -> None:
     from gateway.session_ingress import busy_commit, idle_receipt_settled
     loop = asyncio.get_running_loop()
     committed, settled = loop.create_future(), loop.create_future()
+    waiting = adapter.__dict__.setdefault("_idle_admission_events", {})
     token = busy_commit.set(committed)
     settle_token = idle_receipt_settled.set(settled)
+    waiting[session_key] = event  # a /stop cancelling this task drops the input instead of RETRY
     try:
         started = adapter._start_session_processing(event, session_key)
     finally:
         busy_commit.reset(token)
         idle_receipt_settled.reset(settle_token)
     if not started:
+        waiting.pop(session_key, None)
         return
     task = adapter._session_tasks.get(session_key)
-    if task is not None:
-        await asyncio.wait({committed, settled, task}, return_when=asyncio.FIRST_COMPLETED)
+    try:
+        if task is not None:
+            await asyncio.wait({committed, settled, task}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        if waiting.get(session_key) is event:
+            waiting.pop(session_key, None)

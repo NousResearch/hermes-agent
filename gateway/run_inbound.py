@@ -1265,17 +1265,9 @@ class GatewayInboundMixin(
         if not _handled and command:  # rewritten into a turn: the authority's FIFO, like text
             return await self._admit_command_turn(event, source, _quick_key, stop_epoch)
         if _handled:
-            self._hm_ack_idle_effect(event)  # the reply/effect is this input's answer
+            from gateway.session_ingress import ack_idle_effect
+            ack_idle_effect(event)  # the reply/effect is this input's answer
         return _handled, _result
-
-    @staticmethod
-    def _hm_ack_idle_effect(event: MessageEvent) -> None:
-        """An idle input consumed as an effect (command reply, usage, refusal notice): ACK on the transport's event and settle an opted-in adapter's wait, never over a recorded DROP."""
-        if not hasattr(event, "_gateway_accept") or getattr(event, "_gateway_drop_reason", None) is not None:
-            return  # bare-runner stubs carry no disposition; a recorded DROP stays terminal
-        from gateway.session_ingress import settle_idle_receipt
-        event._gateway_accept()
-        settle_idle_receipt()
 
     def _hm_rescue_orphaned_fifo(
         self, event: MessageEvent, source: SessionSource, is_internal: bool, _quick_key: str
@@ -1358,7 +1350,8 @@ class GatewayInboundMixin(
         if _consumed:
             return event._gateway_accept((True, _consumer_reply))
         if getattr(event, "_fifo_only", False) and event._stop_epoch != self._route_stop_epoch(_quick_key):
-            return True, None  # a /stop or /new came after its command, as it clears the slot
+            event._gateway_drop("stale_generation")  # a /stop or /new came after its command, as it clears the slot
+            return True, None
         # A failed admit stays the authority's answer (refusal notice or turn error), never a
         # pending legacy turn: that would run unadmitted, outside the FIFO's order.
         if busy and getattr(event, "_gateway_pending_stt_clips", None):
@@ -1426,7 +1419,8 @@ class GatewayInboundMixin(
         _handled, _result = await self._hm_dispatch_idle_commands(event, source, _quick_key)
         if _handled:
             return _result
-        self._hm_ack_idle_effect(event)  # in-process turn (no FIFO row): owned from here, answer or refusal
+        from gateway.session_ingress import ack_idle_effect
+        ack_idle_effect(event)  # in-process turn (no FIFO row): owned from here, answer or refusal
 
         # Pending exec approvals go through /approve and /deny only — no bare-text matching, or a
         # conversational "yes" would execute a dangerous command.

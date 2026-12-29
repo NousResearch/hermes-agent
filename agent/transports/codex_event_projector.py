@@ -23,8 +23,10 @@ def redacted_command_output(item: dict) -> str:
     itself, so that tool never saw the text, and reports it as ``/bin/bash -lc '<command>'``: the policy
     reads the inner command to tell an env dump from source code."""
     command = item.get("command") or ""
+    if isinstance(command, list):
+        command = shlex.join(command)  # the policy reads command lines only
     try:
-        argv = shlex.split(command) if isinstance(command, str) else command
+        argv = shlex.split(command)
     except ValueError:
         argv = []
     if len(argv) > 2 and argv[-2].lower() in {"-c", "-lc", "-command"}:

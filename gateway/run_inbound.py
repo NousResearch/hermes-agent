@@ -27,6 +27,7 @@ from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
 from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
+from gateway.run_inbound_queue import queue_payload_behind_compression
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
@@ -1059,9 +1060,17 @@ class GatewayInboundMixin(
     # /queue and /steer on the idle path: no agent is running, so strip the prefix and send the
     # payload as a regular user turn; an empty payload with no attachment surfaces the usage hint.
     async def _hm_cmd_queue(self, event, source, _quick_key):
+        if await compression_active_for_decision(self, _quick_key) is not False:
+            queued = queue_payload_behind_compression(self, event, "gateway.queue.usage", _quick_key)
+            if queued is not None:
+                return queued
         return self._hm_send_payload_as_turn(event, t("gateway.queue.usage"))
 
     async def _hm_cmd_steer(self, event, source, _quick_key):
+        if await compression_active_for_decision(self, _quick_key) is not False:
+            queued = queue_payload_behind_compression(self, event, "gateway.steer.usage_idle", _quick_key)
+            if queued is not None:
+                return queued
         return self._hm_send_payload_as_turn(event, t("gateway.steer.usage_idle"))
 
     @staticmethod

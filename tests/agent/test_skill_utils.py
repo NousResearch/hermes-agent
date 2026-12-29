@@ -430,6 +430,9 @@ def test_env_refs_read_only_the_given_environment():
     env = {"APPDATA": "C:/data", "Leaf": "leaf"}
     assert _expand_env_refs("$appdata/${LEAF}/$Missing", env, fold_case=True) == "C:/data/leaf/$Missing"
     assert _expand_env_refs("$appdata/${Leaf}/${APPDATA}", env, fold_case=False) == "$appdata/leaf/C:/data"
+    # ``%VAR%`` is a reference on Windows only, as in ``ntpath.expandvars``.
+    assert _expand_env_refs("$appdata/%leaf%/%Missing%", env, fold_case=True) == "C:/data/leaf/%Missing%"
+    assert _expand_env_refs("${Leaf}/%APPDATA%", env, fold_case=False) == "leaf/%APPDATA%"
     # A brace that never closes keeps the rest of the text, as ``posixpath.expandvars`` does on 3.14.
     assert _expand_env_refs("${Leaf/$APPDATA", env, fold_case=False) == "${Leaf/$APPDATA"
     assert _expand_env_refs("~/${Leaf", env, fold_case=False) == "~/${Leaf"

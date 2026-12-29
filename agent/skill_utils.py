@@ -956,7 +956,8 @@ def _resolve_dotpath(config: dict[str, Any], dotted_key: str):
 
 
 _HOME_VAR_RE = re.compile(r"\$(?:\{HOME\}|HOME)(?=$|[/\\])")
-_ENV_REF_RE = re.compile(r"\$(\w+|\{[^}]*\}?)", re.ASCII)  # the reference shapes posixpath.expandvars reads
+# The reference shapes posixpath.expandvars reads, plus the ``%VAR%`` ntpath.expandvars adds on Windows.
+_ENV_REF_RE = re.compile(r"\$(\w+|\{[^}]*\}?)|%(\w+)%", re.ASCII)
 
 
 def _expand_skill_config_path(value: str, *, tool_env_only: bool = False) -> str:
@@ -990,12 +991,15 @@ def _expand_skill_config_path(value: str, *, tool_env_only: bool = False) -> str
 
 def _expand_env_refs(value: str, env: Mapping[str, str], *, fold_case: bool) -> str:
     """``posixpath.expandvars`` over *env* instead of the process environment: ``$VAR`` / ``${VAR}``
-    become the value *env* holds, a name it lacks stays as written. *fold_case*: Windows names."""
+    become the value *env* holds, a name it lacks stays as written. *fold_case*: Windows, where
+    names match in any case and ``%VAR%`` is a reference too."""
     if fold_case:
         env = {name.upper(): val for name, val in env.items()}
 
     def _value(ref: re.Match) -> str:
         name = ref.group(1)
+        if name is None:  # %VAR%
+            return env.get(ref.group(2).upper(), ref.group(0)) if fold_case else ref.group(0)
         if name.startswith("{"):
             if not name.endswith("}"):
                 return ref.group(0)  # never closed: the rest of the text stays as written

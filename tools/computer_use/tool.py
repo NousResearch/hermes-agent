@@ -528,6 +528,67 @@ def _shutdown_backend_atexit() -> None:
         _stop_backend(backend, call_lock, lambda e: logger.debug("cua-driver atexit teardown failed: %s", e))
 
 # ── Dispatch ────────────────────────────────────────────────────────────────
+def _notebook(backend):
+    """The backend's :class:`Notebook`, from its ``notebook`` attribute or its SDK ``create_notebook()`` hook."""
+    book = getattr(backend, "notebook", None)
+    if isinstance(book, Notebook):
+        return book
+    if book is None:
+        make = getattr(backend, "create_notebook", None)
+        if callable(make):
+            try:
+                made = make()
+            except Exception:  # health: allow BLE001 -- no notebook is the same as unsupported
+                logger.debug("computer_use create_notebook failed", exc_info=True)
+                return None
+            if isinstance(made, Notebook):
+                with contextlib.suppress(Exception):
+                    backend.notebook = made
+                return made
+    return None
+
+
+def _current_target(backend) -> Optional[dict[str, int]]:
+    """The captured target pair, for backends that track it internally or report it through ``input_target()``."""
+    target = getattr(backend, "_last_target", None)
+    if isinstance(target, dict) and target.get("pid") and target.get("window_id") is not None:
+        return target
+    try:
+        current = backend.input_target()
+    except Exception:  # health: allow BLE001 -- no target is safer than a guess
+        return None
+    if isinstance(current, dict) and current.get("pid") is not None and current.get("window_id") is not None:
+        return {"pid": current["pid"], "window_id": current["window_id"]}
+    return None
+
+
+def _current_app(backend) -> Optional[str]:
+    app = getattr(backend, "_last_app", None)
+    if app:
+        return app
+    try:
+        return (backend.input_target() or {}).get("app") or None
+    except Exception:  # health: allow BLE001 -- optional display metadata
+        return None
+
+
+def _clear_active_target(backend) -> None:
+    """Forget the sticky target: the backend's own hook, or (SDK notebooks) the notebook's."""
+    clear = getattr(backend, "_clear_active_target", None)
+    if callable(clear):
+        clear()
+        return
+    book = _notebook(backend)
+    if book is not None:
+        book.invalidate()
+
+
+def _all_windows(backend) -> list[dict[str, Any]]:
+    """Full window list when the backend distinguishes it from the visible inventory."""
+    full = getattr(backend, "list_all_windows", None)
+    return full() if callable(full) else backend.list_windows()
+
+
 def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     """Main entry point (tools.registry): a JSON string (text-only) or a dict marked `_multimodal`. Order: hard
     blocks (_reject_unsafe) -> approval scopes (destructive action, then 'bring_to_front' — persistent focus is a
@@ -595,7 +656,7 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
                         "A human took over this desktop while the action ran; its result was discarded. "
                         "Tell the user what you need and re-capture once they hand back.")
             _fence()  # input actions never receive fence=; refuse before the device op starts
-            if isinstance(book := getattr(backend, "notebook", None), Notebook):
+            if (book := _notebook(backend)) is not None:
                 clear = getattr(backend, "_clear_active_target", None)
                 if book.owner is not None and book.owner != (session_id, epoch) and callable(clear):
                     clear()
@@ -614,8 +675,8 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         return json.dumps({"error": f"{action} failed: {e}"})
 
 def _still_bound(backend, target) -> bool:
-    book = getattr(backend, "notebook", None)
-    return isinstance(book, Notebook) and book.target is target and target == getattr(backend, "_last_target", None)
+    book = _notebook(backend)
+    return book is not None and book.target is target and target == _current_target(backend)
 
 
 def _admit_sequence(session_id, device_task, epoch, action, args):
@@ -623,9 +684,10 @@ def _admit_sequence(session_id, device_task, epoch, action, args):
     sid = _scoped_sid(session_id, device_task)
     with _backend_lock:
         backend = _backends.get(sid)
-        book = getattr(backend, "notebook", None)
-    if not isinstance(book, Notebook):
-        return json.dumps({"error": "Sequences need a captured window on the built-in driver. Use single actions."})
+        book = _notebook(backend)
+    if book is None:
+        return json.dumps({"error": "This backend has no notebook support (create_notebook() returned none). "
+                                    "Use single actions."})
     target = book.target
     if not session_id or not target or book.owner != (session_id, epoch) or not _still_bound(backend, target):
         return json.dumps({"error": "Capture the intended window again before a sequence.", "completed": 0})
@@ -714,7 +776,7 @@ def _do_scroll(backend, action, args, **delivery):
 def _windows_before_frame(backend, target) -> Optional[list[dict]]:
     """The window list a frame's title check rests on. Read first: a later read could vouch for a page the model never
     saw. None when unreadable."""
-    if not isinstance(getattr(backend, "notebook", None), Notebook):
+    if _notebook(backend) is None:
         return None
     try:
         return observation.inventory(backend, target)
@@ -725,12 +787,12 @@ def _windows_before_frame(backend, target) -> Optional[list[dict]]:
 
 def _do_capture(backend, action, args, fence=lambda: None, session_id=None, windows=None, **_):
     app = args.get("app")
-    if isinstance(getattr(backend, "notebook", None), Notebook):
-        previous = backend._last_target
+    if _notebook(backend) is not None:
+        previous = _current_target(backend)
         # An exact refresh bypasses app discovery. Preserve identity only for the same pair.
         if previous and all(_positive_int(args.get(k)) == previous[k] for k in ("pid", "window_id")):
-            app = backend._last_app or app
-        backend._clear_active_target()
+            app = _current_app(backend) or app
+        _clear_active_target(backend)
     if (mode := str(args.get("mode", "som"))) not in {"som", "vision", "ax"}:
         return json.dumps({"error": f"bad mode {mode!r}; use som|vision|ax"})
     exact = {k: _positive_int(args.get(k)) for k in ("pid", "window_id")}
@@ -772,7 +834,7 @@ def _match_frame_title(backend, target, cap: CaptureResult, windows: list[dict])
     row, title = lookup(windows, target), (cap.window_title or "")[:160]
     if row and title in ("", row["title"]):
         return None
-    now = lookup(observation.inventory(backend, target, backend.list_all_windows()), target)
+    now = lookup(observation.inventory(backend, target, _all_windows(backend)), target)
     if row and now and now["title"] == title:
         row["title"] = title
     return None if row else now
@@ -781,9 +843,9 @@ def _match_frame_title(backend, target, cap: CaptureResult, windows: list[dict])
 def _remember_capture(backend, cap: CaptureResult, windows: Optional[list[dict]] = None) -> None:
     """Keep the same redacted, bounded control descriptions and indices the model saw, never image bytes. ``windows``
     was read before the frame, by default by the capture itself. The next sequence compares the window's title with it."""
-    book = getattr(backend, "notebook", None)
-    target = getattr(backend, "_last_target", None)
-    if not isinstance(book, Notebook) or not target or not (cap.elements or cap.png_b64):
+    book = _notebook(backend)
+    target = _current_target(backend)
+    if book is None or not target or not (cap.elements or cap.png_b64):
         return
     book.elements = [_program_element(e, cap.width, cap.height) for e in cap.elements[:_NOTEBOOK_ROWS]]
     book.target = dict(target)
@@ -838,11 +900,13 @@ def _initial_observation(args):
 
 
 def _observation_failure(backend, report, reason):
-    backend._clear_active_target()
+    _clear_active_target(backend)
     # A completed cell already committed its state. Losing the frame invalidates
     # the input target, not its JS variables. A failed bind never committed.
     if not report.get("ok", False):
-        backend.notebook.reset_worker()
+        book = _notebook(backend)
+        if book is not None:
+            book.reset_worker()
         report = {**report, "runtime_reset": True}
     error = "Window observation failed. Capture again; do not repeat delivered input."
     if not report.get("completed"):
@@ -854,7 +918,8 @@ def _observation_target(backend, windows, target, prior):
     """Resolve a direct dialog transition for observation only, never for delivery."""
     if prior and target == prior.child and not lookup(windows, target):
         parent = {k: prior.parent[k] for k in ("pid", "window_id")}
-        if prior.dismissed(target, windows) and backend.dialog_returned(target, parent):
+        returned = getattr(backend, "dialog_returned", None)
+        if prior.dismissed(target, windows) and callable(returned) and returned(target, parent):
             return parent, None
         return None, None  # never fall back to the active window
     probe = getattr(backend, "focused_dialog", None)
@@ -985,7 +1050,7 @@ def _run_bound_press(backend, args, target, step, fence, session_id):
     if not cap.elements:
         return {**result, "matches": 0, "error": "No matching control returned. Inspect the window before retrying."}
     # _do_run_steps checks the original inventory entry again just before dispatch.
-    if (backend._last_target != target or len(cap.elements) >= cap.ax_max_elements > 0
+    if (_current_target(backend) != target or len(cap.elements) >= cap.ax_max_elements > 0
             or (cap.window_title and anchor["title"] and cap.window_title[:160] != anchor["title"])):
         return {**result, "error": "Window changed or AX capture capped; cannot confirm a unique control."}
     index, matches = observation.resolve_press(cap, label, role)
@@ -1049,7 +1114,7 @@ def _title_only_change(anchor, current) -> bool:
 
 
 def _window_changed(backend, target, anchor, current, message) -> ValueError:
-    same_target = backend._last_target == target
+    same_target = _current_target(backend) == target
     return (_TitleChanged if same_target and _title_only_change(anchor, current) else ValueError)(message)
 
 
@@ -1062,14 +1127,14 @@ def _wait_projection(backend, target, anchor, label, fence):
         windows = observation.inventory(backend, target)
         fence()
         current = lookup(windows, target)
-        if backend._last_target != target or current != anchor:
+        if _current_target(backend) != target or current != anchor:
             error = _window_changed(backend, target, anchor, current, "Window changed during control wait")
-            backend._clear_active_target()
+            _clear_active_target(backend)
             raise error
         # Require a complete, token-validated walk and keep pixel grounding for the next input.
         cap = backend.read_ax(**target, include_screenshot=True).capture
         fence()
-        if not cap or not cap.elements or backend._last_target != target:
+        if not cap or not cap.elements or _current_target(backend) != target:
             break
         if _unique_wait_label(cap.elements, label):
             return windows, cap
@@ -1077,7 +1142,7 @@ def _wait_projection(backend, target, anchor, label, fence):
         if remaining <= 0 or any(row.label == label for row in cap.elements):
             break
         time.sleep(min(0.05, remaining))
-    backend._clear_active_target()
+    _clear_active_target(backend)
     raise ValueError("Expected one exact label in a complete set of fresh controls")
 
 
@@ -1088,18 +1153,18 @@ def _live_ax(backend, target, anchor, fence):
     windows = observation.inventory(backend, target)
     fence()
     current = lookup(windows, target)
-    if not anchor or current != anchor or backend._last_target != target:
+    if not anchor or current != anchor or _current_target(backend) != target:
         raise _window_changed(backend, target, anchor, current, "Window changed before live refresh")
     label = book.runtime.wait_label
     if label is not None:
         windows, cap = _wait_projection(backend, target, anchor, label, fence)
     else:
-        app = backend._last_app
-        backend._clear_active_target()
+        app = _current_app(backend)
+        _clear_active_target(backend)
         cap = backend.capture(mode="ax", app=app, **target)
         fence()
-        if backend._last_target != target or not cap.elements:
-            backend._clear_active_target()
+        if _current_target(backend) != target or not cap.elements:
+            _clear_active_target(backend)
             raise ValueError("No fresh AX rows on the original window")
     _remember_capture(backend, cap, windows)
     book.observed = True
@@ -1180,8 +1245,8 @@ def _execute_live(backend, args, target, plan, fence, session_id):
 
 def _do_program(backend, action, args, fence, session_id):
     """Run persistent, session-local planning while the backend call lock is held."""
-    book = getattr(backend, "notebook", None)
-    if not isinstance(book, Notebook) or not program.available():
+    book = _notebook(backend)
+    if book is None or not program.available():
         return json.dumps({"error": "program unavailable here; use run_steps or individual actions"})
     if not isinstance(args.get("code"), str) or not args["code"].strip():
         return json.dumps({"error": "program needs non-empty JavaScript code"})
@@ -1230,7 +1295,7 @@ def _step_stops(payload: dict[str, Any]) -> bool:
 
 def _send_step(backend, step, fence, session_id, capture_after):
     if step["action"] == "move" or "path" in step:
-        target = backend._last_target
+        target = _current_target(backend)
         bound = _input_target(backend) if capture_after else None
 
         def gesture_fence():
@@ -1260,7 +1325,7 @@ def _retitled(backend, target, anchor, hidden, first_only: bool) -> tuple[bool, 
     page is the same. ``hidden`` is the row of a window the capture's list lacked."""
     current = lookup(observation.inventory(backend, target), target)
     if current is None and first_only:  # minimized since: still a valid background target, so read its title too
-        current = lookup(observation.inventory(backend, target, backend.list_all_windows()), target)
+        current = lookup(observation.inventory(backend, target, _all_windows(backend)), target)
     if current is None:  # no title to compare; a batch leaves a closed window to the driver
         return bool(anchor) and not first_only, None
     return current != (anchor or hidden), current
@@ -1272,7 +1337,8 @@ _PAGE_CHANGED = "The page changed since the capture, or someone was using it mea
 def _page_changed(backend, target, page, fence) -> bool:
     """The last check before an input meant for a captured page, so little time is left for another change. One check
     per capture: what the input itself loads is the agent's own doing, and more input may follow it unseen."""
-    same = backend.still_shows(target, page)
+    probe = getattr(backend, "still_shows", None)
+    same = probe(target, page) if callable(probe) else True  # no page tracking: nothing to compare
     fence()
     return not same
 
@@ -1292,20 +1358,21 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
     def stopped_at(i: int, **fields: Any) -> str:
         return json.dumps({"ok": False, "action": "run_steps", "completed": i, "of": len(steps), "failed_step": i + 1,
                            "steps": done, **fields})
-    hidden = getattr(getattr(backend, "notebook", None), "hidden", None)  # the first input clears it
-    page = page or getattr(getattr(backend, "notebook", None), "page", None)
+    book = _notebook(backend)
+    hidden = getattr(book, "hidden", None)  # the first input clears it
+    page = page or getattr(book, "page", None)
     compare = bool(expected_target and (anchor or hidden)) and not (first_only and page)
     for i, step in enumerate(steps):
         last = i == len(steps) - 1
         fence()
-        if expected_target is not None and expected_target != getattr(backend, "_last_target", None):
+        if expected_target is not None and expected_target != _current_target(backend):
             return stopped_at(i, error="Target changed. Capture again before continuing.")
         try:
             if compare and step["action"] != "wait":
                 compare = bool(anchor) and not first_only
                 stop, current = _retitled(backend, expected_target, anchor, hidden, first_only)
                 fence()
-                if expected_target != backend._last_target:
+                if expected_target != _current_target(backend):
                     return stopped_at(i, error="Target changed. Capture again before continuing.")
                 if stop:
                     return stopped_at(i, error="Window title changed since the capture. No input was sent. Capture again."
@@ -1343,10 +1410,10 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
     return json.dumps({"ok": True, "action": "run_steps", "completed": len(steps), "steps": done})
 
 def _do_batch(backend, action, args, fence=lambda: None, session_id=None):
-    book = getattr(backend, "notebook", None)
+    book = _notebook(backend)
     target = getattr(book, "target", None)
     return _do_run_steps(backend, args, fence, session_id, expected_target=target, first_only=True,
-                         anchor=lookup(book.windows, target) if isinstance(book, Notebook) else None)
+                         anchor=lookup(book.windows, target) if book is not None else None)
 
 
 def _summarize_gesture(action: str, args: dict[str, Any]) -> str:
@@ -1430,11 +1497,11 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
     # pid= / window_id= are dropped by the backend the same way: refuse ids that name another window.
     if spec.input and (refusal := _input_target_id_refusal(backend, action, args)) is not None:
         return refusal
-    book = getattr(backend, "notebook", None)
+    book = _notebook(backend)
     page = target = None
-    if isinstance(book, Notebook) and (spec.input or action == "focus_app"):
-        page, target = book.page, getattr(backend, "_last_target", None)
-    if spec.input and isinstance(book, Notebook):
+    if book is not None and (spec.input or action == "focus_app"):
+        page, target = book.page, _current_target(backend)
+    if spec.input and book is not None:
         if page and target and not page_checked and _page_changed(backend, target, page, fence):
             return json.dumps({"ok": False, "action": action, "code": "stale_page", "error": _PAGE_CHANGED,
                                "verdict": {"decision": "verify_fresh_state", "hint": "Do not retry on the old capture."}})
@@ -1453,7 +1520,7 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
         if spec.input:
             backend.input_fence = None
     # Nothing landed, or the same window was only focused: the next input still relies on that capture's page.
-    if isinstance(book, Notebook) and page and target == getattr(backend, "_last_target", None) and (
+    if book is not None and page and target == _current_target(backend) and (
             action == "focus_app" or isinstance(res, str) or _step_stops(_action_payload(res))):
         book.page = page
     return res if isinstance(res, (str, dict)) else _maybe_follow_capture(backend, res, bool(args.get("capture_after")), fence,

@@ -8,9 +8,12 @@ from __future__ import annotations
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from agent.provider_base import ProviderBase
+
+if TYPE_CHECKING:
+    from tools.computer_use.notebook import Notebook
 
 
 @dataclass
@@ -102,6 +105,16 @@ class ComputerUseBackend(ABC):
     # The screen-lease fence for the input action in flight (set by the dispatcher for that call only); backends
     # call it after any device read or focus change they make before input.
     input_fence: Optional[Callable[[], None]] = None
+
+    def create_notebook(self) -> Optional[Notebook]:
+        """Optional notebook support (the ``program`` and ``run_steps`` actions).
+
+        Return a :class:`hermes_sdk.providers.Notebook` to let the dispatcher keep the notebook state
+        for this backend: it fills target/elements/windows from this backend's ``capture()`` results and
+        reads ``input_target()`` for the live target. ``None`` (the default) means the backend cannot
+        serve notebook actions and they are refused. The dispatcher owns the returned notebook.
+        """
+        return None
 
     def input_target(self) -> InputTarget:
         """The application and window that will receive input after capture or focus."""

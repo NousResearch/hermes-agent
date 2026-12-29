@@ -55,6 +55,7 @@ if TYPE_CHECKING:
         InputTarget,
         UIElement,
     )
+    from tools.computer_use.notebook import Notebook
 
     Provider = (
         BrowserProvider
@@ -94,6 +95,7 @@ __all__ = [
     "InputTarget",
     "MemoryProvider",
     "ModelProvider",
+    "Notebook",
     "PageValue",
     "ProviderProfile",
     "RouteContext",
@@ -149,6 +151,7 @@ def _exports() -> dict[str, tuple[str, str]]:
         "ErrorKind": ("agent.secret_sources.base", "ErrorKind"),
         "FetchResult": ("agent.secret_sources.base", "FetchResult"),
         "MemoryProvider": ("agent.memory_provider", "MemoryProvider"),
+        "Notebook": ("tools.computer_use.notebook", "Notebook"),
         "PageValue": ("agent.browser_page_backend", "PageValue"),
         "TranscriptionStreamSession": ("agent.transcription_provider", "TranscriptionStreamSession"),
         "InputTarget": ("tools.computer_use.backend", "InputTarget"),

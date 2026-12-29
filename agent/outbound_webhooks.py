@@ -273,9 +273,11 @@ def _serialize_payload(event: str, kwargs: dict[str, Any], delivery_id: str) -> 
 
 def _registered_secrets() -> _Secrets:
     """Every exact value registered for the calling profile now. A queued delivery keeps them: a reload or a
-    newer vault entry can unregister one before the worker masks the event that holds it."""
-    return (*((value, REDACTED_VAULT_VALUE) for value in vault_values(vault_scope())),
-            *((value, REDACTED_SECRET_SOURCE_VALUE) for value in secret_source_values(hermes_home_key())))
+    newer vault entry can unregister one before the worker masks the event that holds it. Longest first
+    across both registries: masking a value inside a longer one would leave the rest of the longer one."""
+    pairs = [*((value, REDACTED_VAULT_VALUE) for value in vault_values(vault_scope())),
+             *((value, REDACTED_SECRET_SOURCE_VALUE) for value in secret_source_values(hermes_home_key()))]
+    return tuple(sorted(pairs, key=lambda pair: len(pair[0]), reverse=True))
 
 
 def _redact_body(body: bytes, secrets: _Secrets) -> bytes:

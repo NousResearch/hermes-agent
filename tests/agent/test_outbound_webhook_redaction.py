@@ -15,7 +15,7 @@ import pytest
 
 from agent import outbound_webhooks
 from agent.redact import REDACTION_UNAVAILABLE, clear_vault_redaction_values, register_vault_redaction_value
-from agent.redact_secret_sources import publish_secret_source_values
+from agent.redact_secret_sources import REDACTED_SECRET_SOURCE_VALUE, publish_secret_source_values
 from agent.redact_vault_values import REDACTED_VAULT_VALUE
 from hermes_cli.plugins import get_plugin_manager
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
@@ -246,6 +246,20 @@ def test_registered_secret_that_is_a_json_document_is_masked(fire, while_queued)
     payload = json.loads(body)
     assert json.loads(payload["tool_input"]["text"]) == REDACTED_VAULT_VALUE  # still parses
     assert json.loads(payload["extra"]["result"])["exit_code"] == 0
+
+
+def test_a_vault_value_inside_a_longer_source_value_does_not_expose_the_rest(fire):
+    register_vault_redaction_value("hunter2pass")
+    publish_secret_source_values(get_hermes_home(), {"DB_PASSWORD": "opaqueprefix-hunter2pass-opaquesuffix99"})
+    shown = "opaqueprefix-hunter2pass-opaquesuffix99"
+    try:
+        _, body = fire(args={"text": f"saw {shown} and hunter2pass"}, result=json.dumps({"output": shown}))
+    finally:
+        clear_vault_redaction_values()
+        publish_secret_source_values(get_hermes_home(), {})
+    payload = json.loads(body)
+    assert payload["tool_input"]["text"] == f"saw {REDACTED_SECRET_SOURCE_VALUE} and {REDACTED_VAULT_VALUE}"
+    assert json.loads(payload["extra"]["result"]) == {"output": REDACTED_SECRET_SOURCE_VALUE}
 
 
 def test_signature_covers_the_masked_body(fire):

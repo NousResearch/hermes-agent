@@ -20,6 +20,7 @@ def _jwt(**claims):
     ("\x1b[2J\x1b]0;title\x07user@example.com", "user@example.com"),
     ("user@example.com\n  #2  other", "user@example.com #2 other"),
     ("user\u202e@\u2066example.com\x00", "user@example.com"),
+    ("\u200e\u200f\u061cuser@example.com\u200b\ud800", "user@example.com"),
     ("a" * 500, "a" * 120),
 ])
 def test_label_is_one_plain_line(claim, label):
@@ -28,7 +29,7 @@ def test_label_is_one_plain_line(claim, label):
 
 def test_a_claim_with_nothing_printable_falls_through():
     assert label_from_token(_jwt(email="\x1b[0m\x00", upn="user@corp.example"), "fallback") == "user@corp.example"
-    assert label_from_token(_jwt(email="\x07"), "fallback") == "fallback"
+    assert label_from_token(_jwt(email="\u200b"), "fallback") == "fallback"
 
 
 def test_auth_list_prints_the_plain_label(tmp_path, monkeypatch, capsys):

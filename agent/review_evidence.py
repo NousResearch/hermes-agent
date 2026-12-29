@@ -22,10 +22,21 @@ _RECOVERY_FAILURES = 2  # one failed call is routine; two before a success means
 _NOT_WORK = frozenset({"skill_view", "skill_manage", "skills_list", "memory"})
 
 # A line of shell or code that can write a file. Broad on purpose: only a file written again in a later turn counts.
-_WRITES = re.compile(r"""(?<![<>=-])>{1,2}(?![=&>]|\s*/dev/null)|['"][wa]b?['"]|(?<!stdout)(?<!stderr)\.write|write_|dump\(|\btee\b|\bsed\s+(?:-\w+\s+)*(?:-\w*i|--in-place)|\bcp\b|\bmv\b|\bto_[a-z]+\(""")
+_WRITES = re.compile(r"""(?<![<>=-])>{1,2}(?![=&>]|\s*/dev/null|\s*-?\d+(?:\.\d+)?(?![\w./-]))|['"][wa]b?['"]|(?<!stdout)(?<!stderr)\.write|write_|dump\(|\btee\b|\bsed\s+(?:-\w+\s+)*(?:-\w*i|--in-place)|\bcp\b|\bmv\b|\bto_(?:csv|excel|feather|html|json|latex|markdown|parquet|pickle|sql|string|xml|yaml)\(""")
 _TOKEN = re.compile(r"[\w~./-]+")
 _FILE_NAME = re.compile(r"[\w-][\w.-]*\.[A-Za-z]\w{0,5}")
 _CODE_CHARS = 20_000  # per call: enough for any hand-written script, bounded for generated ones
+
+
+# How Hermes opens each step of a /goal run (hermes_cli/goals/manager.py): a user row nobody typed.
+_GOAL_STEP = "[Continuing toward your standing goal"
+
+
+def user_wrote(message: Mapping[str, Any]) -> bool:
+    """A real user message that a person sent, not a step of a ``/goal`` run."""
+    from agent.compaction.row_kinds import _message_text, is_real_user_message
+
+    return is_real_user_message(message) and _GOAL_STEP not in _message_text(message)[:200]  # may follow a timestamp
 
 
 def _calls(message: Mapping[str, Any]) -> Iterable[tuple[str, str, dict[str, Any]]]:
@@ -75,7 +86,8 @@ def learnable_evidence(messages: list[dict[str, Any]], *, code_writes: bool = Tr
     turn = messages[start:]
     found: set[str] = set()
     written = _written_files(turn, code=code_writes)
-    if written and written & _written_files(messages[:start], code=code_writes):
+    # A /goal step that updates its file again is progress, not a correction.
+    if written and user_wrote(messages[start]) and written & _written_files(messages[:start], code=code_writes):
         found.add("redo")
     names: dict[str, str] = {}
     failures: dict[str, int] = {}

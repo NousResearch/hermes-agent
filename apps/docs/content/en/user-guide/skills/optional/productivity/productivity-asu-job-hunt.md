@@ -21,7 +21,7 @@ Chinese job-hunt pack — resume, interview, offers.
 | License | MIT |
 | Platforms | linux, macos, windows |
 | Tags | `job-hunt`, `resume`, `interview`, `chinese`, `career` |
-| Related skills | [`humanizer`](../../bundled/creative/creative-humanizer.md), `docx`, [`pdf`](../../bundled/productivity/productivity-pdf.md) |
+| Related skills | [`humanizer`](../../bundled/creative/creative-humanizer.md), [`pdf`](../../bundled/productivity/productivity-pdf.md) |
 
 ## Reference: full SKILL.md
 

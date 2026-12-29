@@ -9,7 +9,7 @@ metadata:
   hermes:
     tags: [job-hunt, resume, interview, chinese, career]
     category: productivity
-    related_skills: [humanizer, docx, pdf]
+    related_skills: [humanizer, pdf]
 ---
 
 # ASu Job-Hunt Workflow (中文求职工作流)

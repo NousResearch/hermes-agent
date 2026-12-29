@@ -385,8 +385,8 @@ class PlatformRegistry:
             event = self._inflight.get(scoped_key)
             load_key = scoped_key
             if event is None and name not in entries and self._loading.get():
-                from hermes_cli.plugins_loader import in_plugin_load_worker
-                if in_plugin_load_worker():
+                from hermes_cli.plugins_loader import plugin_load_awaited
+                if plugin_load_awaited():
                     return False  # A deadline worker cannot wait on a sibling blocked by its parent.
             if event is None and name not in entries:
                 loader = deferred.get(name)

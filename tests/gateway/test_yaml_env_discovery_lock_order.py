@@ -14,6 +14,7 @@ discovery lock before either asks for its second lock.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import json
 import os
 import sys
@@ -403,9 +404,10 @@ def test_a_config_load_inside_register_bridges_when_no_other_load_runs(home):
     assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
 
 
-def _follow_during_a_load(threads, monkeypatch, *, hold, under=contextlib.nullcontext()):
-    """``follow_bridged_env`` from another thread, which holds *under*, while a load has written one of its two
-    bridged values; the load goes on after *hold* seconds. Returns the reader's (allowed users, require mention)."""
+def _follow_during_a_load(threads, monkeypatch, *, hold, under=contextlib.nullcontext(), context=None):
+    """``follow_bridged_env`` from another thread, which holds *under* and runs in *context*, while a load has
+    written one of its two bridged values; the load goes on after *hold* seconds. Returns the reader's
+    (allowed users, require mention)."""
     from gateway import config_loader
     from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, follow_bridged_env
     from gateway.config import load_gateway_config
@@ -428,7 +430,7 @@ def _follow_during_a_load(threads, monkeypatch, *, hold, under=contextlib.nullco
 
     def read():
         with under:
-            follow_bridged_env(scope)
+            (context or contextvars.copy_context()).run(follow_bridged_env, scope)
 
     threads.start("reader", read)
     threads.join()
@@ -488,9 +490,38 @@ def test_the_committed_view_does_not_print_the_environment(home, monkeypatch):
         assert "not-for-logs" not in repr(bridged_env._current_view())
 
 
-def test_any_other_reader_waits_out_a_slow_load(edited, threads, monkeypatch):
+@contextlib.contextmanager
+def _timed_out_load(monkeypatch):
+    """The context ``register()`` copied in a load the deadline gave up on, while its worker is still running."""
+    from hermes_cli import plugins_loader
+    from hermes_cli.plugins import PluginContext, PluginManifest
+
+    release, workers, saved = threading.Event(), [], []
+
+    def register():
+        workers.append(threading.current_thread())
+        saved.append(contextvars.copy_context())
+        release.wait(_JOIN_SECONDS * 2)
+
+    manager = _manager()
+    try:
+        with monkeypatch.context() as patch, manager._discovery_lock:
+            patch.setattr(plugins_loader, "_resolve_plugin_load_timeout", lambda: 2)
+            with pytest.raises(plugins_loader.PluginLoadTimeout):
+                plugins_loader.run_with_load_deadline("slow", PluginContext(PluginManifest(name="slow"), manager),
+                                                      register)
+        yield saved[0]
+    finally:
+        release.set()
+        if workers:
+            workers[0].join(_JOIN_SECONDS)
+
+
+@pytest.mark.parametrize("timed_out", [False, True], ids=["own context", "context of a timed-out load"])
+def test_any_other_reader_waits_out_a_slow_load(edited, threads, monkeypatch, timed_out):
     """A user removed from config.yaml is gone from the next scope."""
-    assert _follow_during_a_load(threads, monkeypatch, hold=1.0) == ("222", "false")
+    with _timed_out_load(monkeypatch) if timed_out else contextlib.nullcontext() as context:
+        assert _follow_during_a_load(threads, monkeypatch, hold=1.0, context=context) == ("222", "false")
 
 
 def test_a_scope_built_during_a_load_that_fails_does_not_keep_its_allow_all_grant(edited, home, threads, monkeypatch):

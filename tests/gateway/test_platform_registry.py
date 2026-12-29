@@ -141,6 +141,56 @@ class TestPlatformRegistry:
         assert reg.configured_load(lambda name: name == entry.name) == ([entry], False)
         assert loads == [entry.name]
 
+    @pytest.mark.parametrize("through_lookup", [False, True], ids=["sweep", "deferred platform load"])
+    def test_a_timed_out_register_no_longer_refuses_its_managers_deferred_platform(self, monkeypatch, through_lookup):
+        """Nothing joins an abandoned worker: once discovery is released, both a context register() copied and
+        the still-running worker load deferred platforms themselves, and its late registrations stay refused.
+        The load that timed out can itself be a deferred platform's, started by a lookup."""
+        from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+
+        monkeypatch.setattr(plugins_loader, "_resolve_plugin_load_timeout", lambda: 2)
+        manager = PluginManager()
+        ctx = PluginContext(PluginManifest(name="slow"), manager)
+        reg = PlatformRegistry()
+        entries = {name: self._make_entry(name)[0] for name in ("copied", "worker")}
+        for name, entry in entries.items():
+            def load(entry=entry):
+                reg.register(entry)
+
+            load.runs_under = manager._discovery_lock
+            reg.register_deferred(name, load)
+        release = threading.Event()
+        workers, saved, from_worker = [], [], []
+
+        def register():
+            workers.append(threading.current_thread())
+            saved.append(contextvars.copy_context())
+            release.wait(10)
+            from_worker.append(reg.get("worker"))
+            ctx.register_hook("post_tool_call", lambda **kwargs: None)
+
+        def load_slow():
+            with pytest.raises(plugins_loader.PluginLoadTimeout):
+                plugins_loader.run_with_load_deadline("slow", ctx, register)
+
+        load_slow.runs_under = manager._discovery_lock
+        try:
+            if through_lookup:
+                reg.register_deferred("slow", load_slow)
+                assert reg.get("slow") is None
+            else:
+                with manager._discovery_lock:
+                    load_slow()
+            assert saved, "the load never started"
+            from_copy = saved[0].run(reg.configured_load, lambda name: name == "copied")
+        finally:
+            release.set()
+            if workers:
+                workers[0].join(5)
+        assert not workers[0].is_alive()
+        assert (from_copy, from_worker) == (([entries["copied"]], False), [entries["worker"]])
+        assert not manager._hooks.get("post_tool_call")
+
     def test_replaced_loader_releases_previous_manager_before_acquiring_next(self):
         reg = PlatformRegistry()
         entry, _ = self._make_entry("switch")

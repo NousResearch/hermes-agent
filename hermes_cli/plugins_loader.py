@@ -19,7 +19,7 @@ import sys
 import threading
 import types
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Union
@@ -93,6 +93,22 @@ class _PluginLoadScope:
 
     contexts: list[PluginContext]
     active: bool = True
+    # The loading thread is still in join(). It stops waiting at the deadline, while an abandoned worker stays active.
+    waiting: bool = True
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def join_load(self, ctx: PluginContext) -> bool:
+        """Put a nested load under this deadline; False once nobody enforces it any more."""
+        with self.lock:
+            if self.waiting:
+                self.contexts.append(ctx)
+            return self.waiting
+
+    def stop_waiting(self) -> tuple[PluginContext, ...]:
+        """End the join; returns the loads it covered, which no nested load can join afterwards."""
+        with self.lock:
+            self.waiting = False
+            return tuple(self.contexts)
 
 
 _IN_PLUGIN_LOAD: contextvars.ContextVar[Optional[_PluginLoadScope]] = contextvars.ContextVar(
@@ -110,21 +126,33 @@ def _active_load() -> Optional[_PluginLoadScope]:
 
 
 def in_plugin_load_worker() -> bool:
-    """True on a deadline worker thread; re-entrant discovery from there must not block on its own parent."""
+    """True on a deadline worker thread; re-entrant discovery from there must not block on its own parent.
+
+    Still true after the deadline: an abandoned worker can be inside an import that runs discovery, and waiting
+    for the sweep there would hold that module's import lock against the plugins the sweep loads next."""
     return _active_load() is not None
+
+
+def plugin_load_awaited() -> bool:
+    """True in a load whose parent is still in join(), so a wait for anything the parent holds cannot end."""
+    scope = _active_load()
+    return scope is not None and scope.waiting
 
 
 def in_plugin_discovery() -> bool:
     """Discovery owners and workers joined by those owners cannot wait for a YAML writer."""
     # By thread as well: a plugin host builds its base context from an empty one, which hides _IN_PLUGIN_LOAD.
     load = getattr(_discovery, "load", None)
-    return getattr(_discovery, "depth", 0) > 0 or in_plugin_load_worker() or (load is not None and load.active)
+    if getattr(_discovery, "depth", 0) > 0 or (load is not None and load.active):
+        return True
+    # Another thread running in a copied context is an ordinary reader once nobody waits for the load.
+    return plugin_load_awaited()
 
 
 def plugin_load_parent_holds(lock: object) -> bool:
     """Nested loads run inline, so only the outer worker's parent is waiting in join()."""
     scope = _active_load()
-    return scope is not None and scope.contexts[0]._manager._discovery_lock is lock
+    return scope is not None and scope.waiting and scope.contexts[0]._manager._discovery_lock is lock
 
 
 def _resolve_plugin_load_timeout() -> float:
@@ -174,10 +202,10 @@ def run_with_load_deadline(plugin_key: str, ctx: PluginContext, fn: Callable[[],
     and :class:`PluginLoadTimeout` is raised on the calling thread so the usual failure path records the
     reason and disposes whatever was registered before the hang.
     """
-    # Re-entrant load on our own deadline worker: run inline; the outer deadline covers it.
+    # Re-entrant load on our own deadline worker: run inline; the outer deadline covers it. After that deadline
+    # nobody is waiting, so the load gets its own: inline it could hold the discovery lock without a limit.
     outer_scope = _active_load()
-    if outer_scope is not None:
-        outer_scope.contexts.append(ctx)
+    if outer_scope is not None and outer_scope.join_load(ctx):
         try:
             return fn()
         finally:
@@ -206,10 +234,13 @@ def run_with_load_deadline(plugin_key: str, ctx: PluginContext, fn: Callable[[],
     worker = threading.Thread(
         target=contextvars.copy_context().run, args=(_worker,), name=f"{_LOADER_THREAD_PREFIX}{plugin_key}", daemon=True,
     )
-    worker.start()
-    worker.join(timeout)
+    try:
+        worker.start()
+        worker.join(timeout)
+    finally:  # KeyboardInterrupt ends the wait too
+        covered = scope.stop_waiting()
     if worker.is_alive():
-        for loaded_ctx in scope.contexts:
+        for loaded_ctx in covered:
             loaded_ctx._abandon_load()
         with _ABANDONED_LOADERS_LOCK:
             _ABANDONED_LOADERS.append(worker)

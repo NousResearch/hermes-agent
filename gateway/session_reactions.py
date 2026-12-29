@@ -83,7 +83,7 @@ async def _withdraw(connection, ref, row_id, before):
         await connection.authority.cancel_or_claimed(connection.actor, ref, queued.admission_id)
 
 
-async def _route(connection, ref, row_id, row, before, after):
+async def _route(connection, ref, row_id, row, before, after, *, live, stops):
     """The person's reaction on the agent's message, as the turn a typed reply to it would be."""
     from session_rules.turns import flatten_message_text
     triggers = _triggers()
@@ -99,7 +99,8 @@ async def _route(connection, ref, row_id, row, before, after):
               **({'reply_to': {'author': 'assistant', 'excerpt': excerpt, 'row_id': row_id}} if excerpt else {})}
     submission = connection.submission(ref, params, use_staged_images=False)
     await connection.authority.submit(  # the flags a typed reply passes
-        connection.actor, submission, queue_while_restarting=connection._operator is True, resumes_hold=True)
+        connection.actor, submission, queue_while_restarting=connection._operator is True, resumes_hold=True,
+        stops=stops if connection.authority.sessions.get(ref.session_id) is live else None)
 
 
 async def react(connection, ref, params):
@@ -111,6 +112,8 @@ async def react(connection, ref, params):
     from gateway.session_ancillary import physical_target
     from gateway.session_persistence import authority_persistence
     from gateway.session_runtime_workers import tracked_write
+    live = authority.sessions[ref.session_id]
+    stops = live.hold_stops  # as the reaction arrived: a Stop during the waits below outranks its turn
     # A reset or compression moves the conversation's rows onto a new physical session; the
     # reaction lineage check runs from that tip, as the sidecar's submit-row target did.
     target = physical_target(authority, ref)
@@ -121,7 +124,8 @@ async def react(connection, ref, params):
     if author == 'user':
         try:
             await _route(connection, ref, row_id, row, before,
-                         next((item for item in reactions if item['author'] == 'user'), None))
+                         next((item for item in reactions if item['author'] == 'user'), None),
+                         live=live, stops=stops)
         except AuthorityRefusal as refusal:  # the reaction itself is stored: only its turn was refused
             logger.warning('Reaction on message %s started no turn: %s', row_id, refusal.reason)
     return {'row_id': row_id, 'reactions': reactions}

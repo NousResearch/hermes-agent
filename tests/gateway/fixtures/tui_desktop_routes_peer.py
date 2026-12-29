@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 import traceback
 from tests.fixtures.storage_read import transcript_rows
 from tests.fixtures.storage_seed import seed_messages
@@ -116,6 +117,7 @@ async def _react_triggers(authority, ws, reader, sid, marker, receipt):
     from tests.gateway.fixtures.local_recovery_probe import rpc
     from gateway.session_ancillary import physical_target
     from gateway.session_contract import SessionRef
+    from gateway.session_queue_hold import hold, is_held
     store = authority.persistence
     target = physical_target(authority, SessionRef(authority.profile_id, sid))
     user_row, offer, other = seed_messages(
@@ -147,6 +149,24 @@ async def _react_triggers(authority, ws, reader, sid, marker, receipt):
     assert [(turn.payload['text'], turn.outcome) for turn in turns()[1:]] == [('👍', 'cancelled'), ('👎', None)]
     await react(other, None)
     assert [(turn.payload['text'], turn.outcome) for turn in turns()[1:]] == [('👍', 'cancelled'), ('👎', 'cancelled')]
+    # A Stop that lands while a reaction is being stored outranks it, as it does a typed reply: the queue stays held.
+    from gateway import session_reactions
+    ref, stored = SessionRef(authority.profile_id, sid), session_reactions._write
+    live, loop = authority.sessions[sid], asyncio.get_running_loop()
+    assert 'result' in await rpc(ws, 'prompt.submit', session_id=sid, submission_id='waiting', text='WAITING')
+
+    def stop_meanwhile(*args):
+        written, stopped = stored(*args), threading.Event()
+        loop.call_soon_threadsafe(lambda: (hold(authority, ref, authority._handle(ref).execution_generation), stopped.set()))
+        assert stopped.wait(10)
+        return written
+
+    session_reactions._write = stop_meanwhile
+    try:
+        await react(other, '👍')
+    finally:
+        session_reactions._write = stored
+    assert is_held(live, 'waiting')
     receipt['triggered'] = True
 
 

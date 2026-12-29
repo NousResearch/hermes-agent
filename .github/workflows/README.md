@@ -183,6 +183,10 @@ while protection was off may hold a PR-written snapshot: give the disk a new key
 the `image-vN` segment) rather than trusting it, unless protection was on from its
 first use.
 
+A cached apt layer keeps the Debian packages of the day it was built. `docker.yml` passes
+the ISO week as the `APT_REFRESH` build argument, so the first build of a week installs
+the current packages in the runtime image and later builds that week can reuse its layers.
+
 ---
 
 ## Regular CI: `ci.yaml`

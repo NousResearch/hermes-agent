@@ -1,9 +1,9 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { TRANSLATIONS } from '@/i18n'
-import { dockBounceEnabled } from '@/store/dock-bounce'
+import { dockBounceMode } from '@/store/dock-bounce'
 import { $nativeNotifyPrefs } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import { pageStorage } from '@/test/page-storage'
@@ -51,33 +51,24 @@ it.each([
   )
 
   const name = 'Bounce Dock icon'
-  const toggle = screen.queryByRole('switch', { name })
-  expect(Boolean(toggle)).toBe(visible)
+  expect(Boolean(screen.queryByRole('group', { name }))).toBe(visible)
   for (const portal of [true, false]) {
     expect(settingSearchTargets(TRANSLATIONS.en, portal, 'en').some(target => target.label === name)).toBe(visible)
   }
-
-  if (toggle) {
-    expect(toggle.getAttribute('aria-checked')).toBe('true')
-    fireEvent.click(toggle)
-    expect(toggle.getAttribute('aria-checked')).toBe('false')
-    expect(localStorage.getItem(key)).toBe('false')
-    expect($nativeNotifyPrefs.get().enabled).toBe(true)
-    const master = screen.getByRole('switch', { name: 'Enable notifications' })
-    fireEvent.click(master)
-    expect(toggle.hasAttribute('disabled')).toBe(true)
-    fireEvent.click(master)
-    expect(toggle.getAttribute('aria-checked')).toBe('false')
-
-    localStorage.setItem(key, 'true')
-    act(() => {
-      window.dispatchEvent(new StorageEvent('storage', { key }))
-    })
-    expect(toggle.getAttribute('aria-checked')).toBe('true')
-  }
 })
 
-it('reports a failed save without showing the Dock bounce as disabled', () => {
+/** The three choices, and the one shown as picked. */
+function dockChoices() {
+  const group = within(screen.getByRole('group', { name: 'Bounce Dock icon' }))
+
+  return {
+    choice: (name: string) => group.getByRole('button', { name }),
+    disabled: () => group.getAllByRole('button').every(button => button.hasAttribute('disabled')),
+    picked: () => group.getByRole('button', { pressed: true }).textContent
+  }
+}
+
+it('bounces until opened by default, and saves the chosen mode without touching the other alerts', () => {
   vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel')
   dataset.hermesDesktopHost = 'electron'
   render(
@@ -85,13 +76,51 @@ it('reports a failed save without showing the Dock bounce as disabled', () => {
       <NotificationsSettings subpage="alerts" />
     </MemoryRouter>
   )
-  const toggle = screen.getByRole('switch', { name: 'Bounce Dock icon' })
+  const dock = dockChoices()
+  expect(dock.picked()).toBe('Until opened')
+
+  for (const [name, mode] of [
+    ['Off', 'off'],
+    ['Until opened', 'persistent'],
+    ['Once', 'once']
+  ]) {
+    fireEvent.click(dock.choice(name))
+    expect(dock.picked()).toBe(name)
+    expect(localStorage.getItem(key)).toBe(mode)
+    expect(dockBounceMode()).toBe(mode)
+  }
+
+  expect($nativeNotifyPrefs.get().enabled).toBe(true)
+  const master = screen.getByRole('switch', { name: 'Enable notifications' })
+  fireEvent.click(master)
+  expect(dock.disabled()).toBe(true)
+  fireEvent.click(master)
+  expect(dock.disabled()).toBe(false)
+  expect(dock.picked()).toBe('Once')
+
+  // A peer window's choice shows up here.
+  localStorage.setItem(key, 'off')
+  act(() => {
+    window.dispatchEvent(new StorageEvent('storage', { key }))
+  })
+  expect(dock.picked()).toBe('Off')
+})
+
+it('reports a failed save and keeps showing the previous mode', () => {
+  vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel')
+  dataset.hermesDesktopHost = 'electron'
+  render(
+    <MemoryRouter>
+      <NotificationsSettings subpage="alerts" />
+    </MemoryRouter>
+  )
+  const dock = dockChoices()
   vi.spyOn(pageStorage(), 'setItem').mockImplementationOnce(() => {
     throw new DOMException('Storage full', 'QuotaExceededError')
   })
-  fireEvent.click(toggle)
+  fireEvent.click(dock.choice('Once'))
   expect(notify).toHaveBeenCalledWith({ kind: 'error', message: TRANSLATIONS.en.settings.config.autosaveFailed })
-  expect(toggle.getAttribute('aria-checked')).toBe('true')
-  expect(dockBounceEnabled()).toBe(true)
+  expect(dock.picked()).toBe('Until opened')
+  expect(dockBounceMode()).toBe('persistent')
   expect(localStorage.getItem(key)).toBeNull()
 })

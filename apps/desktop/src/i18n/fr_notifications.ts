@@ -5,7 +5,8 @@ export const frNotifications = {
   enableAll: 'Activer les notifications',
   enableAllDesc: 'Désactivé coupe toutes les notifications ci-dessous.',
   dockBounce: 'Faire rebondir l’icône dans le Dock',
-  dockBounceDesc: 'L’icône de Hermes rebondit à la réception d’une notification lorsque l’application est en arrière-plan.',
+  dockBounceDesc: 'Détermine si l’icône de Hermes rebondit lorsqu’une notification arrive en arrière-plan.',
+  dockBounceModes: { off: 'Jamais', once: 'Une fois', persistent: 'Jusqu’à l’ouverture' },
   focusedHint: 'Les alertes de fin ne se déclenchent que quand Hermes est en arrière-plan.',
   kinds: {
     approval: {

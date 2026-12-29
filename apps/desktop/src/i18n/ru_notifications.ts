@@ -5,7 +5,8 @@ export const ruNotifications = {
   enableAll: 'Включить уведомления',
   enableAllDesc: 'Если выключено — все уведомления ниже будут заглушены.',
   dockBounce: 'Анимация иконки в Dock',
-  dockBounceDesc: 'Иконка Hermes подпрыгивает при получении уведомления, когда приложение в фоне.',
+  dockBounceDesc: 'Будет ли иконка Hermes подпрыгивать при получении уведомления в фоне.',
+  dockBounceModes: { off: 'Выкл.', once: 'Один раз', persistent: 'До открытия' },
   focusedHint: 'Оповещения о завершении срабатывают только пока Hermes в фоне.',
   kinds: {
     approval: {

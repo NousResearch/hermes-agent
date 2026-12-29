@@ -5,7 +5,8 @@ export const esNotifications = {
   enableAll: 'Activar notificaciones',
   enableAllDesc: 'Desactivado silencia todas las notificaciones siguientes.',
   dockBounce: 'Hacer rebotar el icono en el Dock',
-  dockBounceDesc: 'El icono de Hermes rebota cuando llega una notificación con la aplicación en segundo plano.',
+  dockBounceDesc: 'Determina si el icono de Hermes rebota cuando llega una notificación en segundo plano.',
+  dockBounceModes: { off: 'Nunca', once: 'Una vez', persistent: 'Hasta abrir' },
   focusedHint: 'Los avisos de finalización solo se activan cuando Hermes está en segundo plano.',
   kinds: {
     approval: {

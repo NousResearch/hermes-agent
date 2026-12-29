@@ -5,7 +5,8 @@ export const jaNotifications = {
   enableAll: '通知を有効にする',
   enableAllDesc: 'オフで以下の通知をすべて無効にします。',
   dockBounce: 'Dock アイコンをバウンドさせる',
-  dockBounceDesc: 'Hermes がバックグラウンドで通知を受け取ると、Dock アイコンがバウンドします。',
+  dockBounceDesc: 'バックグラウンドで通知を受け取ったときに、Hermes のアイコンをバウンドさせるかどうかを設定します。',
+  dockBounceModes: { off: 'オフ', once: '1 回', persistent: '開くまで' },
   focusedHint: '完了通知は Hermes がバックグラウンドにあるときのみ表示されます。',
   kinds: {
     approval: {

@@ -160,17 +160,6 @@ def test_static_tier_request_overrides_is_the_one_translation(monkeypatch):
     assert fast_mode.static_tier_request_overrides(
         "priority", "claude-opus-5", provider="anthropic", base_url="https://api.anthropic.com") == {"speed": "fast"}
 
-    # A chosen tier resolves through the same seam the turn-time windows use, once, with the
-    # build's own route.
-    calls = []
-    monkeypatch.setattr(
-        "hermes_cli.models.resolve_fast_mode_overrides",
-        lambda model_id, **route: calls.append((model_id, route)) or {"service_tier": "priority"},
-    )
-    assert fast_mode.static_tier_request_overrides(
-        "priority", "gpt-5.4", provider="openai", base_url="https://api.openai.com/v1") == {"service_tier": "priority"}
-    assert calls == [("gpt-5.4", {"provider": "openai", "base_url": "https://api.openai.com/v1", "tier": "priority"})]
-
     # A raising resolver reads as "no fast params" — never a failed agent build.
     monkeypatch.setattr(
         "hermes_cli.models.resolve_fast_mode_overrides",

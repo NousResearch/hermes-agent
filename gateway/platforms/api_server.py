@@ -251,7 +251,7 @@ def _clean_request_string(value: Any) -> Optional[str]:
 # model_options decoding lives in the topical sibling (line-cap offset);
 # re-exported here so importers are unaffected.
 from gateway.platforms.api_server_request_options import (
-    _request_agent_overrides, _request_reasoning_config, _request_service_tier)
+    _request_agent_overrides, _request_reasoning_config, _request_service_tier, _request_tier_agent_kwargs)
 
 
 def _apply_runtime_agent_overrides(
@@ -2175,8 +2175,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             # The session's provider from the previous request, so its queued recall reaches this turn
             # (#120116); checked back in by the turn's finally.
             "memory_manager": self._memory_sessions.checkout(session_id)}
-        if request_service_tier is not _REQUEST_OPTION_MISSING:
-            agent_kwargs["service_tier"] = request_service_tier
+        agent_kwargs.update(_request_tier_agent_kwargs(  # the request's tier, else the profile's, like reasoning above
+            GatewayRunner._load_service_tier() if request_service_tier is _REQUEST_OPTION_MISSING else request_service_tier, model, runtime_kwargs))
         agent = AIAgent(**agent_kwargs)
         attach_primary_auth_failure(agent, failure_for_route(_primary_auth_failure, resolved_route, runtime_kwargs))
         route_source = (

@@ -48,6 +48,19 @@ def _request_service_tier(model_options: Any) -> Any:
     return _REQUEST_OPTION_MISSING
 
 
+def _request_tier_agent_kwargs(raw_tier: Any, model: str, runtime_kwargs: dict[str, Any]) -> dict[str, Any]:
+    """``AIAgent`` kwargs for a request's ``service_tier`` / ``fast`` option: the tier parsed through the shared
+    table (``fast`` -> ``priority``) and, for a static tier, its pinned request params on top of the route's own.
+    Transports send a tier only from ``request_overrides``, so ``service_tier=`` alone labels a request Fast and
+    sends it at normal speed (#135672)."""
+    from agent.fast_mode import parse_service_tier, static_tier_request_overrides
+
+    tier = parse_service_tier(raw_tier) if isinstance(raw_tier, str) else None
+    pinned = static_tier_request_overrides(
+        tier, model, provider=runtime_kwargs.get("provider"), base_url=runtime_kwargs.get("base_url"))
+    return {"service_tier": tier, "request_overrides": {**(runtime_kwargs.get("request_overrides") or {}), **pinned}}
+
+
 def _request_agent_overrides(
     body: Any, *, virtual_model: Optional[str] = None, allow_bare_model: bool = True
 ) -> dict[str, Any]:

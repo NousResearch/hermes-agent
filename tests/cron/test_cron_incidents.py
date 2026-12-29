@@ -156,6 +156,20 @@ def test_redaction_applied_to_incident_error(monkeypatch, tmp_path):
     assert "boom" in row["error"]
 
 
+def test_incident_error_never_stores_a_url_password_or_unscanned_text(monkeypatch, tmp_path):
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True, raising=False)
+    inc = _point_db(monkeypatch, tmp_path)
+
+    inc_id, _ = inc.upsert_incident("job-1", "fetch https://bob:tok-TEST-pw@example.com/feed failed")
+    assert "tok-TEST-pw" not in inc.get_incident(inc_id)["error"]
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("redactor down")
+    monkeypatch.setattr("agent.redact.redact_sensitive_text", broken)
+    inc_id, _ = inc.upsert_incident("job-2", "token tok-TEST-raw refused")
+    assert "tok-TEST-raw" not in inc.get_incident(inc_id)["error"]
+
+
 def test_error_truncated_to_bounded_length(monkeypatch, tmp_path):
     inc = _point_db(monkeypatch, tmp_path)
     long_error = "x" * 2000

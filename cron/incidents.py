@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
 from cron import executions as _executions
+from cron.jobs_error_text import sanitize_persisted_error
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 
@@ -117,15 +118,9 @@ def _normalize_error(error: str) -> str:
 
 
 def _redact_error(error: str) -> str:
-    """Redact secrets (best-effort; the scheduler path never fails on it) then bound the length."""
-    text = str(error or "")
-    try:
-        from agent.redact import redact_sensitive_text
-
-        text = redact_sensitive_text(text, force=True)  # persisted to disk: always scrub
-    except Exception:
-        pass
-    return text[:MAX_ERROR_CHARS]
+    """Scrub secrets with the sanitizer of cron's other stores (it never raises, and a redactor
+    failure stores a placeholder, not the unscanned text), then bound the length."""
+    return (sanitize_persisted_error(str(error or "")) or "")[:MAX_ERROR_CHARS]
 
 
 def _error_signature(job_id: str, error: str) -> str:

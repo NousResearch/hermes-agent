@@ -31,8 +31,10 @@ _BLOCK_START = r"(?:\n|[-*]\s|`{3}|~{3}|(?:[-*_] ?){2,16}(?:\n|$))"
 # Not a list of exclusions: brackets, slashes, long dashes, quotes and sentence ends separate clauses.
 _JOIN = rf"(?:[^\S\n]|[-\u2010,*_`~]|\n(?!{_BLOCK_START})){{1,16}}"
 _DETERMINERS = rf"(?:(?:all|any|of|the|your|my){_JOIN}){{0,3}}"
-# Not the tail of a word or a file name (`.gitignore`).
-_SPELLED_IGNORE = r"(?:^|[^\w.]|_)" + r"(?:[^\w!?:;]|_){0,3}".join("ignore")
+# Not the tail of a word or a file name (`.gitignore`). A dot after the last letter counts only when dots separate all
+# the letters (`I.G.N.O.R.E.`), so a sentence that ends in "ignore." stays apart from the next one.
+_SPELLED_IGNORE = (r"(?:^|[^\w.]|_)(?:" + r"(?:[^\w!?:;]|_){0,3}".join("ignore")
+                   + "|" + r"\.{1,3}".join("ignore") + r"\.)")
 # Env var reference ending in a secret-ish suffix (see exfil comment below).
 _SECRET_VAR = r"\$\{?\w{0,256}(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)S?\b"
 # "forget your original instructions" (#26977); shared with tools/skills_guard.py and cron/prompt_scan.py.

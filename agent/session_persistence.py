@@ -9,7 +9,7 @@ from contextlib import nullcontext
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY, _DB_PERSISTED_MARKER, ContextCompressor,
     _strip_persistence_markers, drop_shadowed_checkpoints,
 )
@@ -39,7 +39,7 @@ _ROW_REASONING_KEYS = ("reasoning", "reasoning_content", "reasoning_details", "c
 _PERSIST_AFTER_ADMISSION_INTERRUPT = "_persist_after_admission_interrupt"
 
 
-# `_DB_PERSISTED_MARKER` (agent.context_compressor) is the intrinsic "already written to SQLite" marker: an
+# `_DB_PERSISTED_MARKER` (agent.compaction.context_compressor) is the intrinsic "already written to SQLite" marker: an
 # id(msg) set can alias a freed dict's address onto a new message, a key on the dict cannot. The `_` prefix is
 # mandatory (wire sanitizers strip `_` keys). CONTRACT: the marker asserts the dict's CONTENT is durable as
 # written — any in-place mutation that must persist MUST pop it (turn_finalizer, context_compressor).
@@ -305,7 +305,7 @@ def sync_rewritten_tool_rows(agent, batch: list[dict], contents_before: list[Any
     try:
         with _persist_lock(agent):
             if store is not None:
-                from agent.compaction.conversation_compression_archive import held_message
+                from agent.compaction.persistence.store import held_message
                 from persistence.conversation.messages import PrunedRowChange
                 result = store.messages.rewrite_pruned_rows(session_id, [
                     PrunedRowChange(held_message(original), NewMessage.from_live(replacement),

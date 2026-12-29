@@ -740,6 +740,21 @@ function escapeLoneTildes(text: string): string {
     .join('')
 }
 
+// Windows paths in prose: a drive, `%VAR%`, `$env:VAR` or `~` root, then its
+// segments. A space belongs to the path only when a few words on lead to another
+// separator (`Jane Doe\`). Stops at a link label's end and skips link targets
+// (`](C:\…)`), which the file router reads.
+const WINDOWS_PATH_RE = /(?<![\w\\/]|\]\(<?)(?:[a-z]:|%\w+%|\$env:\w+|~)\\(?:<(?!br\b|\/)[^<>\n]*>|(?!\][[(])[^\s<>"'`|*?]|(?<![.,;:!?)]) (?=(?:[^\s\\<>"'`|*?:%$~[\],;]+ ){0,3}[^\s\\<>"'`|*?:%$~[\],;]+\\))*/gi
+
+/** Keep a Windows path as written. Markdown reads the separator before `.` or
+ *  `<` as an escape, so `C:\Users\me\.hermes` lost it, and the entity a
+ *  `<placeholder>` becomes below showed as a literal `&lt;`. */
+function preserveWindowsPaths(text: string): string {
+  return text.replace(WINDOWS_PATH_RE, path =>
+    path.replace(/(?<!\\)\\(?=[.<])/g, '\\\\').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  )
+}
+
 function escapeUnknownHtmlLikeTags(text: string): string {
   return text.replace(HTML_TAG_RE, (tag: string, name: string) => {
     if (SAFE_HTML_TAG_NAMES.has(name.toLowerCase())) {
@@ -832,7 +847,7 @@ function collectSourceListIds(text: string): Set<string> {
 }
 
 function rewriteProseSegment(segment: string, sourceListIds: Set<string>): string {
-  let out = segment
+  let out = segment.includes('\\') ? preserveWindowsPaths(segment) : segment
 
   if (out.includes('```')) {
     out = out.replace(/`{3,}/g, '')
@@ -945,6 +960,16 @@ function isEscapedAt(text: string, index: number): boolean {
   return slashCount % 2 === 1
 }
 
+// Inline code renders verbatim, so a `\$` inserted inside a span shows as a
+// literal backslash (`$260.02` read `\$260.02`). The dollar escapes still
+// read the whole line, because the math parser pairs `$` across code spans,
+// but they never write inside one.
+function insideInlineCode(text: string): (index: number) => boolean {
+  const spans = [...text.matchAll(INLINE_CODE_SPLIT_RE)].map(m => [m.index, m.index + m[0].length] as const)
+
+  return index => spans.some(([start, end]) => index > start && index < end)
+}
+
 /**
  * True when the `$` at `index` opens a currency amount rather than math.
  *
@@ -1045,8 +1070,10 @@ function escapeCurrencyDollarsPreservingMath(text: string): string {
   let out = ''
   let copiedThrough = 0
 
+  const inCode = insideInlineCode(text)
+
   for (let cursor = 0; cursor < text.length; cursor += 1) {
-    if (!isCurrencyOpenerAt(text, cursor)) {
+    if (!isCurrencyOpenerAt(text, cursor) || inCode(cursor)) {
       continue
     }
 
@@ -1106,9 +1133,10 @@ const CJK_RE = /[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufa
 function escapeCjkProseDollars(text: string): string {
   let out = ''
   let copiedThrough = 0
+  const inCode = insideInlineCode(text)
 
   for (let cursor = 0; cursor < text.length; cursor += 1) {
-    if (text[cursor] !== '$' || text[cursor - 1] === '$' || isEscapedAt(text, cursor)) {
+    if (text[cursor] !== '$' || text[cursor - 1] === '$' || isEscapedAt(text, cursor) || inCode(cursor)) {
       continue
     }
 

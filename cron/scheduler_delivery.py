@@ -21,6 +21,7 @@ from gateway.inbound_reply_context import record_cron_delivery, recording_cron_d
 from gateway.outbound.targets import unknown_platform_error
 from gateway.session_context import mask_session_context
 from cron import inbox as _inbox
+from session_rules.bot_chat_cron import wrap_cron_brief
 
 
 # Log-record parity with the origin module.
@@ -784,11 +785,7 @@ def bot_chat_message(job: dict, content: str) -> str:
     """
     content = _redact_cron_payload(content, "bot-chat payload")
     job_name = _redact_cron_payload(job.get("name", job.get("id", "?")), "job name")
-    return (
-        f'[Cronjob "{job_name}" output — '
-        f"scheduled job, not the user. Review it, act on anything that needs action, and "
-        f"summarize for the chat.]\n\n{content}"
-    )
+    return wrap_cron_brief(job_name, content)
 
 
 def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
@@ -1178,9 +1175,11 @@ class _TargetDelivery:
     # Telegram's "Not connected" is retryable while the bot client rebuilds, permanent when the fatal
     # is not — so the queue gate keys on this flag, not on widening a string set.
     live_retryable: Optional[bool] = None
+    standalone_error: Optional[str] = None  # the standalone sender's own rejection string
     standalone_in_flight: bool = False  # the standalone send may have delivered (timeout, lost answer, partial)
     run_session_id: Optional[str] = None  # the agent run's own session when this send is its answer (#165500)
     shared_routes: bool = False
+    completes_run: bool = False  # the run's only destination, nothing else lost: its text is the whole delivery
 
     @property
     def is_relay(self) -> bool:
@@ -1566,16 +1565,12 @@ def _deliver_via_live_adapter(
         adapter_ok, timed_out, delivered_message_id = True, False, None
         if not text_to_send and not media_files:
             # Fail closed so the run reports the empty payload.
-            _note_target_error(
-                job, f"live adapter send skipped (empty text and no media) for {t.where}",
-                target_errors)
+            _note_target_error(job, f"live adapter send skipped (empty text and no media) for {t.where}", target_errors)
             adapter_ok = False
         elif text_to_send:
             adapter_ok, timed_out, delivered_message_id = _live_send_text(
-                t, text_to_send, route_thread_id, route_metadata,
-                target_errors=target_errors, delivery_errors=delivery_errors,
-                unverified_targets=unverified_targets,
-            )
+                t, text_to_send, route_thread_id, route_metadata, target_errors=target_errors,
+                delivery_errors=delivery_errors, unverified_targets=unverified_targets)
 
         # Match the text send's DM-topic routing (#22773). After a confirmation timeout the
         # contended loop would also stall each media send for 30s (#38922): assume the text
@@ -1617,11 +1612,14 @@ def _deliver_standalone(
             target_errors.append(f"relay delivery to {t.where} failed")
         delivery_errors.extend(target_errors)
         return
+    if _hold_for_peer(t, content, media_files, target_errors, delivery_errors):
+        return True
     result, err = _standalone_send(t, content, media_files)
     partial = False
     if err is None and result and result.get("error"):
         # Not inside an except block — the error comes from the result dict, no traceback.
-        err = f"delivery error: {result['error']} (target {t.where})"
+        t.standalone_error = str(result["error"])
+        err = f"delivery error: {t.standalone_error} (target {t.where})"
         logger.error("Job '%s': %s", job["id"], err)
         # A sender's failure dict may follow a delivered (or partly delivered) payload: only the
         # contract's NONE (``gateway.platforms._shared.delivery_state``) makes a replay safe.
@@ -1660,8 +1658,7 @@ def _deliver_standalone(
     # Thread seeding only happens on the live lane, so no thread_seeded gate applies here.
     _maybe_mirror_cron_delivery(
         job, t.platform_name, t.chat_id, t.mirror_text, thread_id=t.thread_id,
-        user_id=t.origin_user_id,
-        enabled=t.mirror_this_target)
+        user_id=t.origin_user_id, enabled=t.mirror_this_target)
     return True
 
 
@@ -1967,6 +1964,9 @@ def _deliver_result(
             mirror_enabled=mirror_enabled, mirror_text=mirror_text, delivery_errors=delivery_errors)
         if t is None:
             continue
+        # A delivery-failure notice carries its run's id but is not the run's output.
+        t.completes_run = (len(targets) == 1 and not delivery_errors and not policy_drop_errors
+                           and not job.get("_delivery_failure_notice"))
         t.force_document = "[[as_document]]" in content  # the job output, never the wrapped job name
         t.run_session_id = None if for_failure else job.get("_run_session_id")  # a notice is not the run's text
         target_errors: list = []
@@ -1996,5 +1996,5 @@ from cron.scheduler_delivery_media import _send_media_via_adapter
 from cron import scheduler_preflight as _preflight
 from cron import scheduler_script as _script
 from cron.scheduler_delivery_standalone import (
-    _queue_for_live_reconnect, _standalone_send)
+    _hold_for_peer, _queue_for_live_reconnect, _standalone_send)
 from cron import scheduler_delivery_unloaded as _unloaded

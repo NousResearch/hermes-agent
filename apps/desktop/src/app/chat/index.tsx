@@ -3,7 +3,6 @@ import { useStore } from '@nanostores/react'
 import type { ReadableAtom } from 'nanostores'
 import type * as React from 'react'
 import { memo, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { useLocation } from 'react-router'
 
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import { sessionShouldHaveTranscript } from '@/app/session/hooks/use-session-actions/utils'
@@ -45,6 +44,7 @@ import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 import { $transcriptTailBySessionId, transcriptTailState } from '@/store/transcript-tail'
 import { isAuxiliaryWindow } from '@/store/windows'
+import type { SessionInfo } from '@/types/hermes'
 
 import { ChatDiscovery } from '../discovery/chat-discovery'
 import { useIntroUnlessHeld } from '../discovery/held-exchange'
@@ -88,12 +88,14 @@ import { transcriptAccess } from './transcript-access'
 import {
   backfillOlderTranscriptPage,
   mergeOlderTranscriptPage,
+  olderPageRows,
   transcriptBackfillAvailable
 } from './transcript-backfill'
 import { advanceSessionTranscriptWindow, type SessionWindowMemo } from './transcript-window'
 import { useChatAgentScope, useResumedChatOwner } from './use-chat-agent-scope'
 import { useChatBarState } from './use-chat-bar-state'
 import { chatOwnerRoute } from './use-chat-owner'
+import { useSurfaceLocation } from './use-surface-location'
 import { useTranscriptRetention } from './use-transcript-retention'
 
 interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
@@ -103,7 +105,7 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   modelMenuContent?: React.ReactNode
   reasoningMenuContent?: React.ReactNode
   requestModelOptionsForOwner?: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
-  onToggleSelectedPin: () => void
+  onToggleSelectedPin: (session?: SessionInfo) => void
   onDeleteSelectedSession: () => void
   onCancel: (intent?: 'advance') => Promise<void> | void
   onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
@@ -394,6 +396,7 @@ export function ChatRuntimeBoundary({
         // resolves after the user moved on — same pattern as isCurrentResume.
         isCurrent: () => view.$storedId.get() === storedId && view.$runtimeId.get() === runtimeId,
         heldMessages: () => view.$messages.get(),
+        limit: olderPageRows(view.$messages.get()),
         applyOlderPage: olderPage => {
           const current = view.$messages.get()
 
@@ -559,13 +562,13 @@ const ChatViewContent = memo(function ChatViewContent({
   resumeError,
   resumePending
 }: ChatViewProps) {
-  const location = useLocation()
   // The view this surface renders: the primary route-driven session (global
   // atoms) or a tile's session slice — same component either way.
   const view = useSessionView()
   const composerScope = useComposerScope()
   const composerSurfaceId = useComposerSurfaceId()
   const isPrimary = view.kind === 'primary'
+  const location = useSurfaceLocation(isPrimary)
   const { classicPrimary, guideStarted, introHoldsThread } = useClassicIntro(isPrimary)
   const activeSessionId = useStore(view.$runtimeId)
   const transcriptStoredSessionId = useStoreSelector($sessionStates, states =>
@@ -811,7 +814,7 @@ const ChatViewContent = memo(function ChatViewContent({
           {classicPrimary && <IntroCopy />}
           <ChatDiscovery primary={isPrimary} routedSessionId={routedSessionId} />
           {connection.blocksFullPane && routedSessionId && (
-            <ResumeExhaustedOverlay onRetryResume={onRetryResume} sessionId={routedSessionId} />
+            <ResumeExhaustedOverlay historySignIn={connection.historySignIn} onRetryResume={onRetryResume} sessionId={routedSessionId} />
           )}
           {showChatBar && <ScrollToBottomButton sessionId={activeSessionId} />}
           <ClassicComposerHeartField />

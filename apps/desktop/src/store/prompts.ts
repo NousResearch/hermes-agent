@@ -776,6 +776,14 @@ export const sessionApprovalRequest = (sessionId: string | null) =>
  *  cards are not about the turn's tool rows, so they never stand in for them. */
 export const sessionCommandApprovalPending = (sessionId: string | null) =>
   computed($approvalQueues, all => (all[keyFor(sessionId)] ?? EMPTY_APPROVALS).some(isTurnApproval))
+/** True while the session holds a computer-use approval. The card names its tool only in the
+ *  description the backend writes (`_request_approval` in `tools/computer_use/tool.py`). */
+export const sessionComputerUseApprovalPending = (sessionId: string | null) =>
+  computed($approvalQueues, all =>
+    (all[keyFor(sessionId)] ?? EMPTY_APPROVALS).some(
+      request => isCommandApproval(request) && request.description.startsWith('Allow computer_use to perform ')
+    )
+  )
 /** One key's sudo card. The sessionless one (a Bot Screen package install) renders in the app
  *  shell (`AppPromptOverlays`), which is mounted outside any chat. */
 export const sessionSudoRequest = (sessionId: string | null) =>

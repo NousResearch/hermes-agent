@@ -26,6 +26,7 @@ import { useComposerSurfaceId } from '@/app/chat/composer/scope'
 import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { type ImageFrames, ImageFramesContext } from '@/hooks/use-media-image'
 import { useI18n } from '@/i18n'
+import { isWebKitEngine } from '@/lib/platform'
 import { messageHeightEntry, messagePaintWeight, turnHeightWeight } from '@/lib/render-weight'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
@@ -76,6 +77,7 @@ import { useThreadBottomFollow } from './use-thread-bottom-follow'
 import { hasInlineEditor, isScrollbarThumbDragging, useThreadResizePin } from './use-thread-resize-pin'
 import { useTimelineReveal } from './use-timeline-reveal'
 import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
+import { useTurnStartBackfill } from './use-turn-start-backfill'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
 import { FoldToggleContext, WorkFoldAnchor } from './work-fold-anchor'
 
@@ -438,6 +440,7 @@ function TranscriptRows({
 }
 
 interface TurnRowProps {
+  beforeFork?: boolean
   components: ThreadMessageComponents
   estimatedHeightPx: number
   group: MessageGroup
@@ -472,7 +475,9 @@ interface TurnRowProps {
 // The live tail (newest turns) is exempt: virtualizing a turn whose final
 // size hasn't been remembered yet snaps it to a stale height when it scrolls
 // off, drifting stick-to-bottom up over old turns. See liveTailStart.
-const TurnRow = memo(function TurnRow({ components, estimatedHeightPx, group, resetKey, virtualized }: TurnRowProps) {
+// WebKit never skips: only Chromium moves scrollTop to make up for a remembered
+// height that went stale, so a small scroll up threw a Safari reader far away.
+const TurnRow = memo(function TurnRow({ beforeFork, components, estimatedHeightPx, group, resetKey, virtualized }: TurnRowProps) {
   const singleId = group.kind === 'turn' ? null : group.id
   const standaloneIds = useMemo(() => (singleId === null ? null : [singleId]), [singleId])
   const gateIds = group.kind === 'turn' ? group.ids : standaloneIds!
@@ -484,8 +489,9 @@ const TurnRow = memo(function TurnRow({ components, estimatedHeightPx, group, re
     <div
       className={cn(
         'flex min-w-0 flex-col gap-(--conversation-turn-gap) pb-(--conversation-turn-gap)',
-        virtualized && '[content-visibility:auto]'
+        virtualized && !isWebKitEngine() && '[content-visibility:auto]'
       )}
+      data-before-fork={beforeFork || undefined}
       data-slot="aui_message-group"
       style={intrinsicStyle}
     >
@@ -1744,11 +1750,10 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     structuralSignature
   ])
 
-  // Prepend an older page while preserving the on-screen position. The user is
-  // scrolled up (reading history) so the stick-to-bottom lock is escaped and
-  // won't fight this manual restore. Spend the already-materialized DOM page
-  // first; only when that is exhausted pull more messages out of the session
-  // store (#55191).
+  useTurnStartBackfill({ expandWindow, groups, growWindow, isHistorical, paneVisible, olderAvailable, sessionKey, structure: structuralSignature, tick: restoreGrowTick, windowRequestRef })
+
+  // Prepend an older page while preserving the on-screen position: the reader is scrolled up, so the
+  // stick-to-bottom lock won't fight it. Spend the materialized DOM page before the session store (#55191).
   const showEarlier = useCallback(() => {
     const action = resolveShowEarlierAction(hiddenCount, olderAvailable)
 

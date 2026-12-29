@@ -831,7 +831,7 @@ def my_callback(session_id: str, user_message: str, assistant_response: str,
 
 | Key | Type | Meaning |
 |-----|------|---------|
-| `tool_iterations_since_skill_review` | `int` | Agent-loop iterations since the last skill review or `skill_manage` call (the value the trigger compared; it resets after the hook when `skill_review_due`) |
+| `tool_iterations_since_skill_review` | `int` | Agent-loop iterations since the last skill review or `skill_manage` call (the value the trigger compared; it resets after the hook when `skill_review_due`). Leaving a chat and resuming it keeps the count |
 | `user_turns_since_memory_review` | `int` | User turns since the last memory review or `memory` call (already reset to `0` on a turn where `memory_review_due`) |
 | `skill_review_due` | `bool` | The skill trigger fired this turn (`skills.creation_nudge_interval` reached and `skill_manage` available) |
 | `memory_review_due` | `bool` | The memory trigger fired this turn (`memory.nudge_interval` reached, built-in memory available) |
@@ -1640,8 +1640,8 @@ Same kwargs as `pre_approval_request`, plus:
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `choice` | `str` | Prompted surfaces use `"once"`, `"session"`, `"always"`, `"deny"`, `"timeout"`, `"cancelled"` (nobody answered — the prompt was withdrawn because the turn was interrupted or ended, or on the CLI it never reached the user because the approval callback failed, no callback was registered under prompt_toolkit, or the read was interrupted; the command did not run), or `"notify_failed"`; smart decisions use `"smart_approve"` or `"smart_deny"` |
-| `decided_by` | `str` | `"aux_llm"` for smart decisions; absent on prompted surfaces |
+| `choice` | `str` | Prompted surfaces use `"once"`, `"session"`, `"always"`, `"deny"`, `"timeout"`, `"cancelled"` (nobody answered — the prompt was withdrawn because the turn was interrupted or ended, or on the CLI it never reached the user because the approval callback failed, no callback was registered under prompt_toolkit, or the read was interrupted; the command did not run), or `"notify_failed"`; smart decisions use `"smart_approve"` or `"smart_deny"`, or `"cancelled"` when the call was stopped or timed out before the review answered (the command did not run) |
+| `decided_by` | `str` | `"aux_llm"` for `"smart_approve"` and `"smart_deny"`; absent otherwise |
 
 **Return value:** ignored.
 
@@ -2406,7 +2406,7 @@ Three escape hatches bypass the interactive prompt — any one is sufficient:
 
 Only a foreground `hermes chat` (or `hermes rl`) ever asks. The gateway, cron, `hermes mcp-serve --tools` (the mcp-serve plugin), `hermes acp` and CI never prompt, even when stdin looks like a terminal (a hidden console from a Windows login-item launcher does), so they need one of these three or an allowlist entry. Otherwise a newly-added hook stays un-registered and a warning names the agent's allowlist file it is missing from (`profiles/<name>/shell-hooks-allowlist.json` for a non-default agent). `hermes gateway run --accept-hooks` (like `HERMES_ACCEPT_HOOKS=1` on the gateway) approves the hooks of every agent that gateway serves, including hooks added after it started.
 
-**Script edits are silently trusted.** The allowlist keys on the exact command string, not the script's hash, so editing the script on disk does not invalidate consent. `hermes hooks doctor` flags mtime drift so you can spot edits and decide whether to re-approve.
+**An approval covers the script bytes it saw.** Approving a hook records the SHA-256 of the file it runs beside the command: the script, or the program itself for a command such as `tee -a audit.log` (never a file the command only reads or writes). If the file changes afterwards (a plugin or dotfiles update, a `git pull`, an edit), the hook does not run the new bytes until you approve it again: a foreground `hermes` asks once more, `--accept-hooks` / `HERMES_ACCEPT_HOOKS=1` / `hooks_auto_accept: true` re-approve it automatically, and everywhere else (gateway, cron, Desktop sessions) it is skipped with a warning, or, for a `fail_closed` hook, its tool call is blocked. An approval saved before Hermes recorded hashes keeps working while the script's modification time still matches the one it recorded and is pinned at its next run; one whose script was modified since is treated as changed. `hermes hooks list` and `hermes hooks doctor` show which hooks changed.
 
 #### Manual allowlisting
 
@@ -2432,7 +2432,7 @@ The command string must match the configured hook command exactly. A path-keyed 
 | `hermes hooks list` | Dump configured hooks with matcher, timeout, and consent status |
 | `hermes hooks test <event> [--for-tool X] [--payload-file F]` | Fire every matching hook against a synthetic payload and print the parsed response |
 | `hermes hooks revoke <command>` | Remove every allowlist entry matching `<command>` (a running gateway stops running it within about 30 seconds) |
-| `hermes hooks doctor` | For every configured hook: check exec bit, allowlist status, mtime drift, JSON output validity, and rough execution time |
+| `hermes hooks doctor` | For every configured hook: check exec bit, allowlist status, whether the script changed since approval, JSON output validity, and rough execution time |
 
 ### Security
 
@@ -2507,6 +2507,8 @@ Headers:
 | `X-Hermes-Event` | The hook event name |
 | `X-Hermes-Delivery` | Unique id per delivery — same value as `delivery_id` in the body |
 | `X-Hermes-Signature-256` | `sha256=<hex>` — HMAC-SHA256 of the raw body, GitHub-style; only present when a secret is configured |
+| `X-Request-ID` | Same value as `X-Hermes-Delivery`, for receivers that dedupe on a request id. A retry repeats every header, so a Hermes route with a secret recognizes it by the signed timestamp and body |
+| `X-Webhook-Timestamp` / `X-Webhook-Signature-V2` | Unix seconds / hex HMAC-SHA256 of `"<timestamp>.<body>"`; only present when a secret is configured. This is the timestamp-bound generic scheme Hermes's own [webhook routes](../messaging/webhooks.mdx) verify, so a target can be another Hermes instance's route (including one pinned to `signature: generic`) |
 
 Verify the signature exactly as you would a GitHub webhook:
 

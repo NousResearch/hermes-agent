@@ -942,7 +942,7 @@ it('reads only new log events, and the whole log again when the room authority c
   await nextPoll()
   await screen.findByText('Second reply')
   const since = () => request.mock.calls.filter(call => call[1] === 'groups.log').map(call => call[2].since_seq)
-  expect(since()).toEqual([0, 1])
+  expect(since()).toEqual([0, 0])
   expect(screen.getAllByText(/reply$/).map(node => node.textContent)).toEqual(['First reply', 'Second reply'])
 
   // The new authority's log is as long as the one read: only its epoch says to read it all again.

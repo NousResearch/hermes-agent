@@ -29,7 +29,7 @@ from agent.compaction.assembly import (
     strip_interrupted_tool_tails,
     strip_stale_dangerous_confirmations,
 )
-from agent.context_compressor import ContextCompressor, split_user_originated_turn
+from agent.compaction.context_compressor import ContextCompressor, split_user_originated_turn
 from agent.prompt_builder import STEER_DISPLAY_KIND
 from session_rules.turns import (
     COMPRESSED_SUMMARY_HAS_USER_TURN_KEY,
@@ -222,8 +222,10 @@ def _assemble(c: ContextCompressor, messages: list[dict[str, Any]]) -> Optional[
     summary = c._with_summary_prefix(f"## Active Task\nfresh summary of {end - start} rows")
     compressed = c._assemble_compressed(plan, start, end, scan, summary)
     compressed = c._sanitize_tool_pairs(compressed)
-    inflight = c._task_for_restatement(plan, c._find_inflight_user_task(plan))
-    return c._reappend_inflight_user_task(compressed, inflight)
+    inflight_row = c._find_inflight_user_task(plan)
+    inflight = c._task_for_restatement(plan, inflight_row)
+    compressed = c._reappend_inflight_user_task(compressed, inflight)
+    return c._restate_inflight_turn_requests(compressed, c._find_inflight_turn_requests(plan, inflight_row))
 
 
 # ---- handoff assembly --------------------------------------------------------------------------

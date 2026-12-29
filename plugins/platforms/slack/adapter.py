@@ -50,8 +50,8 @@ from gateway.platforms._shared import (
 )
 from gateway.platforms.base_log_safety import safe_url_for_log
 from gateway.platforms.helpers import (
-    MessageDeduplicator, authorization_ready, clarify_text_with_choices, inline_document_text, skipped_attachment_notice,
-    capped_attachment_notice)
+    MD_LINK_LABEL, MessageDeduplicator, authorization_ready, clarify_text_with_choices, inline_document_text,
+    skipped_attachment_notice, capped_attachment_notice, fence_step, split_table_line_breaks, unescape_md_link_label)
 from plugins.platforms.slack.adapter_config_readers import (
     _extra_or_env_channel_set_getter, _extra_or_env_flag_getter)
 from gateway.platforms.base import (
@@ -67,8 +67,8 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .block_kit import render_blocks, sanitize_blocks
     from .adapter_slash_lane import SlashHandoffLanes
     from .adapter_slash_reply import (
-        attach_reply_owner, bind_reply_owner, follow_up_owner_bound, raw_owner_bound, reply_is_private,
-        reply_owner_bound, slash_reply_owner)
+        answered_privately, attach_reply_owner, bind_reply_owner, follow_up_owner_bound, later_reply_owner,
+        private_channel_asker, queued_text_is_private, raw_owner_bound, reply_is_private, reply_owner_bound, slash_reply_owner)
     from .adapter_slash_payload import slash_command_text, slash_thread_id
     from .adapter_reactions_context import abandon_eyes_reaction, slack_reactions_marker
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
@@ -89,8 +89,8 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from block_kit import render_blocks, sanitize_blocks  # type: ignore
     from adapter_slash_lane import SlashHandoffLanes  # type: ignore
     from adapter_slash_reply import (  # type: ignore
-        attach_reply_owner, bind_reply_owner, follow_up_owner_bound, raw_owner_bound, reply_is_private,
-        reply_owner_bound, slash_reply_owner)
+        answered_privately, attach_reply_owner, bind_reply_owner, follow_up_owner_bound, later_reply_owner,
+        private_channel_asker, queued_text_is_private, raw_owner_bound, reply_is_private, reply_owner_bound, slash_reply_owner)
     from adapter_slash_payload import slash_command_text, slash_thread_id  # type: ignore
     from adapter_reactions_context import abandon_eyes_reaction, slack_reactions_marker  # type: ignore
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
@@ -247,7 +247,9 @@ def _align_table(rows: list[str]) -> list[str]:
     parsed = [_split_table_row(r) for r in rows]
     n_cols = max(len(r) for r in parsed)
     parsed = [r + [""] * (n_cols - len(r)) for r in parsed]
-    parsed[1] = ["---"] * n_cols  # placeholder; regenerated below
+    # <br> means nothing inside a Slack code block: a cell's further lines become rows under it.
+    header, *body = split_table_line_breaks([parsed[0], *parsed[2:]])
+    parsed = [header, ["---"] * n_cols, *body]  # placeholder separator; regenerated below
     widths = [max(_disp_width(r[c]) for r in parsed) for c in range(n_cols)]
     out: list[str] = []
     for idx, row in enumerate(parsed):
@@ -262,14 +264,13 @@ def _wrap_markdown_tables(text: str) -> str:
         return text
     lines = text.split("\n")
     out: list[str] = []
-    in_fence = False
+    opener = None
     i = 0
     while i < len(lines):
         line = lines[i]
-        if line.lstrip().startswith("```"):
-            in_fence = not in_fence
-        elif (
-            not in_fence and "|" in line and i + 1 < len(lines)
+        was_open, opener = opener, fence_step(line.lstrip(), opener)
+        if (
+            was_open is None and opener is None and "|" in line and i + 1 < len(lines)
             and _TABLE_SEPARATOR_RE.match(lines[i + 1])):
             block = [line, lines[i + 1]]
             j = i + 2
@@ -1508,7 +1509,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     async def _post_ephemeral_fallback(
         self, chat_id: str, ctx: dict[str, Any], chunks: list[str]) -> tuple[int, str]:
         """Deliver slash-reply ``chunks`` via ``chat.postEphemeral`` (the private lane once the
-        response_url fails or is used up; no 5-POST cap, but it cannot replace the ack). Returns
+        response_url fails or is used up; no 5-POST cap, but it cannot replace the ack). A ``late``
+        result goes to the asker's direct message, and here only if that fails. Returns
         ``(chunks delivered, error)``. See #19688."""
         user_id = ctx.get("user_id", "")
         if not user_id:
@@ -1521,7 +1523,17 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 logger.warning("[Slack] no client for workspace %s; slash reply not sent", team)
                 return 0, f"no Slack client for workspace {team}"
             client = self._get_client(chat_id, team_id=team or None)
+            dm = (await self._file_target(chat_id, None))[0] if ctx.get("late") else None
             for chunk in chunks:
+                if dm is not None:
+                    try:
+                        await client.chat_postMessage(
+                            channel=dm, text=chunk, mrkdwn=True, **_slack_unfurl_kwargs(self.config.extra))
+                        delivered += 1
+                        continue
+                    except Exception:
+                        logger.warning("[Slack] late private result: direct message failed", exc_info=True)
+                        dm = None
                 result = await client.chat_postEphemeral(channel=chat_id, user=user_id, text=chunk)
                 payload = _slack_response_payload(result)
                 if not payload.get("ok"):
@@ -1648,14 +1660,13 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
         # Every COMMAND_REGISTRY command is a native slash via one regex matcher. Commands must
         # ALSO be declared in the app manifest (`hermes slack manifest`): Socket Mode won't
-        # deliver undeclared commands at all.
-        from hermes_cli.commands_platforms import slack_native_slashes
-        _slash_names = [name for name, _d, _h in slack_native_slashes()]
-        if _slash_names:
-            _slash_pattern = re.compile(
-                r"^/(?:" + "|".join(re.escape(n) for n in _slash_names) + r")$")
-        else:  # pragma: no cover - registry always non-empty
-            _slash_pattern = re.compile(r"^/hermes$")
+        # deliver undeclared commands at all. The matcher covers the uncapped registrable
+        # universe, not the capped manifest list: an app created under Slack's older, higher
+        # cap keeps its extra commands declared and delivered, and those must keep being
+        # answered (#124762).
+        from hermes_cli.commands_platforms import slack_slash_command_pattern
+
+        _slash_pattern = slack_slash_command_pattern()
 
         self._app.command(_slash_pattern)(self._handle_hermes_command)
 
@@ -2051,7 +2062,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         metadata: Optional[dict[str, Any]] = None,
     ) -> bool:
         """Placement eligibility independent of connection/stream availability."""
-        return self._native_task_card_key(chat_id, reply_to, metadata) is not None
+        return private_channel_asker(chat_id) is None and self._native_task_card_key(chat_id, reply_to, metadata) is not None
 
     async def send_native_task_card_progress(
         self, chat_id: str, tasks: list[dict[str, str]], *, title: Optional[str] = None,
@@ -2482,6 +2493,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         ``content`` is the full accumulated text (append-only within one text segment)."""
         if not self._app:
             return SendResult(success=False, error="Not connected")
+        if private_channel_asker(chat_id) is not None:
+            return SendResult(success=False, error="a native stream is public, this answer is private")
         if self._native_stream_unsupported:
             return SendResult(success=False, error="native streaming unsupported")
         text = self._strip_stream_cursor(content)
@@ -2913,6 +2926,15 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 return metadata["thread_ts"]
         return reply_to
 
+    async def _file_target(self, chat_id: str, thread_ts: Optional[str]) -> tuple[str, Optional[str]]:
+        """Where a file goes: Slack has no ephemeral upload, so one that belongs to a private slash answer goes
+        to the asker's direct message, never into the channel."""
+        asker = private_channel_asker(chat_id)
+        if asker is None:
+            return chat_id, thread_ts
+        # A DM that cannot be opened leaves the user id, which Slack refuses as an upload target.
+        return await self._ensure_dm_conversation(asker["user_id"], team_id=asker["team_id"] or None), None
+
     async def _upload_with_retry(
         self, chat_id: str, file_path: Optional[str], filename: str, caption: Optional[str],
         thread_ts: Optional[str], metadata: Optional[dict[str, Any]], label: str = "Upload", *,
@@ -2920,6 +2942,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         """``files_upload_v2`` of a local path (or in-memory ``content``) with up to
         ``attempts`` tries on transient errors; re-raises otherwise."""
         source = {"file": file_path} if content is None else {"content": content}
+        chat_id, thread_ts = await self._file_target(chat_id, thread_ts)
         for attempt in range(attempts):
             try:
                 result = await self._client_for(chat_id, metadata).files_upload_v2(
@@ -3007,9 +3030,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 logger.info(
                     "[Slack] Sending %d image(s) in single files_upload_v2 (chunk %d/%d)",
                     len(file_uploads), chunk_idx + 1, len(chunks))
+                target, target_ts = await self._file_target(chat_id, thread_ts)
                 await self._client_for(chat_id, metadata).files_upload_v2(
-                    channel=chat_id, file_uploads=file_uploads, initial_comment=initial_comment,
-                    thread_ts=thread_ts)
+                    channel=target, file_uploads=file_uploads, initial_comment=initial_comment,
+                    thread_ts=target_ts)
                 self._record_uploaded_file_thread(chat_id, thread_ts, metadata)
                 delivered = True
             except Exception as e:
@@ -3155,7 +3179,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             url = m.group(2).strip()
             if url.startswith("<") and url.endswith(">"):
                 url = url[1:-1].strip()
-            return _ph(f"<{url}|{m.group(1)}>")
+            return _ph(f"<{url}|{unescape_md_link_label(m.group(1))}>")
 
         def _convert_header(m):
             inner = re.sub(r"\*\*(.+?)\*\*", r"\1", m.group(1).strip())
@@ -3174,7 +3198,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         passes = (
             (r"(```(?:[^\n]*\n)?[\s\S]*?```)", _protect_fence, 0),
             (r"(`[^`]+`)", lambda m: _ph(m.group(0)), 0),
-            (r"(?<!!)\[([^\]]+)\]\(([^()]*(?:\([^()]*\)[^()]*)*)\)", _convert_markdown_link, 0),
+            (r"(?<!!)\[(" + MD_LINK_LABEL + r")\]\(([^()]*(?:\([^()]*\)[^()]*)*)\)", _convert_markdown_link, 0),
             (r"(<(?:[@#!]|(?:https?|mailto|tel):)[^>\n]+>)", lambda m: _ph(m.group(1)), 0),
             (r"^(>+\s)", lambda m: _ph(m.group(0)), re.MULTILINE),
             None,
@@ -3439,7 +3463,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if not self._app:
             return SendResult(success=False, error="Not connected")
         from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
-        if not is_safe_url(image_url):
+        if not await asyncio.to_thread(is_safe_url, image_url):
             logger.warning("[Slack] Blocked unsafe image URL (SSRF protection)")
             return await super().send_image(
                 chat_id, image_url, caption, reply_to, metadata=metadata)
@@ -3449,7 +3473,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 """Re-check redirect targets so public URLs cannot bounce into private IPs."""
                 from utils.url_safety import redirect_target_from_response
                 redirect_url = redirect_target_from_response(response)
-                if redirect_url and not is_safe_url(redirect_url):
+                if redirect_url and not await asyncio.to_thread(is_safe_url, redirect_url):
                     raise ValueError("Blocked redirect to private/internal address")
 
             from gateway.platforms.base import read_httpx_body_with_limit
@@ -4127,7 +4151,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             "type": "message",
             "subtype": "file_share",
             "text": "",
-            "user": event.get("user_id") or file_obj.get("user", ""),
+            "user": event.get("user_id") or "",  # the file's owner is not who shared it here
             "channel": channel_id,
             "channel_type": "im" if channel_id.startswith("D") else "channel",
             "team": team_id,
@@ -5187,6 +5211,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 "elements": [
                     {
                         "type": "static_select",
+                        "show_search_input": True,  # off by default from 2027-01-13
                         "placeholder": {"type": "plain_text", "text": t("platform.slack.picker.choose_provider")[:150], "emoji": True},
                         "action_id": _MODEL_PICKER_PROVIDER_ACTION,
                         "options": options,
@@ -5236,6 +5261,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         elements = [
             {
                 "type": "static_select",
+                "show_search_input": True,  # off by default from 2027-01-13
                 "placeholder": {"type": "plain_text", "text": t("platform.slack.picker.choose_model", provider=pname)[:150], "emoji": True},
                 "action_id": _MODEL_PICKER_MODEL_ACTION,
                 "options": options,
@@ -5548,7 +5574,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         """Clarify prompt as Block Kit buttons: one ``hermes_clarify_choice_<idx>`` per option
         (value ``clarify_id|idx``) plus "✏️ Other…" (``hermes_clarify_other``), which flips the
         entry into text-capture mode for the gateway's text-intercept. No choices → base impl."""
-        if not choices:
+        asker = private_channel_asker(chat_id)
+        if choices and asker is not None and asker.get("late"):  # its answers go to the direct message: buttons too
+            chat_id, metadata = (await self._file_target(chat_id, None))[0], {"slack_team_id": asker["team_id"]}
+            asker = None
+        if not choices or asker is not None:  # buttons would show it to the channel
             return await super().send_clarify(
                 chat_id=chat_id, question=question, choices=choices, clarify_id=clarify_id,
                 session_key=session_key, metadata=metadata)
@@ -6273,7 +6303,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             ahead, handed_off = self._slash_lanes.reserve(lane)
         # This invocation's replies go ephemeral. COMMAND events only: free-form
         # "/hermes <question>" replies must stay public.
-        if command.get("response_url") and user_id and channel_id and text.startswith("/"):
+        if command.get("response_url") and user_id and channel_id and answered_privately(text):
             attach_reply_owner(command, user_id, channel_id, team_id)
         try:
             if lane is not None:
@@ -6302,6 +6332,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     def reply_is_private(self, event: MessageEvent) -> bool:
         # Duck-typed gateway hook: the delivery ledger and restart resume skip a private-reply turn.
         return reply_is_private(event)
+
+    def private_reply_lane(self, event: MessageEvent) -> Optional[dict[str, Any]]:
+        # Duck-typed gateway hook: a private command queued before a restart, answered after it.
+        return later_reply_owner(event, self._SLASH_URL_POSTS)
+
+    queued_text_is_private = staticmethod(queued_text_is_private)  # duck-typed gateway hook: rows without a mark
 
     def _build_thread_session_key(
         self, channel_id: str, thread_ts: str, user_id: str, team_id: str = "", *,
@@ -6433,7 +6469,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         from utils.url_safety import (
             create_ssrf_safe_async_client, is_safe_url, redirect_target_from_response,
         )
-        if not is_safe_url(url):
+        if not await asyncio.to_thread(is_safe_url, url):
             raise ValueError(
                 f"Blocked unsafe Slack file URL (SSRF protection): {safe_url_for_log(url)}")
         if not is_slack_file_url(url):
@@ -6459,7 +6495,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                             target = redirect_target_from_response(response)
                             if not target:
                                 return await _read_slack_download_body(response, html_label, max_bytes)
-                        if not is_safe_url(target):
+                        if not await asyncio.to_thread(is_safe_url, target):
                             raise ValueError(
                                 "Blocked unsafe Slack file redirect (SSRF protection): "
                                 f"{safe_url_for_log(target)}")
@@ -6950,7 +6986,7 @@ _SETUP_HOME_CHANNEL_HELP = (
     "   cross-platform messages, and notifications.",
     "   To get a channel ID: open the channel in Slack, then right-click",
     "   the channel name → Copy link — the ID starts with C (e.g. C01ABC2DE3F).",
-    "   You can also set this later by typing /sethome in a Slack channel.",)
+    "   You can also set this later by typing /hermes sethome in a Slack channel.",)
 
 
 def _write_slack_manifest_and_instruct() -> None:
@@ -7027,7 +7063,7 @@ def interactive_setup() -> None:
     print()
     for line in _SETUP_HOME_CHANNEL_HELP:
         print_info(line)
-    home_channel = prompt("Home channel ID (leave empty to set later with /sethome)").strip()
+    home_channel = prompt("Home channel ID (leave empty to set later with /hermes sethome)").strip()
     if home_channel:
         save_env_value("SLACK_HOME_CHANNEL", home_channel)
     elif remove_env_value("SLACK_HOME_CHANNEL"):

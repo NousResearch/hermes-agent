@@ -173,7 +173,7 @@ web_extract(urls=["https://arxiv.org/abs/2402.03300"])
 web_extract(urls=["https://arxiv.org/pdf/2402.03300"])
 ```
 
-本地 PDF 处理请参阅 `ocr-and-documents` skill。
+本地 PDF 处理请参阅 `pdf` skill。
 
 ## 常用分类
 
@@ -283,7 +283,7 @@ curl -s "https://api.semanticscholar.org/graph/v1/author/search?query=Yann+LeCun
 - arXiv ID 格式：旧格式（`hep-th/0601001`）与新格式（`2402.03300`）
 - PDF：`https://arxiv.org/pdf/{id}` — 摘要：`https://arxiv.org/abs/{id}`
 - HTML（如有）：`https://arxiv.org/html/{id}`
-- 本地 PDF 处理请参阅 `ocr-and-documents` skill
+- 本地 PDF 处理请参阅 `pdf` skill
 
 ## ID 版本控制
 

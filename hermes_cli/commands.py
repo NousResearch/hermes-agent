@@ -132,7 +132,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("pause", "Pause new work globally (emergency stop); '/pause off' resumes", "Session",
                args_hint="[reason | off]", busy_policy="dispatch"),
     CommandDef("approve", "Approve a pending dangerous command", "Session",
-               gateway_only=True, args_hint="[session|always]", busy_policy="dispatch"),
+               gateway_only=True, args_hint="[N|all] [session|always]", busy_policy="dispatch"),
     CommandDef("deny", "Deny a pending dangerous command (optionally with a reason)", "Session",
                gateway_only=True, args_hint="[all] [reason]", busy_policy="dispatch"),
     CommandDef("bg", "Run a prompt in a separate background session", "Session",
@@ -140,7 +140,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("btw", "Ask a side question about the current conversation without interrupting it", "Session",
                args_hint="<question>", busy_policy="dispatch"),
     CommandDef("agents", "Show active agents and running tasks", "Session",
-               aliases=("tasks",), busy_policy="dispatch"),
+               aliases=("tasks",), args_hint="[--all]", busy_policy="dispatch"),
     CommandDef("journey", "Open the learning journey timeline",
                "Session", aliases=("learning", "memory-graph"), cli_only=True,
                args_hint="[list|delete <id>|edit <id>]", subcommands=("list", "delete", "edit")),
@@ -257,6 +257,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
                                     "approval")),
     CommandDef("memory", "Review pending memory writes / toggle the approval gate",
                "Tools & Skills", args_hint="[pending|approve|reject|approval] [id|on|off]",
+               folded_hints=(("memory approval", "on|off"),),
                subcommands=("pending", "approve", "reject", "approval")),
     CommandDef("bundles", "List skill bundles (aliases /<name> for multiple skills)",
                "Tools & Skills", execute="bundles"),
@@ -602,7 +603,8 @@ def _is_gateway_available(cmd: CommandDef, config_overrides: set[str] | None = N
 FOLDED_PERMISSION_FORMS: dict[str, str] = {
     "goal-add": "/goal add|remove|subgoals", "model-runtime": "/model --runtime",
     "status-egress": "/status (egress)", "help-pages": "/help <page>",
-    "reload-mcp": "/reload mcp", "reload-skills": "/reload skills"}
+    "reload-mcp": "/reload mcp", "reload-skills": "/reload skills",
+    "memory approval": "/memory approval", "skills approval": "/skills approval"}
 def _hint_for(cmd: CommandDef, allowed_set: Optional[set]) -> str:
     """``cmd``'s usage hint, minus the ``folded_hints`` alternatives ``allowed_set`` (a restricted
     caller) holds no grant for, with the ``|`` separator beside each one."""

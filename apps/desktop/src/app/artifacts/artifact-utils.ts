@@ -1,6 +1,7 @@
 import { fileUrlToNativePath } from '@hermes/shared'
 
 import { mediaTagValues } from '@/lib/chat-messages/parts'
+import { calledOnUserDevice } from '@/lib/local-file'
 import {
   downloadGatewayMediaFile,
   type GatewayFileOrigin,
@@ -10,6 +11,7 @@ import {
   mediaPathFromMarkdownHref,
   resolveMediaDisplaySrc
 } from '@/lib/media'
+import type { ToolCallLike } from '@/lib/tool-media-renderers'
 import { untrustedToolPayload } from '@/lib/untrusted-tool-result'
 import { notifyError } from '@/store/notifications'
 import type { SessionInfo, SessionMessage, SessionMessagesResponse } from '@/types/hermes'
@@ -28,6 +30,8 @@ export interface ArtifactRecord {
   profile?: string
   sessionTitle: string
   timestamp: number
+  /** An agent on another machine put this file on the user's computer (`lib/local-file.ts`). */
+  onUserDevice?: boolean
 }
 
 export interface ArtifactLoadFailure {
@@ -47,8 +51,12 @@ export const ARTIFACT_MESSAGE_PAGE_SIZE = 500
 const FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE = 100
 const MAX_ARTIFACT_MESSAGE_PAGE_JSON_CHARS = 32_000_000
 
-const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g
-const MARKDOWN_LINK_RE = /\[([^\]]+)\]\(([^)\s]+)\)/g
+// CommonMark link destination: `<…>` (may contain spaces — how a path like
+// `~/My Pictures/x.png` has to be written) or a bare run with one level of
+// balanced parens, then an optional title. Group 2 = bracketed, 3 = bare.
+const MARKDOWN_DESTINATION = String.raw`\(\s*(?:<([^<>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)`
+const MARKDOWN_IMAGE_RE = new RegExp(String.raw`!\[([^\]]*)\]` + MARKDOWN_DESTINATION, 'g')
+const MARKDOWN_LINK_RE = new RegExp(String.raw`\[([^\]]+)\]` + MARKDOWN_DESTINATION, 'g')
 const URL_RE = /https?:\/\/[^\s<>"')`]+/g
 const PATH_RE = /(^|[\s("'`])((?:\/|~[\\/]|\.\.?[\\/]|\\\\)[^\s"'`<>]+(?:\.[a-z0-9]{1,8})?)/gi
 const WINDOWS_PATH_RE = /(^|[\s("'`])([A-Za-z]:[\\/][^\s"'`<>]+(?:\.[a-z0-9]{1,8})?)/gi
@@ -236,29 +244,35 @@ function artifactKind(value: string): ArtifactKind {
   return 'link'
 }
 
-function artifactHref(value: string): string {
+function artifactHref(value: string, profile?: string, sessionId?: string): string {
   if (value.startsWith('http://') || value.startsWith('https://') || value.startsWith('data:')) {
     return value
   }
 
   if (value.startsWith('file://') || value.startsWith('/') || isWindowsPath(value)) {
-    return mediaExternalUrl(value)
+    return mediaExternalUrl(value, profile ? { profile } : undefined, sessionId)
   }
 
   return value
 }
 
-export async function artifactImageSrc(value: string): Promise<string> {
+export async function artifactImageSrc(value: string, profile?: string, sessionId?: string): Promise<string> {
   // Delegate the whole local/remote ladder to the shared media resolver:
   // inline (http/data) stays as-is, remote gateway goes through the
   // authenticated fs bridge, local desktop through the Electron
   // readFileDataUrl, and bare non-path link values fall through untouched.
   // Reimplementing that ladder here would drift from resolveMediaDisplaySrc
   // and regress one of its legs (#83380).
-  return resolveMediaDisplaySrc(value)
+  return resolveMediaDisplaySrc(value, profile ? { profile } : undefined, sessionId, 'automatic', true)
 }
 
 function artifactLabel(value: string): string {
+  // `new URL('C:\\x\\y.png')` parses `c:` as a scheme and keeps the
+  // backslashes in pathname, so a Windows path would label as `\x\y.png`.
+  if (isWindowsPath(value)) {
+    return value.split(/[\\/]/).filter(Boolean).pop() || value
+  }
+
   try {
     const url = new URL(value)
     const item = url.pathname.split('/').filter(Boolean).pop()
@@ -347,7 +361,7 @@ function collectMarkdownLinks(text: string, pushValue: PushValue, produced: bool
       continue
     }
 
-    const href = match[2] || ''
+    const href = match[2] || match[3] || ''
     const value = decodeMediaHrefValue(href)
     const delivered = value !== href || /^https?:\/\//i.test(value)
 
@@ -364,7 +378,7 @@ function collectArtifactsFromText(text: string, pushValue: PushValue, produced =
   collectMediaValues(text, pushValue)
 
   for (const match of text.matchAll(MARKDOWN_IMAGE_RE)) {
-    pushValue(match[2] || '')
+    pushValue(match[2] || match[3] || '')
   }
 
   collectMarkdownLinks(text, pushValue, produced)
@@ -556,9 +570,36 @@ export function artifactIdentity(value: string): string {
   return windows ? resolved.toLowerCase() : resolved
 }
 
+/** The tool calls in these rows, oldest first, with the arguments each result row answers. */
+function storedToolCalls(messages: SessionMessage[]): ToolCallLike[] {
+  const args = new Map<string, unknown>()
+  const calls: ToolCallLike[] = []
+
+  for (const message of messages) {
+    for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
+      const { function: fn, id } = (call ?? {}) as { function?: { arguments?: unknown }; id?: string }
+
+      if (id) {
+        args.set(id, typeof fn?.arguments === 'string' ? parseMaybeJson(fn.arguments) : fn?.arguments)
+      }
+    }
+
+    if (message.role === 'tool') {
+      calls.push({
+        args: message.args ?? args.get(message.tool_call_id ?? ''),
+        result: message.content ?? message.text,
+        toolName: message.tool_name || message.name
+      })
+    }
+  }
+
+  return calls
+}
+
 export function collectArtifactsForSession(session: SessionInfo, messages: SessionMessage[]): ArtifactRecord[] {
   const found = new Map<string, ArtifactRecord>()
   const title = artifactSessionTitle(session)
+  const calls = storedToolCalls(messages)
 
   for (const message of messages) {
     if (message.role !== 'assistant' && message.role !== 'tool') {
@@ -582,12 +623,13 @@ export function collectArtifactsForSession(session: SessionInfo, messages: Sessi
         id: key,
         kind: artifactKind(value),
         value,
-        href: artifactHref(value),
+        href: artifactHref(value, session.profile, session.id),
         label: artifactLabel(value),
         sessionId: session.id,
         profile: session.profile,
         sessionTitle: title,
-        timestamp: artifactTimestamp(message, session)
+        timestamp: artifactTimestamp(message, session),
+        ...(isArtifactFilePath(value) && calledOnUserDevice(calls, value) ? { onUserDevice: true } : {})
       })
     })
   }

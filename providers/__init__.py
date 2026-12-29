@@ -51,6 +51,7 @@ from typing import Any
 
 from hermes_cli.plugin_sdk import publish_profiles
 from hermes_cli.plugins import get_bundled_plugins_dir
+from home_retirement import on_retire
 from providers.base import ProviderProfile
 from providers.model import ApiEndpoint, ExternalProcess, ModelProvider
 
@@ -616,9 +617,9 @@ def _manifest_field(plugin_dir: Path, key: str, *, recover: bool = True) -> str 
         except (OSError, UnicodeError):
             return None
         from hermes_yaml import YAMLError
-        from utils import fast_safe_load
+        from pm.plugin_declarations import parsed_manifest
         try:
-            data = fast_safe_load(text)
+            data = parsed_manifest(text)
         except YAMLError:
             data = None  # malformed third-party manifest: the line scan below recovers the field
         if isinstance(data, dict):
@@ -784,9 +785,26 @@ def _plugin_recalled(plugin_dir: Path) -> bool:
     return True
 
 
+def _home_digest(home_key: str) -> str:
+    return hashlib.sha1(home_key.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
+
+
+@on_retire
+def _drop_home_layer(home_key: str) -> None:
+    from hermes_cli.plugin_host_profiles import forget_hosted_profiles
+    from providers.plugin_reload import forget_home
+
+    with _HOME_LAYERS_LOCK:
+        layer = _HOME_LAYERS.pop(home_key, None)
+    if layer is not None:
+        for plugin_dir in layer.packages.values():
+            forget_hosted_profiles(plugin_dir)
+        forget_home(_home_digest(home_key))
+
+
 def _user_module_name(label: str, home_key: str) -> str:
     """*label*: the package directory name, or ``<plugin>/<dir>`` for a package shipped inside a plugin."""
-    digest = hashlib.sha1(home_key.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
+    digest = _home_digest(home_key)
     # The slug is only for reading: ``kit/route``, ``kit__route`` and ``kit-route`` are different packages.
     package = hashlib.sha1(label.encode("utf-8", "surrogatepass"), usedforsecurity=False).hexdigest()[:10]
     return f"_hermes_user_provider_{digest}_{package}_{re.sub(r'[^0-9A-Za-z]+', '_', label)}"

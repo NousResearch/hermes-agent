@@ -41,7 +41,10 @@ def _refuse_denied_read(file_path: str) -> None:
         return
     # Absolute, because the guard resolves relative paths against the process cwd and expands a leading
     # ``~``, which the read below takes literally.
-    blocked = get_read_block_error(str(Path(file_path).absolute()))
+    try:
+        blocked = get_read_block_error(str(Path(file_path).absolute()))
+    except RuntimeError as exc:  # a link loop, before Python 3.13
+        _fail(f"hermes send: cannot read {file_path}: {exc}", _USAGE_EXIT)
     if blocked:
         _fail(f"hermes send: --file refused. {blocked}", _USAGE_EXIT)
 

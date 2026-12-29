@@ -75,6 +75,17 @@ def test_env_link_to_a_file_with_another_name_is_refused(tmp_path, capsys, name)
     assert "environment file" in _refused(capsys, str(link))
 
 
+@pytest.mark.platforms("posix")
+def test_link_loop_is_a_usage_error(tmp_path, capsys):
+    loop = tmp_path / "loop.md"
+    loop.symlink_to(loop)
+
+    with pytest.raises(SystemExit) as exc:
+        send_cmd._read_message_body(None, str(loop))
+    assert exc.value.code == send_cmd._USAGE_EXIT
+    assert "cannot read" in capsys.readouterr().err
+
+
 def test_plain_file_is_still_sent(fake_home, tmp_path):
     report = tmp_path / "report.md"
     report.write_text("# nightly report\nall green\n", encoding="utf-8")

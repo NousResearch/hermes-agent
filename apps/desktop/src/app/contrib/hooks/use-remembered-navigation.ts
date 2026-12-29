@@ -400,8 +400,18 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
     return true
   }
 
-  const focused = focusedChatForWindow()
   const route = getRememberedRoute(activeProfile)
+
+  // An explicit New chat route is a destination in its own right. The older
+  // remembered session id remains useful when no route was saved, but must not
+  // override a fresh chat or adopt its unsent draft after a renderer restart.
+  if (route === NEW_CHAT_ROUTE) {
+    settleLaunchRestore()
+
+    return true
+  }
+
+  const focused = focusedChatForWindow()
   const routeSession = route ? routeSessionId(route) : null
   const last = getRememberedSessionId(activeProfile)
   const restorableNonSessionRoute =

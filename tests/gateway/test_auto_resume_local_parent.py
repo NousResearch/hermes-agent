@@ -21,7 +21,7 @@ def test_a_stand_in_parent_keeps_an_empty_recorded_toolset_empty(monkeypatch):
         _resolve_session_agent_runtime=lambda **kw: ("m", {}),
         _resolve_session_service_tier=lambda **kw: None,
         _resolve_turn_agent_config=lambda *a, **kw: {"model": "m", "runtime": {}})
-    route = {"session_key": "k", "session_id": "s"}
+    route = {"session_key": "k", "session_id": "s", "user_id": ""}
     for recorded, expected in (({"toolsets": []}, []), ({"toolsets": ["web"]}, ["web"]), ({}, None)):
         built.clear()
         run_auto_resume._stand_in_parent(runner, None, recorded, object(), route)

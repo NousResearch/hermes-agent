@@ -1235,7 +1235,10 @@ class _CodexResponseAssembler:
         for pending_key in pending_keys:
             self.pending_function_calls.pop(pending_key, None)
         if _message_phase(done_item) == "commentary" and self.on_commentary_message is not None:
-            commentary_text = "".join(self.commentary_text_deltas).strip() or _output_text_of(done_item)
+            # Cleaned like the stored copy, or the interim display sees two texts and shows both.
+            from agent.codex_responses_adapter import strip_citation_markers
+            commentary_text = strip_citation_markers(
+                "".join(self.commentary_text_deltas).strip() or _output_text_of(done_item)).strip()
             if commentary_text:
                 self._safe(self.on_commentary_message, "on_commentary_message", commentary_text)
             self.commentary_text_deltas = []
@@ -1427,10 +1430,13 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
         """Wrap a live-display callback so a superseded writer's frames never reach the sink (retired ones neither)."""
         return lambda *args: fn(*args) if _request_is_current() and _writer_is_current() else None
 
+    from agent.codex_responses_adapter import CitationStreamScrubber
+    citations = CitationStreamScrubber()  # ChatGPT citation tokens never reach the live display (#168151)
+
     def _on_text_delta(text: str) -> None:
         agent._codex_streamed_text_parts.append(text)
-        if _writer_is_current():
-            agent._fire_stream_delta(text)
+        if _writer_is_current() and (visible := citations.feed(text)):
+            agent._fire_stream_delta(visible)
 
     def _on_event(event: Any) -> None:  # TTFB/activity touch — once per SSE event.
         now = time.time()
@@ -1599,6 +1605,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                 logger.info("Codex physical stream retry at %.3f (attempt=%s/%s, model=%s)",
                     watchdog_state.retry_started_ts, attempt + 1, max_stream_retries + 1, model)
         intercepted_events: list = []
+        citations.reset()
         writer_token["value"] = writer_token["raw_stream"] = event_stream = None
         writer_token["superseded_logged"] = False
         try:
@@ -1661,6 +1668,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                 raise
             if not agent._interrupt_requested:
                 _drain_for_finalizer(event_stream)
+            if (held := citations.flush()) and _request_is_current() and _writer_is_current():
+                agent._fire_stream_delta(held)
             if final.status in {"incomplete", "failed"}:
                 logger.warning("Codex Responses stream terminal status=%s "
                                "(incomplete_details=%s, error=%s, streamed_chars=%d). %s",

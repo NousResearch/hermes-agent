@@ -100,6 +100,18 @@ class TestCompletionQueue:
         # A consumer that relays the output must know it is not whole.
         assert completion["output_cut"] == 3000
 
+    def test_blank_lines_at_the_end_do_not_push_out_the_result(self, registry):
+        for printed, cut in (("RESULT=42", None), ("x" * 5000 + "RESULT=42", 3009)):
+            s = _make_session(notify_on_complete=True, output=printed + "\n \r\n" * 2500)
+            s.exited, s.exit_code = True, 0
+            registry._running[s.id] = s
+            with patch.object(registry, "_write_checkpoint"):
+                registry._move_to_finished(s)
+            for result in (registry.completion_queue.get_nowait(), registry.wait(s.id, timeout=1)):
+                assert result["output"] == printed[-2000:]
+                assert result.get("output_cut") == cut  # what was cut in front, not the blank lines
+            registry._finished.pop(s.id)
+
     def test_completion_output_is_sized_per_process(self, registry):
         """A spawner whose output IS the payload (a bot DM's reply, bots/dm_delivery.py) asks for a
         larger completion; the tail cap stays the default for everything else, and a completion

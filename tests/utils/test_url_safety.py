@@ -782,3 +782,16 @@ class TestDefaultUserAgent:
         finally:
             await client.aclose()
         assert caller == {"user-agent": "custom-agent/1.0"}
+
+
+@pytest.mark.parametrize("host, metadata", [
+    ("169.254.169.254", True), ("169.254.170.2", True), ("100.100.100.200", True), ("fd00:ec2::254", True),
+    ("::ffff:169.254.169.254", True), ("Metadata.Google.Internal.", True),
+    # Podman's host.containers.internal, a direct link between two machines, LAN, loopback, Tailscale.
+    ("169.254.1.2", False), ("fe80::1", False), ("192.168.1.20", False), ("127.0.0.1", False),
+    ("100.100.1.2", False), ("api.example.com", False), ("", False),
+])
+def test_is_cloud_metadata_host_names_only_metadata_services(host, metadata):
+    from utils.url_safety import is_cloud_metadata_host
+
+    assert is_cloud_metadata_host(host) is metadata

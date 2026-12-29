@@ -445,6 +445,17 @@ def _is_always_blocked_ip(ip: _IPAddress) -> bool:
     )
 
 
+def is_cloud_metadata_host(host: str) -> bool:
+    """True when *host* is a known cloud metadata name or address. No DNS lookup. Narrower than
+    :func:`is_always_blocked_url`: the rest of link-local passes, because local model servers live
+    there (``host.containers.internal`` on Podman is ``169.254.1.2``)."""
+    host = _normalize_hostname(host)
+    ip = _parse_ip(host)
+    if ip is None:
+        return host in _BLOCKED_HOSTNAMES
+    return any(addr in _ALWAYS_BLOCKED_IPS for addr in _floor_ipv4_readings(ip))
+
+
 def _is_declared_fake_ip(ip: _IPAddress) -> bool:
     """True when *ip* falls in a block declared in ``security.fake_ip_ranges``. The dial still goes
     to the local proxy, which resolves and connects to the real target, so a declared block grants

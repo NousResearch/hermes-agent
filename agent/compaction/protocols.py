@@ -30,6 +30,7 @@ from agent.compaction.turn_state import CompactionTurnState, CooldownResend
 
 __all__ = [
     "ActivitySink",
+    "AnthropicKeyHolder",
     "ArchiveCompactor",
     "AttemptOwner",
     "CompactionConfig",
@@ -47,6 +48,7 @@ __all__ = [
     "DisplayHost",
     "EngineSizing",
     "LockHolderReader",
+    "MainKeyHolder",
     "MessageRoleReader",
     "MessageWatermarkReader",
     "ModelConfigPatcher",
@@ -64,6 +66,7 @@ __all__ = [
     "StatusSink",
     "WarningSink",
     "class_provides",
+    "live_main_credential",
 ]
 
 _Role = TypeVar("_Role")
@@ -230,6 +233,28 @@ class RouteBound(Protocol):
     max_tokens: Optional[int]
     runtime_capabilities: Any
     _custom_providers: Any
+
+
+@runtime_checkable
+class MainKeyHolder(Protocol):
+    """A host that carries the main route's API key (``AIAgent.api_key``)."""
+
+    api_key: Any
+
+
+@runtime_checkable
+class AnthropicKeyHolder(Protocol):
+    """A host on the native Anthropic wire, carrying the key it sends there (``AIAgent._anthropic_api_key``)."""
+
+    _anthropic_api_key: Any
+
+
+def live_main_credential(host: object, api_mode: str) -> Any:
+    """The key ``host``'s main route sends right now: the Anthropic key on ``anthropic_messages`` when it holds one,
+    else its ``api_key``; ``None`` for a host with neither (a minimal test or gateway host adopts nothing)."""
+    anthropic = host._anthropic_api_key if api_mode == "anthropic_messages" and isinstance(host, AnthropicKeyHolder) \
+        else None
+    return anthropic or (host.api_key if isinstance(host, MainKeyHolder) else None)
 
 
 @runtime_checkable

@@ -1361,9 +1361,10 @@ def manual_compaction_done_status(outcome: CompactionOutcome, *, timestamp: floa
 class ManualCompactionEdges:
     """The manual ``/compress`` status edges around a run: ``compacting`` on entry (runs of 4+ messages),
     then exactly one terminal edge for ``outcome`` on exit — success, no-op or raise. The caller sets
-    ``outcome`` as it learns it; an unset one closes as a transient failure."""
+    ``outcome`` as it learns it; an unset one closes as a transient failure. ``emit`` receives each edge's whole
+    ``status.update`` payload (``kind``, ``text`` and, on the closing edge, ``outcome``)."""
 
-    def __init__(self, emit: Callable[[str, str], Any], message_count: int) -> None:
+    def __init__(self, emit: Callable[[dict[str, str]], Any], message_count: int) -> None:
         from agent.compaction.facts import CompactionOutcome
 
         self.emit, self.count, self.pinned = emit, message_count, message_count >= 4
@@ -1375,14 +1376,12 @@ class ManualCompactionEdges:
 
     def __enter__(self) -> ManualCompactionEdges:
         if self.pinned:
-            status = manual_compacting_status(self.count, timestamp=time.time())
-            self.emit(status["kind"], status["text"])
+            self.emit(manual_compacting_status(self.count, timestamp=time.time()))
         return self
 
     def __exit__(self, *_exc: object) -> None:
         if self.pinned:
-            status = manual_compaction_done_status(self.outcome, timestamp=time.time())
-            self.emit(status["kind"], status["text"])
+            self.emit(manual_compaction_done_status(self.outcome, timestamp=time.time()))
 
 
 # --- agent_init_compression_notice --------------------------------------------------------------------

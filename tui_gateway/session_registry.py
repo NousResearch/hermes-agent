@@ -458,8 +458,18 @@ def _with_checkpoints(session, fn):
 # ── Methods: session ─────────────────────────────────────────────────
 
 
-def _lazy_resume_info(cwd: str, *, model: str = "", provider: str = "", profile: str | None = None) -> dict:
-    """session.info for a not-yet-built session (session.create's shape); tools/skills land with the deferred build."""
+def _stored_compression_usage(count: object) -> dict:
+    """``session.info``'s ``usage`` for a session with no agent bound yet: the committed-compaction count its stored
+    row carries (``sessions.compression_count``, #146153), the count the agent restores when it binds. Empty when the
+    row's count is unknown, so a client keeps treating the readout as unavailable."""
+    known = isinstance(count, int) and not isinstance(count, bool) and count >= 0
+    return {"usage": {"compressions": count}} if known else {}
+
+
+def _lazy_resume_info(cwd: str, *, model: str = "", provider: str = "", profile: str | None = None,
+                      row: dict | None = None) -> dict:
+    """session.info for a not-yet-built session (session.create's shape); tools/skills land with the deferred build.
+    ``row`` is the resumed session's stored row: its ``compression_count`` is reported (``_stored_compression_usage``)."""
     if not model:
         model, default_provider = _session_default_route({"profile_home": _profile_home(profile)})
         provider = provider or default_provider
@@ -468,6 +478,7 @@ def _lazy_resume_info(cwd: str, *, model: str = "", provider: str = "", profile:
         **_lazy_info_route({"profile_home": _profile_home(profile)}, {"model": model, "provider": provider} if model else {}),
         "tools": {}, "skills": {}, "lazy": True,
         "desktop_contract": DESKTOP_BACKEND_CONTRACT, "profile_name": _response_profile_name(profile),
+        **_stored_compression_usage((row or {}).get("compression_count")),
     }
 
 
@@ -476,8 +487,9 @@ def _deferred_session_record(
     close_on_disconnect: bool = False, display_history_prefix: list | None = None,
     profile_home: Path | None = None, lazy: bool = False, model_override=None,
     resume_runtime_overrides: dict | None = None, todo_state: dict | None = None,
-    explicit_cwd: bool = False) -> dict:
-    """A live-session record whose AIAgent is built later (lazy watch / cold resume) — _init_session's shape minus the agent."""
+    explicit_cwd: bool = False, stored_compression_count: int | None = None) -> dict:
+    """A live-session record whose AIAgent is built later (lazy watch / cold resume) — _init_session's shape minus the agent.
+    ``stored_compression_count`` is the stored row's committed-compaction count, reported until the agent binds."""
     now = time.time()
     return {
         "agent": None, "agent_error": None, "agent_error_surface": None, "agent_ready": threading.Event(), "attached_images": [],
@@ -490,7 +502,8 @@ def _deferred_session_record(
         "profile_home": str(profile_home) if profile_home is not None else None,
         "resume_runtime_overrides": resume_runtime_overrides, "resume_session_id": session_key,
         "running": False, "session_key": session_key, "show_reasoning": _load_show_reasoning(),
-        "slash_worker": None, "source": source, "tool_progress_mode": _load_tool_progress_mode(),
+        "slash_worker": None, "source": source, "stored_compression_count": stored_compression_count,
+        "tool_progress_mode": _load_tool_progress_mode(),
         "tool_started_at": {}, "todo_state": todo_state,
         "transport": current_transport() or _stdio_transport,
         "auth_user_id": _transport_auth_user_id(current_transport()),
@@ -747,6 +760,7 @@ def _fallback_session_info(session: dict) -> dict:
     return {
         "cwd": cwd, "branch": git_probe.branch(cwd), "project": _project_info_for_cwd(cwd), "lazy": True,
         **_lazy_info_route(session, {}), "skills": {}, "tools": {}, "desktop_contract": DESKTOP_BACKEND_CONTRACT,
+        **_stored_compression_usage(session.get("stored_compression_count")),
     }
 
 

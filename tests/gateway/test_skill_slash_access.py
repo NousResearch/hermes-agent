@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig
+from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionEntry, SessionSource, build_session_key
 from tests.gateway import test_messaging_slash_command_fifo as fifo
@@ -201,11 +202,13 @@ async def _thread(monkeypatch):
     monkeypatch.setenv("DISCORD_ALLOWED_USERS", "42,999")
     await initialize_session_authority(runner, profile_id="default", instance_id="owner")
     runner._wire_adapter_handlers(adapter)
-    runner.config.platforms = _discord({"group_allow_admin_from": ["42"], "group_user_allowed_commands": ["loop"]})
-    turns = []
+    runner.config.platforms = _discord({
+        "group_allow_admin_from": ["42"], "group_user_allowed_commands": ["loop"], "allow_admin_from": [MEMBER]})
+    turns, chats = [], []
 
     async def turn(event, source, quick_key, run_generation):
         turns.append(event.text)
+        chats.append(source.chat_id)
         return "ok"
 
     monkeypatch.setattr(runner, "_handle_message_with_agent", turn)
@@ -225,9 +228,10 @@ async def _thread(monkeypatch):
         sent.clear()
         state = scanned or LoopManager(session_id=sid).state
         await runner._loop_wakeup_fire_one(sid, state, time.time() + 120, set())
-        await async_wait_until(lambda: turns or sent, what="the tick's outcome")
+        await async_wait_until(lambda: turns or sent or LoopManager(session_id=sid).is_due(), what="the tick's outcome")
 
-    return SimpleNamespace(say=say, tick=tick, turns=turns, sent=sent, loop=lambda sid: LoopManager(session_id=sid))
+    return SimpleNamespace(say=say, tick=tick, turns=turns, sent=sent, loop=lambda sid: LoopManager(session_id=sid),
+                           runner=runner, adapter=adapter, chats=chats)
 
 
 @pytest.mark.usefixtures("authority_cwd_in_tmp")
@@ -269,9 +273,41 @@ async def test_a_loop_replaced_during_the_scan_is_judged_by_its_new_setter(skill
     scanned = rig.loop(sid).state
     await set_loop(after, "/admin-skill do it")
     await rig.tick(sid, scanned)
+    if not (rig.turns or rig.sent):  # replaced by somebody else: the next scan runs it
+        await rig.tick(sid)
 
     assert any("BODY-OF-admin-skill" in text for text in rig.turns) is loads
     assert any("/admin-skill is admin-only" in reply for reply in rig.sent) is not loads
+
+
+@pytest.mark.usefixtures("authority_cwd_in_tmp")
+@pytest.mark.parametrize(("setter", "loads"), [(MEMBER, True), ("42", False)])
+@pytest.mark.asyncio
+async def test_a_loop_replaced_from_another_chat_runs_in_that_chat(skills, monkeypatch, setter, loads):
+    """``/resume`` opens one session in two chats: the DM's loop follows the DM's admin list and answers there."""
+    rig = await _thread(monkeypatch)
+    sid = await rig.say("42", "hi")
+    await rig.say("42", "/loop 1m /open-skill do it")
+    scanned = rig.loop(sid).state
+    rig.loop(sid).set("/admin-skill do it", interval_seconds=60, route={
+        "platform": "discord", "chat_id": "dm-B", "chat_type": "dm", "user_id": setter})
+    replies = []
+
+    async def send(chat_id, content, **_kwargs):
+        replies.append((chat_id, content))
+        return SendResult(success=True, message_id="s")
+
+    monkeypatch.setattr(rig.adapter, "send", send)
+    rig.chats.clear()
+    await rig.tick(sid, scanned)
+    state = rig.loop(sid).state
+    assert not (rig.turns or replies) and (state.ticks_fired, state.awaiting_response) == (0, False)
+
+    await rig.runner._loop_wakeup_fire_one(sid, state, time.time(), set())  # due at once, not an interval later
+    await async_wait_until(lambda: rig.turns or replies, what="the tick's outcome")
+    assert any("BODY-OF-admin-skill" in text for text in rig.turns) is loads
+    assert any("/admin-skill is admin-only" in text for _chat, text in replies) is not loads
+    assert {*rig.chats, *(chat for chat, _text in replies)} == {"dm-B"}
 
 
 @pytest.mark.usefixtures("authority_cwd_in_tmp")

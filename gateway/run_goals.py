@@ -779,6 +779,17 @@ class GatewayGoalsMixin:
             event._heartbeat_session_id = sid  # heartbeat's quiet delivery (no typing, chrome or notices)
         return event
 
+    @staticmethod
+    def _fire_scanned_loop(mgr: Any, route: dict) -> Optional[str]:
+        """``mgr.fire_tick()`` for the loop the scan read with *route*. None too when it was replaced since, maybe
+        from another chat on this session: the scan's chat, adapter and setter are the old loop's. Nothing ran,
+        so the new loop stays due and the next scan reads all of them afresh."""
+        wakeup = mgr.fire_tick()
+        if wakeup and mgr.state and (mgr.state.route or {}) != route:
+            mgr.abandon_tick(keep_due=True)
+            return None
+        return wakeup
+
     async def _loop_wakeup_fire_one(
         self, sid: str, state: Any, now: float, warned_no_route: set, profile: Optional[str] = None,
     ) -> None:
@@ -844,15 +855,13 @@ class GatewayGoalsMixin:
         # fire_tick()/complete_tick() are writes (BEGIN IMMEDIATE) taking the SessionDB writer lock; a slow
         # writer elsewhere holding it while the loop thread blocked froze the gateway until the watchdog
         # fired. The context-preserving executor keeps the profile HERMES_HOME override under multiplex.
-        wakeup = await self._run_in_executor_with_context(mgr.fire_tick)
+        wakeup = await self._run_in_executor_with_context(self._fire_scanned_loop, mgr, route)
         if not wakeup:
             return
         # The claim token fire_tick wrote (one compare-and-set write with the claim) names the tick's turn:
         # no other turn completes the tick, and a /loop stop or replace drops the claim and with it the turn.
         claim = getattr(mgr.state, "queued_turn", "") or None
         quiet = bool(getattr(mgr.state, "quiet", False))
-        # The setter too: ``state`` is the scan's snapshot, and a /loop replaced since has its own prompt and route.
-        route = (mgr.state.route or {}) if mgr.state else route
         slash = wakeup.lstrip().startswith("/")
         # #85957: after the parent turn's event.complete the CLIENT owns the next turn on this stateless
         # surface. Persist the completion as a durable delivery row — never self-post it as a new role=user

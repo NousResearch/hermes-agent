@@ -11,13 +11,15 @@ a name holding newlines could forge whole context lines. The shared-session
 
 from types import SimpleNamespace
 
+from gateway.config import Platform
+from gateway.session import SessionSource
 from plugins.platforms.telegram.adapter import TelegramAdapter
 
 
 def _attributed(user_name, text="go AB12", user_id="12345"):
     adapter = TelegramAdapter.__new__(TelegramAdapter)
     event = SimpleNamespace(
-        source=SimpleNamespace(user_name=user_name, user_id=user_id),
+        source=SessionSource(platform=Platform.TELEGRAM, chat_id="-100", user_name=user_name, user_id=user_id),
         text=text,
     )
     return TelegramAdapter._telegram_group_observe_attributed_text(adapter, event)

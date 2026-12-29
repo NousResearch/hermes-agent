@@ -563,6 +563,23 @@ def test_a_vetoed_turn_drops_its_typed_ask_stamp():
     assert "secret plan" not in _previous_user_message_text([row, {"role": "assistant", "content": "x"}])
 
 
+def test_a_cron_report_is_a_bots_turn_for_memory_and_nobodys_bot_message_elsewhere():
+    """#163712: ``author_is_bot`` tells a provider the person did not write this. The turn itself keeps
+    ``is_bot`` false, because the bot-to-bot loop guard would count a bot author as a teammate."""
+    from agent.memory_author import SCHEDULER_AUTHOR
+    from run_agent import AIAgent
+    agent, mm = _agent_with_memory_manager()
+
+    _build(agent, user_message="Nightly report: three builds failed.", turn_author=SCHEDULER_AUTHOR)
+
+    kwargs = mm.on_turn_start.call_args.kwargs
+    assert (kwargs["author_id"], kwargs["author_is_bot"]) == ("cron:scheduler", True)
+    assert agent._turn_author["is_bot"] is False
+    AIAgent._sync_external_memory_for_turn(
+        agent, original_user_message="Nightly report: three builds failed.", final_response="Noted.", interrupted=False)
+    assert mm.sync_all.call_args.kwargs["turn_author"] == {**SCHEDULER_AUTHOR, "is_bot": True}
+
+
 def test_turn_without_author_clears_previous_bot_author():
     agent, mm = _agent_with_memory_manager()
     _build(agent, user_message="first turn", turn_author={"id": "bot:alpha", "name": "Alpha", "is_bot": True})

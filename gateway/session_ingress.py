@@ -337,6 +337,10 @@ def row_turn_author(policy, row):
         author = (payload.get(key) or {}).get('turn_author')
         if author is not None:
             return author
+    # The Bot Chat door accepts ``notice`` only from cron, which names no author there.
+    if (payload.get('local_automation_v1') or {}).get('presentation') == 'notice':
+        from agent.memory_author import SCHEDULER_AUTHOR
+        return SCHEDULER_AUTHOR
     from gateway.session_a2a import forward_author
     return forward_author(policy)
 

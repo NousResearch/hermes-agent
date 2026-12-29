@@ -163,3 +163,17 @@ def test_a_disabled_guard_turns_the_bot_mode_rules_off(bot_chain, monkeypatch):
               message=f"{NO_REPLY_MARKER} hi")
         refusal, envelope, notify_only = _send(bot_chain, beta, "bot:alpha", "same")
         assert (refusal, envelope, notify_only) == (None, {}, False)
+
+
+def test_a_cron_report_neither_adds_a_hop_nor_ends_the_chain(bot_chain):
+    """Reports delivered into Bot Chat name the scheduler as their author, for memory attribution.
+    However many arrive, the turn they start may still message a teammate at hop 1."""
+    from agent.memory_author import SCHEDULER_AUTHOR
+    agent = _agent("bot-chat")
+    for _ in range(6):
+        _turn(bot_chain, agent, SCHEDULER_AUTHOR, kind="internal_notification")
+    refusal, envelope, _ = _send(bot_chain, agent, "bot:beta", "status?")
+    assert (refusal, envelope) == (None, {})  # hop 1 is left out of the envelope
+    _turn(bot_chain, agent, {"id": "bot:beta", "name": "beta", "is_bot": True, "hops": 2})
+    _turn(bot_chain, agent, SCHEDULER_AUTHOR, kind="internal_notification")
+    assert _send(bot_chain, agent, "bot:gamma", "next")[1] == {"hops": 3}

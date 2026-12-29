@@ -389,10 +389,7 @@ function progressStatus(payload: SubagentPayload, prev: SubagentProgress | undef
     : asStatus(payload.status, eventType === 'subagent.complete')
 }
 
-type ProgressUsage = Pick<
-  SubagentProgress,
-  'durationSeconds' | 'inputTokens' | 'outputTokens' | 'toolCount'
->
+type ProgressUsage = Pick<SubagentProgress, 'durationSeconds' | 'inputTokens' | 'outputTokens' | 'toolCount'>
 
 /** Usage counters: a frame's value when it carries one, else the previous frame's. */
 function progressUsage(payload: SubagentPayload, prev: SubagentProgress | undefined): ProgressUsage {

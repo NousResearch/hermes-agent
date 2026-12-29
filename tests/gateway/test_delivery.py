@@ -382,15 +382,24 @@ def test_local_delivery_without_a_job_id_uses_the_shared_folder(tmp_path, monkey
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("splits", [True, False])
-async def test_oversized_output_of_an_unsafe_job_id_writes_no_audit_copy(tmp_path, monkeypatch, splits):
-    """An adapter that splits long messages still gets the whole text; one that needs the saved copy
-    for its footer reports a failed delivery."""
+async def test_oversized_output_of_an_unsafe_job_id_is_saved_under_a_neutral_name(tmp_path, monkeypatch, splits):
+    """The delivery goes out either way, and the full text is saved inside the output folder."""
     monkeypatch.setattr("gateway.delivery.get_hermes_home", lambda: tmp_path / "home")
     adapter = NonChunkingAdapter()
     adapter.splits_long_messages = splits
     router = DeliveryRouter(GatewayConfig(), adapters={Platform.DISCORD: adapter})
     results = await router.deliver("x" * 5000, [DeliveryTarget.parse("discord:123")],
                                    metadata={"job_id": "../../escape"})
-    assert results["discord:123"]["success"] is splits
-    assert [len(call["content"]) for call in adapter.calls] == ([5000] if splits else [])
-    assert list(tmp_path.rglob("*.txt")) == []
+    assert results["discord:123"]["success"] is True
+    (saved,) = tmp_path.rglob("*.txt")
+    assert saved.parent == tmp_path / "home" / "cron" / "output" and saved.name.startswith("unknown-")
+    assert saved.read_text(encoding="utf-8") == "x" * 5000
+    (sent,) = [call["content"] for call in adapter.calls]
+    assert sent == "x" * 5000 if splits else str(saved) in sent
+
+
+def test_oversized_outputs_of_two_unsafe_job_ids_do_not_share_a_file(tmp_path, monkeypatch):
+    monkeypatch.setattr("gateway.delivery.get_hermes_home", lambda: tmp_path)
+    router = DeliveryRouter(GatewayConfig())
+    first, second = router._save_full_output("one", "../a"), router._save_full_output("two", "../b")
+    assert (first.read_text(encoding="utf-8"), second.read_text(encoding="utf-8")) == ("one", "two")

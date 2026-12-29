@@ -1,6 +1,7 @@
 """Delivery routing for cron job outputs and agent responses, by target: explicit ("telegram:123456789"),
 platform home channel ("telegram"), origin (back to where the job was created), or local (files)."""
 
+import hashlib
 import logging
 import re
 from pathlib import Path
@@ -265,7 +266,10 @@ class DeliveryRouter:
     def _save_full_output(self, content: str, job_id: str) -> Path:
         """Save full cron output to disk and return the file path."""
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        name = safe_path_component(job_id, what="delivery job id")
+        try:
+            name = safe_path_component(job_id, what="delivery job id")
+        except ValueError:  # the text is still saved, under a name of its own: two such jobs may share a second
+            name = f"unknown-{hashlib.sha256(str(job_id).encode('utf-8', 'replace')).hexdigest()[:12]}"
         path = get_hermes_home() / "cron" / "output" / f"{name}_{timestamp}.txt"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
@@ -285,7 +289,7 @@ class DeliveryRouter:
         saved_path: Optional[Path] = None
         try:
             saved_path = self._save_full_output(content, job_id)
-        except (OSError, ValueError) as exc:
+        except OSError as exc:
             logger.warning("Audit save failed for cron output (%d chars, job=%s): %s — "
                            "delivery proceeds without audit copy", len(content), job_id, exc)
         if getattr(adapter, "splits_long_messages", False):

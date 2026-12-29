@@ -92,6 +92,12 @@ export const arArtifacts = {
     unsavedChanges: 'تغييرات غير محفوظة',
     saveFailed: message => `تعذّر الحفظ: ${message}`,
     saveScopeChanged: 'عُد إلى الاتصال والملف الشخصي الأصليين لحفظ هذه المسودة.',
+    savedOwnerNotKept: file =>
+      `تم حفظ ${file}، لكن تعذّر الإبقاء على مالكه. ربما فقد المالك السابق إمكانية الوصول إليه.`,
+    savedGroupNotKept: file =>
+      `تم حفظ ${file}، لكن تعذّر الإبقاء على مجموعته. ربما فقد أعضاء تلك المجموعة إمكانية الوصول إليه.`,
+    savedOwnerGroupNotKept: file =>
+      `تم حفظ ${file}، لكن تعذّر الإبقاء على مالكه ومجموعته. ربما فقد من كان يستطيع قراءته إمكانية الوصول إليه.`,
     diskChangedTitle: 'تغيّر الملف على القرص',
     diskChangedBody: 'تغيّر هذا الملف منذ أن فتحته. هل تريد الكتابة فوقه بنسختك، أم تجاهل تعديلاتك وإعادة التحميل؟',
     diskChangedKeepBoth:

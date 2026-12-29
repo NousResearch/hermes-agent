@@ -55,6 +55,7 @@ import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { cn } from '@/lib/utils'
 import { getFileRenameSeq, wasFilePathRenamedSince, withFileSaveLock } from '@/store/file-actions'
 import { openFileHistory } from '@/store/file-history'
+import { notify } from '@/store/notifications'
 import {
   isPreviewTargetRetargeted,
   isRenamedPreviewTarget,
@@ -833,7 +834,7 @@ async function runCoordinatedFileSave(options: {
   saveTarget: PreviewTarget
   sessionId?: string
   source?: TextFileSource
-}): Promise<{ disk: DiskText; kind: 'conflict' } | { kind: 'saved'; writtenDraft: string }> {
+}): Promise<{ disk: DiskText; kind: 'conflict' } | { kind: 'saved'; notKept: string[]; writtenDraft: string }> {
   const { baseline, draftRef, filePath, filePathRef, force, saveScope, saveScopeChangedMessage, saveTarget, sessionId, source } =
     options
   const saveRouteKey = desktopFsRequestRouteKey({ sessionScope: { sessionId } })
@@ -894,10 +895,11 @@ async function runCoordinatedFileSave(options: {
     // Sample the live draft immediately before writing so keystrokes typed
     // during a slow conflict read are included in the saved bytes.
     const writtenDraft = draftRef.current
-    await writeDesktopFileText(filePath, writtenDraft, { sessionId }, current ?? source, saveTarget.agentFile)
+    const write = writeDesktopFileText(filePath, writtenDraft, { sessionId }, current ?? source, saveTarget.agentFile)
+    const { notKept = [] } = await write
     requirePathUnchanged()
 
-    return { kind: 'saved', writtenDraft }
+    return { kind: 'saved', notKept, writtenDraft }
   })
 }
 
@@ -1426,6 +1428,16 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         sessionId,
         source: state.source
       })
+
+      // The save landed; said even when the editor was closed meanwhile, since readers may have lost access.
+      const lost = outcome.kind === 'saved' ? outcome.notKept : []
+      const lostOwner = lost.includes('owner') && t.preview.savedOwnerNotKept
+      const lostGroup = lost.includes('group') && t.preview.savedGroupNotKept
+      const say = lostOwner && lostGroup ? t.preview.savedOwnerGroupNotKept : lostOwner || lostGroup
+
+      if (say) {
+        notify({ kind: 'warning', message: say(savePath) })
+      }
 
       if (closedMeanwhile()) {
         notifyWorkspaceChanged()

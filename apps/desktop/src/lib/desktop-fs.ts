@@ -311,7 +311,7 @@ export async function writeDesktopFileText(
   scope?: DesktopFsSessionScope,
   source?: TextFileSource,
   agentFile?: AgentFile
-): Promise<{ path: string }> {
+): Promise<{ path: string; notKept?: string[] }> {
   const desktop = bridge()
   const route = fsRoute(agentFile ?? scope)
 
@@ -323,7 +323,7 @@ export async function writeDesktopFileText(
     return desktop.writeTextFile(path, content)
   }
 
-  const result = await remoteFsApi<{ ok?: boolean; path?: string }>(
+  const result = await remoteFsApi<{ notKept?: string[]; ok?: boolean; path?: string }>(
     '/api/fs/write-text',
     {
       ...textWriteFields(content, source),
@@ -333,7 +333,8 @@ export async function writeDesktopFileText(
     route.owner
   )
 
-  return { path: result.path || path }
+  // notKept: "owner", "group", what a gateway save could not give the new file from the one it replaced.
+  return { path: result.path || path, notKept: result.notKept }
 }
 
 // Create a folder on the connected backend (POST /api/files/mkdir). Remote-only:

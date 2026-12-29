@@ -40,7 +40,9 @@ class _Pending:
         self.session_id = session_id
         self.method = method
         # Deadline = last interaction + timeout: an activity report pushes it (``touch_open``), and
-        # the wait re-reads it on every slice. ``timeout_s`` None or <= 0 never gets a deadline.
+        # the wait re-reads it on every slice. A positive timeout keeps ``timeout_s`` and can be
+        # pushed; no timeout (None: unlimited, set by the asker for timeout <= 0) and timeout=0
+        # (deadline=now, expired before the first slice) have ``timeout_s`` None and never move.
         self.timeout_s = None
         self.deadline = None
         # The frame's params as sent, so a viewer that reconnects gets the request again; ``replay`` False
@@ -242,8 +244,10 @@ def withdraw(events, session_id, method) -> int:
 
 def touch_open(session_ids, method="clarify") -> int:
     """Restart the timeout clock of every open *method* request on *session_ids*: deadline = now +
-    the timeout it was asked with. Requests without a deadline (``timeout`` None or <= 0) are left
-    unlimited; unknown or settled ids are a no-op. Returns how many requests were extended."""
+    the timeout it was asked with. Only a positive timeout is extended: a wait with no deadline
+    (``timeout`` None) stays unlimited, and ``timeout=0`` (``deadline=now``, already over) has no
+    ``timeout_s`` to restart from. Unknown or settled ids are a no-op. Returns how many requests
+    were extended."""
     ids = set(session_ids)
     now = time.monotonic()
     with _lock:

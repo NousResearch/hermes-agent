@@ -37,8 +37,10 @@ permission, prompt or toolset reads any of it.
 
 An applied non-``away`` report also pushes the timeout clock of the open clarify requests of the
 sessions it names to ``now + clarify_timeout`` (:func:`_touch_clarify`), so the wait is measured
-from the user's last interaction, not from when the question went out. ``away`` reports clear
-presence and never extend a deadline.
+from the user's last interaction, not from when the question went out. A report naming no session
+at all (``sessions: []``, a connection-level claim: the Desktop's view is unroutable on a shared
+socket) extends the requests of the sessions attached to that same transport, never another
+connection's or profile's. ``away`` reports clear presence and never extend a deadline.
 """
 from __future__ import annotations
 
@@ -346,25 +348,50 @@ def report(transport, params, *, now: float | None = None) -> str | None:
         reported_at=receipt,
     )
     if applied:
-        _touch_clarify(params['sessions'])
+        _touch_clarify(params['sessions'], transport)
     return None
 
 
-def _touch_clarify(session_ids) -> None:
-    """Push the deadline of the open clarify requests of *session_ids* to ``now + clarify_timeout``.
+def _attached_sessions(transport) -> list[str]:
+    """The live sessions *transport* is attached to in this process, across every profile it serves.
+
+    A connection-level report names no session, so it can only speak for the sessions this very
+    transport already shows: the attachments :func:`viewers` reads, never another connection's or
+    profile's session.
+    """
+    authority = getattr(getattr(transport, 'authority_connection', None), 'authority', None)
+    if authority is None:
+        return []
+    from gateway.session_authorities import all_authorities
+    attached = []
+    for auth in all_authorities(getattr(authority, 'runner', None)) or [authority]:
+        if getattr(auth, 'events', None) is None:
+            continue
+        for session_id in list(getattr(auth, 'sessions', None) or {}):
+            if _attached(auth, transport, session_id):
+                attached.append(session_id)
+    return attached
+
+
+def _touch_clarify(session_ids, transport=None) -> None:
+    """Push the deadline of the open clarify requests to ``now + clarify_timeout``: of *session_ids*,
+    or, for a connection-level report naming none, of the sessions attached to *transport*.
 
     A hook, not an RPC: both request registries (the owner's ``gateway/session_server_requests`` and
     the standalone sidecar's ``tui_gateway/server_requests``) read their deadline again on every
     slice, so an open card survives as long as the user is typing in it. Imported lazily: the
     registries import this module, and a report must never fail because nothing could be extended.
     """
-    if not session_ids:
-        return
     try:
+        ids = list(session_ids)
+        if not ids and transport is not None:
+            ids = _attached_sessions(transport)
+        if not ids:
+            return
         from gateway.session_server_requests import touch_open as touch_gateway
         from tui_gateway.server_requests import touch_open as touch_sidecar
-        touch_gateway(session_ids)
-        touch_sidecar(session_ids)
+        touch_gateway(ids)
+        touch_sidecar(ids)
     except Exception:  # health: allow BLE001 -- observing activity never fails the report it arrived in
         _log.debug('clarify deadline touch failed', exc_info=True)
 

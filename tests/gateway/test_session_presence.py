@@ -699,3 +699,50 @@ async def test_active_clients_enumerates_and_dedupes_across_multiplexed_profiles
     finally:
         await beta_only.connection.close()
         await shared.connection.close()
+
+
+@pytest.mark.asyncio
+async def test_a_connection_level_report_keeps_the_card_of_the_socket_s_own_session_alive(
+        tmp_path, monkeypatch, clock):
+    """The Desktop's view can be unroutable on a shared socket, so it reports ``sessions: []`` (a
+    connection-level claim naming no session): the clarify card of the session attached to that very
+    socket stays open, as if the report had named it."""
+    from gateway import session_server_requests as requests
+    from gateway.session_server_requests import ask_viewer_result, open_requests
+
+    conn = await _connect(tmp_path, monkeypatch)
+    client = _Client(conn)
+    try:
+        sid = await _session(client, 'a')
+        await _attach(client, sid)
+        client.transport.authority_connection = client.connection  # what ws.handle_ws binds the socket to
+        now, ticks = [5000.0], [0]
+
+        def monotonic():
+            ticks[0] += 1
+            return now[0]
+
+        monkeypatch.setattr(requests, 'time', SimpleNamespace(monotonic=monotonic))
+        monkeypatch.setattr(requests, '_POLL_S', 0.01)
+        events = conn.authority.sessions[sid].event_stream
+        asking = asyncio.create_task(asyncio.to_thread(lambda: ask_viewer_result(
+            events, sid, 'clarify', {'questions': [{'qid': 'q', 'question': 'Proceed?'}]}, timeout=10)))
+
+        def frame():
+            return next((f for f in client.transport.frames if isinstance(f, dict)
+                         and str(f.get('id', '')).startswith('srq-')), None)
+        await async_wait_until(frame, timeout=10)
+
+        now[0] = 5009.0
+        assert (await _report(client, [], 0, can_alert=True))['result'] == {}  # deadline 5010 -> 5019
+        now[0] = 5015.0  # past the original deadline
+        seen = ticks[0]
+        await async_wait_until(lambda: ticks[0] >= seen + 50, timeout=5)
+        assert asking.done() is False and len(open_requests(events, sid)) == 1
+
+        now[0] = 5020.0  # past the extended deadline: silence still ends the wait
+        assert await asyncio.wait_for(asking, timeout=5) is None
+        assert open_requests(events, sid) == []
+    finally:
+        await client.connection.close()
+        await conn.connection.close()

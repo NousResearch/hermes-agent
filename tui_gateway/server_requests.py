@@ -86,7 +86,8 @@ class ServerRequest:
         self.answered = False
         self.created_at = time.time()
         # Deadline = last interaction + timeout (``touch`` / ``touch_open`` push it; the wait re-reads
-        # it on every slice). None = unlimited; a timeout <= 0 never gets one either.
+        # it on every slice). None = unlimited. A positive timeout keeps ``timeout_s`` and can be
+        # pushed; timeout=0 gets ``deadline=now`` and no ``timeout_s`` (expired at once, never moved).
         self.timeout_s: float | None = None
         self.deadline: float | None = None
         # Batch clarify: question ids still to lock, and the answers locked so far.
@@ -285,8 +286,8 @@ def _wait_for(req: ServerRequest) -> None:
 
 def touch(request_id: str) -> bool:
     """Push one open request's deadline to ``now + the timeout it was asked with`` (the user is still
-    interacting with its card). False for unknown/settled ids and for a request with no deadline
-    (``timeout`` None or <= 0 stays unlimited)."""
+    interacting with its card). False for unknown/settled ids, for a wait with no deadline
+    (``timeout`` None, unlimited) and for ``timeout=0`` (``deadline=now``, no ``timeout_s``)."""
     with _lock:
         req = _open.get(request_id)
         if req is None or req.deadline is None or not req.timeout_s:

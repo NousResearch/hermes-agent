@@ -57,9 +57,9 @@ def test_memory_prompt_gate_preserves_store_and_cache(monkeypatch, tmp_path, iso
         rebuilt = _prepare_prompt(agent, "boundary probe")
         for sentinel in ("memory-gate-sentinel", "user-gate-sentinel", "persisted-tool-sentinel"):
             assert (sentinel in rebuilt) is not isolated
-        from agent.compaction.ui.display import _memory_blocks
-        blocks = " ".join(_memory_blocks(agent))
-        assert ("memory-gate-sentinel" in blocks) is not isolated
+        from agent.compaction.ui.display import compute_session_context_breakdown
+        shown = {row["id"]: row["tokens"] for row in compute_session_context_breakdown(agent)["categories"]}
+        assert bool(shown.get("memory")) is not isolated
     finally:
         agent.close()
 

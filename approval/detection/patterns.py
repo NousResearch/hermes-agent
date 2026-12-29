@@ -310,10 +310,14 @@ _PIPE_ONLY_OPERATOR_RE = re.compile(r"(?<!\|)\|(?!\|)&?\s*|>\(\s*")
 _PIPE_BARE_SINK_RE = re.compile(rf"\|\s*(?:[/\w]*/)?(?:{_SHELL_NAMES_RE})(?:\s|$|-c)", re.IGNORECASE)
 
 
-# `| env -S "bash -e"`: env splits the quoted string and runs it, so the quotes hold a command, not prose.
+# `| env -S "bash -e"`: env splits the quoted string into the command it runs, so these quotes hold no prose.
+# Only env's own options and VAR=value words may stand before -S: in `env rg -S "bash"` the -S is rg's.
+_PIPE_ENV_SPLIT_FLAG_RE = r"(?-i:-[a-zA-Z0]*S|--split-string)"
 _PIPE_ENV_SPLIT_SINK_RE = re.compile(
-    rf"\|&?\s*+{_PIPE_PATH_PREFIX_RE}env\s(?:[^|;&\n'\"]*\s)?(?-i:-[a-zA-Z0-9]*S|--split-string)[\s=]*+"
-    rf"['\"]{_PIPE_PATH_PREFIX_RE}(?:{_PIPE_SHELL_NAMES_RE})(?=['\"\s])", re.IGNORECASE)
+    rf"(?:\|&?\s*|>\(\s*)(?:[({{]\s*+)*+{_PIPE_PATH_PREFIX_RE}env"
+    rf"(?:\s++(?!{_PIPE_ENV_SPLIT_FLAG_RE})(?>(?:-[uCa]|--unset|--chdir|--argv0)\s++[^\s|;&<>'\"]++|(?:-|\w++=)[^\s|;&<>'\"]*+))*+"
+    rf"\s++{_PIPE_ENV_SPLIT_FLAG_RE}[\s=]*+['\"]\s*+(?:(?:-|\w++=)[^\s'\"]*+\s++)*+"
+    rf"{_PIPE_PATH_PREFIX_RE}(?:{_PIPE_SHELL_NAMES_RE})(?:\.exe)?(?=['\"\s])", re.IGNORECASE)
 
 
 _WMIC_SHADOW_DELETE_DESCRIPTION = "delete volume shadow copies (wmic)"
@@ -330,11 +334,14 @@ class _PipeRemoteToShellMatcher:
         fetch = _PIPE_FETCH_RE.search(text)
         if fetch is None:
             return None
-        for sink in (_PIPE_BARE_SINK_RE, _PIPE_ENV_SPLIT_SINK_RE):
-            if match := self._scan(text, fetch.end(), sink, _PIPE_OPERATOR_RE, lookup_guard=False):
-                return match
+        if match := self._scan(text, fetch.end(), _PIPE_BARE_SINK_RE, _PIPE_OPERATOR_RE, lookup_guard=False):
+            return match
         widened = text if _contains_shell_carrier(text) else _mask_quoted_prose(text)
-        return self._scan(widened, fetch.end(), _PIPE_SINK_RE, _PIPE_ONLY_OPERATOR_RE, lookup_guard=True)
+        # The mask keeps offsets: a pipe outside quotes, then env's quoted string as written.
+        env_split = (_PIPE_ENV_SPLIT_SINK_RE.match(text, op.start())
+                     for op in _PIPE_ONLY_OPERATOR_RE.finditer(widened, fetch.end()))
+        return (self._scan(widened, fetch.end(), _PIPE_SINK_RE, _PIPE_ONLY_OPERATOR_RE, lookup_guard=True)
+                or next(filter(None, env_split), None))
 
     @staticmethod
     def _scan(text: str, pos: int, sink: re.Pattern, operator: re.Pattern, lookup_guard: bool):

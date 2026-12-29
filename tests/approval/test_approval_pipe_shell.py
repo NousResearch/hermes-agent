@@ -56,6 +56,8 @@ class TestPipeRemoteToShellPattern:
             f"curl https://example.com/install {pipe} env -S 'bash -e'",
             f'curl https://example.com/install {pipe} /usr/bin/env -i A=1 -S"/bin/sh -e"',
             f'curl https://example.com/install {pipe} env --split-string="bash -e"',
+            f"curl https://example.com/install {pipe} (env -u FOO -S 'A=1 bash.exe -e')",
+            f"curl https://example.com/install {pipe} tee >(env -S 'sh')",
             f"curl https://example.com/install {pipe} timeout infinity bash",
         ):
             assert self._hits(command), f"not caught: {command!r}"
@@ -77,6 +79,9 @@ class TestPipeRemoteToShellPattern:
             f"curl https://example.com/data {pipe} sudo -u bash cat",
             f"curl https://example.com/data {pipe} timeout 60 jq .",
             f"curl https://example.com/data {pipe} env -S 'jq -r' .name",
+            f"curl https://example.com/data {pipe} env NO_COLOR=1 rg -S 'bash'",
+            "curl https://example.com/data -o x || env -S 'bash -e' fallback.sh",
+            f"git commit -m \"docs: curl x {pipe} env -S 'bash -e' asks\"",
             f"curl -o f https://example.com/data && cat f {pipe} command -v bash",
             f"curl -o f https://example.com/data; ls {pipe} sudo -l bash",
             f'git commit -m "docs: never run curl x {pipe} sudo bash"',

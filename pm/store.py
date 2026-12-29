@@ -12,7 +12,7 @@ import sys
 import threading
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import IO
 
@@ -247,12 +247,9 @@ def extract_tar(archive: Path | IO[bytes], dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     real_dest = os.path.realpath(dest)
     opened = tarfile.open(archive) if isinstance(archive, (str, os.PathLike)) else tarfile.open(fileobj=archive)
-    try:
-        with opened as tf:
-            tf.extractall(dest, filter=lambda member, path: _tar_filter(member, real_dest))  # noqa: S202 -- callable filter: _tar_filter enforces containment (data_filter plus in-tree links)
-    finally:
-        dropped = _drop_escaping_links(dest)
-    if dropped:
+    with _links_dropped_on_failure(dest), opened as tf:
+        tf.extractall(dest, filter=lambda member, path: _tar_filter(member, real_dest))  # noqa: S202 -- callable filter: _tar_filter enforces containment (data_filter plus in-tree links)
+    if dropped := _drop_escaping_links(dest):
         link, real = dropped[0]
         raise tarfile.LinkOutsideDestinationError(tarfile.TarInfo(os.path.relpath(link, real_dest)), real)
 
@@ -280,6 +277,17 @@ def _drop_escaping_links(dest: Path) -> list[tuple[Path, str]]:
         dropped += escaping
 
 
+@contextmanager
+def _links_dropped_on_failure(dest: Path):
+    """Clean a failed extraction too; its own error is the one the caller sees."""
+    try:
+        yield
+    except BaseException:
+        with suppress(OSError):
+            _drop_escaping_links(dest)
+        raise
+
+
 def extract(archive: Path, dest: Path) -> None:
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True, exist_ok=True)
@@ -305,11 +313,10 @@ def _extract_zip(archive: Path, dest: Path) -> None:
             written = Path(zf.extract(info, dest))
             if mode & 0o111 and written.is_file():
                 written.chmod(mode & 0o777)
-        try:
+        with _links_dropped_on_failure(dest):
             for info, target in symlinks:
                 _zip_symlink(info.filename, target, dest)
-        finally:
-            _drop_escaping_links(dest)  # the same silent skip a single out-of-tree link gets
+    _drop_escaping_links(dest)  # the same silent skip a single out-of-tree link gets
 
 
 def _zip_symlink(member: str, target: str, dest: Path) -> None:

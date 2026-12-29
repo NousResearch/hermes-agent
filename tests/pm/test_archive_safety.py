@@ -218,6 +218,33 @@ class TestSymlinkChains:
         assert (dest / "q").is_symlink()
         assert not (dest / "a" / secret.name).exists()
 
+    @pytest.mark.parametrize("kind", ["tar", "zip"])
+    def test_a_failed_clean_up_keeps_the_extraction_error(self, tmp_path, monkeypatch, kind):
+        dest, _secret = self._outside(tmp_path)
+        if kind == "tar":
+            archive, original = tmp_path / "fails.tar.gz", tarfile.OutsideDestinationError
+            with tarfile.open(archive, "w:gz") as tf:
+                _tar_symlink(tf, "a", "q/..")
+                _tar_symlink(tf, "q", ".")
+                tf.addfile(tarfile.TarInfo("a/x"))
+        else:
+            archive, original = tmp_path / "fails.zip", IsADirectoryError
+            with zipfile.ZipFile(archive, "w") as zf:
+                _add_file(zf, "taken/file")
+                _add_symlink(zf, "a", "q/..")
+                _add_symlink(zf, "q", ".")
+                _add_symlink(zf, "taken", "file")
+        refused = []
+
+        def unlink(self, *args, **kwargs):
+            refused.append(self.name)
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(Path, "unlink", unlink)
+        with pytest.raises(original):
+            extract(archive, dest)
+        assert refused == ["a"]
+
     def test_the_recheck_never_removes_a_file_outside(self, tmp_path):
         """A member placed through a link that is redirected later: its archive name now
         leads to a file outside dest, which is not the extracted link."""

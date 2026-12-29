@@ -163,6 +163,10 @@ services.hermes-agent.environmentFiles = [ "/var/lib/hermes/env" ];
 Setting `addToSystemPackages = true` does two things: puts the `hermes` CLI on your system PATH **and** sets `HERMES_HOME` system-wide so the interactive CLI shares state (sessions, skills, cron) with the gateway service. Without it, running `hermes` in your shell creates a separate `~/.hermes/` directory.
 :::
 
+:::warning[Upgrading a shared NixOS configuration]
+If `config.yaml` is readable only by a member of the service group other than the service user, the next rebuild can fail. The service account now merges `settings` on activation and needs read access. Before switching, stop writers and confirm that `$HERMES_HOME/config.yaml` is a regular file, not a link, and belongs to the intended service group. If it is owner-only and you use `addToSystemPackages = true`, have the file owner run `chmod g+rw "$HERMES_HOME/config.yaml"` on that file only.
+:::
+
 ### Container-aware CLI
 
 :::info
@@ -451,6 +455,8 @@ The file is only copied if `auth.json` doesn't already exist (unless `authFileFo
 
 Hermes reads files from two directories. Thus there are two options. Use the option for the directory that the file must go into.
 
+On NixOS, set `stateDir` and `workingDirectory` to absolute paths without `.` or `..` segments. Repeated and trailing slashes are allowed. For example, use `/var/lib/hermes/workspace` rather than `/var/lib/./hermes/workspace`.
+
 `documents` installs into the **working directory** of the agent, which is `workingDirectory`. The agent reads its project context from that workspace:
 
 ```nix
@@ -488,6 +494,16 @@ the default is a correct selection, and it satisfies the rule.
 Each value is a string or a path. A key in either option can contain subdirectories, and the module makes the parent directories. Each activation installs the files again.
 
 `hermesHomeFiles` needs no `workingDirectory`, because the module owns the `HERMES_HOME` directory. Most users want `hermesHomeFiles`.
+
+:::warning[NixOS upgrades with nested paths]
+Older versions may have created directories such as `notes/` for `documents."notes/oncall.md"` as root.
+Before switching, check nested paths under both `workingDirectory` and `HERMES_HOME`.
+If the service user cannot write to a parent directory, activation can fail and leave the old file in place.
+
+Stop writers and back up the affected directories. As the configured service user, move each affected
+real directory aside, recreate it and copy its contents back without preserving root ownership.
+Rebuild and verify the updated documents before removing the backups.
+:::
 
 ---
 

@@ -1,4 +1,4 @@
-import { useAssistantRuntime } from '@assistant-ui/react'
+import { useAssistantRuntime, useAuiState } from '@assistant-ui/react'
 import { act, render } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -749,3 +749,45 @@ function routeLineage(storedId: string, turns: [number, number][], options: Line
     throw new Error(`unrouted ${path}`)
   })
 }
+
+describe('opening a chat', () => {
+  it('shows exactly the store transcript in the commit that opens, switches or clears a chat', () => {
+    const $messages = atom<ChatMessage[]>([])
+
+    const view = {
+      ...PRIMARY_SESSION_VIEW,
+      $messages,
+      $runtimeId: atom<string | null>(null),
+      $storedId: atom<string | null>('stored')
+    }
+
+    const noop = vi.fn()
+    const Rows = () => <output>{useAuiState(state => state.thread.messages.map(item => item.id).join())}</output>
+
+    const { container } = render(
+      <SessionViewProvider value={view}>
+        <ChatRuntimeBoundary
+          busy={false}
+          onCancel={noop}
+          onEdit={noop}
+          onReload={noop}
+          onThreadMessagesChange={noop}
+          suppressMessages={false}
+        >
+          <Rows />
+        </ChatRuntimeBoundary>
+      </SessionViewProvider>
+    )
+
+    // No timers or queued tasks: whatever is missing here is missing from the frame the browser paints.
+    const paint = (next: ChatMessage[]) => {
+      act(() => $messages.set(next))
+
+      return container.querySelector('output')?.textContent
+    }
+
+    expect(paint([message(1), message(2)])).toBe('live-1,live-2')
+    expect(paint([message(3), message(4), message(5)])).toBe('live-3,live-4,live-5')
+    expect(paint([])).toBe('')
+  })
+})

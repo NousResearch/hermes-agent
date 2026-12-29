@@ -278,10 +278,11 @@ async def post_agent_plugin_enable(request: Request, name: str):
 
 
 @router.post("/api/dashboard/agent-plugins/{name:path}/disable")
-async def post_agent_plugin_disable(request: Request, name: str):
+async def post_agent_plugin_disable(request: Request, name: str, force: bool = False):
     from hermes_cli.plugins_cmd import dashboard_set_agent_plugin_enabled
-    return await _named_plugin_action(request, name, lambda n: dashboard_set_agent_plugin_enabled(n, enabled=False),
-                                      "Disable failed.", rescan=False)
+    return await _named_plugin_action(
+        request, name, lambda n: dashboard_set_agent_plugin_enabled(n, enabled=False, force=force),
+        "Disable failed.", rescan=False)
 
 
 @router.post("/api/dashboard/agent-plugins/{name:path}/update")
@@ -302,9 +303,10 @@ async def post_agent_plugin_update(request: Request, name: str):
 
 
 @router.delete("/api/dashboard/agent-plugins/{name:path}")
-async def delete_agent_plugin(request: Request, name: str):
+async def delete_agent_plugin(request: Request, name: str, force: bool = False):
     from hermes_cli.plugins_cmd import dashboard_remove_user_plugin
-    return await _named_plugin_action(request, name, dashboard_remove_user_plugin, "Remove failed.", rescan=True)
+    return await _named_plugin_action(request, name, lambda n: dashboard_remove_user_plugin(n, force=force),
+                                      "Remove failed.", rescan=True)
 
 
 @router.post("/api/dashboard/agent-plugins/activate")

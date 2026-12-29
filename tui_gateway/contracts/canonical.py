@@ -14,10 +14,11 @@ from typing import Literal
 from pydantic import Field
 
 from .base import JsonValue, Params, Result
-from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, Usage
+from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, PromptCacheMiss, Usage
 from .events import SkinPayload
 from .groups_bot_relay import (
-    GroupsListParams, GroupsPeerInviteResult, GroupsPeerRegisterResult, GroupsPeerRevokeResult,
+    GroupsListParams, GroupsPeerInviteResult, GroupsPeerReachableParams, GroupsPeerReachableResult,
+    GroupsPeerRegisterResult, GroupsPeerRevokeResult, GroupsPeerSeatParams,
     Room, RoomParams, RoomTaskReceipt,
 )
 from .prompt_voice import ClarifyLockParams, ClarifyLockResult
@@ -41,6 +42,8 @@ class AdmissionStatus(Result):
     outcome: str | None
     authority_epoch: int
     execution_generation: int | None
+    cancelled_input_ids: list[str] | None = None
+    terminal_input_ids: list[str] | None = None
 
 
 class PromptReceiptParams(Params):
@@ -51,10 +54,14 @@ class PromptReceiptParams(Params):
 
 class PromptReceiptResult(AdmissionStatus):
     """``result`` / ``usage``: the structured turn result committed at settlement, only with
-    ``include_result`` on a terminal admission that saved one."""
+    ``include_result`` on a terminal admission that saved one. ``steer_evidence``: on an
+    ``interrupted`` queued correction steered into a turn that then ended, what its delivery reached
+    (``consumed``: a model response came back after it was sent; ``needs_confirmation``: sent, none
+    came back; ``unknown``: no evidence). It never re-runs; absent on every other admission."""
 
     result: JsonValue | None = None
     usage: dict[str, JsonValue] | None = None
+    steer_evidence: Literal["consumed", "needs_confirmation", "unknown"] | None = None
 
 
 canonical_method("prompt.receipt", params=PromptReceiptParams, result=PromptReceiptResult,
@@ -63,7 +70,10 @@ canonical_method("prompt.receipt", params=PromptReceiptParams, result=PromptRece
 
 class PromptCancelParams(Params):
     session_id: str
-    admission_id: str
+    admission_id: str | None = None
+    input_id: str | None = None
+    admission_ids: list[str] | None = None
+    input_ids: list[str] | None = None
 
 
 canonical_method("prompt.cancel", params=PromptCancelParams, result=AdmissionStatus,
@@ -79,6 +89,14 @@ class PromptResolveUnknownParams(Params):
 canonical_method("prompt.resolve_unknown", params=PromptResolveUnknownParams, result=AdmissionStatus,
                  doc="Acknowledge a turn lost across an owner restart; the FIFO behind it resumes. "
                      "Never requeues the lost input.")
+
+
+class PromptRecheckDetachedHoldResult(Result):
+    status: Literal['alive', 'dead', 'unverified']
+
+
+canonical_method("prompt.recheck_detached_hold", params=PromptResolveUnknownParams, result=PromptRecheckDetachedHoldResult,
+                 doc="Check a held execution after automatic checks end. Never discard or retry its input.")
 
 
 # ── session ───────────────────────────────────────────────────────────────────────────────────
@@ -245,6 +263,8 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
     archived: bool | None = None
     started_at: float | None = None
     last_active_at: float | None = None
+    # Epoch seconds the running turn started; null while idle, absent from an owner that predates it.
+    turn_started_at: float | None = None
     yolo: bool | None = None
     # The owning profile's ``approvals.mode`` (manual / smart / off). Absent from an owner that predates it.
     approval_mode: str | None = None
@@ -293,6 +313,8 @@ class SessionStats(Result):
     plan_gauge: PlanGauge | None = None
     # ``agent/prompt_cache_clock.py::prompt_cache_warm_until``: epoch seconds; absent = unknown.
     prompt_cache_warm_until: float | None = None
+    # ``agent/prompt_cache_lifecycle/miss.py::miss_payload``; absent until a reply was observed.
+    prompt_cache_miss: PromptCacheMiss | None = None
 
 
 canonical_method("session.stats", params=SessionStatsParams, result=SessionStats,
@@ -366,6 +388,73 @@ class RollbackSessionDiffResult(Result):
 canonical_method("rollback.session_diff", params=RollbackSessionDiffParams, result=RollbackSessionDiffResult,
                  doc="The classic CLI's /diff session: everything changed since the session's earliest "
                      "retained checkpoint, as data for its terminal renderer.")
+
+
+class RollbackFileHistoryParams(Params):
+    """``path``: absolute under the session's cwd, or relative to it. ``hash``: a full hash from
+    ``versions``, to also read that version."""
+
+    session_id: str
+    profile: str | None = None
+    path: str
+    hash: str | None = None
+
+
+class RollbackFileVersion(Result):
+    """One retained content of the file, named by the first checkpoint that holds it."""
+
+    hash: str
+    timestamp: float
+    reason: str
+
+
+class RollbackFilePreview(Result):
+    """The selected version: ``text`` (with ``diff``, unified, current -> selected; empty when equal) or
+    ``image`` (a png/jpeg/gif/webp data URL). ``unavailable`` says why there is neither, or, beside
+    ``text``, why there is no ``diff``. Nothing is ever cut short."""
+
+    text: str | None = None
+    image: str | None = None
+    diff: str | None = None
+    unavailable: str | None = None
+
+
+class RollbackFileHistoryResult(Result):
+    """``gateway/session_file_versions.py::file_history``. ``versions`` are newest first; ``current_hash``
+    is the sha256 of the file on disk (``""`` when checkpoints are off) and ``matches`` the newest
+    version with those bytes. A later checkpoint can rename every hash, so reload after a restore."""
+
+    enabled: bool
+    versions: list[RollbackFileVersion]
+    current_hash: str
+    matches: str | None = None
+    preview: RollbackFilePreview | None = None
+
+
+canonical_method("rollback.file_history", params=RollbackFileHistoryParams, result=RollbackFileHistoryResult,
+                 doc="One file's retained checkpoint versions, and with a hash that version's content and diff.")
+
+
+class RollbackFileRestoreParams(Params):
+    """``hash`` and ``current_hash`` as ``rollback.file_history`` returned them."""
+
+    session_id: str
+    profile: str | None = None
+    path: str
+    hash: str
+    current_hash: str
+
+
+class RollbackFileRestoreResult(Result):
+    """``ok: false`` carries the reason. The file is only replaced once its current content is proven to
+    be in a checkpoint."""
+
+    ok: bool
+    error: str | None = None
+
+
+canonical_method("rollback.file_restore", params=RollbackFileRestoreParams, result=RollbackFileRestoreResult,
+                 doc="Replace one file with a checkpoint version, unless it changed since current_hash was read.")
 
 
 class SessionExportParams(Params):
@@ -519,6 +608,7 @@ class CronStatusResult(OpenModel):
     result: list[JsonValue] | None
     job_flags: dict[str, JsonValue] | None = None
     job: dict[str, JsonValue] | None = None
+    consumes_prepared: str | None = None  # recover of a never-admitted firing: echoes the firer's probe nonce (it reads that journal)
 
 
 canonical_method("cron.recover", params=CronRunParams, result=CronStatusResult,
@@ -650,9 +740,24 @@ class WorkerExecution(OpenModel):
     last_sequence: int
 
 
+class WorkerAdoption(WorkerExecution):
+    """The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID
+    ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);
+    ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;
+    ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the
+    transcript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``; ``compression_count`` means
+    it takes the ``compression.count`` receipt. An owner predating any of them omits it."""
+
+    dispatch_receipts: bool
+    publish_excluded_tail_ids: bool = False
+    compaction_prompt: bool = False
+    turn_clock: bool = False
+    compression_count: bool = False
+
+
 canonical_method("worker.register", params=WorkerRegisterParams, result=WorkerExecution,
                  doc="Register a compute worker execution on an idle session.")
-canonical_method("worker.adopt", params=WorkerScopeParams, result=WorkerExecution,
+canonical_method("worker.adopt", params=WorkerScopeParams, result=WorkerAdoption,
                  doc="Adopt a registered execution after verifying the live producer claim.")
 
 
@@ -784,7 +889,9 @@ canonical_method("groups.peer.revoke", params=CanonicalGroupsPeerRevokeParams, r
 
 class CanonicalGroupsPeerRegisterParams(RoomParams):
     member_id: str
-    target_url: str
+    #: Exactly one of the two: a RoomLink address, or a machine in this home's saved gateway list.
+    target_url: str | None = None
+    connection_id: str | None = None
     target_profile: str
     grant: str
     catalog: dict[str, JsonValue]  # a RoomLinkCatalog mapping; ``GatewayRoomCatalog.from_mapping`` is exact
@@ -793,6 +900,10 @@ class CanonicalGroupsPeerRegisterParams(RoomParams):
 canonical_method("groups.peer.register", params=CanonicalGroupsPeerRegisterParams,
                  result=GroupsPeerRegisterResult,
                  doc="Bind a target grant to the room's pinned peer member after a live scoped probe.")
+canonical_method("groups.peer.seat", params=GroupsPeerSeatParams, result=GroupsPeerRegisterResult,
+                 doc="Operator only: seat a peer member over a machine in this home's saved gateway list.")
+canonical_method("groups.peer.reachable", params=GroupsPeerReachableParams, result=GroupsPeerReachableResult,
+                 doc="Operator only: which saved machines this home can seat a room member from.")
 
 
 # Shared-name overrides load after the authority-only value shapes above.

@@ -3,7 +3,8 @@
 from typing import Callable, Optional
 
 from gateway.platforms.helpers import (
-    fence_state_after, is_table_row, table_header_to_repeat, table_rollback_point, table_row_start)
+    after_carried_fence_close, before_trailing_fence_open, fence_opener_after, fence_run, is_table_row,
+    longest_fence_run, table_header_to_repeat, table_rollback_point, table_row_start)
 
 
 def _next_table_header(body, chunk, mid_line, carried, remaining, limit, measure):
@@ -16,12 +17,27 @@ def _next_table_header(body, chunk, mid_line, carried, remaining, limit, measure
     return table_header_to_repeat(chunk, remaining, limit, measure)
 
 
+def _before_trailing_opener(text: str, split_at: int, carry: Optional[str]) -> int:
+    """*split_at*, moved before a fence that opens on the chunk's last line: it goes to the next chunk whole."""
+    head = before_trailing_fence_open(text[:split_at], carry)
+    return split_at if head is None else len(head)
+
+
+def _skip_carried_closer(carry: Optional[str], rest: str, mid_line: bool) -> tuple[Optional[str], str]:
+    """Drop the closer of a carried fence when *rest* starts with it: the chunk just emitted already closed
+    the block. Backticks after a *mid_line* cut are code, not a closer."""
+    after = after_carried_fence_close(rest, carry) if carry is not None and not mid_line else None
+    return (carry, rest) if after is None else (None, after)
+
+
 def _open_link_bracket(text: str) -> int:
     """Index of the ``[`` opening a Markdown link still unclosed at *text* end, else -1.
 
     Escaped brackets are plain text: platform formatters (Telegram MarkdownV2) escape
     literal ``[]()`` in prose, so an unescaped ``[...](…)`` run really is a link.
     """
+    if "[" not in text:
+        return -1
     i, open_at, in_dest = 0, -1, False
     while i < len(text):
         ch = text[i]
@@ -57,27 +73,27 @@ def chunk_markdown_message(content: str, max_length: int = 4096,
     if _len(content) <= max_length:
         return [content]
     INDICATOR_RESERVE = 12   # room for " (XXX/XXX)" once MarkdownV2-escaped to " \(XXX/XXX\)"
-    FENCE_CLOSE = "\n```"
+    CLOSE_RESERVE = 1 + longest_fence_run(content)  # "\n" + the longest run a chunk may have to close
     chunks: list[str] = []
     remaining = content
-    carry_lang: Optional[str] = None  # language tag ("" ok) when previous chunk ended mid-fence
+    carry: Optional[str] = None  # open fence (run + language tag) when previous chunk ended mid-fence
     carry_header: Optional[str] = None  # table header + separator when it ended mid-table
     mid_line = False  # ``remaining`` opens with the tail of a line cut by the previous split
     while remaining:
-        prefix = f"```{carry_lang}\n" if carry_lang is not None else ""
+        prefix = f"{carry}\n" if carry is not None else ""
         if carry_header:
             prefix = f"{carry_header}\n"
         # Body budget after prefix/fence/indicator; floored so a tiny max_length can't stall.
-        headroom = max_length - INDICATOR_RESERVE - _len(prefix) - _len(FENCE_CLOSE)
+        headroom = max_length - INDICATOR_RESERVE - _len(prefix) - CLOSE_RESERVE
         if headroom < 1:
             headroom = max(1, max_length // 2)
-        # Remainder fits in one final chunk; close a reopened fence if still open.
+        # Remainder fits in one final chunk; close the fence still open after a reopened one.
         if _len(prefix) + _len(remaining) <= max_length - INDICATOR_RESERVE:
-            final_chunk = prefix + remaining
-            if carry_lang is not None and fence_state_after(remaining, True, carry_lang)[0]:
-                final_chunk += FENCE_CLOSE
-            chunks.append(final_chunk)
-            break
+            still_open = fence_opener_after(remaining, carry) if carry is not None else None
+            close = f"\n{fence_run(still_open)}" if still_open is not None else ""
+            if not close or _len(prefix) + _len(remaining) + len(close) <= max_length - INDICATOR_RESERVE:
+                chunks.append(prefix + remaining + close)
+                break
         # Natural split (newline, then space); a custom _len budget maps to a codepoint offset.
         _cp_limit = (
             _custom_unit_to_cp(remaining, headroom, _len) if _len is not len else headroom)
@@ -123,7 +139,7 @@ def chunk_markdown_message(content: str, max_length: int = 4096,
         # Pipe tables: move a split that lands mid-table to before the header when the
         # whole table fits a fresh chunk; a larger table splits between rows and the next
         # chunk repeats its header (``carry_header``). Fenced pipes are not tables.
-        if not fence_state_after(remaining[:split_at], carry_lang is not None, carry_lang or "")[0]:
+        if fence_opener_after(remaining[:split_at], carry) is None:
             # A continuation chunk's header lives only in ``prefix``; let the row check see it.
             if carry_header:
                 row_start = table_row_start(prefix + remaining, len(prefix) + split_at) - len(prefix)
@@ -132,21 +148,22 @@ def chunk_markdown_message(content: str, max_length: int = 4096,
                 split_at = table_row_start(remaining, split_at)
             split_at = table_rollback_point(
                 remaining, split_at, lambda t: _len(t) <= max_length - INDICATOR_RESERVE)
+        split_at = _before_trailing_opener(remaining, split_at, carry)
         chunk_body = remaining[:split_at]
         rest = remaining[split_at:]
         remaining = rest.lstrip()
         full_chunk = prefix + chunk_body
         # Walk only chunk_body (not the prepended prefix) for the fence state.
-        in_code, lang = fence_state_after(chunk_body, carry_lang is not None, carry_lang or "")
-        carry_lang = lang if in_code else None
+        carry = fence_opener_after(chunk_body, carry)
         # A blank line ends the table, even when the split falls between its two newlines.
         boundary = rest[:len(rest) - len(remaining)]
         breaks = boundary.count("\n") + chunk_body.endswith("\n")
-        carry_header = None if in_code or breaks > 1 else _next_table_header(
+        carry_header = None if carry is not None or breaks > 1 else _next_table_header(
             chunk_body, full_chunk, mid_line, carry_header, remaining, max_length // 4, _len)
         mid_line = not breaks
-        # Close the orphaned fence so the chunk stands alone.
-        chunks.append(full_chunk + FENCE_CLOSE if in_code else full_chunk)
+        # Close the orphaned fence (with its own backtick run) so the chunk stands alone.
+        chunks.append(f"{full_chunk}\n{fence_run(carry)}" if carry is not None else full_chunk)
+        carry, remaining = _skip_carried_closer(carry, remaining, mid_line)
     if len(chunks) > 1:
         chunks = [f"{chunk} ({i + 1}/{len(chunks)})" for i, chunk in enumerate(chunks)]
     return chunks

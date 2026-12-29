@@ -83,7 +83,7 @@ export function resolveAgentSettingsSection(params: URLSearchParams): AgentSetti
     // global Tools & Keys page's (its "Applies to" picks the agent).
     const kview = params.get('kview')
 
-    return kview && kview !== 'tools' ? null : 'tools-advanced'
+    return kview && kview !== 'tools' ? null : 'tools'
   }
 
   if (tab === 'providers') {

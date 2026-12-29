@@ -12,10 +12,11 @@ import subprocess
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Awaitable, Callable, Sequence
+from pathlib import Path, PurePosixPath
+from typing import Awaitable, Callable, Iterator, Sequence
+from urllib.parse import unquote, urlsplit
 
-from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under
+from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under, is_project_env_basename
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
 from utils.path_containment import is_within
 from hermes_cli._subprocess_compat import (
@@ -144,6 +145,7 @@ _LINE_COUNT_MAX_BYTES = 4 * 1024 * 1024
 # killed and the nonzero returncode routes the caller to its fallback path.
 _MAX_QUIET_OUTPUT_BYTES = 4 * 1024 * 1024
 _OUTPUT_CAP_EXCEEDED_RETURNCODE = 137  # 128 + SIGKILL, the code a shell reports for a killed child
+_MAX_PATHSPEC_CHARS = 15_000  # per git run: half of what a Windows command line holds
 _FENCE_LANGUAGES = {
     ".py": "python", ".js": "javascript", ".ts": "typescript", ".tsx": "tsx", ".jsx": "jsx",
     ".json": "json", ".md": "markdown", ".sh": "bash", ".yml": "yaml", ".yaml": "yaml", ".toml": "toml",
@@ -290,6 +292,24 @@ def preprocess_context_references(
         return pool.submit(contextvars.copy_context().run, asyncio.run, coro).result()
 
 
+def _short_file_label(ref: ContextReference) -> str:
+    return ref.raw.removeprefix("@file:").replace(ref.target, Path(ref.target).name, 1)
+
+
+def _chip_label(ref: ContextReference) -> str:
+    if ref.kind == "file" and Path(ref.target).is_absolute() and _agent_visible_path(Path(ref.target)) is None:
+        return _short_file_label(ref)
+    return ref.raw
+
+
+def render_reference_chips(message: str, refs: list[ContextReference]) -> str:
+    """Keep client chip positions but label host-only files by basename for the model."""
+    for ref in reversed(refs):
+        if (label := _chip_label(ref)) != ref.raw:
+            message = message[:ref.start] + label + message[ref.end:]
+    return message
+
+
 async def preprocess_context_references_async(
     message: str, *, cwd: str | Path, context_length: int, url_fetcher: UrlFetcher = None,
     allowed_root: str | Path | None = None, plugins: bool = True, own_home: str | Path | None = None,
@@ -316,9 +336,9 @@ async def preprocess_context_references_async(
         for ref in refs[:_MAX_EXPANDED_REFERENCES]
     )
     expanded = await asyncio.gather(*tasks)
-    warnings = [warning for warning, _ in expanded if warning]
+    warnings = [warning.replace(ref.raw, _chip_label(ref)) for ref, (warning, _) in zip(refs, expanded) if warning]
     warnings.extend(
-        f"{ref.raw}: not expanded (maximum {_MAX_EXPANDED_REFERENCES} @-references per message)"
+        f"{_chip_label(ref)}: not expanded (maximum {_MAX_EXPANDED_REFERENCES} @-references per message)"
         for ref in refs[_MAX_EXPANDED_REFERENCES:]
     )
     blocks = [block for _, block in expanded if block]
@@ -337,7 +357,7 @@ async def preprocess_context_references_async(
     # The `@file:`/`@folder:` tokens stay where the user typed them: the token IS the
     # reference (clients render it as an inline chip); stripping it left a hole in the
     # sentence and forced the desktop to re-derive refs from the attached block.
-    final = message
+    final = render_reference_chips(message, refs)
     if warnings:
         final = f"{final}\n\n--- Context Warnings ---\n" + "\n".join(f"- {warning}" for warning in warnings)
     if blocks:
@@ -367,6 +387,8 @@ async def _expand_reference(
             git_args = _GIT_REFERENCE_ARGS[ref.kind](ref)
             return _expand_git_reference(ref, cwd, git_args, "git " + " ".join(git_args), own_home=own_home)
         if ref.kind == "url":
+            if _is_binary_download(ref.target):
+                return None, _binary_url_block(ref)
             content = await _fetch_url_content(ref.target, url_fetcher=url_fetcher)
             if not content:
                 return f"{ref.raw}: no content extracted", None
@@ -485,11 +507,14 @@ def _format_file_reference(ref: ContextReference, path: Path, text: str, max_inl
         # block alone carries the message (same shape as the binary path) — a warning
         # would duplicate it in "--- Context Warnings ---".
         return None, _oversized_text_reference_block(ref, path, text_tokens)
-    return None, f"📄 {ref.raw} ({text_tokens} tokens)\n```{lang}\n{text}\n```"
+    label = ref.raw if _agent_visible_path(path) else _short_file_label(ref)
+    return None, f"📄 {label} ({text_tokens} tokens)\n```{lang}\n{text}\n```"
 
 
-def _run_quiet(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None) -> subprocess.CompletedProcess:
+def _run_quiet(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None,
+               errors: str = "replace") -> subprocess.CompletedProcess:
     """Captured text output with bounded pipes, no stdin, and no console flash on Windows.
+    *errors* decodes stdout: ``surrogateescape`` keeps the bytes of a path that is not UTF-8.
 
     ``capture_output=True`` buffers the child's entire stdout — an unbounded ``git diff``
     or ``rg --files`` would materialize a hostile-size stream in memory. Each pipe is
@@ -534,7 +559,7 @@ def _run_quiet(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None)
         raise subprocess.TimeoutExpired(cmd, timeout)
     for thread in threads:
         thread.join()
-    stdout, stderr = (b"".join(sink).decode("utf-8", "replace") for sink in sinks)
+    stdout, stderr = (b"".join(sink).decode("utf-8", how) for sink, how in zip(sinks, (errors, "replace")))
     returncode = proc.returncode
     if truncated.is_set() and returncode == 0:
         returncode = _OUTPUT_CAP_EXCEEDED_RETURNCODE
@@ -555,13 +580,135 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
         if own_home is not None:
             _ensure_git_repo_outside_other_profiles(cwd, git, env, Path(own_home))
         # Repo-supplied config/attributes must never execute code (GHSA-7x36-8jrh-v4pw).
-        result = _run_quiet([git, *harden_git_argv(args)], cwd, 30, env=env)
+        def run(*argv: str) -> subprocess.CompletedProcess:
+            return _run_quiet([git, *harden_git_argv(argv)], cwd, 30, env=env, errors="surrogateescape")
+
+        # Another process may change the repository between two git runs. What the paths are relative to is
+        # settled before the patch is read, and the paths come with the patch.
+        work_tree = run("rev-parse", "--is-inside-work-tree", "--show-toplevel").stdout
+        relative = run("config", "--type=bool", "--get", "diff.relative").stdout.strip() == "true"
+        args = ["-c", f"diff.relative={str(relative).lower()}", *args]
+        result = run(*args, "-p", "--raw", "-z")
+        if result.returncode == 0:  # a patch that failed or outgrew the output cap is not attached: no paths to judge
+            result.stdout = _allowed_git_patch(result.stdout, cwd, work_tree, relative, run, args)
     except subprocess.TimeoutExpired:
         return f"{ref.raw}: git command timed out (30s)", None
     if result.returncode != 0:
         return f"{ref.raw}: {(result.stderr or '').strip() or 'git command failed'}", None
     content = result.stdout.strip() or "(no output)"
     return None, f"🧾 {label} ({estimate_tokens_rough(content)} tokens)\n```diff\n{content}\n```"
+
+
+# A record of git's ``--raw -z`` listing: modes, blobs and status, then the path (old and new for a
+# rename or copy). A file with merge conflicts has one more colon, mode and blob. The repeats are bounded:
+# open ones take quadratic time on a long line of colons or digits, and git's timeout does not cover the match.
+_GIT_RAW_RECORD = r"::?[0-7]{6}(?: [0-7]{6}){1,2}(?: [0-9a-f]+\.*){2,3} (?:[RC]\d+\0([^\0]+)|[A-Z]+\d*)\0([^\0]+)\0"
+
+
+def _allowed_git_patch(output: str, cwd: Path, work_tree: str, relative: bool,
+                       run: Callable[..., subprocess.CompletedProcess], args: list[str]) -> str:
+    """The patch in *output*, printed by ``git <args> -p --raw -z``. Refused when it touches a path
+    ``@file`` refuses (a staged ``.env``, a credential store in a dotfiles repository): the patch
+    carries that file's lines.
+
+    The paths come from the raw records, never from the patch text, whose headers are spelled by
+    repository config (``diff.mnemonicPrefix``, ``diff.noprefix``, quoting). *work_tree* is what
+    ``git rev-parse --is-inside-work-tree --show-toplevel`` printed, *relative* the ``diff.relative`` in use.
+    """
+    # The lookahead tries every position: file content that imitates a record cannot swallow a real one.
+    records = list(re.finditer(f"(?={_GIT_RAW_RECORD})", output))
+    if not records and re.search(r"^diff --", output, re.MULTILINE):
+        raise ValueError("the paths of the git patch could not be read")
+    # Names are relative to the work tree root, or to *cwd* under ``diff.relative``, which git ignores
+    # for a conflicted file. A repository without a work tree has no root: its names are judged below *cwd*.
+    inside, _, toplevel = work_tree.partition("\n")
+    if not toplevel and inside != "false":  # the lookup failed: *cwd* may not be the root
+        raise ValueError("the work tree root of the git patch could not be read")
+    top = cwd / toplevel.removesuffix("\n")
+    root = cwd if relative else top
+    conflicted = sorted({record[2] for record in records if output.startswith("::", record.start())},
+                        key=_git_bytes)  # git's order: they may be split over several runs
+    listed = {(root, name) for record in records for name in record.groups() if name}
+    for base, name in sorted(listed | {(top, name) for name in conflicted}):
+        # The name itself too: the deny-list judges a file replaced by a link as the link's target.
+        refused = is_project_env_basename(name.rpartition("/")[2])
+        if not refused:
+            try:
+                _ensure_reference_path_allowed(base / name)
+            except ValueError:
+                refused = True
+        if refused:
+            raise ValueError(f"git patch touches a sensitive credential path ({_printable(name)}) and cannot be attached")
+
+    # A diff has its records in front, a log has them in every commit.
+    is_log = "log" in args
+    patch = re.sub(f"(?:{_GIT_RAW_RECORD})+\0?", "", output, count=0 if is_log else 1)
+    if is_log:
+        patch = patch.replace("\0", "\n")  # ``-z`` also ends each commit with a NUL
+    # Next to ``--raw`` git leaves out the patch of a conflicted file: ask for those files alone, all judged above.
+    # Only while they are unmerged: a name resolved in the meantime may hold a renamed file nobody judged.
+    conflict_patch = ""
+    for pathspecs in _conflict_pathspecs(conflicted):
+        conflicts = run(*args, "--diff-filter=U", "--", *pathspecs)
+        if conflicts.returncode != 0:
+            raise ValueError(conflicts.stderr.strip() or "git command failed")
+        conflict_patch += conflicts.stdout
+        if len(_git_bytes(conflict_patch + patch)) > _MAX_QUIET_OUTPUT_BYTES:  # one cap for all runs together
+            raise ValueError("git command failed")
+    return _printable(conflict_patch + patch)
+
+
+def _conflict_pathspecs(names: list[str]) -> Iterator[list[str]]:
+    """Pathspecs that match the files *names* and nothing else, split over as many git runs as they need:
+    Windows limits a command line to 32,767 characters, and a large merge can leave hundreds of conflicts."""
+    batch: list[str] = []
+    size = 0
+    for name in names:
+        # A pathspec also matches what is below a directory of that name, should one have taken the file's place.
+        below = re.sub(r"([*?\[\\])", r"\\\1", name) + "/**"
+        pair = (f":(top,literal){name}", f":(top,exclude,glob){below}")
+        length = sum(len(spec) + 3 for spec in pair)  # a space and two quotes each
+        if batch and size + length > _MAX_PATHSPEC_CHARS:
+            yield batch
+            batch, size = [], 0
+        batch += pair
+        size += length
+    if batch:
+        yield batch
+
+
+def _git_bytes(text: str) -> bytes:
+    """*text* as git printed it, before ``surrogateescape`` decoding."""
+    return text.encode("utf-8", "surrogateescape")
+
+
+def _printable(text: str) -> str:
+    """*text* without the surrogates that stand for undecodable bytes."""
+    return _git_bytes(text).decode("utf-8", "replace")
+
+
+# Downloads no page extractor can read: model weights, archives, disk images, installers. A web backend
+# spends its whole page timeout (60 s) on one while the turn waits (#173175). Documents, images and media are
+# not here: some backends do read those. Nor is .so: manual pages (/man/ld.so) and domain lookups end in it.
+_BINARY_DOWNLOAD_SUFFIXES = frozenset(
+    ".safetensors .gguf .ggml .bin .pt .pth .ckpt .onnx .npz .npy .pkl .h5 .tflite .mlmodel .parquet "
+    ".zip .7z .rar .tar .gz .tgz .bz2 .tbz2 .xz .txz .zst .lz4 .iso .img .dmg .pkg .deb .rpm .msi .exe .apk "
+    ".appimage .whl .jar .dll .dylib".split())
+
+
+def _is_binary_download(url: str) -> bool:
+    """Whether *url* names a file of a kind that is never a readable page. A code host's viewer
+    (``/blob/`` on GitHub, GitLab and Hugging Face) and a wiki article are pages whatever name they end in."""
+    path = unquote(urlsplit(url).path)
+    if "/blob/" in path or "/wiki/" in path:
+        return False
+    return PurePosixPath(path).suffix.lower() in _BINARY_DOWNLOAD_SUFFIXES
+
+
+def _binary_url_block(ref: ContextReference) -> str:
+    """The ``@file:`` binary note for a link: say what it is instead of waiting on a fetch that fails."""
+    return (f"📎 {ref.raw} — binary download, not fetched as a web page. Use your tools to download or inspect "
+            "it if the task needs its contents; do not tell the user the file type is unsupported.")
 
 
 async def _fetch_url_content(url: str, *, url_fetcher: UrlFetcher = None) -> str:
@@ -791,30 +938,27 @@ def _iter_visible_entries(path: Path, cwd: Path, limit: int) -> list[Path]:
     return output
 
 
-def _agent_visible_path(path: Path) -> str:
-    # Under a container backend the host path dangles inside the sandbox: translate staged
-    # files to their auto-mounted cache path; fall back to the host path (local backend /
-    # translation failure). Run the idempotent TERMINAL_ENV bridge first so in-process
-    # gateways that never bridged terminal.* config still see the active backend.
+def _agent_visible_path(path: Path) -> str | None:
     try:
-        from tools.terminal_tool import _ensure_terminal_env_bridged
-        _ensure_terminal_env_bridged()
         from terminal_backends.credential_files import to_agent_visible_cache_path
         return to_agent_visible_cache_path(str(path))
     except Exception:
-        return str(path)
+        return None
 
 
 def _on_disk_reference_block(ref: ContextReference, path: Path, descriptor: str, reason: str, guidance: str) -> str:
     """Shared 📎 shape: the file was not inlined, but it IS on disk where the agent's
     tools run — hand the model the path and a nudge instead of a dead-end warning."""
+    visible = _agent_visible_path(path)
+    if visible is None:
+        return f"📎 {_short_file_label(ref)} ({descriptor}) — {reason} File unavailable in this sandbox."
     try:
         size = format_bytes(path.stat().st_size)
     except OSError:
         size = "unknown size"
     return (
         f"📎 {ref.raw} ({descriptor}, {size}) — {reason} "
-        f"It is available on disk at `{_agent_visible_path(path)}`. {guidance}"
+        f"It is available on disk at `{visible}`. {guidance}"
     )
 
 

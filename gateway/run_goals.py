@@ -16,11 +16,13 @@ import uuid
 from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any, Optional, cast
 
+from agent import auxiliary_client
 from gateway.config import Platform
 from gateway.delivery import prime_revived_egress
 from gateway.run_loop_acceptance import LOOP_TICK_METADATA, claim_of_identity, loop_tick_id
 from gateway.platforms.event import MessageEvent, MessageType
-from session_rules.automation import DEFAULT_MAX_TURNS
+from persistence.core.errors import AuthorityRefusal
+from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner
@@ -33,13 +35,17 @@ _QUEUED_TICK_GRACE_SECONDS = 30.0
 logger = logging.getLogger("gateway.run")
 
 
-def goal_round_key(state: Any) -> str:
-    """The goal round a continuation serves (the goal's identity and its round), as a digest so no
-    goal text lands in an admission id."""
-    import hashlib
-    import json
-    ident = [getattr(state, "created_at", None), getattr(state, "goal", None), getattr(state, "round", None)]
-    return hashlib.sha256(json.dumps(ident, default=str).encode()).hexdigest()[:16]
+def _goal_reply(event: Any, is_internal: bool) -> str | tuple[tuple[int, str], ...]:
+    """The human portion of this turn, never a gateway wake, hidden prompt or prior transcript row."""
+    from gateway.response_filters import display_kind_for_event
+    if (event is None or is_internal or getattr(event, "inherit_channel_pin", False)
+            or display_kind_for_event(event) or (getattr(event, "metadata", None) or {}).get("turn_author")):
+        return ""
+    reply = getattr(event, "_goal_reply", None)
+    if reply is not None:
+        return reply
+    reply = getattr(event, "text", None)
+    return reply if isinstance(reply, str) else ""
 
 
 class GatewayGoalsMixin:
@@ -182,7 +188,8 @@ class GatewayGoalsMixin:
             from gateway.run_heartbeat_acceptance import admit_heartbeat
             if await admit_heartbeat(self, adapter, source, session_id, quick_key):
                 return
-            if not self._revived_sender_authorized(source, "heartbeat", session_id):
+            if not await self._authorize_source_prepared(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    source, lambda: self._revived_sender_authorized(source, "heartbeat", session_id)):
                 return  # an internal turn skips the inbound allowlist: re-check the saved sender
             internal = True
         if (
@@ -353,9 +360,34 @@ class GatewayGoalsMixin:
         # The manager loads its state from state.db on construction: off the loop, in this scope.
         return await asyncio.to_thread(factory, sid)
 
+    def _goal_judge_runtime(self, source: Any, session_key: Optional[str]):
+        """Bind the session's own route for a goal judge that runs after its turn (#170166).
+
+        Auxiliary ``auto`` follows the live main runtime, which only a running turn binds; the post-turn
+        judge (/goal verdicts, /loop --until) would otherwise fall back to the config default even while
+        this chat runs elsewhere. A pinned ``auxiliary.goal_judge.provider`` needs no session route, so it
+        still judges when the session's credentials are unusable. Call it on the executor thread."""
+        provider, *_ = auxiliary_client._resolve_task_provider_model("goal_judge")
+        if provider != "auto":
+            return nullcontext()
+        try:
+            model, runtime = self._resolve_session_agent_runtime(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                source=source, session_key=session_key, record_notice=False,
+            )
+        except AuthorityRefusal as exc:
+            logger.warning("Goal judge skipped: session runtime refused (%s)", exc.reason)
+            raise
+        except RuntimeError:
+            # Fall back to config without inheriting another session's runtime.
+            logger.warning("Goal judge: session runtime resolution failed, falling back to configured defaults",
+                           exc_info=True)
+            return auxiliary_client.scoped_runtime_main({})
+        return auxiliary_client.scoped_runtime_main({**runtime, "model": model})
+
     async def _post_turn_goal_continuation(
         self, *, session_entry: Any, source: Any, final_response: str,
         run_generation: int | None = None, turn_received_at: float | None = None, stop_epoch: int | None = None,
+        user_message: str | tuple[tuple[int, str], ...] = "",
     ) -> None:
         """Run the goal judge after a gateway turn (AFTER delivery) and, if still active, enqueue a
         continuation through the adapter FIFO so a simultaneous real user message takes priority.
@@ -373,14 +405,26 @@ class GatewayGoalsMixin:
         if turn_received_at is not None and turn_received_at < mgr.state.created_at:
             return
 
+        # A claimed event is constructed at dequeue. Only its original admission order
+        # tells us which parts were sent after the question, including across restarts.
+        if isinstance(user_message, tuple):
+            mark = mgr.state.blocker_seq if mgr.awaiting_user() else 0
+            user_message = "\n\n".join(text for seq, text in user_message
+                                       if mark is not None and seq > mark and isinstance(text, str))
+        elif mgr.awaiting_user() and not mgr.state.accepts_reply_at(turn_received_at):
+            user_message = ""
+
         # judge_goal() is a synchronous aux-LLM HTTP call (10-40 s; would block Discord heartbeats).
         # _run_in_executor_with_context carries the profile secret scope / aux runtime contextvars
         # without which aux credential resolution fails under multiplexing.
         def judge():  # a goal replaced while the judge ran keeps its row: no stale save or continuation
-            with mgr.unless_replaced():
-                return mgr.evaluate_after_turn(
-                    final_response or "", user_initiated=True,
+            with self._goal_judge_runtime(source, getattr(session_entry, "session_key", None)), mgr.unless_replaced():
+                result = mgr.evaluate_after_turn(
+                    final_response or "", user_initiated=bool(user_message), user_message=user_message,
                 )
+                if mgr.superseded:
+                    return mgr.continue_after_edit(result) or result
+                return result
         decision = await self._run_in_executor_with_context(
             judge,
         )
@@ -473,6 +517,9 @@ class GatewayGoalsMixin:
                     return "goal parked on a wait barrier"
             if count_active_delegations(sid):
                 return "a delegation of this session is still running"
+            if row_round and mgr.state.edited_round_key:
+                # The queued text predates the edit. Rebuild only this automatic wake, never user input.
+                event.text = mgr.next_continuation_prompt(queued=event.text)
             return ""
         try:
             reason = await cast("GatewayRunner", self)._run_in_executor_with_context(current)
@@ -528,6 +575,10 @@ class GatewayGoalsMixin:
         # folder is gone) is no evidence either (the TUI's hook skips it the same way): the tick is
         # released with no text, so a --until judge never grades it.
         failed = setup_ended or self._turn_failed()
+        # A turn the user stopped is no evidence either: its text is the interruption notice, so
+        # judging it re-admitted the continuation the user had just cancelled. The TUI's hook
+        # skips interrupted turns the same way.
+        no_evidence = failed or self._turn_interrupted()
         # The turn's tick claim; an unnamed internal wake (no message id) is None and may complete the
         # tick, any other turn ("") never does while a claim is held. A slash tick's turn carries an empty
         # claim: it was completed at dispatch.
@@ -535,15 +586,16 @@ class GatewayGoalsMixin:
         unnamed = not getattr(event, "message_id", None) and LOOP_TICK_METADATA not in meta
         tick = loop_tick_id(event) or (None if is_internal and unnamed else "")
         hooks = [("loop completion", functools.partial(self._post_turn_loop_completion, turn_id=tick))]
-        if final_text.strip() and not failed:
+        if final_text.strip() and not no_evidence:
             hooks.insert(0, ("goal continuation", functools.partial(
-                self._post_turn_goal_continuation, stop_epoch=stop_epoch, turn_received_at=getattr(event, "_received_at", None))))
+                self._post_turn_goal_continuation, stop_epoch=stop_epoch, user_message=_goal_reply(event, is_internal),
+                turn_received_at=getattr(event, "_received_at", None))))
         for label, hook in hooks:
             try:
                 # Both hooks may defer a notice into this turn's post-delivery slot: each needs
                 # the turn's generation or the chained bubble cleanup loses it.
                 await hook(session_entry=session_entry, source=source,
-                           final_response="" if failed else final_text,
+                           final_response="" if no_evidence else final_text,
                            run_generation=turn_run_generation(event))
             except Exception as exc:
                 logger.debug("%s hook failed: %s", label, exc)
@@ -562,10 +614,20 @@ class GatewayGoalsMixin:
     def _turn_failed() -> bool:
         """Whether the owner recorded this turn's result as failed (``session_ingress`` captures it
         around ``_handle_message``; turns outside an owner capture nothing)."""
+        return GatewayGoalsMixin._turn_result_flag("failed")
+
+    @staticmethod
+    def _turn_interrupted() -> bool:
+        """Whether this turn was stopped (a person's Stop, ``/stop``, a restart) rather than answered:
+        every stop path finishes with ``{interrupted: True, completed: False}``."""
+        return GatewayGoalsMixin._turn_result_flag("interrupted")
+
+    @staticmethod
+    def _turn_result_flag(flag: str) -> bool:
         from gateway.session_results import execution_result
         captured = execution_result.get() or {}
-        result = captured.get('terminal_result', captured.get('result'))
-        return isinstance(result, dict) and bool(result.get('failed'))
+        result = captured.get("terminal_result", captured.get("result"))
+        return isinstance(result, dict) and bool(result.get(flag))
 
     @staticmethod
     def _final_text_for_post_turn_hooks(agent_result, event=None) -> str:
@@ -602,7 +664,12 @@ class GatewayGoalsMixin:
         # The --until judge is a sync aux-LLM call — keep it off the event loop, but carry the
         # contextvars: a bare executor hop drops the profile HERMES_HOME override and secret scope,
         # so a served secondary's tick would be written into the DEFAULT profile's state.db.
-        decision = await self._run_in_executor_with_context(mgr.complete_tick, final_response or "")
+        def complete():
+            # Only a --until loop with a reply calls the judge: skip resolving the route otherwise.
+            judged = bool(getattr(state, "until", "") and (final_response or "").strip())
+            with self._goal_judge_runtime(source, getattr(session_entry, "session_key", None)) if judged else nullcontext():
+                return mgr.complete_tick(final_response or "")
+        decision = await self._run_in_executor_with_context(complete)
         msg = decision.get("message") or ""
         if msg and source is not None:
             await self._defer_goal_status_notice_after_delivery(source, msg, run_generation=run_generation)
@@ -685,6 +752,18 @@ class GatewayGoalsMixin:
             source.profile = profile  # the injected turn's runtime scope, as ``_loop_route_source`` pins it
         return source, entry.session_key
 
+    @staticmethod
+    def _slash_tick_source(source: Any, route: dict) -> Any:
+        """The source a slash-command tick runs its command as. The session's origin is whoever opened the
+        chat, so on its own a loop would have the opener's permissions, not those of whoever set it. A loop
+        with no saved setter (route-less, or no user id) runs under the origin's user id, as a person."""
+        from gateway.session_identity import replace_source
+        setter, is_bot = route.get("user_id"), bool(route.get("is_bot"))
+        if not (setter or is_bot) or setter == source.user_id:
+            return source if getattr(source, "is_bot", False) == is_bot else replace_source(source, is_bot=is_bot)
+        # The alternate id is the opener's, so it goes too.
+        return replace_source(source, is_bot=is_bot, user_id=setter, user_name=route.get("user_name"), user_id_alt=None)
+
     def _loop_tick_event(self, source: Any, wakeup: str, claim: Optional[str], sid: str, quiet: bool) -> Any:
         """The adapter-path tick turn: internal, carrying its claim token, and heartbeat-quiet when asked.
         A slash tick (completed at dispatch) carries ``""``: no claim to guard, and never another tick's."""
@@ -751,6 +830,14 @@ class GatewayGoalsMixin:
         # this a `hermes pause` would still start agent turns. Not claiming the tick keeps it due.
         if check_paused("loop", logger):
             return
+        # Only past the gates, and only a read: a paused or busy scan must not try the receipt every few seconds.
+        if not busy and route.get("chat_id") and source.platform == Platform.LOCAL:  # a route-less loop's chat is open
+            from gateway.session_local_recovery import local_session_deleted
+            if await self._run_in_executor_with_context(local_session_deleted, self, session_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                # The chat was deleted: nothing can ever run this loop, and it would come due forever (#155582).
+                logger.warning("loop wakeup: clearing the loop of %s: its chat was deleted", sid)
+                await self._run_in_executor_with_context(mgr.clear)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                return
         # fire_tick()/complete_tick() are writes (BEGIN IMMEDIATE) taking the SessionDB writer lock; a slow
         # writer elsewhere holding it while the loop thread blocked froze the gateway until the watchdog
         # fired. The context-preserving executor keeps the profile HERMES_HOME override under multiplex.
@@ -784,13 +871,14 @@ class GatewayGoalsMixin:
                 if busy:
                     mgr.abandon_tick()  # no committed input to queue behind yet: wait for idle (heartbeat's rule)
                     return
-                if not self._revived_sender_authorized(source, "loop", sid):
+                if not await self._authorize_source_prepared(source, lambda: self._revived_sender_authorized(source, "loop", sid)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                     mgr.abandon_tick()  # nothing ran; re-checked when the next interval is due
                     return
                 # A slash tick is completed below while its command's turn is only spawned: its claim is
                 # released by then, so the turn carries the empty one (the guard passes it, and its own
                 # post-turn hook never completes a later tick's claim).
-                await adapter.handle_message(self._loop_tick_event(source, wakeup, "" if slash else claim, sid, quiet))
+                tick_source = self._slash_tick_source(source, route) if slash else source
+                await adapter.handle_message(self._loop_tick_event(tick_source, wakeup, "" if slash else claim, sid, quiet))
             # A slash tick is completed here, at dispatch (caps + scheduling): a pure command never reaches
             # the post-turn completion hook, and a skill's spawned turn reaches it with the empty claim.
             if slash:
@@ -813,7 +901,7 @@ class GatewayGoalsMixin:
         profile's store is scanned under its own runtime scope (same shape as ``_handoff_watcher``),
         and each hit is fired against that profile's adapters."""
         from gateway.run import _async_profile_runtime_scope, _resolve_handoff_watch_scopes
-        from gateway.run_idle_gates import profile_has_active_loop
+        from gateway.run_idle_gates import profile_has_active_loop, scopes_with_work
         await asyncio.sleep(5)  # let platforms finish connecting
         warned_no_route: set = set()
 
@@ -841,12 +929,10 @@ class GatewayGoalsMixin:
             try:
                 # Multiplex resolution walks the filesystem off-loop; a stalled walk on the loop
                 # trips the loop-liveness watchdog (exit 75).
-                for profile_name, profile_home in await _resolve_handoff_watch_scopes(self):
-                    # Idle gate (run_idle_gates): skip the scope entry when the profile's store holds
-                    # no active loop. The root scan (None) is unscoped and stays cheap.
-                    if profile_home is not None and not await self._run_in_executor_with_context(
-                            profile_has_active_loop, profile_home):
-                        continue
+                # Idle gate (run_idle_gates): skip the scope entry when the profile's store holds
+                # no active loop. The root scan (None) is unscoped and stays cheap.
+                for profile_name, profile_home in await scopes_with_work(
+                        self, await _resolve_handoff_watch_scopes(self), profile_has_active_loop):
                     async with _scope(profile_home):
                         await _scan_one_store(profile_name)
             except Exception as exc:

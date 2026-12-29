@@ -4,9 +4,8 @@ Installed Desktop builds reach password-gated gateways (and Cloud agents signed 
 through the silent cookie flow) with Electron ``net.request``, which sends the session
 cookie but never an Origin. Those writes, ws-ticket mints included, are admitted on every
 surface; a 403 would read to Desktop as an expired session. The header shapes below are what
-Electron 40.10.2 sends on the wire. On the gateway's Webapp a browser page's write always
-carries Origin, so page-shaped requests from another origin stay refused there (the standalone
-dashboard keeps main's rule, pinned in ``test_dashboard_auth_middleware``).
+Electron 40.10.2 sends on the wire. A browser page sends Origin on writes, so both the
+standalone dashboard and the gateway Webapp can distinguish those from native requests.
 """
 from __future__ import annotations
 
@@ -103,8 +102,7 @@ def test_native_cookie_session_mints_tickets_writes_config_and_refreshes(passwor
     pytest.param(PLAIN_HTTP_REMOTE, {"Origin": "http://192.168.50.220:8080"}, id="http-sibling-port"),
     pytest.param(PLAIN_HTTP_REMOTE, {"Origin": "null"}, id="http-no-referrer-form"),
 ])
-@pytest.mark.parametrize("password_gate", ["webapp"], indirect=True)
-def test_page_shaped_cookie_writes_stay_refused_on_the_webapp(password_gate, base_url, headers):
+def test_page_shaped_cookie_writes_stay_refused(password_gate, base_url, headers):
     client = _signed_in(base_url)
 
     ticket = client.post("/api/auth/ws-ticket", headers=headers)

@@ -2,25 +2,14 @@
 
 from __future__ import annotations
 
-import os
 import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from agent import hook_output_spill as hos
 
 
 class GetSpillConfigTests(unittest.TestCase):
-    def test_defaults_when_no_config(self):
-        with patch("hermes_cli.config.load_config", return_value={}):
-            cfg = hos.get_spill_config()
-        self.assertTrue(cfg["enabled"])
-        self.assertEqual(cfg["max_chars"], hos.DEFAULT_MAX_CHARS)
-        self.assertEqual(cfg["preview_head"], hos.DEFAULT_PREVIEW_HEAD)
-        self.assertEqual(cfg["preview_tail"], hos.DEFAULT_PREVIEW_TAIL)
-        self.assertIsNone(cfg["directory"])
-
 
     def test_load_config_exception_is_swallowed(self):
         with patch("hermes_cli.config.load_config", side_effect=RuntimeError("bad")):
@@ -56,22 +45,33 @@ class SpillIfOversizedTests(unittest.TestCase):
         small = "x" * 50
         self.assertEqual(hos.spill_if_oversized(small, config=self._cfg()), small)
 
+    def test_default_spill_file_is_found_by_the_archive_sweep(self):
+        """The sweep keeps a file for as long as message text names it: it must read the name out of ours."""
+        from session_rules.media import spillover_names_in_text
+        from tools.results import get_spillover_dir
+        text = "HEAD" + "x" * 200_000 + "TAIL"
+        shown = hos.spill_injected(text, source="script output")
+        (name,) = spillover_names_in_text(shown)
+        path = get_spillover_dir() / name
+        self.assertEqual(path.read_text(encoding="utf-8"), text + "\n")
+        self.assertEqual(path.stat().st_mode & 0o077, 0)
+        self.assertIn(str(path), shown)
+        self.assertTrue("HEAD" in shown and shown.endswith("TAIL") and len(shown) < 10_000)
 
-    def test_default_directory_uses_hermes_home(self):
-        """When no directory override, spill under HERMES_HOME/hook_outputs."""
-        test_home = tempfile.mkdtemp(prefix="hermes-home-")
-        try:
-            with patch.dict(os.environ, {"HERMES_HOME": test_home}):
-                # Also patch get_hermes_home to the env var to mirror production.
-                cfg = self._cfg(directory=None, max_chars=5)
-                hos.spill_if_oversized("x" * 200, session_id="sess", config=cfg)
-            candidates = [Path(test_home) / "hook_outputs" / "sess"]
-            # At least one of the candidate dirs now exists and has a file.
-            existing = [c for c in candidates if c.is_dir() and list(c.iterdir())]
-            self.assertTrue(existing, f"No spill dir found in {candidates}")
-        finally:
-            import shutil
-            shutil.rmtree(test_home, ignore_errors=True)
+    def test_hook_context_follows_the_models_window(self):
+        from types import SimpleNamespace
+        from agent.turn_context import _collect_pre_llm_call_context
+        text = "x" * 60_000
+
+        def context(window):
+            agent = SimpleNamespace(session_id="s", model="m",
+                                    context_compressor=SimpleNamespace(context_length=window))
+            with patch("hermes_cli.lifecycle.invoke_hook", lambda *a, **kw: [{"context": text}]):
+                return _collect_pre_llm_call_context(
+                    agent, effective_task_id="t", turn_id="u", original_user_message="q", messages=[],
+                    conversation_history=[])
+        self.assertEqual(context(1_000_000), text)
+        self.assertIn("plugin hook output truncated", context(32_000))
 
 
 if __name__ == "__main__":

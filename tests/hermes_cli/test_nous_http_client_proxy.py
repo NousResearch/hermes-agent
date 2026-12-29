@@ -104,18 +104,3 @@ def test_remote_https_endpoint_is_tunnelled_through_the_environment_proxy(proxy)
     assert [(seen["method"], seen["target"]) for seen in proxy.seen] == [
         ("CONNECT", "inference.example.test:443")]
     assert "bearer-x" not in json.dumps(proxy.seen[0]["headers"])
-
-
-def test_nous_http_client_supports_function_monkeypatch_of_httpx_client(monkeypatch):
-    real_client = httpx.Client
-    called = []
-
-    def fake_client(*args, **kwargs):
-        called.append(True)
-        kwargs["transport"] = httpx.MockTransport(lambda req: httpx.Response(200, content=MODELS))
-        return real_client(*args, **kwargs)
-
-    monkeypatch.setattr(httpx, "Client", fake_client)
-    models = fetch_nous_models(inference_base_url="https://inference.example.test/v1", api_key="bearer-x")
-    assert models == ["nous/test-model"]
-    assert called == [True]

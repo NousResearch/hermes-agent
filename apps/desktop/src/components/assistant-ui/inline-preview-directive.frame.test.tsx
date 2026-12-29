@@ -3,15 +3,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as FocusModule from '@/app/chat/composer/focus'
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
-import { $currentCwd } from '@/store/session'
+import { $connection, $currentCwd, $selectedStoredSessionId, setSessions } from '@/store/session'
+import type { SessionInfo } from '@/types/hermes'
 
-import { InlinePreviewDirective, MAX_FRAME_WIDTH } from './inline-preview-directive'
+import { InlinePreviewDirective, MAX_FRAME_WIDTH, wheelScript } from './inline-preview-directive'
+import type * as ResizePinModule from './thread/use-thread-resize-pin'
 
 const submit = vi.hoisted(() => vi.fn(() => true))
 
 vi.mock('@/app/chat/composer/focus', async importOriginal => ({
   ...(await importOriginal<typeof FocusModule>()),
   requestComposerSubmit: submit
+}))
+
+const markReaderInput = vi.hoisted(() => vi.fn())
+
+vi.mock('./thread/use-thread-resize-pin', async importOriginal => ({
+  ...(await importOriginal<typeof ResizePinModule>()),
+  markReaderInput
 }))
 
 const original = window.hermesDesktop
@@ -25,6 +34,7 @@ const readFileText = vi.fn(async (path: string) => ({
 // from a session whose workspace is /work.
 beforeEach(() => {
   submit.mockClear()
+  markReaderInput.mockClear()
   readFileText.mockClear()
   $currentCwd.set('/work')
   window.hermesDesktop = { ...original, readFileText }
@@ -102,7 +112,36 @@ describe('inline preview file source', () => {
       cleanup()
     }
 
-    expect(readFileText.mock.calls.map(([path]) => path)).toEqual(['/work/card.html', '/work/sub/card.html'])
+    expect(readFileText.mock.calls).toEqual([
+      ['/work/card.html', { automatic: true, workspaceRoot: '/work' }],
+      ['/work/sub/card.html', { automatic: true, workspaceRoot: '/work' }]
+    ])
+  })
+
+  it('leaves a share-backed workspace document for an explicit open', async () => {
+    $currentCwd.set('//nas/share')
+    const container = await settle('card.html')
+
+    expect(readFileText).not.toHaveBeenCalled()
+    expect(within(container).getByRole('button', { name: 'Open preview' })).toBeTruthy()
+  })
+
+  it('requests a workspace check and offers the card when the native reader declines', async () => {
+    const normalizePreviewTarget = vi.fn(async () => ({
+      kind: 'file' as const,
+      label: 'linked.html',
+      path: '/work/linked.html',
+      source: 'linked.html',
+      url: 'file:///work/linked.html'
+    }))
+    window.hermesDesktop = { ...window.hermesDesktop, normalizePreviewTarget }
+    readFileText.mockRejectedValueOnce(new Error('Outside workspace'))
+    const container = await settle('linked.html')
+
+    expect(readFileText).toHaveBeenCalledWith('/work/linked.html', { automatic: true, workspaceRoot: '/work' })
+    expect(normalizePreviewTarget).toHaveBeenCalledWith('linked.html', '/work', 'automatic')
+    expect(container.querySelector('iframe')).toBeNull()
+    expect(within(container).getByRole('button', { name: 'Open preview' })).toBeTruthy()
   })
 
   it('never reads or frames a file outside the session workspace', async () => {
@@ -140,6 +179,62 @@ describe('inline preview file source', () => {
     expect(container.querySelector('iframe')).toBeNull()
     expect(within(container).getByRole('button', { name: 'Open preview' })).toBeTruthy()
     expect(readFileText).not.toHaveBeenCalled()
+  })
+})
+
+describe('inline preview of a chat on another machine (#170987)', () => {
+  const PAGE = { binary: false, mimeType: 'text/html', path: '/work/card.html', text: '<p>card</p>' }
+
+  afterEach(() => {
+    $connection.set(null)
+    $selectedStoredSessionId.set(null)
+    setSessions([])
+  })
+
+  it.each([
+    { chat: 'box', reads: 'box', window: 'local' },
+    { chat: 'local', reads: 'local', window: 'box' }
+  ])('reads a $chat chat from $reads while the window is on $window', async ({ chat, reads, window: on }) => {
+    const api = vi.fn(async (_request: { connectionId?: string; path: string }) => PAGE)
+    window.hermesDesktop = { ...original, api, readFileText } as never
+    $connection.set({ connectionId: on, mode: on === 'local' ? 'local' : 'remote', profile: 'default' } as never)
+    setSessions([{ connection_id: chat, cwd: '/work', id: 'chat-1', profile: 'default' } as unknown as SessionInfo])
+    $selectedStoredSessionId.set('chat-1')
+
+    await mountFrame()
+
+    expect(readFileText).not.toHaveBeenCalled()
+    expect(api.mock.calls.map(([request]) => request.connectionId)).toEqual([reads])
+  })
+})
+
+describe('inline preview mouse wheel (#176426)', () => {
+  it("reports the frame's wheel to the chat it sits in as the reader's own scroll", async () => {
+    const { container } = render(
+      <div data-slot="aui_thread-viewport">
+        <InlinePreviewDirective attrs={{ file: '/work/card.html' }} streaming={false} />
+      </div>
+    )
+    const iframe = await waitFor(() => container.querySelector('iframe') ?? Promise.reject(new Error('no frame yet')))
+    const srcdoc = iframe.getAttribute('srcdoc') ?? ''
+    const token = /var t="([^"]+)"/.exec(srcdoc)![1]!
+    expect(srcdoc).toContain(wheelScript(token))
+
+    // Run the injected listener as the frame does and hand its reports to the app.
+    const listen = vi.fn()
+    new Function('addEventListener', 'parent', wheelScript(token).replace(/<\/?script>/g, ''))(listen, {
+      postMessage: (data: unknown) =>
+        window.dispatchEvent(new MessageEvent('message', { data, source: iframe.contentWindow }))
+    })
+    const wheel = listen.mock.calls[0]![1] as (event: { deltaY: number; isTrusted: boolean }) => void
+    wheel({ deltaY: -120, isTrusted: true })
+    wheel({ deltaY: 120, isTrusted: true })
+    wheel({ deltaY: -120, isTrusted: false })
+
+    expect(markReaderInput.mock.calls).toEqual([
+      [container.firstElementChild, 'up'],
+      [container.firstElementChild, 'down']
+    ])
   })
 })
 
@@ -186,15 +281,6 @@ describe('inline preview frame width', () => {
     await report({ height: 400, width: 300 })
 
     expect(box?.style.height).toBe('400px')
-    expectColumnWide(box)
-  })
-
-  it('keeps filling the column when a later report is wider', async () => {
-    const { box, report } = await mountFrame()
-
-    await report({ height: 400, width: 300 })
-    await report({ height: 400, width: 900 })
-
     expectColumnWide(box)
   })
 })

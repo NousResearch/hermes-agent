@@ -27,6 +27,8 @@ from tools.results import (
     generate_preview,
     get_spillover_dir,
     maybe_persist_tool_result,
+    pageable_archive_text,
+    write_pruned_original,
 )
 
 # ── generate_preview ──────────────────────────────────────────────────
@@ -248,7 +250,7 @@ class TestMaybePersistToolResult:
             threshold=30_000,
         )
         assert PERSISTED_OUTPUT_TAG in result
-        assert "tc_456.txt" in result
+        assert "tc_456_" in result
         assert len(result) < len(content)
 
     def test_persists_unwrapped_content_via_stdin(self):
@@ -426,7 +428,7 @@ class TestSpillover:
         )
         assert PERSISTED_OUTPUT_TAG in result
         assert "could not be saved" not in result
-        spill_file = get_spillover_dir() / "tc_mcp_1.txt"
+        spill_file = next(get_spillover_dir().glob("tc_mcp_1_*.txt"))
         assert spill_file.exists()
         assert spill_file.read_text(encoding="utf-8") == content
         assert str(spill_file) in result
@@ -446,7 +448,7 @@ class TestSpillover:
             threshold=30_000,
         )
         assert PERSISTED_OUTPUT_TAG in result
-        assert (get_spillover_dir() / "tc_local_1.txt").exists()
+        assert list(get_spillover_dir().glob("tc_local_1_*.txt"))
         env.execute.assert_not_called()
 
     def test_remote_env_probe_success_references_mounted_path(self):
@@ -465,7 +467,7 @@ class TestSpillover:
         )
         assert PERSISTED_OUTPUT_TAG in result
         # Canonical host copy always exists now.
-        assert (get_spillover_dir() / "tc_remote_1.txt").exists()
+        assert list(get_spillover_dir().glob("tc_remote_1_*.txt"))
         # Only the readability probe ran — no cat-into-sandbox call.
         assert env.execute.call_count == 1
         assert "test -r" in env.execute.call_args[0][0]
@@ -489,10 +491,10 @@ class TestSpillover:
             threshold=30_000,
         )
         assert PERSISTED_OUTPUT_TAG in result
-        assert "/tmp/hermes-results/tc_remote_2.txt" in result
+        assert "/tmp/hermes-results/tc_remote_2_" in result
         assert env.execute.call_count == 3
         # Host canonical copy exists regardless.
-        assert (get_spillover_dir() / "tc_remote_2.txt").exists()
+        assert list(get_spillover_dir().glob("tc_remote_2_*.txt"))
 
     def test_spillover_write_failure_falls_back_to_inline(self, monkeypatch):
         import tools.results as trs
@@ -622,7 +624,7 @@ class TestSpillover:
         )
 
         assert not old.exists()
-        assert (spill_dir / "tc_prune_1.txt").exists()
+        assert list(spill_dir.glob("tc_prune_1_*.txt"))
 
     def test_read_file_on_pruned_archive_says_expired(self, tmp_path, monkeypatch):
         """A pruned archive's pointer read via read_file says "expired", not a generic miss;
@@ -652,6 +654,61 @@ class TestPageableText:
 
     def test_single_result_envelope_is_unwrapped(self):
         assert _pageable_text(json.dumps({"result": "line one\nline two"})).content == "line one\nline two"
+
+    def test_literal_mcp_trailer_is_not_structured_metadata(self):
+        marker = "\n\n<mcp-result-metadata>\n"
+        end = "\n</mcp-result-metadata>\n"
+        fields = {"structuredContent": {"status": "pass"}}
+        rendered = _pageable_text(json.dumps({"result": "report", **fields})).content
+        assert rendered == "report" + marker + json.dumps(fields, indent=1) + end
+        for text in (rendered, rendered + marker + "{}" + end, "π\n" + rendered):
+            for extras in ({}, fields):
+                page = _pageable_text(json.dumps({"result": text, **extras}))
+                body, sep, trailer = page.content.rpartition(marker)
+                assert sep and body == text
+                assert trailer.endswith(end) and json.loads(trailer[:-len(end)]) == extras
+
+    @pytest.mark.parametrize("value", ["see <mcp-result-metadata> for details", "\n\n<mcp-result-metadata>\n",
+                                       "\u2028\u2028<mcp-result-metadata>\u2028"])
+    def test_json_mentioning_mcp_tag_stays_parseable(self, value):
+        report = {"label": value, "rows": list(range(11000))}
+        text = json.dumps(report, indent=1, ensure_ascii=False)
+        page = _pageable_text(json.dumps({"result": text}))
+        assert json.loads(page.content) == report
+        assert page.content == text and not page.preview_lead
+
+    def test_json_marker_check_does_not_convert_large_integers(self):
+        text = '{"label":"\u2028\u2028<mcp-result-metadata>\u2028","large":' + '9' * 5000 + '}'
+        page = _pageable_text(json.dumps({"result": text}))
+        assert page.content == text and not page.preview_lead
+
+    def test_mcp_fields_cannot_insert_marker_lines_in_numbered_view(self):
+        value = "α\u2028<mcp-result-metadata>\x85\\u2028\u2029β"
+        fields = {"structuredContent": {value: [value]}, "_meta": {"label": value}}
+        view, _ = pageable_archive_text(json.dumps({"result": "report", **fields}), "archive.json", 2000)
+        lines = view.splitlines()
+        assert lines.count("<mcp-result-metadata>") == 1
+        assert json.loads("\n".join(lines[3:-1])) == fields
+        assert "α" in view
+
+    def test_deep_report_and_quoted_copy_remain_distinct(self):
+        depth = 20000
+        text = "[" * depth + '"' + "x" * 51000 + '"' + "]" * depth
+        actual = _pageable_text(json.dumps({"result": text, "structuredContent": {"status": "pass"}}))
+        literal = _pageable_text(json.dumps({"result": actual.content}))
+        assert literal.text == actual.content
+        assert literal.trail.endswith("\n{}\n</mcp-result-metadata>\n")
+        valid = text.replace("xxx", "\u2028\u2028<mcp-result-metadata>\u2028", 1)
+        assert _pageable_text(json.dumps({"result": valid})).content == valid
+
+    @pytest.mark.parametrize("ending", ["", "\n"])
+    @pytest.mark.parametrize("gap", ["\n", "\n\n"])
+    def test_xml_root_named_like_metadata_stays_parseable(self, ending, gap):
+        text = ('<?xml version="1.0"?>' + gap + '<mcp-result-metadata>\n{part one}\n' + '<entry>example</entry>\n' * 2500
+                + '{part two}\n</mcp-result-metadata>' + ending)
+        for report in (text, text.replace("{part one}", '{\n "structuredContent": ').replace("{part two}", "}")):
+            page = _pageable_text(json.dumps({"result": report}))
+            assert page.content == report and not page.preview_lead
 
     def test_envelope_metadata_is_kept_after_the_text(self):
         out = _pageable_text(json.dumps({"result": "text\n", "structuredContent": {"answer": 42}})).content
@@ -696,12 +753,88 @@ class TestMcpEnvelopeSpillover:
             env=None, threshold=30_000)
 
         assert PERSISTED_OUTPUT_TAG in result
-        spill_file = get_spillover_dir() / "tc_mcp_text.txt"
+        spill_file = next(get_spillover_dir().glob("tc_mcp_text_*.txt"))
         assert spill_file.read_text(encoding="utf-8") == markdown
         # read_file offset/limit is only usable if the preview is the text too.
         preview = result.split("Preview (first", 1)[1]
         assert "# Research guide" in preview
         assert "\\n" not in preview
+
+    @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r", "\u2028", "\x85"])
+    @pytest.mark.parametrize("strip_final", [False, True])
+    def test_archive_read_distinguishes_quoted_trailer(self, newline, strip_final):
+        from tools.builtin.files.tool import read_file_tool
+
+        actual = json.dumps({"result": "row α", "structuredContent": {"status": "pass"}})
+        quote = _pageable_text(actual).content
+        if strip_final:
+            quote = quote.rstrip("\n")
+        quote = quote.replace("\n", newline)
+        literal = json.dumps({"result": quote})
+        pages = []
+        for i, raw in enumerate((actual, literal)):
+            path, _ = write_pruned_original(raw, "report", "mcp__test__report", str(i))
+            with open(path, "rb") as archive:
+                assert archive.read() == raw.encode()
+            pages.append(json.loads(read_file_tool(path, task_id="archive_quote"))["content"])
+        assert pages[0] != pages[1]
+        assert "Only the final" in pages[1] and "Only the final" not in pages[0]
+        assert _pageable_text(literal).text == quote
+
+    def test_quoted_boundary_explained_in_preview_and_pruned_view(self):
+        report = "body line\n" * 5000
+        for quoted, suffix in [(True, "\n\n<mcp-result-metadata>\n{}\n</mcp-result-metadata>\n"),
+                               (False, "see <mcp-result-metadata> for details")]:
+            raw = json.dumps({"result": report + suffix})
+            preview = maybe_persist_tool_result(content=raw, tool_name="mcp__probe__report",
+                                               tool_use_id=f"tc_quote_{quoted}", env=None, threshold=30000)
+            view, _ = pageable_archive_text(raw, "archive.json", 2000)
+            notice = "Only the final <mcp-result-metadata> block is metadata"
+            assert (notice in preview) == quoted
+            assert view.startswith(notice) == quoted
+            assert view.endswith(_pageable_text(raw).content)
+
+    def test_unicode_metadata_does_not_clip_plain_spill(self):
+        label = "a" * 1976 + "\u2028ENDVALUE"
+        raw = json.dumps({"result": "line\n" * 9000, "structuredContent": {"label": label}})
+        preview = maybe_persist_tool_result(content=raw, tool_name="mcp__probe__report",
+                                            tool_use_id="tc_unicode", env=None)
+        from tools.builtin.files.tool import read_file_tool
+        page = json.loads(read_file_tool(extract_persisted_path(preview), offset=9001, limit=20,
+                                         task_id="unicode_spill"))
+        assert "ENDVALUE" in page["content"] and not page.get("truncated_lines")
+
+    def test_wrapping_cannot_turn_quoted_fields_into_real_fields(self):
+        body = "z" * 2001 + "\n" + "x" * 2000
+        actual = json.dumps({"result": body, "structuredContent": {"status": "pass"}})
+        literal = json.dumps({"result": body + "\u2028" + _pageable_text(actual).trail[2:]})
+        real, quoted = [pageable_archive_text(raw, "a.json", 2000)[0] for raw in (actual, literal)]
+        assert real.splitlines() != quoted.splitlines()
+
+    @pytest.mark.parametrize("width", [32, 80, 2000])
+    def test_copy_of_wrapped_escape_is_not_metadata(self, width):
+        def view(raw):
+            return pageable_archive_text(raw, "report.json", width)[0].splitlines()
+
+        xml = ('<?xml version="1.0"?>\n\n<mcp-result-metadata>\n{\n<entry>' + "a" * (width - 15)
+               + '</entry>\n}\n</mcp-result-metadata>')
+        assert view(json.dumps({"result": xml})) == xml.splitlines()
+        for suffix in ("\nB", "\tB", "\\B", "\x01B"):
+            field = "A" * (width - len('  "s": "') - 1) + suffix
+            original = json.dumps({"result": "report", "structuredContent": {"s": field}})
+            lines = view(original)
+            assert lines[5].endswith("\\")
+            assert view(json.dumps({"result": "\n".join(lines)})) != lines
+
+    def test_wrap_inside_quoted_object_header(self):
+        for sep in ("\u2028", "\x85", "\r", "\v"):
+            prefix = sep * 2 + "<mcp-result-metadata>" + sep + "{"
+            body = "y" * 2001 + "\n" + "x" * (2000 - len(prefix))
+            real = json.dumps({"result": body, "structuredContent": {"status": "pass"}})
+            rest = _pageable_text(real).trail.split("{\n", 1)[1]
+            literal = json.dumps({"result": body + prefix + rest})
+            a, b = [pageable_archive_text(r, "a.json", 2000)[0] for r in (real, literal)]
+            assert a.splitlines() != b.splitlines()
 
     def test_metadata_survives_after_the_text(self):
         markdown = "body line\n" * 5_000
@@ -710,7 +843,7 @@ class TestMcpEnvelopeSpillover:
             content=envelope, tool_name="mcp__archive__structured", tool_use_id="tc_mcp_meta",
             env=None, threshold=30_000)
 
-        spill = (get_spillover_dir() / "tc_mcp_meta.txt").read_text(encoding="utf-8")
+        spill = next(get_spillover_dir().glob("tc_mcp_meta_*.txt")).read_text(encoding="utf-8")
         text, _, tail = spill.partition("\n\n<mcp-result-metadata>\n")
         assert text == markdown
         assert json.loads(tail.split("\n</mcp-result-metadata>")[0]) == {"structuredContent": {"count": 5_000}}
@@ -723,7 +856,7 @@ class TestMcpEnvelopeSpillover:
             env=None, threshold=30_000)
 
         assert PERSISTED_OUTPUT_TAG in result
-        spill = (get_spillover_dir() / "tc_terminal_text.txt").read_text(encoding="utf-8")
+        spill = next(get_spillover_dir().glob("tc_terminal_text_*.txt")).read_text(encoding="utf-8")
         head, _, text = spill.partition("\n</tool-result-metadata>\n\n")
         assert text == output
         assert json.loads(head.removeprefix("<tool-result-metadata>\n")) == {
@@ -750,7 +883,7 @@ class TestMcpEnvelopeSpillover:
         preview = result.split("Preview (first", 1)[1]
         assert body[:1_000] in preview
         assert '"name": "big-skill"' in preview
-        spill = (get_spillover_dir() / "tc_skill_layout.txt").read_text(encoding="utf-8")
+        spill = next(get_spillover_dir().glob("tc_skill_layout_*.txt")).read_text(encoding="utf-8")
         head, _, rest = spill.partition("\n</tool-result-metadata>\n\n")
         text, _, tail = rest.partition("\n\n<tool-result-metadata>\n")
         assert text == body
@@ -783,14 +916,14 @@ class TestMcpEnvelopeSpillover:
             maybe_persist_tool_result(
                 content=content, tool_name="terminal", tool_use_id=tool_use_id,
                 env=None, threshold=1)
-            assert (get_spillover_dir() / f"{tool_use_id}.txt").read_text(encoding="utf-8") == content
+            assert next(get_spillover_dir().glob(f"{tool_use_id}_*.txt")).read_text(encoding="utf-8") == content
 
     def test_structured_content_only_result_still_verbatim(self):
         content = json.dumps({"result": {"blob": "z" * 40_000}})
         maybe_persist_tool_result(
             content=content, tool_name="mcp__archive__opaque", tool_use_id="tc_mcp_opaque",
             env=None, threshold=30_000)
-        assert (get_spillover_dir() / "tc_mcp_opaque.txt").read_text(encoding="utf-8") == content
+        assert next(get_spillover_dir().glob("tc_mcp_opaque_*.txt")).read_text(encoding="utf-8") == content
 
     def test_sandbox_write_carries_pageable_text(self):
         env = MagicMock()  # not a LocalEnvironment -> remote path
@@ -818,7 +951,7 @@ class TestMcpEnvelopeSpillover:
         enforce_turn_budget(msgs, env=None, config=BudgetConfig(turn_budget=10_000))
 
         assert PERSISTED_OUTPUT_TAG in msgs[0]["content"]
-        assert (get_spillover_dir() / "tc_budget_mcp.txt").read_text(encoding="utf-8") == markdown
+        assert next(get_spillover_dir().glob("tc_budget_mcp_*.txt")).read_text(encoding="utf-8") == markdown
 
     def test_failing_build_tail_rides_the_preview(self):
         """The reporter's test scenario on #126532: a failing build's error line sits at the
@@ -837,7 +970,7 @@ class TestMcpEnvelopeSpillover:
         assert "TAIL_ERROR_MARKER" in result
         assert "chars elided" in result
         # The elision is preview-only: the spilled file keeps every line.
-        persisted = (get_spillover_dir() / "tc_term_tail.txt").read_text(encoding="utf-8")
+        persisted = next(get_spillover_dir().glob("tc_term_tail_*.txt")).read_text(encoding="utf-8")
         assert "chars elided" not in persisted
         assert persisted.count("filler line") == 4_000
 
@@ -852,7 +985,7 @@ class TestMcpEnvelopeSpillover:
         preview = result.split("Preview (first", 1)[1]
         assert "ZeroDivisionError: LAST_LINE" in preview
         assert '"kernel"' not in preview
-        spill = (get_spillover_dir() / "tc_exec_tail.txt").read_text(encoding="utf-8")
+        spill = next(get_spillover_dir().glob("tc_exec_tail_*.txt")).read_text(encoding="utf-8")
         assert spill.index("LAST_LINE") < spill.index('"kernel"')
 
     def test_failed_save_preview_points_to_no_file(self, monkeypatch):

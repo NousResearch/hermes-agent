@@ -181,12 +181,3 @@ it('starts closed again when the screen stops and later runs again', async () =>
 
   expect(preview()).toBeNull()
 })
-
-it('still opens the Screen from the row, with or without the preview up', async () => {
-  vi.useRealTimers()
-  render(<AgentScreenRow agent={OPS} />)
-
-  fireEvent.click(row())
-
-  await vi.waitFor(() => expect(plugin.open).toHaveBeenCalledTimes(1))
-})

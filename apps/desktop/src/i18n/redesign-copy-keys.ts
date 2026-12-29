@@ -9,6 +9,8 @@ import { isRecord } from '@hermes/shared/i18n'
 
 import { agentSettingsCopy } from '@/app/agent-settings/copy'
 import { agentDirectoryCopy } from '@/app/agent-settings/directory-copy'
+import { lightRipgrepCopy } from '@/app/agent-settings/light-ripgrep-copy'
+import { lightToolsCopy } from '@/app/agent-settings/light-tools-copy'
 import { overviewActionsCopy } from '@/app/agent-settings/overview-actions-copy'
 import { agentOverviewCopy } from '@/app/agent-settings/overview-copy'
 import { agentSettingsEditorCopy } from '@/app/agent-settings/settings-copy'
@@ -36,10 +38,12 @@ import { appearanceOverviewCopy } from '@/app/settings/appearance-overview-copy'
 import { appearanceThemeCopy } from '@/app/settings/appearance-theme-copy'
 import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
 import { machineVersionCopy } from '@/app/settings/machine-version-copy'
+import { rareFieldsCopy } from '@/app/settings/rare-fields-copy'
 import { redesignNavigationCopy } from '@/app/settings/redesign-navigation-copy'
 import { settingsHomeCopy } from '@/app/settings/settings-home-copy'
 import { settingsPagesCopy } from '@/app/settings/settings-pages-copy'
 import { voiceKindsCopy } from '@/app/settings/voice-kinds-copy'
+import { lightSetupCopy } from '@/components/remote-setup/light-setup-copy'
 
 import type { RedesignCopy } from './redesign-copy'
 
@@ -62,6 +66,9 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   firstTimeCopy,
   hiddenAgentCopy,
   libraryCopy,
+  lightRipgrepCopy,
+  lightSetupCopy,
+  lightToolsCopy,
   machineVersionCopy,
   newSessionCopy,
   overviewActionsCopy,
@@ -70,6 +77,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   portalBranchCopyFor,
   portalProjectsCopy,
   portalStatusBarCopy,
+  rareFieldsCopy,
   readingWidthLabels,
   redesignNavigationCopy,
   routinesCopy,

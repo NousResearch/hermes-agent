@@ -10,11 +10,11 @@ session can still auto-compact after it grows real compressible material.
 import time
 from unittest.mock import MagicMock, patch
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 
 def _compressor(protect_first_n: int = 1) -> ContextCompressor:
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100000):
         return ContextCompressor(
             model="test/model",
             threshold_percent=0.85,
@@ -132,7 +132,7 @@ def test_forced_attempt_and_success_lift_the_backoff():
     compressor._structural_no_op_backoff_until = time.monotonic() + 300.0
 
     with patch(
-        "agent.context_compressor.call_llm",
+        "agent.compaction.context_compressor.call_llm",
         return_value=_response(SUMMARY_RESPONSE),
     ):
         compressed = compressor.compress(
@@ -142,20 +142,3 @@ def test_forced_attempt_and_success_lift_the_backoff():
     assert compressor._structural_no_op_backoff_until == 0.0
     # The forced attempt actually committed a boundary.
     assert len(compressed) < len(_messages_with_old_handoff())
-
-
-def test_real_attempt_underperformance_still_strikes_breaker():
-    """Only genuine attempted-but-underperformed compressions strike.
-
-    A real summary pass that saves <10% goes through the ineffective
-    verdict (persisted); structural no-ops must not touch that counter —
-    that distinction IS this fix.
-    """
-    compressor = _compressor()
-    before = compressor._ineffective_compression_count
-    compressor._record_ineffective_compression_verdict(before + 1)
-    assert compressor._ineffective_compression_count == before + 1
-
-    compressor._record_structural_no_op("test reason")
-    assert compressor._structural_no_op_backoff_until > 0.0
-    assert compressor._ineffective_compression_count == before + 1

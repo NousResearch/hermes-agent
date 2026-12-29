@@ -56,17 +56,23 @@ class ImportEntry:
     exit_code: Optional[int] = None
     source: Optional[str] = None
     plain_restore_started: bool = False
+    #: ``"profiles"``: agents added beside this machine's own (``web_routers/transfer.py``), which
+    #: replaces nothing; ``result`` then holds what it created, so its undo removes exactly those.
+    kind: Optional[str] = None
+    result: Optional[dict[str, Any]] = None
 
     @classmethod
     def parse(cls, raw: Any) -> Optional[ImportEntry]:
         if not isinstance(raw, dict) or not isinstance(raw.get("pid"), int):
             return None
-        optional = {"action_id": str, "start_time": int, "undo_archive": str, "exit_code": int, "source": str}
+        optional = {"action_id": str, "start_time": int, "undo_archive": str, "exit_code": int, "source": str,
+                    "kind": str, "result": dict}
         if any(raw.get(key) is not None and not isinstance(raw[key], kind) for key, kind in optional.items()):
             return None
         return cls(raw.get("action_id"), raw["pid"], raw.get("start_time"), bool(raw.get("keep_host")),
                    raw.get("undo_archive"), raw.get("exit_code"), raw.get("source"),
-                   bool(raw.get("plain_restore_started", True)))  # older records cannot rule out partial writes
+                   bool(raw.get("plain_restore_started", True)),  # older records cannot rule out partial writes
+                   raw.get("kind"), raw.get("result"))
 
     @property
     def finished(self) -> bool:
@@ -136,10 +142,39 @@ def undo_superseded(home: Path, archive: str) -> bool:
     return True
 
 
+def _undo_outstanding(entry: ImportEntry) -> bool:
+    """A copy of agents (``kind="profiles"``) with an agent its Undo has not removed: its entry is
+    that Undo's only record, so it is never pruned like replacement history."""
+    if entry.kind != "profiles" or not isinstance(entry.result, dict):
+        return False
+    undone = {str(name) for name in entry.result.get("undone") or []}
+    return any(isinstance(item, dict) and str(item.get("name")) not in undone
+               for item in entry.result.get("created") or [])
+
+
 def _write(home: Path, entries: list[ImportEntry]) -> None:
-    # A burst of direct CLI starts must not evict an active dashboard reservation.
-    retained = [entry for entry in entries[:-_KEPT] if entry.live()] + entries[-_KEPT:]
+    # A burst of direct CLI starts must not evict an active dashboard reservation, nor the record a
+    # copy of agents still needs for its Undo.
+    retained = [entry for entry in entries[:-_KEPT] if entry.live() or _undo_outstanding(entry)] + entries[-_KEPT:]
     atomic_json_write(record_path(home), [asdict(entry) for entry in retained])
+
+
+def register_in_process(home: Path, action_id: str, kind: str) -> None:
+    """An operation this dashboard runs itself (no child): live while this process runs and it has no
+    exit code, so it holds the one-import-at-a-time reservation. Call under :func:`record_lock`."""
+    entry = ImportEntry(action_id, os.getpid(), get_process_start_time(os.getpid()), False, kind=kind, result={})
+    _write(home, [*read_record(home), entry])
+
+
+def update_entry(home: Path, action_id: str, **change: Any) -> None:
+    """Apply *change* to the entry *action_id* names."""
+    with record_lock(home):
+        entries = list(read_record(home))
+        for index in range(len(entries) - 1, -1, -1):
+            if entries[index].action_id == action_id:
+                entries[index] = replace(entries[index], **change)
+                _write(home, entries)
+                return
 
 
 def register_child(home: Path, action_id: str, pid: int, keep_host: bool) -> None:
@@ -158,12 +193,31 @@ def _begin(home: Path, keep_host: bool) -> bool:
                 # orphan, even if a replacement dashboard already retried the same key.
                 entry = find(home, action_id)
                 return entry is not None and entry.pid == pid and entry.live()
+            # A direct CLI import takes the same one-at-a-time reservation the dashboard's do: never
+            # while another import, or a copy of agents the dashboard runs itself, is still running.
+            busy = running(home)
+            if busy is not None:
+                print("Another import is still running on this agent; nothing was restored.", file=sys.stderr)
+                return False
             entry = ImportEntry(None, pid, get_process_start_time(pid), keep_host)
             _write(home, [*read_record(home), entry])
+    except TimeoutError:
+        # The record is busy (a dashboard import holds its lock): never proceed beside it.
+        print("This agent's import record is busy (another import is starting); nothing was restored.",
+              file=sys.stderr)
+        return False
     except OSError as exc:
         _warn(exc)
-        return not action_id  # only direct CLI imports may proceed without a record
+        # Only a record store that is missing or cannot be locked here at all lets a direct CLI
+        # import go ahead without a record; any other failure refuses, as contention does.
+        return not action_id and _store_unavailable(exc)
     return True
+
+
+def _store_unavailable(exc: OSError) -> bool:
+    import errno
+    return exc.errno in {errno.ENOENT, errno.ENOTDIR, errno.EROFS, errno.ENOSYS, errno.ENOLCK,
+                         getattr(errno, "EOPNOTSUPP", errno.ENOTSUP), errno.ENOTSUP}
 
 
 def _update_own(change: dict[str, Any]) -> None:
@@ -202,7 +256,8 @@ def run_recorded_import(args) -> Optional[int]:
     from hermes_cli.backup import run_import  # backup imports this module (through backup_keep_host)
     home = get_hermes_home()
     if not _begin(home, bool(getattr(args, "keep_host", False))):
-        print("Import not registered by the dashboard; nothing was restored.", file=sys.stderr)
+        if os.environ.get("HERMES_ACTION_ID"):
+            print("Import not registered by the dashboard; nothing was restored.", file=sys.stderr)
         return 1
     code = 1
     try:

@@ -202,6 +202,18 @@ class BindingMarks:
 
 
 @dataclass(frozen=True, slots=True)
+class DeleteOwner:
+    """The local chat a delete of a row answers for: ``owner`` is its creation id (the row's own id outside a local
+    chat), and ``principal_id`` / ``route`` what the owner's stored receipt still names, read from its raw JSON so a
+    receipt missing any other field still names them; each is None when there is no receipt object to read or the
+    field is absent or not a string."""
+
+    owner: SessionId
+    principal_id: Optional[str] = None
+    route: Optional[str] = None
+
+
+@dataclass(frozen=True, slots=True)
 class LegacyAdoptionScan:
     """The legacy local rows ``hermes sessions adopt`` walks: ``session_ids`` every row whose source is a legacy local source, by start time then id; ``marked`` every id holding a creation receipt or a legacy binding."""
 
@@ -297,6 +309,10 @@ class SessionBindingRepository(Protocol):
         """Every id holding a creation receipt, in store order."""
         ...
 
+    def acp_session_ids(self) -> list[SessionId]:
+        """Ids that can hold an ACP policy receipt, read from the indexed ``sessions`` table: rows created as ``source='acp'`` and rows a peer refresh relabelled ``source='local'`` that keep ``created_source='acp'``, and open legacy ``source='local'`` rows with no ``created_source`` that hold a receipt. A candidate is only a lookup key; the receipt's own policy still decides."""
+        ...
+
     def list_lineages(self) -> list[LocalLineage]:
         """Every receipt's owner and lineage; undecodable receipts, non-string owners and non-list lineages are skipped and non-string members dropped."""
         ...
@@ -307,6 +323,10 @@ class SessionBindingRepository(Protocol):
 
     def lineage_owner(self, session_id: SessionId) -> SessionId:
         """The creation id whose receipt lineage holds the segment ``session_id`` (named by the row's ``chat_id``), else ``session_id``."""
+        ...
+
+    def delete_owner(self, session_id: SessionId) -> DeleteOwner:
+        """The creation id a delete of ``session_id`` answers for, with the principal and route its stored receipt names (``DeleteOwner``), in one read: ``lineage_owner``, except that a segment whose ``chat_id`` names a local root (a row carrying itself as ``chat_id``) that cannot vouch for it answers for that root, so the delete takes the whole chat or refuses: when the root's receipt is gone and the rows' verified lineage (each ``/new`` child naming its parent in ``_reset_from`` and each compression chain step, with the root's ``chat_id``, route and user; forks excluded) holds the segment, and whenever the receipt does not read as a receipt."""
         ...
 
     def conversation_ids(self, session_id: SessionId) -> list[SessionId]:

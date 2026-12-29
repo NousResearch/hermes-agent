@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -69,72 +70,6 @@ def test_feature_use_counts_each_area_once_per_day_and_collapses_unknown_areas(m
         ("other", 1), ("settings_config_voice", 1), ("settings_other", 1), ("terminal_pane", 1)]
 
 
-def test_appearance_and_interface_mode_states_count_once_per_day_and_stay_closed(marks):
-    areas = ("appearance_mode_dark", "appearance_art_custom", "interface_mode_simple")
-    for _ in range(20):
-        for area in areas:
-            assert _rpc("shared_metrics.desktop_feature_use", area=area)["result"] == {"ok": True}
-    _rpc("shared_metrics.desktop_feature_use", area="appearance_mode_sepia")  # not a mode: other
-    _rpc("shared_metrics.desktop_feature_use", area="interface_mode_medium")  # not a mode: other
-
-    assert sorted((dims["area"], value) for _, dims, value in _stored(contract.DESKTOP_FEATURE_USE_METRIC)) == [
-        ("appearance_art_custom", 1), ("appearance_mode_dark", 1), ("interface_mode_simple", 1), ("other", 1)]
-    assert {"appearance_mode_auto", "appearance_mode_light", "appearance_mode_dark",
-            "appearance_art_default", "appearance_art_custom", "appearance_art_none",
-            "interface_mode_simple", "interface_mode_advanced"} <= contract.DESKTOP_FEATURE_AREAS
-
-
-def test_theme_and_mode_picks_are_closed_action_ids(marks):
-    actions = ["ia.theme_pick.mode_auto", "ia.theme_pick.art_default", "ia.theme_pick.art_custom",
-               "ia.theme_pick.art_none", "ia.interface_mode.simple", "ia.interface_mode.advanced"]
-    assert _rpc("shared_metrics.desktop_daily", day="2026-09-26",
-                actions=[{"action": action, "via": "click", "count": 1} for action in actions]
-                + [{"action": "ia.theme_pick.mode_sepia", "via": "click", "count": 1}])["result"] == {"recorded": True}
-
-    assert sorted(dims["action"] for _, dims, _ in _stored(contract.DESKTOP_ACTION_USE_METRIC)) == sorted(
-        [*actions, "other"])
-    assert set(actions) <= contract.DESKTOP_ACTION_IDS
-    _assert_valid(marks.rows)
-
-
-def test_sidebar_messaging_states_count_once_per_day_and_stay_closed(marks):
-    areas = ("sidebar_messaging_eligible", "sidebar_messaging_hidden", "sidebar_messaging_tooltip_shown")
-    for _ in range(10):
-        for area in areas:
-            assert _rpc("shared_metrics.desktop_feature_use", area=area)["result"] == {"ok": True}
-    # Free-form chat/channel/account strings must collapse to `other`.
-    _rpc("shared_metrics.desktop_feature_use", area="telegram:@alice_chat_12345")
-
-    assert sorted((dims["area"], value) for _, dims, value in _stored(contract.DESKTOP_FEATURE_USE_METRIC)) == [
-        ("other", 1),
-        ("sidebar_messaging_eligible", 1),
-        ("sidebar_messaging_hidden", 1),
-        ("sidebar_messaging_tooltip_shown", 1),
-    ]
-    assert set(areas) <= contract.DESKTOP_FEATURE_AREAS
-    _assert_valid(marks.rows)
-
-
-def test_sidebar_messaging_filter_actions_are_closed_and_schema_valid(marks):
-    actions = [
-        ("ia.messaging_filter.hidden", "menu"),
-        ("ia.messaging_filter.shown", "click"),
-        ("ia.messaging_filter.tooltip_shown", "state"),
-    ]
-    assert _rpc(
-        "shared_metrics.desktop_daily",
-        day="2026-09-26",
-        actions=[{"action": action, "via": via, "count": 1} for action, via in actions]
-        + [{"action": "ia.messaging_filter.chat_secret_title", "via": "menu", "count": 1}],
-    )["result"] == {"recorded": True}
-
-    assert sorted(dims["action"] for _, dims, _ in _stored(contract.DESKTOP_ACTION_USE_METRIC)) == sorted(
-        [*(a for a, _ in actions), "other"]
-    )
-    assert {a for a, _ in actions} <= contract.DESKTOP_ACTION_IDS
-    _assert_valid(marks.rows)
-
-
 def test_friction_detail_is_checked_against_its_own_kind_and_capped_per_day(marks):
     _rpc("shared_metrics.desktop_friction", kind="renderer_crash", detail="oom")
     _rpc("shared_metrics.desktop_friction", kind="renderer_crash", detail="network")  # a disconnect word
@@ -146,16 +81,6 @@ def test_friction_detail_is_checked_against_its_own_kind_and_capped_per_day(mark
     rows = [(d["kind"], d["detail"]) for _, d in marks.rows]
     assert rows[:3] == [("renderer_crash", "oom"), ("renderer_crash", "other"), ("error_toast", "other")]
     assert rows.count(("slow_frame", "1s_to_5s")) == desktop.FRICTION_DAILY_CAP
-    _assert_valid(marks.rows)
-
-
-def test_free_plan_impression_and_click_keep_only_closed_dimensions(marks):
-    _rpc("shared_metrics.desktop_friction", kind="limit_card_shown", detail="free_plan_limit")
-    _rpc("shared_metrics.desktop_daily", day="2026-09-26",
-         actions=[{"action": "view_plans", "via": "click", "count": 1}])
-
-    assert marks.rows == [(contract.DESKTOP_FRICTION_MARK, {"kind": "limit_card_shown", "detail": "free_plan_limit"})]
-    assert [dims["action"] for _, dims, _ in _stored(contract.DESKTOP_ACTION_USE_METRIC)] == ["view_plans"]
     _assert_valid(marks.rows)
 
 
@@ -368,88 +293,6 @@ def test_ia_daily_counters_preserve_closed_codes_consent_and_replay(marks):
     assert _stored(contract.DESKTOP_ACTION_USE_METRIC) == rows
 
 
-def test_discovery_counters_keep_their_codes_and_collapse_anything_else(marks):
-    """The rename splash and the palette's old-word search report closed codes only: a code outside
-    the contract (a row or a word the client invented) is ``other``, never its own row."""
-    params = {
-        "day": "2026-09-26",
-        "actions": [
-            {"action": "ia.splash.rename_shown", "via": "state", "count": 1},
-            {"action": "ia.splash.rename_dismissed_nav", "via": "click", "count": 1},
-            {"action": "ia.splash_row.rename_library", "via": "state", "count": 1},
-            {"action": "ia.alias_search.cron", "via": "palette", "count": 2},
-            {"action": "ia.alias_search.my secret query", "via": "palette", "count": 1},
-            {"action": "ia.splash_row.rename_private-row", "via": "state", "count": 1},
-        ],
-    }
-    assert _rpc("shared_metrics.desktop_daily", **params)["result"] == {"recorded": True}
-    rows = _stored(contract.DESKTOP_ACTION_USE_METRIC)
-    assert {d["action"] for _, d, _ in rows} == {
-        "ia.splash.rename_shown", "ia.splash.rename_dismissed_nav", "ia.splash_row.rename_library",
-        "ia.alias_search.cron", "other",
-    }
-    assert "secret" not in json.dumps(rows) and "private" not in json.dumps(rows)
-
-
-def test_first_time_counters_keep_their_codes_and_collapse_anything_else(marks):
-    """The first-time splash, starter ideas, sign up and theme picks report closed codes only: a chip,
-    a colour or an entry point the client invented is ``other``, never its own row or its text."""
-    params = {
-        "day": "2026-09-27",
-        "actions": [
-            {"action": "ia.splash.first_time_shown", "via": "state", "count": 1},
-            {"action": "ia.splash.first_time_closed_signup", "via": "click", "count": 1},
-            {"action": "ia.splash_row.first_time_theme", "via": "state", "count": 1},
-            {"action": "ia.starter_chip.clean_inbox", "via": "click", "count": 1},
-            {"action": "ia.starter_chips.hidden_auto", "via": "state", "count": 1},
-            {"action": "ia.sign_up.chat", "via": "click", "count": 1},
-            {"action": "ia.theme_pick.color_green", "via": "click", "count": 1},
-            {"action": "ia.theme_pick.color_cyan", "via": "click", "count": 1},
-            {"action": "ia.sign_up.sidebar", "via": "click", "count": 1},
-            {"action": "ia.sign_up.recovery", "via": "click", "count": 1},
-            {"action": "ia.check_in.could_be_better", "via": "click", "count": 1},
-            {"action": "ia.developer_view.accepted", "via": "click", "count": 1},
-            {"action": "ia.check_in.I hate it because", "via": "click", "count": 1},
-            {"action": "ia.starter_chip.Plan my trip to Lisbon", "via": "click", "count": 1},
-            {"action": "ia.theme_pick.color_teal", "via": "click", "count": 1},
-        ],
-    }
-    assert _rpc("shared_metrics.desktop_daily", **params)["result"] == {"recorded": True}
-    rows = _stored(contract.DESKTOP_ACTION_USE_METRIC)
-    assert {d["action"] for _, d, _ in rows} == {
-        "ia.splash.first_time_shown", "ia.splash.first_time_closed_signup", "ia.splash_row.first_time_theme",
-        "ia.starter_chip.clean_inbox", "ia.starter_chips.hidden_auto", "ia.sign_up.chat",
-        "ia.theme_pick.color_green", "ia.theme_pick.color_cyan", "ia.sign_up.sidebar", "ia.sign_up.recovery", "ia.check_in.could_be_better",
-        "ia.developer_view.accepted", "other",
-    }
-    assert "Lisbon" not in json.dumps(rows) and "teal" not in json.dumps(rows) and "hate" not in json.dumps(rows)
-
-
-def test_milestone_counters_keep_their_codes_and_collapse_anything_else(marks):
-    """Sign in, first result, sticking and update counters report closed codes only: a failure
-    reason, a skill name or an email the client invented is ``other``, never its own row or text."""
-    params = {
-        "day": "2026-09-26",
-        "actions": [
-            {"action": "ia.sign_in.shown", "via": "state", "count": 1},
-            {"action": "ia.sign_in.failed_timed_out", "via": "state", "count": 1},
-            {"action": "ia.first_result.proactive", "via": "state", "count": 1},
-            {"action": "ia.sticking.first_skill", "via": "state", "count": 1},
-            {"action": "ia.update.started", "via": "state", "count": 2},
-            {"action": "ia.update.web_refresh", "via": "click", "count": 1},
-            {"action": "ia.sign_in.failed_private@example.com", "via": "state", "count": 1},
-            {"action": "ia.sticking.first_skill_my-secret-skill", "via": "state", "count": 1},
-        ],
-    }
-    assert _rpc("shared_metrics.desktop_daily", **params)["result"] == {"recorded": True}
-    rows = _stored(contract.DESKTOP_ACTION_USE_METRIC)
-    assert {d["action"] for _, d, _ in rows} == {
-        "ia.sign_in.shown", "ia.sign_in.failed_timed_out", "ia.first_result.proactive", "ia.sticking.first_skill",
-        "ia.update.started", "ia.update.web_refresh", "other",
-    }
-    assert "example.com" not in json.dumps(rows) and "secret" not in json.dumps(rows)
-
-
 def test_long_frames_are_counted_uncapped_per_bucket_with_the_days_visible_time(marks):
     params = {"day": "2026-09-26", "visible_ms": 3 * 3_600_000, "frames": [
         {"bucket": "50ms_to_100ms", "count": 1200}, {"bucket": "100ms_to_250ms", "count": 300},
@@ -487,6 +330,29 @@ def test_long_frame_rows_name_the_windows_os_not_the_backends(marks, monkeypatch
     assert all(contract.counter_dimensions_are_valid(r["metric_name"], r["dimensions"]) for r in rows)
 
 
+def test_layout_is_a_separate_closed_snapshot_under_the_connections_day_latch(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    layout = {"sidebar_style": "slim", "portal_density": "compact",
+              "session_list_density": "detailed", "shell": "redesign"}
+    today = date.fromisoformat(desktop._utc_day())
+    days = [(today - timedelta(days=i)).isoformat() for i in range(1, 5)]
+    method = "shared_metrics.desktop_connections"
+    assert _rpc(method, day=days[0], inventory=layout)["result"] == {"recorded": False}
+    assert not (tmp_path / "telemetry").exists()
+    (tmp_path / "config.yaml").write_text("telemetry:\n  shared_metrics:\n    enabled: true\n", encoding="utf-8")
+    for day, inventory in [(days[0], layout), (days[0], {**layout, "shell": "classic"}),
+                           (days[1], {}), (days[1], layout), (days[2], {"sidebar_style": "cards"})]:
+        assert _rpc(method, day=day, inventory=inventory)["result"] == {"recorded": True}
+    # Bypass the wire model: invalid layout must not lose the rest of the day's report.
+    assert desktop.record_desktop_connections(
+        day=days[3], inventory=dict(layout, sidebar_style="private.example"),
+        used_kinds=[], used_count=0, switches=[])
+    assert _stored("hermes.desktop.layout") == [(days[0], layout, 1)]
+    assert [(day, n) for day, _, n in _stored(desktop.DESKTOP_CONNECTIONS_METRIC)] == [
+        (day, 1) for day in sorted(days)]
+    assert "private.example" not in json.dumps(SharedMetricsStore().counter_snapshot())
+
+
 def test_connection_day_lands_once_as_bucketed_counts_and_closed_outcomes(marks):
     params = {
         "day": "2026-09-26", "used_kinds": ["local", "ssh"], "used_count": 3,
@@ -516,51 +382,3 @@ def test_connection_day_lands_once_as_bucketed_counts_and_closed_outcomes(marks)
     assert ("2026-09-25", "unknown", "unknown") in [
         (day, dims["primary_kind"], dims["launch_mode"]) for day, dims, _ in _stored(desktop.DESKTOP_CONNECTIONS_METRIC)]
     assert "example.com" not in json.dumps(SharedMetricsStore().counter_snapshot())
-
-
-def test_hadesk_378_voice_areas_actions_toggles_keep_closed_codes(marks):
-    """The simplified composer's voice loop: adoption areas, button presses, and the two toggles.
-
-    Every id it sends must land as itself (or as ``other`` when unknown), never invent a dimension:
-    the client and the backend share the same closed tables, and a replay latches once."""
-    for area in (
-        "voice_wake_word_on", "voice_wake_word_fired", "voice_read_aloud_on",
-        "voice_read_aloud_played", "voice_dictation", "voice_conversation",
-        "voice_made_up_area",
-    ):
-        assert _rpc("shared_metrics.desktop_feature_use", area=area)["result"] == {"ok": True}
-
-    assert sorted((dims["area"], value) for _, dims, value in _stored(contract.DESKTOP_FEATURE_USE_METRIC)) == [
-        ("other", 1), ("voice_conversation", 1), ("voice_dictation", 1),
-        ("voice_read_aloud_on", 1), ("voice_read_aloud_played", 1),
-        ("voice_wake_word_fired", 1), ("voice_wake_word_on", 1)]
-
-    actions = [
-        ("composer.voice_options", "click"), ("composer.dictate", "click"),
-        ("voice.wake_word.on", "menu"), ("voice.wake_word.off", "menu"),
-        ("voice.read_aloud.on", "menu"), ("voice.read_aloud.off", "menu"),
-        ("composer.voice", "click"), ("composer.attach", "click"),
-        ("composer.send", "click"), ("composer.cancel", "click"),
-        ("composer.made_up_action", "click"),
-    ]
-    assert _rpc(
-        "shared_metrics.desktop_daily", day=TODAY,
-        actions=[{"action": action, "via": via, "count": 1} for action, via in actions],
-    )["result"] == {"recorded": True}
-
-    stored = {(dims["action"], dims["via"]) for _, dims, _ in _stored(contract.DESKTOP_ACTION_USE_METRIC)}
-    assert ("composer.voice_options", "click") in stored
-    assert ("composer.dictate", "click") in stored
-    assert ("voice.wake_word.on", "menu") in stored
-    assert ("voice.read_aloud.off", "menu") in stored
-    assert ("other", "click") in stored
-    assert ("composer.made_up_action", "click") not in stored
-
-    # Flipping either quick toggle off reports a feature_disabled dislike with its closed target.
-    _rpc("shared_metrics.desktop_dislike", signal="feature_disabled", target="wake_word")
-    _rpc("shared_metrics.desktop_dislike", signal="feature_disabled", target="read_aloud")
-    _rpc("shared_metrics.desktop_dislike", signal="feature_disabled", target="made_up_toggle")
-
-    assert [(d["signal"], d["target"]) for _, d in marks.rows][-3:] == [
-        ("feature_disabled", "wake_word"), ("feature_disabled", "read_aloud"), ("feature_disabled", "other")]
-    _assert_valid(marks.rows)

@@ -304,3 +304,49 @@ def test_docs_get_renders_tables_in_document_order(api_module, monkeypatch, caps
         "| bolt (steel) | | n1 | n2 | |\n"
         "after\n"
     )
+
+
+@pytest.mark.parametrize("drive_name, saved_as", [
+    ("../../evil.sh", "evil.sh"),
+    ("/abs/evil.sh", "evil.sh"),
+    ("..\\..\\evil.sh", "evil.sh"),
+    ("notes/2026.txt", "2026.txt"),
+    ("..", "F1"),
+    ("report.pdf", "report.pdf"),
+])
+def test_drive_download_keeps_the_default_destination_in_the_working_directory(
+        api_module, monkeypatch, tmp_path, capsys, drive_name, saved_as):
+    """The Drive file name is set by the file's owner; without --output it only names a file in the
+    working directory."""
+    work = tmp_path / "deep" / "work"
+    work.mkdir(parents=True)
+    monkeypatch.chdir(work)
+
+    class _Drive:
+        def files(self):
+            return self
+
+        def get(self, **kw):
+            return types.SimpleNamespace(execute=lambda: {"name": drive_name, "mimeType": "application/pdf"})
+
+        def get_media(self, **kw):
+            return object()
+
+    class _Download:
+        def __init__(self, fh, request, **kw):
+            fh.write(b"x")
+
+        def next_chunk(self):
+            return None, True
+
+    http = types.ModuleType("googleapiclient.http")
+    http.MediaIoBaseDownload = _Download
+    monkeypatch.setitem(sys.modules, "googleapiclient", types.ModuleType("googleapiclient"))
+    monkeypatch.setitem(sys.modules, "googleapiclient.http", http)
+    monkeypatch.setattr(api_module, "build_service", lambda *a, **k: _Drive())
+
+    api_module.drive_download(types.SimpleNamespace(file_id="F1", output=None, export_mime=None))
+
+    assert Path(json.loads(capsys.readouterr().out)["path"]) == work / saved_as
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()
+                  and ".hermes" not in p.parts) == [f"deep/work/{saved_as}"]

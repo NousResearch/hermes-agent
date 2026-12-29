@@ -14,6 +14,7 @@ export interface AuxTaskMeta {
 // plugin's own `label`/`hint` and `auxTaskRows` folds them in after these.
 export const BUILTIN_AUX_TASKS: readonly AuxTaskMeta[] = [
   { key: "vision", label: "Vision", hint: "Image analysis" },
+  { key: "video", label: "Video", hint: "Video analysis" },
   { key: "compression", label: "Compression", hint: "Context compaction" },
   { key: "approval", label: "Approval", hint: "Smart auto-approve" },
   { key: "mcp", label: "MCP", hint: "MCP tool routing" },

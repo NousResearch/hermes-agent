@@ -5,6 +5,10 @@ export const frAuxTasks: AuxTaskCopyMap = {
     label: 'Vision',
     hint: "Analyse d'image"
   },
+  video: {
+    label: 'Vidéo',
+    hint: 'Analyse vidéo'
+  },
   compression: {
     label: 'Compression',
     hint: 'Compaction de contexte'

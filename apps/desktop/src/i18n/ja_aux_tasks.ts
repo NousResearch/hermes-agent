@@ -2,6 +2,7 @@ import type { AuxTaskCopyMap } from './types_aux_tasks'
 
 export const jaAuxTasks: AuxTaskCopyMap = {
   vision: { label: 'ビジョン', hint: '画像分析' },
+  video: { label: 'ビデオ', hint: '動画分析' },
   compression: { label: '圧縮', hint: 'コンテキストの圧縮' },
   approval: { label: '承認', hint: 'スマート自動承認' },
   mcp: { label: 'MCP', hint: 'MCP ツールルーティング' },

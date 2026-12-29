@@ -45,6 +45,13 @@ describe("auxTaskRows", () => {
     expect(auxTaskRows(undefined).map((t) => t.key)).not.toContain("skills_hub");
   });
 
+  it("offers the Video slot right after Vision", () => {
+    const rows = auxTaskRows(undefined);
+    const keys = rows.map((t) => t.key);
+    expect(keys.indexOf("video")).toBe(keys.indexOf("vision") + 1);
+    expect(auxTaskLabel(rows, "video")).toBe("Video");
+  });
+
   it("carries a plugin task's inherited base slot", () => {
     const rows = auxTaskRows([
       {

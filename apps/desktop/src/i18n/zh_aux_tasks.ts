@@ -2,6 +2,7 @@ import type { AuxTaskCopyMap } from './types_aux_tasks'
 
 export const zhAuxTasks: AuxTaskCopyMap = {
   vision: { label: '视觉', hint: '图片分析' },
+  video: { label: '视频', hint: '视频分析' },
   compression: { label: '压缩', hint: '上下文压缩' },
   approval: { label: '审批', hint: '智能自动批准' },
   mcp: { label: 'MCP', hint: 'MCP 工具路由' },

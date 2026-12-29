@@ -16,9 +16,10 @@ _PRINTED_WORD_RE = re.compile(r"[\w./:@+=-]+")
 # Commands that print their one remaining operand (``which hermes``: a path that ends in it).
 _PRINTERS = (("printf", "%s"), ("printf", "%s\\n"), ("printf",), ("echo", "-n"), ("echo",), ("which",), ("command", "-v"))
 
-# A comment line is matched first, and left as it is: a setting commented out is not set.
+# A comment is matched first, and left as it is: a setting commented out is not set. After other words
+# only one without quotes on the rest of the line: `#` in a quoted string starts no comment.
 _ASSIGNMENT_OR_REFERENCE_RE = re.compile(
-    r"(?m)^[ \t]*+(?P<comment>#[^\n]*)"
+    r"(?m)(?P<comment>^[ \t]*+#[^\n]*|(?<![^\s;])#[^\n\"'`]{0,500}+$)"
     r"|(?<![^\s;&|({`'\"])(?P<name>[A-Za-z_]\w*)(?P<append>\+?)="
     r"(?P<value>(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|()<>\"'`])*+)"
     r"|\$(?:(?P<plain>[A-Za-z_]\w*)|\{(?P<braced>[A-Za-z_]\w*)(?::?-[^{}\n]*)?\})"

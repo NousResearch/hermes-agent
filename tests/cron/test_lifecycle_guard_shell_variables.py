@@ -47,6 +47,7 @@ def blocked(tmp_path, monkeypatch):
     # Literal substitutions.
     "systemctl res$(printf t)art hermes-gateway",
     'systemctl "res`echo t`art" hermes-gateway',
+    f"echo 'step #1'; echo \"# 2\"; U={UNIT}; systemctl stop $U",
     "k$(printf il)l $(pidof python3)",
     "pk$(printf %s il)l -9 python3",
     # Next to a command whose arguments are masked as data.
@@ -80,7 +81,8 @@ def test_spelled_out_lifecycle_command_is_blocked(blocked, command):
     f"U=nginx\ncat > notes.md <<'EOF'\nU={UNIT}\nEOF\nsh -c \"systemctl stop $U\"",
     f"U=nginx\ncat > notes.md <<'EOF'\nU={UNIT}\nEOF\ngrep -c x app.log; systemctl stop $U",
     f"P=999999999\ncat > notes.md <<'EOF'\nP={PID}\nEOF\nkill $P",
-    f"U=nginx\n  # U={UNIT}\nsystemctl stop $U",
+    f"U=nginx\n  # U='{UNIT}'\nsystemctl stop $U",
+    f"U=nginx # not U={UNIT}\nsystemctl stop $U",
     'grep "$(printf %s hermes) gateway restart" gateway.log',
     f"P={PID}; kill -0 $P",
     f"P={PID + 100000}; kill $P",
@@ -102,6 +104,7 @@ def test_script_and_cron_job_with_the_unit_in_a_variable_are_blocked(blocked, tm
     "A=" + "x" * 200 + "\n" + "A=$A$A$A$A\n" * 12 + "echo $A\n" * 2000,
     'A="$A' * 13000,
     "# A=$A\n" * 9000,
+    "A=1; echo $A" + " #" * 30000 + "'",
     "$(" * 20000,
     "`" * 20001,
 ])

@@ -98,11 +98,16 @@ _ATTEMPTED_HOMES: set[str] = set()
 # In-flight ownership, kept apart from the completed-report exemption above: a pass clears the
 # attempted marker before its I/O, so without this a loop-side scope read made during the fetch would
 # see (ready=False, retry_pending=False) and pull a synchronous hydrate back onto the event loop.
-# In-flight is NOT ready and counts as retry_pending (#170910 P1); a reset does not clear it
-# (ownership follows the running call, not the cache). Counted per home: independent owners (a
-# profile hydrate's lock-held retry loop and a process-global apply) can overlap, and a completed
-# owner must release only its own share, so the last one out removes the key.
+# A reset does not clear it (ownership follows the running call, not the cache). Counted per home:
+# independent owners (a profile hydrate's lock-held retry loop and a process-global apply) can
+# overlap, and a completed owner must release only its own share, so the last one out removes the key.
 _HYDRATING_HOMES: dict[str, int] = {}
+# The running hydrations (same counted owners) that are RETRYING an attempted-but-unloaded home
+# (#166299): only those make a loop-side scope read report retry_pending while they run. A plain
+# reload of a healthy home (reset + worker pull, #152902) is not a retry: an unawaited entry must
+# still wait for that pull inline exactly as main did. A home that was attempted when the operation
+# began stays marked for its whole lock-held retry lifetime, including a stale-attempt gap.
+_RETRYING_HOMES: dict[str, int] = {}
 _SECRET_SOURCE_CACHE_LOCK = threading.RLock()
 # One hydration lock per canonical home: concurrent callers for one home still fetch once, while a slow
 # pull for one home never blocks another home's hydration (#152902).
@@ -308,8 +313,13 @@ def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, 
     with home_lock:
         # Ownership spans the complete lock-held retry lifetime, not one attempt: a stale attempt's
         # retry gap is still this operation, and a loop-side scope read in that gap must see it
-        # in flight (#170910 F1).
-        _begin_hydration_ownership(home_key)
+        # in flight (#170910 F1). Retry ownership is registered only when this operation retries an
+        # attempted-but-unloaded (#166299) home: its pass clears the attempted marker, so the count
+        # is what keeps the home retry-pending for the whole window. A plain reload of a healthy
+        # home is not a retry (an unawaited entry still waits for that pull as main did, #152902).
+        with _SECRET_SOURCE_RECORD_LOCK:
+            retry = home_key in _ATTEMPTED_HOMES and home_key not in _APPLIED_HOMES
+        _begin_hydration_ownership(home_key, retry=retry)
         try:
             result: object = _STALE
             for _attempt in range(_STALE_RETRIES):
@@ -318,7 +328,7 @@ def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, 
                     break
             return {} if result is _STALE else result  # type: ignore[return-value]
         finally:
-            _end_hydration_ownership(home_key)
+            _end_hydration_ownership(home_key, retry=retry)
 
 
 def secret_sources_ready(hermes_home: str | os.PathLike) -> bool:
@@ -344,13 +354,13 @@ def secret_sources_ready(hermes_home: str | os.PathLike) -> bool:
 
 
 def secret_sources_retry_pending(hermes_home: str | os.PathLike) -> bool:
-    """Whether *hermes_home* is settled in ``secret_sources_ready`` only by the #166299 retry
-    exemption: its last pass was all ok but stayed unloaded for a warning-only command helper, so a
-    hydrate still runs that helper. Async callers must retry such a home off the loop instead of
-    treating it as settled and letting a loop-side scope hydrate it inline (#170910)."""
+    """Whether a hydrate of *hermes_home* would retry a warning-only command helper (#166299): the
+    home is attempted-but-unloaded, or a retry of it is running right now. Async callers must retry
+    such a home off the loop instead of letting a loop-side scope hydrate it inline (#170910). A
+    plain reload of a healthy home (attempted marker absent, no retry running) is not pending."""
     home_key = hermes_home_key(Path(hermes_home))
     with _SECRET_SOURCE_RECORD_LOCK:
-        if home_key in _HYDRATING_HOMES:
+        if home_key in _RETRYING_HOMES:
             return True
         return home_key in _ATTEMPTED_HOMES and home_key not in _APPLIED_HOMES
 
@@ -361,7 +371,9 @@ def secret_sources_scope_state(hermes_home: str | os.PathLike) -> tuple[bool, bo
     *ready* is True when a bind pulls no source: the home is loaded (``_APPLIED_HOMES``), or its
     current config has no ``secrets:`` section and it is not an attempted-but-unloaded home.
     *retry_pending* is True for an attempted-but-unloaded home (a warning-only command helper kept
-    retryable in-process, #166299): it is NOT ready because a hydrate still runs that helper.
+    retryable in-process, #166299) or while a retry of one runs: it is NOT ready because a hydrate
+    still runs that helper. A plain in-flight reload of a healthy home is neither ready (its loaded
+    marker was reset) nor retry_pending, so an unawaited entry waits for that pull as main did.
 
     Both marker reads happen under one acquisition of the record lock, so a concurrent hydrate
     clearing ``_ATTEMPTED_HOMES`` between two separate calls can never make an attempted home look
@@ -374,9 +386,9 @@ def secret_sources_scope_state(hermes_home: str | os.PathLike) -> tuple[bool, bo
     with _SECRET_SOURCE_RECORD_LOCK:
         if home_key in _APPLIED_HOMES:
             return True, False
-        inflight = home_key in _HYDRATING_HOMES
+        retrying = home_key in _RETRYING_HOMES
         attempted = home_key in _ATTEMPTED_HOMES
-    if inflight or attempted:
+    if retrying or attempted:
         return False, True
     try:
         cfg = _load_secrets_config(home)
@@ -397,20 +409,30 @@ def _generation(home_key: str) -> tuple[int, int]:
     return _GLOBAL_GENERATION[0], _HOME_GENERATIONS.get(home_key, 0)
 
 
-def _begin_hydration_ownership(home_key: str) -> None:
-    """Register one running secret-source operation for *home_key* under the record lock (#170910 F1)."""
+def _begin_hydration_ownership(home_key: str, *, retry: bool = False) -> None:
+    """Register one running secret-source operation for *home_key* under the record lock (#170910
+    F1). *retry* marks an operation that retries an attempted-but-unloaded (#166299) home: only
+    those keep ``secret_sources_scope_state`` reporting retry-pending while they run."""
     with _SECRET_SOURCE_RECORD_LOCK:
         _HYDRATING_HOMES[home_key] = _HYDRATING_HOMES.get(home_key, 0) + 1
+        if retry:
+            _RETRYING_HOMES[home_key] = _RETRYING_HOMES.get(home_key, 0) + 1
 
 
-def _end_hydration_ownership(home_key: str) -> None:
-    """Release one operation's share; the key leaves only when no other owner still runs (#170910 F1)."""
+def _end_hydration_ownership(home_key: str, *, retry: bool = False) -> None:
+    """Release one operation's share; a key leaves only when no other owner still runs (#170910 F1)."""
     with _SECRET_SOURCE_RECORD_LOCK:
         remaining = _HYDRATING_HOMES.get(home_key, 0) - 1
         if remaining > 0:
             _HYDRATING_HOMES[home_key] = remaining
         else:
             _HYDRATING_HOMES.pop(home_key, None)
+        if retry:
+            remaining = _RETRYING_HOMES.get(home_key, 0) - 1
+            if remaining > 0:
+                _RETRYING_HOMES[home_key] = remaining
+            else:
+                _RETRYING_HOMES.pop(home_key, None)
 
 
 def _hydrate_profile_secret_sources(home: Path, home_key: str):
@@ -1500,13 +1522,16 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     # A new pass supersedes any earlier #166299 retry marker: the latch below re-adds it only when
     # THIS report was all ok and only the command helper's empty map blocked latching, so early
     # returns and failing reports cannot leave secret_sources_ready() true from a stale marker.
+    # An apply that starts on an attempted home is a retry: its ownership reports retry_pending
+    # for as long as it runs (#170910 F1).
     with _SECRET_SOURCE_RECORD_LOCK:
+        retry = home_key in _ATTEMPTED_HOMES
         _ATTEMPTED_HOMES.discard(home_key)
-    _begin_hydration_ownership(home_key)
+    _begin_hydration_ownership(home_key, retry=retry)
     try:
         _apply_external_secret_sources_attempt(home_path, home_key)
     finally:
-        _end_hydration_ownership(home_key)
+        _end_hydration_ownership(home_key, retry=retry)
 
 
 def _apply_external_secret_sources_attempt(home_path: Path, home_key: str) -> None:

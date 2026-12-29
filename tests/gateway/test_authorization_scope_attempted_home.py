@@ -323,9 +323,9 @@ async def test_mixed_report_after_prepared_deny_does_not_hydrate_on_loop(
 
 @pytest.mark.asyncio
 async def test_overlapping_hydration_owners_keep_inflight_marker(tmp_path, monkeypatch):
-    """#170910 F1: a shorter overlapping process-global apply that completes while a profile
-    hydration is still at its barrier must not clear the home's in-flight ownership. Scope reads
-    keep reporting pending and the loop-side deny path never hydrates inline (both flags)."""
+    """#170910 F1: a shorter overlapping process-global apply that completes while a retry of an
+    attempted home is still at its barrier must not clear the home's in-flight ownership. Scope
+    reads keep reporting pending and the loop-side deny path never hydrates inline (both flags)."""
     import asyncio
     import time
 
@@ -345,6 +345,9 @@ async def test_overlapping_hydration_owners_keep_inflight_marker(tmp_path, monke
     block = root / "block"
     blocked_once = root / "blocked_once"
     release = root / "release"
+    bad = root / "bad.sh"
+    bad.write_text(f"#!/bin/sh\ncat {payload1}\n", encoding="utf-8")
+    bad.chmod(0o755)
     helper = root / "helper.sh"
     helper.write_text(
         "#!/bin/sh\n"
@@ -355,20 +358,19 @@ async def test_overlapping_hydration_owners_keep_inflight_marker(tmp_path, monke
     )
     helper.chmod(0o755)
     (home / "config.yaml").write_text(
-        "secrets:\n  command:\n    enabled: true\n    command: " + str(helper) + "\n"
-        "  bitwarden:\n    enabled: true\n    project_id: proj\n",
-        encoding="utf-8",
-    )
+        "secrets:\n  command:\n    enabled: true\n    command: " + str(bad) + "\n", encoding="utf-8")
     (home / ".env").write_text("B_ONLY_TOKEN=b-token\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(root))
     monkeypatch.delenv("BWS_ACCESS_TOKEN", raising=False)
     registry._reset_registry_for_tests()
     env_loader.reset_secret_source_cache()
     try:
-        env_loader.hydrate_profile_secret_sources(home)  # priming call: mixed report
+        env_loader.hydrate_profile_secret_sources(home)  # warning-only: attempted, not applied
         key = hermes_home_key(home)
-        assert key not in env_loader._APPLIED_HOMES
-        block.write_text("1", encoding="utf-8")  # the worker's helper run blocks until release
+        assert key in env_loader._ATTEMPTED_HOMES
+        (home / "config.yaml").write_text(
+            "secrets:\n  command:\n    enabled: true\n    command: " + str(helper) + "\n", encoding="utf-8")
+        block.write_text("1", encoding="utf-8")  # the retry's helper run blocks until release
 
         calls: list[int] = []
         real = env_loader.hydrate_profile_secret_sources
@@ -462,13 +464,16 @@ async def test_inflight_ownership_spans_stale_retry_gap(tmp_path, monkeypatch):
     registry._reset_registry_for_tests()
     env_loader.reset_secret_source_cache()
     try:
+        bad = root / "bad.sh"
+        bad.write_text(f"#!/bin/sh\ncat {payload1}\n", encoding="utf-8")
+        bad.chmod(0o755)
         (home / "config.yaml").write_text(
-            "secrets:\n  command:\n    enabled: true\n    command: " + str(root / "absent.sh") + "\n",
-            encoding="utf-8")
-        env_loader.hydrate_profile_secret_sources(home)
+            "secrets:\n  command:\n    enabled: true\n    command: " + str(bad) + "\n", encoding="utf-8")
+        env_loader.hydrate_profile_secret_sources(home)  # warning-only: attempted, not applied
+        key = hermes_home_key(home)
+        assert key in env_loader._ATTEMPTED_HOMES
         (home / "config.yaml").write_text(
             "secrets:\n  command:\n    enabled: true\n    command: " + str(helper) + "\n", encoding="utf-8")
-        key = hermes_home_key(home)
         gap_entered = threading.Event()
         resume = threading.Event()
         real_attempt = env_loader._hydrate_profile_secret_sources
@@ -507,5 +512,143 @@ async def test_inflight_ownership_spans_stale_retry_gap(tmp_path, monkeypatch):
     finally:
         resume.set() if "resume" in locals() else None
         release.write_text("go", encoding="utf-8")
+        env_loader.reset_secret_source_cache()
+        registry._reset_registry_for_tests()
+
+
+def _mixed_home(tmp_path, monkeypatch, helper_body: str):
+    """A profile with the warning-only command helper (running *helper_body*) plus the failing
+    bitwarden source: every pass is a mixed report (attempted marker cleared, nothing applied)."""
+    from agent.secret_sources import registry
+    from hermes_cli import env_loader
+
+    root = tmp_path / "hermes_home"
+    home = root / "profiles" / "b"
+    home.mkdir(parents=True)
+    helper = root / "helper.sh"
+    helper.write_text(helper_body, encoding="utf-8")
+    helper.chmod(0o755)
+    base_config = "secrets:\n  command:\n    enabled: true\n    command: " + str(helper) + "\n"
+    (home / "config.yaml").write_text(base_config, encoding="utf-8")
+    (home / ".env").write_text("B_ONLY_TOKEN=b-token\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.delenv("BWS_ACCESS_TOKEN", raising=False)
+    registry._reset_registry_for_tests()
+    env_loader.reset_secret_source_cache()
+    return root, home, base_config, helper
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hydrate_secrets", [False, True])
+@pytest.mark.parametrize("helper_fixed", [True, False])
+async def test_mixed_result_next_request_repulls_instead_of_reusing_cached_preparation(
+    tmp_path, monkeypatch, hydrate_secrets, helper_fixed
+):
+    """#170910 F2: a cached last preparation is not this request's receipt. A request that awaited a
+    mixed report binds its own receipt (no loop hydrate on its deny); a NEW request has no receipt,
+    so its snapshot-less deny fallback re-pulls instead of calling the earlier request's result a
+    final deny. A fixed helper is admitted by that pull; an unfixed one stays denied and retryable."""
+    import asyncio
+
+    from agent.secret_sources import registry
+    from gateway import profile_scope_prefetch as psp
+    from hermes_cli import env_loader
+    from tests.waiting import async_wait_until
+
+    root = tmp_path / "hermes_home"
+    root.mkdir(parents=True)
+    payload1 = root / "out1.txt"
+    payload1.write_text("NOT a KEY=VALUE map yet\n", encoding="utf-8")
+    payload2 = root / "out2.txt"
+    payload2.write_text("AFTER_TOKEN=applied\n", encoding="utf-8")
+    _root, home, _cfg, helper = _mixed_home(
+        tmp_path, monkeypatch, f"#!/bin/sh\ncat {payload1}\n")
+    try:
+        (home / "config.yaml").write_text(
+            (home / "config.yaml").read_text(encoding="utf-8")
+            + "  bitwarden:\n    enabled: true\n    project_id: proj\n", encoding="utf-8")
+        calls: list[int] = []
+        real = env_loader.hydrate_profile_secret_sources
+
+        def spy(h):
+            calls.append(threading.get_ident())
+            return real(h)
+
+        monkeypatch.setattr(env_loader, "hydrate_profile_secret_sources", spy)
+        loop_thread = threading.get_ident()
+
+        # Request 1 awaits the off-loop preparation of the mixed report: no marker, no latch.
+        await psp.await_authorization_ready(home)
+        assert calls and all(tid != loop_thread for tid in calls), calls
+        assert env_loader.secret_sources_ready(home) is False
+        assert env_loader.get_secret_source_record(home)[0].get("AFTER_TOKEN") is None
+        assert psp._last_prepared(home) is not None
+
+        if helper_fixed:
+            helper.write_text(f"#!/bin/sh\ncat {payload2}\n", encoding="utf-8")
+            helper.chmod(0o755)
+        calls.clear()
+
+        # Request 2 is a separate task: it inherited the context copy, not the receipt.
+        def admitted() -> bool:
+            return env_loader.get_secret_source_values(home).get("AFTER_TOKEN") == "applied"
+
+        async def next_request() -> bool:
+            lookup = getattr(psp, "_request_receipt", None)
+            if lookup is not None:
+                assert lookup(home) is None, "another task's receipt must not match"
+            return psp.authorize_under(home, admitted, hydrate_secrets=hydrate_secrets)
+
+        verdict = await asyncio.create_task(next_request())
+        assert verdict is helper_fixed
+        # The fallback pulled again (one inline hydrate on the loop) rather than reusing the cache.
+        assert [tid for tid in calls if tid == loop_thread], calls
+        assert (env_loader.get_secret_source_values(home).get("AFTER_TOKEN") == "applied") is helper_fixed
+        assert env_loader.secret_sources_ready(home) is False  # failed source stays retryable
+        assert psp._request_receipt(home) is not None  # request 1's receipt stayed its own
+        await async_wait_until(lambda: not psp._REFRESHING, timeout=5, what="off-loop refresh to settle")
+    finally:
+        env_loader.reset_secret_source_cache()
+        registry._reset_registry_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hydrate_secrets", [False, True])
+async def test_fresh_positive_helper_is_admitted_for_the_awaited_request(
+    tmp_path, monkeypatch, hydrate_secrets
+):
+    """#170910 F2 control: a cold home whose helper works from the start prepares off the loop and
+    the awaited request is admitted from that preparation without running the helper again."""
+    from agent.secret_sources import registry
+    from gateway import profile_scope_prefetch as psp
+    from hermes_cli import env_loader
+    from hermes_constants import hermes_home_key
+
+    root = tmp_path / "hermes_home"
+    home = root / "profiles" / "b"
+    home.mkdir(parents=True)
+    runs = root / "runs.log"
+    payload = root / "out.txt"
+    payload.write_text("FRESH_TOKEN=applied\n", encoding="utf-8")
+    helper = root / "helper.sh"
+    helper.write_text(f"#!/bin/sh\necho run >> {runs}\ncat {payload}\n", encoding="utf-8")
+    helper.chmod(0o755)
+    (home / "config.yaml").write_text(
+        "secrets:\n  command:\n    enabled: true\n    command: " + str(helper) + "\n", encoding="utf-8")
+    (home / ".env").write_text("B_ONLY_TOKEN=b-token\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    registry._reset_registry_for_tests()
+    env_loader.reset_secret_source_cache()
+    try:
+        await psp.await_authorization_ready(home)
+        assert hermes_home_key(home) in env_loader._APPLIED_HOMES
+        before = runs.read_text(encoding="utf-8").count("run")
+        verdict = psp.authorize_under(
+            home, lambda: env_loader.get_secret_source_values(home).get("FRESH_TOKEN") == "applied",
+            hydrate_secrets=hydrate_secrets)
+        assert verdict is True
+        assert runs.read_text(encoding="utf-8").count("run") == before, "helper re-ran on the awaited path"
+        assert env_loader.get_secret_source_values(home).get("FRESH_TOKEN") == "applied"
+    finally:
         env_loader.reset_secret_source_cache()
         registry._reset_registry_for_tests()

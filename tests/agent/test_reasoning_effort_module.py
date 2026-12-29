@@ -23,6 +23,7 @@ from agent.reasoning_effort import (
     KIMI_K2_EFFORTS,
     KIMI_K3_EFFORTS,
     KIMI_K3_OVERRIDES,
+    KIMI_K32_FLASH_EFFORTS,
     OPENAI_COMPAT_WIRE_EFFORTS,
     clamp_effort,
     kimi_supported_efforts,
@@ -117,6 +118,15 @@ class TestKimiVocabulary:
     )
     def test_k3_slugs(self, model):
         assert kimi_supported_efforts(model) is KIMI_K3_EFFORTS
+
+    @pytest.mark.parametrize("model", ["kimi-k3.2-flash", "moonshotai/kimi-k3.2-flash"])
+    def test_k32_flash_open_platform_slugs(self, model):
+        """Open-platform kimi-k3.2-flash accepts five effort levels (platform.kimi.ai/docs/api/models-overview)."""
+        assert kimi_supported_efforts(model) is KIMI_K32_FLASH_EFFORTS
+
+    def test_k32_flash_coding_plan_slug_stays_on_k3_set(self):
+        """The Coding Plan serves bare k3.2-flash with K3's low/high/max set, not the open-platform five."""
+        assert kimi_supported_efforts("k3.2-flash") is KIMI_K3_EFFORTS
 
     @pytest.mark.parametrize(
         "model",

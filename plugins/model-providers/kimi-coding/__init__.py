@@ -64,7 +64,7 @@ class KimiProfile(ProviderProfile):
         exclusive (400 on both): send effort when requested, else the toggle. K2.x keeps
         replayed prior-turn reasoning_content only with ``thinking.keep: "all"`` (default null
         ignores it; platform.kimi.ai/docs/guide/use-thinking-models); K3 always keeps it."""
-        extra_body, top_level = thinking_toggle_extras(reasoning_config, KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES)
+        extra_body, top_level = thinking_toggle_extras(reasoning_config, KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, model=model)
         thinking = extra_body.get("thinking")
         if isinstance(thinking, dict) and thinking.get("type") == "enabled" and "k2" in (model or "").lower():
             extra_body["thinking"] = {**thinking, "keep": "all"}

@@ -95,13 +95,13 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]], *, remove: bool = T
     (a loader that failed open), a malformed ``hooks:`` entry or an unreadable allowlist must never
     disarm a ``fail_closed`` guard, so each adds but never removes. Config and allowlist are read
     under the same lock as the apply, so the last sync to run always applies the newest state.
-    ``remove=False`` only adds. False when the config was empty or the allowlist unreadable."""
+    ``remove=False`` only adds. False when the allowlist could not be read."""
     from hermes_cli.plugins import get_plugin_manager  # lazy: avoids import cycle
     with _sync_lock:
         cfg = load_cfg()
         specs, complete = _hook_specs(cfg)
         if specs is None or not cfg:
-            return bool(cfg)
+            return True
         allowlist, readable = _read_allowlist()
         allowed = _approved_pairs(allowlist["approvals"])
         home_key = _home_key()
@@ -152,7 +152,7 @@ def arm_routed_home() -> None:
     process's own. Startup registers only the launch home, and only the gateway re-syncs the homes it
     serves; any other in-process turn under a routed home (the desktop cron ticker, a pooled backend)
     would dispatch past that profile's guards with no sign of it. Re-runs when the allowlist or
-    ``config.yaml`` changes; a failed or incomplete read is left unrecorded and retried. Only adds: a
+    ``config.yaml`` changes; while either cannot be read, every delivery tries again. Only adds: a
     process that is not the gateway keeps a removed or revoked hook until it restarts, so no half-saved
     file can take a guard away here."""
     if is_process_home(get_hermes_home()):
@@ -165,12 +165,22 @@ def arm_routed_home() -> None:
         return
     from hermes_cli.config_backend import ConfigBackendUnavailable
     from hermes_cli.config_effective import load_user_config_effective
+    complete = True
+
+    def load() -> dict[str, Any]:
+        nonlocal complete
+        try:
+            return load_user_config_effective(fail_closed=True)
+        except Exception:  # health: allow BLE001 -- whatever broke the read, the last good copy still arms its guards
+            complete = False
+            return load_user_config_effective()
+
     try:
-        read = sync_from_config(load_user_config_effective, remove=False)
+        complete = sync_from_config(load, remove=False) and complete
     except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- arming never breaks the delivery, and never fails silently
         logger.warning("shell hooks could not be armed for %s; retrying on the next delivery", home_key, exc_info=True)
         return
-    if read:
+    if complete:
         _armed_homes[home_key] = state
 
 
@@ -182,12 +192,12 @@ def _forget_retired_home(key: str) -> None:
     _armed_homes.pop(key, None)
 
 
-def _file_state(path: Path) -> Optional[tuple[int, int, int, int]]:
+def _file_state(path: Path) -> Optional[tuple[int, int, int]]:
     try:
         stat = path.stat()
     except OSError:
         return None
-    return stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino  # ctime: repaired permissions
+    return stat.st_mtime_ns, stat.st_size, stat.st_ino
 
 
 def record_consent_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = False) -> list[ShellHookSpec]:

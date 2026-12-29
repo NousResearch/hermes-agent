@@ -137,6 +137,24 @@ def test_a_read_error_on_the_first_call_is_retried(guarded_home, monkeypatch):
     assert len(_messages()) == 1
 
 
+def test_a_guard_added_while_the_config_cannot_be_read_arms_on_the_next_call(guarded_home, monkeypatch):
+    from hermes_cli import config_effective
+
+    config = guarded_home / "config.yaml"
+    with_guard = config.read_text(encoding="utf-8-sig")
+    config.write_text("display:\n  compact: true\n", encoding="utf-8")
+    assert _messages() == []
+    config.write_text(with_guard, encoding="utf-8")
+
+    def failing(_path):
+        raise OSError("too many open files")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(config_effective, "read_config_doc", failing)
+        assert _messages() == []  # served from the last good copy, which has no guard
+    assert len(_messages()) == 1
+
+
 def test_a_config_service_outage_does_not_break_the_delivery(guarded_home, monkeypatch):
     from hermes_cli import config_effective
     from hermes_cli.config_backend import ConfigBackendUnavailable

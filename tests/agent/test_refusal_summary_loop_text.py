@@ -6,7 +6,7 @@ from concurrent.futures import Future
 import pytest
 
 from agent.compaction.context_compressor import ContextCompressor, _summarize_tool_result
-from agent.conversation_loop import RUN_BUDGET_WRAPUP_NOTICE
+from agent.conversation_loop import _RUN_BUDGET_NOTICES
 from agent.turn_iteration_prep import ITERATION_BUDGET_WARNING_TEMPLATE
 from agent.lsp import deferred
 from agent.lsp.check import _queue_late_verdict
@@ -72,7 +72,7 @@ def _late_lsp(tmp_path):
 # The product's own producers, so a reworded marker fails here instead of silently bringing the false line back.
 APPENDERS = {"hint": _hint, "warning": _guard("warn"), "hard-stop": _guard("halt"), "repeat": _repeat,
              "iteration": _notice(ITERATION_BUDGET_WARNING_TEMPLATE.format(used=3, maximum=4)),
-             "wall": _notice(RUN_BUDGET_WRAPUP_NOTICE),
+             **{f"wall-{stage}": _notice(text) for stage, text in _RUN_BUDGET_NOTICES},
              "late-lsp": _notice(_late_lsp),
              "plugin-live": _notice(live_notice({"name": "demo", "live_now": {"skills": [{"name": "demo:demo"}]}})),
              "mcp-reconcile": _notice(format_mcp_reconcile_notice(added=["demo"], tool_count=2)),

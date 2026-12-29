@@ -816,7 +816,7 @@ _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
     ("_tool_guardrail_halt_decision", None),
     ("_harness_metrics_turn", None),
     ("_iteration_budget_warning_injected", False),
-    ("_run_budget_wrapup_injected", False), ("_verification_stop_nudges", 0),
+    ("_run_budget_stage", 0), ("_verification_stop_nudges", 0),
     ("_pre_verify_nudges", 0), ("_lsp_turn_end_notes", 0),
     ("_finite_completion_rounds", 0), ("_finite_completion_timed_out", False), ("_finite_completion_deadline", None),
 )
@@ -861,7 +861,7 @@ def _reset_per_turn_agent_state(agent: Any) -> None:
         agent._replay_startup_warnings()
 
     agent.iteration_budget = IterationBudget(agent.max_iterations)
-    # Wall-clock run budget: stamped only when configured (one wrap-up notice per run).
+    # Wall-clock run budget: stamped only when configured.
     agent._run_budget_started_at = (
         time.time() if getattr(agent, "run_budget_seconds", None) else None
     )
@@ -1200,6 +1200,13 @@ def _merge_gateway_notes(
         and isinstance(messages[current_turn_user_idx], dict)
         else None
     )
+    # Freeze the opening guidance in the same replayable user context as plugin notes.
+    if budget := getattr(agent, "run_budget_seconds", None):
+        guidance = (
+            f"[SYSTEM NOTICE — run time budget] This turn has a {budget:g}s wall-clock budget. "
+            "Produce a working result early, then use the remaining time to verify and refine it."
+        )
+        plugin_user_context = f"{plugin_user_context}\n\n{guidance}" if plugin_user_context else guidance
     _turn_notes = "\n\n".join(
         part for part in (spoken_note, consume_gateway_turn_context_notes(agent), pop_plugin_notices(agent),
                           consume_surface_switch_note(agent), consume_skills_index_note(agent),

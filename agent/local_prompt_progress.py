@@ -6,7 +6,7 @@ chunks as signs of life: the stall timers stay quiet while the server works, and
 notices a client hang-up within seconds (it only checks the client socket when it writes).
 
 Compression also leaves the time the server spends reading the prompt out of its total time
-limit (``conversation_compression_deadline``).
+limit (``agent.compaction.persistence.locks``).
 """
 
 from __future__ import annotations
@@ -100,7 +100,8 @@ class PromptReadingClock:
     spent queued or loading the model before the reading starts doesn't count.
     """
 
-    def __init__(self, started: float):
+    def __init__(self, started: float, clock=None):
+        self._clock = clock or time.monotonic
         self._mark = started
         self._processed = -1
         self._server_ms = 0
@@ -108,7 +109,7 @@ class PromptReadingClock:
 
     def tick(self, progress: dict) -> bool:
         """Count the reading up to this progress chunk; False when it reports nothing new read."""
-        now = time.monotonic()
+        now = self._clock()
         wall, self._mark = now - self._mark, now
         processed, server_ms = _count(progress, "processed"), _count(progress, "time_ms")
         if processed is None or processed <= self._processed:

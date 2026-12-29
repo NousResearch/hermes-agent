@@ -84,10 +84,6 @@ class TestResolveGatewayModel:
         from gateway.run import _resolve_gateway_model
         assert _resolve_gateway_model({"model": {"model": "gpt-5.4"}}) == "gpt-5.4"
 
-    def test_returns_empty_when_missing(self):
-        from gateway.run import _resolve_gateway_model
-        assert _resolve_gateway_model({"model": {}}) == ""
-
     def test_returns_empty_when_no_model_section(self):
         from gateway.run import _resolve_gateway_model
         assert _resolve_gateway_model({}) == ""

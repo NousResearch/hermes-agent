@@ -200,14 +200,14 @@ def test_select_after_expired_cooldown_follows_operator_reorder(root, monkeypatc
 
 def test_env_seed_on_load_keeps_concurrent_operator_reorder(root, monkeypatch):
     """Seeding an env key on load is not a reorder: a move made between the read and the seed write stays."""
-    import agent.credential_pool as pool_mod
+    import agent.credential_pool.seeding as pool_mod
 
     _seed(root, "openrouter")
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-env-seeded")
     seed_from_env = pool_mod._seed_from_env
 
-    def seed_then_operator_moves(provider, entries):
-        result = seed_from_env(provider, entries)
+    def seed_then_operator_moves(provider, entries, *, offline=False):
+        result = seed_from_env(provider, entries, offline=offline)
         _operator_moves_gamma_first(root, provider)  # lands after load_pool read the rows
         return result
 
@@ -223,7 +223,7 @@ def test_env_seed_on_load_keeps_concurrent_operator_reorder(root, monkeypatch):
 
 def test_prune_on_load_keeps_concurrent_operator_reorder(root, monkeypatch):
     """Dropping a seeded row whose backing login is gone still removes it, without undoing a concurrent move."""
-    import agent.credential_pool as pool_mod
+    import agent.credential_pool.seeding as pool_mod
 
     store = json.loads((root / "auth.json").read_text())
     store["credential_pool"]["anthropic"].append(  # seeded from a ~/.hermes/.anthropic_oauth.json that is gone
@@ -231,8 +231,8 @@ def test_prune_on_load_keeps_concurrent_operator_reorder(root, monkeypatch):
     (root / "auth.json").write_text(json.dumps(store))
     seed_from_env = pool_mod._seed_from_env
 
-    def seed_then_operator_moves(provider, entries):
-        result = seed_from_env(provider, entries)
+    def seed_then_operator_moves(provider, entries, *, offline=False):
+        result = seed_from_env(provider, entries, offline=offline)
         _operator_moves_gamma_first(root, provider)
         return result
 
@@ -269,7 +269,7 @@ def test_cooldown_recovery_skips_row_the_root_marked_dead(root, monkeypatch):
 
 def test_non_tail_prune_on_load_keeps_concurrent_operator_reorder(root, monkeypatch):
     """Pruning a seeded row that has a surviving row after it closes the priority gap on top of the store's order."""
-    import agent.credential_pool as pool_mod
+    import agent.credential_pool.seeding as pool_mod
 
     store = json.loads((root / "auth.json").read_text())
     store["credential_pool"]["anthropic"] += [
@@ -278,8 +278,8 @@ def test_non_tail_prune_on_load_keeps_concurrent_operator_reorder(root, monkeypa
     (root / "auth.json").write_text(json.dumps(store))
     seed_from_env = pool_mod._seed_from_env
 
-    def seed_then_operator_moves(provider, entries):
-        result = seed_from_env(provider, entries)
+    def seed_then_operator_moves(provider, entries, *, offline=False):
+        result = seed_from_env(provider, entries, offline=offline)
         _operator_moves_gamma_first(root, provider)
         return result
 
@@ -293,7 +293,7 @@ def test_non_tail_prune_on_load_keeps_concurrent_operator_reorder(root, monkeypa
 
 def test_load_still_normalizes_gapped_priorities_on_disk(root):
     """Priorities that are already gapped in the store are a load-time fix, written as this load's order."""
-    import agent.credential_pool as pool_mod
+    import agent.credential_pool.seeding as pool_mod
 
     store = json.loads((root / "auth.json").read_text())
     for row, priority in zip(store["credential_pool"]["anthropic"], (5, 2, 9)):

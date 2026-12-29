@@ -109,10 +109,10 @@ async def oauth_callback(code: str = "", state: str = "", error: str = "", error
         await run_in_threadpool(lambda: oauth.complete_sign_in(
             code=code, state=state, error=error, error_description=error_description))
     except (oauth.OAuthSignInError, store.NoSuchConnection, store.ConnectionStoreError,
-            store.ConnectionStoreBusy) as exc:
+            store.ConnectionStoreBusy):
         page = render_oauth_callback_page(
             heading="Sign-in failed.",
-            subtitle=str(exc),
+            subtitle="Return to Hermes Agent and try signing in again.",
             status="error",
             pill="Gateway connection",
         )

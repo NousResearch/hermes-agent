@@ -99,8 +99,9 @@ async def test_inbox_list_reads_only_the_newest_window_of_runs(owner, tmp_path, 
     from gateway import session_inbox
     sid = _filed_run(owner, tmp_path)
     read = []
-    real_item = session_inbox._item
-    monkeypatch.setattr(session_inbox, '_item', lambda store, s: read.append(s) or real_item(store, s))
+    real_batch = owner.persistence.sessions.summaries_by_ids
+    monkeypatch.setattr(owner.persistence.sessions, 'summaries_by_ids',
+                        lambda sids, **kw: read.extend(sids) or real_batch(sids, **kw))
     monkeypatch.setattr(session_inbox, 'LIST_MAX', 1)
     monkeypatch.setattr(owner.persistence.sessions, 'session_ids_with_model_config_key',
                         lambda key: (sid, 'older-1', 'older-2'))

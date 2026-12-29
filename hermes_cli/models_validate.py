@@ -18,6 +18,12 @@ from typing import Any, Callable, Optional
 from utils import base_url_host_matches
 from hermes_constants import openrouter_variant_base
 
+# Full-budget ceiling for custom-endpoint /models discovery: gateways that build the authed
+# catalog server-side (per-key entitlement lists) answer in ~8s TTFB, so the historical 5s
+# starved them out of the picker and the add-model validation deterministically (#134735).
+# Only the full path uses it — the picker's fast first paint stays at 1.5s.
+CUSTOM_ENDPOINT_PROBE_TIMEOUT: float = 15.0
+
 
 # ── Verdicts ─────────────────────────────────────────────────────────────
 
@@ -358,10 +364,15 @@ def _validate_ollama_native(req: _Request) -> Optional[dict[str, Any]]:
 def _validate_custom(req: _Request) -> dict[str, Any]:
     from hermes_cli import models as _m
 
-    # Probe with the auth shape the api_mode expects.
+    # Probe with the auth shape the api_mode expects. The user is validating an explicit
+    # add-model entry, so give the slowest live catalogs the full discovery budget instead of
+    # inheriting probe_api_models' snappier default: an entitlement gateway answering in ~8s TTFB
+    # was reported unreachable on every attempt (#134735).
     anthropic_style = req.api_mode == "anthropic_messages"
     probe_kwargs = {"api_mode": req.api_mode} if anthropic_style else {}
-    probe = _m.probe_api_models(req.api_key, req.base_url, request_headers=req.headers, **probe_kwargs)
+    probe = _m.probe_api_models(
+        req.api_key, req.base_url, request_headers=req.headers,
+        timeout=CUSTOM_ENDPOINT_PROBE_TIMEOUT, **probe_kwargs)
     api_models = probe.get("models")
     if api_models is not None:
         match = _match_in_catalog(req.lookup, api_models, suggest_query=req.requested)
@@ -426,8 +437,11 @@ def static_model_provider_conflict(model_name: str, provider: Optional[str], *, 
     providers, names in the provider's own family (a newer ``gpt-*`` the curated list lacks) and
     names no vendor lists (hidden or preview slugs) stay permissive. A conflict is a name outside
     the provider's family that another native vendor's catalog lists — or any foreign-family name
-    on the OAuth catalogs with a strict family gate (``_STATIC_FAMILY_PREFIXES``) (#96817)."""
+    on the OAuth catalogs with a strict family gate (``_STATIC_FAMILY_PREFIXES``) (#96817).
+    The family exemption reads ``owned_models``: a relisted id (MiniMax's ``DeepSeek-Flash``)
+    does not claim its vendor's whole family for the reseller."""
     from hermes_cli import models as _m
+    from hermes_cli.models_detect import owned_models
 
     requested = (model_name or "").strip()
     normalized = _m.normalize_provider(provider)
@@ -436,7 +450,7 @@ def static_model_provider_conflict(model_name: str, provider: Optional[str], *, 
         return None
     if _m._model_in_provider_catalog(requested.lower(), _m._provider_keys(normalized)):
         return None
-    if _family_head(requested) in {_family_head(m) for m in catalog}:
+    if _family_head(requested) in {_family_head(m) for m in owned_models(normalized)}:
         return None
     strict = normalized in _STATIC_FAMILY_PREFIXES
     if not strict and next(_m._static_catalog_matches(requested, normalized), None) is None:

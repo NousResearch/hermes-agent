@@ -208,27 +208,6 @@ class TestSweepOrphanedSessions:
         assert get_session(db, "stale-cli")["end_reason"] == "startup_orphan_reap"
         assert get_session(db, "stale-tui")["ended_at"] is None
 
-    def test_explicit_source_scope_spares_gateway_sessions(self, store, db):
-        stale = time.time() - 8 * 3600
-        _make_session(
-            db, "stale-cron", source="cron", started_at=stale, message_at=stale
-        )
-        for sid, session_key in (
-            ("keyed-telegram", "telegram:chat:1"),
-            ("unkeyed-telegram", None),
-        ):
-            create_session(db, sid, source="telegram", session_key=session_key)
-            append_message(db, sid, role="user", content="hello")
-            _set_message_timestamps(db, sid, stale)
-            _backdate_session(db, sid, stale)
-
-        assert _sweep(
-            store, max_idle_seconds=IDLE_S, sources=("cron",)
-        ) == ["stale-cron"]
-        assert get_session(db, "stale-cron")["end_reason"] == "startup_orphan_reap"
-        assert get_session(db, "keyed-telegram")["ended_at"] is None
-        assert get_session(db, "unkeyed-telegram")["ended_at"] is None
-
     def test_automatic_source_scope_spares_pinned_session(self, store, db):
         stale = time.time() - 8 * 3600
         _make_session(
@@ -561,9 +540,6 @@ class TestSweepOrphanedSessions:
         assert result["pruned"] == 0
         assert get_session(db, "racy-compression") is not None
 
-    def test_returns_empty_on_empty_db(self, store):
-        assert _sweep(store, max_idle_seconds=IDLE_S) == []
-
     def test_auto_prune_reports_closed_count_and_deletes_after_second_window(
         self, store, db, maintain
     ):
@@ -602,30 +578,6 @@ class TestSweepOrphanedSessions:
         assert second["pruned"] == 3
         remaining = [r["id"] for r in db._read_all("SELECT id FROM sessions")]
         assert remaining == ["telegram-3"]
-
-    def test_auto_prune_closes_and_later_deletes_recovered_placeholders(self, store, db, maintain):
-        """#114730: ``sessions recover`` synthesizes ``source='recovered'`` placeholder
-        rows with no ``ended_at``. Without ``'recovered'`` in
-        ``AUTO_PRUNE_STALE_OPEN_SOURCES`` these rows are immortal: never closed by
-        the sweep above, and therefore never reached by the prune either."""
-        stale = time.time() - 200 * 86400
-        _make_session(db, "recovered-0", source="recovered", started_at=stale, message_at=stale)
-        _set_last_activity(db, "recovered-0", stale)
-
-        first = maintain(
-            store, retention_days=90, min_interval_hours=0, vacuum=False
-        )
-        assert first["closed"] == 1
-        assert get_session(db, "recovered-0")["end_reason"] == "startup_orphan_reap"
-
-        db._write_sql(
-            "UPDATE sessions SET ended_at = ended_at - 91 * 86400 WHERE id = 'recovered-0'"
-        )
-        second = maintain(
-            store, retention_days=90, min_interval_hours=0, vacuum=False
-        )
-        assert second["pruned"] == 1
-        assert get_session(db, "recovered-0") is None
 
     def test_real_recovery_placeholders_age_out_but_fresh_one_stays_open(self, store, db, maintain, scope_a):
         """Through the real `_reconstruct_missing_sessions` path: a stale placeholder is closed

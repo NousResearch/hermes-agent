@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { TITLEBAR_DRAG_HANDLE_WIDTH } from '@/app/shell/titlebar'
 import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
 import { $connection } from '@/store/session'
@@ -203,11 +204,41 @@ describe('TreeGroup', () => {
       expect(container!.querySelector('[data-zone-tabstrip]')).toBeNull()
     })
 
+    it('leaves the page-header tab draggable while normal tabs carve out no-drag', () => {
+      mountCrowdedStrip(800)
+      const normal = container!.querySelector<HTMLElement>('[data-tree-tab="terminal"]')!
+      act(() => {
+        registry.register({
+          area: 'panes',
+          id: 'terminal',
+          title: 'Kanban',
+          data: {
+            placement: 'main',
+            headerVeto: true,
+            headerContent: () => <button type="button">Board picker</button>
+          },
+          render: () => <div>Board content</div>
+        })
+      })
+      const tab = container!.querySelector<HTMLElement>('[data-panel-page-header] [data-slot="pane-tab"]')!
+      const classes = tab.className.split(/\s+/)
+      // A full-row tab keeps no tab-level no-drag: the redesign header is the
+      // window's drag band, so its empty space must still move the window.
+      // Normal tabs keep their carve-out.
+      expect(normal.className.split(/\s+/)).toContain('[-webkit-app-region:no-drag]')
+      expect(classes).not.toContain('[-webkit-app-region:no-drag]')
+      expect(classes).toContain('[-webkit-app-region:unset]')
+      expect(tab.getAttribute('data-active')).toBe('true')
+    })
+
     it('keeps a fixed drag handle outside the tablist when tabs share the titlebar', () => {
       const { handles } = mountCrowdedStrip(800)
       const fixed = handles.filter(handle => !handle.closest('[role="tablist"]') && handle.style.width !== '')
 
-      expect(fixed.length).toBeGreaterThan(0)
+      expect(fixed.length).toBe(1)
+      // HADESK-280's reserved width is unchanged: the Portal drag reserve must not leak into Classic.
+      expect(fixed[0]!.style.width).toBe(`${TITLEBAR_DRAG_HANDLE_WIDTH}px`)
+      expect(handles.filter(handle => handle.dataset.windowDragHandle === 'portal')).toHaveLength(0)
     })
 
     // The strip is the drag container (data-window-drag); styles.css carves the
@@ -457,7 +488,8 @@ describe('TreeGroup', () => {
     expect(screen.getAllByRole('menuitem', { name: /close/i }).length).toBeGreaterThan(0)
     expect(screen.getByRole('menuitem', { name: /new (chat|session)/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /settings/i })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /update/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /reload/i })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /update/i })).toBeNull()
   })
 
   // A redesign page draws no tab strip, so the body menu's disabled tab verbs

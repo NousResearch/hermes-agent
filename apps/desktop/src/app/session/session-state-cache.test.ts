@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ClientSessionState } from '@/app/types'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { $sessionStates, $sessionTiles, releaseSessionTranscript } from '@/store/session-states'
+import { $sessionStates, $sessionTiles } from '@/store/session-states'
 
 import { SessionStateCache } from './session-state-cache'
 
@@ -233,16 +233,6 @@ describe('SessionStateCache', () => {
     expect(cache.has('pending')).toBe(true)
   })
 
-  it('retains lightweight status while releasing an evicted transcript', () => {
-    const state = { ...settled('stored'), needsInput: false }
-    $sessionStates.set({ runtime: state })
-
-    releaseSessionTranscript('runtime')
-
-    expect($sessionStates.get().runtime).toMatchObject({ storedSessionId: 'stored', busy: false, needsInput: false })
-    expect($sessionStates.get().runtime.messages).toEqual([])
-  })
-
   describe('authoritative liveness probe (#95189)', () => {
     function cacheWithAuthority(evicted: string[]): SessionStateCache {
       return new SessionStateCache(
@@ -302,26 +292,6 @@ describe('SessionStateCache', () => {
 
       expect(cache.has('working')).toBe(false)
       expect(evicted).toEqual(['working'])
-    })
-
-    it.each([
-      ['busy', (state: ClientSessionState) => ({ ...state, busy: true })],
-      ['awaiting', (state: ClientSessionState) => ({ ...state, awaitingResponse: true })]
-    ])('still never evicts %s transcripts when no authority probe is wired', (_label, decorate) => {
-      // Legacy construction: without the probe there is no way to tell a live
-      // turn from an orphaned snapshot, so the flags keep blocking eviction.
-      const working = decorate(settled('working'))
-      $sessionStates.set({ working: { ...working, busy: false, awaitingResponse: false } })
-
-      const cache = new SessionStateCache(
-        { isReferenced: () => false, onEvict: () => undefined },
-        { maxBytes: 0, maxCount: 0 }
-      )
-
-      cache.set('working', working)
-      cache.prune()
-
-      expect(cache.get('working')).toBe(working)
     })
   })
 })

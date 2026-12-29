@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const arRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      'يعرض صندوق الوارد هذا النتائج التي ترسلها المهام الروتينية لهذا الوكيل إلى هنا. راجع إعدادات التسليم والتشغيلات الأخيرة لأي مهمة في المهام الروتينية.',
+      'يعرض صندوق الوارد هذا النتائج التي ترسلها المهام الروتينية إلى هنا. راجع إعدادات التسليم والتشغيلات الأخيرة لأي مهمة في المهام الروتينية.',
     newResultsTitle: (count: number) => `${count} نتائج جديدة للمهام الروتينية`
   },
   sharedMetrics: {
@@ -497,6 +497,8 @@ export const arRedesign: RedesignOverlay = {
       showAllCount: count => `إظهار كل المحادثات (${count})`
     },
     row: {
+      pinFailed: 'تعذر تثبيت المحادثة',
+      unpinFailed: 'تعذر إلغاء تثبيت المحادثة',
       ownedByProfile: profile => `تابعة للوكيل ${profile}`,
       copyIdFailed: 'فشل نسخ معرّف المحادثة',
       sessionActions: 'إجراءات المحادثة',
@@ -645,6 +647,21 @@ export const arRedesign: RedesignOverlay = {
       targetProfile: profile => `يُثبَّت للوكيل ${profile}`
     },
     tool: {
+      cronRow: {
+        running: 'جار إعداد مهمة روتينية',
+        leftOutUnnamed: 'مهمة روتينية مستبعدة',
+        done: {
+          create: name => `تم إعداد "${name}"`,
+          remove: name => `تم حذف "${name}"`
+        },
+        unnamed: {
+          create: 'تم إعداد مهمة روتينية',
+          update: 'تم تحديث مهمة روتينية',
+          remove: 'تم حذف مهمة روتينية',
+          pause: 'تم إيقاف مهمة روتينية مؤقتًا',
+          resume: 'تم استئناف مهمة روتينية'
+        }
+      },
       titles: {
         cronjob: {
           done: 'تم إعداد المهمة الروتينية',
@@ -696,7 +713,8 @@ export const arRedesign: RedesignOverlay = {
     sessionBusy: 'المحادثة مشغولة',
     sessionExported: 'تم تصدير المحادثة',
     sessionExportFailed: 'فشل تصدير المحادثة',
-    sessionOpenFailed: 'تعذّر فتح هذه المحادثة'
+    sessionOpenFailed: 'تعذّر فتح هذه المحادثة',
+    sessionReconnectFailed: 'تعذّر إعادة الاتصال بهذه المحادثة'
   },
   tips: {
     items: {

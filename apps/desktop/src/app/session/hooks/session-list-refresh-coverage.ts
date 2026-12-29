@@ -18,6 +18,7 @@ import {
   type SessionTombstoneGenerationSnapshot,
   tombstoneRowIds
 } from '@/store/session-removal'
+import { confirmUnreadWrites } from '@/store/session-unread-remote'
 
 interface ScopedProfileScanError {
   connection_id?: string
@@ -288,6 +289,7 @@ export function recordListSliceRefreshCommit(
   target: DeltaWriteTarget,
   params: ListSliceRefreshCommitParams
 ): void {
+  confirmUnreadWrites(params.fetchedRows, params.startedAt)
   const isAll = params.sessionProfile === 'all' || params.sessionProfile === ALL_PROFILES
   const excludedProfiles = failedProfileNames(params.errors)
   // On a primary `profile: 'all'` scan error, per-profile remote overrides can still

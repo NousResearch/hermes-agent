@@ -1,7 +1,8 @@
 import { useCallback } from 'react'
 
-import { type ComposerTarget, requestComposerInsert } from '../composer/focus'
+import { type ComposerTarget, requestComposerFilePaste, requestComposerInsert } from '../composer/focus'
 import { droppedFileInlineRefs } from '../composer/inline-refs'
+import { useComposerSurfaceId } from '../composer/scope'
 
 import { type DroppedFile, partitionDroppedFiles } from './use-composer-actions'
 import { useFileDropZone } from './use-file-drop-zone'
@@ -12,7 +13,6 @@ interface ConversationFileDropOptions {
   enabled: boolean
   /** The composer the refs land in. */
   target: ComposerTarget
-  onAttachDroppedItems: (candidates: DroppedFile[]) => unknown
 }
 
 /**
@@ -22,7 +22,8 @@ interface ConversationFileDropOptions {
  * gateway (and images need byte upload for vision), so they go through the attachment pipeline —
  * otherwise the local path leaks into the prompt verbatim.
  */
-export function useConversationFileDrop({ cwd, enabled, onAttachDroppedItems, target }: ConversationFileDropOptions) {
+export function useConversationFileDrop({ cwd, enabled, target }: ConversationFileDropOptions) {
+  const surfaceId = useComposerSurfaceId()
   const onDropFiles = useCallback(
     (candidates: DroppedFile[]) => {
       const { inAppRefs, osDrops } = partitionDroppedFiles(candidates)
@@ -32,11 +33,13 @@ export function useConversationFileDrop({ cwd, enabled, onAttachDroppedItems, ta
         requestComposerInsert(refs.join(' '), { mode: 'inline', target })
       }
 
-      if (osDrops.length) {
-        void onAttachDroppedItems(osDrops)
+      // Pin the drop to this pane (not the focused pane). Its mounted editor
+      // owns the pending-send barrier and invalidates uploads on draft changes.
+      if (osDrops.length && surfaceId) {
+        requestComposerFilePaste(osDrops, surfaceId)
       }
     },
-    [cwd, onAttachDroppedItems, target]
+    [cwd, surfaceId, target]
   )
 
   // Session drags are POINTER drags (session-drag.ts) — never native DnD. The zone only handles

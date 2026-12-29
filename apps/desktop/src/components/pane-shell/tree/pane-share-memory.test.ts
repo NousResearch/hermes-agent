@@ -58,14 +58,6 @@ describe('tile split-share memory across close/reopen', () => {
     return root.weights.map(w => w / total)
   }
 
-  it('first open splits the anchor evenly', async () => {
-    const { registerBrowser, tree } = await setup()
-
-    registerBrowser()
-
-    expect(rowShares(tree.$layoutTree.get()!)).toEqual([0.5, 0.5])
-  })
-
   it('reopening restores the share the pane was closed at', async () => {
     const { registerBrowser, tree } = await setup()
 

@@ -159,7 +159,22 @@ export function hydrateFromSnapshot(snapshot: null | undefined | UiPreferencesSn
 function isRefusal(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error)
 
-  return /^400:|unsupported preference|unsupported value|store is full/.test(message)
+  return /^400:|unsupported preference|unsupported value|store is full/i.test(message)
+}
+
+/**
+ * Local-disk exhaustion: a full or over-quota disk (`ENOSPC`, `EDQUOT`,
+ * SQLite's `SQLITE_FULL`) fails identically on every retry until space is
+ * freed, so it is NOT a refusal to settle and is NOT worth an automatic
+ * retry. The edits are valid — they only cannot be stored yet — so the batch
+ * stays pending (and in the outbox, across a reload) and the next edit or
+ * load tries again (#HADESK-916).
+ */
+function isDiskFullError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : ''
+
+  return /ENOSPC|EDQUOT|SQLITE_FULL|no space left on device|disk quota exceeded|disk full/i.test(`${message} ${code}`)
 }
 
 function announce(key: string, oldValue: null | string, newValue: null | string) {
@@ -291,11 +306,15 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
 
   let writing = false
   let writeDelay = RETRY_DELAY_MS
+  // Set when a write hit a full disk: its edits are valid but unstorable, so
+  // automatic retries pause (no retry can succeed until space is freed) and
+  // the batch stays pending, in the outbox, for the next edit or load.
+  let diskFull = false
   // The store is known only from the host's snapshot, read before the app loaded.
   let stale = false
 
   const schedule = (delay: number) => {
-    if (flushTimer === null && !writing && ready && !stopped) {
+    if (!diskFull && flushTimer === null && !writing && ready && !stopped) {
       flushTimer = setTimeout(() => void flush(), delay)
     }
   }
@@ -366,7 +385,21 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
       writeDelay = RETRY_DELAY_MS
       apply(snapshot, { live: true })
     } catch (error) {
-      if (isRefusal(error)) {
+      if (isDiskFullError(error)) {
+        // The disk is full, so the write failed locally: these edits are still
+        // valid, they just cannot be stored yet. Keep them pending — a `settle`
+        // here would drop them from the outbox, so freeing space and reloading
+        // would lose them — and pause the backoff: `schedule` stays quiet while
+        // `diskFull` is set, and the next edit or load tries again (#HADESK-916).
+        diskFull = true
+
+        if (flushTimer !== null) {
+          clearTimeout(flushTimer)
+          flushTimer = null
+        }
+
+        console.warn('[ui-preferences] the disk is full; keeping these preferences pending', [...batch.keys()], error)
+      } else if (isRefusal(error)) {
         // The store refused this batch outright (oversized value, full store):
         // it stays in this window only, and later changes are not held behind it.
         console.warn('[ui-preferences] the machine store refused these preferences', [...batch.keys()], error)
@@ -428,6 +461,8 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
     }
 
     refused.delete(event.key)
+    // A user edit is the retry trigger after the disk filled up.
+    diskFull = false
     pending.set(event.key, value)
     store()
   })
@@ -526,7 +561,7 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
       },
       error => {
         joining = false
-        joinRefused = isRefusal(error)
+        joinRefused = isRefusal(error) || isDiskFullError(error)
       }
     )
   }
@@ -555,9 +590,10 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
           return
         }
 
-        if (isRefusal(error)) {
-          // The store cannot take this origin's import (full): follow it
-          // without removing anything here, and try the import on next load.
+        if (isRefusal(error) || isDiskFullError(error)) {
+          // The store cannot take this origin's import (full store, or a full
+          // local disk): follow it without removing anything here, and try the
+          // import on next load instead of backing off against a full disk.
           joinRefused = true
           ready = true
           void bridge.read().then(

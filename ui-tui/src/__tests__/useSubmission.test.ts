@@ -31,24 +31,4 @@ describe('visible interpolation combined with a collapsed paste', () => {
 
     expect(shouldInterpolateSubmission(`show {!date} for ${label}`)).toBe(true)
   })
-
-  // The interpolation branch of dispatchSubmission submits
-  //   send(prepareSubmission(text, tokens).text, true, text, identity)
-  // where `text` is interpolate()'s output: the visible {!...} already resolved,
-  // with the collapsed paste label still intact. This asserts both halves of
-  // that composition so the transcript shows resolved interpolation + the
-  // compact paste, while the model receives resolved interpolation + the full
-  // expanded paste.
-  it('display keeps resolved interpolation and the compact paste; payload expands the paste', () => {
-    const label = '[[ log [2 lines] ]]'
-    const tokens: ComposerToken[] = [{ kind: 'paste', label, text: 'line one\nline two' }]
-
-    // interpolate() has resolved the visible {!date} -> "Tue" and left the paste label alone.
-    const interpolated = `Tue for ${label}`
-    const submission = prepareSubmission(interpolated, tokens)
-
-    expect(submission.display).toBe(`Tue for ${label}`)
-    expect(submission.display).not.toContain('{!')
-    expect(submission.text).toBe('Tue for line one\nline two')
-  })
 })

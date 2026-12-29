@@ -628,10 +628,12 @@ def _store_codex_thread_id(agent, thread_id: str | None) -> None:
                   args=(session_id, {CODEX_THREAD_ID_MODEL_CONFIG_KEY: thread_id}))
 
 
-def _start_codex_thread(agent) -> str:
+def _start_codex_thread(agent, messages: list[dict[str, Any]] | None = None) -> str:
     """``ensure_started`` with the fail-closed resume policy: a stored thread that codex cannot hand back
     (unknown id, rollout locked by a killed app-server, different thread) is dropped from the session row,
-    the user is told once on the status rail, and a fresh thread starts on the same client."""
+    the user is told once on the status rail, and a fresh thread starts on the same client, seeded from
+    *messages*: turns finished since the session object was built are missing from the seed it holds."""
+    from agent.codex_runtime_history_seed import render_history_seed
     from agent.transports.codex_app_server_session import CodexThreadResumeError
     try:
         return agent._codex_session.ensure_started()
@@ -639,6 +641,8 @@ def _start_codex_thread(agent) -> str:
         logger.warning("%s; starting a new codex thread (session=%s)", exc.message, getattr(agent, "session_id", None))
         _store_codex_thread_id(agent, None)
         agent._emit_diagnostic_status(_CODEX_THREAD_RESUME_NOTICE)
+        if messages is not None:
+            agent._codex_session.history_seed = render_history_seed(messages) or None
         return agent._codex_session.ensure_started()
 
 
@@ -901,7 +905,7 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
                                   "without a truthful pre-compaction transcript boundary")
     _ensure_codex_session(agent, messages)
     try:
-        _start_codex_thread(agent)
+        _start_codex_thread(agent, messages)
         wire_model = _codex_wire_model(agent, getattr(agent, "_codex_session_model_provider", None))
         turn = agent._codex_session.run_turn(
             user_input=user_message,

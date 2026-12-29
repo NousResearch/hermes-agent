@@ -365,7 +365,9 @@ def _probe_bedrock() -> ProbeResult:
         return _row(name, "warn", "(boto3 not installed)", [hint], label=label)
     except Exception as e:
         err_name = type(e).__name__
-        return _row(name, "warn", f"({err_name}: {format_probe_error(e)})", [f"AWS Bedrock: {err_name} — check IAM permissions for bedrock:ListFoundationModels"], label=label)
+        # boto3 reads these from the process environment itself.
+        keys = [os.environ.get(v) for v in ("AWS_BEARER_TOKEN_BEDROCK", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")]
+        return _row(name, "warn", f"({err_name}: {format_probe_error(e, *keys)})", [f"AWS Bedrock: {err_name} — check IAM permissions for bedrock:ListFoundationModels"], label=label)
 
 
 def _probe_azure_entra() -> ProbeResult:
@@ -403,7 +405,8 @@ def _probe_azure_entra() -> ProbeResult:
     if info.get("ok"):
         tag = ", ".join(info.get("env_sources") or []) or "default credential chain"
         return _row(name, "ok", f"({tag}, scope={scope})", label=label)
-    err = info.get("error") or "credential chain exhausted"
+    from agent.secret_scope import get_secret
+    err = format_probe_error(info.get("error") or "credential chain exhausted", get_secret("AZURE_CLIENT_SECRET"))
     hint = info.get("hint") or "Run `az login`, set AZURE_TENANT_ID/AZURE_CLIENT_ID/AZURE_CLIENT_SECRET, or attach a managed identity to this VM."
     return _row(name, "warn", f"({err})", [f"Azure Foundry Entra: {err}. {hint}"], label=label)
 

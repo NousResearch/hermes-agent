@@ -12,6 +12,10 @@ from hermes_cli.colors import Colors, color
 from hermes_cli.debug_redaction import redact_debug_support_text
 
 
+# httpx says "Illegal", Python's http.client (boto3) "Invalid"; both then quote the header value as bytes.
+_REFUSED_HEADER_RE = re.compile(r"Illegal header value |Invalid header value b['\"]")
+
+
 def credential_parts(value: str) -> list[str]:
     """*value* and its words: a server can repeat the token of ``Bearer <token>``, ``session=<token>``
     or ``--key=<token>`` on its own."""
@@ -24,13 +28,13 @@ def _secret_pattern(value: str) -> str:
                    f"(?:{re.escape(c)}|(?i:{re.escape(quote(c, safe='', errors='replace'))}))" for c in value)
 
 
-def format_probe_error(error: Exception, *secrets: str | None) -> str:
+def format_probe_error(error: Exception | str, *secrets: str | None) -> str:
     """Scrub known probe credentials before applying the shared support redactor."""
     message = str(error)
     # httpx includes the entire rejected header as a bytes repr, without its name.
     # Opaque API keys therefore cannot reliably be recognized by a text redactor.
     # Matched on the text, not the type: the MCP client uses httpx2, whose class is a different one.
-    if "Illegal header value " in message:
+    if _REFUSED_HEADER_RE.search(message):
         return "Invalid HTTP header value; check configured credentials for line breaks or other invalid characters"
     # Exceptions may interpolate the value or its repr. Replace longer forms first
     # so an overlapping credential cannot leave a suffix of another one visible.

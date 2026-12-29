@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
+import os
+import sys
 import threading
+import types
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import quote
 
@@ -382,3 +386,68 @@ def test_anthropic_route_errors_do_not_show_its_extra_headers(header, route, mon
 
     assert _TOKEN not in str(result.lines)
     assert "connection failed" in str(result.lines)
+
+
+def _bedrock_result(monkeypatch, list_models):
+    config = types.ModuleType("botocore.config")
+    config.Config = lambda **kwargs: kwargs
+    monkeypatch.setitem(sys.modules, "botocore", types.ModuleType("botocore"))
+    monkeypatch.setitem(sys.modules, "botocore.config", config)
+    client = types.SimpleNamespace(list_foundation_models=list_models)
+    monkeypatch.setitem(sys.modules, "boto3", types.SimpleNamespace(client=lambda *args, **kwargs: client))
+    return dc._probe_bedrock()
+
+
+def test_bedrock_key_with_a_line_break_is_not_shown(monkeypatch):
+    """boto3 sends through http.client, which words the refusal differently from httpx."""
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", f"{_TOKEN}\nSecondHalfOfTheKey")
+
+    def send():
+        connection = http.client.HTTPConnection("127.0.0.1")
+        connection.putrequest("GET", "/foundation-models")
+        connection.putheader("Authorization", f"Bearer {os.environ['AWS_BEARER_TOKEN_BEDROCK']}".encode())
+
+    result = _bedrock_result(monkeypatch, send)
+
+    output = str(result.lines) + str(result.issues)
+    assert _TOKEN not in output and "SecondHalf" not in output
+    assert "Invalid HTTP header value" in output
+
+
+@pytest.mark.parametrize("env_var", ["AWS_BEARER_TOKEN_BEDROCK", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"])
+def test_bedrock_errors_do_not_show_the_aws_credentials(env_var, monkeypatch):
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "synthetic-id")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "synthetic-secret")
+    monkeypatch.setenv(env_var, _TOKEN)
+
+    def fail():
+        raise RuntimeError(f"request failed for {_TOKEN}")
+
+    result = _bedrock_result(monkeypatch, fail)
+
+    assert _TOKEN not in str(result.lines) + str(result.issues)
+    assert "request failed" in str(result.lines)
+
+
+@pytest.mark.parametrize("source", ["environment", "profile-scope"])
+def test_azure_sign_in_errors_do_not_show_the_client_secret(source, monkeypatch):
+    from agent import azure_identity_adapter as adapter
+    from agent.secret_scope import reset_secret_scope, set_secret_scope
+
+    (get_hermes_home() / "config.yaml").write_text(
+        json.dumps({"model": {"provider": "azure-foundry", "auth_mode": "entra_id"}}), encoding="utf-8")
+    monkeypatch.setattr(adapter, "has_azure_identity_installed", lambda: True)
+    error = f"Invalid client secret provided: {_TOKEN}"
+    monkeypatch.setattr(adapter, "describe_active_credential", lambda **kwargs: {"ok": False, "error": error})
+    monkeypatch.delenv("AZURE_CLIENT_SECRET", raising=False)
+    if source == "environment":
+        monkeypatch.setenv("AZURE_CLIENT_SECRET", _TOKEN)
+    scope = set_secret_scope({"AZURE_CLIENT_SECRET": _TOKEN} if source == "profile-scope" else {})
+    try:
+        result = dc._probe_azure_entra()
+    finally:
+        reset_secret_scope(scope)
+
+    output = str(result.lines) + str(result.issues)
+    assert _TOKEN not in output
+    assert "Invalid client secret provided" in output

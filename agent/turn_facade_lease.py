@@ -16,6 +16,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+from agent import sleep_clock
 from agent.agent_init_session import agent_interface
 from persistence.core.errors import STORE_FAILURES
 from process_identity import holder_namespace_token
@@ -36,6 +37,8 @@ _REFRESH_EXPIRY_MARGIN_S = 2.0
 # The pace of a release the store refused (a full disk, a held writer): until it lands, the next turn
 # on this session waits on a lease no turn holds.
 _RELEASE_RETRY_S = 1.0
+# Wall-minus-awake gaps under this are clock jitter/NTP steps, not host sleep.
+_HOST_SLEEP_CREDIT_MIN_SECONDS = 5.0
 
 
 class DurableTurnLease:
@@ -57,6 +60,9 @@ class DurableTurnLease:
         # admission, then a timestamp taken BEFORE each successful renewal (the store stamps expiry
         # before its lock wait). Only a successful renewal moves it.
         self._authority_deadline = time.time() + LEASE_TTL_SECONDS if expires_at is None else expires_at
+        # Wall and awake samples for host-sleep credit (see _credit_host_sleep).
+        self._wall_sample = time.time()
+        self._awake_sample = sleep_clock.awake_seconds()
         self.stop = threading.Event()
         self.refresh_interval = float(getattr(agent, "_session_turn_lease_refresh_interval", 60.0))
         self._lock = threading.Lock()
@@ -228,6 +234,21 @@ class DurableTurnLease:
             if agent._execution_thread_id is not None:
                 _set_interrupt(False, agent._execution_thread_id)
 
+    def _credit_host_sleep(self) -> None:
+        """Extend the local authority deadline by host sleep since the last sample.
+
+        The row expiry is wall-clock, so time the computer spent asleep consumed the lease even
+        though the turn made no progress and no renewal could run. On wake the next refresh saw
+        an exhausted deadline and aborted the turn. The awake clock stops during sleep (macOS and
+        Linux ``time.monotonic``; Windows unbiased interrupt time), so wall minus awake time is
+        the sleep to restore. Awake time that passes without renewal still exhausts the lease.
+        """
+        wall, awake = time.time(), sleep_clock.awake_seconds()
+        slept = (wall - self._wall_sample) - (awake - self._awake_sample)
+        self._wall_sample, self._awake_sample = wall, awake
+        if slept >= _HOST_SLEEP_CREDIT_MIN_SECONDS:
+            self._authority_deadline += slept
+
     def _stop_on_exhausted_authority(self) -> bool:
         """State.db stayed locked until no renewal can land before the row expires: stop now."""
         logger.warning("Session turn lease refresh stayed locked through its lifetime: %s", self._current_session_id())
@@ -250,6 +271,7 @@ class DurableTurnLease:
         a loss."""
         if self.stop.is_set():
             return False
+        self._credit_host_sleep()
         started = time.time()
         # The whole renewal must finish before the authority runs out: a renewal still waiting on the
         # write lock past expiry keeps this turn running while a successor reclaims the row. The

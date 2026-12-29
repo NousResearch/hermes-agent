@@ -2513,6 +2513,8 @@ def mark_job_run(
     execution_id: Optional[str] = None,
     model_unreachable: bool = False,
     storage_busy: bool = False,
+    host_sleep: bool = False,
+    host_sleep_script: Optional[tuple[bool, str]] = None,
     ladder_rung: bool = False,
     quota_hold_seconds: Optional[float] = None,
     recover_consumed_fire: bool = False,
@@ -2527,11 +2529,13 @@ def mark_job_run(
     explicit ``status`` (e.g. "blocked_config") overrides the derived value. False when the fence
     can't be taken, the job is missing, or ``expected_fire_owner`` no longer holds the fire claim.
 
-    ``model_unreachable`` / ``storage_busy``: this failed run is proven pre-tool (the model was
-    never reached, or session storage stayed locked before any tool ran). Recurring jobs then
-    get a bounded automatic re-run — ``next_run_at`` is pulled earlier per the cause's ladder in
-    cron/unreachable_retry.py — instead of waiting a full period. ``ladder_rung``: this run IS
-    one of those re-runs (``is_retry_run``); its occurrence already counted, so
+    ``model_unreachable`` / ``storage_busy`` / ``host_sleep``: this failed run is proven transient
+    (the model was never reached, session storage stayed locked before any tool ran, or the host
+    slept mid-run and the turn was interrupted on wake). Recurring jobs then get a bounded
+    automatic re-run — ``next_run_at`` is pulled earlier per the cause's ladder in
+    cron/unreachable_retry.py — instead of waiting a full period. ``host_sleep_script`` is the
+    captured pre-run script ``(success, output)`` persisted for that re-run. ``ladder_rung``: this
+    run IS one of those re-runs (``is_retry_run``); its occurrence already counted, so
     ``repeat.completed`` is not bumped again.
 
     ``quota_hold_seconds``: the provider said it stays closed for this long (a quota 429 with
@@ -2565,8 +2569,11 @@ def mark_job_run(
         from cron import quota_hold
         from cron.unreachable_retry import clear_state, plan_retry
 
-        if not success and (model_unreachable or storage_busy) and not is_terminal_job(job):
-            plan_retry(job, cause="storage_busy" if storage_busy else "model_unreachable")
+        if not success and (model_unreachable or storage_busy or host_sleep) and not is_terminal_job(job):
+            if host_sleep and host_sleep_script is not None:
+                job["_host_sleep_prerun_script"] = host_sleep_script
+            plan_retry(job, cause="host_sleep" if host_sleep else
+                       "storage_busy" if storage_busy else "model_unreachable")
         else:
             # Any run past the transient gate (either outcome) resets the re-run ladder.
             clear_state(job)

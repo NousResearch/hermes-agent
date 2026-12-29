@@ -264,10 +264,14 @@ def test_lock_tolerance_never_outlives_the_committed_row_expiry(tmp_path, monkey
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_seed import seed_session
 
+    from agent import sleep_clock
+
     clock = _MovingClock(1000.0)
     fake_time = SimpleNamespace(time=clock.time, monotonic=time.monotonic, sleep=time.sleep)
     monkeypatch.setattr(turn_facade_lease, "time", fake_time)
     monkeypatch.setattr(sqlite_coordination, "time", fake_time)
+    # This fake advances wall time as awake time (a starved refresher, not host sleep).
+    monkeypatch.setattr(sleep_clock, "awake_seconds", clock.time)
 
     path = tmp_path / "state.db"
     handle = open_persistence(profile_scope(home=tmp_path))
@@ -331,6 +335,103 @@ def test_lock_tolerance_never_outlives_the_committed_row_expiry(tmp_path, monkey
     ]
     assert events[0][0] < row_expiry()
     handle.close()
+
+
+def test_host_sleep_does_not_abort_the_turn_on_wake(monkeypatch):
+    """A host that sleeps past the lease TTL and wakes renews the lease instead of aborting."""
+    from agent import sleep_clock, turn_facade_lease
+
+    clock = SimpleNamespace(wall=1000.0, awake=500.0)
+    fake_time = SimpleNamespace(
+        time=lambda: clock.wall, monotonic=lambda: clock.awake, sleep=time.sleep)
+    monkeypatch.setattr(turn_facade_lease, "time", fake_time)
+    monkeypatch.setattr(sleep_clock, "awake_seconds", lambda: clock.awake)
+    db = _Db()
+    refreshed = []
+
+    def refresh(session_id, holder, **kwargs):
+        refreshed.append(kwargs.get("ttl_seconds"))
+        return True
+
+    db.refresh_session_turn_lease = refresh
+    agent = _wired(db, "client")
+    calls = []
+    agent.interrupt = lambda msg, **kw: calls.append((msg, kw))
+    lease = DurableTurnLease(agent, db, "s1", "h", expires_at=clock.wall + LEASE_TTL_SECONDS)
+    lease.turn_active = True
+
+    clock.wall += 30.0
+    clock.awake += 30.0
+    assert lease.refresh_tick() is None
+    assert calls == []
+
+    # Host sleeps for 15 minutes: wall time advances, awake time stops.
+    clock.wall += 900.0
+    assert lease.refresh_tick() is None
+    assert calls == [], "host sleep must not interrupt the turn on wake"
+    assert lease.interrupt_message is None
+    assert refreshed == [LEASE_TTL_SECONDS, LEASE_TTL_SECONDS]
+    assert lease._authority_deadline >= clock.wall + LEASE_TTL_SECONDS - 1.0
+
+
+def test_long_awake_gap_still_exhausts_the_lease_and_interrupts(monkeypatch):
+    """Sleep credit must not hide a refresher starved while the host stayed awake."""
+    from agent import sleep_clock, turn_facade_lease
+
+    clock = SimpleNamespace(wall=1000.0, awake=500.0)
+    fake_time = SimpleNamespace(
+        time=lambda: clock.wall, monotonic=lambda: clock.awake, sleep=time.sleep)
+    monkeypatch.setattr(turn_facade_lease, "time", fake_time)
+    monkeypatch.setattr(sleep_clock, "awake_seconds", lambda: clock.awake)
+    agent = _wired(_Db(), "client")
+    calls = []
+    agent.interrupt = lambda msg, **kw: calls.append((msg, kw))
+    lease = DurableTurnLease(agent, agent._session_db, "s1", "h",
+                             expires_at=clock.wall + LEASE_TTL_SECONDS)
+    lease.turn_active = True
+
+    clock.wall += LEASE_TTL_SECONDS + 60.0
+    clock.awake += LEASE_TTL_SECONDS + 60.0
+    assert lease.refresh_tick() is False
+    assert [msg for msg, _ in calls] == [
+        "Session turn lease could not be refreshed; stopping to protect the transcript."
+    ]
+
+
+def test_host_sleep_revives_an_expired_turn_lease_row(tmp_path, monkeypatch):
+    """The row expired in wall time during sleep; its still-matching holder renews it on wake."""
+    from agent import sleep_clock, turn_facade_lease
+    from persistence.sqlite.authority import coordination as sqlite_coordination
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    clock = SimpleNamespace(wall=1000.0, awake=500.0)
+    fake_time = SimpleNamespace(
+        time=lambda: clock.wall, monotonic=lambda: clock.awake, sleep=time.sleep)
+    monkeypatch.setattr(turn_facade_lease, "time", fake_time)
+    monkeypatch.setattr(sqlite_coordination, "time", fake_time)
+    monkeypatch.setattr(sleep_clock, "awake_seconds", lambda: clock.awake)
+
+    handle = open_persistence(profile_scope(home=tmp_path))
+    try:
+        seed_session(handle, "s1", "test")
+        coordination = handle.coordination
+        assert coordination.try_acquire_turn_lease(session_id="s1", holder="h", ttl_seconds=60.0)
+        expires_at = coordination.turn_lease_expires_at(session_id="s1", holder="h")
+        assert expires_at is not None
+        calls = []
+        agent = SimpleNamespace(session_id="s1", interrupt=lambda msg, **kw: calls.append(msg))
+        lease = DurableTurnLease(agent, _Unused(), "s1", "h", expires_at=expires_at, persistence=handle)
+        lease.turn_active = True
+
+        clock.wall += 900.0  # host sleeps well past the 60s row expiry
+        assert clock.wall > expires_at
+        assert lease.refresh_tick() is None
+        assert calls == []
+        renewed = coordination.turn_lease_expires_at(session_id="s1", holder="h")
+        assert renewed is not None and renewed > clock.wall
+    finally:
+        handle.close()
 
 
 def test_interrupt_turn_only_while_active():

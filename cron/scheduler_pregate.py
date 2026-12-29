@@ -71,10 +71,17 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
     if prepared is not None and prepared["prerun_script"] is not None:
         prerun_script = tuple(prepared["prerun_script"])
     # The script runs once; its result feeds _build_job_prompt. The session store opens only after
-    # every early return here (#96290).
+    # every early return here (#96290). A host-sleep retry reuses the output saved from the
+    # interrupted run (cron/unreachable_retry.py) instead of running the script again.
     if prerun_script is None and script_path:
-        prerun_script = s._run_job_script_with_claim_heartbeat(
-            job, script_path, workdir=s._resolve_job_workdir(job, job_id), cancel_event=cancel_event)
+        from cron.unreachable_retry import load_retry_prerun_script
+        saved_script = load_retry_prerun_script(job)
+        if saved_script is not None:
+            prerun_script = saved_script
+            s.logger.info("Job '%s': reusing pre-run script output saved before host sleep", job_name)
+        else:
+            prerun_script = s._run_job_script_with_claim_heartbeat(
+                job, script_path, workdir=s._resolve_job_workdir(job, job_id), cancel_event=cancel_event)
     if prerun_script is not None and script_path:
         ran_ok, output = prerun_script
         if ran_ok and (not output or not s._parse_wake_gate(output)) and staged:

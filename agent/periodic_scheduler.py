@@ -26,8 +26,9 @@ import heapq
 import itertools
 import logging
 import threading
-import time
 from typing import Callable, Optional
+
+from hermes_time import deadline_clock
 
 logger = logging.getLogger(__name__)
 
@@ -118,8 +119,10 @@ class PeriodicScheduler:
         handle._fn = handle._context = None
 
     def _requeue(self, handle: ScheduledHandle) -> None:
-        """Push ``handle``'s next due time (``_cond`` held)."""
-        heapq.heappush(self._heap, (time.monotonic() + handle._interval, next(self._seq), handle))
+        """Push ``handle``'s next due time (``_cond`` held). Uses a suspend-inclusive clock so
+        timers that came due while the host slept (turn-lease renewal, liveness watchdog) run as
+        soon as the host wakes instead of waiting out a fresh interval."""
+        heapq.heappush(self._heap, (deadline_clock() + handle._interval, next(self._seq), handle))
 
     def _run_callback(self, handle: ScheduledHandle, fn: Callable[[], object], context: Context) -> None:
         stop = False
@@ -147,7 +150,7 @@ class PeriodicScheduler:
                     if handle._cancelled:
                         heapq.heappop(self._heap)
                         continue
-                    delay = due - time.monotonic()
+                    delay = due - deadline_clock()
                     if delay > 0:
                         self._cond.wait(delay)
                         continue

@@ -108,6 +108,17 @@ def test_blocked_callback_does_not_stall_due_sibling(monkeypatch):
         sibling_handle.cancel(wait=1.0)
 
 
+def test_schedule_uses_a_suspend_inclusive_deadline_clock(monkeypatch):
+    """Timers due during host sleep run on wake, not after a fresh interval (lease renewal)."""
+    sched = PeriodicScheduler()
+    monkeypatch.setattr(periodic_scheduler, "deadline_clock", lambda: 100.0)
+    handle = sched.schedule(lambda: None, 5.0)
+    try:
+        assert sched._heap[0][0] == 105.0
+    finally:
+        handle.cancel(wait=1.0)
+
+
 def test_worker_start_failure_keeps_timer(monkeypatch):
     sched = PeriodicScheduler()
     fired: list = []

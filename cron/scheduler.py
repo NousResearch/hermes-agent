@@ -53,6 +53,7 @@ from agent.delegation_context import (
     enter_non_dispatcher_owned_context, exit_non_dispatcher_owned_context)
 from agent.memory_provider import ctx_bound
 from agent.session_activity import AwakeIdleMeter
+from agent.sleep_clock import awake_seconds
 from agent.turn_failure_copy import is_max_iteration_handoff
 from hermes_cli._startup_fast import project_root_str
 
@@ -2122,6 +2123,9 @@ def _prepare_job_prompt(
         job, job_id, job_name, extra_prompt, cancel_event, prepared)
     if early is not None:
         return early, None
+    if prerun_script is not None and job.get("script"):
+        ran_ok, script_output = prerun_script
+        job["_prerun_script_result"] = (bool(ran_ok), str(script_output))
 
     try:
         prompt = _build_job_prompt(
@@ -2410,6 +2414,7 @@ def run_job(
     _session_db = None
     _audit: Optional[_FireAudit] = None
     result, _worker_state = {}, {}  # result outlives the try: a turn failed after it returned keeps its usage
+    _run_wall_start, _run_awake_start = time.time(), awake_seconds()
     scope = None
     try:
         early, prompt = _prepare_job_prompt(job, job_id, job_name, extra_prompt, cancel_event,
@@ -2478,7 +2483,10 @@ def run_job(
         # tool ran) so bookkeeping can re-run instead of waiting a full period.
         try:
             from cron.unreachable_retry import flag_transient_retry_failure
-            flag_transient_retry_failure(job, e, agent, result)
+            # Wall clock advances during suspend; the awake clock stops on every platform,
+            # so the difference is host sleep time during this run.
+            _host_slept_s = max(0.0, (time.time() - _run_wall_start) - (awake_seconds() - _run_awake_start))
+            flag_transient_retry_failure(job, e, agent, result, host_slept_s=_host_slept_s)
             # Provider usage window closed for a known duration (cron/quota_hold.py): flag it so the
             # bookkeeping tail parks the job past the window instead of re-firing into it (#89376).
             from cron.quota_hold import hold_seconds_from_failure
@@ -2910,7 +2918,7 @@ def _save_compose_deliver(
         output_file=output_file, agent_declared=d.agent_declared)
     # Whitespace-only == empty: skip delivery; the guard below marks it a soft failure.
     d.should_deliver = bool(deliver_content.strip()) and not _silent_alert
-    if d.should_deliver and not d.success and (job.get("_model_unreachable") or job.get("_session_storage_busy")):
+    if d.should_deliver and not d.success and (job.get("_model_unreachable") or job.get("_session_storage_busy") or job.get("_host_sleep")):
         # No tool ran and a bounded automatic re-run will be scheduled
         # (cron/unreachable_retry.py): hold the failure notice — the re-run either
         # delivers the real result or, once the ladder is exhausted, the next failure

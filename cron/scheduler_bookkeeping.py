@@ -77,6 +77,13 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
         # Locked session store before any tool ran (#138160): same bounded
         # re-run machinery, shorter ladder, same fenced store write.
         mark_kwargs["storage_busy"] = True
+    if not d.success and job.pop("_host_sleep", False):
+        # Host slept mid-run and the turn was interrupted on wake: re-run shortly
+        # after wake (cron/unreachable_retry.py HOST_SLEEP_RETRY_DELAYS_SECONDS).
+        mark_kwargs["host_sleep"] = True
+        script_result = job.pop("_host_sleep_prerun_script", None)
+        if script_result is not None:
+            mark_kwargs["host_sleep_script"] = script_result
     from cron.unreachable_retry import is_retry_run
     if is_retry_run(job):
         # A re-run of an occurrence that already counted: must not spend another repeat slot.

@@ -408,7 +408,9 @@ class GatewaySessionCommandsMixin:
         # bind, so a handoff that checked its route before this switch cannot write after it (#156538).
         if await asyncio.to_thread(self._is_telegram_topic_lane, source) and new_entry is not None:
             try:
-                await asyncio.to_thread(self._record_telegram_topic_binding_serialized, source, new_entry)
+                await asyncio.to_thread(
+                    self._record_telegram_topic_binding_serialized,  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    source, new_entry)
             except Exception:
                 logger.warning("Failed to rebind Telegram topic after /new", exc_info=True)
         _new_sid = new_entry.session_id if new_entry else None

@@ -12,6 +12,7 @@ from pathlib import Path
 from agent.checkpoints.manager import (
     CheckpointManager,
     _init_store,
+    _git_out,
     _run_git,
     _git_env,
     _project_hash,
@@ -213,6 +214,41 @@ class TestListCheckpoints:
         # Listing one project doesn't leak the other's checkpoints.
         assert [c["reason"] for c in mgr.list_checkpoints(str(a))] == ["A-1"]
         assert [c["reason"] for c in mgr.list_checkpoints(str(b))] == ["B-1"]
+
+    @pytest.mark.parametrize("name", ["hash", "short_hash", "tree"])
+    @pytest.mark.parametrize("operation", ["diff", "restore"])
+    def test_another_projects_checkpoint_is_refused(self, mgr, checkpoint_base, tmp_path, operation, name):
+        """The store is shared, so another project's hash exists in it; it must not be diffed or restored here."""
+        for project in ("a", "b"):
+            (tmp_path / project).mkdir()
+            (tmp_path / project / f"{project}.py").write_text(f"{project}\n")
+            mgr.new_turn()
+            assert mgr.ensure_checkpoint(str(tmp_path / project), project) is True
+        here = tmp_path / "b"
+        entry = mgr.list_checkpoints(str(tmp_path / "a"))[0]
+        entry["tree"] = _git_out(["rev-parse", entry["hash"] + "^{tree}"], checkpoint_base / "store", str(here))
+
+        result = getattr(mgr, operation)(str(here), entry[name])
+
+        assert result["success"] is False and "diff" not in result
+        assert [p.name for p in here.iterdir()] == ["b.py"]
+        # Refused before the pre-rollback snapshot.
+        assert [c["reason"] for c in mgr.list_checkpoints(str(here))] == ["b"]
+
+    def test_a_hash_listed_before_a_trim_still_restores(self, work_dir, checkpoint_base):
+        """Trimming gives the kept checkpoints new hashes; a list read just before must stay usable."""
+        m = CheckpointManager(enabled=True, max_snapshots=2)
+        for i in range(3):
+            listed = m.list_checkpoints(str(work_dir))
+            (work_dir / "main.py").write_text(f"v{i}\n")
+            m.new_turn()
+            assert m.ensure_checkpoint(str(work_dir), f"step-{i}") is True
+        stale = listed[0]["hash"]
+        assert stale not in {c["hash"] for c in m.list_checkpoints(str(work_dir))}
+
+        assert m.diff(str(work_dir), stale)["success"] is True
+        assert m.restore(str(work_dir), stale)["success"] is True
+        assert (work_dir / "main.py").read_text() == "v1\n"
 
 
 # =========================================================================

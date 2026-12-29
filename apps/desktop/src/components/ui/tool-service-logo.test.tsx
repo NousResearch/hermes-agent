@@ -62,6 +62,27 @@ describe('ToolServiceLogo', () => {
     expect(screen.queryByTestId('fallback-glyph')).toBeNull()
   })
 
+  it('renders light and dark iconUrl variants when iconUrlDark is provided', () => {
+    const { container } = render(
+      <ToolServiceLogo
+        fallback={fallback}
+        subject={{
+          iconUrl: 'data:image/png;base64,light',
+          iconUrlDark: 'data:image/png;base64,dark',
+          name: 'acme-themed',
+          title: 'Acme Themed'
+        }}
+      />
+    )
+
+    const imgs = [...container.querySelectorAll('[data-slot="tool-service-logo"] img')]
+    expect(imgs).toHaveLength(2)
+    expect(imgs[0]?.getAttribute('src')).toBe('data:image/png;base64,light')
+    expect(imgs[0]?.getAttribute('class')).toContain('dark:hidden')
+    expect(imgs[1]?.getAttribute('src')).toBe('data:image/png;base64,dark')
+    expect(imgs[1]?.getAttribute('class')).toContain('dark:block')
+  })
+
   it('renders fallback glyph for a local stdio MCP server with no brand, iconUrl, or public URL', () => {
     render(
       <ToolServiceLogo

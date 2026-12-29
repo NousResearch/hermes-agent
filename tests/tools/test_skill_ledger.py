@@ -374,15 +374,30 @@ def test_blob_keeps_inherited_modes_where_the_home_is_shared(ledger_env, shared_
     assert _mode(skill_ledger.blobs_dir() / digest) == 0o644
 
 
-def test_blob_content_survives_private_mode(ledger_env):
+def test_blob_content_survives_private_mode(ledger_env, shared_umask):
     """Tightening the mode must not alter the stored bytes: the blob is the
     rollback source, so a corrupted blob breaks single-edit rollback."""
     from tools import skill_ledger
 
-    payload = b"credential-bearing bytes \x00\x01\x02"
+    payload = b"credential-bearing bytes \x00\x01\x02 line\nline\r\nend"
     digest = skill_ledger._store_blob(payload)
     blob = skill_ledger.blobs_dir() / digest
     assert blob.read_bytes() == payload
+
+
+def test_failed_blob_publication_leaves_no_temp_file(ledger_env, shared_umask):
+    """A blob that cannot be moved into place must not leave its temp copy (a
+    second, unreferenced copy of the content) in the store."""
+    from tools import skill_ledger
+
+    payload = b"cannot be published"
+    store = skill_ledger.blobs_dir()
+    (store / hashlib.sha256(payload).hexdigest()).mkdir(parents=True)  # a directory sits at the blob's path
+
+    with pytest.raises(OSError):
+        skill_ledger._store_blob(payload)
+
+    assert [p.name for p in store.iterdir() if p.name.startswith(".tmp-")] == []
 
 
 def test_snapshot_paths_skips_transient_dirs(ledger_env):

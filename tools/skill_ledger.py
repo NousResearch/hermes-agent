@@ -158,11 +158,11 @@ def _store_blob(data: bytes) -> str:
         try:
             with os.fdopen(fd, "wb") as fh:
                 fh.write(data)
+            os.replace(tmp, dest)
         except BaseException:
             with suppress(OSError):
                 tmp.unlink()
             raise
-        os.replace(tmp, dest)
     return digest
 
 

@@ -1110,22 +1110,37 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 
 /* ── Zone tab strips ──────────────────────────────────────────────────────────────────────── */
 
-/* Multi-tab titlebar strip: speaks the same chrome tile family as the single-tab pill
-   (.portal-session-tab-title, Figma 16292:15297) — crisp r3 corners, quiet transparent inactive
-   tabs over the band, and a calm filled tile (--portal-surface-chrome + hairline rim) for the
-   active tab with no accent underline bar. */
+/* Multi-tab strip: quiet transparent inactive tabs over the header band, and a lifted active pill
+   that stays lighter than the surrounding band in both modes (HADESK-1364). In dark mode, 10%
+   light ink lifts cleanly over the stage, side panes, artwork, and Window Glass without punching
+   an opaque cutout. In light mode, --portal-surface-elevated (#ffffff) lifts above both the
+   #f9f9f9 conversation veil and the #fcfcfc new-chat landing veil instead of darkening like an
+   ink-10 chip. */
 :root[data-shell='portal'] [data-tree-group] > [data-panel-header] [data-zone-tabstrip] {
   --pane-tab-strip-bg: transparent;
-  --pane-tab-active-bg: transparent;
+  --pane-tab-active-bg: var(--portal-nav-fill-selected);
   align-items: center;
   gap: 0.25rem;
   padding-inline: 0;
   background-color: transparent;
 }
 
+:root[data-shell='portal']:not(.dark) [data-tree-group] > [data-panel-header] [data-zone-tabstrip] {
+  --pane-tab-active-bg: var(--portal-surface-elevated);
+}
+
+:root[data-shell='portal']:not(.dark)[data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+  [data-tree-group]
+  > [data-panel-header]
+  [data-zone-tabstrip] {
+  --pane-tab-active-bg: color-mix(in srgb, var(--portal-surface-elevated) 82%, transparent);
+}
+
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tablist'] {
   align-items: center;
   gap: 0.25rem;
+  padding-block: 0.1875rem;
+  margin-block: -0.1875rem;
 }
 
 /* Feather overflowing tab edges smoothly into the scroll buttons instead of hard-clipping text. */
@@ -1254,15 +1269,25 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   color: var(--portal-nav-ink-active);
 }
 
+/* Lifted active tab pill: crisp perimeter hairline and soft elevation shadow keep the selected
+   tab unmistakably elevated above transparent inactive tabs without clipping an underline inside
+   the rounded pill. */
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-active='true'] {
-  background-color: var(--portal-nav-fill-selected);
-  box-shadow: none;
+  background-color: var(--pane-tab-active-bg);
+  box-shadow:
+    inset 0 0 0 1px var(--portal-stroke-floating-menu),
+    0 1px 2px var(--portal-raw-shadow-8);
   color: var(--portal-nav-ink-active);
   font-weight: var(--portal-weight-medium);
 }
 
+/* Hovering the active tab keeps its lifted state without adding a darkening hover wash. */
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-active='true']:hover {
-  background-color: var(--portal-nav-fill-selected);
+  background-color: var(--pane-tab-active-bg);
+  box-shadow:
+    inset 0 0 0 1px var(--portal-stroke-floating-menu),
+    0 1px 2px var(--portal-raw-shadow-8);
+  color: var(--portal-nav-ink-active);
 }
 
 :root[data-shell='portal'] [data-zone-tabstrip] :is([data-slot='pane-tab-scroll-left'], [data-slot='pane-tab-scroll-right']) {

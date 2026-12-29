@@ -527,20 +527,41 @@ def test_text_after_a_mentioned_or_finished_private_key_is_kept():
     assert "[REDACTED PRIVATE KEY] and the documentation/reference/pages follow" in body
 
 
+class _WatchedLock:
+    """A lock that reports when somebody has to wait for it."""
+
+    def __init__(self, waited: threading.Event):
+        self._lock, self._waited = threading.Lock(), waited
+
+    def __enter__(self):
+        if not self._lock.acquire(blocking=False):
+            self._waited.set()
+            self._lock.acquire()
+
+    def __exit__(self, *exc):
+        self._lock.release()
+
+
 @pytest.mark.parametrize("other", ["append", "finalize"])
 def test_a_flush_that_overlaps_another_thread_keeps_every_word_once(other):
     """An interrupted batch finalizes the log from the parent's thread while the child still streams."""
     w = LiveTranscriptWriter("deleg_stream_race", 0, "g")
     w.observe("subagent.text", preview="early words ")
-    write, threads = w.assistant_text, []
+    write, threads, met = w.assistant_text, [], threading.Event()
+    w._stream_lock = _WatchedLock(met)
+
+    def act():
+        if other == "append":
+            w.observe("subagent.text", preview="late words")
+        else:
+            w.finalize({"status": "interrupted"})
+        met.set()  # nothing held it back
 
     def overlapped(text):
         if not threads:
-            act = (lambda: w.observe("subagent.text", preview="late words")) if other == "append" else (
-                lambda: w.finalize({"status": "interrupted"}))
             threads.append(threading.Thread(target=act, daemon=True))
             threads[0].start()
-            threads[0].join(0.5)  # finishes here only when nothing holds it back
+            assert met.wait(10), "the other thread must reach the stream before this line is written"
         write(text)
 
     w.assistant_text = overlapped

@@ -96,3 +96,20 @@ def test_segmented_key_after_a_json_escaped_control_char_is_masked(ch, key):
     for out in (redact_sensitive_text(text, force=True), redact_terminal_output(text, "cat out.json"), redact_code_output(text)):
         assert key not in out and key[8:] not in out
         assert json.loads(out)["output"].startswith("first line" + ch) and json.loads(out)["output"].endswith(ch + "last line")
+
+
+@pytest.mark.parametrize("colour", ["[32m", "[0;32m", "[1;38;5;196m", "[m"])
+def test_key_after_a_json_escaped_colour_code_is_masked(colour):
+    """``json.dumps`` writes ESC as ``\\u001b``; the colour code's last letter is then the key's left neighbour."""
+    text = json.dumps({"output": "\x1b" + colour + KEY + "\x1b[0m"})
+    for out in (redact_sensitive_text(text, force=True), redact_terminal_output(text, "git log --color"), redact_code_output(text)):
+        assert KEY not in out and KEY[10:] not in out
+        assert json.loads(out)["output"].startswith("\x1b" + colour) and json.loads(out)["output"].endswith("\x1b[0m")
+
+
+@pytest.mark.parametrize("text", [
+    json.dumps({"output": "\x1b[32mhello\x1b[0m \x1b[1msk-learn\x1b[0m"}), r"\x1b[32mghp_short", r"\u001b[32" + KEY,
+    "100%1b[32msk-learn", r"\u001b[31mfc-list.txt",
+])
+def test_escaped_colour_code_without_a_key_leaves_the_text_unchanged(text):
+    assert redact_sensitive_text(text, force=True) == text

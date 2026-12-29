@@ -14,6 +14,7 @@ def test_external_login_optout_skips_borrowed_files(tmp_path, monkeypatch, provi
     home = tmp_path / "profile"
     home.mkdir()
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what expanduser reads on Windows
     monkeypatch.setenv("HERMES_HOME", str(home))
     (home / "config.yaml").write_text(
         "auth:\n  adopt_external_logins: false\n", encoding="utf-8"

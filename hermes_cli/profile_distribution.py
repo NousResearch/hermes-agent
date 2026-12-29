@@ -460,8 +460,9 @@ def _replace_entry(src: Path, dest: Path) -> None:
     holder = dest.parent / DIST_SWAP_DIR
     token = uuid.uuid4().hex
     outer = None
-    if dest.name.casefold() == DIST_SWAP_DIR or (os.path.lexists(holder) and not holder.is_dir()):
-        # The name is taken by *dest* or by the user's own file. Scanners skip only the exact name.
+    if dest.name.casefold() == DIST_SWAP_DIR or os.path.lexists(holder):
+        # The name is taken by *dest*, by the user's own file or by an earlier update's leftover, which may be
+        # another account's. Scanners skip only the exact name.
         outer = dest.parent / f"{DIST_SWAP_DIR}-{token}"
         outer.mkdir()
         holder = outer / DIST_SWAP_DIR

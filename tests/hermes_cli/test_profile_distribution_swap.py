@@ -94,6 +94,30 @@ def test_update_works_beside_a_user_file_named_like_the_swap_directory(profile_e
     assert (plan.target_dir / DIST_SWAP_DIR).read_text(encoding="utf-8") == "mine\n"
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("held", [[], ["SOUL.md.old-1"]])
+def test_update_leaves_an_earlier_swap_directory_alone(profile_env, held):
+    staged = _make_staging_dir(profile_env, "src")
+    target = install_distribution(str(staged), name="target").target_dir
+    leftovers = [target / DIST_SWAP_DIR, target / "skills" / DIST_SWAP_DIR]
+    for leftover in leftovers:
+        leftover.mkdir()
+        for name in held:
+            (leftover / name).write_text("old\n", encoding="utf-8")
+        leftover.chmod(0o555)  # another account's: this one may not write to it
+    changed = [staged / "SOUL.md", staged / "skills/demo/SKILL.md"]
+    for path in changed:
+        path.write_text("new\n", encoding="utf-8")
+
+    update_distribution("target")
+
+    assert [(target / path.relative_to(staged)).read_text(encoding="utf-8") for path in changed] == ["new\n"] * 2
+    assert sorted(target.rglob(f"{DIST_SWAP_DIR}*")) == sorted(leftovers)
+    assert [[p.name for p in leftover.iterdir()] for leftover in leftovers] == [held] * 2
+    for leftover in leftovers:
+        leftover.chmod(0o755)
+
+
 @pytest.mark.parametrize("shipped_at_install", [False, True])
 def test_distribution_may_ship_a_file_named_like_the_swap_directory(profile_env, shipped_at_install):
     staged = _make_staging_dir(profile_env, "src")

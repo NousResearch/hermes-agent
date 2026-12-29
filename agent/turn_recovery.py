@@ -1312,7 +1312,8 @@ def max_retries_exhausted_result(
             _final_response += f"\n\n{_billing_guidance}"
         # Structured recovery descriptor so every surface renders the same link + label.
         _billing_block = _billing_block_dict(
-            provider, base_url, model, _billing_guidance, unverified=_billing_unverified
+            provider, base_url, model, _billing_guidance, unverified=_billing_unverified,
+            oauth=auth_kind(provider, agent) == "oauth",
         )
     else:
         # Every surface reads final_response (the 💡 lines above are CLI-only), so the chat

@@ -57,3 +57,21 @@ def test_gemini_api_key_still_resolves_aistudio_billing():
     assert block.is_nous is False
     assert block.provider_label == "Google AI"
     assert block.billing_url == "https://aistudio.google.com/app/billing"
+
+
+def test_anthropic_billing_button_opens_the_page_the_guidance_names():
+    """A Claude sign-in is topped up on claude.ai and a Console API key in the Console: the
+    billing_block button must land where the guidance text sends the user."""
+    from agent.conversation_loop import _billing_failure_result
+    from agent.error_classifier import classify_api_error
+
+    error = Exception("Your credit balance is too low to access the Anthropic API.")
+    for oauth in (True, False):
+        result = _billing_failure_result(
+            classified=classify_api_error(error, provider="anthropic"), summary="HTTP 400", messages=[],
+            api_call_count=1, provider="anthropic", base_url="https://api.anthropic.com",
+            model="claude-sonnet-5-5", oauth=oauth,
+        )
+        url = result["billing_block"]["billing_url"]
+        assert ("claude.ai" in url) is oauth
+        assert url in result["final_response"]

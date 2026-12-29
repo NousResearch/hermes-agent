@@ -569,12 +569,15 @@ def _billing_or_entitlement_message(
     return format_provider_billing_guidance(provider=provider, base_url=base_url, model=model)
 
 
-def _billing_block_dict(provider, base_url, model, message="", *, unverified: bool = False) -> Optional[dict]:
+def _billing_block_dict(
+    provider, base_url, model, message="", *, unverified: bool = False, oauth: bool = False,
+) -> Optional[dict]:
     """Best-effort structured billing descriptor (None if billing_links is unavailable)."""
     try:
         from agent.billing_links import build_billing_block
         block = build_billing_block(
-            provider=provider, base_url=str(base_url), model=model, message=message
+            provider=provider, base_url=str(base_url), model=model, message=message,
+            oauth=oauth and (provider or "").strip().lower() == "anthropic",
         ).to_dict()
     except Exception:
         return None
@@ -676,7 +679,7 @@ def _billing_failure_result(
         # Classifier's own retry verdict so the UI shows Retry only when a re-run can differ.
         "failure_retryable": bool(classified.retryable),
         "billing_unverified": unverified,
-        "billing_block": _billing_block_dict(provider, base_url, model, guidance, unverified=unverified),
+        "billing_block": _billing_block_dict(provider, base_url, model, guidance, unverified=unverified, oauth=oauth),
     }
 
 

@@ -246,6 +246,38 @@ def test_a_just_compacted_chat_opens_without_reading_all_of_it(tmp_path, monkeyp
     assert steps[1] < 1.5 * steps[0]
 
 
+def test_a_rewritten_message_an_old_rotation_trimmed_stays_on_its_page(tmp_path, monkeypatch):
+    """The full read skips the tip's trimmed copy for the parent's original, so the rewrite owns a late slot. Judged by
+    the tip alone it looked like a copy shown earlier, and no page held it."""
+    db = StoreHolder(tmp_path / "trimmed.db")
+    try:
+        create_session(db, "parent", source="desktop")
+        append_messages_batch(db, "parent", [{"role": "user", "content": "question", "timestamp": 1.0},
+                                             {"role": "assistant", "content": "  answer  ", "timestamp": 2.0}])
+        publish_compression_child(db, parent_session_id="parent", child_session_id="tip", source="desktop",
+                                  messages=[{"role": "user", "content": "child", "timestamp": 3.0}],
+                                  require_compression_lease=False)
+        copy = {"role": "assistant", "timestamp": 2.0, "message_uid": _uid(db, "  answer  ")}
+        append_messages_batch(db, "tip", [{**copy, "content": "answer"}, *(
+            {"role": "assistant", "content": f"m{i}", "timestamp": 10.0 + i} for i in range(200))])
+        db._execute_write(lambda conn: conn.execute(
+            "UPDATE messages SET active = 0, compacted = 1 WHERE session_id = 'tip'"))
+        append_messages_batch(db, "tip", [{**copy, "content": "rewritten"}, *(
+            {"role": "assistant", "content": f"new {i}", "timestamp": 1e3 + i} for i in range(5))])
+        walks = []
+        for reader in (transcript_paging.read_lineage_tail_page, lambda *_args, **_kwargs: None):
+            monkeypatch.setattr(transcript_paging, "read_lineage_tail_page", reader)
+            shown, cursor, more = [], None, True
+            while more:
+                rows, more, cursor = _page(db, "tip", cursor)
+                shown.append(([(row["id"], row["content"], row["timestamp"]) for row in rows], cursor and cursor.encode()))
+            walks.append(shown)
+        assert walks[0] == walks[1]
+        assert [content for rows, _cursor in walks[0] for _id, content, _at in rows].count("rewritten") == 1
+    finally:
+        db.close()
+
+
 def test_cursor_walk_from_the_tip_is_the_whole_lineage_display(lineage):
     db, tip = lineage
     whole, _more, _cursor = get_messages_page(db, tip, view=TranscriptView.DISPLAY, include_ancestors=True)

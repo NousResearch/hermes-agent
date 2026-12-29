@@ -81,9 +81,9 @@ agent does in its own Python process. That includes the
 code-execution tool (spawned as a host subprocess), MCP subprocesses
 (spawned from the agent's environment), plugin loading, hook
 dispatch, and skill loading (all imported into the agent
-interpreter). It also includes the Python in `browser_exec` calls,
-which runs on the host even when the browser itself is in the
-sandbox, unless `browser.harness_placement: sandbox` is set.
+interpreter). The Python in `browser_exec` calls is a host
+subprocess as well, unless `browser.harness_placement: sandbox`
+moves it into the terminal sandbox, next to the browser there.
 
 Terminal-backend isolation is the right posture when the concern is
 LLM-emitted destructive shell or unwanted file-tool writes, and the

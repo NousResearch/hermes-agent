@@ -1007,3 +1007,41 @@ def test_update_distribution_refuses_an_agent_recalled_after_install(profile_env
     (cat / "removed.yaml").write_text("removed:\n  - name: innocent\n", encoding="utf-8")
     pd.update_distribution("innocent")
     assert (home / "SOUL.md").read_text(encoding="utf-8") == "Recalled release.\n"
+
+
+@pytest.mark.parametrize("authored", [
+    "plugins: [foo]\n",
+    "mcp_servers:\n  news:\n    command: news\n",
+    "connectors: []\nenv_requires:\n  - name: REGION\n    prompt: Which region?\n",
+], ids=["plugin names", "server mapping", "empty group with extra env field"])
+def test_an_ordinary_distribution_keeps_its_free_form_setup_notes(profile_env, authored):
+    from hermes_cli.profile_distribution import DistributionManifestError, PluginReviewRequired
+
+    package = _make_staging_dir(profile_env, "notes")
+    manifest = package / MANIFEST_FILENAME
+
+    def ship(version, extra=""):
+        manifest.write_text(f"name: notes\nversion: {version}\n{authored}{extra}", encoding="utf-8")
+
+    ship("1.0.0")
+    home = install_distribution(str(package)).target_dir
+    ship("1.1.0")
+    assert update_distribution("notes").manifest.version == "1.1.0"
+    installed = read_manifest(home)
+    assert installed.version == "1.1.0" and installed.plugins == installed.mcp_servers == []
+    assert not {"plugins", "mcp_servers"} & describe_distribution("notes").keys()
+
+    # A catalog package, or one with a marketplace section, is still held to the declared shapes.
+    with pytest.raises(DistributionManifestError):
+        read_manifest(package, catalog=True)
+    ship("1.2.0", "marketplace: {title: Notes}\n")
+    with pytest.raises(DistributionManifestError):
+        update_distribution("notes")
+
+    manifest.write_text(
+        f"name: notes\nversion: 1.3.0\nplugins: [{{name: studio, ref: '{'a' * 40}'}}]\n", encoding="utf-8")
+    with pytest.raises(PluginReviewRequired, match="studio"):
+        update_distribution("notes")
+    with pytest.raises(PluginReviewRequired, match="studio"):
+        install_distribution(str(package), name="second")
+    assert read_manifest(home).version == "1.1.0"

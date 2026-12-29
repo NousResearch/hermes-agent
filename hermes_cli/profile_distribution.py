@@ -101,10 +101,19 @@ class MarketplaceUpdateRequired(DistributionError):
 _DECLARATIONS = ("plugins", "connectors", "mcp_servers", "marketplace")
 
 
+def _is_free_form(key: str, value: Any) -> bool:
+    """A shape Marketplace never defined: an author's own notes, which declare nothing to set up."""
+    if key == "plugins":
+        return isinstance(value, list) and all(isinstance(item, str) for item in value)
+    return key == "mcp_servers" and isinstance(value, dict)
+
+
 def _declarations(data: dict, *, catalog: bool) -> dict[str, Any]:
     raw = {key: data[key] for key in _DECLARATIONS if key in data}
-    if not raw and not catalog:
-        return {}  # Ordinary profile reads (including SOUL.md ownership) need no catalog models.
+    if not catalog and "marketplace" not in raw:
+        raw = {key: value for key, value in raw.items() if not _is_free_form(key, value)}
+        if not any(raw.values()):
+            return {}  # Ordinary profile reads (including SOUL.md ownership) need no catalog models.
     from pydantic import ValidationError
     from hermes_cli.distribution_manifest import DistributionDeclarations, validate_catalog_env
 
@@ -251,6 +260,7 @@ class DistributionManifest:
         dist_owned_raw = data.get("distribution_owned") or []
         if dist_owned_raw and not isinstance(dist_owned_raw, list):
             raise DistributionManifestError("distribution_owned must be a list")
+        groups = _declarations(data, catalog=catalog or "catalog_id" in data)
         return cls(
             name=name, version=_str(data, "version", "0.1.0"), description=_str(data, "description"),
             hermes_requires=_str(data, "hermes_requires"), author=_str(data, "author"),
@@ -259,8 +269,9 @@ class DistributionManifest:
                                 if (text := str(_scalar(p, "distribution_owned entry")).strip())],
             source=_str(data, "source"), installed_at=_str(data, "installed_at"),
             catalog_id=_str(data, "catalog_id"), revision=_str(data, "revision"), subdir=_str(data, "subdir"),
-            _declared=frozenset(data.keys() & _DECLARATIONS),
-            **_declarations(data, catalog=catalog or "catalog_id" in data),
+            # Free-form notes parse to nothing: do not rewrite them as an explicit [].
+            _declared=frozenset(key for key in _DECLARATIONS if key in data and (groups.get(key) or not data[key])),
+            **groups,
         )
 
     def to_dict(self) -> dict[str, Any]:

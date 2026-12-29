@@ -2,13 +2,14 @@
 
 Its routines are paused once per recall reason/date and its shipped baseline skills are disabled
 (via ``tools.skill_revocation``). Chat, memories, and the user's own skills keep working, and a
-routine the user turns back on stays on: the recall is recorded in the copy's ``profile.yaml``, so
-it is never acted on twice.
+routine the user turns back on stays on: every recall acted on is recorded in the copy's
+``profile.yaml``, so none is acted on twice, even when two saved lists disagree.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,9 @@ from hermes_cli import agent_catalog, profiles
 from hermes_cli.marketplace import ownership
 from utils import atomic_yaml_write
 
-_HANDLED = "catalog_recall"
+_HANDLED = "catalog_recall"  # the newest one; the only field older versions read and write
+_ALL_HANDLED = "catalog_recalls_handled"
+_DATED = re.compile(r"(\d{4}-\d{2}-\d{2})(?::|$)")
 _PAUSED_BY = "This agent was removed from Agents Marketplace: "
 logger = logging.getLogger(__name__)
 
@@ -31,17 +34,24 @@ def _package_routines(home: Path) -> set[str] | None:
     return set(baseline.routines) if baseline else None
 
 
-def find_recall(
+def known_recalls(
     home: Path, *, live: bool = True
-) -> agent_catalog.RemovedAgentEntry | None:
-    """The catalog's removal of the agent installed in *home*, by name or by the repository it came from.
-    The copy's own saved list counts too, whichever profile asks."""
+) -> list[agent_catalog.RemovedAgentEntry]:
+    """The catalog's removals of the agent installed in *home*, by name or by the repository it came
+    from. The copy's own saved list counts too, whichever profile asks."""
     meta = profiles._load_yaml_dict(home / "profile.yaml") or {}
     key = meta.get("catalog_id")
     if not isinstance(key, str) or not key:
-        return None
+        return []
     repo = str(meta.get("catalog_repo") or "")
-    return agent_catalog.is_removed(key, repo, live=live, home=home)
+    return agent_catalog.known_removals(key, repo, live=live, home=home)
+
+
+def find_recall(
+    home: Path, *, live: bool = True
+) -> agent_catalog.RemovedAgentEntry | None:
+    """The newest of :func:`known_recalls`, which is the one the user is shown."""
+    return agent_catalog.latest_removal(known_recalls(home, live=live))
 
 
 def recall_reason(removed: agent_catalog.RemovedAgentEntry) -> str:
@@ -68,16 +78,41 @@ def holds_a_routine(home: Path) -> bool:
         return any(_held(job) for job in jobs.load_jobs())
 
 
-def pause_routines(home: Path, removed: agent_catalog.RemovedAgentEntry) -> set[str]:
-    """Pause the package's running routines unless this recall already did, and return their ids. The
-    caller has bound *home*'s profile scope."""
-    path = home / "profile.yaml"
+def _key(removed: agent_catalog.RemovedAgentEntry) -> str:
     stamp = removed.date or removed.name
-    handled = f"{stamp}:{removed.reason}" if removed.reason else stamp
-    if (profiles._load_yaml_dict(path) or {}).get(_HANDLED) == handled:
+    return f"{stamp}:{removed.reason}" if removed.reason else stamp
+
+
+def _handled(meta: dict[str, Any]) -> list[str]:
+    saved = meta.get(_ALL_HANDLED)
+    keys = [*(saved if isinstance(saved, list) else []), meta.get(_HANDLED)]
+    return list(dict.fromkeys(str(key) for key in keys if key))
+
+
+def _unhandled(
+    recalls: list[agent_catalog.RemovedAgentEntry], handled: list[str]
+) -> list[agent_catalog.RemovedAgentEntry]:
+    """Those not acted on yet. One dated before a handled one is an old copy of the list, not news."""
+    newest = max((m[1] for key in handled if (m := _DATED.match(key))), default="")
+    return [
+        r
+        for r in recalls
+        if _key(r) not in handled and not (_DATED.match(r.date) and r.date < newest)
+    ]
+
+
+def pause_routines(home: Path, *removed: agent_catalog.RemovedAgentEntry) -> set[str]:
+    """Pause the package's running routines unless every recall known here already did, and return
+    their ids. *removed* is what the caller knows of, which *home* may not have saved. The caller has
+    bound *home*'s profile scope."""
+    path = home / "profile.yaml"
+    known = [*removed, *known_recalls(home, live=False)]
+    meta = profiles._load_yaml_dict(path) or {}
+    news = agent_catalog.latest_removal(_unhandled(known, _handled(meta)))
+    if news is None:
         return set()
     ours = _package_routines(home)
-    why = _PAUSED_BY + recall_reason(removed)
+    why = _PAUSED_BY + recall_reason(news)
     paused = set()
     with jobs.use_cron_store(home):
         for job in jobs.load_jobs():
@@ -86,10 +121,12 @@ def pause_routines(home: Path, removed: agent_catalog.RemovedAgentEntry) -> set[
                 paused.add(job["id"])
     # Read again: pausing took the store lock, and a rename may have landed meanwhile.
     meta = profiles._load_yaml_dict(path) or {}
-    atomic_yaml_write(path, {**meta, _HANDLED: handled}, sort_keys=False)
+    meta[_ALL_HANDLED] = list(dict.fromkeys([*_handled(meta), *map(_key, known)]))
+    meta[_HANDLED] = _key(agent_catalog.latest_removal(known) or news)
+    atomic_yaml_write(path, meta, sort_keys=False)
     logger.warning(
         "Agent %s was removed from the catalog; paused %d routine(s)",
-        removed.name,
+        news.name,
         len(paused),
     )
     return paused

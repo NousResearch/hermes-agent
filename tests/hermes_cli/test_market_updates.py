@@ -819,6 +819,72 @@ def test_a_recalled_routine_the_user_turned_back_on_still_runs(catalog):
     assert _gate(home, job) is None and _running(home) == {ROUTINE}
 
 
+def _notice(reason, date):
+    return {**RECALLED, "reason": reason, "date": date}
+
+
+def _list_from(viewer):
+    """The agent list as *viewer*'s Marketplace page asks for it."""
+    with bind_profile_scope(viewer, hydrate_secrets=False):
+        return next(r for r in install.installed_agents(live=False) if r["name"] == COPY)
+
+
+def _fire(home):
+    with jobs.use_cron_store(home):
+        job = next(job for job in jobs.load_jobs() if job["id"] == ROUTINE)
+    return _gate(home, job)
+
+
+@pytest.mark.parametrize("scheduler_first", [True, False])
+@pytest.mark.parametrize("dates", [("2026-11-30", "2026-12-01"), ("2026-12-01", "2026-12-01")])
+@pytest.mark.parametrize("newer_in", ["root", "viewer", "copy"])
+def test_saved_lists_that_disagree_never_undo_the_users_resume(
+    catalog, published, scheduler_first, dates, newer_in
+):
+    home = catalog.install()
+    viewer = catalog.install(STUDIO, "viewer")
+    places = {"root": get_hermes_home(), "viewer": viewer, "copy": home}
+    first, second = _notice("Zeroth", dates[0]), _notice("Another", dates[1])
+    for place in places.values():
+        _save_feed(place, first)
+    _routines(home)
+    if scheduler_first:
+        assert _fire(home) is not None and not _running(home)
+        _routines(home)
+        assert _fire(home) is None
+    _save_feed(places[newer_in], second)
+    assert _list_from(viewer)["recalled_paused"] is True and not _running(home)
+    _routines(home)
+    for _ in range(2):
+        assert _fire(home) is None
+        assert _list_from(viewer)["recalled_paused"] is False
+        assert _running(home) == {ROUTINE}
+    # A notice nobody has seen still pauses it, once.
+    _save_feed(get_hermes_home(), _notice("Third", "2026-12-02"))
+    early = _fire(home)
+    assert early is not None and "Third" in early[3] and not _running(home)
+    _routines(home)
+    assert _list_from(viewer)["recalled"] == "Third"
+    assert _fire(home) is None and _running(home) == {ROUTINE}
+
+
+def test_a_recall_an_older_version_recorded_is_not_acted_on_again(catalog, published):
+    home = catalog.install()
+    path = home / "profile.yaml"
+    meta = yaml.safe_load(path.read_text(encoding="utf-8"))
+    atomic_yaml_write(path, {**meta, "catalog_recall": "2026-12-01:Second"})
+    _routines(home)
+    _save_feed(home, _notice("First", "2026-11-30"))
+    assert _fire(home) is None  # older than the one the user already answered
+    _save_feed(get_hermes_home(), _notice("Second", "2026-12-01"))
+    assert _fire(home) is None and _running(home) == {ROUTINE}
+    _save_feed(get_hermes_home(), _notice("Third", "2026-12-02"))
+    assert _fire(home) is not None and not _running(home)
+    saved = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert saved["catalog_recall"] == "2026-12-02:Third"
+    assert "2026-12-01:Second" in saved["catalog_recalls_handled"]
+
+
 def test_a_community_update_from_another_repository_is_named_and_needs_a_yes(catalog):
     home = catalog.install()
     meta = yaml.safe_load((home / "profile.yaml").read_text())

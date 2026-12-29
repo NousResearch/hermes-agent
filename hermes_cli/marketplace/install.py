@@ -83,14 +83,15 @@ def _display_name(meta: dict) -> str | None:
 
 def _recalled(home: Path, *, live: bool = True) -> dict[str, str | bool]:
     """Why the catalog removed this copy's agent, and whether that paused a routine. The pause comes first."""
-    removed = recall.find_recall(home, live=live)
+    known = recall.known_recalls(home, live=live)
+    removed = agent_catalog.latest_removal(known)
     if removed is None:
         return {}
     paused = False
     try:
         if not home_runs_elsewhere(home):  # else the machine that runs it pauses it
             with bind_profile_scope(home, hydrate_secrets=False):
-                recall.pause_routines(home, removed)
+                recall.pause_routines(home, *known)
         paused = recall.holds_a_routine(home)
     except (OSError, ValueError) as exc:
         _log.warning(

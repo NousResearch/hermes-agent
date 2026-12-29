@@ -1042,25 +1042,26 @@ class TestMcpToolTextNote:
         registry.deregister(self._TOOL)
 
     def test_a_listed_mcp_tool_adds_the_note_once_outside_the_stable_tier(self):
-        from agent.prompt_builder import MCP_TOOL_TEXT_NOTE
+        from agent.system_prompt import MCP_TOOL_TEXT_NOTE
 
         parts = self._parts({"terminal", self._TOOL})
         assert parts["volatile"].count(MCP_TOOL_TEXT_NOTE) == 1
         assert MCP_TOOL_TEXT_NOTE not in parts["stable"] + parts["context"]
 
     def test_an_mcp_tool_behind_tool_search_adds_the_note(self, registered_mcp_tool):
-        from agent.prompt_builder import MCP_TOOL_TEXT_NOTE
+        from agent.system_prompt import MCP_TOOL_TEXT_NOTE
 
-        assert MCP_TOOL_TEXT_NOTE in self._parts({"terminal", "tool_search", "tool_describe", "tool_call"})["volatile"]
+        parts = self._parts({"terminal", "tool_search", "tool_describe", "tool_call"})
+        assert parts["volatile"].count(MCP_TOOL_TEXT_NOTE) == 1
 
     def test_a_session_whose_toolsets_leave_the_server_out_gets_no_note(self, registered_mcp_tool):
-        from agent.prompt_builder import MCP_TOOL_TEXT_NOTE
+        from agent.system_prompt import MCP_TOOL_TEXT_NOTE
 
         parts = self._parts({"terminal", "tool_search", "tool_describe", "tool_call"}, enabled_toolsets=["terminal"])
         assert MCP_TOOL_TEXT_NOTE not in "".join(parts.values())
 
     def test_a_session_without_mcp_tools_keeps_its_prompt(self):
-        from agent.prompt_builder import MCP_TOOL_TEXT_NOTE
+        from agent.system_prompt import MCP_TOOL_TEXT_NOTE
 
         for names in ({"terminal"}, {"terminal", "tool_search", "tool_describe", "tool_call"}, set()):
             assert MCP_TOOL_TEXT_NOTE not in "".join(self._parts(names).values())

@@ -329,9 +329,9 @@ class TrajectoryCompressor:
     def __init__(self, config: CompressionConfig):
         self.config = config
         self.aggregate_metrics = AggregateMetrics()
+        self.logger = logging.getLogger(__name__)
         self._init_tokenizer()
         self._init_summarizer()
-        self.logger = logging.getLogger(__name__)
 
     def _init_tokenizer(self):
         """Initialize HuggingFace tokenizer for token counting."""

@@ -29,6 +29,11 @@ def catalog(tmp_path, monkeypatch):
                 self.wfile.write(json.dumps({"data": [
                     {"id": f"vendor/{c}", "supported_parameters": ["tools"]} for c in state["available"]]}).encode())
                 return
+            if state.get("moved") and self.path != "/moved.json":
+                self.send_response(302)
+                self.send_header("Location", f"http://localhost:{self.server.server_port}/moved.json")
+                self.end_headers()
+                return
             if hold := state.get("hold"):
                 hold.wait(5)
             sent = self.headers.get("If-None-Match")
@@ -99,6 +104,14 @@ def test_stale_opens_keep_the_list_on_304_and_use_the_new_list_and_etag_after_20
     clock(PAST_TTL)
     _open_picker()
     assert catalog["requests"][2:] == [('"v1"', 200), ('"v2"', 304)]
+
+
+def test_a_catalog_url_that_redirects_to_another_origin_is_still_revalidated_by_etag(catalog, clock):
+    catalog["moved"] = True  # 127.0.0.1 -> localhost: another origin
+    assert _open_picker() == ["vendor/a"]
+    clock(PAST_TTL)
+    assert _open_picker() == ["vendor/a"]
+    assert catalog["requests"] == [(None, 200), ('"v1"', 304)]
 
 
 def test_an_open_picker_rereading_after_a_manifest_change_gets_the_new_openrouter_models(catalog, clock, monkeypatch):

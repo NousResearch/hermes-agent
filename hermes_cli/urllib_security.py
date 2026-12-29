@@ -18,7 +18,9 @@ logger = logging.getLogger(__name__)
 
 # Headers safe to forward to a different origin. Everything else is dropped:
 # custom provider headers routinely carry credentials under arbitrary names.
-_CROSS_ORIGIN_SAFE_HEADERS = frozenset({"accept", "user-agent"})
+# If-None-Match holds an ETag a server handed out, not a credential; without it the
+# redirect target cannot answer 304 and sends the whole document again.
+_CROSS_ORIGIN_SAFE_HEADERS = frozenset({"accept", "user-agent", "if-none-match"})
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 

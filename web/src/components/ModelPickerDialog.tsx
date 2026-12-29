@@ -4,7 +4,8 @@ import { ListItem } from "@nous-research/ui/ui/components/list-item";
 import { Spinner } from "@nous-research/ui/ui/components/spinner";
 import { Input } from "@nous-research/ui/ui/components/input";
 import { Label } from "@nous-research/ui/ui/components/label";
-import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { ModelConfirmDialog } from "@/components/ModelConfirmDialog";
+import type { ModelConfirmation } from "@/lib/api-aux";
 import type { GatewayClient } from "@/lib/gatewayClient";
 import type { ModelOptionProvider, ModelOptionsResult } from "@hermes/shared";
 import { Check, RefreshCw, Search, X } from "lucide-react";
@@ -42,18 +43,11 @@ import {
  *    requiring an open chat PTY.
  */
 
-interface ExpensiveModelConfirmResponse {
-  confirm_message?: string;
-  confirm_required?: boolean;
-  warning?: string;
-}
-
-interface ConfigSetResponse extends ExpensiveModelConfirmResponse {
+interface ConfigSetResponse extends ModelConfirmation {
   value?: string;
 }
 
-interface PendingExpensiveConfirm {
-  message: string;
+interface ModelPick {
   model: string;
   persistGlobal: boolean;
   provider: string;
@@ -73,8 +67,8 @@ interface Props {
     model: string;
     persistGlobal: boolean;
   }):
-    | Promise<ExpensiveModelConfirmResponse | void>
-    | ExpensiveModelConfirmResponse
+    | Promise<ModelConfirmation | void>
+    | ModelConfirmation
     | void;
 
   onClose(): void;
@@ -115,7 +109,7 @@ export function ModelPickerDialog(props: Props) {
   const [applying, setApplying] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [pendingConfirm, setPendingConfirm] =
-    useState<PendingExpensiveConfirm | null>(null);
+    useState<(ModelPick & { confirmation: ModelConfirmation }) | null>(null);
   const closedRef = useRef(false);
 
   const applyOptions = (r: ModelOptionsResult) => {
@@ -268,7 +262,7 @@ export function ModelPickerDialog(props: Props) {
 
   const applySelection = async (
     confirmExpensiveModel = false,
-    forced?: PendingExpensiveConfirm,
+    forced?: ModelPick,
   ) => {
     const providerSlug = forced?.provider ?? selectedProvider?.slug ?? "";
     const model = forced?.model ?? selectedModel;
@@ -290,10 +284,7 @@ export function ModelPickerDialog(props: Props) {
             provider: providerSlug,
             model,
             persistGlobal: shouldPersistGlobal,
-            message:
-              result.confirm_message ||
-              result.warning ||
-              "This model has unusually high known pricing.",
+            confirmation: result,
           });
           return;
         }
@@ -318,10 +309,7 @@ export function ModelPickerDialog(props: Props) {
             provider: providerSlug,
             model,
             persistGlobal: shouldPersistGlobal,
-            message:
-              result.confirm_message ||
-              result.warning ||
-              "This model has unusually high known pricing.",
+            confirmation: result,
           });
           return;
         }
@@ -428,7 +416,6 @@ export function ModelPickerDialog(props: Props) {
                 provider: selectedProvider?.slug ?? "",
                 model: m,
                 persistGlobal,
-                message: "",
               });
             }}
           />
@@ -476,13 +463,8 @@ export function ModelPickerDialog(props: Props) {
           </div>
         </footer>
       </div>
-      <ConfirmDialog
-        open={!!pendingConfirm}
-        title="Expensive Model Warning"
-        description={pendingConfirm?.message}
-        destructive
-        confirmLabel="Switch anyway"
-        cancelLabel="Cancel"
+      <ModelConfirmDialog
+        confirmation={pendingConfirm?.confirmation ?? null}
         loading={applying}
         onCancel={() => setPendingConfirm(null)}
         onConfirm={() => {

@@ -6,8 +6,12 @@ from __future__ import annotations
 
 import contextlib
 import copy
+from typing import TYPE_CHECKING
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    from hermes_cli.model_selection_guards import SelectionWarning
 
 _registry = HandlerRegistry()
 
@@ -253,7 +257,8 @@ def _expensive_model_confirm(result, current_base_url: str, current_api_key, age
         return None
     msg = f"{warning.message}\n\n{result.warning_message}" if result.warning_message else warning.message
     # Same contract as _set_model's deferred branch: confirm_message is canonical, warning legacy.
-    return {"value": result.new_model, "warning": msg, "confirm_required": True, "confirm_message": msg}
+    return {"value": result.new_model, "warning": msg, "confirm_required": True,
+            "confirm_title": warning.title, "confirm_message": msg}
 
 
 def _commit_agent_switch(sid: str, session: dict, agent, result, current_model: str, snapshot):
@@ -527,8 +532,8 @@ def _sync_agent_model_with_config(sid: str, session: dict) -> None:
             platform="tui", user_config=getattr(session.get("agent"), "_notification_config", None))
 
 
-def _pending_switch_selection_warning(model: str, provider: str, agent: Any = None) -> str | None:
-    """Selection-guard message for a model queued mid-turn, or ``None``. Runs BEFORE the pick is
+def _pending_switch_selection_warning(model: str, provider: str, agent: Any = None) -> SelectionWarning | None:
+    """Selection warning for a model queued mid-turn, or ``None``. Runs BEFORE the pick is
     stashed (the client can still turn the response into a confirm prompt); only pre-resolution
     inputs exist for the model guards, so they can only under-fire — ``_apply_model_switch`` is the
     backstop. The live ``agent`` supplies the context-cache guard's session size here, since at turn
@@ -542,7 +547,7 @@ def _pending_switch_selection_warning(model: str, provider: str, agent: Any = No
             model, provider=provider or None, selection_context=selection_context_for_agent(agent))
     except Exception:
         return None
-    return warning.message if warning is not None else None
+    return warning
 
 
 def register(server) -> None:

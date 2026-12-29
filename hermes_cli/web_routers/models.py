@@ -454,7 +454,7 @@ async def set_model_assignment(body: ModelAssignment, profile: Optional[str] = N
             )
             if warning is not None:
                 return {"ok": False, "scope": scope, "provider": provider, "model": model,
-                        "confirm_required": True, "confirm_message": warning.message}
+                        "confirm_required": True, "confirm_title": warning.title, "confirm_message": warning.message}
 
         reasoning_effort = body.reasoning_effort if "reasoning_effort" in body.model_fields_set else _UNSET
 

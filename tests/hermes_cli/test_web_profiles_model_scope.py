@@ -133,8 +133,19 @@ def test_model_set_confirmation_uses_target_language(client, homes, monkeypatch,
     resp = client.post("/api/model/set", params={"profile": "default" if in_body else "demo"}, json=body)
     assert resp.status_code == 200, resp.text
     assert resp.json()["confirm_required"]
+    assert resp.json()["confirm_title"] == "高价模型警告"
     assert "高价模型警告" in resp.json()["confirm_message"]
     assert "输入 token：$50.00/M" in resp.json()["confirm_message"]
+
+
+def test_model_set_labels_data_training_without_a_price_warning(client, monkeypatch):
+    monkeypatch.setenv("HERMES_LANGUAGE", "zh-CN")
+    resp = client.post("/api/model/set", json={
+        "scope": "main", "provider": "custom", "model": "muse-spark-1.2-contributor",
+    })
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["confirm_title"] == "此套餐会将你的数据用于训练"
+    assert "-contributor" in resp.json()["confirm_message"]
 
 
 def test_model_set_without_a_profile_pins_to_the_launch_home(client, homes):

@@ -130,7 +130,8 @@ def _stash_pending_model_switch(rid, key, value, session, confirmed, parsed):
         guard_provider = pending_provider or (getattr(agent, "provider", "") or "").strip()
         pending_warning = _pending_switch_selection_warning(pending_model, guard_provider, agent)
         if pending_warning is not None:
-            return _cfgset_model_ok(rid, key, pending_model, pending_warning, pending_warning, deferred=False)
+            return _cfgset_model_ok(rid, key, pending_model, pending_warning.message, pending_warning.message,
+                                    confirm_title=pending_warning.title, deferred=False)
     # display_*: _session_info shows the user's pick while pending, not the live old model.
     session["pending_model_switch"] = {
         "raw": value, "confirm_expensive_model": confirmed,
@@ -213,7 +214,8 @@ def _set_model(rid, params, key, value, session):
                         "Settings -> Models (Desktop)")
     return _kv(rid, key, result["value"], warning=result["warning"],
                confirm_required=result.get("confirm_required", False),
-               confirm_message=result.get("confirm_message", ""), scope=result.get("scope", "session"))
+               confirm_message=result.get("confirm_message", ""), confirm_title=result.get("confirm_title"),
+               scope=result.get("scope", "session"))
 
 
 _FAST_WORDS = {"fast": "fast", "on": "fast", "normal": "normal", "off": "normal",

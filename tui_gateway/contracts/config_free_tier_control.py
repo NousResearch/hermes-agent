@@ -81,7 +81,7 @@ class ConfigSetParams(ProfileParams):
 
 class ConfigSetResult(Result):
     """``{key, value}`` plus the setter's extras: model switches add ``warning`` /
-    ``confirm_required`` / ``confirm_message`` / ``scope`` / ``deferred``; ``focus`` adds
+    ``confirm_required`` / ``confirm_title`` / ``confirm_message`` / ``scope`` / ``deferred``; ``focus`` adds
     ``tool_progress``; ``cwd`` adds ``cwd`` / ``branch``; ``personality`` adds ``history_reset`` /
     ``info``; ``yolo`` reports its ``scope``. ``value`` is a bool only for the display toggles."""
 
@@ -89,6 +89,7 @@ class ConfigSetResult(Result):
     value: str | bool | None = None
     warning: str | None = None
     confirm_required: bool | None = None
+    confirm_title: str | None = None
     confirm_message: str | None = None
     scope: str | None = None
     deferred: bool | None = None

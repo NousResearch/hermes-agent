@@ -264,6 +264,14 @@ def _reset_env_loader() -> None:
     el = loaded_module("hermes_cli.env_loader")
     if el is None:
         return
+    # A dotenv load writes os.environ itself, so no monkeypatch undoes it: put back what each name held
+    # before, unless something else has changed it since.
+    for name, (baseline, value, _pass) in el.dotenv_publication_record().items():
+        if os.environ.get(name) == value:
+            if baseline is None:
+                del os.environ[name]
+            else:
+                os.environ[name] = baseline
     for name in (
         "_WARNED_KEYS", "_WARNED_UTF32_PATHS", "_SCOPED_SKIP_LOGGED",
         "_WARNED_UNREADABLE_PATHS", "_SECRET_SOURCES", "_SOURCE_SUPPLIED_NAMES",

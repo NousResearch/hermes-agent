@@ -122,24 +122,55 @@ def stamp_origin_discriminators(t: Any, route_metadata: dict, media_metadata: di
             media_metadata.setdefault(key, str(value))
 
 
-def forget_dead_origin_thread(job: dict, requested_thread_id: Any) -> None:
+def _route_thread(value: Any) -> Optional[str]:
+    return None if value in (None, "") else str(value)
+
+
+def origin_route_identity(origin: Any) -> tuple:
+    """The destination a persisted origin names: normalized platform, chat, thread and scope.
+
+    A thread/topic number is chat-local, and a workspace/server scope distinguishes chats that
+    share an id across workspaces, so the number alone is not the lane a fire was sent to. Two
+    origins name the same lane only when every one of these fields matches. ``user_id`` is the
+    origin's author rather than the destination, and descriptive fields (``chat_name``) do not
+    move the lane: they stay out so a same-route rename still clears a genuinely dead topic.
+    """
+    if not isinstance(origin, dict):
+        return ("", "", None, "")
+    scope = origin.get("scope_id")
+    return (
+        str(origin.get("platform") or "").strip().lower(),
+        str(origin.get("chat_id") or "").strip(),
+        _route_thread(origin.get("thread_id")),
+        "" if scope in (None, "") else str(scope).strip(),
+    )
+
+
+def forget_dead_origin_thread(job: dict, requested_thread_id: Any,
+                              attempted_origin: Optional[dict] = None) -> None:
     """Drop a dead topic from the job's origin after the adapter confirmed it was gone.
 
     A chat-only target adopts ``origin.thread_id`` on every fire while the platform has no
     staleness heuristic (Telegram DM topics, #170778): the send keeps hitting the deleted topic,
     falls back to the chat root and records a delivery error forever. Clear the thread from the
     origin so the next fire resolves to the chat. Under the jobs lock, re-read the stored origin
-    and clear only while its thread id is still the rejected one — another writer (a profile
-    distribution merge importing the job) may have moved it during this fire, and its newer value
-    must not be overwritten with the origin this fire was handed. A stored job/origin that disappeared
-    is left alone rather than resurrected from this fire's stale in-memory copy. A dead thread that is
-    not the origin's (an explicitly addressed lane) leaves the origin alone. Never raises.
+    and clear only while its route is still the route this send was attempted on: the full
+    normalized platform/chat/thread/scope identity (``attempted_origin``, the snapshot the target
+    was prepared from; defaults to the in-memory origin), not just the chat-local topic number.
+    Another writer (a profile distribution merge importing the job) may have moved it during
+    this fire, including moving the same topic number into another chat: that newer route never
+    saw the rejected send, so its topic is not spent and the in-memory origin is refreshed from
+    the store instead of being cleared. Unrelated fields imported onto a matching route are
+    preserved. A stored job/origin that disappeared is left alone rather than resurrected from
+    this fire's stale in-memory copy. A dead thread that is not the origin's (an explicitly
+    addressed lane) leaves the origin alone. Never raises.
     """
-    origin = job.get("origin")
+    origin = attempted_origin if isinstance(attempted_origin, dict) else job.get("origin")
     if not isinstance(origin, dict) or origin.get("thread_id") is None:
         return
     if str(origin["thread_id"]) != str(requested_thread_id):
         return
+    attempted_route = origin_route_identity(origin)
     try:
         from cron.jobs import _jobs_lock, get_job, update_job
         with _jobs_lock():
@@ -149,7 +180,7 @@ def forget_dead_origin_thread(job: dict, requested_thread_id: Any) -> None:
                 # newer state wins — never write this fire's stale in-memory origin back.
                 return
             current = stored["origin"]
-            if str(current.get("thread_id")) != str(requested_thread_id):
+            if origin_route_identity(current) != attempted_route:
                 job["origin"] = current
                 return
             updated = {key: value for key, value in current.items() if key != "thread_id"}
@@ -181,7 +212,8 @@ def _note_thread_fallback(t: Any, raw: dict, delivery_errors: list, *, delivered
         t.job,
         f"configured thread_id {requested_thread_id} for {t.where} was not found; {outcome}",
         delivery_errors)
-    forget_dead_origin_thread(t.job, requested_thread_id if t.origin_target else None)
+    forget_dead_origin_thread(
+        t.job, requested_thread_id if t.origin_target else None, t.origin)
 
 
 def _cron_delivery_notify_enabled(cfg: Any) -> bool:

@@ -678,3 +678,101 @@ class TestDeadOriginThreadForgotten:
         assert "delivery via chat root unconfirmed" in error
         assert "fell back to the chat root" not in error
         assert RECORDED_VERIFICATION == [(job["id"], [f"telegram:{CHAT_ID}:631677"])]
+
+
+def _run_with_mid_send_import(job, job_id, new_origin):
+    """Drive ``_deliver_result`` over the real cron store with a send that imports a moved
+    origin mid-flight: only the remote send is substituted.
+
+    Inside the send the same job is merged through ``import_job_definitions`` with the
+    authored ``new_origin`` (same schedule), exactly as a profile distribution does, then the
+    adapter reports the dead-topic fallback for the route this fire started with.
+    """
+    from cron import jobs as cron_jobs
+    from cron.job_definition import import_job_definitions
+
+    loop = MagicMock()
+    loop.is_running.return_value = True
+
+    def fake_run_coro(coro, _loop):
+        future = Future()
+        try:
+            future.set_result(asyncio.run(coro))
+        except BaseException as e:
+            future.set_exception(e)
+        return future
+
+    router = MagicMock()
+
+    async def _deliver_to_platform(target, text, metadata, transport=None):
+        local = cron_jobs.get_job(job_id)
+        import_job_definitions(
+            {job_id: {**local, "origin": dict(new_origin)}},
+            paused_reason="Installed from a profile distribution; review it, then resume.")
+        return _SendResult(message_id="42", raw_response={
+            "thread_fallback": True,
+            "requested_thread_id": str(job["origin"]["thread_id"])})
+
+    router._deliver_to_platform = _deliver_to_platform
+
+    with patch("gateway.config.load_gateway_config", return_value=_gateway_config()), \
+            patch("cron.scheduler.load_config", return_value={"cron": {"wrap_response": False}}), \
+            patch("cron.scheduler_delivery._record_delivery_verification"), \
+            patch("gateway.delivery.DeliveryRouter", return_value=router), \
+            patch("gateway.outbound.send._send_to_platform", MagicMock()), \
+            patch("asyncio.run_coroutine_threadsafe", side_effect=fake_run_coro):
+        return _deliver_result(job, "Nightly report.", adapters=_adapters(), loop=loop)
+
+
+class TestDeadOriginThreadForgottenAcrossAConcurrentImport:
+    """#170900 F1: the persisted compare-and-clear matches the route the send was attempted on.
+
+    Telegram topic numbers are chat-local. A profile-distribution import inside the send can
+    move the job to another chat that reuses the same number, or rename the same route's chat.
+    The old receipt must only spend the topic of the route it actually tried.
+    """
+
+    @staticmethod
+    def _job_with_origin(origin):
+        from cron import jobs as cron_jobs
+        return cron_jobs.create_job(
+            "Nightly report.", "0 9 * * *", name="Nightly", deliver="origin", origin=dict(origin))
+
+    def test_import_moving_the_same_topic_number_to_another_chat_keeps_the_new_topic(self, tmp_path):
+        from cron import jobs as cron_jobs
+        old_origin = {"platform": "telegram", "chat_id": "-100123", "chat_name": "Old",
+                      "thread_id": "17"}
+        new_origin = {"platform": "telegram", "chat_id": "-100456", "chat_name": "New",
+                      "thread_id": "17"}
+        with cron_jobs.use_cron_store(tmp_path):
+            job = self._job_with_origin(old_origin)
+            job_id = job["id"]
+            error = _run_with_mid_send_import(job, job_id, new_origin)
+
+            assert error is not None and "was not found" in error
+            stored = cron_jobs.get_job(job_id)
+            assert stored["origin"]["chat_id"] == "-100456"
+            assert stored["origin"]["chat_name"] == "New"
+            assert stored["origin"].get("thread_id") == "17"  # not spent by the old chat's receipt
+            targets = sched_delivery._resolve_delivery_targets(stored)
+            assert [(t["platform"], t["chat_id"], t["thread_id"]) for t in targets] == [
+                ("telegram", "-100456", "17")]
+
+    def test_import_renaming_the_same_route_still_clears_the_dead_thread(self, tmp_path):
+        from cron import jobs as cron_jobs
+        old_origin = {"platform": "telegram", "chat_id": "-100123", "chat_name": "Old",
+                      "thread_id": "17"}
+        renamed = {"platform": "telegram", "chat_id": "-100123", "chat_name": "Renamed",
+                   "thread_id": "17"}
+        with cron_jobs.use_cron_store(tmp_path):
+            job = self._job_with_origin(old_origin)
+            job_id = job["id"]
+            error = _run_with_mid_send_import(job, job_id, renamed)
+
+            assert error is not None and "was not found" in error
+            stored = cron_jobs.get_job(job_id)
+            assert stored["origin"]["chat_name"] == "Renamed"
+            assert "thread_id" not in stored["origin"]
+            targets = sched_delivery._resolve_delivery_targets(stored)
+            assert [(t["platform"], t["chat_id"], t["thread_id"]) for t in targets] == [
+                ("telegram", "-100123", None)]

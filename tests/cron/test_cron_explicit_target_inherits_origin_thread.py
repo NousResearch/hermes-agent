@@ -188,3 +188,48 @@ def test_forget_does_not_resurrect_a_deleted_job():
         sd._origin.forget_dead_origin_thread(job, "631677")
     update_job.assert_not_called()
     assert job["origin"] == original
+
+
+def test_forget_keeps_a_same_numbered_topic_an_import_moved_to_another_chat():
+    """#170900 F1: Telegram topic numbers are chat-local. A profile-distribution import that
+    moves the job from chat A to chat B with the same topic number during the fire produces a
+    route that never saw the rejected send; its topic must survive, and the in-memory origin
+    is refreshed from the store without clearing anything."""
+    from unittest.mock import patch
+    attempted = {**TELEGRAM_ORIGIN, "chat_id": "-100123", "thread_id": "17"}
+    job = _job("telegram:-100123", dict(attempted))
+    moved = {"platform": "telegram", "chat_id": "-100456", "chat_name": "New", "thread_id": "17"}
+    with patch("cron.jobs.get_job", return_value={"id": "j1", "origin": dict(moved)}), \
+            patch("cron.jobs.update_job") as update_job:
+        sd._origin.forget_dead_origin_thread(job, "17", attempted)
+    update_job.assert_not_called()
+    assert job["origin"] == moved
+
+
+def test_forget_keeps_a_topic_whose_workspace_scope_changed():
+    """The destination scope (Slack team, Discord guild) discriminates chats sharing an id:
+    a stored origin from another scope is a different lane, not this fire's rejected route."""
+    from unittest.mock import patch
+    attempted = {**TELEGRAM_ORIGIN, "scope_id": "team-a"}
+    job = _job("telegram:167384518", dict(attempted))
+    moved = {**attempted, "scope_id": "team-b"}
+    with patch("cron.jobs.get_job", return_value={"id": "j1", "origin": dict(moved)}), \
+            patch("cron.jobs.update_job") as update_job:
+        sd._origin.forget_dead_origin_thread(job, "631677", attempted)
+    update_job.assert_not_called()
+    assert job["origin"] == moved
+
+
+def test_forget_clears_when_only_descriptive_fields_were_renamed():
+    """A same-route rename keeps the scope/chat/thread identity, so a genuinely dead topic is
+    still cleared and the imported descriptive fields are preserved on the stored origin."""
+    from unittest.mock import patch
+    attempted = {**TELEGRAM_ORIGIN, "scope_id": "team-a"}
+    job = _job("telegram:167384518", dict(attempted))
+    stored = {**attempted, "chat_name": "renamed night chat"}
+    with patch("cron.jobs.get_job", return_value={"id": "j1", "origin": dict(stored)}), \
+            patch("cron.jobs.update_job") as update_job:
+        sd._origin.forget_dead_origin_thread(job, "631677", attempted)
+    expected = {key: value for key, value in stored.items() if key != "thread_id"}
+    update_job.assert_called_once_with("j1", {"origin": expected})
+    assert job["origin"] == expected

@@ -3,7 +3,31 @@ import type { QueryFunctionContext } from '@tanstack/react-query'
 
 import { getGlobalModelOptions, type HermesGateway } from '@/hermes'
 import { contextPickBase } from '@/lib/context-variant'
+import { modelDisplayParts } from '@/lib/model-status-label'
 import { queryClient } from '@/lib/query-client'
+
+/** Label parts for a catalog row: the provider's published display name when the server sends one
+ *  (e.g. "DeepSeek V4.1 Flash 1214"), else the id-derived split. */
+export function modelRowLabel(
+  provider: Partial<Pick<ModelOptionProvider, 'model_names'>> | null | undefined,
+  model: string
+): { name: string; tag: string } {
+  const official = provider?.model_names?.[model]
+
+  if (official) {
+    return { name: official, tag: '' }
+  }
+
+  return modelDisplayParts(model)
+}
+
+/** Search/sort text for a catalog row: the id, plus the published display name when present. */
+export function modelRowSearchText(
+  provider: Partial<Pick<ModelOptionProvider, 'model_names'>> | null | undefined,
+  model: string
+): string {
+  return `${model} ${modelRowLabel(provider, model).name}`
+}
 
 type CatalogProviderIdentity = Partial<Pick<ModelOptionProvider, 'aliases' | 'name'>> &
   Pick<ModelOptionProvider, 'slug'>

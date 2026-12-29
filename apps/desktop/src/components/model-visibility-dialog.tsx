@@ -14,8 +14,7 @@ import { Switch } from '@/components/ui/switch'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Plus, Search, X } from '@/lib/icons'
-import { modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
-import { displayModelName, modelDisplayParts } from '@/lib/model-status-label'
+import { modelOptionsQueryKey, modelRowLabel, modelRowSearchText, requestModelOptions } from '@/lib/model-options'
 import { foldIncludes, normalize } from '@/lib/text'
 import { confirm } from '@/store/confirm'
 import {
@@ -133,7 +132,7 @@ export function ModelVisibilityDialog({
   const q = normalize(search)
 
   const matches = (provider: ModelOptionProvider, model: string) =>
-    !q || foldIncludes(`${model} ${provider.name} ${provider.slug} ${displayModelName(model)}`, q)
+    !q || foldIncludes(`${model} ${provider.name} ${provider.slug} ${modelRowSearchText(provider, model)}`, q)
 
   // Typing an id no provider lists offers to add it — same gesture as the
   // pickers, minus the switch — and the new row lands visible. Only once the
@@ -210,7 +209,7 @@ export function ModelVisibilityDialog({
                   </div>
                   {!collapsed &&
                     models.map(family => {
-                      const { name, tag } = modelDisplayParts(family.id)
+                      const { name, tag } = modelRowLabel(provider, family.id)
                       const key = modelVisibilityKey(provider.slug, family.id)
 
                       return (

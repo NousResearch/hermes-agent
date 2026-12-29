@@ -60,6 +60,27 @@ def test_entries_of_a_json_array_are_masked(command, layout):
     assert names == [entry.split("=")[0] for entry in ENTRIES]
 
 
+@pytest.mark.parametrize("layout", [{"indent": 4}, {"separators": (",", ":")}], ids=["pretty", "compact"])
+@pytest.mark.parametrize("field", [
+    {"Cmd": ["sh", "-c", f"run; export MY_DB_PASSWORD={PASSWORD};"]},
+    {"Labels": {"description": f"MY_DB_PASSWORD={PASSWORD}"}},
+    {"Labels": {"token": f"{PASSWORD}=="}},
+    {"Labels": {"token": PASSWORD}, "Env": ["PORT=80"]},
+    {"Cmd": ["run", "-v", "--password", f"{PASSWORD}=="]},
+    {"Cmd": ["run", "--password", f"{PASSWORD} two"]},
+    {"Cmd": ["sh", "-c", f"run --token {PASSWORD}"]},
+    {"Labels": {"description": f'say "hi" MY_DB_PASSWORD={PASSWORD}"abc'}},
+])
+def test_an_assignment_in_any_json_string_ends_with_the_string(field, layout):
+    text = json.dumps([{**field, "Image": "web", "Url": "http://h/?a=1&b=\u00e9"}, {"Env": ["PORT=80"]}], **layout)
+    out = redact_terminal_output(text, "docker inspect web api", force=True)
+    assert PASSWORD not in out
+    first, second = json.loads(out)
+    assert first["Image"] == "web" and '"http://h/?a=1&b=\\u00e9"' in out and second == {"Env": ["PORT=80"]}
+    note = first.get("Labels", {}).get("description")
+    assert note is None or note.startswith(field["Labels"]["description"].partition(PASSWORD)[0])
+
+
 @pytest.mark.parametrize("last", [f"MY_DB_PASSWORD={PASSWORD}", f"MY_DB_PASSWORD={PASSWORD} second", "MY_DB_PASSWORD="])
 def test_fields_around_the_entries_are_kept(last):
     config = {"Env": ["URL=https://example.com/x", f"app_db_password={SECRET}", last], "Cmd": ["run", "--port=80"], "Image": "web"}

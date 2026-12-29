@@ -9,6 +9,7 @@ given, several assignments on one line or as a JSON array.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 
@@ -24,8 +25,10 @@ _PS_VALUE_OPTIONS = "opuUCgGtOkq"
 _CONFIGURED_ENV_VERBS = {"systemctl": "show", "docker": "inspect", "podman": "inspect"}
 # ``docker container inspect``: the kinds of object with an environment.
 _INSPECTED_KINDS = ("container", "image", "service", "pod")
-# A ``"NAME=value"`` element of a JSON array (no field: a ``:`` stands on neither side), and what precedes it.
-_JSON_ENTRY_RE = re.compile(r'([\[,]\s*")([\w.-]+=(?:[^"\\]|\\.)*+)(?="\s*[,\]])')
+# A string of a JSON document that is no field name, and what precedes it: its field name, or ``[`` / ``,`` and the
+# options before it (``"--password", "x"``).
+_JSON_STRING_RE = re.compile(
+    r'((?:"[^"\\]*"\s*:|[\[,](?:\s*"-[^"\\=\s]*"\s*,)*)\s*)"((?:[^"\\]|\\.)*+)"(?=\s*[,\]}])')
 # ``/proc/$(pgrep -f app | head -1)/environ``: the pipe splits the path over two pipeline segments.
 _PIPED_LOOKUP_RE = re.compile(r"(?<![\w./~}-])/proc/(?:\$\([^()]*[|;&][^()]*\)|`[^`]*[|;&][^`]*`)/environ(?![\w./-])")
 
@@ -79,12 +82,31 @@ def prints_configured_environment(tokens: list[str]) -> bool:
     return False
 
 
-def redact_env_entries(output: str, redact: Callable[[str], str]) -> str:
-    """*output* with *redact* applied to each ``"NAME=value"`` array element and to the text between them.
+def redact_json_assignments(output: str, redact: Callable[[str], str]) -> str:
+    """*output* with *redact* applied to each JSON string that holds a ``=`` or a blank, and to the text between them.
 
-    The assignment pass reads a value up to the next space. In JSON that is past the closing quote, and in
-    compact JSON past the rest of the document."""
-    return "".join(map(redact, _JSON_ENTRY_RE.split(output)))
+    The passes for assignments and ``--token x`` read a value up to the next space. In JSON
+    that is past the closing quote, and in compact JSON past the rest of the document."""
+    parts, end = [], 0
+    for m in _JSON_STRING_RE.finditer(output):
+        before, text = m.groups()
+        if "=" not in text and " " not in text:
+            continue
+        try:
+            plain = json.loads(f'"{text}"', strict=False)
+        except ValueError:
+            plain = text
+        hidden = redact(plain)
+        # A value can also be a secret by what precedes it: ask for it as one plain word (base64 ends in ``=``).
+        field = f'{before}"{text.replace("=", "").replace(" ", "")}"'
+        if '"' in before and redact(field) != field:
+            hidden = "***"
+        if hidden != plain:
+            text = json.dumps(hidden, ensure_ascii=False)[1:-1]
+        between = output[end:m.end(1)]
+        parts += [redact(between) if between.strip("[, \n") else between, f'"{text}"']
+        end = m.end()
+    return "".join([*parts, redact(output[end:])])
 
 
 def prints_process_environment(segment: str, tokens: list[str]) -> bool:

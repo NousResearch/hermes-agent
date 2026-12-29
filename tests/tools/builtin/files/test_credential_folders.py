@@ -1,0 +1,127 @@
+"""Credential-folder contents through the registered file tools and terminal output."""
+
+import json
+import sqlite3
+from contextlib import closing
+
+import pytest
+
+from agent.redact import redact_terminal_output
+from tools.builtin.files import tool
+
+VALUE = "Zq8vK2mX9pTESTsampleW3yB6cD1fG5hJ0aS"
+HEX = "A1B2C3D4E5F60789" * 4
+URL = "https://example.test/api?token=roundtrip"
+MASK = "«redacted-secret»"
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    for key in ("HOME", "USERPROFILE", "TERMINAL_CWD"):
+        monkeypatch.setenv(key, str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    return tmp_path
+
+
+def _output(path, method="read_file"):
+    args = {"path": str(path)}
+    if method == "search_files":
+        args["pattern"] = "."
+    result = json.loads(tool.registry.dispatch(method, args, task_id="folder-read"))
+    assert not result.get("error"), result
+    if method == "search_files":
+        if "matches_text" in result:
+            return result["matches_text"]
+        return "\n".join(m["content"] for m in result["matches"])
+    return "\n".join(line.partition("|")[2] for line in result["content"].splitlines())
+
+
+def _store(home, name, text):
+    path = home / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text + "\n", encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("method", ["read_file", "search_files"])
+@pytest.mark.parametrize("name,keys", [
+    (".docker/config.json", "auth identitytoken registrytoken password"),
+    (".aws/sso/cache/x.json", "accessToken refreshToken clientSecret"),
+    (".azure/msal_token_cache.json", "secret"),
+    (".codex/auth.json", "refresh_token access_token id_token"),
+    (".config/gcloud/application_default_credentials.json", "client_secret refresh_token"),
+    (".config/gh/hosts.yml", "oauth_token"),
+    (".kube/config", "password token client-key-data id-token refresh-token client-secret"),
+    (".gnupg/private-keys-v1.d/x.key", "d"),
+])
+def test_store_fields(home, method, name, keys):
+    fields = dict.fromkeys(keys.split(), VALUE)
+    if name.endswith(".json"):
+        text = json.dumps({"auths": {URL: fields}} if name.startswith(".docker") else fields)
+    elif name.endswith(".key"):
+        text = f"  (d #{HEX}#)"
+    else:
+        header = "github.com:" if name.endswith(".yml") else f"server: {URL}"
+        text = header + "".join(f"\n    {key}: {VALUE}" for key in fields)
+    out = _output(_store(home, name, text), method)
+    assert VALUE not in out and HEX not in out
+    assert out.count(MASK) == len(fields)
+    if URL in text:
+        assert URL in out
+
+
+@pytest.mark.parametrize("name,text", [
+    (".ssh/config", "Host build\n  IdentityFile ~/.ssh/id_ed25519\n  PasswordAuthentication no\n  ProxyCommand ssh jump -W %h:%p"),
+    (".ssh/known_hosts", f"build.example ssh-ed25519 AAAA{VALUE}"),
+    (".ssh/id_ed25519.pub", f"ssh-ed25519 AAAA{VALUE} ana@build"),
+    (".kube/config", f"server: {URL}\ncertificate-authority-data: {VALUE}\nclient-certificate-data: {VALUE}\ncluster: prod\nuser: ana"),
+    (".docker/config.json", '{"credsStore": "desktop", "currentContext": "default"}'),
+    (".codex/config.toml", 'model = "gpt-5"\nmodel_max_output_tokens = 16384\napproval_policy = "on-request"'),
+    (".config/gh/config.yml", "git_protocol: https\neditor: vim"),
+    (".config/gcloud/configurations/config_default", "[core]\naccount = ana@example.test\nproject = builds"),
+    ("project/.codex/config.toml", f"password={VALUE}"),
+    ("project/.docker/compose.yml", f"password: {VALUE}"),
+    ("project/config.json", json.dumps({"auth": VALUE, "password": VALUE})),
+    (".bashrc", "export SSH_AUTH_SOCK=$HOME/.ssh/agent.sock"),
+    (".bashrc", "echo '(d #ABCD#)'"),
+    (".hermes/config.yaml", 'example: \'"auth": "local"\''),
+    (".hermes/config.yaml", "auth: local\nidentitytoken: true\nregistrytoken: false"),
+])
+def test_readable(home, name, text):
+    assert _output(_store(home, name, text)) == text
+
+
+@pytest.mark.parametrize("name,sep", [(".env", "="), (".hermes/config.yaml", ": ")])
+def test_url_on_another_line(home, name, sep):
+    text = f"server{sep}{URL}\npassword{sep}{VALUE}"
+    if name == ".env":  # Direct .env file-tool reads are denied.
+        out = redact_terminal_output(text + "\nMODE=local\nLABEL='(d #ABCD#)'", "cat .env")
+        assert "LABEL='(d #ABCD#)'" in out
+        assert URL in out and VALUE not in out and "MODE=local" in out
+        return
+    out = _output(_store(home, name, text))
+    assert URL in out and VALUE not in out and MASK in out
+
+
+@pytest.mark.parametrize("prefix", ["~", "$HOME", "${HOME}", "/root", "/home/ana", "/Users/ana", "C:/Users/Ana"])
+def test_terminal_home(prefix):
+    out = redact_terminal_output(f"server: {URL}\ntoken: {VALUE}", f"cat {prefix}/.kube/config")
+    assert VALUE not in out and URL in out
+
+
+@pytest.mark.parametrize("path", [".kube/config", "/srv/app/.docker/compose.yml", "/home/ana/project/.codex/config.toml"])
+def test_terminal_project(path):
+    text = f"password: {VALUE}"
+    assert redact_terminal_output(text, f"cat {path}") == text
+
+
+def test_sqlite_preview(home):
+    path = home / ".config/gcloud/credentials.db"
+    path.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE credentials (account_id TEXT, value TEXT)")
+        db.execute("INSERT INTO credentials VALUES (?, ?)", ("ana", json.dumps({"refresh_token": VALUE})))
+        db.commit()
+    out = _output(path)
+    assert "ana" in out and VALUE not in out and MASK in out, out

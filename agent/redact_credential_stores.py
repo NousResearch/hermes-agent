@@ -6,9 +6,43 @@ classified as secret-bearing (``_is_secret_file_arg``). Also home to the rendere
 (``_SECRET_CFG_NAMES``, ``_LINE_NUMBER_GUTTER``) that agent/redact.py's anchored passes share.
 """
 
+import os
 import re
+from itertools import groupby
 
+from agent.file_safety import HOME_CREDENTIAL_DIRS, _guard_homes
 from agent.redaction.gates import fold
+from terminal_backends.hosted_scope import sandbox_lexical_path
+
+
+def in_credential_folder(path: str) -> bool:
+    """Only a home-level store, not e.g. a project's .docker directory."""
+    if "/" not in path or not (path.startswith(("/", "~/", "$HOME/", "${HOME}/")) or path[1:3] == ":/"):
+        return False
+    hosted = sandbox_lexical_path(path) if path.startswith("/") else None
+    lower = (hosted or path).lower()
+    for folder in HOME_CREDENTIAL_DIRS:
+        home, _, child = lower.partition(f"/{folder.lower()}/")
+        if not child or not home:
+            continue
+        if home in ("~", "$home", "${home}", "/root") or re.fullmatch(
+            r"(?:/home|(?:[a-z]:)?/users)/[^/]+", home
+        ):
+            return True
+        # A hosted path is lexical: never follow it through host symlinks.
+        if os.path.isabs(path) and hosted is None:
+            if any(home == h.replace("\\", "/").lower() for h in _guard_homes()):
+                return True
+    return False
+
+
+def assignment_runs(text, secret_file, redact):
+    """Keep URL query parameters intact without exempting unrelated lines."""
+    if not secret_file or "://" not in text or "\n" not in text:
+        return redact(text)
+    runs = groupby(text.splitlines(keepends=True), key=lambda line: "://" in line)
+    return "".join(redact("".join(run)) for _, run in runs)
+
 
 _SECRET_CFG_NAMES = r"(?:api[ _.\-]?key|token|secret|passwd|password|credential|auth)"
 # Rendered line-number prefix: ``5|line`` (read_file), ``6:line`` (grep -n), ``7-line`` (grep -A/-B/-C
@@ -16,6 +50,18 @@ _SECRET_CFG_NAMES = r"(?:api[ _.\-]?key|token|secret|passwd|password|credential|
 # leading ``[ \t]*`` in front of it — stacking a second whitespace run around an optional gutter made
 # the anchored passes quadratic on long indented lines (2s per 5k spaces).
 _LINE_NUMBER_GUTTER = r"(?:[0-9]+(?:[|:\-]|\t)[ \t]*)?"
+
+
+# Match a field at a rendered line start or within a compact store, not a quoted example.
+_STORE_START = rf"^[ \t]*+{_LINE_NUMBER_GUTTER}"
+_DOCKER_FIELD = re.compile(
+    rf'((?:{_STORE_START}|[{{,][ \t]*+)"(?:auth|identitytoken|registrytoken)"[ \t]*+:[ \t]*+")'
+    r'((?:[^"\\\r\n]|\\[^\r\n])++)(?=")', re.IGNORECASE | re.MULTILINE)
+_GPG_PARAM = re.compile(
+    rf"((?:{_STORE_START}|\)[ \t]*+|\((?:rsa|ecc|dsa|elg)[ \t]++)\([a-z][ \t]++#)([A-Za-z0-9]++)(?=#\))", re.MULTILINE)
+# The general keyword scan consumes auth_token inside oauth_token, then rejects
+# that match at the left word boundary and never sees the overlapping token.
+_GH_TOKEN = re.compile(rf"^([ \t]*+{_LINE_NUMBER_GUTTER}oauth_token:[ \t]*+['\"]?)([\w./+=-]++)", re.MULTILINE)
 
 
 def may_have_assignment_key(text: str) -> bool:
@@ -128,6 +174,13 @@ def redact_credential_store_lines(text: str, mask, should_redact) -> str:
         if not _CFG_SECRET_WORD_RE.search(m.group(2)) or not should_redact(key, value):
             return m.group(0)
         return f"{key}{mask(value)}"
+
+    if '"' in text and ":" in text:
+        text = _DOCKER_FIELD.sub(_sub, text)
+    if "#)" in text:
+        text = _GPG_PARAM.sub(_sub, text)
+    if "oauth_token:" in text:
+        text = _GH_TOKEN.sub(lambda m: _sub(m) if should_redact("token", m[2]) else m[0], text)
 
     # INI first: the netrc scan would mask only the first word of ``password =a b``.
     ini_re = _INI_COLON_ASSIGN_RE if _INI_SECTION_RE.search(text) else _INI_SPACED_ASSIGN_RE

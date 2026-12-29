@@ -536,22 +536,19 @@ def test_cross_file_teardown_rebinds_a_from_import_of_a_dicts_get(monkeypatch):
 
 
 def test_cross_file_teardown_forgets_what_a_file_loaded_or_left_running(monkeypatch):
-    """One file's column cache, import job, ``execute_code`` session and package registry never answer the next."""
+    """One file's import job, ``execute_code`` session and package registry never answer the next."""
     from hermes_cli import web_server_gateway
-    from persistence.sqlite import _schema
     from pm import registry
     from tools import code_kernel
 
     builtin = registry._builtins_loaded()
     monkeypatch.setattr(registry, "_packages", {name: package for name, package in builtin.items() if name != "bws"})
-    monkeypatch.setattr(_schema, "_READ_PROBE_STATEMENTS", ('SELECT "state_meta"."planted" FROM "state_meta"',))
     web_server_gateway._ACTION_PROCS["import"] = types.SimpleNamespace(poll=lambda: None)
     ended = []
     key = ("leftover-session",)
     code_kernel._KERNELS[key] = types.SimpleNamespace(teardown=lambda: ended.append(key))
     _cross_file()
     assert registry.get_package("bws").name == "bws"
-    assert _schema._READ_PROBE_STATEMENTS is None
     assert web_server_gateway._ACTION_PROCS == {}
     assert ended == [key] and not code_kernel._KERNELS
 

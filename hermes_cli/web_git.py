@@ -34,7 +34,7 @@ _GH_ERR_TAIL_CHARS = 400
 _UNTRACKED_LINE_MAX_BYTES = 1024 * 1024
 _UNTRACKED_SCAN_CAP = 500
 _COMMIT_CONTEXT_DIFF_MAX_CHARS = 120_000
-_COMMIT_CONTEXT_UNTRACKED_MAX = 80
+_COMMIT_CONTEXT_NAMES_MAX = 80
 _TRUNK_BRANCHES = ("main", "master")
 
 
@@ -480,34 +480,43 @@ def review_push(cwd: str) -> dict:
     return {"ok": True}
 
 
+def _name_note(title: str, paths: list[str]) -> str:
+    if not paths:
+        return ""
+    visible = paths[:_COMMIT_CONTEXT_NAMES_MAX]
+    note = f"\n# {title}:\n" + "".join(f"#   {p}\n" for p in visible)
+    return note + (f"#   ... {len(paths) - len(visible)} more omitted\n" if len(paths) > len(visible) else "")
+
+
+def _diff_without(repo: str, args: list[str], withheld: list[str]) -> str:
+    """``args`` minus the *withheld* files."""
+    if any("\ufffd" in name for name in withheld):
+        return ""  # not UTF-8: the decoded name no longer matches the file, so nothing would exclude it
+    # Excluding keeps the command line short: a change can span thousands of ordinary files.
+    return _git_out(repo, [*args, "--", *(f":(exclude,literal){name}" for name in withheld)])
+
+
 def review_commit_context(cwd: str, path_allowed: Callable[[Path], bool] | None = None) -> dict:
-    """Diff of what WILL commit + recent subjects, for drafting a commit message."""
+    """Diff of what WILL commit + recent subjects, for drafting a commit message. Files that
+    ``path_allowed`` rejects are named without their contents, so a commit of only such files
+    can still be described."""
     code, raw = _status_z(cwd) if _is_dir(cwd) else (1, "")
     if code != 0:
         return {"diff": "", "recent": ""}
-    entries = list(_walk_entries(raw))
     args = ["diff", "--cached"] if _has_staged(raw) else ["diff", "HEAD"]
-    if path_allowed is None:
-        diff = _git_out(cwd, args)
+    repo = _git_line(cwd, ["rev-parse", "--show-toplevel"])
+    # Rename pairing is off so a credential path moved to an ordinary name is still listed (and withheld).
+    code, names, _ = _git(repo, [*args, "--no-renames", "--name-only", "-z"]) if repo else (1, "", "")
+    withheld = [name for name in names.split("\0") if name and path_allowed and not path_allowed(Path(repo) / name)]
+    if code != 0:  # no commit yet, or the names to withhold are unknown
+        diff = ""
     else:
-        # Disable rename pairing so an allowed destination cannot include the
-        # old contents of a credential path excluded from the diff.
-        repo = _git_line(cwd, ["rev-parse", "--show-toplevel"])
-        if not repo:
-            return {"diff": "", "recent": ""}
-        names = _git_out(repo, [*args, "--no-renames", "--name-only", "-z"]).split("\0")
-        allowed = [f":(literal){name}" for name in names if name and path_allowed(Path(repo) / name)]
-        diff = _git_out(repo, [*args, "--no-renames", "--", *allowed]) if allowed else ""
-        entries = [entry for entry in entries if path_allowed(Path(repo) / entry[2])]
+        diff = _diff_without(repo, args, withheld) if withheld else _git_out(repo, args)
     if len(diff) > _COMMIT_CONTEXT_DIFF_MAX_CHARS:
         omitted = len(diff) - _COMMIT_CONTEXT_DIFF_MAX_CHARS
         diff = f"{diff[:_COMMIT_CONTEXT_DIFF_MAX_CHARS]}\n# diff truncated: {omitted} chars omitted\n"
-    untracked = [path for tag, _xy, path in entries if tag == "?"]
-    if untracked:
-        visible = untracked[:_COMMIT_CONTEXT_UNTRACKED_MAX]
-        diff += "\n# New (untracked) files:\n" + "".join(f"#   {p}\n" for p in visible)
-        if len(untracked) > len(visible):
-            diff += f"#   ... {len(untracked) - len(visible)} more omitted\n"
+    diff += _name_note("Changed files whose contents are withheld (may hold credentials)", withheld)
+    diff += _name_note("New (untracked) files", [path for tag, _xy, path in _walk_entries(raw) if tag == "?"])
     return {"diff": diff or "", "recent": _git_line(cwd, ["log", "-n", "10", "--pretty=format:%s"])}
 
 

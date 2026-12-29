@@ -50,6 +50,7 @@ def _clear_all() -> None:
             "adopted_identities",
             "connecting",
             "connect_errors",
+            "connect_error_classes",
             "orphaned_adopters",
             "lazy_configs",
             "lazy_fingerprints",

@@ -18,8 +18,16 @@ from tests.tools.mcp.fixtures import (
     reset_mcp_state,
     scoped_home,
 )
+from tools.connectors.tool import manage_connections
 from tools.mcp.errors import _resolve_client_cert
-from tools.mcp.manager import MCPManager, discover_mcp_tools, get_mcp_status, mcp_servers_ready, register_mcp_servers
+from tools.mcp.manager import (
+    MCPManager,
+    discover_mcp_tools,
+    get_mcp_status,
+    mcp_servers_ready,
+    register_mcp_servers,
+    retry_mcp_connections_now,
+)
 from tools.mcp.models import get_runtime_store
 from tools.mcp.runtime import reconcile_mcp_servers_with_config, refresh_live_mcp_server_tools
 from tools.registry import registry
@@ -935,16 +943,36 @@ def test_http_header_auth_401_park_wake_reconcile_and_lazy_connect(hermes_home) 
 
 
 def test_discovery_timeout_keeps_the_error_a_server_already_failed_with(hermes_home, monkeypatch) -> None:
+    def rows() -> dict[str, dict[str, Any]]:
+        return {row["name"]: row for row in json.loads(manage_connections({"action": "status"}))["mcp_servers"]}
+
     monkeypatch.delenv("MCP_TEST_UNSET_TOKEN", raising=False)
     monkeypatch.setattr("tools.mcp.models._MCP_DISCOVERY_PASS_MAX_SEC", 3)
-    with socket.create_server(("127.0.0.1", 0)) as silent:  # accepts the TCP connection, never answers
-        hermes_home.write_config({"mcp_servers": {
-            "unset_env": {"url": "http://127.0.0.1:1/mcp", "headers": {"Authorization": "Bearer ${MCP_TEST_UNSET_TOKEN}"}},
-            "silent": {"url": f"http://127.0.0.1:{silent.getsockname()[1]}/mcp"},
-        }})
-        with pytest.raises(TimeoutError):
-            discover_mcp_tools()
-        errors = {row["name"]: row.get("error") or "" for row in get_mcp_status()}
+    store = get_runtime_store()
+    with RunningFakeHttpMcpServer() as srv:
+        unset_env = {"url": srv.url, "headers": {"Authorization": "Bearer ${MCP_TEST_UNSET_TOKEN}"}}
+        with socket.create_server(("127.0.0.1", 0)) as silent:  # accepts the TCP connection, never answers
+            hermes_home.write_config({"mcp_servers": {
+                "unset_env": unset_env,
+                "silent": {"url": f"http://127.0.0.1:{silent.getsockname()[1]}/mcp"},
+            }})
+            with pytest.raises(TimeoutError):
+                discover_mcp_tools()
+            failed = rows()
 
-    assert "MCP_TEST_UNSET_TOKEN" in errors["unset_env"]
-    assert "timed out during discovery" in errors["silent"]
+        assert "MCP_TEST_UNSET_TOKEN" in failed["unset_env"]["error"]
+        assert failed["unset_env"]["failure_class"] == "missing_credentials"
+        assert srv.faults.requests_seen == []
+        assert "timed out during discovery" in failed["silent"]["error"]
+        assert "failure_class" not in failed["silent"]
+        assert sorted(store.connect_failures.values()) == [1, 1]
+
+        monkeypatch.setenv("MCP_TEST_UNSET_TOKEN", "synthetic")
+        hermes_home.write_config({"mcp_servers": {"unset_env": unset_env}}, merge=False)
+        retry_mcp_connections_now({"unset_env"})
+        discover_mcp_tools()
+        retried = rows()["unset_env"]
+
+    assert retried["state"] == "connected"
+    assert "error" not in retried and "failure_class" not in retried
+    assert store.connect_error_classes == {}

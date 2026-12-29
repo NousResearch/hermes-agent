@@ -252,12 +252,17 @@ def _resolve_server_lazy(name: str, config: dict) -> bool:
 
 
 def _note_connect_failure(name: str, exc: BaseException, config: Optional[Mapping[str, Any]] = None) -> str:
-    """Record a failed connect of *config* (under ``_lock``): error text for status, cooldown stamp."""
+    """Record a failed connect of *config* (under ``_lock``): error text and class for status, cooldown stamp."""
+    from hermes_cli.observability.shared_metrics_fields import tagged_failure_class  # health: allow PLC0415 -- metrics modules load only once a connect fails
     message = _errors._format_connect_error(exc)
+    failure_class = tagged_failure_class(exc)
     with _store.lock:
         key = _server_key(name)
         _store.connecting.discard(key)
+        _store.clear_connect_error(key)
         _store.connect_errors[key] = message
+        if failure_class:
+            _store.connect_error_classes[key] = failure_class
         _record_connect_failure(name, next((node.retry_after for node in _errors._iter_exception_nodes(exc)
                                             if isinstance(node, _errors.McpRateLimitedError)), None), config)
     return message
@@ -282,7 +287,7 @@ def _note_connect_success(name: str) -> None:
     with _store.lock:
         key = _server_key(name)
         _store.connecting.discard(key)
-        _store.connect_errors.pop(key, None)
+        _store.clear_connect_error(key)
         _clear_connect_failure(name)
 
 
@@ -324,7 +329,7 @@ def _ensure_lazy_server_connected(server_name: str) -> bool:
                 or key in _store.connecting):
             return False
         _store.connecting.add(key)
-        _store.connect_errors.pop(key, None)
+        _store.clear_connect_error(key)
     logger.info("MCP server '%s': lazy start on first use", server_name)
     _loop._ensure_mcp_loop()
     connect_timeout = config.get("connect_timeout", _models._DEFAULT_CONNECT_TIMEOUT)
@@ -407,7 +412,7 @@ async def _discover_and_register_server(name: str, config: dict) -> list[str]:
     with _store.lock:
         key = _server_key(name)
         _store.connecting.discard(key)
-        _store.connect_errors.pop(key, None)
+        _store.clear_connect_error(key)
     _adopt_server(name, server)
     registered_names = _registration._register_server_tools(name, server, config)
     server._registered_tool_names = list(registered_names)
@@ -434,7 +439,7 @@ def _select_new_servers(servers: dict[str, dict]) -> dict[str, dict]:
         for srv_name in new_servers:
             _store.connecting.add(keys[srv_name])
             _store.scope_keys[keys[srv_name]] = current_scope
-            _store.connect_errors.pop(keys[srv_name], None)
+            _store.clear_connect_error(keys[srv_name])
         for srv_name, srv_cfg in servers.items():
             own_key = _server_key(srv_name, current_scope, current=False)
             if _parse_boolish(srv_cfg.get("supports_parallel_tool_calls", False), default=False):
@@ -875,7 +880,8 @@ def is_mcp_tool_parallel_safe(tool_name: str) -> bool:
 
 def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runtime: bool = True) -> list[dict]:
     """Per-server status dicts for banner/TUI: name, transport, tools, connected, disabled,
-    status (connected / disabled / connecting / failed / lazy / configured) and error for failed.
+    status (connected / disabled / connecting / failed / lazy / configured) and error for failed,
+    plus failure_class when the raise site tagged one.
     Reads cached runtime state only; never connects.
 
     ``lazy`` is a registered-but-not-spawned server (``lazy: true``, tools from the schema
@@ -895,7 +901,8 @@ def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runt
 
         active_servers = {_key_name(k): s for k, s in _store.servers.items() if visible(k)}
         connecting = {_key_name(k) for k in _store.connecting if visible(k)}
-        connect_errors = {_key_name(k): e for k, e in _store.connect_errors.items() if visible(k)}
+        connect_errors = {_key_name(k): (e, _store.connect_error_classes.get(k))
+                          for k, e in _store.connect_errors.items() if visible(k)}
         lazy_tools = {_key_name(k): len(v) for k, v in _store.lazy_tool_names.items()
                       if include_runtime and _key_visible_in_scope(k, current_scope)
                       and k in _store.lazy_configs}
@@ -922,7 +929,9 @@ def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runt
                 # schema (see tools/mcp/listing_guard.py); agent.log has the reasons.
                 entry["dropped_tools"] = sorted(server._dropped_tools)
         elif status == "failed" and name in connect_errors:
-            entry["error"] = connect_errors[name]
+            entry["error"], failure_class = connect_errors[name]
+            if failure_class:
+                entry["failure_class"] = failure_class
         elif status == "lazy":
             entry["tools"] = lazy_tools[name]
         entry["needs_auth"] = bool(server is not None and not live and server._auth_park is not None)

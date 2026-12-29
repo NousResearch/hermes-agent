@@ -1,10 +1,12 @@
 """Deletion removes history but retains exact, scoped terminal evidence."""
+import json
 import sqlite3
+import sys
 from types import SimpleNamespace
 
 import pytest
 from gateway.session_results import retain_result, admission_result
-from persistence.authority.vocabulary import admission_fingerprint
+from persistence.authority.vocabulary import RETRY_HORIZON_S, admission_fingerprint
 from persistence.core.errors import AuthorityRefusal
 from persistence.sqlite.authority._admission_store import (
     admit_session_input, claim_session_input, get_session_admission, recover_session_inputs, settle_session_input,
@@ -15,9 +17,12 @@ from persistence.sqlite.authority._runtime_retirement import delete_in_transacti
 from persistence.sqlite.conversation._store.messages import append_message, get_messages
 from persistence.sqlite.conversation._store.retirement import RETIRED_PREFIX, retire_terminal_receipts
 from persistence.sqlite.conversation._store.sessions import create_session, delete_session, get_session
+from persistence.sqlite.conversation._store.terminal import ADMISSION_PREFIX, RESULT_PREFIX, identity_key, steer_evidence_key
 from persistence.sqlite.conversation._store.usage import update_token_counts
+from persistence.sqlite.housekeeping import _retirement
 from persistence.sqlite.workers._executions import register_worker_execution
 from persistence.sqlite.workers._receipt import mutate_worker_execution
+from tests.fixtures.storage_holder import reclaim_tombstones
 
 MEDIA_ROOT = "/nonexistent/native-inputs"
 
@@ -345,7 +350,6 @@ def test_tombstones_past_the_retry_horizon_are_reclaimed_by_the_prune_pass(store
     young, young_id = settle_and_delete('young', now - 6 * 86400)
 
     def rows_naming(sid, admission_id):
-        from persistence.sqlite.conversation._store.terminal import ADMISSION_PREFIX, RESULT_PREFIX, identity_key
         keys = (ADMISSION_PREFIX + admission_id, RESULT_PREFIX + admission_id,
                 identity_key('api', sid, 'r'), RETIRED_PREFIX + sid)
         return [k for k in keys if store.state_meta.get(k) is not None]
@@ -359,3 +363,151 @@ def test_tombstones_past_the_retry_horizon_are_reclaimed_by_the_prune_pass(store
     replay, _ = admit_session_input(holder, epoch=epoch, **young)
     assert replay['admission_id'] == young_id and replay['status'] == 'terminal'
     assert admission_result(store, young_id)['result']['final_response'] == 'reply young'
+
+
+_PRUNE_NOW = 1_800_000_000.0
+_TOMBSTONE_FIELDS = ('admission_id', 'principal_id', 'target_session_id', 'request_id')
+
+
+def _admission_tombstone(admission_id, **fields):
+    principal_id = f'principal-{admission_id}'
+    session_id = f'session-{admission_id}'
+    request_id = f'request-{admission_id}'
+    payload = dict(admission_id=admission_id, principal_id=principal_id,
+                   target_session_id=session_id, request_id=request_id, **fields)
+    return payload, {
+        ADMISSION_PREFIX + admission_id: json.dumps(payload, indent=2),
+        RESULT_PREFIX + admission_id: json.dumps({'result': {'final_response': f'reply {admission_id}'}}),
+        identity_key(principal_id, session_id, request_id): json.dumps(admission_id),
+        steer_evidence_key(admission_id): json.dumps('needs_confirmation'),
+    }
+
+
+def _seed_tombstone_rows(store, rows):
+    store.holder()._execute_write(lambda conn: conn.executemany(
+        'INSERT INTO state_meta(key, value) VALUES (?, ?)', rows.items()))
+
+
+@pytest.mark.parametrize(('missing', 'replacements'), [
+    *(pytest.param((field,), {}, id=f'missing-{field}') for field in _TOMBSTONE_FIELDS),
+    pytest.param(_TOMBSTONE_FIELDS, {}, id='only-retired-at'),
+    *(pytest.param((), {field: None}, id=f'null-{field}') for field in _TOMBSTONE_FIELDS),
+    pytest.param((), {'admission_id': 7}, id='integer-admission_id'),
+    pytest.param((), {'principal_id': True}, id='boolean-principal_id'),
+    pytest.param((), {'target_session_id': ['s']}, id='array-target_session_id'),
+    pytest.param((), {'request_id': {'id': 'r'}}, id='object-request_id'),
+    *(pytest.param((), {field: ''}, id=f'empty-{field}') for field in _TOMBSTONE_FIELDS),
+])
+def test_prune_admission_tombstones_preserves_malformed_expired_rows(store, monkeypatch, missing, replacements):
+    """Regression for #178587: one malformed tombstone must not affect the rest of the batch."""
+    monkeypatch.setattr(_retirement, 'time', SimpleNamespace(time=lambda: _PRUNE_NOW))
+    cutoff = _PRUNE_NOW - RETRY_HORIZON_S
+    _, first = _admission_tombstone('old-first', retired_at=cutoff - 2)
+    _, second = _admission_tombstone('old-second', retired_at=cutoff - 1)
+    _, recent = _admission_tombstone('recent', retired_at=cutoff + 1)
+    malformed, malformed_rows = _admission_tombstone('malformed', retired_at=cutoff - 1)
+    for field in missing:
+        del malformed[field]
+    malformed.update(replacements)
+    # Keep the original associated rows even when a field in the tombstone is damaged.
+    malformed_rows[ADMISSION_PREFIX + 'malformed'] = json.dumps(malformed, indent=2)
+
+    expired = first | second
+    retained = malformed_rows | recent
+    _seed_tombstone_rows(store, expired | retained)
+
+    for _ in range(2):
+        assert reclaim_tombstones(store, older_than=RETRY_HORIZON_S) is None
+        # Read again after the write helper has committed and returned.
+        assert store.state_meta.get_many(tuple(retained)) == tuple(retained.values())
+        assert store.state_meta.get_many(tuple(expired)) == (None,) * len(expired)
+
+
+@pytest.mark.parametrize('timestamp', [
+    pytest.param({}, id='missing-retired-at'),
+    pytest.param({'retired_at': None}, id='null-retired-at'),
+])
+def test_prune_admission_tombstones_ages_valid_legacy_rows_from_first_pass(store, monkeypatch, timestamp):
+    now = _PRUNE_NOW
+    monkeypatch.setattr(_retirement, 'time', SimpleNamespace(time=lambda: now))
+    payload, rows = _admission_tombstone('legacy', **timestamp)
+    key = ADMISSION_PREFIX + 'legacy'
+    _seed_tombstone_rows(store, rows)
+
+    assert reclaim_tombstones(store, older_than=RETRY_HORIZON_S) is None
+    stamped = store.state_meta.get(key)
+    assert stamped is not None
+    assert json.loads(stamped) == payload | {'retired_at': now}
+    rows[key] = stamped
+    assert store.state_meta.get_many(tuple(rows)) == tuple(rows.values())
+
+    now += RETRY_HORIZON_S + 1
+    assert reclaim_tombstones(store, older_than=RETRY_HORIZON_S) is None
+    assert store.state_meta.get_many(tuple(rows)) == (None,) * len(rows)
+
+
+@pytest.mark.parametrize('raw', [
+    pytest.param('{"foo": 1}', id='missing-retired-at'),
+    pytest.param('{"foo": 1, "retired_at": null}', id='null-retired-at'),
+    pytest.param('{broken', id='invalid-json'),
+])
+def test_prune_admission_tombstones_does_not_stamp_malformed_rows(store, monkeypatch, raw):
+    monkeypatch.setattr(_retirement, 'time', SimpleNamespace(time=lambda: _PRUNE_NOW))
+    key = ADMISSION_PREFIX + 'malformed-legacy'
+    _seed_tombstone_rows(store, {key: raw})
+
+    assert reclaim_tombstones(store, older_than=RETRY_HORIZON_S) is None
+    assert store.state_meta.get(key) == raw
+
+
+_LONG_JSON_INTEGER = '9' * max(5_000, sys.get_int_max_str_digits() + 1)
+
+
+@pytest.mark.parametrize('raw', [
+    pytest.param('{"extra":' + _LONG_JSON_INTEGER + '}', id='long-integer-unstamped'),
+    pytest.param('{"retired_at":1,"extra":' + _LONG_JSON_INTEGER + '}', id='long-integer-expired'),
+    pytest.param(
+        '{"admission_id":' + _LONG_JSON_INTEGER
+        + ',"principal_id":"p","target_session_id":"s","request_id":"r","retired_at":1}',
+        id='long-integer-admission-id',
+    ),
+    pytest.param(
+        r'{"admission_id":"\ud800","principal_id":"p","target_session_id":"s","request_id":"r","retired_at":1}',
+        id='unpaired-surrogate-admission-id',
+    ),
+    pytest.param(None, id='valid-unicode-only'),
+])
+def test_prune_json_boundary_preserves_malformed_rows_and_reclaims_unicode(store, monkeypatch, raw):
+    monkeypatch.setattr(_retirement, 'time', SimpleNamespace(time=lambda: _PRUNE_NOW))
+    _, expired = _admission_tombstone('\u4e2d\u6587-\U0001f600', retired_at=1)
+    malformed_key = ADMISSION_PREFIX + 'malformed-json'
+    rows = expired if raw is None else expired | {malformed_key: raw}
+    _seed_tombstone_rows(store, rows)
+
+    assert reclaim_tombstones(store, older_than=RETRY_HORIZON_S) is None
+    assert store.state_meta.get_many(tuple(expired)) == (None,) * len(expired)
+    if raw is not None:
+        assert store.state_meta.get(malformed_key) == raw
+
+
+def test_prune_json_boundary_ages_legacy_with_large_integer(store, monkeypatch):
+    now = _PRUNE_NOW
+    monkeypatch.setattr(_retirement, 'time', SimpleNamespace(time=lambda: now))
+    payload, rows = _admission_tombstone('large-extra')
+    key = ADMISSION_PREFIX + 'large-extra'
+    rows[key] = json.dumps(payload)[:-1] + ',"extra":' + _LONG_JSON_INTEGER + '}'
+    _seed_tombstone_rows(store, rows)
+
+    assert reclaim_tombstones(store, older_than=RETRY_HORIZON_S) is None
+    stamped = store.state_meta.get(key)
+    assert stamped is not None
+    # Tag numeric tokens so a quoted string cannot satisfy the assertion.
+    assert json.loads(stamped, parse_int=lambda token: (token,)) == payload | {
+        'extra': (_LONG_JSON_INTEGER,), 'retired_at': now,
+    }
+    rows[key] = stamped
+    assert store.state_meta.get_many(tuple(rows)) == tuple(rows.values())
+
+    now += RETRY_HORIZON_S + 1
+    assert reclaim_tombstones(store, older_than=RETRY_HORIZON_S) is None
+    assert store.state_meta.get_many(tuple(rows)) == (None,) * len(rows)

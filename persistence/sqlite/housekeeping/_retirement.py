@@ -13,6 +13,28 @@ from ..gateway._routes import _EXPIRED, RETRY_HORIZON_S, ROUTE_FENCE_PREFIX, _re
 __all__ = ["prune_retired_tombstones"]
 
 
+_UNSTAMPED = "json_valid(value) AND json_extract(value, '$.retired_at') IS NULL"
+
+
+def _load_admission_tombstone(raw: str | bytes) -> dict | None:
+    try:
+        # Only identity strings matter here, so skip integer conversion and its digit limit.
+        row = json.loads(raw, parse_int=lambda _: None)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(row, dict):
+        return None
+    for field in ('admission_id', 'principal_id', 'target_session_id', 'request_id'):
+        value = row.get(field)
+        if not isinstance(value, str) or not value:
+            return None
+    try:
+        row['admission_id'].encode('utf-8')
+    except UnicodeEncodeError:
+        return None
+    return row
+
+
 def prune_retired_tombstones(conn, older_than=RETRY_HORIZON_S):
     """Reclaim deletion tombstones retired more than *older_than* seconds ago: the terminal admission
     with its identity pointer and compacted result, terminal workers and a sweep's (``expires``)
@@ -20,15 +42,19 @@ def prune_retired_tombstones(conn, older_than=RETRY_HORIZON_S):
     reclaimed: it holds only ``retired_at``, and without it a deleted id could be recreated,
     re-admitted or reissued as a Bot Chat generation.
     Tombstones written before ``retired_at`` existed are stamped now and age from this pass."""
-    prefixes = (ADMISSION_PREFIX, WORKER_PREFIX)
     now = time.time()
-    for prefix in prefixes:
-        conn.execute("UPDATE state_meta SET value=json_set(value, '$.retired_at', ?) WHERE key GLOB ? "
-                     "AND json_valid(value) AND json_extract(value, '$.retired_at') IS NULL", (now, prefix + '*'))
+    unstamped = conn.execute(f'SELECT key,value FROM state_meta WHERE key GLOB ? AND {_UNSTAMPED}',
+                             (ADMISSION_PREFIX + '*',)).fetchall()
+    conn.executemany("UPDATE state_meta SET value=json_set(value, '$.retired_at', ?) WHERE key=?",
+                     ((now, key) for key, raw in unstamped if _load_admission_tombstone(raw) is not None))
+    conn.execute("UPDATE state_meta SET value=json_set(value, '$.retired_at', ?) WHERE key GLOB ? "
+                 f"AND {_UNSTAMPED}", (now, WORKER_PREFIX + '*'))
     cutoff = now - older_than
     for key, raw in conn.execute(f'SELECT key,value FROM state_meta WHERE key GLOB ? AND {_EXPIRED}',
                                  (ADMISSION_PREFIX + '*', cutoff)).fetchall():
-        row = json.loads(raw)
+        row = _load_admission_tombstone(raw)
+        if row is None:
+            continue
         conn.execute('DELETE FROM state_meta WHERE key IN (?,?,?,?)', (key, RESULT_PREFIX + row['admission_id'],
                      identity_key(row['principal_id'], row['target_session_id'], row['request_id']),
                      steer_evidence_key(row['admission_id'])))

@@ -14,7 +14,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 SKILL_MD = REPO / "skills/autonomous-ai-agents/claude-code/SKILL.md"
-TOOLS = ("sh", "jq", "grep")
+TOOLS = ("sh", "jq", "grep", "xargs")
 
 pytestmark = [
     pytest.mark.platforms("posix"),
@@ -59,7 +59,7 @@ def test_post_tool_use_example_lints_only_the_edited_python_file(tmp_path):
     (command,) = _hook_commands("PostToolUse")
     ruff = tmp_path / "bin" / "ruff"
     ruff.parent.mkdir()
-    ruff.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$CLAUDE_PROJECT_DIR/ruff.args"\n', encoding="utf-8")
+    ruff.write_text('#!/bin/sh\nprintf "%s\\n" "$#" "$@" >> "$CLAUDE_PROJECT_DIR/ruff.args"\n', encoding="utf-8")
     ruff.chmod(0o755)
     seen = tmp_path / "ruff.args"
 
@@ -72,4 +72,12 @@ def test_post_tool_use_example_lints_only_the_edited_python_file(tmp_path):
     assert run("docs/notes.md").returncode == 0
     assert not seen.exists()
     assert run("src/my app/x.py").returncode == 0
-    assert seen.read_text(encoding="utf-8").splitlines() == ["check", "--fix", "src/my app/x.py"]
+    assert seen.read_text(encoding="utf-8").splitlines() == ["4", "check", "--fix", "--", "src/my app/x.py"]
+    seen.unlink()
+    # The path stays one argument when it holds a line break, and a name that only ends in
+    # ".py" once a final line break is dropped is not a Python file: no other file is named.
+    assert run("src/two\nlines.py").returncode == 0
+    assert seen.read_text(encoding="utf-8") == "4\ncheck\n--fix\n--\nsrc/two\nlines.py\n"
+    seen.unlink()
+    assert run("src/x.py\n").returncode == 0
+    assert not seen.exists()

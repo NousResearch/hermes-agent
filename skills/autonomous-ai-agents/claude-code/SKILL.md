@@ -45,7 +45,7 @@ terminal(command="claude -p 'Add error handling to all API calls in src/' --allo
 - Piped input processing (`cat file | claude -p "analyze this"`)
 - Any task where you don't need multi-turn conversation
 
-**Print mode never shows interactive dialogs** — no workspace trust prompt and no permission prompts. It does **not** auto-approve tools: a tool call that the permission settings don't already allow is denied, and the denial is listed in `permission_denials` of the JSON result. Grant exactly what the task needs with `--allowedTools` (e.g. `"Bash(npm test*)"`) and/or `--permission-mode acceptEdits`, and check `permission_denials` afterwards — otherwise a delegated edit task can report back without having changed anything.
+**Print mode never shows interactive dialogs** — no workspace trust prompt and no permission prompts. It does **not** auto-approve tools: a tool call that the permission settings don't already allow is denied (unless a `PermissionRequest` hook or `--permission-prompt-tool` answers it), and the denial is listed in `permission_denials` of the JSON result. Grant exactly what the task needs with `--allowedTools` (e.g. `"Bash(npm test*)"`) and/or `--permission-mode acceptEdits`, and check `permission_denials` afterwards — otherwise a delegated edit task can report back without having changed anything.
 
 ### Mode 2: Interactive PTY via tmux — Multi-Turn Sessions
 
@@ -425,10 +425,9 @@ Run the deploy pipeline:
 Usage: `/deploy production` — `$ARGUMENTS` is replaced with the user's input.
 
 ### Skills (Natural Language Invocation)
-Unlike slash commands (manually invoked), skills are markdown guides that Claude invokes automatically via natural language when the task matches. Each skill is its own folder, `.claude/skills/<name>/SKILL.md`, and the file starts with `name` / `description` front matter:
+Unlike slash commands (manually invoked), skills are markdown guides that Claude invokes automatically via natural language when the task matches. Each skill is its own folder, `.claude/skills/<name>/SKILL.md`, and the file starts with `name` / `description` front matter. For `.claude/skills/database-migration/SKILL.md`:
 
 ```markdown
-# .claude/skills/database-migration/SKILL.md
 ---
 name: database-migration
 description: Create or modify database migrations with Alembic.
@@ -607,7 +606,7 @@ Configure in `.claude/settings.json` (project) or `~/.claude/settings.json` (glo
   "hooks": {
     "PostToolUse": [{
       "matcher": "Write|Edit",
-      "hooks": [{"type": "command", "command": "jq -r '.tool_input.file_path // empty' | grep '\\.py$' | while read -r f; do ruff check --fix \"$f\"; done"}]
+      "hooks": [{"type": "command", "command": "jq -j '.tool_input.file_path // empty | select(endswith(\".py\"))' | xargs -0 -r ruff check --fix --"}]
     }],
     "PreToolUse": [{
       "matcher": "Bash",
@@ -622,7 +621,7 @@ Configure in `.claude/settings.json` (project) or `~/.claude/settings.json` (glo
 
 ### How hooks receive input
 - Command hooks get the event as **JSON on stdin** (e.g. `{"tool_name": "Bash", "tool_input": {"command": "..."}, ...}`); parse it with `jq` (the examples here need it installed) or a script. There are no `CLAUDE_TOOL_INPUT` / `CLAUDE_FILE_PATHS` environment variables.
-- `matcher` matches the **tool name** (exact name, `|`-list, or regex such as `Write|Edit`), not permission-rule patterns. To filter on arguments, add the per-handler `if` field, which uses permission-rule syntax (`"if": "Bash(git *)"`, `"if": "Edit(*.ts)"`).
+- `matcher` matches the **tool name** (an exact name, a `|`-separated list such as `Write|Edit`, or a regex), not permission-rule patterns. To filter on arguments, add the per-handler `if` field, which uses permission-rule syntax (`"if": "Bash(git *)"`, `"if": "Edit(*.ts)"`).
 - Exit code `2` from a `PreToolUse` hook blocks the call; stderr is shown to Claude.
 - Environment: `CLAUDE_PROJECT_DIR` (project root), plus `CLAUDE_PLUGIN_ROOT` / `CLAUDE_PLUGIN_DATA` for plugin hooks.
 

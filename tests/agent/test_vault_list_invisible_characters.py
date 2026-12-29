@@ -12,7 +12,8 @@ from agent.vault_store import VaultItemMeta, VaultStore
 
 HIDDEN = "".join(chr(0xE0000 + ord(c)) for c in "hidden words")
 FLAG = "\U0001F3F4" + "".join(chr(0xE0000 + ord(c)) for c in "gbsct") + "\U000E007F"
-LABEL, SHOWN_LABEL = f"Git\u202eHub {FLAG}{HIDDEN}\u2066", f"GitHub {FLAG}"
+FAKE_FLAG = f"\U0001F3F4{HIDDEN}\U000E007F"  # shaped like a flag, but no flag any font has
+LABEL, SHOWN_LABEL = f"Git\u202eHub {FLAG}{FAKE_FLAG}{HIDDEN}\u2066", f"GitHub {FLAG}\U0001F3F4"
 IDENTIFIER, SHOWN_IDENTIFIER = f"jo\u202d\u00e3o{HIDDEN}@corp.test", "jo\u00e3o@corp.test"
 
 

@@ -386,6 +386,10 @@ class MathQA(dspy.Module):
     def __init__(self):
         super().__init__()
         self.solve = dspy.ChainOfThought("problem -> solution: float")
+        # Sample up to 5 attempts and keep the best-scoring one
+        self.solve = dspy.BestOfN(
+            self.solve, N=5, reward_fn=is_numeric_reward, threshold=1.0
+        )
 
     def forward(self, problem):
         solution = self.solve(problem=problem).solution

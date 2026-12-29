@@ -123,6 +123,7 @@ class InferenceService:
 ### Concurrent request handling
 
 ```python
+@modal.concurrent(max_inputs=20)  # Handle 20 requests per container
 @app.cls(
     gpu="A100",
     allow_concurrent_inputs=20,  # Handle 20 requests per container

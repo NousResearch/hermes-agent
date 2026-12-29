@@ -92,6 +92,17 @@ You MUST complete each phase before proceeding to the next.
 - Read stack traces completely
 - Note line numbers, file paths, error codes
 
+**An HTTP status is a category, not a diagnosis.** The same status usually
+covers failures with completely different causes and different fixes — a
+throttle (short window, retry helps, back off / stagger) versus an allowance
+or quota exhaustion (the plan is spent, retrying makes it worse, you must buy
+capacity or move the workload elsewhere). The vendor's own error body
+distinguishes them, so read the body rather than inferring from the status
+code, and confirm against the classifier or handler in your own code what
+verdict it will actually produce. A handler whose verdict disagrees with the
+runtime's observed behavior is a second, separate bug — report it separately
+instead of folding it into the primary story.
+
 **Action:** Use `read_file` on the relevant source files. Use `search_files` to find the error string in the codebase.
 
 ### 2. Build a Tight Feedback Loop
@@ -155,6 +166,33 @@ git diff
 git log -p --follow src/problematic_file.py | head -100
 ```
 
+**Do not let the user's attribution stand unexamined.** When someone reports
+"this started after I changed X", treat X as a HYPOTHESIS with a date, and
+test it against telemetry rather than accepting the chronology. Two specific
+traps:
+
+- **The symptom may predate the blamed change.** Check the timestamp of the
+  FIRST occurrence of the symptom against the timestamp of the change. If the
+  failure began before the change landed, the change cannot be its cause —
+  even if it is the most visible recent event.
+- **A visible change may be an enabler, not the cause.** A configuration or
+  routing change (which provider/account/model a workload uses) is more often
+  the real cause than the code change the user noticed. Date the route
+  change separately from the release and say which one the evidence supports.
+
+**Count events, not log lines.** A single failure frequently emits a
+multi-line traceback plus per-attempt warnings, so a grep count can overstate
+the number of failures by an order of magnitude. Anchor on a single
+per-event marker and group it (by hour, by component, by model) before
+reporting volume — "650 log lines" and "64 failures" lead to completely
+different conclusions about scale and cause.
+
+**Establish the denominator before calling something "a spike."** Compare the
+failing period against the same metric on prior comparable periods, and
+prefer normalized ratios (per call, per message, per session) over raw totals.
+A total that grew because the workload grew is not a regression; a ratio that
+moved is.
+
 ### 4. Gather Evidence in Multi-Component Systems
 
 **WHEN system has multiple components (API → service → database, CI → build → deploy):**
@@ -170,6 +208,20 @@ For EACH component boundary:
 Run once to gather evidence showing WHERE it breaks.
 THEN analyze evidence to identify the failing component.
 THEN investigate that specific component.
+
+#### Verify at the layer that FAILS, not the layer that succeeds
+
+A success at a higher layer does **not** prove the lower layer works. Fallback chains, retries, and multi-provider routing are the classic case: the request is answered, the user sees output, and the actual failing component is masked by a sibling that happened to be healthy.
+
+Before declaring any component fixed, confirm **which** component served the successful request. If the system logs a provider/model/host/backend identifier, read it out of the log — do not infer it from the fact that "it worked."
+
+Corollary for credentials: **the configured value is not the used value.** Reading a secret out of a config file, an env file, or a secret store tells you what was *intended*. Instrument the point of use — the outbound request, the process environment of the running process, the resolved handle — to learn what was *actually sent*. Where the resolution chain has multiple candidates (config → per-scope file → profile store → process env → plugin lookup), fingerprint every candidate and compare, because a stale candidate silently wins.
+
+#### Diagnostic redirection of a live system must be reverted immediately
+
+When you instrument by redirecting traffic to a local recorder (a stub endpoint, a mock server, a debug proxy), the redirection is **still in effect** after the capture — and it now answers every real request with the recorder's canned response. Back up the live config before redirecting, capture, then restore and re-verify as the *last* step of the diagnostic, not as an afterthought. A diagnostic that leaves the system pointing at a stub is a second outage, and it silently masks the one you were chasing.
+
+Corollary: a recorder that returns a success-shaped response will make the system *look* fixed while you capture. Return a deliberately obvious marker and assert on the marker, so the capture proves the recorder was reached rather than proving the system works.
 
 ### 5. Trace Data Flow
 
@@ -336,6 +388,29 @@ This is NOT a failed hypothesis — this is a wrong architecture.
 
 ---
 
+### MCP Server Debugging Pitfall: Mixed Stderr Logs
+
+When a system runs multiple MCP servers sharing the same stderr log file, error lines from DIFFERENT servers can appear interleaved — making it look like Server A's error is the problem when it's actually from Server B.
+
+**Example from this session:**
+```
+===== starting MCP server 'minimax' =====
+Error: BRAVE_API_KEY environment variable is required
+```
+The `BRAVE_API_KEY` error was from the `brave-search` MCP server, NOT from `minimax`. The real minimax issue was masked.
+
+**Fix:** When debugging MCP auth errors, test the underlying API directly with curl rather than relying on MCP stderr. For MiniMax:
+```bash
+curl -s -X POST "https://api.minimaxi.chat/v1/t2a_v2" \
+  -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"speech-01-hd","text":"test","stream":false,"voice_setting":{"voice_id":"male-qn-qingse"}}'
+
+# Key is VALID if response is NOT: {"base_resp":{"status_code":1004,"status_msg":"Invalid API Key"}}
+# Key is VALID if response is "usage limit exceeded" (status_code 2056) — rate limit, not auth failure
+# Key is INVALID if: status_code 1004 or "invalid api key" in response
+```
+
 ## Red Flags — STOP and Follow Process
 
 If you catch yourself thinking:
@@ -376,6 +451,10 @@ If you catch yourself thinking:
 | **2. Pattern** | Find working examples, compare, identify differences | Know what's different |
 | **3. Hypothesis** | Form theory, test minimally, one variable at a time | Confirmed or new hypothesis |
 | **4. Implementation** | Create regression test, fix root cause, verify | Bug resolved, all tests pass |
+
+## Support Files
+
+- `references/minimax-mcp-setup.md` — MiniMax API key validation, MCP troubleshooting (mixed stderr logs, rate limit vs auth failure distinction)
 
 ## Hermes Agent Integration
 

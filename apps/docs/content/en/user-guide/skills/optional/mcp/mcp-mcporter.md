@@ -136,3 +136,33 @@ mcporter emit-ts <server> --mode types
 - Use `--output json` for structured output that's easier to parse
 - Ad-hoc servers (HTTP URL or `--stdio` command) work without any config — useful for one-off calls
 - OAuth auth may require interactive browser flow — use `terminal(command="mcporter auth <server>", pty=true)` if needed
+
+## Pitfalls
+
+### MCP server configured but tools missing in this agent session
+
+**Symptom:** An MCP server is registered in `~/.hermes/config.yaml` (or Claude Desktop's `~/.claude.json`, Codex's `~/.codex/config.toml`) but its tools aren't in the current session's toolset. Don't fall back to web search or manual API calls yet — the server may just have failed to load.
+
+**Common cause (Hermes):** `mcp_discovery_timeout` is set very low (default 1.5s). npx-based MCP servers (`@apify/actors-mcp-server`, `brave-search-mcp`, etc.) take several seconds to cold-start — install dependencies, spawn node, initialize client, then respond to `tools/list`. The gateway times out before the server is ready, and the server silently fails to register tools. Check `~/.hermes/logs/mcp-stderr.log` for a `starting MCP server '<name>'` entry with no tools-registered line after it.
+
+**Workaround (mcporter CLI bridge):** Run the same MCP server ad-hoc and call its tools directly. The server command is the same one from your host's config:
+
+```bash
+# 1. Reproduce the server's launch command from the host config
+#    Hermes config.yaml: mcp_servers.apify.command=npx, args=[-y, @apify/actors-mcp-server, ...]
+#    For servers requiring env vars (API tokens etc.), make sure they're set in the shell.
+
+# 2. List tools to confirm the server is reachable
+npx -y mcporter list --stdio "npx -y @apify/actors-mcp-server --tools actors,docs,apify/rag-web-browser --telemetry-enabled=false" --name apify
+
+# 3. Call a tool (NOTE: server is re-spawned per call — ad-hoc servers are NOT persisted across `mcporter call` invocations)
+npx -y mcporter call --stdio "npx -y @apify/actors-mcp-server --tools actors,docs,apify/rag-web-browser --telemetry-enabled=false" search-actors keywords="captcha solver" limit=10 --output json
+```
+
+**Important:** Ad-hoc servers (passed via `--stdio` or `--http-url`) are NOT registered into mcporter's config. You must repeat the full `--stdio "..."` invocation on every `mcporter call`. For repeated use in one session, either:
+- prefix the same long command on every call, OR
+- `mcporter config add <name>` with the same command to persist it (requires writing the server spec into `config/mcporter.json`).
+
+**Permanent fix:** For the gateway MCP-loader timeout issue, raise `mcp_discovery_timeout` in `~/.hermes/config.yaml` (1.5 → 30+) and restart the gateway. See the Hermes skill for restart procedure.
+
+**Other auto-discovery caveats:** `mcporter list` reads Claude Desktop (`~/.claude.json`, `~/.claude/mcp.json`) and Codex (`~/.codex/config.toml`) configs automatically, but it does NOT read Hermes' `~/.hermes/config.yaml`. If you only see servers from those other clients, the Hermes one is genuinely missing from mcporter's view — use `--stdio` to bridge it ad-hoc.

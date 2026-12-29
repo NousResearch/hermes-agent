@@ -301,6 +301,10 @@ def validate_number(example, pred, trace=None):
     except ValueError:
         return False
 
+def number_reward(example, pred, trace=None):
+    """Reward 1.0 when the answer parses as a number."""
+    return 1.0 if validate_number(example, pred) else 0.0
+
 # Retry up to 3 times if validation fails
 qa = Retry(
     dspy.ChainOfThought("question -> answer"),
@@ -316,6 +320,11 @@ result = qa(question="What is 15% of 80?")
 
 **Assertion-driven optimization.**
 
+> DSPy 3.x removed `dspy.Assert` and the `dspy.primitives.assertions` module. An
+> assertion is now a REWARD FUNCTION scored by `dspy.BestOfN` (which keeps the
+> best of N attempts) or `dspy.Refine` (which retries until the score clears a
+> threshold).
+
 ```python
 import dspy
 from dspy.primitives.assertions import assert_transform_module, backtrack_handler
@@ -324,6 +333,10 @@ class ValidatedQA(dspy.Module):
     def __init__(self):
         super().__init__()
         self.qa = dspy.ChainOfThought("question -> answer: float")
+        # Sample up to 5 attempts and keep the best-scoring one
+        self.qa = dspy.BestOfN(
+            self.qa, N=5, reward_fn=is_numeric_reward, threshold=1.0
+        )
 
     def forward(self, question):
         answer = self.qa(question=question).answer

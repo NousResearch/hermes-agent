@@ -247,6 +247,7 @@ optimized_qa = optimizer.compile(qa, trainset=trainset)
 
 ```python
 from dspy.teleprompt import KNNFewShot
+from dspy.clients.embedding import Embedder
 
 trainset = [...]
 

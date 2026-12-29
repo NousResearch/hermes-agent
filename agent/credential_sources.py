@@ -85,10 +85,13 @@ def found_in_environment(name: str) -> bool:
 def _credential_source(agent, key: str) -> str:
     """The pool-row source of *agent*'s *key* (``env:VAR``, ``claude_code``, ...), "" when unknown."""
     pool, provider = getattr(agent, "_credential_pool", None), getattr(agent, "provider", "")
-    source = next((e.source for e in (pool.entries() if pool else ()) if e.runtime_api_key == key), "")
-    if provider == "openai-codex" and adopt_external_logins_enabled():
-        from hermes_cli.auth_codex import _import_codex_cli_tokens
-        return "codex_cli" if (_import_codex_cli_tokens() or {}).get("access_token") == key else source
+    row_id = pool.entry_id_for_api_key(key) if pool else None  # the selected row, when two hold the same key
+    source = next((e.source for e in (pool.entries() if pool else ()) if e.id == row_id), "")
+    if provider == "openai-codex" and source in ("", "device_code"):
+        from hermes_cli.auth import _load_auth_store, _load_provider_state
+        state = _load_provider_state(_load_auth_store(), provider) or {}
+        adopted = state.get("adopted_from_cli") and (state.get("tokens") or {}).get("access_token") == key
+        return "codex_cli" if adopted else source
     if source or provider != "anthropic":
         return source
     # ``--provider anthropic`` before anthropic is configured runs without a row. Read the login (on macOS a

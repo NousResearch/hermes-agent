@@ -131,11 +131,18 @@ def test_a_key_of_hermes_own_never_reads_the_claude_code_login(home, monkeypatch
     assert credential_sources.found_credential_notice(agent) == ""
 
 
+def _pool(provider, key, *sources):
+    from agent.credential_pool import CredentialPool, PooledCredential
+    return CredentialPool(provider, [PooledCredential.from_dict(provider, {
+        "id": source, "label": source, "auth_type": "api_key", "priority": n, "source": source, "access_token": key})
+        for n, source in enumerate(sources)])
+
+
 def test_a_login_added_with_hermes_auth_never_reads_the_claude_code_login(monkeypatch):
     from agent import anthropic_credentials, credential_sources
     monkeypatch.setattr(anthropic_credentials, "read_claude_code_credentials", lambda *a, **k: pytest.fail("read"))
     token = "sk-ant-" + "oat01-own-fixture"
-    pool = SimpleNamespace(entries=lambda: [SimpleNamespace(source="manual:hermes_pkce", runtime_api_key=token)])
+    pool = _pool("anthropic", token, "manual:hermes_pkce")
     agent = SimpleNamespace(provider="anthropic", api_key=token, _credential_pool=pool)
     assert credential_sources.found_credential_notice(agent) == ""
 
@@ -200,10 +207,51 @@ def test_a_switch_before_the_first_message_is_not_a_conversation(home, store, mo
     assert _chat(store, history=talk) == []
 
 
+def test_the_selected_row_says_where_a_key_held_twice_came_from(monkeypatch):
+    from agent.credential_sources import found_credential_notice
+    monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
+    sources = ("env:DEEPSEEK_API_KEY", "manual")
+    for order, told in ((sources, True), (sources[::-1], False)):
+        pool = _pool("deepseek", KEY, *order)
+        assert pool.select().source == order[0]
+        pool._entries.reverse()  # the row in use is not always the first one
+        agent = SimpleNamespace(provider="deepseek", api_key=KEY, _credential_pool=pool)
+        assert bool(found_credential_notice(agent)) is told
+
+
 def test_a_conversation_carried_in_from_elsewhere_is_not_a_first_chat(home, store, monkeypatch):
     monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
     history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
     assert _chat(store, history=history) == []
+
+
+def _codex_cli_login(home):
+    codex = home.parent / ".codex"
+    codex.mkdir()
+    (codex / "auth.json").write_text(
+        json.dumps({"tokens": {"access_token": "codex-cli-fixture", "refresh_token": "r"}}), encoding="utf-8")
+
+
+def test_a_codex_login_the_user_agreed_to_import_is_not_reported(home, monkeypatch):
+    from agent.credential_sources import found_credential_notice
+    from hermes_cli import auth, auth_codex
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    def noticed():
+        route = resolve_runtime_provider(requested="openai-codex")
+        return bool(found_credential_notice(SimpleNamespace(
+            provider="openai-codex", api_key=route["api_key"], _credential_pool=route.get("credential_pool"))))
+
+    _codex_cli_login(home)
+    monkeypatch.setattr(auth, "_prompt_yes_no", lambda *a, **k: True)
+    auth_codex._login_openai_codex(SimpleNamespace(), auth.PROVIDER_REGISTRY["openai-codex"])
+    assert not noticed()
+    adopted = auth_codex._recover_codex_tokens_from_cli("test", observed_access_token="codex-cli-fixture")
+    assert adopted and noticed()
+    auth_codex._save_codex_tokens({**adopted, "access_token": "rotated"}, write_through=True)
+    assert noticed()  # a refresh keeps the origin
+    auth_codex._save_codex_tokens(adopted)
+    assert not noticed()  # a login of the user's own replaces it
 
 
 def test_the_codex_notice_names_the_commands_that_stop_the_adopted_login(home):
@@ -211,10 +259,7 @@ def test_the_codex_notice_names_the_commands_that_stop_the_adopted_login(home):
     from hermes_cli.auth import AuthError
     from hermes_cli.auth_commands import auth_logout_command
     from hermes_cli.runtime_provider import resolve_runtime_provider
-    codex = home.parent / ".codex"
-    codex.mkdir()
-    (codex / "auth.json").write_text(
-        json.dumps({"tokens": {"access_token": "codex-cli-fixture", "refresh_token": "r"}}), encoding="utf-8")
+    _codex_cli_login(home)
     (home / "auth.json").write_text(json.dumps({"version": 1, "providers": {
         "openai-codex": {"tokens": {"refresh_token": "expired"}}}}), encoding="utf-8")
     route = resolve_runtime_provider(requested="openai-codex")

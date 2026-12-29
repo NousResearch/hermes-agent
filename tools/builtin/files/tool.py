@@ -276,6 +276,8 @@ def _is_blocked_device(filepath: str, base_dir: str | PurePath | None = None) ->
 def _search_roots(path: str, resolved: str, task_id: str) -> list[str]:
     """The folders a search of *path* walks: *path*, and each part when it is several paths in one string
     (split as ``_try_multi_path_search`` splits a path that does not exist)."""
+    if os.path.exists(resolved):
+        return [resolved]
     parts = [part.strip() for part in path.split(",") if part.strip()] if "," in path else path.split()
     return [resolved, *filter(None, (_resolve_or_none(part, task_id) for part in parts if len(parts) > 1))]
 

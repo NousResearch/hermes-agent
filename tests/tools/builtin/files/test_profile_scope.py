@@ -163,7 +163,7 @@ def test_search_from_above_leaves_the_other_profiles_rows_out(homes):
     (".plan.md", "quarterly zebra\n", "quarterly zebra"),  # the hidden-files hint
     ("calc.md", "f(x)+1\n", "f(x)+1")])                    # the literal-text hint
 def test_search_hints_do_not_name_the_other_profiles_files(homes, name, text, pattern):
-    root, eva, bob, _work = homes
+    root, eva, bob, work = homes
     for home in (eva, bob):
         (home / "memories" / name).write_text(text, encoding="utf-8")
     hinted = _call(root, "search_files", pattern=pattern, path=str(root / "profiles"))
@@ -174,6 +174,30 @@ def test_search_hints_do_not_name_the_other_profiles_files(homes, name, text, pa
     # A scope with no closed home in it keeps its hints.
     assert str(bob / "memories" / name) in _call(root, "search_files", pattern=pattern, path=str(bob))["warning"]
     assert str(eva / "memories" / name) in _call(eva, "search_files", pattern=pattern, path=str(eva))["warning"]
+    # Each part of a several-paths string is a scope of its own.
+    joined = _call(root, "search_files", pattern=pattern, path=f"{work},{root / 'profiles'}")
+    assert _SETTING in joined["warning"] and name not in json.dumps(joined), joined
+
+
+def test_profile_that_turned_it_off_gets_no_notes_about_other_homes_either(homes, tmp_path):
+    root, eva, _bob, _work = homes
+    (root / "memories" / "plan.md").write_text("quarterly zebra\n", encoding="utf-8")
+    shown = _call(eva, "search_files", pattern="quarterly zebra", path=str(tmp_path))
+    assert str(root / "memories" / "plan.md") in shown["warning"]  # the hidden-files hint
+    (eva / "config.yaml").write_text(_OFF, encoding="utf-8")
+    withheld = _call(eva, "search_files", pattern="quarterly zebra", path=str(tmp_path))
+    assert _SETTING in withheld["warning"] and "plan.md" not in json.dumps(withheld), withheld
+
+
+def test_folder_with_a_space_in_its_name_is_one_path(homes, tmp_path, monkeypatch):
+    root, eva, _bob, _work = homes
+    (eva / "config.yaml").write_text(_OFF, encoding="utf-8")
+    spaced = tmp_path / "My memories"
+    spaced.mkdir()
+    (spaced / "a.md").write_text("spaced note marker\n", encoding="utf-8")
+    monkeypatch.setenv("TERMINAL_CWD", str(eva))  # "memories" alone would resolve into the closed home
+    found = _call(root, "search_files", pattern="note marker", path=str(spaced))
+    assert "spaced note marker" in json.dumps(found), found
 
 
 @pytest.mark.platforms("posix")

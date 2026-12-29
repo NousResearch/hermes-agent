@@ -39,6 +39,10 @@ _KICKOFF_MAX = 500
 _STREAM_BUFFER_FLUSH_CHARS = 4000
 _TIME_FMT = "%Y-%m-%d %H:%M:%S"
 _WHITESPACE_RE = re.compile(r"\s+")
+# A private key block that has begun and not ended, on one line: the masking knows it only by its end or its lines.
+_OPEN_KEY_RE = re.compile(
+    r"-----BEGIN[A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?!.*-----END[A-Z ]*PRIVATE KEY)"
+    r"(?:\\[nr]|[^A-Za-z]){0,12}(?:[A-Za-z0-9+/=]{16}|(?:Version|Comment|Hash|Charset|Proc-Type|DEK-Info): ).*")
 
 
 def show_transcript_paths() -> bool:
@@ -133,6 +137,7 @@ class LiveTranscriptWriter:
         self._stream_lock = threading.Lock()
         self._stream_buf: list[str] = []
         self._stream_len = 0
+        self._stream_closed = False
         self.path: Optional[Path] = None
         with _best_effort(f"init ({delegation_id} task {task_index})"):
             goal_line = _one_line(goal, _KICKOFF_MAX)
@@ -186,9 +191,9 @@ class LiveTranscriptWriter:
             dur = ""
         self.event("result", f"{name or '?'} {status}{dur}: {_one_line(result, _RESULT_MAX)}")
 
-    def marker(self, text: str) -> None:
-        """Lifecycle marker: start / final / error / interrupt / budget."""
-        self.flush_stream()
+    def marker(self, text: str, *, last: bool = False) -> None:
+        """Lifecycle marker: start / final / error / interrupt / budget. *last*: no reply text is taken after it."""
+        self.flush_stream(last=last)
         self.event("final", _one_line(text, _ASSISTANT_MAX))
 
     def add_stream_delta(self, delta: str) -> None:
@@ -196,14 +201,18 @@ class LiveTranscriptWriter:
         if not delta or not self._ok:
             return
         with self._stream_lock:
+            if self._stream_closed:
+                return
             self._stream_buf.append(delta)
             self._stream_len += len(delta)
             # Text past the cap stays buffered, so a secret at the cut is seen whole before either half is written.
             if self._stream_len >= _STREAM_BUFFER_FLUSH_CHARS + CONTEXT_CHARS:
                 self._write_stream(keep=_STREAM_BUFFER_FLUSH_CHARS + CONTEXT_CHARS - 1)
 
-    def flush_stream(self) -> None:
+    def flush_stream(self, *, last: bool = False) -> None:
         with self._stream_lock:
+            # An abandoned child can stream on: the rest of a secret would come without the start that gives it away.
+            self._stream_closed = self._stream_closed or last
             self._write_stream(keep=0)
 
     def _write_stream(self, keep: int) -> None:
@@ -212,6 +221,8 @@ class LiveTranscriptWriter:
         The caller holds ``_stream_lock``."""
         # Cut the text as it is masked later, on one line: a header's value can stand on the line below its name.
         text = _WHITESPACE_RE.sub(" ", "".join(self._stream_buf))
+        if not keep:
+            text = _OPEN_KEY_RE.sub("[REDACTED PRIVATE KEY]", text)
         while len(text) > keep:
             cut = _split_at(text[:_STREAM_BUFFER_FLUSH_CHARS + CONTEXT_CHARS])
             self.assistant_text(text[:cut])
@@ -224,7 +235,8 @@ class LiveTranscriptWriter:
         self.marker(_joined(
             f"status={kwargs.get('status', '?')}",
             f"duration={dur}s" if dur is not None else "",
-            f"summary: {_one_line(summary, _RESULT_MAX)}" if summary else ""))
+            f"summary: {_one_line(summary, _RESULT_MAX)}" if summary else ""),
+            last="subagent_id" not in kwargs)  # with an id it is one of the child's own subagents that ended
 
     # Event demux (the tool_progress_callback surface): handler(self, tool_name, preview, args, kwargs).
     _OBSERVERS = {
@@ -255,7 +267,7 @@ class LiveTranscriptWriter:
             f"end status={entry.get('status', '?')}",
             f"exit_reason={exit_reason}" if exit_reason else "",
             "(iteration budget exhausted)" if exit_reason == "max_iterations" else "",
-            f"error: {_one_line(entry['error'], _RESULT_MAX)}" if entry.get("error") else ""))
+            f"error: {_one_line(entry['error'], _RESULT_MAX)}" if entry.get("error") else ""), last=True)
 
 
 def wrap_progress_callback(inner_cb, writer: LiveTranscriptWriter):

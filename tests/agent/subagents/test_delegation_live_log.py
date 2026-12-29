@@ -470,6 +470,63 @@ def test_a_streamed_password_far_from_what_names_it_is_redacted(text):
     assert "word word" in body
 
 
+@pytest.mark.parametrize("before", ["", "word " * 900], ids=["short-reply", "long-reply"])
+@pytest.mark.parametrize("end", ["finalize", "complete"])
+def test_text_streamed_after_the_end_is_not_logged(before, end):
+    """An interrupted or timed-out child can stream on: the rest of a key has nothing to recognise it by."""
+    w = LiveTranscriptWriter("deleg_late_text", 0, "g")
+    w.observe("subagent.text", preview=before + "the key is " + _ENV_KEY[:20])
+    if end == "complete":
+        w.observe("subagent.complete", status="timeout")
+    else:
+        w.finalize({"status": "interrupted"})
+    w.observe("subagent.text", preview=_ENV_KEY[20:] + " late words")
+    w.finalize({"status": "interrupted"})
+    w.flush_stream()
+    body = w.path.read_text(encoding="utf-8")
+    assert ("word word" if before else "the key is") in body
+    assert _ENV_KEY[20:] not in body and "late words" not in body
+
+
+def test_text_streamed_after_a_nested_subagent_ended_is_still_logged():
+    """The end of the child's own subagent is relayed through the same callback, with that subagent's id."""
+    w = LiveTranscriptWriter("deleg_nested_end", 0, "g")
+    w.observe("subagent.complete", status="completed", subagent_id="sa-nested")
+    w.observe("subagent.text", preview="later words")
+    w.observe("subagent.complete", status="completed")
+    assert "later words" in w.path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("header", ["PRIVATE KEY-----\n", "PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n",
+                                    "RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\n",
+                                    "PRIVATE KEY-----\\r\\n"], ids=["pem", "pgp", "encrypted", "escaped"])
+@pytest.mark.parametrize("before", ["", "word " * 798, "word " * 900], ids=["at-the-start", "at-the-cut", "behind-the-cut"])
+@pytest.mark.parametrize("end", ["finalize", "tool"])
+def test_a_private_key_the_stream_stopped_in_is_not_logged(header, before, end):
+    w = LiveTranscriptWriter("deleg_open_key", 0, "g")
+    text = before + "here it is: -----BEGIN " + header + "\n".join([_PEM_LINE] * 12) + "\n" + _PEM_LINE[:12]
+    for i in range(0, len(text), 7):
+        w.add_stream_delta(text[i:i + 7])
+    if end == "tool":
+        w.observe("tool.started", "terminal", "ls")
+    else:
+        w.finalize({"status": "interrupted"})
+    body = w.path.read_text(encoding="utf-8")
+    assert _PEM_LINE[:12] not in body
+    assert ("word word" if before else "here it is: [REDACTED PRIVATE KEY]") in body
+
+
+def test_text_after_a_mentioned_or_finished_private_key_is_kept():
+    w = LiveTranscriptWriter("deleg_key_mention", 0, "g")
+    w.add_stream_delta("no -----BEGIN " + "PRIVATE KEY----- line was found in agent/subagents/progress/handlers")
+    w.flush_stream()
+    w.add_stream_delta("key: " + _PEM.replace((_PEM_LINE + "\n") * 18, "") + " and the documentation/reference/pages follow")
+    w.flush_stream()
+    body = w.path.read_text(encoding="utf-8")
+    assert "line was found in agent/subagents/progress/handlers" in body
+    assert "[REDACTED PRIVATE KEY] and the documentation/reference/pages follow" in body
+
+
 @pytest.mark.parametrize("other", ["append", "finalize"])
 def test_a_flush_that_overlaps_another_thread_keeps_every_word_once(other):
     """An interrupted batch finalizes the log from the parent's thread while the child still streams."""

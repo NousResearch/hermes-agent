@@ -46,8 +46,11 @@ def _redacted(value):
     if isinstance(value, str):
         if _INLINE_MEDIA.fullmatch(value):
             return value
-        from agent.redact import redact_sensitive_text
-        return redact_sensitive_text(value)
+        from agent.redact import _redact_enabled, redact_sensitive_text
+        from agent.redaction.json_text import redact_json_text
+        # A tool result is JSON text; read as plain text, its escaped line breaks hide where a value ends (#159006).
+        masked = redact_json_text(value, _redacted) if _redact_enabled() else None
+        return redact_sensitive_text(value) if masked is None else masked
     if isinstance(value, dict):
         return {k: _redacted(v) for k, v in value.items()}
     if isinstance(value, list):

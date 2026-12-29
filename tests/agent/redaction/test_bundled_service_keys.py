@@ -1,4 +1,5 @@
-"""Keys of services Hermes ships support for (Browser Use, Vercel, Daytona) are masked as bare tokens."""
+"""Keys of services Hermes ships support for (Browser Use, Vercel, Daytona), AWS temporary key IDs and Supabase
+management tokens are masked as bare tokens."""
 
 import pytest
 
@@ -15,6 +16,9 @@ KEYS = {
     "vercel-ai-gateway-separators": "vck_" + "aB3-dE_fG7-hI" * 3,
     "vercel-access-token": "vcp_" + _BODY,
     "daytona": "dtn_" + "0a1b2c3d" * 8,
+    "aws-sts-key-id": "ASIA" + "T3STFAKE0KEY1D2X",
+    "supabase-management": "sbp_" + "0a1b2c3d4e" * 4,
+    "supabase-management-oauth": "sbp_" + "oauth_" + "0a1b2c3d4e" * 4,
 }
 SURROUNDINGS = ["{}", "the key is {} in prose", "| key | {} |", '"{}"', "`{}`", "Authorization failed for {}."]
 
@@ -41,6 +45,20 @@ def test_bare_key_is_masked_on_every_surface(key, surrounding):
     "vck_short vcp_short dtn_short",
     "dtn_sandbox_status_from_last_poll",
     "vcp_region_name_of_this_deployment",
+    "ASIAIOSFODNN is four characters short",
+    "sbp_" + "0a1b2c3d4e" * 3 + " is ten characters short",
+    "sbp_user_authenticationprovider",
+    "sbp_internationalization_settings",
 ])
 def test_names_and_placeholders_stay_whole(text):
     assert redact_sensitive_text(text, force=True, code_file=True) == text
+
+
+@pytest.mark.parametrize("slash", ["/", "%2F", "%2f"])
+def test_pre_signed_link_made_with_a_temporary_key_stays_whole(slash):
+    """A SigV4 link names its key ID in front of the scope; masking it there breaks the link."""
+    scope = slash.join([KEYS["aws-sts-key-id"], "20261229", "us-east-1", "s3", "aws4_request"])
+    link = ("https://bucket.s3.amazonaws.com/report.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=" + scope
+            + "&X-Amz-Date=20261229T000000Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Signature=" + "0a1b2c3d" * 8)
+    assert redact_sensitive_text(link, force=True) == link
+    assert redact_terminal_output(link, "aws s3 presign s3://bucket/report.txt", force=True) == link

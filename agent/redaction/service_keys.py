@@ -10,6 +10,13 @@ _OPAQUE_BODY = r"(?=[a-z_-]{0,40}[A-Z0-9])[A-Za-z0-9_-]{20,}"
 
 SERVICE_KEY_PATTERNS = (
     r"AKIA[A-Z0-9]{16}",                # AWS Access Key ID
+    # AWS temporary (STS) access key ID, what a role, an SSO session or an instance profile signs with. The ID
+    # in front of a SigV4 scope (``<id>/<YYYYMMDD>/``, raw or percent-encoded) stays: that is how a pre-signed
+    # link carries it, and such a link came back whole before this pattern existed.
+    r"ASIA[A-Z0-9]{16}(?!(?:/|%2F|%2f)\d{8}(?:/|%2F|%2f))",
+    # Supabase management token: ``sbp_`` + 40 hex, optionally with a short kind segment (``sbp_oauth_…``). Hex
+    # only: a looser body also takes names such as ``sbp_internationalization_settings``.
+    r"sbp_(?:[a-z0-9]{1,8}_)?[A-Fa-f0-9]{40,}",
     # Browser Use, Vercel AI Gateway, Vercel access token, Daytona.
     *(prefix + _OPAQUE_BODY for prefix in ("bu_", "vck_", "vcp_", "dtn_")),
 )

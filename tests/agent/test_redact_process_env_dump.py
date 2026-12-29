@@ -96,6 +96,14 @@ def test_combined_macos_flags_print_the_environment():
     "echo done # note; env",
     "env&>snapshot.txt; cat snapshot.txt",
     "sudo grep -a PASSWORD /proc/1234/environ",
+    # The shell's own process, its last background job, every process, a thread, other lookups of the id.
+    "cat /proc/$$/environ | tr '\\0' '\\n'",
+    "cat /proc/$!/environ",
+    "cat /proc/*/environ | tr '\\0' '\\n'",
+    "cat /proc/thread-self/environ",
+    "cat /proc/${PIDS[0]}/environ",
+    "cat /proc/`pgrep app`/environ",
+    "cat /proc/`pgrep -f app | head -1`/environ | tr '\\0' '\\n'",
 ])
 def test_process_environment_is_redacted_exactly_like_env(command):
     # The lower-case name tells the env-dump pass from the whole-line pass every program's output gets.

@@ -50,12 +50,12 @@ _GIT_READ_COMMANDS = {"show": _Reader(rev_paths=True), "grep": replace(_GREP, tr
 # PowerShell binds a parameter value with a colon: ``Get-Content -Path:~\_netrc`` (also via the
 # ``cat``/``type``/``gc`` aliases). Not applied to the pattern-first filters, whose positional count matters.
 _PS_COLON_PARAM_RE = re.compile(r"-[A-Za-z]+:(.+)")
-# Not shlex: it mangles Windows paths (``C:\Users\...\.env``). Quotes and ``$(...)`` keep a word together; a
+# Not shlex: it mangles Windows paths (``C:\Users\...\.env``). Quotes, ``$(...)`` and backticks keep a word together; a
 # redirection operator is a token of its own wherever it stands (``cat a.txt>b.txt``, ``2>/dev/null cat a.txt``).
 # A quote that never closes (``sed "s/\"//g" .env``: backslash is no escape here) is dropped, not the words after it.
 _TOKEN_RE = re.compile(
     r"""(?P<fd>\d+|&)?(?P<op>>>?|<<<|<<-?|<(?!\())(?P<dup>&[\d-]*)?"""
-    r"""|(?:\$\(\([^()]*\)\)|\$\([^()]*\)|[<>]\(|[^\s'"<>&]|'[^']*'|"[^"]*")+""")
+    r"""|(?:\$\(\([^()]*\)\)|\$\([^()]*\)|`[^`]*`|[<>]\(|[^\s'"<>&]|'[^']*'|"[^"]*")+""")
 # ``--regexp`` / ``--expression`` / ``--file`` and their abbreviations give the pattern or program.
 _PROGRAM_LONG_RE = re.compile(r"--(?:reg\w*|exp\w*|file?)")
 

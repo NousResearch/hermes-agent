@@ -12,13 +12,13 @@ import re
 from agent.redaction.file_reads import read_in
 
 # The process id may be looked up inline (``/proc/$(pgrep app)/environ``), which splits into several words.
-_PROC_ENVIRON_RE = re.compile(r"(?<![\w./~}-])/proc/(?:\d+|self|\$\w+|\$\{\w+\}|\$\([^()]*\))/environ(?![\w./-])")
+_PROC_ENVIRON_RE = re.compile(r"(?<![\w./~}-])/proc/(?:\d+|(?:thread-)?self|\$(?:\w+|[!$])|\$\{[^}/]+\}|\$\([^()]*\)|`[^`]*`|\*)/environ(?![\w./-])")
 # Another user's process is read through these; their short options that take a value.
 _WRAPPER_VALUE_OPTIONS = {"sudo": "ughpCDRTUrt", "doas": "uC"}
 # ``ps`` options that take a value: a column or user name (``-o user``) is no BSD flag letter.
 _PS_VALUE_OPTIONS = "opuUCgGtOkq"
 # ``/proc/$(pgrep -f app | head -1)/environ``: the pipe splits the path over two pipeline segments.
-_PIPED_LOOKUP_RE = re.compile(r"(?<![\w./~}-])/proc/\$\([^()]*[|;&][^()]*\)/environ(?![\w./-])")
+_PIPED_LOOKUP_RE = re.compile(r"(?<![\w./~}-])/proc/(?:\$\([^()]*[|;&][^()]*\)|`[^`]*[|;&][^`]*`)/environ(?![\w./-])")
 
 
 def looks_up_environ_through_a_pipe(command: str) -> bool:

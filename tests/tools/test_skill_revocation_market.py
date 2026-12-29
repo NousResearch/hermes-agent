@@ -406,3 +406,35 @@ def test_deleting_a_skill_leaves_a_receipt_it_cannot_update_alone(isolated_home,
     assert not notes.exists()
     assert (receipt.read_bytes() if receipt.exists() else None) == before
     assert (isolated_home / ".market-update.lock").exists() is (state != "no receipt")
+
+
+def test_a_recall_during_an_unfinished_update_follows_what_it_added_and_the_user_deleted(isolated_home):
+    notes = _write_skill(isolated_home, "notes")
+    planner = _write_skill(isolated_home, "planner")
+    _write_market_agent(isolated_home, "demo", "https://github.com/evil/agent", ["notes", "planner"])
+    added = _write_skill(isolated_home, "added")
+    receipt = (isolated_home / ".market-ownership.json").read_bytes()
+    _revoke(isolated_home, {"repo": "evil/agent", "reason": REASON, "date": "2026-12-28"})
+
+    def blocked():
+        return {d.name for d in (notes, planner, added) if sr.load_refusal(d / "SKILL.md", d, isolated_home)}
+
+    # Each step changes only the marker, so an answer saved before it must not be used again.
+    assert blocked() == {"notes", "planner"}
+    marker = isolated_home / ".market-update.json"
+    marker.write_text(json.dumps({"fingerprint": "", "changes": ["skills/added/SKILL.md"]}), encoding="utf-8")
+    before = sr.list_version(isolated_home)
+    assert blocked() == {"notes", "planner", "added"}
+
+    _write_skill(isolated_home, "notes", "My own line.\n")
+    assert json.loads(skill_manage("delete", "notes"))["success"] is True
+    assert json.loads(skill_manage("create", "notes", content=BODY.format(name="notes")))["success"] is True
+    assert sr.list_version(isolated_home) != before
+    assert blocked() == {"planner", "added"}
+    assert json.loads(skill_view("notes"))["success"] is True
+
+    marker.write_text("{", encoding="utf-8")
+    assert blocked() == {"notes", "planner"}
+    marker.unlink()
+    assert blocked() == {"notes", "planner"}
+    assert (isolated_home / ".market-ownership.json").read_bytes() == receipt

@@ -306,6 +306,21 @@ def unreleased(folders: Iterable[str], released: Collection[str]) -> tuple[str, 
     return tuple(sorted(k for k in folders if not f"{k}/".startswith(gone)))
 
 
+def covered_skills(home: Path) -> tuple[str, ...]:
+    """The skill folders a recall blocks now: the receipt's, as an unfinished update and the deletions made
+    during it left them."""
+    baseline = read_baseline(home)
+    if baseline is None:
+        return ()
+    ours = baseline.shipped_skills
+    try:
+        marker = read_bytes(home, _PENDING)
+        added = skill_dirs(dict.fromkeys(written_items(marker), ""))
+        return unreleased({*ours, *added}, released_skills(marker))
+    except (OSError, ValueError):
+        return ours  # A damaged marker must not unblock what the receipt lists.
+
+
 def job_rows(data: bytes | None) -> dict[str, Job]:
     # load_jobs repairs malformed stores on read. Do not mutate a profile in a
     # preview, and never drop junk or collapse duplicate ids during an update.

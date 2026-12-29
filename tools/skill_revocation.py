@@ -44,6 +44,7 @@ LIVE_URLS = (
     "https://hermes-agent.nousresearch.com/docs/api/revoked-skills.json",
 )
 MARKET_RECEIPT = ".market-ownership.json"  # what a Marketplace agent shipped to the profile holding it
+MARKET_PENDING = ".market-update.json"  # what an unfinished update of that agent added, and the user deleted since
 REFRESH_SECONDS = 60 * 60
 # An install or update check asks for a copy at most this old.
 INSTALL_REFRESH_SECONDS = 5 * 60
@@ -363,6 +364,7 @@ def _recall_watch_paths(owner: Path, home: Path) -> tuple[Path, ...]:
     from hermes_cli import agent_catalog  # health: allow PLC0415 -- only Marketplace profiles check recalls
 
     return (
+        owner / MARKET_PENDING,
         agent_catalog.get_catalog_dir() / "removed.yaml",
         *(candidate / "cache" / "agent-catalog.json" for candidate in _recall_homes(owner, home)),
     )
@@ -467,10 +469,9 @@ def _baseline_skill_dirs(owner: Path) -> list[Path]:
     from hermes_cli.marketplace import ownership  # health: allow PLC0415 -- only Marketplace profiles have a baseline
 
     try:
-        baseline = ownership.read_baseline(owner)
+        return [owner / folder for folder in ownership.covered_skills(owner)]
     except (OSError, ownership.LifecycleError):
         return []
-    return [owner / folder for folder in baseline.shipped_skills] if baseline else []
 
 
 def _market_installs(tree: str, home: Path) -> list[_Install]:

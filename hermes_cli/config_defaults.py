@@ -1380,19 +1380,19 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # code via terminal() ungated, so it mostly blocks prose with risky keywords. On: a
         # dangerous verdict is a tool error the agent can retry. Hub installs are always scanned.
         "guard_agent_created": False,
+        # A dangerous scan verdict on an official skill: allow | ask (y/N in a terminal, else refused) | block.
+        "guard_dangerous_official": "allow",
         # Advisory NVIDIA SkillEvaluator Tier 1 scan on `hermes skills install` (alongside the
         # enforcing built-in guard), only if `skillevaluator` is on PATH (uv tool install
         # "skillevaluator @ git+https://github.com/NVIDIA/SkillEvaluator.git"). Informational, never
         # blocking; secrets-class findings shown red. No-op without it.
         "tier1_advisory": True,
-        # Approval gate for skill_manage mutations on BOTH foreground turns and the background
-        # review fork. true = ALWAYS stage (SKILL.md too large for an inline prompt): /skills
-        # pending, /skills diff <id>, /skills approve|reject <id>.
+        # Approval gate for skill_manage mutations on BOTH foreground turns and the background review fork. true =
+        # ALWAYS stage (SKILL.md too large for an inline prompt): /skills pending, diff <id>, approve|reject <id>.
         "write_approval": False,
         # Audit ledger: every skill mutation appends to ~/.hermes/skills/.curator_ledger.jsonl with
         # before/after hashes (blobs under ~/.hermes/.curator_backups/blobs/); powers `hermes
-        # curator ledger` / `rollback <entry-id>`. Never a gate — failures can't block.
-        # See #79686.
+        # curator ledger` / `rollback <entry-id>`. Never a gate — failures can't block. See #79686.
         "ledger": True,
         # Size cap for that ledger: once the file grows past this, the next append rewrites it
         # through the unchanged-file dedup and, if still over, drops the oldest entries (0 = keep

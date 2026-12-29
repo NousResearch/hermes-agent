@@ -17,6 +17,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 # tools.skills_hub / tools.skills_guard are imported inside functions (cycles + startup cost).
+from hermes_cli.skill_install import official_refusal, settle_ask
 from hermes_constants import display_hermes_home
 
 _console = Console()
@@ -639,9 +640,10 @@ def inspect_skill(identifier: str) -> Optional[dict]:
 # --- install ---
 
 def _install_blocked(c: Console, bundle, message: str, verdict: str, detail: str,
-                     q_path: Optional[Path] = None, lead: str = "", label: str = "Installation blocked:") -> None:
+                     q_path: Optional[Path] = None, lead: str = "", label: str = "Installation blocked:",
+                     soft_wrap: bool = False) -> None:
     """Print the blocked-install line, drop the quarantine copy, append the audit row."""
-    c.print(f"{lead}[bold red]{label}[/] {message}")
+    c.print(f"{lead}[bold red]{label}[/] {message}", soft_wrap=soft_wrap)
     if q_path is not None:
         from tools.skills_hub_install import discard_quarantine
         discard_quarantine(q_path)
@@ -658,6 +660,8 @@ def _scan_block_message(result, identifier: str) -> str:
     n = len(result.findings)
     findings = f"{n} high-risk pattern(s)" if n else "high-risk patterns"
     hard_block = result.verdict == "dangerous" and result.trust_level in ("community", "trusted")
+    if result.trust_level == "builtin":
+        return official_refusal(findings, identifier)
     policy = ("Hermes never installs unverified skills with high-risk findings, even with --force."
               if hard_block else "Re-run with --force to install anyway.")
     return (f"the security scan found {findings} in '{identifier}' (listed above). "
@@ -1108,10 +1112,14 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
     # prompt) so leftovers don't pile up as "pending review" in ``hermes doctor``.
     try:
         result = _scan_quarantined(c, q_path, bundle, meta, identifier, _matched_source)
-        allowed, _reason = should_allow_install(result, force=force)
+        allowed = settle_ask(c, should_allow_install(result, force=force)[0], _display_value(bundle.name),
+                             skip_confirm, _confirm_or_cancel)
+        if allowed is None:
+            return bundle, None, None
         if not allowed:
             _install_blocked(c, bundle, _scan_block_message(result, _display_value(identifier)), result.verdict,
-                             f"{len(result.findings)}_findings", q_path=q_path, lead="\n", label="Not installed:")
+                             f"{len(result.findings)}_findings", q_path=q_path, lead="\n", label="Not installed:",
+                             soft_wrap=result.trust_level == "builtin")
             attempt["failure_class"] = "scan_blocked"
             return bundle, failed, False
         # Advisory second opinion — warn-and-continue by design (PII-class findings are

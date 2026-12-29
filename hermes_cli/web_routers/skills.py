@@ -358,9 +358,9 @@ async def scan_skill_hub(identifier: str = "", profile: Optional[str] = None):
                     _log.debug("Tier 1 advisory scan skipped", exc_info=True)
             finally:
                 discard_quarantine(q_path)
+            # In the profile's scope: skills.guard_dangerous_official can make this "ask" (None) or a block.
+            allowed, reason = should_allow_install(result, force=False)
 
-        # `allowed` may be None ("ask") for agent-created/dangerous gates.
-        allowed, reason = should_allow_install(result, force=False)
         findings = [
             {
                 "severity": f.severity, "category": f.category, "file": f.file,

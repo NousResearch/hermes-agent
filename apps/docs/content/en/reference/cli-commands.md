@@ -1614,7 +1614,7 @@ hermes skills opt-in --sync            # undo: remove marker and re-seed now
 Notes:
 - If the destination contains a skill the Hub does not manage, installation fails even with `--yes`. Move the directory first, or use `--force` to replace it and all its files.
 - `--force` can override non-dangerous policy blocks for third-party/community skills.
-- `--force` does not override a `dangerous` scan verdict.
+- `--force` does not override a `dangerous` scan verdict on a trusted or community skill. It does override a refusal by [`skills.guard_dangerous_official`](../user-guide/configuration.mdx#dangerous-scan-verdicts-on-official-skills).
 - `--source skills-sh` and `--source clawhub` are refused: Hermes no longer sources skills from the `skills.sh` directory or ClawHub (search, browse, install, inspect, and updates all refuse with a notice). Use plain GitHub `owner/repo/skill` identifiers instead — the same repos that published to those registries install via the `github` source.
 - `--source well-known` lets you point Hermes at a site exposing `/.well-known/skills/index.json`.
 - `--source browse-sh` searches [browse.sh](https://browse.sh)'s catalog of 200+ site-specific browser-automation skills. Identifiers look like `browse-sh/airbnb.com/search-listings-ddgioa`.

@@ -931,8 +931,8 @@ hermes skills install anthropics/skills/pdf --force
 Important behavior:
 - If the destination contains a skill the Hub does not manage, installation fails even with `--yes`. Move the directory first, or use `--force` to replace it and all its files.
 - `--force` can override policy blocks for caution/warn-style findings.
-- `--force` does **not** override a `dangerous` scan verdict.
-- Official optional skills (`official/...`) are treated as built-in trust and do not show the third-party warning panel.
+- `--force` does **not** override a `dangerous` scan verdict on a trusted or community skill.
+- Official optional skills (`official/...`) that ship in the Hermes repository are treated as built-in trust and do not show the third-party warning panel. They install even with a `dangerous` verdict, unless you set `skills.guard_dangerous_official` to `ask` or `block`; `--force` overrides that setting. See [Dangerous scan verdicts on official skills](../configuration.mdx#dangerous-scan-verdicts-on-official-skills).
 
 ### Revoked skills
 

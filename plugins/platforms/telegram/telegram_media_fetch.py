@@ -22,6 +22,9 @@ logger = logging.getLogger("plugins.platforms.telegram.adapter")
 # Bytes of a host file that classify it and pass the image check before the whole file is copied.
 HOST_FILE_HEAD_BYTES = 64 * 1024
 
+# What the media cache files as audio when Telegram names no MIME type.
+AUDIO_EXTS = (".ogg", ".opus", ".mp3", ".m2a", ".wav", ".m4a", ".flac")
+
 # getFile's cap on Telegram's own Bot API server.
 PUBLIC_GETFILE_LIMIT = 20 * 1024 * 1024
 
@@ -99,7 +102,7 @@ def check_declared_size(file_size: Any, *, filename: str = "", mime_type: str = 
     from gateway.platforms.base import (
         SUPPORTED_IMAGE_DOCUMENT_TYPES, SUPPORTED_VIDEO_TYPES, validate_inbound_media_size)
     ext = Path(filename).suffix.lower()
-    for kind, exts in (("image", SUPPORTED_IMAGE_DOCUMENT_TYPES), ("video", SUPPORTED_VIDEO_TYPES), ("audio", ())):
+    for kind, exts in (("image", SUPPORTED_IMAGE_DOCUMENT_TYPES), ("video", SUPPORTED_VIDEO_TYPES), ("audio", AUDIO_EXTS)):
         if default_kind == kind or mime_type.lower().startswith(f"{kind}/") or ext in exts:
             validate_inbound_media_size(file_size if isinstance(file_size, int) else 0, media_type=kind)
             return
@@ -190,9 +193,18 @@ def cache_host_file(path: Path, *, filename: str = "", mime_type: str = "", defa
 async def cache_fetched(data: bytes | Path, *, filename: str = "", mime_type: str = "", default_kind: str | None = None):
     """``cache_media_bytes_async`` for what ``fetch_telegram_attachment`` gave: a host file is copied."""
     from gateway.platforms.base import cache_media_bytes_async
-    if isinstance(data, Path):
-        return await asyncio.to_thread(
-            cache_host_file, data, filename=filename, mime_type=mime_type, default_kind=default_kind)
+    delays = list(FETCH_RETRY_DELAYS)
+    while isinstance(data, Path):
+        try:
+            return await asyncio.to_thread(
+                cache_host_file, data, filename=filename, mime_type=mime_type, default_kind=default_kind)
+        except OSError as exc:  # a mount that fails for a moment, retried as a failed download is
+            if not delays:
+                raise
+            delay = delays.pop(0)
+            # The type only: the message can hold the full path, with the bot-token directory.
+            logger.warning("[Telegram] copy from the local Bot API disk failed (%s), retrying in %ss", type(exc).__name__, delay)
+            await asyncio.sleep(delay)
     return await cache_media_bytes_async(data, filename=filename, mime_type=mime_type, default_kind=default_kind)
 
 

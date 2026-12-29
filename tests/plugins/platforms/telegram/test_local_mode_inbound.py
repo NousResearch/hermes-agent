@@ -67,6 +67,9 @@ def _attach(msg, kind, file_obj, size):
         media.get_file = AsyncMock(return_value=file_obj)
         setattr(msg, "video" if kind == "native-video" else "voice", media)
         return
+    if kind == "photo":
+        msg.photo = [MagicMock(file_size=size, get_file=AsyncMock(return_value=file_obj))]
+        return
     doc = MagicMock()
     doc.file_name, doc.mime_type = {
         "document": ("archive.zip", "application/zip"),
@@ -217,7 +220,7 @@ def media_cap(monkeypatch):
 
 
 def _source_of(msg):
-    return msg.video or msg.voice or msg.document
+    return msg.video or msg.voice or msg.document or msg.photo[-1]
 
 
 async def _receive_declared(adapter, tmp_path, kind, size, *, name=None, mime=None):
@@ -236,7 +239,8 @@ async def _receive_declared(adapter, tmp_path, kind, size, *, name=None, mime=No
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind, name, mime", [
     ("native-video", None, None), ("voice", None, None), ("document", "clip.mov", ""),
-    ("document", "scan.png", "image/png"), ("document", "talk", "audio/mpeg")])
+    ("document", "scan.png", "image/png"), ("document", "talk", "audio/mpeg"), ("document", "talk.mp3", None),
+    ("photo", None, None)])
 async def test_media_declared_over_the_cap_is_not_fetched(local_adapter, media_cap, tmp_path, kind, name, mime):
     source, event = await _receive_declared(local_adapter, tmp_path, kind, OVER_CAP, name=name, mime=mime)
 
@@ -246,9 +250,10 @@ async def test_media_declared_over_the_cap_is_not_fetched(local_adapter, media_c
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind, size", [("native-video", CAP), ("document", OVER_CAP)])
+@pytest.mark.parametrize("kind, size", [("native-video", CAP), ("document", OVER_CAP), ("svg", OVER_CAP)])
 async def test_media_at_the_cap_and_plain_documents_are_still_fetched(local_adapter, media_cap, tmp_path, kind, size):
-    source, event = await _receive_declared(local_adapter, tmp_path, kind, size)
+    kind, name = ("document", "chart.svg") if kind == "svg" else (kind, None)  # no MIME type: cached as a document
+    source, event = await _receive_declared(local_adapter, tmp_path, kind, size, name=name)
 
     source.get_file.assert_awaited_once()
     assert len(event.media_urls) == 1
@@ -320,3 +325,47 @@ async def test_spoken_mention_check_does_not_fetch_a_voice_note_over_the_cap(loc
 
     assert await admit_media(local_adapter, msg) is None
     msg.voice.get_file.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_spoken_mention_check_copies_a_local_voice_note_without_buffering(local_adapter, tmp_path, monkeypatch):
+    local_adapter._should_process_message = lambda _msg, spoken_mention=False: spoken_mention
+    local_adapter._mention_patterns = [re.compile("hermes")]
+    local_adapter.config.extra["voice_mention_patterns"] = True
+    monkeypatch.setattr("plugins.platforms.telegram.telegram_voice_mention.spoken_mention_clips",
+                        AsyncMock(side_effect=lambda paths, *_args, **_kw: paths))
+    stored = tmp_path / "file_6.oga"
+    stored.write_bytes(PAYLOAD)
+    file_obj, msg = _local_file_obj(stored), _message()
+    _attach(msg, "voice", file_obj, len(PAYLOAD))
+
+    read_bytes = Path.read_bytes
+
+    def no_whole_read(self):
+        assert self != stored, "a local Bot API file must not be read into memory"
+        return read_bytes(self)
+    monkeypatch.setattr(Path, "read_bytes", no_whole_read)
+
+    [clip] = await admit_media(local_adapter, msg)
+
+    assert clip.endswith(".ogg") and Path(clip).read_bytes() == PAYLOAD
+    file_obj.download_as_bytearray.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_copy_that_fails_halfway_is_retried_and_leaves_one_file(local_adapter, tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr("plugins.platforms.telegram.telegram_media_fetch.FETCH_RETRY_DELAYS", (0, 0))
+    failures, copyfile = [OSError(5, "Input/output error", "/srv/123:abc/file_7.mp4")], shutil.copyfile
+
+    def flaky_copy(src, dst):
+        if failures:
+            Path(dst).write_bytes(PAYLOAD[:10])
+            raise failures.pop()
+        return copyfile(src, dst)
+    monkeypatch.setattr("plugins.platforms.telegram.telegram_media_fetch.shutil.copyfile", flaky_copy)
+
+    _stored, _file_obj, event = await _receive(local_adapter, tmp_path, "native-video", PAYLOAD, "file_7.mp4")
+
+    assert not failures and Path(event.media_urls[0]).read_bytes() == PAYLOAD
+    assert len(os.listdir(tmp_path / "video_cache")) == 1
+    assert "/srv/" not in caplog.text

@@ -411,25 +411,12 @@ def _extra_args_network_mode(extra_args: list) -> Optional[str]:
     return None
 
 
-def _extra_args_pull_mode(extra_args: list) -> Optional[str]:
-    """Pull policy requested by ``docker_extra_args`` (``--pull never`` / ``--pull=never``),
-    or None when the operator set no pull flag."""
+def _extra_args_never_pull(extra_args: list) -> bool:
+    """True when ``docker_extra_args`` says ``--pull never`` / ``--pull=never`` (the last flag wins, as in docker)."""
     args = [a for a in (extra_args or []) if isinstance(a, str)]
-    for i, arg in enumerate(args):
-        if arg == "--pull":
-            return args[i + 1] if i + 1 < len(args) else ""
-        if arg.startswith("--pull="):
-            return arg.split("=", 1)[1]
-    return None
-
-
-def _probe_pull_args(*, network: bool = True, extra_args: Optional[list] = None) -> list[str]:
-    """``--pull`` flags for throwaway probe containers. Under ``docker_network: false`` probes
-    never pull; otherwise honour any operator ``--pull`` flag from ``docker_extra_args``."""
-    if not network:
-        return ["--pull", "never"]
-    pull_mode = _extra_args_pull_mode(extra_args or [])
-    return ["--pull", pull_mode] if pull_mode else []
+    policies = [arg.split("=", 1)[1] if "=" in arg else "".join(args[i + 1:i + 2])
+                for i, arg in enumerate(args) if arg == "--pull" or arg.startswith("--pull=")]
+    return policies[-1:] == ["never"]
 
 
 # /run is separate from _BASE_SECURITY_ARGS: s6-overlay images exec
@@ -502,13 +489,17 @@ _storage_opt_ok: Optional[bool] = None  # cached result across instances
 _cgroup_limits_ok: Optional[bool] = None  # cached result across instances
 
 
-def _cgroup_limits_available(
-    image: str,
-    *,
-    network: bool = True,
-    extra_args: Optional[list] = None,
-    snap_compat: bool = False,
-) -> bool:
+def _probe_args(extra_args: list | None, snap_compat: bool) -> list[str]:
+    """Flags of the throwaway probe containers, which start before the sandbox: no network, no
+    capabilities, and the operator's ``--pull never``. ``docker_network: false`` alone does not stop a
+    pull: it is about the sandbox's own traffic, and the sandbox start pulls a missing image too, so a
+    probe that did not would leave that first container without limits. ``--pull always`` is left to the
+    sandbox start: a download could outlast the probe's timeout."""
+    return ["--network=none", "--cap-drop", "ALL", *([] if snap_compat else _NO_NEW_PRIVILEGES_ARGS),
+            *(["--pull=never"] if _extra_args_never_pull(extra_args or []) else [])]
+
+
+def _cgroup_limits_available(image: str, *, extra_args: list | None = None, snap_compat: bool = False) -> bool:
     """Probe once per process whether ``--cpus``/``--memory``/``--pids-limit`` work here, via a
     throwaway ``sleep 0`` container from *image* (no extra pull). Without delegated cgroup
     controllers (unprivileged LXCs, rootless) these flags fail every start with exit 126;
@@ -523,20 +514,12 @@ def _cgroup_limits_available(
     if not docker_exe or not image:
         return False  # not cached: docker may appear later in this process
 
-    probe_cmd = [
-        docker_exe, "run", "--rm",
-        "--network=none",
-        *_probe_pull_args(network=network, extra_args=extra_args),
-        "--cap-drop", "ALL",
-        *([] if snap_compat else list(_NO_NEW_PRIVILEGES_ARGS)),
-        "--cpus", "0.5", "--memory", "64m", "--pids-limit", "32",
-        # Override any image ENTRYPOINT (e.g. s6 /init) so --cap-drop ALL runs only
-        # `sleep 0` instead of booting an init chain that needs privdrop/chown caps.
-        "--entrypoint", "sleep",
-        image, "0",
-    ]
     try:
-        result = run_capture(probe_cmd, timeout=60)
+        # ``--entrypoint``: an init image (s6 ``/init``) cannot boot without its capabilities.
+        result = run_capture(
+            [docker_exe, "run", "--rm", *_probe_args(extra_args, snap_compat),
+             "--cpus", "0.5", "--memory", "64m", "--pids-limit", "32", "--entrypoint", "sleep", image, "0"],
+            timeout=60)
     except Exception as e:
         logger.warning("Cgroup limit probe failed; containers run without "
                        "CPU/memory/PID limits until a probe succeeds: %s", e)
@@ -799,8 +782,7 @@ class DockerEnvironment(BaseEnvironment):
 
         _ensure_docker_available()
 
-        resource_args = self._resource_args(
-            image, cpu, memory, disk, network, shm_size, extra_args, snap_compat=snap_compat)
+        resource_args = self._resource_args(image, cpu, memory, disk, network, shm_size, extra_args, snap_compat)
         volume_args, writable_args = self._mount_args(volumes, host_cwd, auto_mount_cwd, task_id)
         if is_within_host_dir(cwd, getattr(self, "refused_host_cwd", None)):
             # Nothing of the refused dir is mounted: start in the container's own /workspace instead.
@@ -914,26 +896,10 @@ class DockerEnvironment(BaseEnvironment):
             check_extra_args_collisions(validated_extra, critical_egress_names, enforce_egress)
         return egress_label, egress_volume_args, egress_host_args, _name_only_env_args(merged_env), validated_extra
 
-    def _resource_args(
-        self, image, cpu, memory, disk, network, shm_size, extra_args, *, snap_compat: bool = False
-    ) -> list[str]:
+    def _resource_args(self, image, cpu, memory, disk, network, shm_size, extra_args, snap_compat=False) -> list[str]:
         """cgroup-gated CPU/memory/pids limits, shm size, disk quota and network mode."""
         args: list[str] = []
-        network_args: list[str] = []
-        if not network:
-            extra_network = _extra_args_network_mode(extra_args)
-            if extra_network is None:
-                network_args.append("--network=none")
-            elif extra_network != "none":
-                # Contradictory intent: honouring the extra arg would hand the agent a networked
-                # container despite the configured lockdown, and the reuse guard (NetworkMode ==
-                # "none") would churn it every startup. Fail closed and name both keys.
-                raise RuntimeError(
-                    f"terminal.docker_network is false (air-gapped) but terminal.docker_extra_args "
-                    f"requests --network={extra_network!r}. Remove the --network entry from "
-                    f"docker_extra_args, or set docker_network: true to opt into that network.")
-            # extra_network == "none": same intent stated twice; the extra arg carries it once.
-        if _cgroup_limits_available(image, network=network, extra_args=extra_args, snap_compat=snap_compat):
+        if _cgroup_limits_available(image, extra_args=extra_args, snap_compat=snap_compat):
             if cpu > 0:
                 args.extend(["--cpus", str(cpu)])
             if memory > 0:
@@ -945,22 +911,25 @@ class DockerEnvironment(BaseEnvironment):
         if shm and shm != "0" and not _extra_args_set_shm_size(extra_args):
             args.extend(["--shm-size", shm])
         if disk > 0 and sys.platform != "darwin":
-            # Guard against tests that monkeypatch _storage_opt_supported with a plain
-            # zero-arg callable (e.g. `lambda self: False`) instead of a staticmethod.
-            probe_fn = type(self).__dict__.get("_storage_opt_supported")
-            supported = (
-                self._storage_opt_supported(
-                    image=image, network=network, extra_args=extra_args, snap_compat=snap_compat)
-                if isinstance(probe_fn, staticmethod)
-                else self._storage_opt_supported()
-            )
-            if supported:
+            if self._storage_opt_supported(image, _probe_args(extra_args, snap_compat)):
                 args.extend(["--storage-opt", f"size={disk}m"])
             else:
                 logger.warning(
                     "Docker storage driver does not support per-container disk limits "
                     "(requires overlay2 on XFS with pquota). Container will run without disk quota.")
-        args.extend(network_args)
+        if not network:
+            extra_network = _extra_args_network_mode(extra_args)
+            if extra_network is None:
+                args.append("--network=none")
+            elif extra_network != "none":
+                # Contradictory intent: honouring the extra arg would hand the agent a networked
+                # container despite the configured lockdown, and the reuse guard (NetworkMode ==
+                # "none") would churn it every startup. Fail closed and name both keys.
+                raise RuntimeError(
+                    f"terminal.docker_network is false (air-gapped) but terminal.docker_extra_args "
+                    f"requests --network={extra_network!r}. Remove the --network entry from "
+                    f"docker_extra_args, or set docker_network: true to opt into that network.")
+            # extra_network == "none": same intent stated twice; the extra arg carries it once.
         return args
 
     def _mount_args(self, volumes, host_cwd, auto_mount_cwd, task_id) -> tuple[list[str], list[str]]:
@@ -1347,13 +1316,7 @@ class DockerEnvironment(BaseEnvironment):
         return result
 
     @staticmethod
-    def _storage_opt_supported(
-        image: Optional[str] = None,
-        *,
-        network: bool = True,
-        extra_args: Optional[list] = None,
-        snap_compat: bool = False,
-    ) -> bool:
+    def _storage_opt_supported(image: str, probe_args: list[str]) -> bool:
         """Whether ``--storage-opt size=`` works (only overlay2 on XFS with pquota; ext4 errors out).
         Only definitive answers are cached: a probe that could not run (daemon cold-start,
         image pull timeout) says nothing about pquota support and is retried next spawn."""
@@ -1368,17 +1331,9 @@ class DockerEnvironment(BaseEnvironment):
             if result.stdout.strip().lower() != "overlay2":
                 _storage_opt_ok = False  # storage driver is a host property
                 return False
-            # Probe with a real create against the sandbox image (avoiding spurious hello-world pulls).
-            probe_cmd = [
-                docker, "create",
-                "--network=none",
-                *_probe_pull_args(network=network, extra_args=extra_args),
-                "--cap-drop", "ALL",
-                *([] if snap_compat else list(_NO_NEW_PRIVILEGES_ARGS)),
-                "--storage-opt", "size=1m",
-                image or "hello-world",
-            ]
-            probe = run_capture(probe_cmd, timeout=15)
+            # Probe with a real create — the fastest reliable check. From the sandbox image, so nothing else is
+            # pulled; the timeout is the cgroup probe's, for a pull that probe did not finish.
+            probe = run_capture([docker, "create", *probe_args, "--storage-opt", "size=1m", image], timeout=60)
             if probe.returncode == 0:
                 _storage_opt_ok = True
                 if probe.stdout.strip():

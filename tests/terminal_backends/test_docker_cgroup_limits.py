@@ -86,7 +86,7 @@ def test_probe_definitive_cgroup_failure_is_cached(monkeypatch):
         ((0, "overlay2\n", ""), (125, "", "Error response from daemon: --storage-opt is "
                                           "supported only for overlay2 with pquota"), False),
         # A create failure that never reached the storage check (pull error) is transient.
-        ((0, "overlay2\n", ""), (125, "", "Unable to find image 'hello-world:latest'"), None),
+        ((0, "overlay2\n", ""), (125, "", "Unable to find image 'img:latest'"), None),
     ],
 )
 def test_storage_opt_probe_caches_only_definitive_answers(monkeypatch, info, create, cached):
@@ -99,7 +99,7 @@ def test_storage_opt_probe_caches_only_definitive_answers(monkeypatch, info, cre
         return subprocess.CompletedProcess(cmd, rc, stdout=out, stderr=err)
 
     monkeypatch.setattr(docker_env.subprocess, "run", _run)
-    assert docker_env.DockerEnvironment._storage_opt_supported() is False
+    assert docker_env.DockerEnvironment._storage_opt_supported("img", []) is False
     assert docker_env._storage_opt_ok is cached
 
 
@@ -139,152 +139,76 @@ def test_transient_probe_failure_recovers_on_next_spawn(monkeypatch):
     assert len(probe_calls) == 2  # re-probed, not latched off the timeout
 
 
-def test_cgroup_probe_applies_network_none_pull_policy_and_hardening(monkeypatch):
-    """Regression for #164766: cgroup probe must never run on bridge network, pull under lockdown,
-    or boot the image's ENTRYPOINT (e.g. s6 /init) under --cap-drop ALL."""
-    monkeypatch.setattr(docker_env, "find_docker", lambda: "/usr/bin/docker")
-    captured = []
-
-    def _run(cmd, *a, **k):
-        captured.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(docker_env.subprocess, "run", _run)
-
-    assert docker_env._cgroup_limits_available("offline-img:1", network=False) is True
-    cmd = captured[-1]
-    assert "--network=none" in cmd
-    assert ["--pull", "never"] == cmd[cmd.index("--pull"):cmd.index("--pull") + 2]
-    assert "--cap-drop" in cmd and "ALL" in cmd
-    assert "--security-opt" in cmd and "no-new-privileges" in cmd
-    # Entrypoint override must precede the image so s6/init entrypoints never run under --cap-drop ALL.
-    ep_idx = cmd.index("--entrypoint")
-    img_idx = cmd.index("offline-img:1")
-    assert cmd[ep_idx:ep_idx + 2] == ["--entrypoint", "sleep"]
-    assert ep_idx < img_idx
-    assert cmd[img_idx:] == ["offline-img:1", "0"]
-
-    docker_env._cgroup_limits_ok = None
-    assert docker_env._cgroup_limits_available(
-        "offline-img:1", network=True, extra_args=["--pull=never"], snap_compat=True
-    ) is True
-    cmd_extra = captured[-1]
-    assert "--network=none" in cmd_extra
-    assert ["--pull", "never"] == cmd_extra[cmd_extra.index("--pull"):cmd_extra.index("--pull") + 2]
-    assert "--security-opt" not in cmd_extra
-    assert ["--entrypoint", "sleep"] == cmd_extra[cmd_extra.index("--entrypoint"):cmd_extra.index("--entrypoint") + 2]
-
-
-def test_storage_opt_probe_uses_sandbox_image_with_network_and_pull_policy(monkeypatch):
-    """Regression for #164766: quota probe must use the sandbox image and obey network/pull policy."""
-    monkeypatch.setattr(docker_env, "find_docker", lambda: "/usr/bin/docker")
-    captured = []
-
-    def _run(cmd, *a, **k):
-        captured.append(cmd)
-        if cmd[1] == "info":
-            return subprocess.CompletedProcess(cmd, 0, stdout="overlay2\n", stderr="")
-        if cmd[1] == "create":
-            return subprocess.CompletedProcess(cmd, 0, stdout="probe-cid\n", stderr="")
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(docker_env.subprocess, "run", _run)
-
-    assert docker_env.DockerEnvironment._storage_opt_supported(
-        image="offline-img:1", network=False
-    ) is True
-    create_cmd = next(c for c in captured if c[1] == "create")
-    assert "offline-img:1" in create_cmd
-    assert "hello-world" not in create_cmd
-    assert "--network=none" in create_cmd
-    assert ["--pull", "never"] == create_cmd[create_cmd.index("--pull"):create_cmd.index("--pull") + 2]
-    assert "--cap-drop" in create_cmd and "ALL" in create_cmd
-
-
-def test_offline_missing_image_probes_fail_without_caching(monkeypatch):
-    """Under docker_network: false with an absent image, --pull never fails cleanly without
-    latching host-unsupported so loading the image later recovers cgroup and quota support."""
-    monkeypatch.setattr(docker_env, "find_docker", lambda: "/usr/bin/docker")
-    image_present = False
-    captured = []
-
-    def _run(cmd, *a, **k):
-        captured.append(cmd)
-        if cmd[1] == "info":
-            return subprocess.CompletedProcess(cmd, 0, stdout="overlay2\n", stderr="")
-        if not image_present:
-            return subprocess.CompletedProcess(
-                cmd, 125, stdout="", stderr="Unable to find image 'offline-img:1' locally"
-            )
-        if cmd[1] == "create":
-            return subprocess.CompletedProcess(cmd, 0, stdout="probe-cid\n", stderr="")
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(docker_env.subprocess, "run", _run)
-
-    assert docker_env._cgroup_limits_available("offline-img:1", network=False) is False
-    assert docker_env._cgroup_limits_ok is None
-    assert docker_env.DockerEnvironment._storage_opt_supported(
-        image="offline-img:1", network=False
-    ) is False
-    assert docker_env._storage_opt_ok is None
-
-    # Both offline probes used --pull never and --network=none.
-    cgroup_probe = next(c for c in captured if c[1] == "run")
-    quota_probe = next(c for c in captured if c[1] == "create")
-    for probe in (cgroup_probe, quota_probe):
-        assert "--network=none" in probe
-        assert ["--pull", "never"] == probe[probe.index("--pull"):probe.index("--pull") + 2]
-
-    # Once the image is loaded locally, both probes retry and cache True.
-    image_present = True
-    assert docker_env._cgroup_limits_available("offline-img:1", network=False) is True
-    assert docker_env._cgroup_limits_ok is True
-    assert docker_env.DockerEnvironment._storage_opt_supported(
-        image="offline-img:1", network=False
-    ) is True
-    assert docker_env._storage_opt_ok is True
-
-
-@pytest.mark.platforms("not macos")
-def test_airgapped_docker_environment_probes_stay_offline_without_pulls(monkeypatch):
-    """E2E through DockerEnvironment(network=False): neither probe pulls or uses bridge networking."""
+def _spawn_with_fake_docker(monkeypatch, answer, **env_kwargs) -> list[list[str]]:
+    """Construct a ``DockerEnvironment`` against a fake CLI; every argv it issued. *answer* maps a
+    probe argv to its ``(returncode, stderr)``."""
     monkeypatch.setattr(docker_env, "find_docker", lambda: "/usr/bin/docker")
     calls = []
 
     def _run(cmd, *a, **k):
         calls.append(cmd)
-        if len(cmd) > 1 and cmd[1] == "version":
-            return subprocess.CompletedProcess(cmd, 0, stdout="Docker version", stderr="")
-        if len(cmd) > 1 and cmd[1] == "info":
+        if cmd[1] == "info":
             return subprocess.CompletedProcess(cmd, 0, stdout="overlay2\n", stderr="")
-        if len(cmd) > 1 and cmd[1] == "create":
-            return subprocess.CompletedProcess(cmd, 0, stdout="quota-cid\n", stderr="")
-        if len(cmd) > 1 and cmd[1] == "run" and "-d" in cmd:
-            return subprocess.CompletedProcess(cmd, 0, stdout="sandbox-cid\n", stderr="")
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        rc, err = answer(cmd) if cmd[1] == "create" or cmd[1:3] == ["run", "--rm"] else (0, "")
+        return subprocess.CompletedProcess(cmd, rc, stdout="cid\n" if rc == 0 else "", stderr=err)
 
     monkeypatch.setattr(docker_env.subprocess, "run", _run)
-    docker_env.DockerEnvironment(
-        image="offline-img:1", cpu=1.0, memory=512, disk=1024, network=False, task_id="t-airgap"
-    )
+    docker_env.DockerEnvironment(image="sandbox-img:1", cpu=1.0, memory=512, disk=1024, task_id="t", **env_kwargs)
+    return calls
 
-    cgroup_idx, cgroup_probe = next(
-        (i, c) for i, c in enumerate(calls) if len(c) > 1 and c[1] == "run" and "--rm" in c
-    )
-    quota_idx, quota_probe = next(
-        (i, c) for i, c in enumerate(calls) if len(c) > 1 and c[1] == "create"
-    )
-    sandbox_idx = next(
-        i for i, c in enumerate(calls) if len(c) > 1 and c[1] == "run" and "-d" in c
-    )
-    assert cgroup_idx < sandbox_idx
-    assert quota_idx < sandbox_idx
-    assert ["--entrypoint", "sleep"] == cgroup_probe[
-        cgroup_probe.index("--entrypoint"):cgroup_probe.index("--entrypoint") + 2
-    ]
-    for probe in (cgroup_probe, quota_probe):
-        assert "--network=none" in probe
-        assert ["--pull", "never"] == probe[probe.index("--pull"):probe.index("--pull") + 2]
-        assert "offline-img:1" in probe
-        assert "hello-world" not in probe
+
+def _probes(calls) -> tuple[list[str], list[str]]:
+    """The cgroup probe and the quota probe, each issued once and before the sandbox."""
+    (cgroup,), (quota,) = [c for c in calls if c[1:3] == ["run", "--rm"]], [c for c in calls if c[1] == "create"]
+    sandbox = next(c for c in calls if c[1:3] == ["run", "-d"])
+    assert max(calls.index(cgroup), calls.index(quota)) < calls.index(sandbox)
+    return cgroup, quota
+
+
+@pytest.mark.platforms("not macos")  # no quota probe there
+@pytest.mark.parametrize("extra_args, never_pull", [
+    (None, False),
+    (["--pull", "never"], True),
+    (["--pull=never"], True),
+    (["--pull=always"], False),  # a download could outlast the probe's timeout
+    (["--pull=always", "--pull=never"], True),
+    (["--pull=never", "--pull", "missing"], False),
+])
+@pytest.mark.parametrize("network", [True, False])
+def test_probe_containers_have_no_network_and_follow_the_pull_policy(monkeypatch, network, extra_args, never_pull):
+    """#164766: both probes start on the sandbox image, without a network or capabilities, and never
+    pull when the operator says so."""
+    calls = _spawn_with_fake_docker(monkeypatch, lambda cmd: (0, ""), network=network, extra_args=extra_args)
+
+    cgroup, quota = _probes(calls)
+    for probe in (cgroup, quota):
+        flags = probe[:probe.index("sandbox-img:1")]
+        assert "--network=none" in flags
+        assert flags[flags.index("--cap-drop") + 1] == "ALL"
+        assert "no-new-privileges" in flags
+        assert ("--pull=never" in flags) is never_pull
+        assert not any(a.startswith("--pull") for a in flags if a != "--pull=never")
+    # The image's own init (s6 ``/init``) must not boot in a container without capabilities.
+    assert cgroup[cgroup.index("--entrypoint"):] == ["--entrypoint", "sleep", "sandbox-img:1", "0"]
+
+
+@pytest.mark.platforms("not macos")
+def test_probe_containers_follow_snap_compat(monkeypatch):
+    """Snap Docker refuses to start any process under no-new-privileges (#9730)."""
+    for probe in _probes(_spawn_with_fake_docker(monkeypatch, lambda cmd: (0, ""), snap_compat=True)):
+        assert "no-new-privileges" not in probe
+
+
+@pytest.mark.platforms("not macos")
+def test_missing_image_under_never_pull_is_asked_again(monkeypatch):
+    """A probe that found no local image says nothing about the host: once the image is loaded, the
+    next sandbox gets its limits."""
+    def missing(cmd):
+        return 125, "docker: Error response from daemon: No such image: sandbox-img:1"
+
+    first = _spawn_with_fake_docker(monkeypatch, missing, extra_args=["--pull=never"])
+    second = _spawn_with_fake_docker(monkeypatch, lambda cmd: (0, ""), extra_args=["--pull=never"])
+
+    limits = [[flag in next(c for c in calls if c[1:3] == ["run", "-d"]) for flag in ("--memory", "--storage-opt")]
+              for calls in (first, second)]
+    assert limits == [[False, False], [True, True]]

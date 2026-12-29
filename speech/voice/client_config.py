@@ -33,7 +33,15 @@ TTS_WIRE_ELEVENLABS = "elevenlabs-tts"
 def _client_direct_enabled() -> bool:
     try:
         from hermes_cli.config import load_config
-        voice_cfg = load_config().get("voice") or {}
+        from hermes_cli.config_read_errors import FailedConfigRead
+        config = load_config()
+        # A file that could not be read is served from an older copy or the defaults: what it
+        # says about the switch is unknown, and relay always works.
+        if isinstance(config, FailedConfigRead):
+            return False
+        voice_cfg = config.get("voice")
+        if voice_cfg is None:
+            voice_cfg = {}
         if not isinstance(voice_cfg, dict):
             return False
         value = voice_cfg.get("client_direct", True)

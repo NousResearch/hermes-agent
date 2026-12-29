@@ -195,3 +195,17 @@ class TestRerankWithLlm:
             result = _rerank_with_llm("test query", candidates)
             assert result[0]["relevance"] == 9
             assert result[0]["score"] == 0.9
+
+
+class TestToolsetScope:
+    """Re-scoped per review: opt-in `code_search` toolset, never in the core schema."""
+
+    def test_opt_in_code_search_toolset_not_core(self):
+        import tools.semantic_search  # noqa: F401  (registers the tool)
+        from tools.toolsets import TOOLSETS, _HERMES_CORE_TOOLS, resolve_toolset
+
+        assert "semantic_search" not in _HERMES_CORE_TOOLS
+        assert "semantic_search" in TOOLSETS["code_search"]["tools"]
+        assert "semantic_search" in resolve_toolset("code_search")
+        assert "semantic_search" not in resolve_toolset("search")
+        assert "semantic_search" not in resolve_toolset("hermes-cli")

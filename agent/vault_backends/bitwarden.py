@@ -87,7 +87,7 @@ class BitwardenLoginBackend(LoginBackend):
         if proc.returncode != 0:
             err = scrub_ansi(proc.stderr or "")
             if "locked" in err.lower() or "session" in err.lower():
-                _unlock.lock(self.name)
+                _unlock.expire(self.name)
                 raise UnlockRequired(self)
             raise RuntimeError(f"bw failed: {err[:200]}")
         return proc.stdout or ""

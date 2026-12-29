@@ -395,7 +395,7 @@ def test_onepassword_unlocks_only_when_a_real_call_works(fake_op_signin, caplog,
         assert all(secret not in " ".join(call["argv"]) for call in calls) and secret not in caplog.text
 
 
-def test_the_agent_cannot_undo_a_lock_the_user_pressed(fake_op_signin):
+def test_the_agent_cannot_undo_a_lock_the_user_pressed(fake_op_signin, monkeypatch):
     """1Password keeps its approval for a while, so without this the agent's next fill silently unlocked again."""
     import tui_gateway.server as srv
     from tools.browser_vault_tool import browser_vault_unlock
@@ -404,6 +404,7 @@ def test_the_agent_cannot_undo_a_lock_the_user_pressed(fake_op_signin):
     (tmp_path / "mode").write_text("app", encoding="utf-8")
     assert json.loads(browser_vault_unlock("onepassword"))["success"]
     srv._methods["vault.lock"](1, {"name": "onepassword"})
+    monkeypatch.setattr(unlock_mod, "_tokens", unlock_mod._token_store())  # Hermes restarts; the app still approves
 
     unlock_mod.set_unlock_prompt_callback(lambda name, display: prompts.append(name) or "")
     assert json.loads(browser_vault_unlock("onepassword"))["error_type"] == "unlock_cancelled"
@@ -411,3 +412,8 @@ def test_the_agent_cannot_undo_a_lock_the_user_pressed(fake_op_signin):
 
     assert srv._methods["vault.unlock"](2, {"name": "onepassword"})["result"]["unlocked"]  # the user's own click
     assert backend.is_unlocked()
+
+    unlock_mod.lock()  # a CLI session ended, which is not the user pressing Lock
+    monkeypatch.setattr(unlock_mod, "_tokens", unlock_mod._token_store())
+    prompts.clear()
+    assert json.loads(browser_vault_unlock("onepassword"))["success"] and not prompts

@@ -125,6 +125,8 @@ is ever typed as browser input.
 - **Desktop or Webapp → Settings → Passwords & Logins**: view saved items, add or
   remove them, and unlock or lock a password manager. Hermes keeps a Settings
   unlock in memory until you select **Lock** or the background gateway stops.
+  After you select **Lock**, the agent has to ask you before that manager opens
+  again, even if Hermes restarted in between.
   Closing the window or tab doesn’t lock the manager. Scheduled jobs and chats
   in that profile can keep using it while the manager’s own session is valid.
   Settings checks the lock state every 30 seconds and when the window regains

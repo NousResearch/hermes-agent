@@ -145,10 +145,12 @@ def _(rid, params: dict) -> dict:
 @_profile_scoped
 def _(rid, params: dict) -> dict:
     """Forget a manager's session token (or every one when ``name`` is omitted)."""
+    from agent.vault_backends.base import external_backend_classes
     from agent.vault_backends.unlock import lock
 
     name = params.get("name")
-    lock(str(name) if name else None)
+    for backend in [str(name)] if name else [cls.name for cls in external_backend_classes()]:
+        lock(backend)
     return _ok(rid, {"locked": True})
 
 

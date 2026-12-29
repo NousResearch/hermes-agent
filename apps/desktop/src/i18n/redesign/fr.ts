@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const frRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      "Cette boîte de réception affiche les résultats que les routines de cet agent envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une routine dans Routines.",
+      "Cette boîte de réception affiche les résultats que les routines envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une routine dans Routines.",
     newResultsTitle: (count: number) => `${count} nouveaux résultats de routines`
   },
   sharedMetrics: {
@@ -718,6 +718,8 @@ export const frRedesign: RedesignOverlay = {
       showAllCount: count => `Afficher les ${count} discussions`
     },
     row: {
+      pinFailed: 'Impossible d’épingler la discussion',
+      unpinFailed: 'Impossible de désépingler la discussion',
       ownedByProfile: profile => `Agent : ${profile}`,
       copyIdFailed: 'Impossible de copier l’ID de discussion',
       sessionActions: 'Actions de discussion',

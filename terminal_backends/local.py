@@ -50,6 +50,7 @@ from terminal_backends.local_pythonpath import (
 from terminal_backends.environment_session_env import (
     _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
 from terminal_backends.local_secret_handoff import SecretHandoff, profile_secret_names
+from terminal_backends.remote_common import COMMAND_ENV_VAR, bash_argv, bash_env_argv
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.profile_env import is_global_env, is_process_home, load_env_file
 from pm.lookup import one_store_lookup
@@ -1244,10 +1245,10 @@ def _complete_posix_group_item(item: _PendingPosixGroupKill, *, sweep: bool, sto
         _stop_foreground_scope_unit(item.proc)
 
 
-def _sleep_until_earliest(earliest_due: float | None) -> None:
+def _sleep_until_earliest(earliest_due: float | None, pause: float = 0.05) -> None:
     if earliest_due is None:
         return
-    sleep_s = min(0.05, max(0.0, earliest_due - time.monotonic()))
+    sleep_s = min(pause, max(0.0, earliest_due - time.monotonic()))
     if sleep_s > 0:
         time.sleep(sleep_s)
 
@@ -1275,9 +1276,12 @@ def _finish_posix_group_kills(
     term_grace_s: float = 1.0,
     kill_wait_s: float = 2.0,
     stop_scopes: bool = False,
+    fast_poll: bool = False,
 ) -> None:
     """Phase 2+3 of POSIX group teardown: share one TERM grace wait across all ``items``, fan out
     SIGKILL to survivors, share one exit wait, then sweep escaped descendants and stop scopes."""
+    # Only capped ripgrep searches opt in. Keep terminal cleanup timing unchanged.
+    pause = 0.001 if fast_poll else 0.05
     waiting = list(items)
     escalated: list[tuple[_PendingPosixGroupKill, float]] = []
 
@@ -1298,7 +1302,8 @@ def _finish_posix_group_kills(
                 earliest_due = due if earliest_due is None else min(earliest_due, due)
         waiting = still_waiting
         if waiting:
-            _sleep_until_earliest(earliest_due)
+            _sleep_until_earliest(earliest_due, pause)
+            pause = min(0.05, pause * 2)
 
     while escalated:
         now = time.monotonic()
@@ -1366,7 +1371,7 @@ def _leader_is_ours(pgid, expected_start) -> bool:
         return True
 
 
-def _kill_process_group_posix(proc) -> None:
+def _kill_process_group_posix(proc, *, fast_poll: bool = False) -> None:
     """TERM the group, wait, KILL, then sweep setsid escapees. Descendants are
     snapshotted BEFORE the first signal — once the wrapper dies they reparent to
     init — and we wait on the group, not the wrapper, which can exit before
@@ -1375,7 +1380,7 @@ def _kill_process_group_posix(proc) -> None:
     time still matches the spawn-time baseline — a recycled PGID is never killed."""
     pending = _start_posix_group_term(proc)
     if pending is not None:
-        _finish_posix_group_kills([pending])
+        _finish_posix_group_kills([pending], fast_poll=fast_poll)
 
 
 def _force_kill_group_posix(proc) -> None:
@@ -1737,8 +1742,14 @@ class LocalEnvironment(HostEnvShell):
             if _IS_WINDOWS and len(cmd_string) > 8_000:
                 command_file, cmd_string = _stage_bash_command(cmd_string, self.get_temp_dir())
             spawn_cwd = self._spawn_cwd()
-            launch = HostLaunch(spawn_cwd, "login" if login else "command", secret_fd >= 0)
-            args = [*agent_job_prefix(cmd_string), *self._launch_prefix(launch), bash, *(["-l"] if login else []), "-c", cmd_string]
+            sandbox = self._launch_prefix(HostLaunch(spawn_cwd, "login" if login else "command", secret_fd >= 0))
+            shell = [bash, *bash_argv(cmd_string, login)[1:]]
+            # Off argv: a `pkill -f`/`pgrep -f` in the command would match (and kill) this shell. Git Bash ships
+            # neither, and a plugin sandbox may start the shell with a cleared environment: both keep argv.
+            if not _IS_WINDOWS and not sandbox:
+                shell = [bash, *bash_env_argv(login)[1:]]
+                run_env[COMMAND_ENV_VAR] = cmd_string
+            args = [*agent_job_prefix(cmd_string), *sandbox, *shell]
             # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
             # its group to the owner-death supervisor and _wait_for_process releases it.
             # Foreground parity with the background scope: an OOM/limit breach inside the

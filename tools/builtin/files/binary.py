@@ -72,6 +72,50 @@ def _has_extension_in(path: str, extensions: frozenset) -> bool:
     return (_strip_sidecar_marker(suffix) or suffix) in extensions
 
 
+# Columnar data formats. A plain-encoded string column has no NUL in its first KB, so the byte
+# sniff alone serves the page bytes as "text". The extension does not decide by itself: real text
+# files carry these suffixes too (a git-lfs pointer, a Csound or GStreamer ``.orc`` source).
+_COLUMNAR_MAGIC: dict[str, tuple[bytes, ...]] = {
+    ".parquet": (b"PAR1",), ".parq": (b"PAR1",), ".orc": (b"ORC",),
+    ".feather": (b"FEA1", b"ARROW1"), ".arrow": (b"ARROW1",),
+}
+
+
+def is_columnar_data(path: str, sample: bytes | None) -> bool:
+    """True when ``path`` has a columnar-data suffix and ``sample`` opens with that format's magic."""
+    return bool(sample) and sample.startswith(_COLUMNAR_MAGIC.get(_lower_suffix(path), ()))
+
+
+def _is_likely_binary_bytes(sample: bytes) -> bool:
+    """Flag NULs, UTF-16 BOMs and invalid UTF-8 while tolerating a cut-off final character."""
+    if not sample:
+        return False
+    if b"\x00" in sample:
+        return True
+    # 0xFF/0xFE never occur in UTF-8, so a UTF-16 BOM is never a boundary cut
+    # (a BOM-only file would otherwise read as one line of U+FFFD).
+    if sample[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return True
+    try:
+        sample.decode("utf-8")
+        return False
+    except UnicodeDecodeError as exc:
+        # UTF-8 sequences are at most 4 bytes: an error starting in the
+        # last 3 bytes with a clean prefix is a boundary cut, not binary.
+        if exc.start >= len(sample) - 3:
+            try:
+                sample[: exc.start].decode("utf-8")
+                return False
+            except UnicodeDecodeError:
+                pass
+        return True
+
+
+def is_binary_sample(path: str, sample: bytes) -> bool:
+    """Check the extension, columnar signature and byte content of a file sample."""
+    return has_binary_extension(path) or is_columnar_data(path, sample) or _is_likely_binary_bytes(sample)
+
+
 def is_sqlite_database(path: str) -> bool:
     """True for ``x.db`` / ``x.sqlite`` / ``x.sqlite3`` paths (not their sidecars).
     Pure string, no I/O."""

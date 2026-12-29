@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from agent.delegation_context import owned_kanban_task
 from agent.prompt_cache_scope import conversation_id
 from agent.model_guidance.follow_through import (
-    FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS, GPT_REPLY_GUIDANCE, UNATTENDED_FOLLOW_THROUGH_GUIDANCE,
+    FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS, GPT_BATCH_GUIDANCE, GPT_REPLY_GUIDANCE, UNATTENDED_FOLLOW_THROUGH_GUIDANCE,
 )
 from agent.prompt_builder import (
     DEFAULT_AGENT_IDENTITY, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
@@ -709,7 +709,7 @@ def _guidance_parts(agent: Any) -> list[str]:
     if follow_through:
         parts.append(follow_through)
         if follow_through is FOLLOW_THROUGH_GUIDANCE and _gets_gpt_reply_guidance(agent):
-            parts.append(GPT_REPLY_GUIDANCE)
+            parts.append(GPT_REPLY_GUIDANCE + ("\n" + GPT_BATCH_GUIDANCE if "execute_code" in agent.valid_tool_names else ""))
         if any(g in (agent.model or "").lower() for g in ("gemini", "gemma")):
             parts.append(GOOGLE_MODEL_OPERATIONAL_GUIDANCE)
     return parts

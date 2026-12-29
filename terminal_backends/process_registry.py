@@ -157,6 +157,7 @@ class ProcessSession:
     watcher_thread_id: str = ""
     watcher_message_id: str = ""                # Triggering message id — reply anchor for topic routing
     watcher_private_to: str = ""                # Asker of the private turn that started it
+    watcher_borrowed_sender: str = ""           # "1": watcher_user_id did not ask for the turn that started it
     watcher_interval: int = 0                   # 0 = no watcher configured
     # Session-db id of the spawning conversation: /new closes it, and its completions must not reach the NEW one.
     parent_session_id: str = ""
@@ -234,9 +235,8 @@ class ProcessSession:
 
 
 # Watcher routing fields, in event-dict key order (``watcher_<key>`` on the session).
-_WATCHER_ROUTE_KEYS = ("platform", "chat_id", "user_id", "user_name", "thread_id", "message_id", "private_to")
-# Session fields persisted verbatim in the crash-recovery checkpoint (plus
-# ``session_id``; ``command`` is redacted and ``owner_task_id`` defaulted on write).
+_WATCHER_ROUTE_KEYS = ("platform", "chat_id", "user_id", "user_name", "thread_id", "message_id", "private_to", "borrowed_sender")
+# Session fields persisted verbatim in the crash-recovery checkpoint (plus ``session_id``; ``command`` is redacted, ``owner_task_id`` defaulted).
 _CHECKPOINT_FIELDS = (
     "command", "pid", "pid_scope", "host_start_time", "systemd_unit", "wsl_chain", "cwd",
     "started_at", "task_id", "owner_task_id", "session_key",
@@ -1144,6 +1144,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # failed, so a waiter never parks forever). A duplicate leaves the event to it.
             if was_running or not session._finish_claimed:
                 session._completion_event.set()
+        session.env_ref = None  # a sandbox nobody else holds closes now (``retire_env``)
         return was_running
 
     def arm_completion_notice(self, session: ProcessSession) -> None:
@@ -1930,11 +1931,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             return any(not s.exited and predicate(s) for s in self._running.values())
 
     def has_active_processes(self, task_id: str) -> bool:
-        """Whether any process for ``task_id`` is still running. Ownership is
-        ``owner_task_id`` (the raw spawning id) like the other task-scoped queries:
-        ``task_id`` on a session is the collapsed container key, shared across
-        turns and delegate children, so a container-key match alone would miss a
-        delegate child's own background work (#120546)."""
+        """Whether any process for ``task_id`` is still running. Ownership is ``owner_task_id`` (the raw spawning id)
+        like the other task-scoped queries: ``task_id`` on a session is the collapsed container key, shared across turns
+        and delegate children, so a container-key match alone would miss a child's own background work (#120546)."""
         return self._any_running(lambda s: s.owner_task_id == task_id)
 
     def running_owned_by(self, owner_task_id: str) -> list[ProcessSession]:

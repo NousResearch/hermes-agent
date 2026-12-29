@@ -1,6 +1,9 @@
 """Unit tests for the Slack Block Kit renderer (pure function, no adapter)."""
 
+import pytest
+
 from plugins.platforms.slack.block_kit import (
+    _inline_elements,
     MAX_BLOCKS,
     MAX_SECTION_TEXT,
     render_blocks,
@@ -53,6 +56,38 @@ class TestInlineFormatting:
         assert links[0]["text"] == "GitLab #1"
         assert not any("<https://" in (e.get("text") or "") for e in els)
         assert any(e.get("style", {}).get("code") for e in els)
+
+    def test_bracketed_markdown_label_becomes_link_element(self):
+        """rich_text link text keeps a label's balanced/escaped brackets instead of leaving raw markdown."""
+        blocks = render_blocks("- [[Fix] Harden tokens](https://e.com/1) and [\\[16\\]](https://e.com/2)")
+        els = next(b for b in blocks if b["type"] == "rich_text")["elements"][0]["elements"][0]["elements"]
+        links = [(e["url"], e["text"]) for e in els if e.get("type") == "link"]
+        assert links == [("https://e.com/1", "[Fix] Harden tokens"), ("https://e.com/2", "[16]")]
+        assert not any("](" in (e.get("text") or "") for e in els)
+
+    def test_emoji_shortcodes_become_emoji_elements(self):
+        """rich_text text is literal, so ``:name:`` must be an ``emoji`` element; code spans, link
+        text/url and colon-separated prose (times, module paths) stay as written."""
+        blocks = render_blocks(
+            "- Done :white_check_mark: **bold :tada:** `:tada:` at 10:30:45 via pkg:mod:fn [:x: y](https://e.com/:x:/z)"
+        )
+        els = next(b for b in blocks if b["type"] == "rich_text")["elements"][0]["elements"][0]["elements"]
+        assert [e["name"] for e in els if e["type"] == "emoji"] == ["white_check_mark", "tada"]
+        assert {"type": "text", "text": ":tada:", "style": {"code": True}} in els
+        assert {"type": "link", "url": "https://e.com/:x:/z", "text": ":x: y"} in els
+        assert any("10:30:45 via pkg:mod:fn" in (e.get("text") or "") for e in els)
+
+    @pytest.mark.parametrize("text", [
+        "see https://e.com/a/:id:/edit", "![chart](https://e.com/plot?q=:id:)", '[Chart](https://e.com/plot?q=:id: "Plot")',
+        "[Use `foo`](https://e.com?q=:id:)", "``a `b` :id: c``"])
+    def test_shortcode_shapes_in_urls_and_code_stay_literal(self, text):
+        section = _inline_elements(f"{text} :tada:")
+        assert [e["name"] for e in section if e["type"] == "emoji"] == ["tada"]
+
+    def test_long_unfinished_shortcode_is_linear(self):
+        """A quadratic name match needs minutes on this input and trips the per-file timeout."""
+        text = ":" + "a" * 200_000
+        assert _inline_elements(text) == [{"type": "text", "text": text}]
 
     def test_slack_mentions_in_bullet_are_not_links(self):
         """Mentions must become mention elements, never link elements.

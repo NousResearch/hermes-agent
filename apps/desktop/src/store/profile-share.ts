@@ -22,7 +22,7 @@ import { translateNow } from '@/i18n'
 import { UnsupportedProfileExportRouteError } from '@/lib/browser-profile'
 import { dropBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
 import { BrowserApiError } from '@/lib/browser-transport'
-import { modePref, skinPref, type ThemeMode } from '@/themes/context'
+import { exportedSkin, modePref, skinPref, type ThemeMode } from '@/themes/context'
 import { BUILTIN_THEMES } from '@/themes/presets'
 import type { DesktopTheme } from '@/themes/types'
 import { $userThemes, installUserTheme, resolveTheme } from '@/themes/user-themes'
@@ -48,9 +48,9 @@ const OVERLAY_VERSION = 1
  * The layout tree is global (one window layout, not per-profile) — it rides
  * along so the receiver can opt into the sender's whole interface.
  */
-export function buildDesktopOverlay(profile: string): ProfileDesktopOverlay {
+export function buildDesktopOverlay(profile: string, connectionId?: null | string): ProfileDesktopOverlay {
   const key = normalizeProfileKey(profile)
-  const skin = skinPref.resolve(key)
+  const skin = exportedSkin(key, connectionId)
   const mode = modePref.resolve(key)
 
   // Bundle the full definition of any non-built-in theme the skin points at,
@@ -197,9 +197,11 @@ export async function runExportProfileFlow(
   const progress = notify({ durationMs: 0, message: target, title: translateNow('preview.reportExport.exporting') })
 
   try {
+    const connectionId = options?.connectionId || getApiRequestConnection()
+
     const saved = await download(target, {
-      connectionId: options?.connectionId || getApiRequestConnection(),
-      extraFiles: { [DESKTOP_OVERLAY_FILENAME]: JSON.stringify(buildDesktopOverlay(target), null, 2) },
+      connectionId,
+      extraFiles: { [DESKTOP_OVERLAY_FILENAME]: JSON.stringify(buildDesktopOverlay(target, connectionId), null, 2) },
       title: translateNow('profiles.exportProfile')
     })
 

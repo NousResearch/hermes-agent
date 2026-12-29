@@ -16,6 +16,7 @@ export const overlaysEn = {
       deny: 'Deny',
       tell: 'No, and tell Hermes what to do instead',
       tellHint: 'type what Hermes should do instead · Enter deny and send · Esc back',
+      spendTitle: '💳 start this paid video?',
       // The card for a new scheduled job: its body is the job description, not a command.
       schedule: {
         title: '⏰ schedule this job?',
@@ -41,6 +42,8 @@ export const overlaysEn = {
       other: 'Other (type your answer)',
       skipped: '(skipped)',
       toggle: 'Space toggle',
+      page: (from: number, to: number, total: number, letterKey: string) =>
+        `question lines ${from}–${to} of ${total} · ${letterKey}Alt+PgDn for the rest`,
       confirmAndContinue: 'confirm and continue',
       lockAnswer: 'lock answer',
       typingHint: (enterAction: string) => `Enter ${enterAction} · Esc back`,

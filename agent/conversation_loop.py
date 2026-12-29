@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
+from agent.error_surface import auth_kind
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
 from agent.iteration_budget import allows_another_model_call
 from agent.message_metadata import append_message, without_persistence_fields
@@ -522,7 +523,7 @@ def _is_nous_inference_route(provider: str, base_url: str) -> bool:
 
 
 def _billing_or_entitlement_message(
-    *, capability: str, provider: str, base_url: str, model: str, unverified: bool = False
+    *, capability: str, provider: str, base_url: str, model: str, unverified: bool = False, oauth: bool = True
 ) -> str:
     if _is_nous_inference_route(provider, base_url):
         return _nous_entitlement_message(capability, billing=True)
@@ -532,8 +533,8 @@ def _billing_or_entitlement_message(
 
     # Anthropic Pro/Max OAuth surfaces "extra usage" exhaustion as a hard 400 — "add credits"
     # does not apply. ``unverified`` (#82154): the same 400 is returned for a server-side
-    # content-filter rejection, so hedge and name the other cause.
-    if (provider or "").strip().lower() == "anthropic":
+    # content-filter rejection, so hedge and name the other cause. An API key (not ``oauth``) has no subscription.
+    if oauth and (provider or "").strip().lower() == "anthropic":
         switch = (
             "You can also switch to an Anthropic API key or another provider with "
             "/model <model> --provider <provider>."
@@ -643,7 +644,7 @@ def _usage_window_refusal(agent, classified, api_messages=None) -> tuple[str, Op
 def _billing_failure_result(
     *, classified, summary: str, messages, api_call_count: int, provider: str, base_url, model: str,
     guidance: Optional[str] = None,
-    usage_window: tuple[str, Optional[float], Optional[dict]] = ("", None, None),
+    usage_window: tuple[str, Optional[float], Optional[dict]] = ("", None, None), oauth: bool = True,
 ) -> dict:
     """Structured terminal result for a billing-classified failure — the single construction
     point for the non-retryable abort and max-retries paths (#82154). A usage-window refusal
@@ -652,8 +653,7 @@ def _billing_failure_result(
     if guidance is None and not (tuple(usage_window) + ("",))[0]:  # a window refusal is its own message: no portal fetch
         guidance = _billing_or_entitlement_message(
             capability="model access", provider=provider, base_url=str(base_url), model=model,
-            unverified=unverified,
-        )
+            unverified=unverified, oauth=oauth)
     usage_window_message, usage_window_resets_at, usage_limit = (tuple(usage_window) + (None, None, None))[:3]
     final = usage_window_message or (
         _billing_terminal_label(summary, unverified) + (f"\n\n{guidance}" if guidance else ""))
@@ -683,7 +683,7 @@ def _print_billing_or_entitlement_guidance(
 ) -> bool:
     return _print_guidance(agent, _billing_or_entitlement_message(
         capability=capability, provider=provider, base_url=base_url, model=model,
-        unverified=unverified,
+        unverified=unverified, oauth=auth_kind(provider, agent) == "oauth",
     ))
 
 
@@ -1030,12 +1030,13 @@ _canon_args_cache_bytes = 0
 
 def _canonicalize_tool_call_arguments(arg_str: str) -> str:
     """Canonical wire form of a tool-call arguments JSON string; raises on malformed input
-    (the caller falls back to ``_repair_tool_call_arguments``)."""
+    (the caller falls back to ``_repair_tool_call_arguments``). Non-ASCII stays literal, as the
+    model wrote it: ``\\uXXXX`` escapes cost several times the tokens."""
     global _canon_args_cache_bytes
     cached = _CANON_ARGS_CACHE.get(arg_str)
     if cached is not None:
         return cached
-    canonical = json.dumps(json.loads(arg_str), separators=(",", ":"), sort_keys=True)
+    canonical = json.dumps(json.loads(arg_str), separators=(",", ":"), sort_keys=True, ensure_ascii=False)
     _CANON_ARGS_CACHE[arg_str] = canonical
     _canon_args_cache_bytes += len(arg_str) + len(canonical)
     while len(_CANON_ARGS_CACHE) > _CANON_ARGS_CACHE_MAX or (
@@ -1074,7 +1075,8 @@ def _canonicalize_api_tool_calls(api_messages) -> None:
                 try:
                     args = _canonicalize_tool_call_arguments(fn["arguments"])
                 except Exception:
-                    args = _repair_tool_call_arguments(fn["arguments"], fn.get("name", "?"))
+                    # Canonicalized too, so the surrogate pass after this sees a lone ``\\udXXX`` half.
+                    args = _canonicalize_tool_call_arguments(_repair_tool_call_arguments(fn["arguments"], fn.get("name", "?")))
                 # Copy-on-write as defense in depth: callers may pass shallow copies, and
                 # writing into a shared tc["function"] rewrote the stored turn with "{}"
                 # on the unrepairable path (#80498).

@@ -138,7 +138,9 @@ import { createBundleSkewChecker } from './bundle-skew'
 import {
   BUNDLE_SWAP_RELAUNCH_FAILSAFE_MS,
   detectBundleSwap,
-  relaunchIntoSwappedBundle
+  relaunchIntoSwappedBundle,
+  restartIntoSwappedBundle,
+  type SwappedBundleRestartHost
 } from './bundle-swap'
 import { bundleSwapRelaunchArgs } from './bundle-swap-relaunch'
 import { CHALLENGE_PARTITION } from './challenge-window'
@@ -2694,6 +2696,15 @@ const updateHoldScreen = createUpdateHoldScreen({
 const clearUpdateHold = updateHoldScreen.clear
 const showUpdateHold = updateHoldScreen.show
 
+const swappedBundleRestart: SwappedBundleRestartHost = {
+  relaunchArgs: () => bundleSwapRelaunchArgs(process.argv.slice(1), { log: rememberLog }),
+  isQuitting: () => quitInProgress || rendererTeardownInProgress(),
+  relaunch: args => relaunchApp(relauncher, { args }),
+  markCleanExit: () => markSandboxCleanExit(app.getPath('userData'), windowsSandboxFallbackSticky),
+  exit: () => void exitAfterBackendShutdown(0),
+  log: rememberLog
+}
+
 // Block until no live update is in progress (or we hit the wait timeout).
 // Emits a boot-progress phase so the renderer shows "Update in progress…"
 // rather than a frozen splash. Returns true if it parked at all.
@@ -2798,18 +2809,12 @@ async function waitForUpdateToFinish() {
   } else if (
     // With unsaved edits this build carries on, as it does when the relaunch fails.
     await relaunchIntoSwappedBundle({
+      ...swappedBundleRestart,
       isPackaged: IS_PACKAGED,
       argv: process.argv,
       running: INSTALL_STAMP,
       resourcesPath: process.resourcesPath,
-      relaunchArgs: () => bundleSwapRelaunchArgs(process.argv.slice(1), { log: rememberLog }),
-      hasUnsavedEdits: () => Boolean(mergeActiveWork(activeWorkByWebContents.values()).unsavedFiles),
-      relaunch: args => relaunchApp(relauncher, { args }),
-      exit: () => {
-        markSandboxCleanExit(app.getPath('userData'), windowsSandboxFallbackSticky)
-        void exitAfterBackendShutdown(0)
-      },
-      log: rememberLog
+      hasUnsavedEdits: () => Boolean(mergeActiveWork(activeWorkByWebContents.values()).unsavedFiles)
     })
   ) {
     await advanceBootProgress('backend.update-restart', 'Restarting Hermes to load the updated app…', 14)
@@ -15890,17 +15895,9 @@ ipcMain.handle('hermes:version', async (_event, scope?: { connectionId?: string;
 // The About page's "Restart Hermes" button (shown when bundleSwapPending):
 // load the already-swapped bundle without asking the user to quit manually.
 // The relaunch re-executes by path, so the fresh process loads the bundle now there.
-ipcMain.handle('hermes:app:relaunch', async () => {
-  const args = await bundleSwapRelaunchArgs(process.argv.slice(1), { log: rememberLog })
-
-  if (await declinedRestartForUnsavedEdits()) {
-    return
-  }
-
-  rememberLog('[updates] renderer requested an app relaunch (swapped bundle pending)')
-  relaunchApp(relauncher, { args })
-  void exitAfterBackendShutdown(0)
-})
+ipcMain.handle('hermes:app:relaunch', () =>
+  restartIntoSwappedBundle({ ...swappedBundleRestart, declinedForUnsavedEdits: () => declinedRestartForUnsavedEdits() })
+)
 
 const readLatestSyncReceipt = createSyncReceiptReader(HERMES_HOME)
 ipcMain.handle('hermes:sync-status', () => readLatestSyncReceipt())

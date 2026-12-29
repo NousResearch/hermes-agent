@@ -4,7 +4,12 @@ import path from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { BUNDLE_SWAP_RELAUNCH_FLAG, relaunchIntoSwappedBundle } from './bundle-swap'
+import {
+  BUNDLE_SWAP_RELAUNCH_FLAG,
+  relaunchIntoSwappedBundle,
+  restartIntoSwappedBundle,
+  type SwappedBundleRestartHost
+} from './bundle-swap'
 import { bundleSwapRelaunchArgs, type BundleSwapRelaunchHost, usernsSandboxAvailable } from './bundle-swap-relaunch'
 import {
   decideWindowsSandboxLaunch,
@@ -90,46 +95,101 @@ describe('bundleSwapRelaunchArgs', () => {
   })
 })
 
-describe('relaunchIntoSwappedBundle', () => {
-  function gate(unsaved: { edits: boolean }, relaunchArgs: () => Promise<string[]>) {
+describe('restarting into a swapped bundle', () => {
+  function restartHost(relaunchArgs: () => Promise<string[]>, state: { edits: boolean; quitting: boolean }) {
+    const events: unknown[] = []
+
+    const host = {
+      relaunchArgs,
+      isQuitting: () => state.quitting,
+      relaunch: (relaunched: string[]) => void events.push(relaunched),
+      markCleanExit: () => void events.push('clean exit'),
+      exit: () => void events.push('exit'),
+      log: () => undefined
+    }
+
+    return { events, host }
+  }
+
+  function atUpdateGate(host: SwappedBundleRestartHost, state: { edits: boolean }) {
     const resourcesPath = tempDir()
     const stamp = { commit: 'b'.repeat(40), builtAt: '2' }
     fs.writeFileSync(path.join(resourcesPath, 'install-stamp.json'), JSON.stringify(stamp))
-    const events: unknown[] = []
 
-    const result = relaunchIntoSwappedBundle({
+    return relaunchIntoSwappedBundle({
+      ...host,
       isPackaged: true,
       argv: ['/opt/hermes/hermes', ...ARGV],
       running: { commit: 'a'.repeat(40), builtAt: '1' },
       resourcesPath,
-      relaunchArgs,
-      hasUnsavedEdits: () => unsaved.edits,
-      relaunch: relaunched => events.push(relaunched),
-      exit: () => events.push('exit'),
-      log: () => undefined
+      hasUnsavedEdits: () => state.edits
     })
-
-    return { events, result }
   }
 
-  it('restarts a sandboxed app with its launch arguments and the one-shot flag, then exits', async () => {
-    const { events, result } = gate({ edits: false }, () => args(ARGV, { platform: 'darwin' }))
+  const fromAboutPage = (host: SwappedBundleRestartHost, state: { edits: boolean }) =>
+    restartIntoSwappedBundle({ ...host, declinedForUnsavedEdits: async () => state.edits })
 
-    expect(await result).toBe(true)
-    expect(events).toEqual([[...ARGV, BUNDLE_SWAP_RELAUNCH_FLAG], 'exit'])
-  })
+  const sandboxed = () => args(ARGV, { platform: 'darwin' })
 
-  it('stays up when an edit is typed while the sandbox is being probed', async () => {
-    const unsaved = { edits: false }
+  describe.each([
+    ['the update gate', atUpdateGate, [...ARGV, BUNDLE_SWAP_RELAUNCH_FLAG]],
+    ['the About page', fromAboutPage, ARGV]
+  ])('from %s', (_name, restart, relaunched) => {
+    it('keeps the launch arguments and records a clean exit before leaving', async () => {
+      const state = { edits: false, quitting: false }
+      const { events, host } = restartHost(sandboxed, state)
 
-    const { events, result } = gate(unsaved, async () => {
-      unsaved.edits = true
-
-      return []
+      await restart(host, state)
+      expect(events).toEqual([relaunched, 'clean exit', 'exit'])
     })
 
-    expect(await result).toBe(false)
+    it.each(['edits', 'quitting'] as const)('does not relaunch when %s begins during the sandbox probe', async key => {
+      const state = { edits: false, quitting: false }
+      let finishProbe: (probed: string[]) => void = () => undefined
+      const { events, host } = restartHost(() => new Promise(resolve => (finishProbe = resolve)), state)
+
+      const restarting = restart(host, state)
+      await Promise.resolve()
+      state[key] = true
+      finishProbe([])
+      await restarting
+      expect(events).toEqual([])
+    })
+
+    it('records nothing when the relaunch cannot be scheduled', async () => {
+      const state = { edits: false, quitting: false }
+      const { events, host } = restartHost(sandboxed, state)
+
+      const relaunch = () => {
+        throw new Error('spawn failed')
+      }
+
+      await restart({ ...host, relaunch }, state).catch(() => undefined)
+      expect(events).toEqual([])
+    })
+  })
+
+  it('does not relaunch when the user quits while the unsaved-edits question is open', async () => {
+    const state = { edits: false, quitting: false }
+    const { events, host } = restartHost(sandboxed, state)
+
+    const declinedForUnsavedEdits = async () => {
+      state.quitting = true
+
+      return false
+    }
+
+    await restartIntoSwappedBundle({ ...host, declinedForUnsavedEdits })
     expect(events).toEqual([])
+  })
+
+  it('tells the update gate whether to park or to go on booting', async () => {
+    const state = { edits: false, quitting: false }
+    const { host } = restartHost(sandboxed, state)
+
+    expect(await atUpdateGate(host, state)).toBe(true)
+    state.edits = true
+    expect(await atUpdateGate(host, state)).toBe(false)
   })
 })
 

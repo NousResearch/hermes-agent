@@ -83,21 +83,29 @@ export const BUNDLE_SWAP_RELAUNCH_FLAG = '--hermes-bundle-swap-relaunched'
 // banner than a window that never comes back.
 export const BUNDLE_SWAP_RELAUNCH_FAILSAFE_MS = 15_000
 
-export interface BundleSwapRelaunchHost {
+/** What both restarts into a swapped bundle need: the update gate's and the About page's. */
+export interface SwappedBundleRestartHost {
+  /** The arguments the new build starts with. */
+  relaunchArgs: () => Promise<string[]>
+  /** Read after every wait: a quit or backend shutdown that began meanwhile must not reopen the app. */
+  isQuitting: () => boolean
+  /** Schedule a relaunch with these args (may throw). */
+  relaunch: (args: string[]) => void
+  /** The exit below skips before-quit, so record that this boot was ended on purpose. */
+  markCleanExit: () => void
+  /** Exit after shutting the backend down (the relaunch lands on exit). */
+  exit: () => void
+  log: (line: string) => void
+}
+
+export interface BundleSwapRelaunchHost extends SwappedBundleRestartHost {
   isPackaged: boolean
   argv: string[]
   /** The stamp this process was built with. */
   running: BundleSwapStamp | null
   resourcesPath: string
-  /** The arguments the new build starts with. */
-  relaunchArgs: () => Promise<string[]>
   /** Read after `relaunchArgs` settles: an edit typed during that wait must stop the restart. */
   hasUnsavedEdits: () => boolean
-  /** Schedule a relaunch with these args (may throw). */
-  relaunch: (args: string[]) => void
-  /** Exit after shutting the backend down (the relaunch lands on exit). */
-  exit: () => void
-  log: (line: string) => void
 }
 
 // The detached updater swaps the packaged bundle on disk AFTER `hermes update`
@@ -128,7 +136,7 @@ export async function relaunchIntoSwappedBundle(host: BundleSwapRelaunchHost): P
 
   const args = await host.relaunchArgs()
 
-  if (host.hasUnsavedEdits()) {
+  if (host.isQuitting() || host.hasUnsavedEdits()) {
     return false
   }
 
@@ -144,7 +152,24 @@ export async function relaunchIntoSwappedBundle(host: BundleSwapRelaunchHost): P
     return false
   }
 
+  host.markCleanExit()
   host.exit()
 
   return true
+}
+
+/** The About page's "Restart Hermes". A relaunch that throws rejects, so the page can say so. */
+export async function restartIntoSwappedBundle(
+  host: SwappedBundleRestartHost & { declinedForUnsavedEdits: () => Promise<unknown> }
+): Promise<void> {
+  const args = await host.relaunchArgs()
+
+  if ((await host.declinedForUnsavedEdits()) || host.isQuitting()) {
+    return
+  }
+
+  host.log('[updates] renderer requested an app relaunch (swapped bundle pending)')
+  host.relaunch(args)
+  host.markCleanExit()
+  host.exit()
 }

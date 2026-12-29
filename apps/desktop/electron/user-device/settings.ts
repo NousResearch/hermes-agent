@@ -42,11 +42,17 @@ export function dialedRoute<C extends ResolvedConnectionDescriptor>(
   route: { connectionId?: string },
   connection: C
 ): C & { connectionId?: string; deviceTarget?: string } {
+  const named = route.connectionId ? { connectionId: route.connectionId } : {}
+
+  if (!isLightVariant()) {
+    return { ...connection, ...named }
+  }
+
   const id = route.connectionId ?? resolvedConnectionId(registry, connection)
   const row = registry.connections.find(entry => entry.id === id)
   const { connectionId: _matched, ...target } = row ? dialedSource(row) : {}
 
-  return { ...connection, ...target, ...(route.connectionId ? { connectionId: route.connectionId } : {}) }
+  return { ...connection, ...target, ...named }
 }
 
 export const USER_DEVICE_SETTINGS_FILE = 'user-device.json'

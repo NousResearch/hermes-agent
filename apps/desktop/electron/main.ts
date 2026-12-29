@@ -2797,15 +2797,15 @@ async function waitForUpdateToFinish() {
     rememberLog('[updates] proceeding with backend start over a held update (user chose Start anyway); no relaunch')
   } else if (
     // With unsaved edits this build carries on, as it does when the relaunch fails.
-    !mergeActiveWork(activeWorkByWebContents.values()).unsavedFiles && await relaunchIntoSwappedBundle({
+    await relaunchIntoSwappedBundle({
       isPackaged: IS_PACKAGED,
       argv: process.argv,
       running: INSTALL_STAMP,
       resourcesPath: process.resourcesPath,
-      relaunch: async extra =>
-        relaunchApp(relauncher, { args: [...(await bundleSwapRelaunchArgs(process.argv.slice(1), { log: rememberLog })), ...extra] }),
+      relaunchArgs: () => bundleSwapRelaunchArgs(process.argv.slice(1), { log: rememberLog }),
+      hasUnsavedEdits: () => Boolean(mergeActiveWork(activeWorkByWebContents.values()).unsavedFiles),
+      relaunch: args => relaunchApp(relauncher, { args }),
       exit: () => {
-        // app.exit() skips before-quit, where a deliberate exit mid-boot is recorded.
         markSandboxCleanExit(app.getPath('userData'), windowsSandboxFallbackSticky)
         void exitAfterBackendShutdown(0)
       },
@@ -15891,12 +15891,14 @@ ipcMain.handle('hermes:version', async (_event, scope?: { connectionId?: string;
 // load the already-swapped bundle without asking the user to quit manually.
 // The relaunch re-executes by path, so the fresh process loads the bundle now there.
 ipcMain.handle('hermes:app:relaunch', async () => {
+  const args = await bundleSwapRelaunchArgs(process.argv.slice(1), { log: rememberLog })
+
   if (await declinedRestartForUnsavedEdits()) {
     return
   }
 
   rememberLog('[updates] renderer requested an app relaunch (swapped bundle pending)')
-  relaunchApp(relauncher, { args: await bundleSwapRelaunchArgs(process.argv.slice(1), { log: rememberLog }) })
+  relaunchApp(relauncher, { args })
   void exitAfterBackendShutdown(0)
 })
 
@@ -16858,9 +16860,6 @@ app.on('before-quit', event => {
   }
 
   // Clean quit mid-boot should not trip next-launch --no-sandbox (#38216).
-  // FATAL GPU aborts skip before-quit, leaving the `booting` marker in place.
-  // Keyed on sticky (not active): a manual --no-sandbox run still records a
-  // clean quit, while an engaged fallback keeps its sticky marker.
   markSandboxCleanExit(app.getPath('userData'), windowsSandboxFallbackSticky)
 
   // The always-on-top overlay isn't a "real" app window; close it so a stray

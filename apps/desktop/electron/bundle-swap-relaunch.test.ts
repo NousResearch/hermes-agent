@@ -53,27 +53,6 @@ describe('bundleSwapRelaunchArgs', () => {
     expect(await args(ARGV, { platform })).toEqual(ARGV)
   })
 
-  it('relaunches through the update gate with the launch arguments and the one-shot flag only', async () => {
-    const resourcesPath = tempDir()
-    fs.writeFileSync(
-      path.join(resourcesPath, 'install-stamp.json'),
-      JSON.stringify({ commit: 'b'.repeat(40), builtAt: '2' })
-    )
-    const relaunch = vi.fn()
-
-    await relaunchIntoSwappedBundle({
-      isPackaged: true,
-      argv: ['/opt/hermes/hermes', ...ARGV],
-      running: { commit: 'a'.repeat(40), builtAt: '1' },
-      resourcesPath,
-      relaunch: async extra => relaunch([...(await args(ARGV, { platform: 'darwin' })), ...extra]),
-      exit: () => undefined,
-      log: () => undefined
-    })
-
-    expect(relaunch).toHaveBeenCalledWith([...ARGV, BUNDLE_SWAP_RELAUNCH_FLAG])
-  })
-
   it('adds nothing when the helper beside the executable is setuid root', async () => {
     const lstat = vi.fn(() => ROOT_HELPER)
 
@@ -108,6 +87,49 @@ describe('bundleSwapRelaunchArgs', () => {
   ])('keeps the choice this launch already made with %s', async (_name, argv, env) => {
     expect(await args(argv, { env })).toEqual(argv)
     expect(await args(argv, { env, usernsSandboxAvailable: async () => true })).toEqual(argv)
+  })
+})
+
+describe('relaunchIntoSwappedBundle', () => {
+  function gate(unsaved: { edits: boolean }, relaunchArgs: () => Promise<string[]>) {
+    const resourcesPath = tempDir()
+    const stamp = { commit: 'b'.repeat(40), builtAt: '2' }
+    fs.writeFileSync(path.join(resourcesPath, 'install-stamp.json'), JSON.stringify(stamp))
+    const events: unknown[] = []
+
+    const result = relaunchIntoSwappedBundle({
+      isPackaged: true,
+      argv: ['/opt/hermes/hermes', ...ARGV],
+      running: { commit: 'a'.repeat(40), builtAt: '1' },
+      resourcesPath,
+      relaunchArgs,
+      hasUnsavedEdits: () => unsaved.edits,
+      relaunch: relaunched => events.push(relaunched),
+      exit: () => events.push('exit'),
+      log: () => undefined
+    })
+
+    return { events, result }
+  }
+
+  it('restarts a sandboxed app with its launch arguments and the one-shot flag, then exits', async () => {
+    const { events, result } = gate({ edits: false }, () => args(ARGV, { platform: 'darwin' }))
+
+    expect(await result).toBe(true)
+    expect(events).toEqual([[...ARGV, BUNDLE_SWAP_RELAUNCH_FLAG], 'exit'])
+  })
+
+  it('stays up when an edit is typed while the sandbox is being probed', async () => {
+    const unsaved = { edits: false }
+
+    const { events, result } = gate(unsaved, async () => {
+      unsaved.edits = true
+
+      return []
+    })
+
+    expect(await result).toBe(false)
+    expect(events).toEqual([])
   })
 })
 

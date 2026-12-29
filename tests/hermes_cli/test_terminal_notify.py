@@ -62,6 +62,15 @@ def test_turn_outcome_matches_the_tui():
         "error", "429")
     assert _program_outcome({"failed": True, "partial": True, "error": "429", "final_response": "half"}) == (
         "done", "")
+    # A cut-off turn has no ``failed`` key (``partial_result``): the same kept-text rule applies.
+    from agent.turn_truncation import partial_result
+    assert _program_outcome(partial_result([], 3, "cut off")) == ("error", "cut off")
+    assert _program_outcome(partial_result([], 3, "", "cut off")) == ("error", "cut off")
+    assert _program_outcome(partial_result([], 3, "half an answer", "cut off")) == ("done", "")
+    # The iteration limit's summary is a reply, and so is text a turn at the limit already had.
+    at_limit = {"completed": False, "partial": False, "failed": False, "final_response": "so far"}
+    assert _program_outcome({**at_limit, "turn_exit_reason": "max_iterations_reached(3/3)"}) == ("done", "")
+    assert _program_outcome({**at_limit, "turn_exit_reason": "fallback_prior_turn_content"}) == ("done", "")
 
 
 def test_program_status_follows_the_screen_through_one_owner(monkeypatch):

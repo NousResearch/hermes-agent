@@ -320,8 +320,9 @@ def sender_may_see_activity(adapter: Any, event: Any) -> bool:
     linked as a secondary device on the owner's own number — ``sendTyping`` went to an unauthorized
     contact as the owner, and only then was the message dropped (#149024). Internal events are
     admitted without an allowlist, and a missing runner or a raising verdict keeps the activity:
-    this probe must never be the reason a conversation loses its status bubble. A config outage does
-    not keep it: the runner refuses that turn."""
+    this probe must never be the reason a conversation loses its status bubble. A config outage
+    hides it but is no verdict, so it is not kept: a turn the runner then admits asks again before its
+    error notice and completion hook."""
     if not isinstance(event, MessageEvent) or getattr(event, "internal", False):
         return True
     runner = getattr(adapter, "gateway_runner", None)
@@ -331,7 +332,8 @@ def sender_may_see_activity(adapter: Any, event: Any) -> bool:
     source = getattr(event, "source", None)
     if source is None or not callable(check):
         return True
-    # One verdict per event: the start and complete hooks must agree (no ✅ without its 👀).
+    # One verdict per event: the start and complete hooks must agree (no ✅ without its 👀), except after
+    # an outage, where completing the turn matters more.
     cached = getattr(event, "_activity_authorized", None)
     if cached is not None:
         return cached
@@ -343,9 +345,9 @@ def sender_may_see_activity(adapter: Any, event: Any) -> bool:
         with launch_scope() if callable(launch_scope) else contextlib.nullcontext():
             # A /mute'd chat sees no typing or 👀 either: its message will be dropped too.
             verdict = bool(check(source)) and not (callable(muted) and muted(event) is True)
-    except ConfigBackendUnavailable:  # a SystemExit: it would end the gateway loop; the runner refuses the turn
+    except ConfigBackendUnavailable:  # a SystemExit: it would end the gateway loop
         logger.debug("Activity authorization probe met a config outage; no typing/reactions", exc_info=True)
-        verdict = False
+        return False
     except Exception:
         logger.debug("Activity authorization probe failed; keeping typing/reactions", exc_info=True)
         verdict = True
@@ -678,8 +680,8 @@ async def authorization_ready(adapter: Any, joined: Any = None) -> bool:
     (``check.prepare``: a cold or reloading secret-source pull) before an async adapter entry calls
     the synchronous predicate, so a button tap or inline query is judged on the loaded policy
     (#152902). Always True: it only waits. Call the predicate right after it, with no ``await`` between:
-    after a failed pull it is answered from that pull instead of pulling again on the loop. *joined* is
-    :func:`join_authorization`'s result."""
+    after a failed pull it is answered from that pull instead of pulling again on the loop (a policy that
+    could not be prepared twice in a row is still read there). *joined* is :func:`join_authorization`'s result."""
     prepare = getattr(getattr(adapter, "_authorization_check", None), "prepare", None)
     if callable(prepare):
         with contextlib.suppress(Exception):  # health: allow BLE001 -- the predicate meets it

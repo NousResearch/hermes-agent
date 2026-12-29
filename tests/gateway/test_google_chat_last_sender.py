@@ -129,3 +129,35 @@ async def test_a_config_outage_in_the_activity_check_ends_the_turn_not_the_loop(
     adapter._message_handler.assert_awaited_once()
     adapter.send_typing.assert_not_awaited()
     assert "session" not in adapter._active_sessions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later_verdict, notices", [(True, 1), (False, 0), ("outage", 0)])
+async def test_an_admitted_turn_is_finished_after_a_passing_outage_in_the_activity_check(
+        tmp_path, later_verdict, notices):
+    """The activity verdict also gates the error notice and the completion step. An outage is not a
+    denial: once the config is readable again, a turn the runner admitted still reports its failure."""
+    from types import SimpleNamespace
+
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    adapter = _adapter(tmp_path)
+    adapter.send_typing, adapter.send = AsyncMock(), AsyncMock(return_value=MagicMock(success=True))
+    adapter.on_processing_complete = AsyncMock()
+    event = await adapter._build_message_event(*_group_message(GUEST))
+    outage = ConfigBackendUnavailable("refused")
+    check = MagicMock(side_effect=outage)
+    adapter.gateway_runner = SimpleNamespace(_is_user_authorized_for_source=check)
+
+    async def admitted_then_fails(_event):
+        check.side_effect = outage if later_verdict == "outage" else None
+        check.return_value = later_verdict
+        raise RuntimeError("unrelated")
+
+    adapter._message_handler = admitted_then_fails
+    adapter._session_tasks["session"] = asyncio.current_task()
+
+    await adapter._process_message_background(event, "session")
+
+    adapter.send_typing.assert_not_awaited()
+    assert adapter.send.await_count == adapter.on_processing_complete.await_count == notices

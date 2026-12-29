@@ -919,7 +919,11 @@ class GatewayAgentCacheMixin:
             home_display = ""
         key_tuple = (
             src.platform.value if src.platform else "",
-            _s(src.chat_id), _s(src.thread_id), _s(src.chat_type), _s(src.chat_name), _s(src.chat_topic),
+            _s(src.chat_id),
+            # Only Matrix renders the raw thread_id outside Discord's discord_ids; other platforms
+            # only vary the shared-session label on thread presence (bool) (#175805).
+            _s(src.thread_id) if src.platform == Platform.MATRIX else bool(src.thread_id),
+            _s(src.chat_type), _s(src.chat_name), _s(src.chat_topic),
             _s(src.user_name), _s(src.user_id), _s(getattr(src, "profile", None)),
             bool(context.shared_multi_user_session), discord_ids, discord_tools, slack_tools,
             tuple(p.value for p in context.connected_platforms),

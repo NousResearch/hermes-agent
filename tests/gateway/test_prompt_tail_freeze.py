@@ -167,6 +167,28 @@ class TestEphemeralChangeKeyParity:
         assert _render(ctx, False) != _render(ctx, True)
         assert _key(runner, ctx, False) != _key(runner, ctx, True)
 
+    def test_telegram_topic_thread_id_keeps_prompt_and_key_stable(self):
+        """Regression for #175805: distinct Telegram DM topic IDs produce byte-identical prompts
+        and matching change keys (no prefix-cache break across topics)."""
+        runner = _make_runner()
+        ctx_a = _make_context(
+            platform=Platform.TELEGRAM, chat_type="dm", chat_name=None, chat_topic=None,
+            thread_id="9146", parent_chat_id=None, guild_id=None,
+        )
+        ctx_b = _make_context(
+            platform=Platform.TELEGRAM, chat_type="dm", chat_name=None, chat_topic=None,
+            thread_id="9149", parent_chat_id=None, guild_id=None,
+        )
+        assert _render(ctx_a, False) == _render(ctx_b, False)
+        assert _key(runner, ctx_a, False) == _key(runner, ctx_b, False)
+
+    def test_matrix_thread_id_still_changes_prompt_and_key(self):
+        runner = _make_runner()
+        ctx_a = _make_context(platform=Platform.MATRIX, thread_id="$t1", parent_chat_id=None, guild_id=None)
+        ctx_b = _make_context(platform=Platform.MATRIX, thread_id="$t2", parent_chat_id=None, guild_id=None)
+        assert _render(ctx_a, False) != _render(ctx_b, False)
+        assert _key(runner, ctx_a, False) != _key(runner, ctx_b, False)
+
 
 
 
